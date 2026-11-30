@@ -424,6 +424,16 @@ namespace Stratocraft.Inventory.Systems
             };
         }
 
+        private static int CountPopBits4(int mask)
+        {
+            int c = 0;
+            for (int b = 0; b < 4; b++)
+            {
+                if ((mask & (1 << b)) != 0) c++;
+            }
+            return c;
+        }
+
         private static MindValidationResult ValidateCharcoalPit(
             Vector3 aimOrigin,
             ReadOnlySpan<LoosePartPoint> allParts,
@@ -432,10 +442,11 @@ namespace Stratocraft.Inventory.Systems
         {
             float radSq = scanRadius * scanRadius;
             float minY = float.MaxValue;
-            int tinderCount = 0;
             int woodCount = 0;
             int coverCount = 0;
             Vector3 centerSum = Vector3.Zero;
+            Vector3 woodCenterSum = Vector3.Zero;
+            Vector3 coverCenterSum = Vector3.Zero;
             int writeCount = 0;
 
             for (int i = 0; i < allParts.Length; i++)
@@ -446,17 +457,18 @@ namespace Stratocraft.Inventory.Systems
                 bool relevant = false;
                 if (p.Kind == LooseBuildPartKind.LeafPile || p.Kind == LooseBuildPartKind.PlantFiber)
                 {
-                    tinderCount++;
                     relevant = true;
                 }
                 else if (p.Kind == LooseBuildPartKind.SplitFirewood || p.Kind == LooseBuildPartKind.Stick)
                 {
                     woodCount++;
+                    woodCenterSum += p.Position;
                     relevant = true;
                 }
                 else if (p.Kind == LooseBuildPartKind.LooseDirtClod || p.Kind == LooseBuildPartKind.ClayLump)
                 {
                     coverCount++;
+                    coverCenterSum += p.Position;
                     relevant = true;
                 }
 
@@ -474,7 +486,7 @@ namespace Stratocraft.Inventory.Systems
                 {
                     IsValid = false,
                     Blueprint = MindStructureBlueprintId.CharcoalPit,
-                    FeedbackMessage = $"Odun Kömürü Ocağı için en az 4 Yarılmış Odun / Dal yığmalısın! (Şu an: {woodCount}/4)"
+                    FeedbackMessage = $"Odun Kömürü Kümbeti kuralları: ❌ Odun çekirdeği ({woodCount}/4) | Merkezde en az 4 Yarılmış Odun / Dal yığ."
                 };
             }
             if (coverCount < 4)
@@ -483,7 +495,43 @@ namespace Stratocraft.Inventory.Systems
                 {
                     IsValid = false,
                     Blueprint = MindStructureBlueprintId.CharcoalPit,
-                    FeedbackMessage = $"Odunların yanıp kül olmaması için üzerini en az 4 Toprak veya Kil Topağıyla kapatmalısın! (Şu an: {coverCount}/4)"
+                    FeedbackMessage = $"Odun Kömürü Kümbeti kuralları: ✅ Odun ({woodCount}/4) | ❌ Toprak/Kil mühür ({coverCount}/4)."
+                };
+            }
+
+            Vector3 woodCenter = woodCenterSum / woodCount;
+            Vector3 coverCenter = coverCenterSum / coverCount;
+            float dxCenter = coverCenter.X - woodCenter.X;
+            float dzCenter = coverCenter.Z - woodCenter.Z;
+            float horizCenterOffset = MathF.Sqrt(dxCenter * dxCenter + dzCenter * dzCenter);
+
+            int upperCoverCount = 0;
+            float maxHorizDist = 0f;
+            for (int i = 0; i < allParts.Length; i++)
+            {
+                ref readonly LoosePartPoint p = ref allParts[i];
+                if (p.BoundStationId != 0u || Vector3.DistanceSquared(p.Position, aimOrigin) > radSq) continue;
+                bool isCover = p.Kind == LooseBuildPartKind.LooseDirtClod || p.Kind == LooseBuildPartKind.ClayLump;
+                bool isWood = p.Kind == LooseBuildPartKind.SplitFirewood || p.Kind == LooseBuildPartKind.Stick;
+                if (!isCover && !isWood) continue;
+
+                float dx = p.Position.X - woodCenter.X;
+                float dz = p.Position.Z - woodCenter.Z;
+                float d = MathF.Sqrt(dx * dx + dz * dz);
+                if (d > maxHorizDist) maxHorizDist = d;
+                if (isCover && p.Position.Y >= woodCenter.Y + 0.015f) upperCoverCount++;
+            }
+
+            if (horizCenterOffset > 0.55f || upperCoverCount < 2 || maxHorizDist > 1.65f)
+            {
+                return new MindValidationResult
+                {
+                    IsValid = false,
+                    Blueprint = MindStructureBlueprintId.CharcoalPit,
+                    FeedbackMessage =
+                        $"Kümbet kuralları eksik: {(upperCoverCount >= 2 ? "✅" : "❌")} Üst Örtü ({upperCoverCount}/2 parça odun üstünde) | " +
+                        $"{(horizCenterOffset <= 0.55f ? "✅" : "❌")} Merkez Hiza (sapma {horizCenterOffset:F2}m <= 0.55m) | " +
+                        $"{(maxHorizDist <= 1.65f ? "✅" : "❌")} Kompakt Çap ({maxHorizDist:F2}m <= 1.65m) — Toprağı odunun yanına değil tam üstüne/etrafına ört!"
                 };
             }
 
@@ -495,7 +543,7 @@ namespace Stratocraft.Inventory.Systems
                 ClusterCenter = new Vector3(center.X, minY, center.Z),
                 ClusterBaseY = minY,
                 MatchedPartCount = writeCount,
-                FeedbackMessage = "🪵 Odun Kömürü Ocağı kümesi mühürlendi! Çakmaktaşı ile alttan tutuşturarak 28 sn için için kömürleştirebilirsin."
+                FeedbackMessage = $"🪵 Odun Kömürü Kümbeti mühürlendi (Üst Örtü: {upperCoverCount} parça, Hiza: {horizCenterOffset:F2}m)! Çakmaktaşı ile alttan tutuştur."
             };
         }
 
@@ -507,11 +555,12 @@ namespace Stratocraft.Inventory.Systems
         {
             float radSq = scanRadius * scanRadius;
             float minY = float.MaxValue;
-            float maxY = float.MinValue;
             int stoneCount = 0;
             int clayCount = 0;
             int tuyereCount = 0;
             Vector3 centerSum = Vector3.Zero;
+            Vector3 stoneCenterSum = Vector3.Zero;
+            Vector3 clayCenterSum = Vector3.Zero;
             int writeCount = 0;
 
             for (int i = 0; i < allParts.Length; i++)
@@ -523,11 +572,13 @@ namespace Stratocraft.Inventory.Systems
                 if (p.Kind == LooseBuildPartKind.RoughStoneChunk)
                 {
                     stoneCount++;
+                    stoneCenterSum += p.Position;
                     relevant = true;
                 }
                 else if (p.Kind == LooseBuildPartKind.ClayLump)
                 {
                     clayCount++;
+                    clayCenterSum += p.Position;
                     relevant = true;
                 }
                 else if (p.Kind == LooseBuildPartKind.ClayTuyerePipe ||
@@ -543,7 +594,6 @@ namespace Stratocraft.Inventory.Systems
                 if (relevant)
                 {
                     if (p.Position.Y < minY) minY = p.Position.Y;
-                    if (p.Position.Y > maxY) maxY = p.Position.Y;
                     centerSum += p.Position;
                     if (writeCount < matchedIndicesOut.Length) matchedIndicesOut[writeCount++] = i;
                 }
@@ -555,7 +605,7 @@ namespace Stratocraft.Inventory.Systems
                 {
                     IsValid = false,
                     Blueprint = MindStructureBlueprintId.BloomeryFurnace,
-                    FeedbackMessage = $"İlkel İzabe Fırını gövdesi için en az 8 Kaba Taş Parçası örmelisin! (Şu an: {stoneCount}/8)"
+                    FeedbackMessage = $"İlkel İzabe Fırını (Bloomery): ❌ Kaba Taş halka ({stoneCount}/8) — Merkez etrafında taş duvar ör."
                 };
             }
             if (clayCount < 6)
@@ -564,7 +614,46 @@ namespace Stratocraft.Inventory.Systems
                 {
                     IsValid = false,
                     Blueprint = MindStructureBlueprintId.BloomeryFurnace,
-                    FeedbackMessage = $"Fırın duvarlarının ısıyı tutması için taşların yanına/üstüne en az 6 Kil Topağı koymalısın! (Şu an: {clayCount}/6)"
+                    FeedbackMessage = $"İlkel İzabe Fırını (Bloomery): ✅ Taş ({stoneCount}/8) | ❌ Kil Sıva ({clayCount}/6) — Isı yalıtımı için taşların üstüne/içine kil koy."
+                };
+            }
+
+            Vector3 stoneCenter = stoneCenterSum / stoneCount;
+            Vector3 clayCenter = clayCenterSum / clayCount;
+            float dxClay = clayCenter.X - stoneCenter.X;
+            float dzClay = clayCenter.Z - stoneCenter.Z;
+            float clayStoneOffset = MathF.Sqrt(dxClay * dxClay + dzClay * dzClay);
+
+            int stoneSectorMask = 0;
+            float sumStoneRad = 0f;
+            float maxStoneRadius = 0f;
+            for (int i = 0; i < allParts.Length; i++)
+            {
+                ref readonly LoosePartPoint p = ref allParts[i];
+                if (p.BoundStationId != 0u || Vector3.DistanceSquared(p.Position, aimOrigin) > radSq) continue;
+                if (p.Kind != LooseBuildPartKind.RoughStoneChunk) continue;
+
+                float dx = p.Position.X - stoneCenter.X;
+                float dz = p.Position.Z - stoneCenter.Z;
+                float r = MathF.Sqrt(dx * dx + dz * dz);
+                sumStoneRad += r;
+                if (r > maxStoneRadius) maxStoneRadius = r;
+                int sec = (dx >= 0f ? 1 : 0) | (dz >= 0f ? 2 : 0);
+                stoneSectorMask |= 1 << sec;
+            }
+            float meanStoneRadius = sumStoneRad / stoneCount;
+            int stoneQuadrants = CountPopBits4(stoneSectorMask);
+
+            if (stoneQuadrants < 3 || meanStoneRadius < 0.15f || maxStoneRadius > 1.65f || clayStoneOffset > 0.45f)
+            {
+                return new MindValidationResult
+                {
+                    IsValid = false,
+                    Blueprint = MindStructureBlueprintId.BloomeryFurnace,
+                    FeedbackMessage =
+                        $"İzabe Fırını geometri kuralları eksik: {(stoneQuadrants >= 3 ? "✅" : "❌")} Çevre Halka ({stoneQuadrants}/3 yön) | " +
+                        $"{(meanStoneRadius >= 0.15f && maxStoneRadius <= 1.65f ? "✅" : "❌")} Ocak Yarıçapı ({meanStoneRadius:F2}m, maks {maxStoneRadius:F2}m) | " +
+                        $"{(clayStoneOffset <= 0.45f ? "✅" : "❌")} Kil Hizası ({clayStoneOffset:F2}m <= 0.45m) — Taşları halka yap, kili taşların içine/üstüne sıva!"
                 };
             }
 
@@ -579,7 +668,7 @@ namespace Stratocraft.Inventory.Systems
                 ClusterCenter = new Vector3(center.X, minY, center.Z),
                 ClusterBaseY = minY,
                 MatchedPartCount = writeCount,
-                FeedbackMessage = $"🏺 İlkel İzabe Fırını (Bloomery) doğrulandı! {tuyereNote}"
+                FeedbackMessage = $"🏺 İlkel İzabe Fırını ({stoneQuadrants}/4 kapalı taş duvar, Yarıçap: {meanStoneRadius:F2}m) doğrulandı! {tuyereNote}"
             };
         }
 

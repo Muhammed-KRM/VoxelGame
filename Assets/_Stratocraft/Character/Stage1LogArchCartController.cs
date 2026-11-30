@@ -29,6 +29,7 @@ namespace Stratocraft.Character
             public byte BoundWoodMat;
             public int BoundSegments;
             public float BoundExactLengthM;
+            public byte BoundTenonEndMask;
             public Vector3 Position;
             public float VerticalVelocity;
             public float YawDeg;
@@ -59,6 +60,11 @@ namespace Stratocraft.Character
             return true;
         }
 
+        public byte PeekBoundLogTenonEndMask()
+            => IsPullingCart && _carts[_activePullingCartIndex].State.HasBoundLog != 0
+                ? _carts[_activePullingCartIndex].BoundTenonEndMask
+                : (byte)0;
+
         public bool TryConsumeBoundLogForPlacement(out float lengthM, out float diameterM, out byte woodMat)
         {
             if (!TryPeekBoundLog(out lengthM, out diameterM, out woodMat)) return false;
@@ -66,6 +72,7 @@ namespace Stratocraft.Character
             cart.State = LogArchCartState.CreateEmpty(cart.State.CartId);
             cart.BoundSegments = 0;
             cart.BoundExactLengthM = 0f;
+            cart.BoundTenonEndMask = 0;
             if (cart.BoundLogVisualGo != null)
             {
                 UnityEngine.Object.Destroy(cart.BoundLogVisualGo);
@@ -183,9 +190,11 @@ namespace Stratocraft.Character
             Stage1StructuralCollapseBridge collapseBridge,
             Stage1RigidTimberBridge? rigidTimberBridge,
             Material? sharedVoxelMat,
-            out string feedback)
+            out string feedback,
+            Vector3? aimOrigin = null)
         {
             feedback = string.Empty;
+            Vector3 resolvedAimOrigin = aimOrigin ?? (playerPos + Vector3.up * 1.55f);
 
             if (IsPullingCart)
             {
@@ -197,7 +206,7 @@ namespace Stratocraft.Character
                     float logZOff = ComputeBoundLogLocalZOffset(Mathf.Max(1, Mathf.RoundToInt(exactLen)));
                     Vector3 dropCenter = cart.Position + fwd * logZOff;
                     dropCenter.y = cart.Position.y + 0.42f;
-                    collapseBridge.SpawnExactLengthFallenLog(dropCenter, fwd, cart.BoundWoodMat, exactLen, cart.State.BoundLogDiameterM, sharedVoxelMat);
+                    collapseBridge.SpawnExactLengthFallenLog(dropCenter, fwd, cart.BoundWoodMat, exactLen, cart.State.BoundLogDiameterM, sharedVoxelMat, cart.BoundTenonEndMask);
                     if (cart.BoundLogVisualGo != null)
                     {
                         UnityEngine.Object.Destroy(cart.BoundLogVisualGo);
@@ -205,6 +214,7 @@ namespace Stratocraft.Character
                     }
                     cart.BoundExactLengthM = 0f;
                     cart.BoundSegments = 0;
+                    cart.BoundTenonEndMask = 0;
                     LogArchCartPhysics.UnbindLog(ref cart.State);
                     feedback = $"🪵 Kütük ({exactLen:F2}m) indirildi.";
                     return true;
@@ -226,7 +236,9 @@ namespace Stratocraft.Character
                     out segments,
                     out exactLoadLenM,
                     out diamM,
-                    out pieceId);
+                    out pieceId,
+                    resolvedAimOrigin,
+                    playerForwardXZ);
                 bool fromRigid = !fromCollapse && rigidTimberBridge != null && rigidTimberBridge.TryPeekFallenPieceForCartExact(
                     cart.Position,
                     maxSearchRadius: 5.2f,
@@ -235,7 +247,9 @@ namespace Stratocraft.Character
                     out segments,
                     out exactLoadLenM,
                     out diamM,
-                    out pieceId);
+                    out pieceId,
+                    resolvedAimOrigin,
+                    playerForwardXZ);
 
                 if (fromCollapse || fromRigid)
                 {
@@ -261,6 +275,10 @@ namespace Stratocraft.Character
                             out feedback,
                             RigidTimberPhysicsTraceRecorder.Shared))
                     {
+                        byte boundTenon = fromCollapse
+                            ? collapseBridge.GetFallenTreeLogTenonMask(collapsePeekIdx)
+                            : (fromRigid && rigidTimberBridge != null ? rigidTimberBridge.GetPieceTenonEndMask(rigidPeekIdx) : (byte)0);
+
                         // ATOMIK ONAY: Yalnizca arabaya basariyla baglandiktan sonra sahnedeki kutugu sil (0 kutuk kaybi!)
                         if (fromCollapse) collapseBridge.CommitDetachFallenTreeLogForCart(collapsePeekIdx);
                         else if (fromRigid && rigidTimberBridge != null) rigidTimberBridge.CommitDetachFallenPieceForCart(rigidPeekIdx);
@@ -268,6 +286,7 @@ namespace Stratocraft.Character
                         cart.BoundWoodMat = woodMat;
                         cart.BoundSegments = Mathf.Max(1, segments);
                         cart.BoundExactLengthM = exactLoadLenM;
+                        cart.BoundTenonEndMask = boundTenon;
                         AttachBoundLogVisual(cart, woodMat, Mathf.Max(1, segments), sharedVoxelMat);
                         if (cart.BoundLogVisualGo != null)
                         {

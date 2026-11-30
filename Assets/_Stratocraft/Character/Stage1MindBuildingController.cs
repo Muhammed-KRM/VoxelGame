@@ -434,6 +434,7 @@ namespace Stratocraft.Character
         private GUIStyle? _toastTextStyle;
 
         public bool IsMindMenuOpen { get; private set; }
+        public Action? OnPlainKeyTRedirect;
         public void CloseMindMenuExternal()
         {
             IsMindMenuOpen = false;
@@ -630,6 +631,15 @@ namespace Stratocraft.Character
                     IsCrystalActive = miningCtrl.IsCrystalActive
                 }) == ResolvedGameplayKeyAction.OpenMindAndSotfBuildMenu)
             {
+                if (OnPlainKeyTRedirect != null && !IsMindMenuOpen)
+                {
+                    if (miningCtrl.IsCrystalActive)
+                    {
+                        miningCtrl.IsCrystalActive = false;
+                    }
+                    OnPlainKeyTRedirect.Invoke();
+                    return;
+                }
                 if (IsMindMenuOpen)
                 {
                     CloseMindMenu(restoreCursorLock: true);
@@ -1124,7 +1134,7 @@ namespace Stratocraft.Character
             _finishingCrouchTimer = Mathf.Max(_finishingCrouchTimer, durationSec);
         }
 
-        private void OpenMindMenu()
+        public void OpenMindMenu()
         {
             IsMindMenuOpen = true;
             Cursor.lockState = CursorLockMode.None;
@@ -1141,7 +1151,7 @@ namespace Stratocraft.Character
             }
         }
 
-        private void ExecuteValidateAndBind(
+        public void ExecuteValidateAndBind(
             MindStructureBlueprintId blueprint,
             UnityEngine.Camera? cam,
             Transform playerTransform,

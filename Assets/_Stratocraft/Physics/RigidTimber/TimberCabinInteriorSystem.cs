@@ -15,7 +15,8 @@ namespace Stratocraft.Physics.RigidTimber
         TableAndBench = 5,
         WallTorchSconce = 6,
         WeaponRack = 7,
-        WoodenPulleyWheel = 8
+        WoodenPulleyWheel = 8,
+        StairFlightKit = 9
     }
 
     public readonly struct TimberInteriorRecipe
@@ -78,7 +79,8 @@ namespace Stratocraft.Physics.RigidTimber
             new(TimberInteriorCraftKind.TableAndBench,     "Ahşap Masa & Bank",           oakLogs: 1, planks: 3, sticks: 2, fiber: 0, strikes: 2),
             new(TimberInteriorCraftKind.WallTorchSconce,   "Duvar Meşale Askısı",         oakLogs: 0, planks: 0, sticks: 3, fiber: 1, strikes: 1),
             new(TimberInteriorCraftKind.WeaponRack,        "Duvar Alet / Silah Rafı",     oakLogs: 0, planks: 2, sticks: 2, fiber: 0, strikes: 1),
-            new(TimberInteriorCraftKind.WoodenPulleyWheel, "Ahşap Makara Çarkı (Vinç)",   oakLogs: 1, planks: 0, sticks: 2, fiber: 2, strikes: 2)
+            new(TimberInteriorCraftKind.WoodenPulleyWheel, "Ahşap Makara Çarkı (Vinç)",   oakLogs: 1, planks: 0, sticks: 2, fiber: 2, strikes: 2),
+            new(TimberInteriorCraftKind.StairFlightKit,    "Kat Merdiveni Kiti (13 Basamak)", oakLogs: 0, planks: 6, sticks: 2, fiber: 2, strikes: 2)
         };
 
         /// <summary>

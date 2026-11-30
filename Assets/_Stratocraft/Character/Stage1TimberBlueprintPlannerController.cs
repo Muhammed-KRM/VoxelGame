@@ -108,6 +108,57 @@ namespace Stratocraft.Character
         public int ActiveStoryIndex => _activeStoryIndex;
         public BlueprintDrawTool ActiveTool => _tool;
         public bool AutoIntermediatePosts => _autoIntermediatePosts;
+        public bool IsCutoutWindowMode => _cutoutIsWindow;
+        public bool SuppressDirectKeyVTap { get; set; }
+
+        public void OpenDrawingWithTool(BlueprintDrawTool tool, int storyIdx = -1, bool windowCut = false, Stage1MatterCrystalAndMiningController? miningCtrl = null)
+        {
+            IsDrawingModeActive = true;
+            _tool = tool;
+            if (tool == BlueprintDrawTool.DoorOrWindowCut)
+            {
+                _cutoutIsWindow = windowCut;
+            }
+            if (storyIdx >= 0 && storyIdx <= 2)
+            {
+                _activeStoryIndex = storyIdx;
+            }
+            _hasAnchor = false;
+            if (miningCtrl != null)
+            {
+                string label = tool == BlueprintDrawTool.DoorOrWindowCut ? (windowCut ? "🪟 Pencere Boşluğu" : "🚪 Kapı Boşluğu") : GetToolLabel(tool);
+                miningCtrl.LastFeedbackText = $"📐 Plan Modu: {label} ({_activeStoryIndex + 1}. Kat) | [Sol Tık] Çiz | [V] Çark/Araç | [Q/ESC] Çık";
+            }
+        }
+
+        public void ExitDrawingMode()
+        {
+            IsDrawingModeActive = false;
+            _hasAnchor = false;
+            if (_previewGo != null) _previewGo.SetActive(false);
+        }
+
+        public void SetStoryIndex(int storyIdx, Stage1MatterCrystalAndMiningController? miningCtrl = null)
+        {
+            _activeStoryIndex = Math.Clamp(storyIdx, 0, 2);
+            _hasAnchor = false;
+            if (miningCtrl != null)
+            {
+                miningCtrl.LastFeedbackText = $"🏗️ ÇİZİM KATI SEÇİLDİ: {_activeStoryIndex + 1}. KAT (+{_activeStoryIndex * StoryHeightM:F1}m yükseklik)";
+            }
+        }
+
+        public void CycleActiveTool(bool reverse, Stage1MatterCrystalAndMiningController? miningCtrl = null)
+        {
+            const int count = 6;
+            int next = reverse ? (((int)_tool + count - 1) % count) : (((int)_tool + 1) % count);
+            _tool = (BlueprintDrawTool)next;
+            _hasAnchor = false;
+            if (miningCtrl != null)
+            {
+                miningCtrl.LastFeedbackText = $"📐 Plan Aracı [V]: {GetToolLabel(_tool)} (Aktif Kat: {_activeStoryIndex + 1}. Kat)";
+            }
+        }
         public bool HasActiveAnchor => _hasAnchor;
         public BlueprintPlanSummary LastSummary { get; private set; }
         public string LastHudHint { get; private set; } = string.Empty;
@@ -298,14 +349,10 @@ namespace Stratocraft.Character
                 miningCtrl.LastFeedbackText = $"🏗️ ÇİZİM KATI DEĞİŞTİ [H]: {_activeStoryIndex + 1}. KAT (+{_activeStoryIndex * StoryHeightM:F1}m yükseklik)";
             }
 
-            // [V]: Cizim Araci Degistir
-            if (Input.GetKeyDown(KeyCode.V))
+            // [V]: Cizim Araci Degistir (Basili tutma radyal carki yonetiyorsa dogrudan tik atlanir)
+            if (!SuppressDirectKeyVTap && Input.GetKeyDown(KeyCode.V))
             {
-                int count = 6;
-                int next = shiftHeld ? (((int)_tool + count - 1) % count) : (((int)_tool + 1) % count);
-                _tool = (BlueprintDrawTool)next;
-                _hasAnchor = false;
-                miningCtrl.LastFeedbackText = $"📐 Plan Aracı [V]: {GetToolLabel(_tool)} (Aktif Kat: {_activeStoryIndex + 1}. Kat)";
+                CycleActiveTool(shiftHeld, miningCtrl);
             }
 
             // [R]: Ana ekseni 15° (Shift+R: 5°) dondur
@@ -552,6 +599,121 @@ namespace Stratocraft.Character
             return LastSummary;
         }
 
+        public bool TryAutoPlanGableRoofOverStandingPosts(
+            Vector3 playerPos,
+            Stage1RigidTimberBridge bridge,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if (!bridge.TryGetStandingPostsFootprintNear(playerPos, 14.5f, out Vector3 minC, out Vector3 maxC, out float groundY, out float avgTopY, out int postCnt))
+            {
+                feedback = "🔺 Otomatik çatı planı için önce en az 4 dikili köşe direği dikmelisin!";
+                return false;
+            }
+
+            float spanX = maxC.x - minC.x;
+            float spanZ = maxC.z - minC.z;
+            // Uzun kenar yonunu mahya ekseni (axisF) olarak sec
+            bool ridgeAlongZ = spanZ >= spanX;
+            float yawDeg = ridgeAlongZ ? 0f : 90f;
+            float eaveY = Mathf.Clamp(avgTopY - 0.15f, groundY + 2.35f, groundY + 8.5f);
+
+            Vector2 c00 = ridgeAlongZ ? new Vector2(minC.x, minC.z) : new Vector2(minC.x, maxC.z);
+            Vector2 c10 = ridgeAlongZ ? new Vector2(minC.x, maxC.z) : new Vector2(maxC.x, maxC.z);
+            Vector2 c11 = ridgeAlongZ ? new Vector2(maxC.x, maxC.z) : new Vector2(maxC.x, minC.z);
+            Vector2 c01 = ridgeAlongZ ? new Vector2(maxC.x, minC.z) : new Vector2(minC.x, minC.z);
+
+            PushUndoSnapshot();
+            _previewItems.Clear();
+            EmitGableRoofItems(c00, c10, c11, c01, eaveY, groundY, yawDeg, worldChunks, _previewItems);
+            CommitPreviewBatch(_previewItems);
+            SyncBuiltNodesFromWorld(bridge);
+            _lastSyncedRealPieceCount = bridge.ActivePieceCount;
+
+            feedback = $"✨ {postCnt} direkli evin üstüne OTOMATİK BEŞİK ÇATI PLANI kuruldu! Parlayan hedefleri sırayla tamamla.";
+            return true;
+        }
+
+        /// <summary>
+        /// Plandaki siradaki insa edilmemis parcayi yapisal oncelik sirasina gore (Direk -> Sacak/Mahya Kirisi -> Duvar -> Doseme -> Cati) bulur.
+        /// Parlayan 3B rehber ve otomatik balta/olcu yardimcisi icin kullanilir (0-GC).
+        /// </summary>
+        public bool TryGetNextGuidedBuildStep(
+            Vector3 playerPos,
+            out BlueprintPieceKind stepKind,
+            out Vector3 stepWorldPos,
+            out Quaternion stepWorldRot,
+            out float stepLengthM,
+            out float stepHeightOffsetM,
+            out string stepHint)
+        {
+            stepKind = BlueprintPieceKind.Post;
+            stepWorldPos = Vector3.zero;
+            stepWorldRot = Quaternion.identity;
+            stepLengthM = 0f;
+            stepHeightOffsetM = 0f;
+            stepHint = string.Empty;
+
+            if (_nodes.Count == 0) return false;
+
+            int bestIdx = -1;
+            int bestPriority = int.MaxValue;
+            float bestDistSq = float.MaxValue;
+
+            for (int i = 0; i < _nodes.Count; i++)
+            {
+                var nd = _nodes[i];
+                if (nd.Spec.IsBuilt) continue;
+                int prio = nd.Spec.Kind switch
+                {
+                    BlueprintPieceKind.Post => 0,
+                    BlueprintPieceKind.FloorBeam => 1,
+                    BlueprintPieceKind.RidgeOrTieBeam => 2,
+                    BlueprintPieceKind.WallLog => 3,
+                    BlueprintPieceKind.FloorDeck => 4,
+                    BlueprintPieceKind.RoofSlope => 5,
+                    _ => 6
+                };
+
+                Vector3 p = ToUnity(nd.Spec.Position);
+                float dSq = (p - playerPos).sqrMagnitude;
+                if (prio < bestPriority || (prio == bestPriority && dSq < bestDistSq))
+                {
+                    bestPriority = prio;
+                    bestDistSq = dSq;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx < 0) return false;
+
+            var chosen = _nodes[bestIdx];
+            stepKind = chosen.Spec.Kind;
+            stepWorldPos = ToUnity(chosen.Spec.Position);
+            stepWorldRot = ToUnity(chosen.Spec.Rotation);
+            stepLengthM = chosen.Spec.LengthM;
+            stepHeightOffsetM = stepWorldPos.y;
+
+            stepHint = stepKind switch
+            {
+                BlueprintPieceKind.Post =>
+                    $"✨ SIRADAKİ ADIM: Parlayan noktaya {stepLengthM:F1}m Ana Direk dik ([Sol Tık] kaz -> [E] dik)!",
+                BlueprintPieceKind.FloorBeam =>
+                    $"✨ SIRADAKİ ADIM: Parlayan yan kirişe ({stepLengthM:F2}m) iki direğin üstünden [2] Balta ile Zıvana/Oluk açıp kütüğü koy!",
+                BlueprintPieceKind.RidgeOrTieBeam =>
+                    $"✨ SIRADAKİ ADIM: Orta Tepe (Mahya) Kirişi ({stepLengthM:F2}m) — uzun direklerin tepesine paralel oturt!",
+                BlueprintPieceKind.WallLog =>
+                    $"✨ SIRADAKİ ADIM: Duvar Kütüğü ({stepLengthM:F2}m) — parlayan yerdeki kütüğü al/kes ve araya sür!",
+                BlueprintPieceKind.FloorDeck =>
+                    "✨ SIRADAKİ ADIM: [6] Kalas (V: Döşeme) ile kirişlerin üstüne basıp kat döşemesi at!",
+                BlueprintPieceKind.RoofSlope =>
+                    "✨ SIRADAKİ ADIM: Kalas veya Saz Demeti (V: Eğimli Çatı) alıp parlayan eğimli yamaca Sol Tık yap!",
+                _ => "✨ Parlayan hedef noktayı inşa et!"
+            };
+            return true;
+        }
+
         public BlueprintPlanSummary DrawGableRoofBetween(
             Vector3 cornerA, Vector3 cornerB, int storyIndex,
             Dictionary<(int cx, int cz), uint[]>? worldChunks)
@@ -628,6 +790,55 @@ namespace Stratocraft.Character
                 }
             }
             return distM <= maxDist;
+        }
+
+        public bool TryFindOpeningCoveringBay(
+            Vector3 worldPos,
+            float toleranceXZ,
+            out bool isWindow,
+            out Vector3 bayBase,
+            out float clearMinY,
+            out float clearMaxY,
+            out float bayYawDeg,
+            out float baySpan)
+        {
+            isWindow = false;
+            bayBase = Vector3.zero;
+            clearMinY = 0f;
+            clearMaxY = 0f;
+            bayYawDeg = 0f;
+            baySpan = 2.6f;
+
+            float bestDist = toleranceXZ;
+            int bestIdx = -1;
+            Vector2 p2 = new Vector2(worldPos.x, worldPos.z);
+
+            for (int i = 0; i < _openingMarkers.Count; i++)
+            {
+                var om = _openingMarkers[i];
+                if (Mathf.Abs(worldPos.y - (om.BayBase.y + 1.1f)) > 2.2f) continue;
+                float d = Vector2.Distance(p2, new Vector2(om.BayBase.x, om.BayBase.z));
+                if (d <= bestDist)
+                {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx < 0) return false;
+
+            var chosen = _openingMarkers[bestIdx];
+            isWindow = chosen.IsWindow;
+            bayBase = chosen.BayBase;
+            clearMinY = chosen.IsWindow ? (chosen.BayBase.y + 0.68f) : (chosen.BayBase.y - 0.15f);
+            clearMaxY = chosen.IsWindow ? (chosen.BayBase.y + 1.82f) : (chosen.BayBase.y + 2.02f);
+            baySpan = chosen.BaySpan;
+
+            Vector3 dir = chosen.BayRot * Vector3.up;
+            dir.y = 0f;
+            if (dir.sqrMagnitude < 1e-4f) dir = Vector3.forward;
+            dir.Normalize();
+            bayYawDeg = Mathf.Atan2(dir.x, dir.z) * Mathf.Rad2Deg;
+            return true;
         }
 
         public void DrawBlueprintStabilityHud()
@@ -823,7 +1034,7 @@ namespace Stratocraft.Character
             if (tool == BlueprintDrawTool.GableRoofArea)
             {
                 float eaveY = baseGroundY + (storyIndex + 1) * StoryHeightM;
-                EmitGableRoofItems(c00, c10, c11, c01, eaveY, refRad * Mathf.Rad2Deg, dst);
+                EmitGableRoofItems(c00, c10, c11, c01, eaveY, baseGroundY, refRad * Mathf.Rad2Deg, worldChunks, dst);
             }
         }
 
@@ -929,21 +1140,82 @@ namespace Stratocraft.Character
             });
         }
 
-        private void EmitGableRoofItems(Vector2 c00, Vector2 c10, Vector2 c11, Vector2 c01, float eaveY, float yawDeg, List<PreviewNodeItem> dst)
+        private void EmitGableRoofItems(
+            Vector2 c00, Vector2 c10, Vector2 c11, Vector2 c01,
+            float eaveY,
+            float baseGroundY,
+            float yawDeg,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            List<PreviewNodeItem> dst)
         {
             Vector2 center = (c00 + c11) * 0.5f;
             float lenF = Vector2.Distance(c00, c10);
             float lenR = Vector2.Distance(c00, c01);
             float halfW = lenR * 0.5f;
             float pitchRad = 30f * Mathf.Deg2Rad;
-            float ridgeRise = halfW * Mathf.Tan(pitchRad);
+            float ridgeRise = Mathf.Clamp(halfW * Mathf.Tan(pitchRad), 1.05f, 2.65f);
             float slopeLen = halfW / Mathf.Cos(pitchRad) + 0.35f;
 
-            float refRad = yawDeg * Mathf.Deg2Rad;
-            Vector2 axisR = new Vector2(Mathf.Cos(refRad), -Mathf.Sin(refRad));
-            if (Vector2.Dot(c01 - c00, axisR) < 0f) axisR = -axisR;
+            Vector2 dirF = lenF > 0.05f ? (c10 - c00).normalized : Vector2.up;
+            Vector2 dirR = lenR > 0.05f ? (c01 - c00).normalized : Vector2.right;
+            Vector3 fWorld = new Vector3(dirF.x, 0f, dirF.y);
+            Quaternion qAlongF = Quaternion.FromToRotation(Vector3.up, fWorld);
 
-            Quaternion qRidge = Quaternion.Euler(0f, yawDeg, 0f) * Quaternion.Euler(90f, 0f, 0f);
+            // 1) On-Orta ve Arka-Orta Uzun Mahya Direkleri (Post) — yoksa ekle!
+            Vector2 frontRidgeMid = (c00 + c01) * 0.5f;
+            Vector2 backRidgeMid = (c10 + c11) * 0.5f;
+            float ridgeTopY = eaveY + ridgeRise + 0.14f;
+            void AddRidgePostIfMissing(Vector2 xz)
+            {
+                float gY = SampleGroundY(xz.x, xz.y, baseGroundY, worldChunks);
+                float totalLen = Mathf.Clamp(ridgeTopY - (gY - DefaultPostEmbedM), 4.0f, 12.0f);
+                var spec = new BlueprintNodeSpec
+                {
+                    Id = _nextNodeId,
+                    Kind = BlueprintPieceKind.Post,
+                    Position = ToSys(new Vector3(xz.x, (gY - DefaultPostEmbedM) + totalLen * 0.5f, xz.y)),
+                    Rotation = SysQuat.Identity,
+                    LengthM = totalLen,
+                    DiameterM = 0.34f,
+                    HalfExtents = new SysVec3(0.17f, totalLen * 0.5f, 0.17f),
+                    Species = TimberWoodSpecies.Oak,
+                    IsGrounded = true,
+                    PlannedEmbedDepthM = DefaultPostEmbedM
+                };
+                if (!HasSameStoryPostNear(dst, spec.Position, 0.65f) && !HasNodePostInList(_nodes, spec.Position, 0.65f))
+                {
+                    dst.Add(new PreviewNodeItem { WallBayId = 0, Spec = spec });
+                }
+            }
+            AddRidgePostIfMissing(frontRidgeMid);
+            AddRidgePostIfMissing(backRidgeMid);
+
+            // 2) Sol & Sag Yan Sacak Kirisleri (FloorBeam)
+            Vector2 leftEaveMid = (c00 + c10) * 0.5f;
+            Vector2 rightEaveMid = (c01 + c11) * 0.5f;
+            void AddEaveBeam(Vector2 xz)
+            {
+                dst.Add(new PreviewNodeItem
+                {
+                    WallBayId = 0,
+                    Spec = new BlueprintNodeSpec
+                    {
+                        Id = _nextNodeId,
+                        Kind = BlueprintPieceKind.FloorBeam,
+                        Position = ToSys(new Vector3(xz.x, eaveY, xz.y)),
+                        Rotation = ToSys(qAlongF),
+                        LengthM = lenF,
+                        DiameterM = 0.30f,
+                        HalfExtents = new SysVec3(0.15f, lenF * 0.5f, 0.15f),
+                        Species = TimberWoodSpecies.Oak,
+                        IsGrounded = false
+                    }
+                });
+            }
+            AddEaveBeam(leftEaveMid);
+            AddEaveBeam(rightEaveMid);
+
+            // 3) Orta Tepe Mahya Kirisi (RidgeOrTieBeam)
             dst.Add(new PreviewNodeItem
             {
                 WallBayId = 0,
@@ -952,21 +1224,23 @@ namespace Stratocraft.Character
                     Id = _nextNodeId,
                     Kind = BlueprintPieceKind.RidgeOrTieBeam,
                     Position = ToSys(new Vector3(center.x, eaveY + ridgeRise, center.y)),
-                    Rotation = ToSys(qRidge),
-                    LengthM = lenF + 0.4f,
+                    Rotation = ToSys(qAlongF),
+                    LengthM = lenF + 0.25f,
                     DiameterM = 0.30f,
-                    HalfExtents = new SysVec3(0.15f, (lenF + 0.4f) * 0.5f, 0.15f),
+                    HalfExtents = new SysVec3(0.15f, (lenF + 0.25f) * 0.5f, 0.15f),
                     Species = TimberWoodSpecies.Oak,
                     IsGrounded = false
                 }
             });
 
-            Vector2 leftC = center - axisR * (halfW * 0.5f);
-            Vector2 rightC = center + axisR * (halfW * 0.5f);
+            // 4) Sol ve Sag Cati Yamaclari (RoofSlope)
+            Vector2 leftC = center - dirR * (halfW * 0.5f);
+            Vector2 rightC = center + dirR * (halfW * 0.5f);
             float midY = eaveY + ridgeRise * 0.5f;
+            float effectiveYaw = Mathf.Atan2(fWorld.x, fWorld.z) * Mathf.Rad2Deg;
 
-            Quaternion qLeft = Quaternion.Euler(0f, yawDeg, 0f) * Quaternion.Euler(0f, 0f, 30f);
-            Quaternion qRight = Quaternion.Euler(0f, yawDeg, 0f) * Quaternion.Euler(0f, 0f, -30f);
+            Quaternion qLeft = Quaternion.Euler(0f, effectiveYaw, 0f) * Quaternion.Euler(0f, 0f, 30f);
+            Quaternion qRight = Quaternion.Euler(0f, effectiveYaw, 0f) * Quaternion.Euler(0f, 0f, -30f);
 
             dst.Add(new PreviewNodeItem
             {
@@ -1000,6 +1274,19 @@ namespace Stratocraft.Character
                     IsGrounded = false
                 }
             });
+        }
+
+        private static bool HasNodePostInList(List<PlacedBlueprintNode> list, SysVec3 pos, float tol)
+        {
+            float tolSq = tol * tol;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Spec.Kind != BlueprintPieceKind.Post) continue;
+                float dx = list[i].Spec.Position.X - pos.X;
+                float dz = list[i].Spec.Position.Z - pos.Z;
+                if (dx * dx + dz * dz <= tolSq) return true;
+            }
+            return false;
         }
 
         private BlueprintNodeSpec MakePostSpec(Vector3 groundPos, int storyIndex)
@@ -1477,20 +1764,23 @@ namespace Stratocraft.Character
 
         private static float SampleGroundY(float wx, float wz, float refY, Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
+            if (Stage1LogArchCartController.TryRaycastRenderedTerrainY(wx, wz, refY + 2.5f, out float meshY))
+                return meshY;
             if (worldChunks == null) return refY;
             int ix = Mathf.FloorToInt(wx);
             int iz = Mathf.FloorToInt(wz);
-            int cx = ix >= 0 ? (ix >> 4) : -(((-ix) + 15) >> 4);
-            int cz = iz >= 0 ? (iz >> 4) : -(((-iz) + 15) >> 4);
+            int cx = ix >> 4;
+            int cz = iz >> 4;
             if (!worldChunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null) return refY;
             int lx = ix - (cx << 4);
             int lz = iz - (cz << 4);
-            int maxY = Mathf.Clamp(Mathf.FloorToInt(refY) + 4, 2, 126);
+            int maxY = Mathf.Clamp(Mathf.FloorToInt(refY) + 4, 2, (vox.Length >> 8) - 2);
             for (int y = maxY; y >= 1; y--)
             {
                 uint cell = vox[(y << 8) | (lz << 4) | lx];
-                if (VoxelBitUtility.GetMaterialId(cell) != MaterialIdCatalog.Air)
-                    return y + 1.0f;
+                byte mat = VoxelBitUtility.GetMaterialId(cell);
+                if (mat != MaterialIdCatalog.Air && !Stage1LogArchCartController.IsTreeOrVerticalObstacleVoxel(cell))
+                    return y + 0.50f;
             }
             return refY;
         }

@@ -185,6 +185,7 @@ namespace Stratocraft.Character
         public byte ShoulderLogMaterialId { get; set; }
         public float ShoulderLogExactLengthM { get; set; } = 2.4f;
         public float ShoulderLogDiameterM { get; set; } = 0.42f;
+        public byte ShoulderLogTenonEndMask { get; set; }
         public float ShoulderLogMassKg => IsCarryingShoulderLog ? Mathf.Clamp(ShoulderLogExactLengthM * 16.0f, 18.0f, 68.0f) : 0f;
         private GameObject? _shoulderTimberLogProxyGo;
 
@@ -192,6 +193,7 @@ namespace Stratocraft.Character
         {
             IsCarryingShoulderLog = false;
             ShoulderLogExactLengthM = 2.4f;
+            ShoulderLogTenonEndMask = 0;
             if (_shoulderTimberLogProxyGo != null && _shoulderTimberLogProxyGo.activeSelf)
             {
                 _shoulderTimberLogProxyGo.SetActive(false);
@@ -2686,9 +2688,10 @@ namespace Stratocraft.Character
                                   Input.GetKeyDown(KeyCode.X);
             if (IsCarryingShoulderLog && dropLogPressed)
             {
-                collapseBridge?.SpawnDroppedTimberLogFromShoulder(playerTransform.position, playerTransform.forward, ShoulderLogMaterialId, sharedVoxelMat, ShoulderLogExactLengthM);
+                collapseBridge?.SpawnDroppedTimberLogFromShoulder(playerTransform.position, playerTransform.forward, ShoulderLogMaterialId, sharedVoxelMat, ShoulderLogExactLengthM, ShoulderLogTenonEndMask);
                 IsCarryingShoulderLog = false;
                 ShoulderLogExactLengthM = 2.4f;
+                ShoulderLogTenonEndMask = 0;
                 if (_shoulderTimberLogProxyGo != null) _shoulderTimberLogProxyGo.SetActive(false);
                 miningCtrl.LastFeedbackText = "🪵 OMUZDAKİ KÜTÜK YERE BIRAKILDI ([Q]/[X]): Aletler serbest!";
                 return;
@@ -2770,12 +2773,13 @@ namespace Stratocraft.Character
             {
                 Vector3 rayOrigin = playerCamera != null ? playerCamera.transform.position : playerTransform.position + Vector3.up * 1.5f;
                 Vector3 rayDir = playerCamera != null ? playerCamera.transform.forward : playerTransform.forward;
-                if (collapseBridge != null && collapseBridge.TryPickupBuckedTimberLogExact(rayOrigin, rayDir, 2.85f, out byte logMat, out float pickedExactLen, out float pickedDiam))
+                if (collapseBridge != null && collapseBridge.TryPickupBuckedTimberLogExactWithTenon(rayOrigin, rayDir, 2.85f, out byte logMat, out float pickedExactLen, out float pickedDiam, out byte pickedTenon))
                 {
                     IsCarryingShoulderLog = true;
                     ShoulderLogMaterialId = logMat;
                     ShoulderLogExactLengthM = pickedExactLen;
                     ShoulderLogDiameterM = pickedDiam;
+                    ShoulderLogTenonEndMask = pickedTenon;
                     HolsterMachine.RequestSheatheToEmptyHands();
                     ActiveHolsterSlot = 0;
                     InventoryUi.SelectHotbarSlot(-1);

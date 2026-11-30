@@ -1544,6 +1544,7 @@ namespace Stratocraft.Character
             public float CurrentDamage;
             public float VerticalVelocity;
             public bool IsBuckedTimberLog;
+            public byte TenonEndMask; // bit 1 = alt (-) uc yontulmus, bit 2 = ust (+) uc yontulmus, 3 = iki ucu hazir!
         }
 
         private static uint _nextRigidTimberPieceId = 1;
@@ -2977,6 +2978,268 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
+        /// Paket 2: Olcu Cubuguna ([M]) kaydedilmis tam hedef boya (savedLenM) gore yerdeki kutukte tam kesim bilgisi dondurur.
+        /// </summary>
+        public bool TryInspectExactCutOnFallenLog(
+            Vector3 rayOrigin,
+            Vector3 rayDirection,
+            float maxDistance,
+            float savedLenM,
+            out float totalLenM,
+            out float cutLenM,
+            out float remainderLenM,
+            out Vector3 cutRingWorldPos,
+            out Vector3 logAxisWorld,
+            out float diamM,
+            out string statusFeedback)
+        {
+            totalLenM = 0f;
+            cutLenM = savedLenM;
+            remainderLenM = 0f;
+            cutRingWorldPos = Vector3.zero;
+            logAxisWorld = Vector3.forward;
+            diamM = 0.42f;
+            statusFeedback = string.Empty;
+            if (_fallenTreeLogs.Count == 0 || savedLenM <= 0.50f) return false;
+
+            int bestIdx = -1;
+            Vector3 bestHit = Vector3.zero;
+            float bestDist = maxDistance;
+            Ray ray = new Ray(rayOrigin, rayDirection);
+            for (int i = _fallenTreeLogs.Count - 1; i >= 0; i--)
+            {
+                FallenTreeLogInstance log = _fallenTreeLogs[i];
+                if (log.LogObject == null || log.Collider == null) continue;
+                if (log.Collider.Raycast(ray, out RaycastHit hit, bestDist))
+                {
+                    bestDist = hit.distance;
+                    bestHit = hit.point;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx < 0) return false;
+
+            FallenTreeLogInstance target = _fallenTreeLogs[bestIdx];
+            Vector3 u = target.LogObject != null ? target.LogObject.transform.up.normalized : Vector3.forward;
+            Vector3 pCenter = target.LogObject != null ? target.LogObject.transform.position : bestHit;
+            totalLenM = target.ExactLengthMeters > 0.2f
+                ? target.ExactLengthMeters
+                : Mathf.Max(1.0f, target.RemainingSegments * Mathf.Max(0.5f, target.SegmentLengthMeters));
+            diamM = target.DiameterMeters > 0.1f ? target.DiameterMeters : 0.42f;
+            logAxisWorld = u;
+
+            if (totalLenM < savedLenM - 0.12f)
+            {
+                cutRingWorldPos = pCenter;
+                statusFeedback = $"⛔ Kütük kısa ({totalLenM:F2}m < Kayıtlı ölçü {savedLenM:F2}m)! Daha uzun bir kütüğe bak.";
+                return true;
+            }
+            if (Mathf.Abs(totalLenM - savedLenM) <= 0.12f)
+            {
+                cutRingWorldPos = pCenter;
+                statusFeedback = $"✅ TAM ÖLÇÜDE ({totalLenM:F2}m ≈ {savedLenM:F2}m) — Kesmeye gerek yok! Uçları yontup [E] ile götürebilirsin.";
+                return true;
+            }
+
+            bool fromTip = Vector3.Dot(bestHit - pCenter, u) >= 0f;
+            float distFromBase = fromTip ? (totalLenM - savedLenM) : savedLenM;
+            cutRingWorldPos = pCenter - u * (totalLenM * 0.5f) + u * distFromBase;
+            remainderLenM = Mathf.Max(0f, totalLenM - savedLenM);
+            statusFeedback = remainderLenM >= 0.85f
+                ? $"📏 HASSAS ÖLÇÜ KESİMİ: {savedLenM:F2}m parça + {remainderLenM:F2}m kullanılabilir artan parça | [Sol Tık] Tam Çizgiden Kes!"
+                : $"📏 HASSAS ÖLÇÜ KESİMİ: {savedLenM:F2}m tam parça (+küçük yonga odun) | [Sol Tık] Kes!";
+            return true;
+        }
+
+        /// <summary>
+        /// Paket 2: Yerdeki kutugu tam float boyda (sifir yuvarlama hatasiyla) kaydedilmis olcuye gore ikiye boler.
+        /// Dis uclardaki Zivana maskesini korur, yeni kesilen ic yuzeyleri sifirlar.
+        /// </summary>
+        public bool TryCutFallenTreeLogAtExactLength(
+            Vector3 rayOrigin,
+            Vector3 rayDirection,
+            float maxDistance,
+            float savedLenM,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if (_fallenTreeLogs.Count == 0 || savedLenM <= 0.50f) return false;
+
+            int bestIdx = -1;
+            Vector3 bestHit = Vector3.zero;
+            float bestDist = maxDistance;
+            Ray ray = new Ray(rayOrigin, rayDirection);
+            for (int i = _fallenTreeLogs.Count - 1; i >= 0; i--)
+            {
+                FallenTreeLogInstance log = _fallenTreeLogs[i];
+                if (log.LogObject == null || log.Collider == null) continue;
+                if (log.Collider.Raycast(ray, out RaycastHit hit, bestDist))
+                {
+                    bestDist = hit.distance;
+                    bestHit = hit.point;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx < 0) return false;
+
+            FallenTreeLogInstance target = _fallenTreeLogs[bestIdx];
+            Vector3 u = target.LogObject != null ? target.LogObject.transform.up.normalized : Vector3.forward;
+            Vector3 pCenter = target.LogObject != null ? target.LogObject.transform.position : bestHit;
+            float totalLenM = target.ExactLengthMeters > 0.2f
+                ? target.ExactLengthMeters
+                : Mathf.Max(1.0f, target.RemainingSegments * Mathf.Max(0.5f, target.SegmentLengthMeters));
+            float diamM = target.DiameterMeters > 0.1f ? target.DiameterMeters : 0.42f;
+            byte woodMat = target.WoodMaterialId != 0 ? target.WoodMaterialId : MaterialIdCatalog.OakWood;
+            byte oldMask = target.TenonEndMask;
+
+            if (totalLenM < savedLenM - 0.12f)
+            {
+                feedback = $"⛔ Kütük kısa ({totalLenM:F2}m < {savedLenM:F2}m)! Daha uzun bir kütük seç.";
+                return true;
+            }
+            if (Mathf.Abs(totalLenM - savedLenM) <= 0.12f)
+            {
+                feedback = $"✅ Kütük ({totalLenM:F2}m) zaten ölçüye tam uygun — kesime gerek yok!";
+                return true;
+            }
+
+            bool fromTip = Vector3.Dot(bestHit - pCenter, u) >= 0f;
+            float remLenM = totalLenM - savedLenM;
+            Vector3 pBase = pCenter - u * (totalLenM * 0.5f);
+            Vector3 pTip = pCenter + u * (totalLenM * 0.5f);
+
+            if (target.LogObject != null) UnityEngine.Object.Destroy(target.LogObject);
+            _fallenTreeLogs.RemoveAt(bestIdx);
+
+            const float sepHalf = 0.22f;
+            Vector3 axisXZ = new Vector3(u.x, 0f, u.z);
+            if (axisXZ.sqrMagnitude < 1e-4f) axisXZ = Vector3.forward;
+            axisXZ.Normalize();
+
+            if (remLenM < 0.85f)
+            {
+                byte trimmedMask = fromTip ? (byte)(oldMask & 1) : (byte)(oldMask & 2);
+                Vector3 keptPos = fromTip ? (pTip - u * (savedLenM * 0.5f)) : (pBase + u * (savedLenM * 0.5f));
+                SpawnExactLengthFallenLog(keptPos, axisXZ, woodMat, savedLenM, diamM, DefaultVoxelMaterial, trimmedMask);
+                if (MiningControllerForItemDrops != null)
+                {
+                    MiningControllerForItemDrops.SpawnDroppedWorldItem(
+                        bestHit + new Vector3(0f, 0.25f, 0f), woodMat, shape: 6, count: 1, DefaultVoxelMaterial, "Yonga Odun");
+                }
+                feedback = $"🪓 Tam ölçüde budandı: {savedLenM:F2}m kütük hazır (+1 Yonga Odun)! Şimdi iki ucuna zıvana açabilirsin.";
+                return true;
+            }
+
+            if (fromTip)
+            {
+                Vector3 baseCenter = pBase + u * (remLenM * 0.5f) - u * sepHalf;
+                Vector3 tipCenter = pTip - u * (savedLenM * 0.5f) + u * sepHalf;
+                SpawnExactLengthFallenLog(baseCenter, axisXZ, woodMat, remLenM, diamM, DefaultVoxelMaterial, (byte)(oldMask & 1));
+                SpawnExactLengthFallenLog(tipCenter, axisXZ, woodMat, savedLenM, diamM, DefaultVoxelMaterial, (byte)(oldMask & 2));
+            }
+            else
+            {
+                Vector3 baseCenter = pBase + u * (savedLenM * 0.5f) - u * sepHalf;
+                Vector3 tipCenter = pTip - u * (remLenM * 0.5f) + u * sepHalf;
+                SpawnExactLengthFallenLog(baseCenter, axisXZ, woodMat, savedLenM, diamM, DefaultVoxelMaterial, (byte)(oldMask & 1));
+                SpawnExactLengthFallenLog(tipCenter, axisXZ, woodMat, remLenM, diamM, DefaultVoxelMaterial, (byte)(oldMask & 2));
+            }
+
+            feedback = $"🪓 TAM ÖLÇÜDE KESİLDİ: {savedLenM:F2}m (hedef parça) + {remLenM:F2}m (artan parça)! Şimdi [2] Balta Kip 3/4 ile uçları yont.";
+            return true;
+        }
+
+        /// <summary>
+        /// Adim 3 — Yerdeki devrik agac ve boylanmis kutukler icinden gereken minimum boya (minRequiredLenM) yetecek en uygun kutugu bulur.
+        /// Bulunan kutugun etrafina parlak 3B isik cercevesi cizilmesi icin kullanilir (0-GC).
+        /// </summary>
+        public bool TryFindBestFallenLogForTargetLength(
+            Vector3 searchCenter,
+            float searchRadius,
+            float minRequiredLenM,
+            out Vector3 logCenter,
+            out Vector3 logAxis,
+            out float logLenM,
+            out float logDiamM,
+            out byte tenonMask)
+        {
+            logCenter = Vector3.zero;
+            logAxis = Vector3.forward;
+            logLenM = 0f;
+            logDiamM = 0.42f;
+            tenonMask = 0;
+            if (_fallenTreeLogs.Count == 0 || minRequiredLenM <= 0.4f) return false;
+
+            float radSq = searchRadius * searchRadius;
+            int bestIdx = -1;
+            float bestScore = float.MaxValue;
+
+            for (int i = 0; i < _fallenTreeLogs.Count; i++)
+            {
+                FallenTreeLogInstance log = _fallenTreeLogs[i];
+                if (log.LogObject == null) continue;
+                float effLen = log.ExactLengthMeters > 0.2f
+                    ? log.ExactLengthMeters
+                    : Mathf.Max(1.0f, log.RemainingSegments * Mathf.Max(0.5f, log.SegmentLengthMeters));
+                if (effLen + 0.08f < minRequiredLenM) continue;
+
+                Vector3 c = log.LogObject.transform.position;
+                float dSq = (c - searchCenter).sqrMagnitude;
+                if (dSq > radSq) continue;
+
+                // Tam boya en yakin olan ve oyuncuya makul yakinliktaki kutuge oncelik ver!
+                float lenDiff = Mathf.Abs(effLen - minRequiredLenM);
+                float score = lenDiff * 3.0f + Mathf.Sqrt(dSq) * 0.35f;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx < 0) return false;
+            FallenTreeLogInstance chosen = _fallenTreeLogs[bestIdx];
+            logCenter = chosen.LogObject!.transform.position;
+            logAxis = chosen.LogObject.transform.up.normalized;
+            logLenM = chosen.ExactLengthMeters > 0.2f
+                ? chosen.ExactLengthMeters
+                : Mathf.Max(1.0f, chosen.RemainingSegments * Mathf.Max(0.5f, chosen.SegmentLengthMeters));
+            logDiamM = chosen.DiameterMeters > 0.1f ? chosen.DiameterMeters : 0.42f;
+            tenonMask = chosen.TenonEndMask;
+            return true;
+        }
+
+        /// <summary>
+        /// Oyuncunun nisan aldigi yerdeki kutugun kesilecek ortasina mi yoksa zivana acilacak UC kismina mi baktigini algilar.
+        /// Otomatik Balta Kip Asistaninin Kip 1 (Kes) <-> Kip 3 (Zivana Dili Yont) arasinda kendiliginden gecmesini saglar!
+        /// </summary>
+        public bool IsAimingNearFallenLogEndForAutoTenon(
+            Vector3 rayOrigin,
+            Vector3 rayDirection,
+            float maxDist,
+            out bool needsTenon)
+        {
+            needsTenon = false;
+            if (!TryInspectAimedFallenLogTenonEnd(rayOrigin, rayDirection, maxDist, out int idx, out _, out byte mask, out float lenM, out _, out _))
+                return false;
+
+            if ((mask & 3) == 3 || lenM > 9.5f) return false;
+
+            FallenTreeLogInstance log = _fallenTreeLogs[idx];
+            if (log.LogObject == null || log.Collider == null) return false;
+            if (!log.Collider.Raycast(new Ray(rayOrigin, rayDirection), out RaycastHit hit, maxDist)) return false;
+
+            Vector3 axis = log.LogObject.transform.up.normalized;
+            float alongAbs = Mathf.Abs(Vector3.Dot(hit.point - log.LogObject.transform.position, axis));
+            if (alongAbs >= Mathf.Max(0.25f, lenM * 0.5f - 0.58f))
+            {
+                needsTenon = true;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
         /// Yerde yatan boylanmis bir Agir Kutuk (<= 4.2m) arar; oyuncu bakip [E] bastiginda omuza alinmak uzere nesneyi kaldirir.
         /// </summary>
         public bool TryPickupBuckedTimberLog(
@@ -2993,10 +3256,21 @@ namespace Stratocraft.Character
             out byte woodMat,
             out float exactLengthM,
             out float diameterM)
+            => TryPickupBuckedTimberLogExactWithTenon(rayOrigin, rayDirection, maxDistance, out woodMat, out exactLengthM, out diameterM, out _);
+
+        public bool TryPickupBuckedTimberLogExactWithTenon(
+            Vector3 rayOrigin,
+            Vector3 rayDirection,
+            float maxDistance,
+            out byte woodMat,
+            out float exactLengthM,
+            out float diameterM,
+            out byte tenonEndMask)
         {
             woodMat = MaterialIdCatalog.Air;
             exactLengthM = 2.0f;
             diameterM = 0.42f;
+            tenonEndMask = 0;
             if (_fallenTreeLogs.Count == 0) return false;
 
             int bestIdx = -1;
@@ -3034,11 +3308,96 @@ namespace Stratocraft.Character
                 ? target.ExactLengthMeters
                 : Mathf.Clamp(target.RemainingSegments * Mathf.Max(0.5f, target.SegmentLengthMeters), 1.0f, 4.25f);
             diameterM = target.DiameterMeters > 0.1f ? target.DiameterMeters : 0.42f;
+            tenonEndMask = target.TenonEndMask;
             if (target.LogObject != null)
             {
                 UnityEngine.Object.Destroy(target.LogObject);
             }
             _fallenTreeLogs.RemoveAt(bestIdx);
+            return true;
+        }
+
+        public byte GetFallenTreeLogTenonMask(int index)
+            => (uint)index < (uint)_fallenTreeLogs.Count ? _fallenTreeLogs[index].TenonEndMask : (byte)0;
+
+        public bool TryInspectAimedFallenLogTenonEnd(
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            float maxRange,
+            out int logIdx,
+            out byte targetEndBit,
+            out byte currentMask,
+            out float totalLenM,
+            out Vector3 endPreviewWorldPos,
+            out Vector3 logAxisWorld)
+        {
+            logIdx = -1;
+            targetEndBit = 1;
+            currentMask = 0;
+            totalLenM = 0f;
+            endPreviewWorldPos = Vector3.zero;
+            logAxisWorld = Vector3.forward;
+            if (_fallenTreeLogs.Count == 0) return false;
+
+            int bestIdx = -1;
+            Vector3 bestHit = Vector3.zero;
+            float bestDist = maxRange;
+            Ray ray = new Ray(rayOrigin, rayDir);
+
+            for (int i = _fallenTreeLogs.Count - 1; i >= 0; i--)
+            {
+                FallenTreeLogInstance log = _fallenTreeLogs[i];
+                if (log.LogObject == null || log.Collider == null) continue;
+                if (log.Collider.Raycast(ray, out RaycastHit hit, bestDist))
+                {
+                    bestDist = hit.distance;
+                    bestHit = hit.point;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx < 0) return false;
+
+            FallenTreeLogInstance chosen = _fallenTreeLogs[bestIdx];
+            logIdx = bestIdx;
+            currentMask = chosen.TenonEndMask;
+            totalLenM = chosen.ExactLengthMeters > 0.2f
+                ? chosen.ExactLengthMeters
+                : Mathf.Max(1.0f, chosen.RemainingSegments * Mathf.Max(0.5f, chosen.SegmentLengthMeters));
+            logAxisWorld = chosen.LogObject != null ? chosen.LogObject.transform.up.normalized : Vector3.forward;
+            Vector3 center = chosen.LogObject != null ? chosen.LogObject.transform.position : bestHit;
+            float along = Vector3.Dot(bestHit - center, logAxisWorld);
+
+            byte aimedBit = along >= 0f ? (byte)2 : (byte)1;
+            byte otherBit = aimedBit == 1 ? (byte)2 : (byte)1;
+            targetEndBit = (currentMask & aimedBit) == 0 ? aimedBit : ((currentMask & otherBit) == 0 ? otherBit : aimedBit);
+
+            float sign = targetEndBit == 2 ? 1f : -1f;
+            endPreviewWorldPos = center + logAxisWorld * (sign * Mathf.Max(0.15f, totalLenM * 0.5f - 0.12f));
+            return true;
+        }
+
+        public bool TryCarveAimedFallenLogTenonEnd(Vector3 rayOrigin, Vector3 rayDir, float maxRange, out string feedback)
+        {
+            feedback = string.Empty;
+            if (!TryInspectAimedFallenLogTenonEnd(rayOrigin, rayDir, maxRange, out int idx, out byte endBit, out byte prevMask, out float lenM, out _, out _))
+            {
+                return false;
+            }
+
+            FallenTreeLogInstance log = _fallenTreeLogs[idx];
+            if ((prevMask & 3) == 3)
+            {
+                feedback = $"✅ Bu kütüğün ({lenM:F2}m) her 2 ucu zaten Zıvana Dili olarak yontulmuş (2/2)! El Arabası/Omuz ile [E] alıp direğe sürebilirsin.";
+                return true;
+            }
+
+            log.TenonEndMask = (byte)(prevMask | endBit);
+            RebuildFallenLogVisualMesh(log);
+            int carvedCount = (log.TenonEndMask & 1) + ((log.TenonEndMask >> 1) & 1);
+            feedback = carvedCount >= 2
+                ? $"🪓 Zıvana Dili 2/2 yontuldu ({lenM:F2}m)! Artık iki ucu da oluklara girmeye TAM HAZIR — [E] ile al ve direklere sür!"
+                : $"🪓 Zıvana Dili 1/2 yontuldu ({lenM:F2}m) — Şimdi diğer uca bakıp 1 kez daha Sol Tık yap (2/2)!";
             return true;
         }
 
@@ -3063,7 +3422,9 @@ namespace Stratocraft.Character
             out int segments,
             out float exactLengthM,
             out float diameterM,
-            out uint pieceId)
+            out uint pieceId,
+            Vector3? aimOrigin = null,
+            Vector3? aimDir = null)
         {
             foundIndex = -1;
             woodMat = MaterialIdCatalog.Air;
@@ -3072,26 +3433,68 @@ namespace Stratocraft.Character
             diameterM = 0.40f;
             pieceId = 0;
 
+            bool hasAim = aimOrigin.HasValue && aimDir.HasValue && aimDir.Value.sqrMagnitude > 1e-4f;
+            Vector3 rayOrig = hasAim ? aimOrigin!.Value : Vector3.zero;
+            Vector3 rayDirNorm = hasAim ? aimDir!.Value.normalized : Vector3.forward;
+
             int bestIdx = -1;
             float bestScore = float.MaxValue;
+            float bestAimedPerp = float.MaxValue;
             float maxDistSq = maxSearchRadius * maxSearchRadius;
             for (int i = _fallenTreeLogs.Count - 1; i >= 0; i--)
             {
                 FallenTreeLogInstance log = _fallenTreeLogs[i];
                 if (log.LogObject == null) continue;
-                float dSq = (log.LogObject.transform.position - cartPosition).sqrMagnitude;
+                Transform logTr = log.LogObject.transform;
+                Vector3 logCenter = logTr.position;
+                float dSq = (logCenter - cartPosition).sqrMagnitude;
                 if (dSq > maxDistSq) continue;
 
                 float candLen = log.ExactLengthMeters > 0.2f
                     ? log.ExactLengthMeters
                     : (log.RemainingSegments * Mathf.Max(0.5f, log.SegmentLengthMeters));
-                // El arabasi omza sigmayan (> 3.2m) tam boy kutukler icindir; yaninda kisa kesim artigi olsa bile uzun kutuge oncelik ver!
                 float dist = Mathf.Sqrt(dSq);
-                float score = dist - (candLen >= 3.2f ? 3.4f : 0f);
-                if (score < bestScore)
+
+                if (hasAim)
                 {
-                    bestScore = score;
-                    bestIdx = i;
+                    // Kutugun uzun ekseni boyunca en yakin noktayi olc (uzun 8.5m kutuklerde uca bakarken bile tam secilir!)
+                    Vector3 axis = logTr.up;
+                    if (axis.sqrMagnitude < 1e-4f) axis = Vector3.forward;
+                    else axis.Normalize();
+                    float halfSeg = candLen * 0.5f;
+
+                    float minPerp = float.MaxValue;
+                    bool anyInFront = false;
+                    for (int s = -2; s <= 2; s++)
+                    {
+                        Vector3 samplePt = logCenter + axis * (halfSeg * (s * 0.5f));
+                        float proj = Vector3.Dot(samplePt - rayOrig, rayDirNorm);
+                        if (proj <= 0.1f) continue;
+                        anyInFront = true;
+                        Vector3 onRay = rayOrig + rayDirNorm * proj;
+                        float perp = Vector3.Distance(onRay, samplePt);
+                        if (perp < minPerp) minPerp = perp;
+                    }
+                    if (!anyInFront) continue;
+
+                    bool underCrosshair = minPerp <= 1.25f;
+                    float score = (underCrosshair ? -100f : 0f) + minPerp * 3.0f + dist * 0.35f - (candLen >= 3.2f ? 0.4f : 0f);
+                    if (score < bestScore || (underCrosshair && bestAimedPerp > 1.25f && minPerp < bestAimedPerp))
+                    {
+                        bestScore = score;
+                        bestAimedPerp = minPerp;
+                        bestIdx = i;
+                    }
+                }
+                else
+                {
+                    // Nisan verilmediyse: el arabasi omza sigmayan (> 3.2m) tam boy kutuklere oncelik verir
+                    float score = dist - (candLen >= 3.2f ? 3.4f : 0f);
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestIdx = i;
+                    }
                 }
             }
 
@@ -3149,7 +3552,8 @@ namespace Stratocraft.Character
             byte woodMat,
             float exactLengthM,
             float diameterM = 0.42f,
-            Material? sharedMat = null)
+            Material? sharedMat = null,
+            byte tenonEndMask = 0)
         {
             if (sharedMat != null) DefaultVoxelMaterial = sharedMat;
             Vector3 dir = new Vector3(forwardDirXZ.x, 0f, forwardDirXZ.z);
@@ -3159,13 +3563,13 @@ namespace Stratocraft.Character
             float clampedLen = Mathf.Clamp(exactLengthM, 0.85f, 18.0f);
             int segs = Mathf.Clamp(Mathf.RoundToInt(clampedLen), 1, 18);
             Quaternion rot = Quaternion.FromToRotation(Vector3.up, dir);
-            SpawnPartialFallenTreeLog(dropCenter, rot, woodMat, segs, dir, clampedLen, diameterM);
+            SpawnPartialFallenTreeLog(dropCenter, rot, woodMat, segs, dir, clampedLen, diameterM, tenonEndMask);
         }
 
         /// <summary>
         /// Oyuncu omuzundaki Agir Kutugu [E], [G] veya [X] ile onune yere birakir.
         /// </summary>
-        public void SpawnDroppedTimberLogFromShoulder(Vector3 playerPos, Vector3 playerForward, byte woodMat, Material? sharedMat = null, float exactLengthM = 2.0f)
+        public void SpawnDroppedTimberLogFromShoulder(Vector3 playerPos, Vector3 playerForward, byte woodMat, Material? sharedMat = null, float exactLengthM = 2.0f, byte tenonEndMask = 0)
         {
             Vector3 fwdXZ = new Vector3(playerForward.x, 0f, playerForward.z);
             if (fwdXZ.sqrMagnitude < 0.01f) fwdXZ = Vector3.forward;
@@ -3174,15 +3578,15 @@ namespace Stratocraft.Character
             Vector3 spawnPos = playerPos + fwdXZ * 1.25f + new Vector3(0f, 0.45f, 0f);
             if (exactLengthM > 2.35f)
             {
-                SpawnExactLengthFallenLog(spawnPos, fwdXZ, woodMat, exactLengthM, 0.42f, sharedMat);
+                SpawnExactLengthFallenLog(spawnPos, fwdXZ, woodMat, exactLengthM, 0.42f, sharedMat, tenonEndMask);
             }
             else
             {
-                SpawnBuckedTimberLog(spawnPos, woodMat, fwdXZ, sharedMat);
+                SpawnExactLengthFallenLog(spawnPos, fwdXZ, woodMat, Mathf.Clamp(exactLengthM, 1.0f, 2.35f), 0.42f, sharedMat, tenonEndMask);
             }
         }
 
-        private void SpawnPartialFallenTreeLog(Vector3 centerPos, Quaternion rot, byte woodMat, int segments, Vector3 trunkDir, float exactLengthOverride = 0f, float diameterM = 0.42f)
+        private void SpawnPartialFallenTreeLog(Vector3 centerPos, Quaternion rot, byte woodMat, int segments, Vector3 trunkDir, float exactLengthOverride = 0f, float diameterM = 0.42f, byte tenonEndMask = 0)
         {
             if (woodMat == MaterialIdCatalog.Air) woodMat = MaterialIdCatalog.OakWood;
             if (_fallenTreeLogs.Count >= 64)
@@ -3198,18 +3602,7 @@ namespace Stratocraft.Character
             float realExactLen = exactLengthOverride > 0.2f ? exactLengthOverride : safeSegs * 1.0f;
 
             _proxyTris.Clear();
-            for (int s = 0; s < safeSegs; s++)
-            {
-                float offsetY = (s - (safeSegs - 1) * 0.5f);
-                HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
-                    new System.Numerics.Vector3(-0.5f, offsetY - 0.5f, -0.5f),
-                    woodMat,
-                    ArchitecturalShapeCatalog.OctagonalColumn,
-                    0,
-                    1,
-                    _proxyTris,
-                    extendFoundationSkirt: false);
-            }
+            BuildFallenLogVisualTris(_proxyTris, safeSegs, woodMat, tenonEndMask);
 
             Mesh logMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_proxyTris, $"Mesh_PartialTreeLog_{Time.frameCount}");
             GameObject logGo = new GameObject($"FallenTreeLog_{woodMat}_{Time.frameCount}");
@@ -3241,10 +3634,77 @@ namespace Stratocraft.Character
                 SegmentLengthMeters = realExactLen / safeSegs,
                 ExactLengthMeters = realExactLen,
                 IsBuckedTimberLog = realExactLen <= 2.35f,
+                TenonEndMask = tenonEndMask,
                 TrunkDirection = trunkDir,
                 CurrentDamage = 0f,
                 VerticalVelocity = 0f
             });
+        }
+
+        private void RebuildFallenLogVisualMesh(FallenTreeLogInstance log)
+        {
+            if (log.LogObject == null) return;
+            int safeSegs = Mathf.Max(1, log.RemainingSegments);
+            _proxyTris.Clear();
+            BuildFallenLogVisualTris(_proxyTris, safeSegs, log.WoodMaterialId != 0 ? log.WoodMaterialId : MaterialIdCatalog.OakWood, log.TenonEndMask);
+            Mesh newMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_proxyTris, $"Mesh_TenonLog_{Time.frameCount}");
+            var mf = log.LogObject.GetComponent<MeshFilter>();
+            if (mf != null)
+            {
+                if (mf.sharedMesh != null) UnityEngine.Object.Destroy(mf.sharedMesh);
+                mf.sharedMesh = newMesh;
+            }
+        }
+
+        private static void BuildFallenLogVisualTris(List<FacetedVoxelTriangle> dst, int safeSegs, byte woodMat, byte tenonEndMask)
+        {
+            for (int s = 0; s < safeSegs; s++)
+            {
+                float offsetY = (s - (safeSegs - 1) * 0.5f);
+                HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
+                    new System.Numerics.Vector3(-0.5f, offsetY - 0.5f, -0.5f),
+                    woodMat,
+                    ArchitecturalShapeCatalog.OctagonalColumn,
+                    0,
+                    1,
+                    dst,
+                    extendFoundationSkirt: false);
+            }
+
+            // Yontulan uclarda gorsel acik renkli 3B zivana dili cikar (WoodPlank yontulmus odun rengi)
+            float halfTotalY = safeSegs * 0.5f;
+            if ((tenonEndMask & 1) != 0)
+            {
+                EmitScaledTenonBox(dst, new System.Numerics.Vector3(-0.14f, -halfTotalY - 0.16f, -0.14f), new System.Numerics.Vector3(0.14f, -halfTotalY + 0.02f, 0.14f), MaterialIdCatalog.WoodPlank);
+            }
+            if ((tenonEndMask & 2) != 0)
+            {
+                EmitScaledTenonBox(dst, new System.Numerics.Vector3(-0.14f, halfTotalY - 0.02f, -0.14f), new System.Numerics.Vector3(0.14f, halfTotalY + 0.16f, 0.14f), MaterialIdCatalog.WoodPlank);
+            }
+        }
+
+        private static void EmitScaledTenonBox(List<FacetedVoxelTriangle> dst, System.Numerics.Vector3 bMin, System.Numerics.Vector3 bMax, byte mat)
+        {
+            var v000 = new System.Numerics.Vector3(bMin.X, bMin.Y, bMin.Z);
+            var v100 = new System.Numerics.Vector3(bMax.X, bMin.Y, bMin.Z);
+            var v110 = new System.Numerics.Vector3(bMax.X, bMax.Y, bMin.Z);
+            var v010 = new System.Numerics.Vector3(bMin.X, bMax.Y, bMin.Z);
+            var v001 = new System.Numerics.Vector3(bMin.X, bMin.Y, bMax.Z);
+            var v101 = new System.Numerics.Vector3(bMax.X, bMin.Y, bMax.Z);
+            var v111 = new System.Numerics.Vector3(bMax.X, bMax.Y, bMax.Z);
+            var v011 = new System.Numerics.Vector3(bMin.X, bMax.Y, bMax.Z);
+
+            void Quad(System.Numerics.Vector3 a, System.Numerics.Vector3 b, System.Numerics.Vector3 c, System.Numerics.Vector3 d, System.Numerics.Vector3 n)
+            {
+                dst.Add(new FacetedVoxelTriangle { V0 = a, V1 = b, V2 = c, Normal = n, MaterialId = mat });
+                dst.Add(new FacetedVoxelTriangle { V0 = a, V1 = c, V2 = d, Normal = n, MaterialId = mat });
+            }
+            Quad(v001, v101, v111, v011, System.Numerics.Vector3.UnitZ);
+            Quad(v100, v000, v010, v110, -System.Numerics.Vector3.UnitZ);
+            Quad(v000, v001, v011, v010, -System.Numerics.Vector3.UnitX);
+            Quad(v101, v100, v110, v111, System.Numerics.Vector3.UnitX);
+            Quad(v011, v111, v110, v010, System.Numerics.Vector3.UnitY);
+            Quad(v000, v100, v101, v001, -System.Numerics.Vector3.UnitY);
         }
 
         private void RebuildLogMeshAndCollider(FallenTreeLogInstance log, int newSegments)

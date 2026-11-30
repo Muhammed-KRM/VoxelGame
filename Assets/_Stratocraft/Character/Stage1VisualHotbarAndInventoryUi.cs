@@ -1972,6 +1972,13 @@ namespace Stratocraft.Character
                 ClothCenterCraftOutput.IronAxe => new VisualInventorySlot { Kind = InventoryItemKind.ToolAxe, SubId = 0, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.IronHammer => new VisualInventorySlot { Kind = InventoryItemKind.ToolStoneHammer, SubId = 0, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.IronSword => new VisualInventorySlot { Kind = InventoryItemKind.WeaponSword, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.StoneShovel => new VisualInventorySlot { Kind = InventoryItemKind.ToolShovel, SubId = 1, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WattleWallPanel => new VisualInventorySlot { Kind = InventoryItemKind.WattlePanel, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.ThatchRoofBundle => new VisualInventorySlot { Kind = InventoryItemKind.ThatchBundle, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.PrimitiveWattleDoor => new VisualInventorySlot { Kind = InventoryItemKind.DoorKit, SubId = 3, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.PrimitiveWindowShutter => new VisualInventorySlot { Kind = InventoryItemKind.WindowKit, SubId = 2, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.LeafBedroll => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 2, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.SawhorseKit => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 1, Count = 1, Durability01 = 1f },
                 _ => default
             };
             if (!slot.IsEmpty)
@@ -2143,6 +2150,7 @@ namespace Stratocraft.Character
             ConsumeCenterKindCount(InventoryItemKind.ClayLump, ActiveCenterCraftEval.ConsumeClayLump);
             ConsumeCenterKindCount(InventoryItemKind.SandPile, ActiveCenterCraftEval.ConsumeSandPile);
             ConsumeCenterKindCount(InventoryItemKind.WroughtIronBar, ActiveCenterCraftEval.ConsumeWroughtIronBar);
+            ConsumeCenterKindCount(InventoryItemKind.RoughStoneChunk, ActiveCenterCraftEval.ConsumeRoughStone);
 
             RefreshCenterCraftEvaluation();
             PushUiCountsToCrystalStorage(miningCtrl);
@@ -3357,12 +3365,20 @@ namespace Stratocraft.Character
             InventoryItemKind.RopeAndPulley => "Makara",
             InventoryItemKind.ModularScaffoldingKit => "İskele",
             InventoryItemKind.PulleyCraneKit => "Vinç",
-            InventoryItemKind.DoorKit => slot.SubId == 2 ? "KaleKp" : (slot.SubId == 1 ? "SrgKapı" : "EvKapı"),
-            InventoryItemKind.WindowKit => slot.SubId == 1 ? "CamPnc" : "KepPnc",
+            InventoryItemKind.DoorKit => slot.SubId == 3 ? "ÖrgüKp" : (slot.SubId == 2 ? "KaleKp" : (slot.SubId == 1 ? "SrgKapı" : "EvKapı")),
+            InventoryItemKind.WindowKit => slot.SubId == 2 ? "DalKep" : (slot.SubId == 1 ? "CamPnc" : "KepPnc"),
             InventoryItemKind.StairKit => slot.SubId == 2 ? "SrmMrd" : (slot.SubId == 1 ? "L-Mrdvn" : "DüzMrd"),
             InventoryItemKind.FireplaceChimneyKit => "Şömine",
-            InventoryItemKind.InteriorFurnitureKit => "Mobilya",
-            InventoryItemKind.ToolShovel => "Kürek",
+            InventoryItemKind.InteriorFurnitureKit => slot.SubId switch
+            {
+                1 => "Bıçkı",
+                2 => "Döşek",
+                3 => "Sandık",
+                4 => "Masa",
+                5 => "Yatak",
+                _ => "Mobilya"
+            },
+            InventoryItemKind.ToolShovel => slot.SubId == 1 ? "TaşKrk" : "Kürek",
             InventoryItemKind.ToolEarthTamper => "Tokmak",
             InventoryItemKind.ToolPlumbAndLevel => "Şakul",
             InventoryItemKind.WoodenStake => "Kazık",
@@ -4164,11 +4180,15 @@ namespace Stratocraft.Character
             {
                 1 => "Sürgülü Ahır / Atölye Kapısı Kiti (0 Süpürme Alanı)",
                 2 => "Çift Kanatlı Kale / Saray Kapısı Kiti (2.4 m Geçit + Travers Sürgü)",
+                3 => "İlkel Örgü Dal Kapı (0 Metal, Bez Örtüde Üretilir)",
                 _ => "Menteşeli Ev Kapısı & İç Sürgü Kiti ([E] Aç/Kapa, [Shift+E] Kilitle)"
             },
-            InventoryItemKind.WindowKit => slot.SubId == 1
-                ? "Kurşunlu Camlı Pencere Kiti (%88 Işık, %100 Rüzgâr Yalıtımı)"
-                : "Ahşap Kepenkli Pencere Kiti (Açıkken Ok/Görüş Geçirir, Kapsülü Tutar)",
+            InventoryItemKind.WindowKit => slot.SubId switch
+            {
+                1 => "Kurşunlu Camlı Pencere Kiti (%88 Işık, %100 Rüzgâr Yalıtımı)",
+                2 => "İlkel Dal & Yaprak Pencere Kepengi (0 Metal, Bez Örtüde Üretilir)",
+                _ => "Ahşap Kepenkli Pencere Kiti (Açıkken Ok/Görüş Geçirir, Kapsülü Tutar)"
+            },
             InventoryItemKind.StairKit => slot.SubId switch
             {
                 1 => "L-Dönüşlü Sahanlıklı Merdiven Kiti (2×2m Kompakt Kat Çıkışı)",
@@ -4176,7 +4196,15 @@ namespace Stratocraft.Character
                 _ => "Düz Ahşap Merdiven & Tırabzan Kiti (Zıplamadan 2. Kat Çıkışı)"
             },
             InventoryItemKind.FireplaceChimneyKit => "Taş/Tuğla Şömine Ocağı & Baca Şaftı Kiti (Yanmaz Taban + %100 Çekiş)",
-            InventoryItemKind.InteriorFurnitureKit => "İç Mekân Mobilya Kiti (Masa, Bank, Sandık, Raf & Meşale Askısı)",
+            InventoryItemKind.InteriorFurnitureKit => slot.SubId switch
+            {
+                1 => "Marangoz Bıçkı Sehpası Kiti (Yere Kur -> Kalas, Kapı, Merdiven, Mobilya Biç)",
+                2 => "İlkel Yaprak Döşek (0 Metal, Uyku & Dirilme Noktası)",
+                3 => "Ahşap Depolama Sandığı Kiti (16 Yuva)",
+                4 => "Ahşap Masa & Bank Kiti",
+                5 => "Yüksek Ahşap Yatak Kiti (Uyku & Dirilme Noktası)",
+                _ => "İç Mekân Mobilya Kiti (Masa, Bank, Sandık, Raf & Meşale Askısı)"
+            },
             InventoryItemKind.ToolShovel => slot.SubId == 1
                 ? "İlkel Taş Kürek (T1 — Temel Hendeği & Toprak/Kum/Çakıl Kazısı)"
                 : "Demir İnşaat Küreği (T2 — Hızlı Kireç İpi Temel Hendeği Kazısı)",

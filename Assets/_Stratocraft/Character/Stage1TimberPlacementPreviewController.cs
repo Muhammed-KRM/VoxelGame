@@ -28,7 +28,8 @@ namespace Stratocraft.Character
         StorageChest = 11,
         PlankCarpentry = 12,
         TableAndBench = 13,
-        WallTorchSconce = 14
+        WallTorchSconce = 14,
+        WattleWall = 15
     }
 
     /// <summary>
@@ -86,6 +87,396 @@ namespace Stratocraft.Character
         public Stage1RigidTimberBridge.AxeCarpentryToolMode ActiveAxeCarpentryMode => _axeCarpentryMode;
         public int ActiveAxeManualSectorOffset => _axeManualSectorOffset;
         public bool ActiveAxePairBothPosts => _axePairBothPosts;
+        public float SavedCarpentryCutLengthM { get; private set; }
+        public int RadialSuppressCombatUntilFrame { get; set; }
+        public int PlankCarpentryMode => _plankCarpentryMode;
+        public bool LogVerticalMode => _logVerticalMode;
+        public bool IsRadialWheelOpen { get; private set; }
+
+        private enum RadialWheelContext : byte
+        {
+            None = 0,
+            BlueprintDraw = 1,
+            AxeCarpentry = 2,
+            PlankCarpentry = 3,
+            RealLogOrientation = 4,
+            SawhorseRecipes = 5
+        }
+
+        private bool _vKeyPressedTracking;
+        private float _vKeyPressTime;
+        private RadialWheelContext _radialContext;
+        private int _hoveredRadialIndex = -1;
+        private GUIStyle? _radialCenterStyle;
+        private GUIStyle? _radialBtnStyle;
+        private GUIStyle? _radialBtnActiveStyle;
+
+        private static readonly GUIContent[] s_BpRadialLabels =
+        {
+            new("1. Duvar Çizgisi"),
+            new("2. Dikdörtgen Oda"),
+            new("3. Beşik Çatı"),
+            new("4. Kapı Boşluğu"),
+            new("5. Pencere Boşluğu"),
+            new("6. Tekli Destek Direk")
+        };
+        private static readonly GUIContent[] s_AxeRadialLabels =
+        {
+            new("✨ Akıllı Otomatik Kip"),
+            new("1. Ağaç & Kütük Kesim"),
+            new("2. Dikey Duvar Oluğu"),
+            new("3. Yan Kiriş & Zıvana"),
+            new("4. Yapı & Direk Budama")
+        };
+        private bool _axeAutoAssistEnabled = true;
+        private bool _hasManualMeasuredCut;
+        private Stage1RigidTimberBridge.AxeCarpentryToolMode _lastAutoSwitchedMode;
+        private GameObject? _guidedBeaconGo;
+        private GameObject? _guidedLogGlowGo;
+        private Material? _guidedGlowMat;
+        private float _lastBeaconLenM;
+        private float _lastBeaconThickM;
+        private float _lastLogGlowLenM;
+
+        public bool AxeAutoAssistEnabled => _axeAutoAssistEnabled;
+        public void SetAxeAutoAssist(bool enabled) => _axeAutoAssistEnabled = enabled;
+        private static readonly GUIContent[] s_PlankRadialLabels =
+        {
+            new("1. Kat Döşemesi (4 Kalas)"),
+            new("2. Kat Merdiveni (Kit)"),
+            new("3. Eğimli Çatı (4 Kalas)")
+        };
+        private static readonly GUIContent[] s_LogRadialLabels =
+        {
+            new("1. Dikey Ana Direk"),
+            new("2. Yatay Duvar / Kiriş")
+        };
+        private static readonly GUIContent[] s_SawhorseRadialLabels =
+        {
+            new("1. 4× Kalas Biç"),
+            new("2. Ev Kapısı Kiti"),
+            new("3. Pencere Kepengi Kiti"),
+            new("4. Kat Merdiveni Kiti"),
+            new("5. Ahşap Yatak Kiti"),
+            new("6. Ahşap Sandık Kiti")
+        };
+        private static readonly int[] s_SawhorseRecipeMap = { 0, 1, 2, 9, 3, 4 };
+
+        public void SetSavedCarpentryCutLength(float lenM) => SavedCarpentryCutLengthM = Mathf.Clamp(lenM, 0f, 18.0f);
+        public void ClearSavedCarpentryCutLength() => SavedCarpentryCutLengthM = 0f;
+
+        /// <summary>
+        /// Paket 1A — Baglama Duyarli [V] Basili Tutma Radyal Kip Carki (0-GC) + Kisa Bas-Cek Tek Adim Gecisi.
+        /// Basili tutma >= 0.16s oldugunda ekran ortasinda secim carki acar; birakildiginda veya tiklandiginda
+        /// secimi uygular ve 3 kare LMB/RMB kazma/savas korumasini aktiflestirir.
+        /// </summary>
+        public void StepRadialWheelKeyV(
+            bool menuOpen,
+            Transform playerTr,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            Stage1LogArchCartController logCartCtrl,
+            Stage1TimberSiteRigController siteRigCtrl,
+            Stage1TimberInteriorController interiorCtrl,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1TimberBlueprintPlannerController? blueprintPlanner)
+        {
+            if (blueprintPlanner != null)
+            {
+                blueprintPlanner.SuppressDirectKeyVTap = true;
+            }
+
+            if (menuOpen || miningCtrl.IsCrystalActive)
+            {
+                if (IsRadialWheelOpen) CloseRadialWheel(restoreLock: false);
+                _vKeyPressedTracking = false;
+                return;
+            }
+
+            RadialWheelContext liveCtx = ResolveRadialContext(playerTr, logCartCtrl, siteRigCtrl, interiorCtrl, holsterCtrl, blueprintPlanner);
+            bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+
+            if (Input.GetKeyDown(KeyCode.V) && liveCtx != RadialWheelContext.None)
+            {
+                _vKeyPressedTracking = true;
+                _vKeyPressTime = Time.unscaledTime;
+                _radialContext = liveCtx;
+                _hoveredRadialIndex = -1;
+            }
+
+            if (_vKeyPressedTracking)
+            {
+                if (_radialContext == RadialWheelContext.None)
+                {
+                    _vKeyPressedTracking = false;
+                    return;
+                }
+
+                if (IsRadialWheelOpen)
+                {
+                    if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
+                    {
+                        CloseRadialWheel(restoreLock: true);
+                        _vKeyPressedTracking = false;
+                        return;
+                    }
+                    if (Input.GetMouseButtonDown(0))
+                    {
+                        if (_hoveredRadialIndex >= 0)
+                        {
+                            ApplyRadialSelection(_radialContext, _hoveredRadialIndex, miningCtrl, interiorCtrl, playerTr, blueprintPlanner);
+                        }
+                        CloseRadialWheel(restoreLock: true);
+                        _vKeyPressedTracking = false;
+                        return;
+                    }
+                    if (Input.GetKeyUp(KeyCode.V) || !Input.GetKey(KeyCode.V))
+                    {
+                        if (_hoveredRadialIndex >= 0)
+                        {
+                            ApplyRadialSelection(_radialContext, _hoveredRadialIndex, miningCtrl, interiorCtrl, playerTr, blueprintPlanner);
+                        }
+                        CloseRadialWheel(restoreLock: true);
+                        _vKeyPressedTracking = false;
+                        return;
+                    }
+                    UpdateRadialHoverSelection();
+                    return;
+                }
+
+                if (Input.GetKey(KeyCode.V))
+                {
+                    if (Time.unscaledTime - _vKeyPressTime >= 0.16f)
+                    {
+                        IsRadialWheelOpen = true;
+                        _hoveredRadialIndex = -1;
+                        Cursor.lockState = CursorLockMode.None;
+                        Cursor.visible = true;
+                    }
+                    return;
+                }
+
+                // < 0.16s kisa bas-cek: tek adimli hizli kip gecisi!
+                _vKeyPressedTracking = false;
+                ApplyShortTapKeyV(_radialContext, shiftHeld, miningCtrl, interiorCtrl, playerTr, blueprintPlanner);
+            }
+        }
+
+        private RadialWheelContext ResolveRadialContext(
+            Transform playerTr,
+            Stage1LogArchCartController logCartCtrl,
+            Stage1TimberSiteRigController siteRigCtrl,
+            Stage1TimberInteriorController interiorCtrl,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1TimberBlueprintPlannerController? blueprintPlanner)
+        {
+            if (blueprintPlanner != null && blueprintPlanner.IsDrawingModeActive)
+                return RadialWheelContext.BlueprintDraw;
+
+            VisualInventorySlot activeSlot = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+            if (!activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ToolAxe)
+                return RadialWheelContext.AxeCarpentry;
+            if (!activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.TimberPlank)
+                return RadialWheelContext.PlankCarpentry;
+
+            bool hasRealLog = TryPeekAvailableRealLog(playerTr, logCartCtrl, holsterCtrl, siteRigCtrl, out int srcKind, out _, out _, out _, out _);
+            bool allowLog = activeSlot.IsEmpty || logCartCtrl.IsPullingCart || holsterCtrl.IsCarryingShoulderLog;
+            if (hasRealLog && allowLog && srcKind != 3)
+                return RadialWheelContext.RealLogOrientation;
+
+            if (interiorCtrl.HasNearbySawhorse(playerTr.position, 4.2f))
+                return RadialWheelContext.SawhorseRecipes;
+
+            return RadialWheelContext.None;
+        }
+
+        private GUIContent[] GetRadialContents(RadialWheelContext ctx) => ctx switch
+        {
+            RadialWheelContext.BlueprintDraw => s_BpRadialLabels,
+            RadialWheelContext.AxeCarpentry => s_AxeRadialLabels,
+            RadialWheelContext.PlankCarpentry => s_PlankRadialLabels,
+            RadialWheelContext.RealLogOrientation => s_LogRadialLabels,
+            RadialWheelContext.SawhorseRecipes => s_SawhorseRadialLabels,
+            _ => Array.Empty<GUIContent>()
+        };
+
+        private void UpdateRadialHoverSelection()
+        {
+            GUIContent[] items = GetRadialContents(_radialContext);
+            int n = items.Length;
+            if (n <= 0) { _hoveredRadialIndex = -1; return; }
+
+            float cx = Screen.width * 0.5f;
+            float cy = Screen.height * 0.5f;
+            Vector2 mGui = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
+            Vector2 delta = mGui - new Vector2(cx, cy);
+            if (delta.magnitude < 36f)
+            {
+                _hoveredRadialIndex = -1;
+                return;
+            }
+            float angle = Mathf.Atan2(delta.y, delta.x) + Mathf.PI * 0.5f;
+            if (angle < 0f) angle += Mathf.PI * 2f;
+            float sector = (Mathf.PI * 2f) / n;
+            _hoveredRadialIndex = Mathf.FloorToInt(((angle + sector * 0.5f) % (Mathf.PI * 2f)) / sector) % n;
+        }
+
+        private void ApplyShortTapKeyV(
+            RadialWheelContext ctx,
+            bool shiftHeld,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            Stage1TimberInteriorController interiorCtrl,
+            Transform playerTr,
+            Stage1TimberBlueprintPlannerController? blueprintPlanner)
+        {
+            switch (ctx)
+            {
+                case RadialWheelContext.BlueprintDraw:
+                    blueprintPlanner?.CycleActiveTool(shiftHeld, miningCtrl);
+                    break;
+                case RadialWheelContext.AxeCarpentry:
+                {
+                    _axeAutoAssistEnabled = false;
+                    int cur = (int)_axeCarpentryMode;
+                    int next = shiftHeld ? ((cur + 3) & 3) : ((cur + 1) & 3);
+                    _axeCarpentryMode = (Stage1RigidTimberBridge.AxeCarpentryToolMode)next;
+                    _axeManualSectorOffset = 0;
+                    miningCtrl.LastFeedbackText = $"{GetAxeModeTitle(_axeCarpentryMode)}  (Elle Kip | [V] Çarktan ✨ Otomatik Aç | [R] 45° Yön)";
+                    break;
+                }
+                case RadialWheelContext.PlankCarpentry:
+                    _plankCarpentryMode = (_plankCarpentryMode + 1) % 3;
+                    break;
+                case RadialWheelContext.RealLogOrientation:
+                    _logVerticalMode = !_logVerticalMode;
+                    break;
+                case RadialWheelContext.SawhorseRecipes:
+                {
+                    int curIdx = interiorCtrl.GetSawhorseSelectedRecipeNear(playerTr.position, 4.2f);
+                    interiorCtrl.SetSawhorseRecipeNear(playerTr.position, curIdx + (shiftHeld ? -1 : 1), out string msg, 4.2f);
+                    miningCtrl.LastFeedbackText = msg;
+                    break;
+                }
+            }
+        }
+
+        private void ApplyRadialSelection(
+            RadialWheelContext ctx,
+            int idx,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            Stage1TimberInteriorController interiorCtrl,
+            Transform playerTr,
+            Stage1TimberBlueprintPlannerController? blueprintPlanner)
+        {
+            switch (ctx)
+            {
+                case RadialWheelContext.BlueprintDraw:
+                    if (blueprintPlanner != null)
+                    {
+                        BlueprintDrawTool tool = idx switch
+                        {
+                            0 => BlueprintDrawTool.WallLine,
+                            1 => BlueprintDrawTool.RectangleRoom,
+                            2 => BlueprintDrawTool.GableRoofArea,
+                            3 => BlueprintDrawTool.DoorOrWindowCut,
+                            4 => BlueprintDrawTool.DoorOrWindowCut,
+                            _ => BlueprintDrawTool.SingleSupportPost
+                        };
+                        blueprintPlanner.OpenDrawingWithTool(tool, -1, windowCut: idx == 4, miningCtrl);
+                    }
+                    break;
+                case RadialWheelContext.AxeCarpentry:
+                    if (idx == 0)
+                    {
+                        _axeAutoAssistEnabled = true;
+                        miningCtrl.LastFeedbackText = "✨ AKILLI OTOMATİK BALTA AÇIK — Nişan aldığın yere göre kesim/oluk/zıvana/budama kendiliğinden seçilir!";
+                    }
+                    else
+                    {
+                        _axeAutoAssistEnabled = false;
+                        _axeCarpentryMode = (Stage1RigidTimberBridge.AxeCarpentryToolMode)Mathf.Clamp(idx - 1, 0, 3);
+                        _axeManualSectorOffset = 0;
+                        miningCtrl.LastFeedbackText = $"{GetAxeModeTitle(_axeCarpentryMode)} (Elle Kip)";
+                    }
+                    break;
+                case RadialWheelContext.PlankCarpentry:
+                    _plankCarpentryMode = Mathf.Clamp(idx, 0, 2);
+                    break;
+                case RadialWheelContext.RealLogOrientation:
+                    _logVerticalMode = idx == 0;
+                    break;
+                case RadialWheelContext.SawhorseRecipes:
+                    if (idx >= 0 && idx < s_SawhorseRecipeMap.Length)
+                    {
+                        interiorCtrl.SetSawhorseRecipeNear(playerTr.position, s_SawhorseRecipeMap[idx], out string msg, 4.2f);
+                        miningCtrl.LastFeedbackText = msg;
+                    }
+                    break;
+            }
+        }
+
+        private void CloseRadialWheel(bool restoreLock)
+        {
+            IsRadialWheelOpen = false;
+            _ignorePlaceUntilFrame = Time.frameCount + 3;
+            RadialSuppressCombatUntilFrame = Time.frameCount + 3;
+            if (restoreLock)
+            {
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+            }
+        }
+
+        public void DrawRadialWheelOnGui(float screenW, float screenH)
+        {
+            if (!IsRadialWheelOpen || _radialContext == RadialWheelContext.None) return;
+
+            GUIContent[] items = GetRadialContents(_radialContext);
+            int n = items.Length;
+            if (n <= 0) return;
+
+            if (_radialCenterStyle == null)
+            {
+                _radialCenterStyle = new GUIStyle(GUI.skin.box)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 12,
+                    fontStyle = FontStyle.Bold,
+                    normal = { textColor = new Color(0.98f, 0.90f, 0.68f, 1f) }
+                };
+                _radialBtnStyle = new GUIStyle(GUI.skin.box)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 12,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = true,
+                    normal = { textColor = Color.white }
+                };
+                _radialBtnActiveStyle = new GUIStyle(_radialBtnStyle)
+                {
+                    normal = { textColor = new Color(0.24f, 1.0f, 0.52f, 1f) }
+                };
+            }
+
+            float cx = screenW * 0.5f;
+            float cy = screenH * 0.5f;
+            float radius = n >= 5 ? 168f : 142f;
+            const float cardW = 148f;
+            const float cardH = 44f;
+
+            GUI.Box(new Rect(cx - 72f, cy - 22f, 144f, 44f), "⭕ KİP ÇARKI [V]\nBırak = Seç", _radialCenterStyle);
+
+            for (int i = 0; i < n; i++)
+            {
+                float theta = -Mathf.PI * 0.5f + (i * (Mathf.PI * 2f) / n);
+                float bx = cx + Mathf.Cos(theta) * radius - cardW * 0.5f;
+                float by = cy + Mathf.Sin(theta) * radius - cardH * 0.5f;
+                bool isSel = i == _hoveredRadialIndex;
+                Color prevBg = GUI.backgroundColor;
+                GUI.backgroundColor = isSel ? new Color(0.16f, 0.52f, 0.28f, 0.96f) : new Color(0.12f, 0.10f, 0.08f, 0.88f);
+                GUI.Box(new Rect(bx, by, cardW, cardH), items[i], isSel ? _radialBtnActiveStyle! : _radialBtnStyle!);
+                GUI.backgroundColor = prevBg;
+            }
+        }
 
         public void Dispose()
         {
@@ -98,6 +489,21 @@ namespace Stratocraft.Character
             {
                 UnityEngine.Object.Destroy(_axeCarpentryGhostGo);
                 _axeCarpentryGhostGo = null;
+            }
+            if (_guidedBeaconGo != null)
+            {
+                UnityEngine.Object.Destroy(_guidedBeaconGo);
+                _guidedBeaconGo = null;
+            }
+            if (_guidedLogGlowGo != null)
+            {
+                UnityEngine.Object.Destroy(_guidedLogGlowGo);
+                _guidedLogGlowGo = null;
+            }
+            if (_guidedGlowMat != null)
+            {
+                UnityEngine.Object.Destroy(_guidedGlowMat);
+                _guidedGlowMat = null;
             }
             for (int i = 0; i < _pinnedBlueprints.Count; i++)
             {
@@ -734,11 +1140,13 @@ namespace Stratocraft.Character
             out int sourceKind, // 1=Cart, 2=Shoulder, 3=HoistRig
             out float lengthM,
             out float diamM,
-            out byte woodMat)
+            out byte woodMat,
+            out byte tenonEndMask)
         {
             if (logCartCtrl.TryPeekBoundLog(out lengthM, out diamM, out woodMat))
             {
                 sourceKind = 1;
+                tenonEndMask = logCartCtrl.PeekBoundLogTenonEndMask();
                 return true;
             }
             if (holsterCtrl.IsCarryingShoulderLog)
@@ -747,17 +1155,20 @@ namespace Stratocraft.Character
                 lengthM = Mathf.Clamp(holsterCtrl.ShoulderLogExactLengthM, 1.0f, 5.0f);
                 diamM = Mathf.Clamp(holsterCtrl.ShoulderLogDiameterM, 0.36f, 0.56f);
                 woodMat = holsterCtrl.ShoulderLogMaterialId != 0 ? holsterCtrl.ShoulderLogMaterialId : MaterialIdCatalog.OakWood;
+                tenonEndMask = holsterCtrl.ShoulderLogTenonEndMask;
                 return true;
             }
             if (siteRigCtrl.TryPeekCompletedHoistLog(playerTr.position, 6.8f, out lengthM, out diamM, out woodMat))
             {
                 sourceKind = 3;
+                tenonEndMask = 3;
                 return true;
             }
             sourceKind = 0;
             lengthM = 0f;
             diamM = 0.42f;
             woodMat = MaterialIdCatalog.OakWood;
+            tenonEndMask = 0;
             return false;
         }
 
@@ -769,18 +1180,29 @@ namespace Stratocraft.Character
             Stage1TimberSiteRigController siteRigCtrl,
             out float lengthM,
             out float diamM,
-            out byte woodMat)
+            out byte woodMat,
+            out byte tenonEndMask)
         {
-            if (sourceKind == 1) return logCartCtrl.TryConsumeBoundLogForPlacement(out lengthM, out diamM, out woodMat);
+            tenonEndMask = 0;
+            if (sourceKind == 1)
+            {
+                tenonEndMask = logCartCtrl.PeekBoundLogTenonEndMask();
+                return logCartCtrl.TryConsumeBoundLogForPlacement(out lengthM, out diamM, out woodMat);
+            }
             if (sourceKind == 2 && holsterCtrl.IsCarryingShoulderLog)
             {
                 lengthM = Mathf.Clamp(holsterCtrl.ShoulderLogExactLengthM, 1.0f, 5.0f);
                 diamM = Mathf.Clamp(holsterCtrl.ShoulderLogDiameterM, 0.36f, 0.56f);
                 woodMat = holsterCtrl.ShoulderLogMaterialId != 0 ? holsterCtrl.ShoulderLogMaterialId : MaterialIdCatalog.OakWood;
+                tenonEndMask = holsterCtrl.ShoulderLogTenonEndMask;
                 holsterCtrl.ClearCarriedShoulderLog();
                 return true;
             }
-            if (sourceKind == 3) return siteRigCtrl.TryConsumeCompletedHoistLog(playerTr.position, 6.8f, out lengthM, out diamM, out woodMat);
+            if (sourceKind == 3)
+            {
+                tenonEndMask = 3;
+                return siteRigCtrl.TryConsumeCompletedHoistLog(playerTr.position, 6.8f, out lengthM, out diamM, out woodMat);
+            }
 
             lengthM = 0f;
             diamM = 0.42f;
@@ -815,24 +1237,56 @@ namespace Stratocraft.Character
             {
                 if (_ghostGo != null) _ghostGo.SetActive(false);
                 if (_axeCarpentryGhostGo != null) _axeCarpentryGhostGo.SetActive(false);
+                if (_guidedBeaconGo != null) _guidedBeaconGo.SetActive(false);
+                if (_guidedLogGlowGo != null) _guidedLogGlowGo.SetActive(false);
                 return false;
             }
+
+            // 3B Parlayan Insaat & Cati Hedefi + Yerdeki Uygun Kutuk Isik Rehberi (0-GC)
+            string guidedHudHint = string.Empty;
+            UpdateGuidedTargetAndLogGlow(playerTr, rigidTimberBridge, collapseBridge, blueprintPlanner, out Vector3? guidedBeamTargetPos, out guidedHudHint);
 
             // 3 Kaynakli Gercek Kutuk Kontrolu: 1) El Arabasi, 2) Omuzda Kutuk (<=4.25m), 3) Rampa/Vinc Tepe Askisi!
             bool hasRealLog = TryPeekAvailableRealLog(
                 playerTr, logCartCtrl, holsterCtrl, siteRigCtrl,
-                out int logSourceKind, out float availLogLen, out float availLogDiam, out byte availWoodMat);
+                out int logSourceKind, out float availLogLen, out float availLogDiam, out byte availWoodMat, out byte availLogTenonMask);
 
             VisualInventorySlot activeSlot = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
             bool holdingPlank = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.TimberPlank;
+            bool holdingStairKit = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.StairKit;
+            bool holdingThatch = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ThatchBundle;
+            bool holdingWattle = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.WattlePanel;
             bool holdingAxe = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ToolAxe;
             bool allowCartLogPreview = activeSlot.IsEmpty || logCartCtrl.IsPullingCart || holsterCtrl.IsCarryingShoulderLog;
+
+            TimberBuildPreviewKind heldAutoKind = TimberBuildPreviewKind.None;
+            if (!activeSlot.IsEmpty)
+            {
+                heldAutoKind = activeSlot.Kind switch
+                {
+                    InventoryItemKind.TimberPlank or InventoryItemKind.StairKit or InventoryItemKind.ThatchBundle => TimberBuildPreviewKind.PlankCarpentry,
+                    InventoryItemKind.WattlePanel => TimberBuildPreviewKind.WattleWall,
+                    InventoryItemKind.DoorKit => TimberBuildPreviewKind.HingedDoor,
+                    InventoryItemKind.WindowKit => TimberBuildPreviewKind.WindowShutter,
+                    InventoryItemKind.FireplaceChimneyKit => TimberBuildPreviewKind.StoneFireplace,
+                    InventoryItemKind.InteriorFurnitureKit => activeSlot.SubId switch
+                    {
+                        1 => TimberBuildPreviewKind.SawhorseBench,
+                        2 or 5 => TimberBuildPreviewKind.WoodBed,
+                        3 => TimberBuildPreviewKind.StorageChest,
+                        4 => TimberBuildPreviewKind.TableAndBench,
+                        _ => TimberBuildPreviewKind.TableAndBench
+                    },
+                    _ => TimberBuildPreviewKind.None
+                };
+            }
 
             if (!holdingAxe)
             {
                 if (_wasHoldingAxeLastFrame)
                 {
-                    // Balta birakildiginda guvenli varsayilan kesim kipine sifirla!
+                    // Balta birakildiginda akilli otomatik asistan ve kesim kipine sifirla!
+                    _axeAutoAssistEnabled = true;
                     _axeCarpentryMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop;
                     _axeManualSectorOffset = 0;
                     _lastAimedAxePostIdx = -1;
@@ -843,9 +1297,9 @@ namespace Stratocraft.Character
 
             TimberBuildPreviewKind effectiveKind = HasActiveToolPreview
                 ? _activeKind
-                : ((hasRealLog && allowCartLogPreview && !holdingAxe && !holdingPlank)
+                : ((hasRealLog && allowCartLogPreview && !holdingAxe && heldAutoKind == TimberBuildPreviewKind.None)
                     ? TimberBuildPreviewKind.RealLogFromCart
-                    : (holdingPlank ? TimberBuildPreviewKind.PlankCarpentry : TimberBuildPreviewKind.None));
+                    : heldAutoKind);
             _isShowingRealLogOrPlankPreviewThisFrame = effectiveKind != TimberBuildPreviewKind.None;
 
             if (_assembly.Active)
@@ -858,6 +1312,38 @@ namespace Stratocraft.Character
             }
 
             bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+
+            if (Time.frameCount >= _ignorePlaceUntilFrame && (Input.GetKeyDown(KeyCode.M) || Input.GetMouseButtonDown(2)))
+            {
+                if (shiftHeld && Input.GetKeyDown(KeyCode.M))
+                {
+                    _hasManualMeasuredCut = false;
+                    ClearSavedCarpentryCutLength();
+                    miningCtrl.LastFeedbackText = "📏 Kaydedilmiş kütük ölçüsü temizlendi.";
+                    return true;
+                }
+
+                Vector3 mOrigin = cam != null ? cam.transform.position : playerTr.position + Vector3.up * 1.5f;
+                Vector3 mFwd = cam != null ? cam.transform.forward : playerTr.forward;
+                Vector3 measureTarget = mOrigin + mFwd * 3.5f;
+                if (rigidTimberBridge.TryRaycastAnyPiece(mOrigin, mFwd, 7.5f, out _, out Vector3 mHit, out _, out _))
+                    measureTarget = mHit;
+                else if (miningCtrl.HasAimHit && miningCtrl.AimHit.distance <= 7.5f)
+                    measureTarget = miningCtrl.AimHit.point;
+
+                if (rigidTimberBridge.TryMeasureAimedPostSpanForCut(measureTarget, out float reqCutLenM, out _, out _, out _, out string measFeedback))
+                {
+                    _hasManualMeasuredCut = true;
+                    SavedCarpentryCutLengthM = reqCutLenM;
+                    miningCtrl.LastFeedbackText = measFeedback;
+                    return true;
+                }
+                if (Input.GetKeyDown(KeyCode.M))
+                {
+                    miningCtrl.LastFeedbackText = measFeedback;
+                    return true;
+                }
+            }
 
             if (effectiveKind == TimberBuildPreviewKind.None)
             {
@@ -877,14 +1363,17 @@ namespace Stratocraft.Character
                     return false;
                 }
 
-                // 4-KIPLI BALTA MARANGOZLUK SISTEMI (Sifir Cakisma + 3B Oluk Oku + Karsi Direk Hiza Cizgisi + [V] Kip + [R] 45° Yon + [J] Tek/Cift + [K] Kapat!):
+                // 4-KIPLI AKILLI BALTA MARANGOZLUK SISTEMI (Otomatik Asistan + Manuel [V] + 0-Atlama [R]):
                 if (holdingAxe && cam != null)
                 {
-                    return StepAxeCarpentryModesAndHologram(
-                        cam, shiftHeld, miningCtrl, holsterCtrl, rigidTimberBridge, collapseBridge, worldChunks, out hudHint);
+                    bool axeAct = StepAxeCarpentryModesAndHologram(
+                        cam, shiftHeld, miningCtrl, holsterCtrl, rigidTimberBridge, collapseBridge, worldChunks, guidedBeamTargetPos, out hudHint);
+                    if (string.IsNullOrEmpty(hudHint) && !string.IsNullOrEmpty(guidedHudHint)) hudHint = guidedHudHint;
+                    return axeAct;
                 }
 
                 if (_axeCarpentryGhostGo != null) _axeCarpentryGhostGo.SetActive(false);
+                if (!string.IsNullOrEmpty(guidedHudHint)) hudHint = guidedHudHint;
                 return false;
             }
             if (_axeCarpentryGhostGo != null) _axeCarpentryGhostGo.SetActive(false);
@@ -904,16 +1393,6 @@ namespace Stratocraft.Character
             {
                 float stepDeg = shiftHeld ? 5f : 15f;
                 _previewYawDeg = (_previewYawDeg + stepDeg) % 360f;
-            }
-
-            // [V]: Gercek kutuk icin Dikey <-> Yatay; TimberPlank icin Doseme -> Merdiven -> Cati gecisi!
-            if (effectiveKind == TimberBuildPreviewKind.RealLogFromCart && Input.GetKeyDown(KeyCode.V))
-            {
-                _logVerticalMode = !_logVerticalMode;
-            }
-            else if (effectiveKind == TimberBuildPreviewKind.PlankCarpentry && Input.GetKeyDown(KeyCode.V))
-            {
-                _plankCarpentryMode = (_plankCarpentryMode + 1) % 3;
             }
 
             // BIRLESIK NISANGAH RAYCAST (Faz M1): Hem voksel zemini hem de RigidTimber direk/kiris/dosemeleri yakalar!
@@ -940,11 +1419,55 @@ namespace Stratocraft.Character
             }
             _ = hitTimberIdx;
 
-            // A) TIMBER PLANK (KALAS) DOSEME / MERDIVEN / CATI MODU (Faz M4)
+            // A0) ILKEL ORGU DUVAR (WATTLE WALL PANEL — Oluksuz direkler arasi hafif duvar!)
+            if (effectiveKind == TimberBuildPreviewKind.WattleWall)
+            {
+                bool canWattle = rigidTimberBridge.TryPlacePrimitiveWattleWall(
+                    targetPos, executePlace: false, sharedVoxelMat, blueprintPlanner, worldChunks,
+                    out Vector3 wPos, out Quaternion wRot, out Vector3 wSize, out hudHint);
+
+                EnsurePlankGhostVisual(wSize);
+                SetGhostTintColor(canWattle
+                    ? new Color(0.32f, 0.94f, 0.48f, 0.62f)
+                    : new Color(0.96f, 0.65f, 0.22f, 0.56f));
+                if (_ghostGo != null)
+                {
+                    _ghostGo.SetActive(true);
+                    _ghostGo.transform.position = wPos;
+                    _ghostGo.transform.rotation = wRot;
+                }
+
+                if (Time.frameCount >= _ignorePlaceUntilFrame && Input.GetMouseButtonDown(0))
+                {
+                    if (!canWattle)
+                    {
+                        miningCtrl.LastFeedbackText = hudHint;
+                        return true;
+                    }
+                    if (!holsterCtrl.IsCreativeMode &&
+                        !holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1) &&
+                        !holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.WattlePanel, 0, 1, miningCtrl, ignoreSubId: true))
+                    {
+                        miningCtrl.LastFeedbackText = "🌿 Örgü Duvar Paneli kalmadı! ([I] Bez Örtü: 4 Dal + 2 Lif = 2× Panel)";
+                        return true;
+                    }
+                    rigidTimberBridge.TryPlacePrimitiveWattleWall(
+                        targetPos, executePlace: true, sharedVoxelMat, blueprintPlanner, worldChunks,
+                        out _, out _, out _, out string placedWattleMsg);
+                    holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl);
+                    miningCtrl.LastFeedbackText = placedWattleMsg;
+                    return true;
+                }
+                return false;
+            }
+
+            // A) TIMBER PLANK / STAIR KIT / THATCH BUNDLE (GERCEK MALZEME KILITLI!)
             if (effectiveKind == TimberBuildPreviewKind.PlankCarpentry)
             {
-                rigidTimberBridge.TryEvaluateAndPlacePlankCarpentry(
-                    _plankCarpentryMode,
+                int activePlankMode = holdingStairKit ? 1 : (holdingThatch ? 2 : _plankCarpentryMode);
+                bool isThatchRoof = activePlankMode == 2 && holdingThatch;
+                bool canPlaceCarpentry = rigidTimberBridge.TryEvaluateAndPlacePlankCarpentry(
+                    activePlankMode,
                     targetPos,
                     _previewYawDeg,
                     executePlace: false,
@@ -953,10 +1476,20 @@ namespace Stratocraft.Character
                     out Vector3 pPos,
                     out Quaternion pRot,
                     out Vector3 pSize,
-                    out hudHint);
+                    out hudHint,
+                    isThatchRoof: isThatchRoof);
+
+                if (activePlankMode == 0 && !holsterCtrl.IsCreativeMode)
+                    hudHint += " | Maliyet: 4× Kalas";
+                else if (activePlankMode == 1 && !holsterCtrl.IsCreativeMode)
+                    hudHint += " | Maliyet: 1× Merdiven Kiti";
+                else if (activePlankMode == 2 && !holsterCtrl.IsCreativeMode)
+                    hudHint += isThatchRoof ? " | Maliyet: 2× Saz Demeti" : " | Maliyet: 4× Kalas";
 
                 EnsurePlankGhostVisual(pSize);
-                SetGhostTintColor(new Color(0.38f, 0.92f, 0.52f, 0.56f));
+                SetGhostTintColor(canPlaceCarpentry
+                    ? new Color(0.38f, 0.92f, 0.52f, 0.56f)
+                    : new Color(0.96f, 0.25f, 0.20f, 0.62f));
                 if (_ghostGo != null)
                 {
                     _ghostGo.SetActive(true);
@@ -966,14 +1499,49 @@ namespace Stratocraft.Character
 
                 if (Time.frameCount >= _ignorePlaceUntilFrame && Input.GetMouseButtonDown(0))
                 {
-                    if (!holsterCtrl.IsCreativeMode && !holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1))
+                    if (!canPlaceCarpentry)
                     {
-                        miningCtrl.LastFeedbackText = "⚠️ Kalas kalmadı! Bıçkı Sehpasında [E] ile yeni kalas biçin.";
+                        miningCtrl.LastFeedbackText = hudHint;
                         return true;
                     }
+                    if (!holsterCtrl.IsCreativeMode)
+                    {
+                        var ui = holsterCtrl.InventoryUi;
+                        if (activePlankMode == 1)
+                        {
+                            bool hasStairKit = holdingStairKit
+                                ? ui.TryConsumeActiveHotbarSlot(1)
+                                : ui.TryConsumeItemFromInventory(InventoryItemKind.StairKit, 0, 1, miningCtrl, ignoreSubId: true);
+                            if (!hasStairKit)
+                            {
+                                miningCtrl.LastFeedbackText = "🪜 Kat merdiveni kurmak için önce Bıçkı Sehpasında Kat Merdiveni Kiti (6 Kalas + 2 Dal + 2 Lif) üretmelisin!";
+                                return true;
+                            }
+                        }
+                        else if (isThatchRoof)
+                        {
+                            int haveThatch = ui.CountItemInInventory(InventoryItemKind.ThatchBundle, 0, ignoreSubId: true);
+                            if (haveThatch < 2 || !ui.TryConsumeItemFromInventory(InventoryItemKind.ThatchBundle, 0, 2, miningCtrl, ignoreSubId: true))
+                            {
+                                miningCtrl.LastFeedbackText = $"🌿 Saz çatı kaplaması için en az 2× Saz Demeti gerekir (Şu an: {haveThatch}/2 | [I] Bez Örtü: 4 Yaprak + 1 Dal + 2 Lif)!";
+                                return true;
+                            }
+                        }
+                        else
+                        {
+                            int havePlanks = ui.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true);
+                            if (havePlanks < 4 || !ui.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 4, miningCtrl, ignoreSubId: true))
+                            {
+                                string targetName = activePlankMode == 2 ? "Ahşap Çatı" : "Kat Döşemesi";
+                                miningCtrl.LastFeedbackText = $"⚠️ {targetName} için en az 4× Ahşap Kalas gerekir (Şu an: {havePlanks}/4 | Bıçkı Sehpası [E])!";
+                                return true;
+                            }
+                        }
+                    }
+
                     rigidTimberBridge.TryEvaluateAndPlacePlankCarpentry(
-                        _plankCarpentryMode, targetPos, _previewYawDeg, executePlace: true, sharedVoxelMat, worldChunks,
-                        out _, out _, out _, out string placedPlankMsg);
+                        activePlankMode, targetPos, _previewYawDeg, executePlace: true, sharedVoxelMat, worldChunks,
+                        out _, out _, out _, out string placedPlankMsg, isThatchRoof: isThatchRoof);
                     holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl);
                     miningCtrl.LastFeedbackText = placedPlankMsg;
                     return true;
@@ -1016,15 +1584,30 @@ namespace Stratocraft.Character
                 }
             }
 
-            // C) GERCEK KUTUK YERLESTIRME (SIFIR IC ICE GECME + PLAN DIREK MIKNATISI + OLUK KONTROLU — Faz M3 & M4)
+            // C) GERCEK KUTUK YERLESTIRME + KAPI/PENCERE BOSLUGU KORUMA + KAPI MIKNATISI
             // Rampa / Gin Pole Vinc askisindan alinan ust kat kutukleri varsayilan olarak YATAY (duvar/kiris) modunda acilir!
             bool effectiveVertical = logSourceKind == 3 ? false : _logVerticalMode;
             bool snappedToBlueprintPost = false;
+            bool snappedToOpeningFrame = false;
+            bool snappedOpeningIsWindow = false;
+            bool jumpedOverOpening = false;
+            bool jumpedOpeningIsWindow = false;
             Stage1RigidTimberBridge.HorizontalPlacementEval horizEval = default;
             float ghostLen = hasRealLog ? availLogLen : 4.5f;
             Color ghostTint = new Color(0.96f, 0.84f, 0.42f, 0.58f);
 
-            if (effectiveKind == TimberBuildPreviewKind.RealLogFromCart && effectiveVertical &&
+            if ((effectiveKind == TimberBuildPreviewKind.HingedDoor || effectiveKind == TimberBuildPreviewKind.WindowShutter) &&
+                blueprintPlanner != null &&
+                blueprintPlanner.TryFindOpeningCoveringBay(targetPos, 2.35f, out bool opIsWin, out Vector3 opBase, out float opClrMinY, out _, out float opYaw, out _) &&
+                opIsWin == (effectiveKind == TimberBuildPreviewKind.WindowShutter))
+            {
+                targetPos = new Vector3(opBase.x, opIsWin ? opClrMinY : opBase.y, opBase.z);
+                _previewYawDeg = opYaw;
+                snappedToOpeningFrame = true;
+                snappedOpeningIsWindow = opIsWin;
+                ghostTint = new Color(0.24f, 0.96f, 0.48f, 0.72f);
+            }
+            else if (effectiveKind == TimberBuildPreviewKind.RealLogFromCart && effectiveVertical &&
                 blueprintPlanner != null &&
                 blueprintPlanner.TryFindNearestUnbuiltPost(targetPos, 1.45f, out Vector3 bpPostBase, out _))
             {
@@ -1034,10 +1617,24 @@ namespace Stratocraft.Character
             }
             else if (effectiveKind == TimberBuildPreviewKind.RealLogFromCart && !effectiveVertical)
             {
-                horizEval = rigidTimberBridge.EvaluateSmartHorizontalPlacement(targetPos, _previewYawDeg, availLogLen, availLogDiam, worldChunks);
+                horizEval = rigidTimberBridge.EvaluateSmartHorizontalPlacement(targetPos, _previewYawDeg, availLogLen, availLogDiam, worldChunks, availLogTenonMask);
+                if (blueprintPlanner != null &&
+                    blueprintPlanner.TryFindOpeningCoveringBay(horizEval.CenterPos, 1.35f, out bool openIsWin, out _, out float clrMinY, out float clrMaxY, out _, out _) &&
+                    horizEval.Mode is Stage1RigidTimberBridge.HorizontalSnapMode.GroovedPostInfill
+                        or Stage1RigidTimberBridge.HorizontalSnapMode.BlockedMissingTenonEnds
+                        or Stage1RigidTimberBridge.HorizontalSnapMode.BlockedMissingGroove
+                        or Stage1RigidTimberBridge.HorizontalSnapMode.BlockedTooShort &&
+                    horizEval.CenterPos.y >= clrMinY && horizEval.CenterPos.y <= clrMaxY)
+                {
+                    targetPos.y = clrMaxY + availLogDiam * 0.55f;
+                    horizEval = rigidTimberBridge.EvaluateSmartHorizontalPlacement(targetPos, _previewYawDeg, availLogLen, availLogDiam, worldChunks, availLogTenonMask);
+                    jumpedOverOpening = true;
+                    jumpedOpeningIsWindow = openIsWin;
+                }
+
                 ghostLen = Mathf.Max(0.6f, horizEval.ClearBodyLengthM);
                 ghostTint = !horizEval.CanPlace
-                    ? new Color(0.96f, 0.22f, 0.18f, 0.70f) // Kirmizi: Oluk acilmamis veya boy kisa!
+                    ? new Color(0.96f, 0.22f, 0.18f, 0.70f) // Kirmizi: Oluk acilmamis, boy kisa veya uclar yontulmamis!
                     : (horizEval.Mode == Stage1RigidTimberBridge.HorizontalSnapMode.FreeGroundSill
                         ? new Color(0.96f, 0.84f, 0.42f, 0.58f)
                         : new Color(0.30f, 0.94f, 0.48f, 0.64f)); // Yesil: Oluklara / Yuvaya / Kertige tam kilitlendi!
@@ -1079,12 +1676,20 @@ namespace Stratocraft.Character
                 }
                 else
                 {
-                    hudHint = horizEval.Mode switch
+                    int carvedTenonCnt = (availLogTenonMask & 1) + ((availLogTenonMask >> 1) & 1);
+                    string openingPrefix = jumpedOverOpening && horizEval.CanPlace
+                        ? (jumpedOpeningIsWindow
+                            ? "🪟 PENCERE BOŞLUĞU KORUNDU (Üst Lento olarak oturacak!) | "
+                            : "🚪 KAPI BOŞLUĞU KORUNDU (Üst Lento olarak oturacak! Kapı için [T] -> 🚪 Menteşeli Kapı) | ")
+                        : string.Empty;
+                    hudHint = openingPrefix + (horizEval.Mode switch
                     {
                         Stage1RigidTimberBridge.HorizontalSnapMode.BlockedMissingGroove =>
-                            "⛔ OLUK AÇILMAMIŞ! İç içe geçme yasak — önce [1] Balta ile iki direğin birbirine bakan iç yüzüne 2'şer kez vurup 3B Dikey Oluk açın!",
+                            "⛔ OLUK AÇILMAMIŞ! İç içe geçme yasak — önce [2] Balta ([V] Kip 2/4) ile iki direğin iç yüzüne 2'şer kez vurup 3B Dikey Oluk açın!",
                         Stage1RigidTimberBridge.HorizontalSnapMode.BlockedTooShort =>
                             $"⛔ KÜTÜK KISA GELİYOR! Eldeki: {availLogLen:F2}m < Gerekli: {horizEval.RequiredTotalCutM:F2}m — daha uzun kütük getirin!",
+                        Stage1RigidTimberBridge.HorizontalSnapMode.BlockedMissingTenonEnds =>
+                            $"⛔ KÜTÜK UÇLARI YONTULMAMIŞ! ({carvedTenonCnt}/2) — Önce yerdeki kütüğün iki ucuna [2] Balta ([V] Kip 3/4 Zıvana) ile vurup Zıvana Dili aç!",
                         Stage1RigidTimberBridge.HorizontalSnapMode.GroovedPostInfill =>
                             $"✅ {horizEval.CourseNumber}. SIRA OLUKLU DUVAR ({srcTag}): {horizEval.ClearBodyLengthM:F2}m takılacak | {horizEval.LeftoverLengthM:F2}m artıp yere düşecek | [Sol Tık] Oluğa Sür",
                         Stage1RigidTimberBridge.HorizontalSnapMode.SideMortiseMainGirder =>
@@ -1093,8 +1698,14 @@ namespace Stratocraft.Character
                             $"✅ 90° EYER KERTİĞİ YIĞMA ({srcTag}): {horizEval.ClearBodyLengthM:F2}m oyuğa oturacak | [Sol Tık] Bindir",
                         _ =>
                             $"🪵 TABAN KÜTÜĞÜ ({availLogLen:F2}m — {srcTag}) | [V] Dikey | [R] 15° / [Shift+R] 5° ({_previewYawDeg:0}°) | [Sol Tık] Yatır"
-                    };
+                    });
                 }
+            }
+            else if (snappedToOpeningFrame)
+            {
+                hudHint = snappedOpeningIsWindow
+                    ? "🪟 PENCERE ÇERÇEVESİNE KİLİTLİ! [Sol Tık] Pencere Kepengini Monte Et | Takınca [E] Aç/Kapa"
+                    : "🚪 ALTIN KAPI ÇERÇEVESİNE KİLİTLİ! [Sol Tık] Menteşeli Kapıyı Monte Et (4 Kalas) | Takınca [E] Aç/Kapa";
             }
             else
             {
@@ -1111,7 +1722,7 @@ namespace Stratocraft.Character
                         return true;
                     }
 
-                    if (TryConsumeAvailableRealLog(logSourceKind, playerTr, logCartCtrl, holsterCtrl, siteRigCtrl, out float len, out float diam, out byte wMat))
+                    if (TryConsumeAvailableRealLog(logSourceKind, playerTr, logCartCtrl, holsterCtrl, siteRigCtrl, out float len, out float diam, out byte wMat, out byte consumedTenonMask))
                     {
                         TimberWoodSpecies sp = wMat == MaterialIdCatalog.Ironwood ? TimberWoodSpecies.Ironwood : TimberWoodSpecies.Oak;
                         if (effectiveVertical)
@@ -1122,15 +1733,16 @@ namespace Stratocraft.Character
                         else
                         {
                             if (rigidTimberBridge.TryPlaceSmartHorizontalTimber(
-                                    targetPos, _previewYawDeg, len, diam, sp, sharedVoxelMat, worldChunks, out float leftoverLen, out string hMsg))
+                                    targetPos, _previewYawDeg, len, diam, sp, sharedVoxelMat, worldChunks, out float leftoverLen, out string hMsg, consumedTenonMask))
                             {
                                 // Artan kutuk >= 0.85m ise kaybolmaz -> bulundugun kat dosemesinin veya zeminin ustune gercek kutuk olarak duser!
+                                // Bir ucu zaten yontulmustu (bit 1), yeni kesilen ucu (bit 2) yeniden yontman gerekir -> tenonEndMask: 1!
                                 if (leftoverLen >= 0.85f)
                                 {
                                     Vector3 rightFlat = new Vector3(fwdFlat.z, 0f, -fwdFlat.x);
                                     Vector3 dropPos = playerTr.position + rightFlat * 1.20f + fwdFlat * 0.85f;
                                     dropPos.y = rigidTimberBridge.ResolveSupportingSurfaceY(dropPos.x, dropPos.z, playerTr.position.y + 1.2f) + 0.38f;
-                                    collapseBridge.SpawnExactLengthFallenLog(dropPos, fwdFlat, wMat, leftoverLen, diam, sharedVoxelMat);
+                                    collapseBridge.SpawnExactLengthFallenLog(dropPos, fwdFlat, wMat, leftoverLen, diam, sharedVoxelMat, tenonEndMask: 1);
                                 }
                             }
                             miningCtrl.LastFeedbackText = hMsg;
@@ -1153,12 +1765,21 @@ namespace Stratocraft.Character
                     TimberBuildPreviewKind.WallTorchSconce => InteriorFixtureKind.WallTorchSconce,
                     _ => null
                 };
-                if (directFx.HasValue && interiorCtrl.TryPlaceInteriorFixture(
-                        directFx.Value, targetPos, _previewYawDeg, holsterCtrl.IsCreativeMode, holsterCtrl, sharedVoxelMat, out string placedFxMsg, rigidTimberBridge))
+                if (directFx.HasValue)
                 {
-                    miningCtrl.LastFeedbackText = placedFxMsg;
-                    CancelPreview();
-                    return true;
+                    if (interiorCtrl.TryPlaceInteriorFixture(
+                        directFx.Value, targetPos, _previewYawDeg, holsterCtrl.IsCreativeMode, holsterCtrl, sharedVoxelMat, out string placedFxMsg, rigidTimberBridge))
+                    {
+                        holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl);
+                        miningCtrl.LastFeedbackText = placedFxMsg;
+                        CancelPreview();
+                        return true;
+                    }
+                    if (!HasActiveToolPreview && heldAutoKind != TimberBuildPreviewKind.None)
+                    {
+                        miningCtrl.LastFeedbackText = placedFxMsg;
+                        return true;
+                    }
                 }
 
                 // Santiye araclari (veya envanterde hazir kalas/tas yoksa) icin dis cizgili yari-seffaf 3B Proje Izi (Kilavuz) yerlestirir!
@@ -1343,6 +1964,7 @@ namespace Stratocraft.Character
             TimberBuildPreviewKind.StorageChest => "Ahşap Eşya Sandığı",
             TimberBuildPreviewKind.TableAndBench => "Ahşap Masa & Bank",
             TimberBuildPreviewKind.WallTorchSconce => "Duvar Meşalesi",
+            TimberBuildPreviewKind.WattleWall => "İlkel Dal Örgü Duvar",
             _ => "Kütük"
         };
 
@@ -1354,6 +1976,136 @@ namespace Stratocraft.Character
             _ => "🪓 Kip 1/4: AĞAÇ & YERDEKİ KÜTÜK KESİMİ (Yapı Korumalı 🛡️)"
         };
 
+        private void UpdateGuidedTargetAndLogGlow(
+            Transform playerTr,
+            Stage1RigidTimberBridge rigidTimberBridge,
+            Stage1StructuralCollapseBridge collapseBridge,
+            Stage1TimberBlueprintPlannerController? blueprintPlanner,
+            out Vector3? guidedBeamTargetPos,
+            out string guidedHint)
+        {
+            guidedBeamTargetPos = null;
+            guidedHint = string.Empty;
+
+            if (blueprintPlanner == null ||
+                !blueprintPlanner.TryGetNextGuidedBuildStep(
+                    playerTr.position,
+                    out BlueprintPieceKind stepKind,
+                    out Vector3 stepPos,
+                    out Quaternion stepRot,
+                    out float stepLenM,
+                    out _,
+                    out guidedHint))
+            {
+                if (_guidedBeaconGo != null) _guidedBeaconGo.SetActive(false);
+                if (_guidedLogGlowGo != null) _guidedLogGlowGo.SetActive(false);
+                return;
+            }
+
+            if (stepKind == BlueprintPieceKind.FloorBeam || stepKind == BlueprintPieceKind.RidgeOrTieBeam)
+            {
+                guidedBeamTargetPos = stepPos;
+            }
+
+            // Hedef parcayi parlat (Nabizli Altin-Turkuaz 3B Cerceve)
+            EnsureGuidedGlowMaterial();
+            float pulse = 0.45f + 0.45f * Mathf.PingPong(Time.unscaledTime * 2.8f, 1.0f);
+            Color glowCol = stepKind is BlueprintPieceKind.FloorBeam or BlueprintPieceKind.RidgeOrTieBeam or BlueprintPieceKind.RoofSlope
+                ? new Color(0.18f, 0.96f, 1.00f, pulse)
+                : new Color(1.00f, 0.86f, 0.20f, pulse);
+            if (_guidedGlowMat != null)
+            {
+                _guidedGlowMat.color = glowCol;
+                if (_guidedGlowMat.HasProperty("_BaseColor")) _guidedGlowMat.SetColor("_BaseColor", glowCol);
+            }
+
+            float targetLen = Mathf.Max(0.8f, stepLenM);
+            float targetThick = stepKind == BlueprintPieceKind.RoofSlope ? 0.24f : 0.48f;
+            if (_guidedBeaconGo == null || Mathf.Abs(_lastBeaconLenM - targetLen) > 0.15f || Mathf.Abs(_lastBeaconThickM - targetThick) > 0.08f)
+            {
+                if (_guidedBeaconGo != null) UnityEngine.Object.Destroy(_guidedBeaconGo);
+                _guidedBeaconGo = new GameObject("GuidedBuildBeacon3D");
+                _guidedBeaconGo.AddComponent<MeshFilter>();
+                var mr = _guidedBeaconGo.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = _guidedGlowMat;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+
+                _meshScratch.Clear();
+                float ht = targetThick * 0.5f;
+                float hl = targetLen * 0.5f;
+                Vector3 halfBox = stepKind == BlueprintPieceKind.RoofSlope
+                    ? new Vector3(hl, ht, 1.4f)
+                    : new Vector3(ht, hl, ht);
+                EmitWireframeBox(_meshScratch, -halfBox, halfBox, 0.040f, MaterialIdCatalog.OakWood);
+                _guidedBeaconGo.GetComponent<MeshFilter>().sharedMesh =
+                    HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, "Mesh_GuidedBeacon");
+                _lastBeaconLenM = targetLen;
+                _lastBeaconThickM = targetThick;
+            }
+            _guidedBeaconGo.transform.SetPositionAndRotation(stepPos, stepRot);
+            _guidedBeaconGo.SetActive(true);
+
+            // Direk/Kiris/Duvar adimiysa yerdeki uygun kutugu parlat + otomatik olcuyu oner!
+            bool needsTimberLog = stepKind is BlueprintPieceKind.Post or BlueprintPieceKind.FloorBeam or BlueprintPieceKind.RidgeOrTieBeam or BlueprintPieceKind.WallLog;
+            if (needsTimberLog && stepLenM >= 0.8f)
+            {
+                if (!_hasManualMeasuredCut && stepKind != BlueprintPieceKind.Post)
+                {
+                    float reqCut = Mathf.Clamp(stepLenM + (stepKind == BlueprintPieceKind.WallLog ? 0.14f : 0.0f), 0.85f, 16.0f);
+                    SavedCarpentryCutLengthM = reqCut;
+                }
+
+                float minSearchLen = stepKind == BlueprintPieceKind.Post ? Mathf.Max(2.2f, stepLenM - 0.5f) : stepLenM;
+                if (collapseBridge.TryFindBestFallenLogForTargetLength(
+                        playerTr.position, 28.0f, minSearchLen,
+                        out Vector3 logCenter, out Vector3 logAxis, out float foundLogLen, out float foundLogDiam, out _))
+                {
+                    if (_guidedLogGlowGo == null || Mathf.Abs(_lastLogGlowLenM - foundLogLen) > 0.15f)
+                    {
+                        if (_guidedLogGlowGo != null) UnityEngine.Object.Destroy(_guidedLogGlowGo);
+                        _guidedLogGlowGo = new GameObject("GuidedGroundLogHighlight3D");
+                        _guidedLogGlowGo.AddComponent<MeshFilter>();
+                        var lmr = _guidedLogGlowGo.AddComponent<MeshRenderer>();
+                        lmr.sharedMaterial = _guidedGlowMat;
+                        lmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                        lmr.receiveShadows = false;
+
+                        _meshScratch.Clear();
+                        float r = foundLogDiam * 0.5f + 0.09f;
+                        EmitWireframeBox(_meshScratch, new Vector3(-r, -foundLogLen * 0.5f - 0.05f, -r), new Vector3(r, foundLogLen * 0.5f + 0.05f, r), 0.036f, MaterialIdCatalog.OakWood);
+                        _guidedLogGlowGo.GetComponent<MeshFilter>().sharedMesh =
+                            HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, "Mesh_GuidedLogGlow");
+                        _lastLogGlowLenM = foundLogLen;
+                    }
+                    Quaternion qLog = Quaternion.FromToRotation(Vector3.up, logAxis.sqrMagnitude > 1e-4f ? logAxis.normalized : Vector3.forward);
+                    _guidedLogGlowGo.transform.SetPositionAndRotation(logCenter, qLog);
+                    _guidedLogGlowGo.SetActive(true);
+                    return;
+                }
+            }
+
+            if (_guidedLogGlowGo != null) _guidedLogGlowGo.SetActive(false);
+            _ = rigidTimberBridge;
+        }
+
+        private void EnsureGuidedGlowMaterial()
+        {
+            if (_guidedGlowMat != null) return;
+            Shader? sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            _guidedGlowMat = new Material(sh);
+            Color c = new Color(0.20f, 0.96f, 1.00f, 0.78f);
+            _guidedGlowMat.color = c;
+            if (_guidedGlowMat.HasProperty("_Surface")) _guidedGlowMat.SetFloat("_Surface", 1f);
+            if (_guidedGlowMat.HasProperty("_Blend")) _guidedGlowMat.SetFloat("_Blend", 0f);
+            if (_guidedGlowMat.HasProperty("_SrcBlend")) _guidedGlowMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (_guidedGlowMat.HasProperty("_DstBlend")) _guidedGlowMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            if (_guidedGlowMat.HasProperty("_ZWrite")) _guidedGlowMat.SetInt("_ZWrite", 0);
+            _guidedGlowMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            _guidedGlowMat.renderQueue = 3260;
+            if (_guidedGlowMat.HasProperty("_BaseColor")) _guidedGlowMat.SetColor("_BaseColor", c);
+        }
+
         private bool StepAxeCarpentryModesAndHologram(
             UnityEngine.Camera cam,
             bool shiftHeld,
@@ -1362,18 +2114,36 @@ namespace Stratocraft.Character
             Stage1RigidTimberBridge rigidTimberBridge,
             Stage1StructuralCollapseBridge collapseBridge,
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Vector3? guidedBeamTargetPos,
             out string hudHint)
         {
             hudHint = string.Empty;
 
-            // [V]: 4 Balta Kipi arasinda kesin ve cakismasiz gecis!
-            if (Input.GetKeyDown(KeyCode.V))
+            // Akilli Otomatik Balta Asistani: Baktigin yere gore (Zivana / Kesim / Kiris Yuvasi / Oluk / Budama) otomatik ayarlar!
+            if (_axeAutoAssistEnabled)
             {
-                int cur = (int)_axeCarpentryMode;
-                int next = shiftHeld ? ((cur + 3) & 3) : ((cur + 1) & 3);
-                _axeCarpentryMode = (Stage1RigidTimberBridge.AxeCarpentryToolMode)next;
-                _axeManualSectorOffset = 0;
-                miningCtrl.LastFeedbackText = $"{GetAxeModeTitle(_axeCarpentryMode)}  ([V] Kip | [R] 45° Yön | [J] Tek/Çift | [K] Kapat)";
+                Stage1RigidTimberBridge.AxeCarpentryToolMode targetAutoMode = _axeCarpentryMode;
+                if (collapseBridge.IsAimingNearFallenLogEndForAutoTenon(cam.transform.position, cam.transform.forward, 4.25f, out bool needsTenon) && needsTenon)
+                {
+                    targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.SideMortiseAndNotch;
+                }
+                else if (collapseBridge.TryInspectAimedFallenLogCutRuler(cam.transform.position, cam.transform.forward, 4.25f, out _, out _, out _))
+                {
+                    targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop;
+                }
+                else if (rigidTimberBridge.TryInspectPostForAutoAxeMode(cam.transform.position, cam.transform.forward, 4.25f, guidedBeamTargetPos, out bool useMortise, out bool useTrim))
+                {
+                    if (useTrim) targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.StructuralTrimAndCut;
+                    else if (useMortise) targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.SideMortiseAndNotch;
+                    else targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.VerticalWallGroove;
+                }
+
+                if (targetAutoMode != _lastAutoSwitchedMode)
+                {
+                    _axeCarpentryMode = targetAutoMode;
+                    _lastAutoSwitchedMode = targetAutoMode;
+                    _axeManualSectorOffset = 0;
+                }
             }
 
             bool inGrooveOrMortise =
@@ -1468,16 +2238,79 @@ namespace Stratocraft.Character
 
             if (_axeCarpentryGhostGo != null) _axeCarpentryGhostGo.SetActive(false);
 
-            if (_axeCarpentryMode == Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop &&
-                collapseBridge.TryInspectAimedFallenLogCutRuler(cam.transform.position, cam.transform.forward, 3.85f, out float lM, out float rM, out float totM))
+            if (_axeCarpentryMode == Stage1RigidTimberBridge.AxeCarpentryToolMode.SideMortiseAndNotch &&
+                collapseBridge.TryInspectAimedFallenLogTenonEnd(
+                    cam.transform.position, cam.transform.forward, 4.25f,
+                    out _, out _, out byte curTenonMask, out float tenonLogLenM, out _, out _))
             {
-                hudHint = $"📏 AĞAÇ KESİM CETVELİ: Sol {lM:F2}m | Sağ {rM:F2}m (Toplam {totM:F2}m) — [Sol Tık] Kes | [V] Oluk Açma Kipi";
+                int carved = (curTenonMask & 1) + ((curTenonMask >> 1) & 1);
+                hudHint = carved >= 2
+                    ? $"✅ ZIVANA DİLİ HAZIR (2/2 Uç — {tenonLogLenM:F2}m) | [E] ile al ve oluklu direklere sür!"
+                    : $"🪓 ZIVANA DİLİ YONTMA ({carved}/2 Uç — {tenonLogLenM:F2}m) | [Sol Tık] Baktığın Kütük Ucunu Yont!";
+                if (Time.frameCount >= _ignorePlaceUntilFrame && Input.GetMouseButtonDown(0) &&
+                    collapseBridge.TryCarveAimedFallenLogTenonEnd(cam.transform.position, cam.transform.forward, 4.25f, out string carveMsg))
+                {
+                    miningCtrl.LastFeedbackText = carveMsg;
+                    return true;
+                }
+            }
+            else if (_axeCarpentryMode == Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop &&
+                     SavedCarpentryCutLengthM > 0.50f &&
+                     collapseBridge.TryInspectExactCutOnFallenLog(
+                         cam.transform.position, cam.transform.forward, 4.25f, SavedCarpentryCutLengthM,
+                         out float totLen, out _, out _, out Vector3 cutRingPos, out Vector3 cutAxis, out float cutDiam, out string exactHint))
+            {
+                hudHint = exactHint;
+                DrawExactCutRingHologram(cutRingPos, cutAxis, cutDiam * 0.5f, Mathf.Abs(totLen - SavedCarpentryCutLengthM) <= 0.12f);
+                if (Time.frameCount >= _ignorePlaceUntilFrame && Input.GetMouseButtonDown(0) &&
+                    collapseBridge.TryCutFallenTreeLogAtExactLength(cam.transform.position, cam.transform.forward, 4.25f, SavedCarpentryCutLengthM, out string exactCutMsg))
+                {
+                    _ignorePlaceUntilFrame = Time.frameCount + 3;
+                    RadialSuppressCombatUntilFrame = Time.frameCount + 3;
+                    miningCtrl.LastFeedbackText = exactCutMsg;
+                    return true;
+                }
+            }
+            else if (_axeCarpentryMode == Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop &&
+                     collapseBridge.TryInspectAimedFallenLogCutRuler(cam.transform.position, cam.transform.forward, 3.85f, out float lM, out float rM, out float totM))
+            {
+                hudHint = $"📏 AĞAÇ KESİM CETVELİ: Sol {lM:F2}m | Sağ {rM:F2}m (Toplam {totM:F2}m) — [Sol Tık] Kes | [M] Direkten Ölç | [V] Kip";
             }
             else
             {
-                hudHint = $"{GetAxeModeTitle(_axeCarpentryMode)} | [V] Kip Değiştir";
+                hudHint = SavedCarpentryCutLengthM > 0.50f
+                    ? $"{GetAxeModeTitle(_axeCarpentryMode)} | Kayıtlı Ölçü: {SavedCarpentryCutLengthM:F2}m ([Shift+M] Sil) | [V] Kip"
+                    : $"{GetAxeModeTitle(_axeCarpentryMode)} | [V] Kip Değiştir | [M] Direk Arası Ölç";
             }
             return false;
+        }
+
+        private void DrawExactCutRingHologram(Vector3 ringCenter, Vector3 axis, float radM, bool exactMatch)
+        {
+            EnsureGhostMaterial();
+            if (_axeCarpentryGhostGo == null)
+            {
+                _axeCarpentryGhostGo = new GameObject("AxeCarpentry3DHologram");
+                _axeCarpentryGhostGo.AddComponent<MeshFilter>();
+                var mr = _axeCarpentryGhostGo.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = _ghostMat;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+            }
+            _meshScratch.Clear();
+            Vector3 ax = axis.sqrMagnitude > 1e-4f ? axis.normalized : Vector3.forward;
+            Vector3 u = Mathf.Abs(ax.y) > 0.8f ? Vector3.right : Vector3.up;
+            Vector3 v = Vector3.Cross(ax, u).normalized;
+            u = Vector3.Cross(v, ax).normalized;
+            float ringR = Mathf.Max(0.26f, radM + 0.06f);
+            EmitOrientedSlab(_meshScratch, ringCenter + u * ringR, u, v, ax, ringR * 2.1f, 0.065f, 0.065f, MaterialIdCatalog.WoodPlank);
+            EmitOrientedSlab(_meshScratch, ringCenter - u * ringR, u, v, ax, ringR * 2.1f, 0.065f, 0.065f, MaterialIdCatalog.WoodPlank);
+            EmitOrientedSlab(_meshScratch, ringCenter + v * ringR, v, u, ax, ringR * 2.1f, 0.065f, 0.065f, MaterialIdCatalog.WoodPlank);
+            EmitOrientedSlab(_meshScratch, ringCenter - v * ringR, v, u, ax, ringR * 2.1f, 0.065f, 0.065f, MaterialIdCatalog.WoodPlank);
+            SetGhostTintColor(exactMatch ? new Color(0.24f, 0.96f, 0.48f, 0.78f) : new Color(1.00f, 0.84f, 0.22f, 0.85f));
+            _axeCarpentryGhostGo.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+            _axeCarpentryGhostGo.GetComponent<MeshFilter>().sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, "Mesh_AxeExactCutHolo");
+            _axeCarpentryGhostGo.SetActive(true);
         }
 
         private void UpdateAxeCarpentryHologramMesh(in Stage1RigidTimberBridge.AxeCarpentryPreviewState st)

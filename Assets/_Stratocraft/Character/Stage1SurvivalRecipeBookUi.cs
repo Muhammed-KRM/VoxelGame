@@ -21,9 +21,27 @@ namespace Stratocraft.Character
         private const int MaxCachedPageNumbers = 64;
 
         public bool IsOpen { get; private set; }
+        public int HubTabIndex { get; private set; }
         public int SelectedTabIndex { get; private set; }
         public int ActiveTabIndex => SelectedTabIndex;
         public int CurrentSpreadIndex { get; private set; }
+
+        public void SelectHubTab(int hubTabIndex)
+        {
+            HubTabIndex = Math.Clamp(hubTabIndex, 0, 3);
+        }
+
+        public void OpenHub(int hubTabIndex)
+        {
+            int clamped = Math.Clamp(hubTabIndex, 0, 3);
+            if (IsOpen && HubTabIndex == clamped)
+            {
+                Close(restoreCursorLock: true);
+                return;
+            }
+            HubTabIndex = clamped;
+            Open();
+        }
 
         public SurvivalRecipeBookTab ActiveTab =>
             (SurvivalRecipeBookTab)SurvivalRecipeBookCatalog.ClampTabIndex(SelectedTabIndex);
@@ -114,6 +132,20 @@ namespace Stratocraft.Character
         }
 
 #if UNITY_5_3_OR_NEWER
+        public Action<int>? OnBlueprintToolAction;
+        public Action<TimberBuildPreviewKind, bool>? OnSiteOrFixtureAction;
+        public Action<MindStructureBlueprintId>? OnValidateMindClusterAction;
+        public Action<int>? OnSelectSawhorseRecipeAction;
+        public Action? OnOpenAdvanced9SchoolMenuAction;
+
+        private static readonly GUIContent[] s_HubTabLabels =
+        {
+            new("1: 📐 Ev Planı [N]"),
+            new("2: 🌿 İlkel & Şantiye"),
+            new("3: 🚪 Kapı, Mobilya & Ocaklar"),
+            new("4: 📖 Tarifler & Rehber")
+        };
+
         private sealed class CachedEntryGuiContent
         {
             public readonly string Id;
@@ -251,6 +283,18 @@ namespace Stratocraft.Character
                 Toggle();
                 return true;
             }
+            if (IsOpen && !ctrlHeld && !shiftHeld && !altHeld && Input.GetKeyDown(KeyCode.T))
+            {
+                if (HubTabIndex == 1)
+                {
+                    Close(restoreCursorLock: true);
+                }
+                else
+                {
+                    SelectHubTab(1);
+                }
+                return true;
+            }
 
             if (!IsOpen) return false;
 
@@ -260,31 +304,31 @@ namespace Stratocraft.Character
                 return true;
             }
 
-            if (Input.GetKeyDown(KeyCode.Alpha1)) { SelectTab(0); return true; }
-            if (Input.GetKeyDown(KeyCode.Alpha2)) { SelectTab(1); return true; }
-            if (Input.GetKeyDown(KeyCode.Alpha3)) { SelectTab(2); return true; }
-            if (Input.GetKeyDown(KeyCode.Alpha4)) { SelectTab(3); return true; }
-            if (Input.GetKeyDown(KeyCode.Alpha5)) { SelectTab(4); return true; }
+            if (Input.GetKeyDown(KeyCode.Alpha1)) { SelectHubTab(0); return true; }
+            if (Input.GetKeyDown(KeyCode.Alpha2)) { SelectHubTab(1); return true; }
+            if (Input.GetKeyDown(KeyCode.Alpha3)) { SelectHubTab(2); return true; }
+            if (Input.GetKeyDown(KeyCode.Alpha4)) { SelectHubTab(3); return true; }
+            if (HubTabIndex == 3 && Input.GetKeyDown(KeyCode.F5)) { SelectTab(4); return true; }
 
-            if (Input.GetKeyDown(KeyCode.A) || Input.GetKeyDown(KeyCode.LeftArrow))
+            if (HubTabIndex == 3 && (Input.GetKeyDown(KeyCode.A) || Input.GetKeyDown(KeyCode.LeftArrow)))
             {
                 PreviousSpread();
                 return true;
             }
 
-            if (Input.GetKeyDown(KeyCode.D) || Input.GetKeyDown(KeyCode.RightArrow))
+            if (HubTabIndex == 3 && (Input.GetKeyDown(KeyCode.D) || Input.GetKeyDown(KeyCode.RightArrow)))
             {
                 NextSpread();
                 return true;
             }
 
             float scroll = Input.GetAxis("Mouse ScrollWheel");
-            if (scroll > 0.02f)
+            if (HubTabIndex == 3 && scroll > 0.02f)
             {
                 PreviousSpread();
                 return true;
             }
-            if (scroll < -0.02f)
+            if (HubTabIndex == 3 && scroll < -0.02f)
             {
                 NextSpread();
                 return true;
@@ -366,15 +410,16 @@ namespace Stratocraft.Character
                 CurrentSpreadIndex = 0;
             }
 
-            // 3) Ust kenardan disari tasan 5 fiziksel bolum ayiraci sekmesi ([1]..[5])
+            // 3) Ust kenardan disari tasan 4 Ana Birlesik Merkez Sekmesi ([1]..[4])
             float tabsStartX = bookX + 24f;
             float tabsTotalW = bookW - 48f;
-            float tabGap = 6f;
-            float singleTabW = (tabsTotalW - tabGap * (SurvivalRecipeBookCatalog.TabCount - 1)) / SurvivalRecipeBookCatalog.TabCount;
+            float tabGap = 8f;
+            const int hubTabCount = 4;
+            float singleTabW = (tabsTotalW - tabGap * (hubTabCount - 1)) / hubTabCount;
 
-            for (int t = 0; t < SurvivalRecipeBookCatalog.TabCount; t++)
+            for (int t = 0; t < hubTabCount; t++)
             {
-                bool isSelected = t == activeTab;
+                bool isSelected = t == HubTabIndex;
                 float tabH = isSelected ? 36f : 30f;
                 float tabY = isSelected ? (bookY - 31f) : (bookY - 25f);
                 Rect tabRect = new Rect(tabsStartX + t * (singleTabW + tabGap), tabY, singleTabW, tabH);
@@ -385,7 +430,7 @@ namespace Stratocraft.Character
                     DrawSolidRect(new Rect(tabRect.x + 2f, tabRect.y + 2f, tabRect.width - 4f, 5f), ColTabActiveGoldTop);
                     GUI.Label(
                         new Rect(tabRect.x + 6f, tabRect.y + 6f, tabRect.width - 12f, tabRect.height - 8f),
-                        _tabButtonContents![t],
+                        s_HubTabLabels[t],
                         _activeTabLabelStyle!);
                 }
                 else
@@ -393,15 +438,13 @@ namespace Stratocraft.Character
                     DrawFramedRect(tabRect, ColTabInactiveFill, ColTabInactiveBorder, 1.5f);
                     GUI.Label(
                         new Rect(tabRect.x + 6f, tabRect.y + 3f, tabRect.width - 12f, tabRect.height - 6f),
-                        _tabButtonContents![t],
+                        s_HubTabLabels[t],
                         _inactiveTabLabelStyle!);
                 }
 
                 if (GUI.Button(tabRect, GUIContent.none, GUIStyle.none))
                 {
-                    SelectTab(t);
-                    activeTab = SurvivalRecipeBookCatalog.ClampTabIndex(SelectedTabIndex);
-                    totalSpreads = TotalSpreadsInActiveTab;
+                    SelectHubTab(t);
                 }
             }
 
@@ -465,15 +508,29 @@ namespace Stratocraft.Character
             DrawFramedRect(leftInnerFrame, ColParchmentPage, ColPageRuledLine, 1f);
             DrawFramedRect(rightInnerFrame, ColParchmentPage, ColPageRuledLine, 1f);
 
-            // 9) Sol Sayfa Ust Baslik (Kitap Ust Basligi + Bolum Adi)
+            // 9) Sol Sayfa Ust Baslik (Merkez Sekme veya Kitap Bolum Adi)
             Rect leftHeaderArea = new Rect(leftInnerFrame.x + 12f, leftInnerFrame.y + 6f, leftInnerFrame.width - 24f, 46f);
+            string leftTitleStr = HubTabIndex switch
+            {
+                0 => "📐 3B EV PLANI & MİMARİ ÇİZİM ([N])",
+                1 => "🌿 İLKEL BARINAK & ŞANTİYE LOJİSTİĞİ ([T])",
+                2 => "🚪 KAPI, MOBİLYA, BIÇKI & OCAKLAR",
+                _ => _tabTitleContents![activeTab].text
+            };
+            string rightSubStr = HubTabIndex switch
+            {
+                0 => "Çizim araçlarını, kat yüksekliğini ve ölçü kısayollarını buradan seçin.",
+                1 => "0 Metal başlangıç kulübesinden ağır kütük taşıma & temel şantiyesine.",
+                2 => "Üretilmiş kitlerle kapı/mobilya kurun, kömür & izabe ocaklarını mühürleyin.",
+                _ => _tabSubtitleContents![activeTab].text
+            };
             GUI.Label(
                 new Rect(leftHeaderArea.x, leftHeaderArea.y, leftHeaderArea.width, 18f),
                 _bookRunningHeaderContent!,
                 _runningHeaderStyle!);
             GUI.Label(
                 new Rect(leftHeaderArea.x, leftHeaderArea.y + 18f, leftHeaderArea.width, 26f),
-                _tabTitleContents![activeTab],
+                leftTitleStr,
                 _pageTitleStyle!);
             DrawSolidRect(new Rect(leftInnerFrame.x + 10f, leftInnerFrame.y + 54f, leftInnerFrame.width - 20f, 1.5f), ColPageRuledLine);
 
@@ -495,10 +552,10 @@ namespace Stratocraft.Character
                 rightInnerFrame.y + 6f,
                 Mathf.Max(120f, closeBtnRect.x - (rightInnerFrame.x + 20f)),
                 46f);
-            GUI.Label(rightSubtitleRect, _tabSubtitleContents![activeTab], _subtitleStyle!);
+            GUI.Label(rightSubtitleRect, rightSubStr, _subtitleStyle!);
             DrawSolidRect(new Rect(rightInnerFrame.x + 10f, rightInnerFrame.y + 54f, rightInnerFrame.width - 20f, 1.5f), ColPageRuledLine);
 
-            // 11) Sol ve Sag Sayfa Govde Alanlari (Her Sayfada 2 Kart -> Toplam 4 Girdi / Yaprak Cifti)
+            // 11) Sol ve Sag Sayfa Govde Alanlari
             const float headerZoneH = 60f;
             const float footerZoneH = 54f;
             Rect leftBodyRect = new Rect(
@@ -512,22 +569,56 @@ namespace Stratocraft.Character
                 rightInnerFrame.width - 16f,
                 Mathf.Max(120f, rightInnerFrame.height - headerZoneH - footerZoneH));
 
-            CachedEntryGuiContent[] entries = _cachedTabEntries![activeTab];
-            int baseEntryIdx = CurrentSpreadIndex * EntriesPerSpread;
+            if (HubTabIndex == 0)
+            {
+                DrawBlueprintHubSpread(leftBodyRect, rightBodyRect);
+            }
+            else if (HubTabIndex == 1)
+            {
+                DrawPrimitiveAndSiteHubSpread(leftBodyRect, rightBodyRect);
+            }
+            else if (HubTabIndex == 2)
+            {
+                DrawDoorsFurnitureAndKilnsHubSpread(leftBodyRect, rightBodyRect);
+            }
+            else
+            {
+                // Sekme 4: 5 alt bolum secici + mevcut 2 sayfali rehber kitabi!
+                float subBarH = 28f;
+                float subGap = 4f;
+                float subW = (leftBodyRect.width - subGap * (SurvivalRecipeBookCatalog.TabCount - 1)) / SurvivalRecipeBookCatalog.TabCount;
+                for (int st = 0; st < SurvivalRecipeBookCatalog.TabCount; st++)
+                {
+                    bool subSel = st == activeTab;
+                    Rect subRect = new Rect(leftBodyRect.x + st * (subW + subGap), leftBodyRect.y, subW, subBarH);
+                    DrawFramedRect(subRect, subSel ? ColTabActiveFill : ColTabInactiveFill, ColTabInactiveBorder, 1f);
+                    GUI.Label(subRect, _tabButtonContents![st], subSel ? _activeTabLabelStyle! : _inactiveTabLabelStyle!);
+                    if (GUI.Button(subRect, GUIContent.none, GUIStyle.none))
+                    {
+                        SelectTab(st);
+                        activeTab = SurvivalRecipeBookCatalog.ClampTabIndex(SelectedTabIndex);
+                        totalSpreads = TotalSpreadsInActiveTab;
+                    }
+                }
 
-            DrawPageCards(
-                leftBodyRect,
-                entries,
-                startIndex: baseEntryIdx,
-                count: EntriesPerPage,
-                ref _leftPageScroll);
+                Rect bookLeftBody = new Rect(leftBodyRect.x, leftBodyRect.y + subBarH + 6f, leftBodyRect.width, Mathf.Max(80f, leftBodyRect.height - subBarH - 6f));
+                CachedEntryGuiContent[] entries = _cachedTabEntries![activeTab];
+                int baseEntryIdx = CurrentSpreadIndex * EntriesPerSpread;
 
-            DrawPageCards(
-                rightBodyRect,
-                entries,
-                startIndex: baseEntryIdx + EntriesPerPage,
-                count: EntriesPerPage,
-                ref _rightPageScroll);
+                DrawPageCards(
+                    bookLeftBody,
+                    entries,
+                    startIndex: baseEntryIdx,
+                    count: EntriesPerPage,
+                    ref _leftPageScroll);
+
+                DrawPageCards(
+                    rightBodyRect,
+                    entries,
+                    startIndex: baseEntryIdx + EntriesPerPage,
+                    count: EntriesPerPage,
+                    ref _rightPageScroll);
+            }
 
             // 12) Alt Cetvel Cizgisi + Sayfa Numaralari (0 B GC) + Yaprak Cevirme Butonlari + Kisayol Ipucu
             float leftFooterY = leftInnerFrame.yMax - footerZoneH;
@@ -587,6 +678,193 @@ namespace Stratocraft.Character
             GUI.Label(rightHintRect, _footerHintContent!, _footerHintStyle!);
 
             GUI.color = prevColor;
+        }
+
+        private bool DrawHubCardButton(Rect rect, string title, string sub, string primaryLabel, string? secondaryLabel, out bool secondaryClicked)
+        {
+            secondaryClicked = false;
+            DrawFramedRect(rect, ColCardFill, ColCardBorder, 1.5f);
+            float btnW = secondaryLabel != null ? 104f : 122f;
+            float textW = Mathf.Max(80f, rect.width - btnW - (secondaryLabel != null ? btnW + 22f : 18f));
+
+            GUI.Label(new Rect(rect.x + 8f, rect.y + 4f, textW, 20f), title, _entryTitleStyle!);
+            GUI.Label(new Rect(rect.x + 8f, rect.y + 24f, textW, Mathf.Max(16f, rect.height - 28f)), sub, _guideBodyStyle!);
+
+            Rect btn1 = new Rect(rect.xMax - btnW - 8f, rect.y + (rect.height - 28f) * 0.5f, btnW, 28f);
+            DrawFramedRect(btn1, ColNavBtnActiveFill, ColNavBtnActiveBorder, 1.5f);
+            GUI.Label(btn1, primaryLabel, _navButtonActiveStyle!);
+            if (GUI.Button(btn1, GUIContent.none, GUIStyle.none))
+            {
+                return true;
+            }
+
+            if (secondaryLabel != null)
+            {
+                Rect btn2 = new Rect(btn1.x - btnW - 6f, btn1.y, btnW, 28f);
+                DrawFramedRect(btn2, ColTabActiveFill, ColBrassCornerShadow, 1.5f);
+                GUI.Label(btn2, secondaryLabel, _navButtonActiveStyle!);
+                if (GUI.Button(btn2, GUIContent.none, GUIStyle.none))
+                {
+                    secondaryClicked = true;
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        private void DrawBlueprintHubSpread(Rect leftBody, Rect rightBody)
+        {
+            const float gap = 6f;
+            float cardH = Mathf.Floor((leftBody.height - gap * 5f) / 6f);
+            void Btn(int slot, int actionId, string title, string desc)
+            {
+                Rect r = new Rect(leftBody.x, leftBody.y + slot * (cardH + gap), leftBody.width, cardH);
+                if (DrawHubCardButton(r, title, desc, "Aracı Seç", null, out _))
+                {
+                    OnBlueprintToolAction?.Invoke(actionId);
+                    Close(restoreCursorLock: true);
+                }
+            }
+
+            Btn(0, 0, "📐 Duvar Hattı Çiz (Tekli / Zincir)", "[Sol Tık] Başlat & Uzat | [Ctrl] 90° Dik");
+            Btn(1, 1, "🏠 Dikdörtgen Oda Planı", "Köşe A -> Köşe B tek çekişte tam oda iskeleti");
+            Btn(2, 2, "🟫 Kat Döşemesi Alanı", "Üst kat yürüyüş döşemesi & merdiven açıklığı planı");
+            Rect roofRect = new Rect(leftBody.x, leftBody.y + 3 * (cardH + gap), leftBody.width, cardH);
+            if (DrawHubCardButton(roofRect, "🔺 Beşik Çatı & Mahya", "Mevcut direklere otomatik kur veya elle çiz", "Elle Çiz", "✨ Eve Otomatik", out bool autoRoofClick))
+            {
+                OnBlueprintToolAction?.Invoke(3);
+                Close(restoreCursorLock: true);
+            }
+            else if (autoRoofClick)
+            {
+                OnBlueprintToolAction?.Invoke(30);
+                Close(restoreCursorLock: true);
+            }
+            Btn(4, 4, "🚪 Kapı Boşluğu Aç (Duvar Üstü)", "Direk aralığına kapı kasası ekler (Kütük üstten atlar)");
+            Btn(5, 5, "🪟 Pencere Boşluğu Aç (Duvar Üstü)", "Yükseklik korumalı pencere çerçevesi ekler");
+
+            float rH = Mathf.Floor((rightBody.height - gap * 5f) / 6f);
+            void RBtn(int slot, int actionId, string title, string desc, string btnLbl)
+            {
+                Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
+                if (DrawHubCardButton(r, title, desc, btnLbl, null, out _))
+                {
+                    OnBlueprintToolAction?.Invoke(actionId);
+                    Close(restoreCursorLock: true);
+                }
+            }
+
+            RBtn(0, 10, "1️⃣ 1. Kat (+0.0m)", "Zemin seviyesi duvar & temel direkleri planla", "1. Kata Geç");
+            RBtn(1, 11, "2️⃣ 2. Kat (+2.6m)", "Üst kat kiriş, duvar ve döşemelerini planla", "2. Kata Geç");
+            RBtn(2, 12, "3️⃣ 3. Kat (+5.2m)", "Üçüncü kat veya çatı katını planla", "3. Kata Geç");
+            RBtn(3, 98, "✏️ Plan Çizimini Bitir / Gizle [N]", "Mevcut plan dünyada mavi rehber olarak kalır", "Çizimi Kapat");
+            RBtn(4, 99, "🗑️ Tüm Ev Planını Temizle", "Planlanan tüm mavi hayalet çizimleri siler", "Planı Sil");
+
+            Rect infoRect = new Rect(rightBody.x, rightBody.y + 5f * (rH + gap), rightBody.width, rH);
+            DrawFramedRect(infoRect, ColCardFill, ColCardBorder, 1.5f);
+            GUI.Label(new Rect(infoRect.x + 8f, infoRect.y + 4f, infoRect.width - 16f, 20f), "📏 YENİ: ÖLÇÜ ÇUBUĞU [M] / Orta Tık & [V] Çark", _entryTitleStyle!);
+            GUI.Label(new Rect(infoRect.x + 8f, infoRect.y + 24f, infoRect.width - 16f, infoRect.height - 26f),
+                "İki direğe bakıp [M] bas -> [2] Balta Kip 1/4 ile sıfır atıkla tam boy kütük kes!", _guideBodyStyle!);
+        }
+
+        private void DrawPrimitiveAndSiteHubSpread(Rect leftBody, Rect rightBody)
+        {
+            const float gap = 6f;
+            float lH = Mathf.Floor((leftBody.height - gap * 4f) / 5f);
+
+            Rect guide = new Rect(leftBody.x, leftBody.y, leftBody.width, lH * 1.35f);
+            DrawFramedRect(guide, ColCardFill, ColCardBorder, 1.5f);
+            GUI.Label(new Rect(guide.x + 8f, guide.y + 4f, guide.width - 16f, 20f), "🏕️ İLK GÜN (0 METAL) İLKEL BARINAK REHBERİ ([I] Bez Örtü)", _entryTitleStyle!);
+            GUI.Label(new Rect(guide.x + 8f, guide.y + 24f, guide.width - 16f, guide.height - 28f),
+                "• Taş Kürek (1m Sığ): 1 Taş+1 Dal+1 Lif  |  • 2× Örgü Duvar: 4 Dal+2 Lif (Oluksuz)\n" +
+                "• 2× Saz Çatı: 4 Yaprak+1 Dal+2 Lif  |  • Örgü Kapı: 1 Odun+3 Dal+2 Lif\n" +
+                "• Yaprak Döşek: 6 Yaprak+2 Dal+2 Lif  |  • Bıçkı Sehpası: 2 Odun+2 Dal+2 Lif", _guideBodyStyle!);
+
+            float startY = leftBody.y + guide.height + gap;
+            float remH = (leftBody.yMax - startY - gap * 2f) / 3f;
+
+            void LCluster(int idx, MindStructureBlueprintId bp, string title, string desc)
+            {
+                Rect r = new Rect(leftBody.x, startY + idx * (remH + gap), leftBody.width, remH);
+                if (DrawHubCardButton(r, title, desc, "Kümeyi Doğrula", null, out _))
+                {
+                    OnValidateMindClusterAction?.Invoke(bp);
+                    Close(restoreCursorLock: true);
+                }
+            }
+            LCluster(0, MindStructureBlueprintId.Campfire, "🔥 Kamp Ateşi (Doğrula)", "2× Dal + 2× Yarma Odun + 2× Yaprak/Lif -> Pişirme & Isınma");
+            LCluster(1, MindStructureBlueprintId.CharcoalPit, "🪵 Odun Kömürü Kümbeti", ">=4 Odun + >=4 Toprak/Kil (Üstü kapalı & >=3 yön kubbe!)");
+            LCluster(2, MindStructureBlueprintId.BloomeryFurnace, "🏺 İlkel İzabe Fırını (Bloomery)", ">=8 Taş + >=6 Kil (Dikey >=0.38m baca & >=3/4 çevre halka!)");
+
+            float rH = Mathf.Floor((rightBody.height - gap * 4f) / 5f);
+            void RTool(int idx, TimberBuildPreviewKind kind, string title, string desc, MindStructureBlueprintId? clusterOpt = null)
+            {
+                Rect r = new Rect(rightBody.x, rightBody.y + idx * (rH + gap), rightBody.width, rH);
+                string? secLbl = clusterOpt.HasValue ? "Kümeyi Doğrula" : null;
+                bool pClick = DrawHubCardButton(r, title, desc, "Kılavuz Koy", secLbl, out bool sClick);
+                if (pClick)
+                {
+                    OnSiteOrFixtureAction?.Invoke(kind, false);
+                    Close(restoreCursorLock: true);
+                }
+                else if (sClick && clusterOpt.HasValue)
+                {
+                    OnValidateMindClusterAction?.Invoke(clusterOpt.Value);
+                    Close(restoreCursorLock: true);
+                }
+            }
+
+            RTool(0, TimberBuildPreviewKind.LogArchCart, "🛒 Kütük El Arabası", "2 Tekerlek + 6 Odun + 2 Lif — Devrik uzun gövde taşır", MindStructureBlueprintId.WoodenWheelbarrow);
+            RTool(1, TimberBuildPreviewKind.WoodScaffolding, "🪜 Ahşap İskele (2×2×2m)", "6 Kalas + 4 Dal + 2 Lif — 2./3. kat çalışma platformu");
+            RTool(2, TimberBuildPreviewKind.ParbuckleRamp2To1, "📐 2:1 Parbuckle Rampa", "Halat + 4 Kalas — Ağır tomrukları üst kata yuvarlar");
+            RTool(3, TimberBuildPreviewKind.GinPoleHoist, "🏗️ Gin Pole Kule Vinci", "Uzun direk + Halat Makara — 2./3. kat dikey vinç");
+
+            Rect advRect = new Rect(rightBody.x, rightBody.y + 4f * (rH + gap), rightBody.width, rH);
+            if (DrawHubCardButton(advRect, "🏛️ İleri 9-Ekol Şantiye & Taş/Çelik Menüsü", "Kesme taş, tuğla, harç, kemer ve betonarme yapılar [Codex]", "Menüyü Aç", null, out _))
+            {
+                Close(restoreCursorLock: false);
+                OnOpenAdvanced9SchoolMenuAction?.Invoke();
+            }
+        }
+
+        private void DrawDoorsFurnitureAndKilnsHubSpread(Rect leftBody, Rect rightBody)
+        {
+            const float gap = 6f;
+            float lH = Mathf.Floor((leftBody.height - gap * 5f) / 6f);
+            void FBtn(int idx, TimberBuildPreviewKind kind, string title, string desc)
+            {
+                Rect r = new Rect(leftBody.x, leftBody.y + idx * (lH + gap), leftBody.width, lH);
+                if (DrawHubCardButton(r, title, desc, "Kur / Önizle", null, out _))
+                {
+                    OnSiteOrFixtureAction?.Invoke(kind, false);
+                    Close(restoreCursorLock: true);
+                }
+            }
+
+            FBtn(0, TimberBuildPreviewKind.SawhorseBench, "🪚 Bıçkı Sehpası", "Gereken: Bez Örtüde Bıçkı Sehpası Kiti (2 Odun+2 Dal+2 Lif)");
+            FBtn(1, TimberBuildPreviewKind.HingedDoor, "🚪 Menteşeli / Örgü Kapı", "Gereken: Kapı Kiti (Bıçkı Sehpasında veya Bez Örtüde üretilir)");
+            FBtn(2, TimberBuildPreviewKind.WindowShutter, "🪟 Pencere Kepengi", "Gereken: Pencere Kiti (Bıçkı Sehpasında veya Bez Örtüde üretilir)");
+            FBtn(3, TimberBuildPreviewKind.StoneFireplace, "🔥 Taş Şömine & Baca", "Gereken: 1 Şömine Kiti VEYA 8× Kaba Taş + 4× Kil/Toprak");
+            FBtn(4, TimberBuildPreviewKind.WoodBed, "🛏️ Ahşap Yatak / Yaprak Döşek", "Gereken: Yatak Kiti veya İlkel Yaprak Döşek (SpawnPoint)");
+            FBtn(5, TimberBuildPreviewKind.StorageChest, "📦 Sandık & Masa & Meşale", "Gereken: Sandık/Masa Kiti veya 1 Dal+1 Lif (Meşale)");
+
+            float rH = Mathf.Floor((rightBody.height - gap * 5f) / 6f);
+            void SRecipeBtn(int slot, int recipeIdx, string title, string cost)
+            {
+                Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
+                if (DrawHubCardButton(r, title, cost, "Tarifi Seç", null, out _))
+                {
+                    OnSelectSawhorseRecipeAction?.Invoke(recipeIdx);
+                    Close(restoreCursorLock: true);
+                }
+            }
+
+            SRecipeBtn(0, 0, "🪚 Bıçkı: 4× Ahşap Kalas Biç", "Maliyet: 1 Kütük -> 4 Kalas (Döşeme ve Çatı ham maddesi!)");
+            SRecipeBtn(1, 1, "🚪 Bıçkı: Menteşeli Ev Kapısı Kiti", "Maliyet: 4 Kalas + 2 Dal + 2 Lif");
+            SRecipeBtn(2, 2, "🪟 Bıçkı: Pencere Kepengi Kiti", "Maliyet: 2 Kalas + 1 Dal + 1 Lif");
+            SRecipeBtn(3, 9, "🪜 Bıçkı: Kat Merdiveni Kiti (13 Basamak)", "Maliyet: 6 Kalas + 2 Dal + 2 Lif");
+            SRecipeBtn(4, 3, "🛏️ Bıçkı: Ahşap Yatak Kiti (SpawnPoint)", "Maliyet: 4 Kalas + 2 Dal + 4 Lif");
+            SRecipeBtn(5, 4, "📦 Bıçkı: Ahşap Sandık Kiti (16 Yuva)", "Maliyet: 6 Kalas + 2 Lif");
         }
 
         private void DrawPageCards(
@@ -997,7 +1275,7 @@ namespace Stratocraft.Character
             _prevSpreadButtonContent = new GUIContent("◀ Önceki Yaprak (A / Sol Ok)");
             _nextSpreadButtonContent = new GUIContent("Sonraki Yaprak (D / Sağ Ok) ▶");
             _footerHintContent = new GUIContent(
-                "[1..5] Bölüm  |  [A/D / Ok / Tekerlek] Yaprak Çevir  |  [I] Çanta  |  [R] Yontma  |  [T] Zihin İnşası  |  [Shift+E] Söndür  |  [C]/[V]/[Shift+B] Kristal");
+                "[1..4] Merkez Sekme  |  [A/D / Ok / Tekerlek] Yaprak Çevir  |  [I] Çanta  |  [N] Ev Planı  |  [M] Ölçü Çubuğu  |  [V] Çark  |  [B]/[T] Kapat");
 
             _cachedPageNumberContents = new GUIContent[MaxCachedPageNumbers];
             for (int p = 0; p < MaxCachedPageNumbers; p++)
