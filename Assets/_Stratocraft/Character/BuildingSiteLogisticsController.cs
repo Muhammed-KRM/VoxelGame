@@ -1091,6 +1091,46 @@ namespace Stratocraft.Character
             return false;
         }
 
+        public bool TryGetStationProfilesInfo(uint stationId, out ArchitecturalStationType stationType, out ReadOnlySpan<PrimitiveCraftOutputId> outputs, out int selectedIndex)
+        {
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                ref ArchitecturalStationRecord st = ref _stations[i];
+                if (!st.IsActive || st.Id != stationId) continue;
+                stationType = st.StationType;
+                outputs = GetStationProfileOutputs(st.StationType);
+                selectedIndex = st.SelectedProfileIndex;
+                return outputs.Length > 0;
+            }
+            stationType = default;
+            outputs = ReadOnlySpan<PrimitiveCraftOutputId>.Empty;
+            selectedIndex = 0;
+            return false;
+        }
+
+        public bool SetStationProfileByIndex(uint stationId, int profileIndex, out string feedback)
+        {
+            feedback = string.Empty;
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                ref ArchitecturalStationRecord st = ref _stations[i];
+                if (!st.IsActive || st.Id != stationId) continue;
+                ReadOnlySpan<PrimitiveCraftOutputId> profiles = GetStationProfileOutputs(st.StationType);
+                if (profiles.Length == 0) return false;
+                int safe = ((profileIndex % profiles.Length) + profiles.Length) % profiles.Length;
+                st.SelectedProfileIndex = (byte)safe;
+                st.ActiveOutputId = profiles[safe];
+                st.CurrentToolStrikes = 0;
+                ConfigureStationRecipeParams(st.StationType, st.ActiveOutputId, out st.TargetTempCelsius, out st.ProcessRequiredSec, out st.RequiredToolStrikes);
+                string outTitle = PrimitiveSurvivalCraftingCatalog.TryGetBuildingProcessRecipe(st.ActiveOutputId, out BuildingProcessRecipe rec)
+                    ? rec.DisplayName
+                    : st.ActiveOutputId.ToString();
+                feedback = $"🛠️ {GetStationTurkishName(st.StationType)} Seçildi [{safe + 1}/{profiles.Length}]: {outTitle}";
+                return true;
+            }
+            return false;
+        }
+
         public bool TryLoadStationInput(
             uint stationId,
             int rawUnits,

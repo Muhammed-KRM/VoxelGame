@@ -507,6 +507,29 @@ namespace Stratocraft.Character
             }
         }
 
+        public int SelectedEntryIndex => _selectedEntryIndex;
+
+        public ReadOnlySpan<UnifiedBuildMenuEntry> GetActiveTabEntriesForWheel()
+        {
+            if (_activeTab == UnifiedBuildMenuTab.StationsAndLogistics)
+            {
+                _activeTab = UnifiedBuildMenuTab.LogAndTimberHouse;
+                _selectedEntryIndex = 0;
+            }
+            return UnifiedBuildMenuCatalog.GetEntriesForTab(_activeTab);
+        }
+
+        public bool SelectUnifiedEntryByIndex(int index, WorldLooseBuildSystem looseBuildSystem)
+        {
+            ReadOnlySpan<UnifiedBuildMenuEntry> entries = GetActiveTabEntriesForWheel();
+            if (index < 0 || index >= entries.Length) return false;
+            ref readonly UnifiedBuildMenuEntry candidate = ref entries[index];
+            if (candidate.ActionKind != UnifiedBuildMenuActionKind.UnifiedStructurePiece) return false;
+            _selectedEntryIndex = index;
+            ApplyUnifiedPieceEntry(in candidate, looseBuildSystem);
+            return true;
+        }
+
         private static void ApplyUnifiedPieceEntry(in UnifiedBuildMenuEntry entry, WorldLooseBuildSystem looseBuildSystem)
         {
             InventoryItemKind costKind = MapMenuEntryCostItem(in entry);

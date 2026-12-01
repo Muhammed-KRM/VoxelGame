@@ -38,7 +38,7 @@ namespace Stratocraft.Character
             MaterialIdCatalog.Cobblestone, MaterialIdCatalog.Basalt, MaterialIdCatalog.Marble, MaterialIdCatalog.NaturalObsidian,
             MaterialIdCatalog.OakWood, MaterialIdCatalog.Ironwood, MaterialIdCatalog.LooseRubble
         };
-        private static readonly byte[] ShapeWheelCycle = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 63 };
+        private static readonly byte[] ShapeWheelCycle = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 63 };
         private static readonly float[] RayMarchOffsets = { 0.15f, 0.38f, 0.62f, 0.88f, 1.15f };
 
         public readonly CrystalMassStorage CrystalStorage = new(maxTotalBlocksCapacity: 16384, crystalTier: 0);
@@ -50,10 +50,13 @@ namespace Stratocraft.Character
         private readonly Dictionary<int, Mesh> _droppedItemMeshCache = new(32);
         private GameObject? _placementGhostGo, _miningTargetWireframeGo, _vacuumBeamGo;
         private MeshFilter? _placementGhostMf, _vacuumBeamMf;
-        private Material? _lastSharedVoxelMat;
+        private MeshRenderer? _placementGhostMr;
+        private Material? _lastSharedVoxelMat, _ghostHoloMat;
         private byte _selectedRotation24;
         private byte _customSelectedMaterialId;
         private byte _lastGhostMat, _lastGhostShape, _lastGhostColorCode, _lastGhostRot;
+        private bool _lastGhostRingMode;
+        private float _lastGhostRingRadius;
         private int _brushRadiusIdx, _materialIdx, _shapeIdx = 0;
         private int _lastArchitecturalShapeIdx = 1;
         private float _actionCooldown, _miningDamageAccumulator, _pendingMiningStaminaDrain;
@@ -100,6 +103,7 @@ namespace Stratocraft.Character
 
         public float ToolDurability01 => Mathf.Clamp01(CurrentToolDurability / Mathf.Max(1f, MaxToolDurability));
         public int ActiveDroppedItemCount => _droppedWorldItems.Count;
+        public bool SuppressLegacyKeyVInput { get; set; } = true;
         public bool IsCrystalActive { get; set; }
         public bool IsFlattenModeActive { get; private set; }
         public Action<int, int, int>? OnTerrainVoxelModified;
@@ -264,6 +268,73 @@ namespace Stratocraft.Character
             }
             return SelectedShapeId;
         }
+
+        public void SetCrystalNaturalMode()
+        {
+            IsFlattenModeActive = false;
+            _flattenPlaneLocked = false;
+            _shapeIdx = 0;
+            float rXZ = GetTierScatterRadiusXZ(Mathf.Max(1, CurrentCrystalTier));
+            LastFeedbackText = $"🌿 DOĞAL ARAZİ SAÇILIM FIRÇASI (R={rXZ:0.1}m) | [V Basılı Tut] Çark";
+        }
+
+        public void SetCrystalFlattenMode()
+        {
+            if (_shapeIdx > 0) _lastArchitecturalShapeIdx = _shapeIdx;
+            _shapeIdx = 0;
+            IsFlattenModeActive = true;
+            _flattenPlaneLocked = false;
+            LastFeedbackText = $"📐 ASTRONEER YER DÜZLEME (R={BrushRadiusMeters:0.1}m) — [Sol/Sağ Tık Basılı Tut] | [V Basılı Tut] Çark";
+        }
+
+        public void SetCrystalArchitecturalShapeId(byte shapeId)
+        {
+            IsFlattenModeActive = false;
+            _flattenPlaneLocked = false;
+            for (int i = 1; i < ShapeWheelCycle.Length; i++)
+            {
+                if (ShapeWheelCycle[i] == shapeId)
+                {
+                    _shapeIdx = i;
+                    _lastArchitecturalShapeIdx = i;
+                    LastFeedbackText = $"🧱 MİMARİ ŞEKİL: {GetShapeDisplayName(shapeId)} | [R] 90° | [V Basılı Tut] Çark";
+                    return;
+                }
+            }
+        }
+
+        public void SetCrystalBrushRadiusIndex(int idx, bool isCreativeMode = false)
+        {
+            int maxAllowed = isCreativeMode
+                ? (BrushRadiusSteps.Length - 1)
+                : GetMaxBrushIndexForCrystalTier(Mathf.Max(1, CurrentCrystalTier));
+            _brushRadiusIdx = Mathf.Clamp(idx, 0, maxAllowed);
+            LastFeedbackText = $"🎯 KRISTAL FIRÇA YARIÇAPI: {BrushAreaLabel} (R={BrushRadiusMeters:0.1}m | T{CurrentCrystalTier}) | [V Basılı Tut] Çark";
+        }
+
+        public bool SetCrystalMaterialById(byte matId, bool isCreativeMode = false)
+        {
+            for (int i = 0; i < BuildableMaterials.Length; i++)
+            {
+                if (BuildableMaterials[i] != matId) continue;
+                int count = GetMaterialCountInCrystal(matId);
+                if (!isCreativeMode && count <= 0)
+                {
+                    LastFeedbackText = $"⚠️ Kristalde {GetMaterialDisplayName(matId)} stoku yok! Önce Sol Tık ile vakumla.";
+                    return false;
+                }
+                _customSelectedMaterialId = 0;
+                _materialIdx = i;
+                string stockTxt = isCreativeMode ? "∞" : count.ToString();
+                LastFeedbackText = $"🪨 KRİSTAL MALZEMESİ: {GetMaterialDisplayName(matId)} (Stok: {stockTxt}) | [V Basılı Tut] Çark";
+                return true;
+            }
+            return false;
+        }
+
+        public int CurrentBrushRadiusIndex => _brushRadiusIdx;
+        public static int BrushRadiusStepCount => BrushRadiusSteps.Length;
+        public static string GetBrushRadiusLabelAt(int idx) => BrushAreaLabels[Mathf.Clamp(idx, 0, BrushAreaLabels.Length - 1)];
 
         public bool TryUpgradeCrystalWithResonance(
             Stage1HolsterAndBackpackController? holsterCtrl,
@@ -521,11 +592,11 @@ namespace Stratocraft.Character
                                 ? $" | ✨ Çantada T{nextTier} Rezonans Kristali hazır: Evrim için tekrar [C]'ye basın!"
                                 : (CurrentCrystalTier < 5 ? $" | Evrim: T{nextTier} Rezonans Kristali" : " | Maksimum T5");
                             LastFeedbackText =
-                                $"💎 MADDE KRİSTALİ AKTİF (T{CurrentCrystalTier} | {CrystalStorage.CurrentTotalBlocks}/{CrystalStorage.MaxTotalBlocksCapacity} Blok){upgradeNote} | [V] Doğal/Mimari | [Shift+B/Alt] Malzeme | [Shift+T] Fırça | [B] Kitap";
+                                $"💎 MADDE KRİSTALİ AKTİF (T{CurrentCrystalTier} | {CrystalStorage.CurrentTotalBlocks}/{CrystalStorage.MaxTotalBlocksCapacity} Blok){upgradeNote} | [V Basılı Tut] Kristal Çarkı (Mod / 22 Şekil / Malzeme / Fırça) | [B] Kitap";
                         }
                     }
                 }
-                if (IsCrystalActive && !ctrlHeld && !altHeld && Input.GetKeyDown(KeyCode.V))
+                if (!SuppressLegacyKeyVInput && IsCrystalActive && !ctrlHeld && !altHeld && Input.GetKeyDown(KeyCode.V))
                 {
                     if (shiftHeld)
                     {
@@ -3328,11 +3399,28 @@ namespace Stratocraft.Character
             if (!showBuild && !showMineFrame) { if (_placementGhostGo != null) _placementGhostGo.SetActive(false); return; }
             if (_placementGhostGo == null)
             {
-                _placementGhostGo = new GameObject("PlacementGhostPreview_Cube");
+                _placementGhostGo = new GameObject("PlacementGhostPreview_Holo");
                 _miningTargetWireframeGo = _placementGhostGo;
                 _placementGhostMf = _placementGhostGo.AddComponent<MeshFilter>();
-                var mr = _placementGhostGo.AddComponent<MeshRenderer>();
-                if (sharedMat != null) mr.sharedMaterial = sharedMat;
+                _placementGhostMr = _placementGhostGo.AddComponent<MeshRenderer>();
+                _placementGhostMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                _placementGhostMr.receiveShadows = false;
+            }
+            if (_ghostHoloMat == null)
+            {
+                Shader? sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+                _ghostHoloMat = new Material(sh) { hideFlags = HideFlags.HideAndDontSave };
+                if (_ghostHoloMat.HasProperty("_Surface")) _ghostHoloMat.SetFloat("_Surface", 1f);
+                if (_ghostHoloMat.HasProperty("_Blend")) _ghostHoloMat.SetFloat("_Blend", 0f);
+                if (_ghostHoloMat.HasProperty("_SrcBlend")) _ghostHoloMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                if (_ghostHoloMat.HasProperty("_DstBlend")) _ghostHoloMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                if (_ghostHoloMat.HasProperty("_ZWrite")) _ghostHoloMat.SetInt("_ZWrite", 0);
+                _ghostHoloMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                _ghostHoloMat.renderQueue = 3240;
+            }
+            if (_placementGhostMr != null && _placementGhostMr.sharedMaterial != _ghostHoloMat)
+            {
+                _placementGhostMr.sharedMaterial = _ghostHoloMat;
             }
             _placementGhostGo.SetActive(true);
 
@@ -3346,42 +3434,68 @@ namespace Stratocraft.Character
                 0f, hasBelow ? VoxelBitUtility.GetMaterialId(belowRaw) : MaterialIdCatalog.Air,
                 hasHoriz ? (ushort)1 : GeodesicSupportDijkstraJob.UnreachableDistance, out _);
 
-            byte stressMat = CurrentGhostPreviewColor switch
-            {
-                StructuralPreviewColor.GreenSafe => MaterialIdCatalog.Grass,
-                StructuralPreviewColor.YellowCantilever => MaterialIdCatalog.GoldOre,
-                StructuralPreviewColor.OrangeCritical => MaterialIdCatalog.CopperOre,
-                _ => MaterialIdCatalog.MagmaBlock
-            };
-            byte flaskSubId = (showFluidPreview && holsterCtrl != null) ? holsterCtrl.InventoryUi.GetSelectedFlaskFluidType() : (byte)1;
-            byte fluidPreviewMat = flaskSubId == 2 ? MaterialIdCatalog.MagmaBlock : MaterialIdCatalog.MithrilOre;
-            byte mat = showBuild ? stressMat : (showFluidPreview ? fluidPreviewMat : MaterialIdCatalog.GoldOre);
+            Color holoTint = showBuild
+                ? CurrentGhostPreviewColor switch
+                {
+                    StructuralPreviewColor.GreenSafe => IsFlattenModeActive ? new Color(0.28f, 0.88f, 0.96f, 0.30f) : new Color(0.28f, 0.94f, 0.48f, 0.28f),
+                    StructuralPreviewColor.YellowCantilever => new Color(0.96f, 0.84f, 0.24f, 0.32f),
+                    StructuralPreviewColor.OrangeCritical => new Color(0.98f, 0.52f, 0.16f, 0.34f),
+                    _ => new Color(0.96f, 0.22f, 0.20f, 0.36f)
+                }
+                : (showFluidPreview
+                    ? (holsterCtrl != null && holsterCtrl.InventoryUi.GetSelectedFlaskFluidType() == 2
+                        ? new Color(0.98f, 0.42f, 0.14f, 0.32f)
+                        : new Color(0.22f, 0.72f, 0.98f, 0.30f))
+                    : new Color(0.94f, 0.80f, 0.30f, 0.24f));
+            _ghostHoloMat.color = holoTint;
+            if (_ghostHoloMat.HasProperty("_BaseColor")) _ghostHoloMat.SetColor("_BaseColor", holoTint);
+
             byte effectiveBuildShape = (isHoldingBuildableBlock && SelectedShapeId == 0) ? (byte)1 : SelectedShapeId;
-            byte shape = showBuild ? (effectiveBuildShape == 0 ? (byte)7 : effectiveBuildShape) : ((activeSlot == 5 || showFluidPreview) ? (byte)1 : (byte)5);
+            bool useFlatGroundRing = (showBuild && (isCrystalScatterMode || IsFlattenModeActive)) || (IsCrystalActive && !showBuild);
+            float ringRad = (IsFlattenModeActive || (IsCrystalActive && !showBuild))
+                ? Mathf.Max(0.45f, BrushRadiusMeters)
+                : (isCrystalScatterMode ? Mathf.Max(0.45f, GetTierScatterRadiusXZ(Mathf.Max(1, CurrentCrystalTier))) : Mathf.Max(0.45f, BrushRadiusMeters));
+            byte mat = MaterialIdCatalog.WoodPlank;
+            byte shape = showBuild ? (effectiveBuildShape == 0 ? (byte)1 : effectiveBuildShape) : (byte)1;
             byte colorCode = (byte)CurrentGhostPreviewColor;
+
             if (_placementGhostMf != null &&
-                (_lastGhostMat != mat || _lastGhostShape != shape || _lastGhostColorCode != colorCode || _lastGhostRot != _selectedRotation24 || _placementGhostMf.sharedMesh == null))
+                (_lastGhostRingMode != useFlatGroundRing ||
+                 (useFlatGroundRing && Mathf.Abs(_lastGhostRingRadius - ringRad) > 0.02f) ||
+                 (!useFlatGroundRing && (_lastGhostMat != mat || _lastGhostShape != shape || _lastGhostColorCode != colorCode || _lastGhostRot != _selectedRotation24)) ||
+                 _placementGhostMf.sharedMesh == null))
             {
-                _lastGhostMat = mat; _lastGhostShape = shape; _lastGhostColorCode = colorCode; _lastGhostRot = _selectedRotation24;
+                _lastGhostRingMode = useFlatGroundRing;
+                _lastGhostRingRadius = ringRad;
+                _lastGhostMat = mat;
+                _lastGhostShape = shape;
+                _lastGhostColorCode = colorCode;
+                _lastGhostRot = _selectedRotation24;
                 _ghostTris.Clear();
-                HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(new System.Numerics.Vector3(-0.5f, -0.5f, -0.5f), mat, shape, _selectedRotation24, 0, _ghostTris);
+                if (useFlatGroundRing)
+                {
+                    CrystalGhostRingHelper.EmitFlatTargetRingTriangles(_ghostTris, ringRad, thicknessM: 0.075f, heightM: 0.04f, mat);
+                }
+                else
+                {
+                    HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(new System.Numerics.Vector3(-0.5f, -0.5f, -0.5f), mat, shape, _selectedRotation24, 0, _ghostTris);
+                }
                 _placementGhostMf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_ghostTris, "Mesh_PlacementGhost", _placementGhostMf.sharedMesh);
             }
             if (showBuild)
             {
-                if (isCrystalScatterMode)
+                if (useFlatGroundRing)
                 {
-                    float rXZ = GetTierScatterRadiusXZ(Mathf.Max(1, CurrentCrystalTier));
-                    Vector3 scatterCenter = HasAimHit
-                        ? AimHit.point + AimHit.normal * 0.14f
-                        : new Vector3(PlacementVoxelCoord.x + 0.5f, PlacementVoxelCoord.y + 0.25f, PlacementVoxelCoord.z + 0.5f);
-                    _placementGhostGo.transform.position = scatterCenter;
-                    _placementGhostGo.transform.localScale = new Vector3(rXZ * 1.90f, 0.34f, rXZ * 1.90f);
+                    Vector3 ringCenter = HasAimHit
+                        ? AimHit.point + AimHit.normal * 0.03f
+                        : new Vector3(PlacementVoxelCoord.x + 0.5f, PlacementVoxelCoord.y + 0.04f, PlacementVoxelCoord.z + 0.5f);
+                    _placementGhostGo.transform.position = ringCenter;
+                    _placementGhostGo.transform.localScale = Vector3.one;
                 }
                 else
                 {
                     _placementGhostGo.transform.position = new Vector3(PlacementVoxelCoord.x + 0.5f, PlacementVoxelCoord.y + 0.5f, PlacementVoxelCoord.z + 0.5f);
-                    _placementGhostGo.transform.localScale = effectiveBuildShape == 0 ? new Vector3(0.92f, 0.72f, 0.92f) : new Vector3(0.96f, 0.96f, 0.96f);
+                    _placementGhostGo.transform.localScale = new Vector3(1.005f, 1.005f, 1.005f);
                 }
             }
             else if (showFluidPreview)
@@ -3389,7 +3503,7 @@ namespace Stratocraft.Character
                 Vector3Int pourPreview = PlacementVoxelCoord;
                 if (fluidChunks != null)
                 {
-                    FluidType pType = flaskSubId == 2 ? FluidType.Lava : FluidType.Water;
+                    FluidType pType = (holsterCtrl != null && holsterCtrl.InventoryUi.GetSelectedFlaskFluidType() == 2) ? FluidType.Lava : FluidType.Water;
                     bool useSurf = _hasExactMeshSurfaceHit && Vector3.Distance(_exactMeshSurfacePoint, AimHit.point) <= 2.4f;
                     Vector3 sNorm = useSurf ? _exactMeshSurfaceNormal : (AimHit.normal.sqrMagnitude > 0.001f ? AimHit.normal.normalized : Vector3.up);
                     if (FluidPorosityUtility.TryResolveFluidPourCell(
@@ -3415,6 +3529,14 @@ namespace Stratocraft.Character
                     AimVoxelCoord.y + (AimSubVoxelY + 0.5f) * 0.25f,
                     AimVoxelCoord.z + (AimSubVoxelZ + 0.5f) * 0.25f);
                 _miningTargetWireframeGo.transform.localScale = Vector3.one * 0.26f;
+            }
+            else if (IsCrystalActive && useFlatGroundRing)
+            {
+                Vector3 vacCenter = HasAimHit
+                    ? AimHit.point + AimHit.normal * 0.03f
+                    : new Vector3(AimVoxelCoord.x + 0.5f, AimVoxelCoord.y + 0.04f, AimVoxelCoord.z + 0.5f);
+                _placementGhostGo.transform.position = vacCenter;
+                _placementGhostGo.transform.localScale = Vector3.one;
             }
             else
             {
@@ -3444,6 +3566,12 @@ namespace Stratocraft.Character
             ArchitecturalShapeCatalog.InnerRoofCorner45 => "12: 45° Ic Cati Kosesi",
             ArchitecturalShapeCatalog.OuterRoofCorner45 => "13: 45° Dis Cati Kosesi",
             ArchitecturalShapeCatalog.StairStep => "14: Merdiven Basamagi",
+            ArchitecturalShapeCatalog.ArrowSlitWall => "15: Ok Mazgali / Ince Duvar",
+            ArchitecturalShapeCatalog.ButtressSupport => "16: Dis Payanda",
+            ArchitecturalShapeCatalog.CorniceMolding => "17: Kornis / Sacak Silmesi",
+            ArchitecturalShapeCatalog.GothicArchHalf => "18: Yarim Gotik Kemer",
+            ArchitecturalShapeCatalog.GratingFrame => "19: Izgara / Pencere Kafesi",
+            ArchitecturalShapeCatalog.TrophyPlinth => "20: Sutun Kaidesi",
             VoxelBitUtility.ChiseledMicroVoxelShapeId => "63: Mikro-Blok (4x4x4)",
             _ => $"Sekil #{s}"
         };
@@ -3751,6 +3879,71 @@ namespace Stratocraft.Character
 
             turkishRejectionMessage = string.Empty;
             return true;
+        }
+    }
+
+    /// <summary>
+    /// [C] Madde Kristali dogal/duzleme/vakum modlari icin gorus kapatmayan ince seffaf hedef halkasi ureticisi (0-VRAM).
+    /// </summary>
+    public static class CrystalGhostRingHelper
+    {
+        public static void EmitFlatTargetRingTriangles(
+            System.Collections.Generic.List<Stratocraft.Voxel.Jobs.FacetedVoxelTriangle> dst,
+            float radiusM,
+            float thicknessM = 0.075f,
+            float heightM = 0.04f,
+            byte matId = Stratocraft.Core.Constants.MaterialIdCatalog.WoodPlank)
+        {
+            float rOuter = System.MathF.Max(0.25f, radiusM);
+            float rInner = System.MathF.Max(0.08f, rOuter - thicknessM);
+            float y0 = 0.005f;
+            float y1 = System.MathF.Max(0.01f, y0 + heightM);
+            const int segs = 24;
+            System.Numerics.Vector3 nUp = System.Numerics.Vector3.UnitY;
+
+            void AddTri(System.Numerics.Vector3 a, System.Numerics.Vector3 b, System.Numerics.Vector3 c, System.Numerics.Vector3 n)
+            {
+                dst.Add(new Stratocraft.Voxel.Jobs.FacetedVoxelTriangle
+                {
+                    V0 = a,
+                    V1 = b,
+                    V2 = c,
+                    Normal = n,
+                    MaterialId = matId,
+                    FacetShade = 225,
+                    AmbientOcclusion = 255
+                });
+            }
+
+            for (int i = 0; i < segs; i++)
+            {
+                float a0 = (i / (float)segs) * System.MathF.PI * 2f;
+                float a1 = ((i + 1) / (float)segs) * System.MathF.PI * 2f;
+                float c0 = System.MathF.Cos(a0), s0 = System.MathF.Sin(a0);
+                float c1 = System.MathF.Cos(a1), s1 = System.MathF.Sin(a1);
+
+                var i0T = new System.Numerics.Vector3(c0 * rInner, y1, s0 * rInner);
+                var i1T = new System.Numerics.Vector3(c1 * rInner, y1, s1 * rInner);
+                var o0T = new System.Numerics.Vector3(c0 * rOuter, y1, s0 * rOuter);
+                var o1T = new System.Numerics.Vector3(c1 * rOuter, y1, s1 * rOuter);
+                var o0B = new System.Numerics.Vector3(c0 * rOuter, y0, s0 * rOuter);
+                var o1B = new System.Numerics.Vector3(c1 * rOuter, y0, s1 * rOuter);
+
+                AddTri(i0T, o0T, o1T, nUp);
+                AddTri(i0T, o1T, i1T, nUp);
+
+                var nOut = System.Numerics.Vector3.Normalize(new System.Numerics.Vector3(c0 + c1, 0f, s0 + s1));
+                AddTri(o0B, o0T, o1T, nOut);
+                AddTri(o0B, o1T, o1B, nOut);
+            }
+
+            const float dotR = 0.07f;
+            var d0 = new System.Numerics.Vector3(-dotR, y1, -dotR);
+            var d1 = new System.Numerics.Vector3(-dotR, y1, dotR);
+            var d2 = new System.Numerics.Vector3(dotR, y1, dotR);
+            var d3 = new System.Numerics.Vector3(dotR, y1, -dotR);
+            AddTri(d0, d1, d2, nUp);
+            AddTri(d0, d2, d3, nUp);
         }
     }
 }

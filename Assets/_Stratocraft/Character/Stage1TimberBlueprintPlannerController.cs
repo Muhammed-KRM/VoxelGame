@@ -109,7 +109,7 @@ namespace Stratocraft.Character
         public BlueprintDrawTool ActiveTool => _tool;
         public bool AutoIntermediatePosts => _autoIntermediatePosts;
         public bool IsCutoutWindowMode => _cutoutIsWindow;
-        public bool SuppressDirectKeyVTap { get; set; }
+        public bool SuppressDirectKeyVTap { get; set; } = true;
 
         public void OpenDrawingWithTool(BlueprintDrawTool tool, int storyIdx = -1, bool windowCut = false, Stage1MatterCrystalAndMiningController? miningCtrl = null)
         {
@@ -156,7 +156,41 @@ namespace Stratocraft.Character
             _hasAnchor = false;
             if (miningCtrl != null)
             {
-                miningCtrl.LastFeedbackText = $"📐 Plan Aracı [V]: {GetToolLabel(_tool)} (Aktif Kat: {_activeStoryIndex + 1}. Kat)";
+                miningCtrl.LastFeedbackText = $"📐 Plan Aracı: {GetToolLabel(_tool)} (Aktif Kat: {_activeStoryIndex + 1}. Kat)";
+            }
+        }
+
+        public void SetActiveToolDirect(BlueprintDrawTool tool, Stage1MatterCrystalAndMiningController? miningCtrl = null)
+        {
+            _tool = tool;
+            _hasAnchor = false;
+            if (miningCtrl != null)
+            {
+                miningCtrl.LastFeedbackText = $"📐 Plan Aracı: {GetToolLabel(_tool)} (Aktif Kat: {_activeStoryIndex + 1}. Kat)";
+            }
+        }
+
+        public void ToggleAutoIntermediatePosts(Stage1MatterCrystalAndMiningController? miningCtrl = null)
+        {
+            _autoIntermediatePosts = !_autoIntermediatePosts;
+            if (miningCtrl != null)
+            {
+                miningCtrl.LastFeedbackText = _autoIntermediatePosts
+                    ? "🪵 Otomatik Ara Destek Direği: AÇIK"
+                    : "⚠️ Otomatik Ara Destek Direği: KAPALI";
+            }
+        }
+
+        public void UndoLastBatch(Stage1MatterCrystalAndMiningController? miningCtrl = null)
+        {
+            _hasAnchor = false;
+            if (TryUndoLastAction(out string undoMsg))
+            {
+                if (miningCtrl != null) miningCtrl.LastFeedbackText = undoMsg;
+            }
+            else if (miningCtrl != null)
+            {
+                miningCtrl.LastFeedbackText = "ℹ️ Geri alınacak bir plan adımı yok.";
             }
         }
         public bool HasActiveAnchor => _hasAnchor;
@@ -606,10 +640,42 @@ namespace Stratocraft.Character
             out string feedback)
         {
             feedback = string.Empty;
-            if (!bridge.TryGetStandingPostsFootprintNear(playerPos, 14.5f, out Vector3 minC, out Vector3 maxC, out float groundY, out float avgTopY, out int postCnt))
+            bool hasPhysicalPosts = bridge.TryGetStandingPostsFootprintNear(
+                playerPos, 14.5f, out Vector3 minC, out Vector3 maxC, out float groundY, out float avgTopY, out int postCnt);
+
+            if (!hasPhysicalPosts)
             {
-                feedback = "🔺 Otomatik çatı planı için önce en az 4 dikili köşe direği dikmelisin!";
-                return false;
+                float minX = float.MaxValue, maxX = float.MinValue;
+                float minZ = float.MaxValue, maxZ = float.MinValue;
+                float sumFootY = 0f;
+                int planPosts = 0;
+                for (int i = 0; i < _nodes.Count; i++)
+                {
+                    if (_nodes[i].Spec.Kind != BlueprintPieceKind.Post) continue;
+                    Vector3 c = ToUnity(_nodes[i].Spec.Position);
+                    if (new Vector2(c.x - playerPos.x, c.z - playerPos.z).sqrMagnitude > 14.5f * 14.5f) continue;
+                    float foot = c.y - _nodes[i].Spec.LengthM * 0.5f;
+                    if (c.x < minX) minX = c.x;
+                    if (c.x > maxX) maxX = c.x;
+                    if (c.z < minZ) minZ = c.z;
+                    if (c.z > maxZ) maxZ = c.z;
+                    sumFootY += foot;
+                    planPosts++;
+                }
+
+                if (planPosts < 4 || (maxX - minX) < 1.6f || (maxZ - minZ) < 1.6f)
+                {
+                    feedback = "🔺 Otomatik çatı planı için önce en az 4 köşe direği dikmeli veya planlamalısın!";
+                    return false;
+                }
+
+                float meanFoot = sumFootY / planPosts;
+                float rimY = SampleGroundY((minX + maxX) * 0.5f, (minZ + maxZ) * 0.5f, meanFoot + DefaultPostEmbedM, worldChunks);
+                groundY = Mathf.Max(rimY, meanFoot + 0.5f);
+                avgTopY = groundY + (_activeStoryIndex + 1) * StoryHeightM + 0.15f;
+                minC = new Vector3(minX, groundY, minZ);
+                maxC = new Vector3(maxX, groundY, maxZ);
+                postCnt = planPosts;
             }
 
             float spanX = maxC.x - minC.x;
@@ -617,7 +683,10 @@ namespace Stratocraft.Character
             // Uzun kenar yonunu mahya ekseni (axisF) olarak sec
             bool ridgeAlongZ = spanZ >= spanX;
             float yawDeg = ridgeAlongZ ? 0f : 90f;
-            float eaveY = Mathf.Clamp(avgTopY - 0.15f, groundY + 2.35f, groundY + 8.5f);
+            float desiredEaveY = groundY + (_activeStoryIndex + 1) * StoryHeightM;
+            float eaveY = hasPhysicalPosts
+                ? Mathf.Min(desiredEaveY, Mathf.Max(groundY + 2.20f, avgTopY - 0.15f))
+                : desiredEaveY;
 
             Vector2 c00 = ridgeAlongZ ? new Vector2(minC.x, minC.z) : new Vector2(minC.x, maxC.z);
             Vector2 c10 = ridgeAlongZ ? new Vector2(minC.x, maxC.z) : new Vector2(maxC.x, maxC.z);
@@ -625,14 +694,142 @@ namespace Stratocraft.Character
             Vector2 c01 = ridgeAlongZ ? new Vector2(maxC.x, minC.z) : new Vector2(minC.x, minC.z);
 
             PushUndoSnapshot();
+            for (int i = _nodes.Count - 1; i >= 0; i--)
+            {
+                var k = _nodes[i].Spec.Kind;
+                if (k != BlueprintPieceKind.RoofSlope && k != BlueprintPieceKind.RidgeOrTieBeam) continue;
+                if (_nodes[i].RootGo != null) UnityEngine.Object.Destroy(_nodes[i].RootGo);
+                if (_nodes[i].InstanceMat != null) UnityEngine.Object.Destroy(_nodes[i].InstanceMat);
+                _nodes.RemoveAt(i);
+            }
+
             _previewItems.Clear();
             EmitGableRoofItems(c00, c10, c11, c01, eaveY, groundY, yawDeg, worldChunks, _previewItems);
             CommitPreviewBatch(_previewItems);
             SyncBuiltNodesFromWorld(bridge);
             _lastSyncedRealPieceCount = bridge.ActivePieceCount;
 
-            feedback = $"✨ {postCnt} direkli evin üstüne OTOMATİK BEŞİK ÇATI PLANI kuruldu! Parlayan hedefleri sırayla tamamla.";
+            feedback = $"✨ {_activeStoryIndex + 1}. Kat (+{(eaveY - groundY):0.0}m) üstüne OTOMATİK BEŞİK ÇATI PLANI kuruldu ({postCnt} direk)! Parlayan hedefleri sırayla tamamla.";
             return true;
+        }
+
+        /// <summary>
+        /// [F2] 8 Aşamalı Ev Test Çarkı (Aşama 2+) için 6.4m x 4.8m, 2 katlı, ön kapı boşluklu,
+        /// merdiven boşluklu (sağ-arka döşeme karesi açık) ve beşik çatılı tam planı üretir.
+        /// </summary>
+        public void BuildStagedTwoStoryBlueprint(Vector3 originPos, float yawDeg, Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            ClearAllNodes(keepUndoHistory: false);
+            _hasRefAxis = true;
+            _refAxisYawDeg = yawDeg;
+            _activeStoryIndex = 0;
+
+            float groundY = SampleGroundY(originPos.x, originPos.z, originPos.y, worldChunks);
+            Quaternion rotY = Quaternion.Euler(0f, yawDeg, 0f);
+            Vector3 ToWorld(Vector3 local) => new Vector3(originPos.x, groundY, originPos.z) + (rotY * local);
+            Vector2 ToXZ(Vector3 w) => new Vector2(w.x, w.z);
+
+            const float halfX = 3.2f; // 6.4m genislik
+            const float halfZ = 2.4f; // 4.8m derinlik
+            Vector3 w00 = ToWorld(new Vector3(-halfX, 0f, -halfZ)); // On-Sol
+            Vector3 w10 = ToWorld(new Vector3( halfX, 0f, -halfZ)); // On-Sag
+            Vector3 w11 = ToWorld(new Vector3( halfX, 0f,  halfZ)); // Arka-Sag
+            Vector3 w01 = ToWorld(new Vector3(-halfX, 0f,  halfZ)); // Arka-Sol
+            Vector3 wDoorL = ToWorld(new Vector3(-1.05f, 0f, -halfZ));
+            Vector3 wDoorR = ToWorld(new Vector3( 1.05f, 0f, -halfZ));
+
+            _previewItems.Clear();
+            int bayId = _nextWallBayId;
+
+            // 1. Kat duvarlari (On cephede 2.1m kapi bolumu ayri bay olarak!)
+            EmitWallRunItems(w00, wDoorL, 0, worldChunks, _previewItems, ref bayId);
+            int doorBayId = bayId;
+            EmitWallRunItems(wDoorL, wDoorR, 0, worldChunks, _previewItems, ref bayId);
+            EmitWallRunItems(wDoorR, w10, 0, worldChunks, _previewItems, ref bayId);
+            EmitWallRunItems(w10, w11, 0, worldChunks, _previewItems, ref bayId);
+            EmitWallRunItems(w11, w01, 0, worldChunks, _previewItems, ref bayId);
+            EmitWallRunItems(w01, w00, 0, worldChunks, _previewItems, ref bayId);
+
+            // 2. Kat duvarlari
+            EmitWallRunItems(w00, w10, 1, worldChunks, _previewItems, ref bayId);
+            EmitWallRunItems(w10, w11, 1, worldChunks, _previewItems, ref bayId);
+            EmitWallRunItems(w11, w01, 1, worldChunks, _previewItems, ref bayId);
+            EmitWallRunItems(w01, w00, 1, worldChunks, _previewItems, ref bayId);
+
+            // 2. Kat (~2x2m) moduler ahsap doseme kareleri + gercek merdiven boslugu (sag-on & sag-orta acik, sag-arka sahanlik!)
+            EmitFloorDeckItem(ToXZ(w00), ToXZ(w10), ToXZ(w11), ToXZ(w01), groundY + StoryHeightM, yawDeg + 90f, _previewItems, isGroundedDeck: false);
+            Quaternion invHouseRot = Quaternion.Inverse(rotY);
+            for (int i = _previewItems.Count - 1; i >= 0; i--)
+            {
+                if (_previewItems[i].Spec.Kind != BlueprintPieceKind.FloorDeck) continue;
+                Vector3 wp = new Vector3(_previewItems[i].Spec.Position.X, _previewItems[i].Spec.Position.Y, _previewItems[i].Spec.Position.Z);
+                Vector3 lp = invHouseRot * (wp - originPos);
+                if (lp.x > 1.05f) _previewItems.RemoveAt(i);
+            }
+            Vector3 landingWorld = ToWorld(new Vector3(2.135f, 0f, 1.85f));
+            _previewItems.Add(new PreviewNodeItem
+            {
+                WallBayId = 0,
+                Spec = new BlueprintNodeSpec
+                {
+                    Id = _nextNodeId,
+                    Kind = BlueprintPieceKind.FloorDeck,
+                    Position = ToSys(new Vector3(landingWorld.x, groundY + StoryHeightM + 0.10f, landingWorld.z)),
+                    Rotation = ToSys(rotY),
+                    LengthM = 2.09f,
+                    DiameterM = 0.24f,
+                    HalfExtents = new SysVec3(1.045f, 0.09f, 0.53f),
+                    Species = TimberWoodSpecies.Oak,
+                    IsGrounded = false
+                }
+            });
+
+            // Beşik Cati & Mahya (c00->c10 yönü +X uzun kenar)
+            EmitGableRoofItems(ToXZ(w00), ToXZ(w10), ToXZ(w11), ToXZ(w01), groundY + 2f * StoryHeightM, groundY, yawDeg + 90f, worldChunks, _previewItems);
+
+            // On Kapi bayindaki alt 3 duvar sirasini + 1. & 2. kat on-yan pencere acikliklarini +
+            // arka/2.kat gereksiz x=0 orta duvar direklerini + yan cati-ustu yatay kalkan kirişlerini kes (ev ile 1:1 birebir!)
+            for (int i = _previewItems.Count - 1; i >= 0; i--)
+            {
+                var spec = _previewItems[i].Spec;
+                Vector3 wp = new Vector3(spec.Position.X, spec.Position.Y, spec.Position.Z);
+                Vector3 lp = invHouseRot * (wp - originPos);
+                float relY = wp.y - groundY;
+
+                if (spec.Kind == BlueprintPieceKind.Post &&
+                    Mathf.Abs(lp.x) < 0.45f && Mathf.Abs(lp.z) > 2.00f)
+                {
+                    _previewItems.RemoveAt(i);
+                    continue;
+                }
+
+                if (spec.Kind == BlueprintPieceKind.FloorBeam &&
+                    relY > 4.95f && Mathf.Abs(lp.x) > 2.80f)
+                {
+                    _previewItems.RemoveAt(i);
+                    continue;
+                }
+
+                if (spec.Kind != BlueprintPieceKind.WallLog) continue;
+                if (_previewItems[i].WallBayId == doorBayId && wp.y < groundY + 1.80f)
+                {
+                    _previewItems.RemoveAt(i);
+                    continue;
+                }
+                bool isSideWindowBay = Mathf.Abs(lp.x) > 2.80f && lp.z < -0.10f && lp.z > -2.30f;
+                bool isWindowHeight = (relY >= 0.75f && relY <= 1.85f) || (relY >= 3.35f && relY <= 4.45f);
+                if (isSideWindowBay && isWindowHeight)
+                {
+                    _previewItems.RemoveAt(i);
+                }
+            }
+
+            CommitPreviewBatch(_previewItems);
+
+            Vector3 doorBase = ToWorld(new Vector3(0f, 0f, -halfZ));
+            Quaternion doorRot = Quaternion.FromToRotation(Vector3.up, rotY * Vector3.right);
+            SpawnPermanentOpeningMarker(doorBayId, doorBase, doorRot, 2.10f, isWindow: false);
+            ReanalyzeAllPlacedNodes();
         }
 
         /// <summary>
@@ -844,6 +1041,10 @@ namespace Stratocraft.Character
         public void DrawBlueprintStabilityHud()
         {
             if (_nodes.Count == 0 && !IsDrawingModeActive) return;
+            if (!IsDrawingModeActive && _nodes.Count > 0 && LastSummary.TotalPieces > 0 && LastSummary.BuiltPieces >= LastSummary.TotalPieces)
+            {
+                return;
+            }
 
             float w = 455f;
             float h = IsDrawingModeActive ? 190f : 114f;
@@ -903,7 +1104,7 @@ namespace Stratocraft.Character
                 GUI.Label(new Rect(x + 10f, y + 142f, w - 20f, 20f),
                     "📐 [Ctrl Basılı]: 90° Tam Düz & Dikdörtgen Hizalama (Bırakınca Serbest)");
                 GUI.Label(new Rect(x + 10f, y + 162f, w - 20f, 20f),
-                    "[Sol Tık] Onayla | [Sağ Tık] Bitir | [K] Sil | [Backspace] Geri Al");
+                    "[Sol Tık] Onayla | [Sağ Tık] Bitir | [K] Kare/Parça Sil (Merdiven Boşluğu) | [Backspace] Geri Al");
             }
         }
 
@@ -1117,27 +1318,40 @@ namespace Stratocraft.Character
 
         private void EmitFloorDeckItem(Vector2 c00, Vector2 c10, Vector2 c11, Vector2 c01, float deckY, float yawDeg, List<PreviewNodeItem> dst, bool isGroundedDeck = false)
         {
-            Vector2 center = (c00 + c11) * 0.5f;
             float lenF = Vector2.Distance(c00, c10);
             float lenR = Vector2.Distance(c00, c01);
+            Vector2 dirF = lenF > 0.05f ? (c10 - c00) / lenF : Vector2.up;
+            Vector2 dirR = lenR > 0.05f ? (c01 - c00) / lenR : Vector2.right;
+            FloorDeckGridUtility.ComputeSubdivisionCounts(lenF, lenR, 2.0f, out int tilesF, out int tilesR);
+            float stepF = lenF / tilesF;
+            float stepR = lenR / tilesR;
             Quaternion qDeck = Quaternion.Euler(0f, yawDeg, 0f);
 
-            dst.Add(new PreviewNodeItem
+            for (int tf = 0; tf < tilesF; tf++)
             {
-                WallBayId = 0,
-                Spec = new BlueprintNodeSpec
+                for (int tr = 0; tr < tilesR; tr++)
                 {
-                    Id = _nextNodeId,
-                    Kind = BlueprintPieceKind.FloorDeck,
-                    Position = ToSys(new Vector3(center.x, deckY + 0.10f, center.y)),
-                    Rotation = ToSys(qDeck),
-                    LengthM = Mathf.Max(lenF, lenR),
-                    DiameterM = 0.24f,
-                    HalfExtents = new SysVec3(lenR * 0.5f, 0.09f, lenF * 0.5f),
-                    Species = TimberWoodSpecies.Oak,
-                    IsGrounded = isGroundedDeck
+                    Vector2 tileCenter = c00
+                        + dirF * ((tf + 0.5f) * stepF)
+                        + dirR * ((tr + 0.5f) * stepR);
+                    dst.Add(new PreviewNodeItem
+                    {
+                        WallBayId = 0,
+                        Spec = new BlueprintNodeSpec
+                        {
+                            Id = _nextNodeId,
+                            Kind = BlueprintPieceKind.FloorDeck,
+                            Position = ToSys(new Vector3(tileCenter.x, deckY + 0.10f, tileCenter.y)),
+                            Rotation = ToSys(qDeck),
+                            LengthM = Mathf.Max(stepF, stepR),
+                            DiameterM = 0.24f,
+                            HalfExtents = new SysVec3(stepR * 0.5f, 0.09f, stepF * 0.5f),
+                            Species = TimberWoodSpecies.Oak,
+                            IsGrounded = isGroundedDeck
+                        }
+                    });
                 }
-            });
+            }
         }
 
         private void EmitGableRoofItems(
@@ -1233,14 +1447,20 @@ namespace Stratocraft.Character
                 }
             });
 
-            // 4) Sol ve Sag Cati Yamaclari (RoofSlope)
+            // 4) Sol ve Sag Cati Yamaclari (RoofSlope) — Euler yaw yerine 3B normallerle ters donmeyen tam A-cati!
             Vector2 leftC = center - dirR * (halfW * 0.5f);
             Vector2 rightC = center + dirR * (halfW * 0.5f);
-            float midY = eaveY + ridgeRise * 0.5f;
-            float effectiveYaw = Mathf.Atan2(fWorld.x, fWorld.z) * Mathf.Rad2Deg;
+            float midY = eaveY + ridgeRise * 0.5f + 0.34f;
 
-            Quaternion qLeft = Quaternion.Euler(0f, effectiveYaw, 0f) * Quaternion.Euler(0f, 0f, 30f);
-            Quaternion qRight = Quaternion.Euler(0f, effectiveYaw, 0f) * Quaternion.Euler(0f, 0f, -30f);
+            Vector3 leftUpSlope = new Vector3(dirR.x * halfW, ridgeRise, dirR.y * halfW).normalized;
+            Vector3 leftNormal = Vector3.Cross(fWorld, leftUpSlope).normalized;
+            if (leftNormal.y < 0f) leftNormal = -leftNormal;
+            Quaternion qLeft = Quaternion.LookRotation(fWorld, leftNormal);
+
+            Vector3 rightUpSlope = new Vector3(-dirR.x * halfW, ridgeRise, -dirR.y * halfW).normalized;
+            Vector3 rightNormal = Vector3.Cross(fWorld, rightUpSlope).normalized;
+            if (rightNormal.y < 0f) rightNormal = -rightNormal;
+            Quaternion qRight = Quaternion.LookRotation(fWorld, rightNormal);
 
             dst.Add(new PreviewNodeItem
             {
@@ -1557,9 +1777,19 @@ namespace Stratocraft.Character
                 _nodes[i].Eval = evals[i];
                 ApplyTierColorToNode(_nodes[i]);
             }
+
+            bool allBuilt = LastSummary.TotalPieces > 0 && LastSummary.BuiltPieces >= LastSummary.TotalPieces;
+            for (int m = 0; m < _openingMarkers.Count; m++)
+            {
+                GameObject? markerRoot = _openingMarkers[m].RootGo;
+                if (markerRoot != null)
+                {
+                    markerRoot.SetActive(!allBuilt);
+                }
+            }
         }
 
-        private void SyncBuiltNodesFromWorld(Stage1RigidTimberBridge bridge)
+        public void SyncBuiltNodesFromWorld(Stage1RigidTimberBridge bridge)
         {
             bool anyChanged = false;
             for (int i = 0; i < _nodes.Count; i++)
@@ -1567,8 +1797,8 @@ namespace Stratocraft.Character
                 var nd = _nodes[i];
                 bool matched = bridge.HasStaticPieceMatchingBlueprint(
                     ToUnity(nd.Spec.Position),
-                    nd.Spec.Kind == BlueprintPieceKind.Post,
-                    toleranceM: 0.65f);
+                    nd.Spec.Kind,
+                    toleranceM: 0.72f);
                 if (matched != nd.Spec.IsBuilt)
                 {
                     nd.Spec.IsBuilt = matched;
@@ -1627,15 +1857,34 @@ namespace Stratocraft.Character
         private bool TryRemoveAimedBlueprintNode(Vector3 rayOrigin, Vector3 rayDir, float maxDist, out string feedback)
         {
             feedback = string.Empty;
+            Vector3 rDir = rayDir.sqrMagnitude > 1e-6f ? rayDir.normalized : Vector3.forward;
             int bestIdx = -1;
             float bestDist = maxDist;
             for (int i = 0; i < _nodes.Count; i++)
             {
+                ref readonly BlueprintNodeSpec sp = ref _nodes[i].Spec;
                 Vector3 c = ToUnity(_nodes[i].Spec.Position);
-                float proj = Vector3.Dot(c - rayOrigin, rayDir);
+                if (sp.Kind is BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope)
+                {
+                    Quaternion invRot = Quaternion.Inverse(ToUnity(sp.Rotation));
+                    Vector3 lo = invRot * (rayOrigin - c);
+                    Vector3 ld = invRot * rDir;
+                    Vector3 ext = new Vector3(
+                        Mathf.Max(0.25f, sp.HalfExtents.X),
+                        Mathf.Max(0.18f, sp.HalfExtents.Y + 0.10f),
+                        Mathf.Max(0.25f, sp.HalfExtents.Z));
+                    if (TryIntersectLocalBox(lo, ld, ext, bestDist, out float hitDist))
+                    {
+                        bestDist = hitDist;
+                        bestIdx = i;
+                    }
+                    continue;
+                }
+
+                float proj = Vector3.Dot(c - rayOrigin, rDir);
                 if (proj < 0.2f || proj > bestDist) continue;
-                Vector3 closest = rayOrigin + rayDir * proj;
-                float hitRad = Mathf.Max(0.60f, _nodes[i].Spec.LengthM * 0.38f);
+                Vector3 closest = rayOrigin + rDir * proj;
+                float hitRad = Mathf.Max(0.60f, sp.LengthM * 0.38f);
                 if (Vector3.Distance(closest, c) <= hitRad)
                 {
                     bestDist = proj;
@@ -1671,6 +1920,35 @@ namespace Stratocraft.Character
             ReanalyzeAllPlacedNodes();
             feedback = $"🗑️ Plandan {lbl} silindi! Kalan: {_nodes.Count} parça";
             return true;
+        }
+
+        private static bool TryIntersectLocalBox(Vector3 lo, Vector3 ld, Vector3 halfExt, float maxDist, out float hitDist)
+        {
+            hitDist = 0f;
+            float tMin = 0.1f;
+            float tMax = maxDist;
+            for (int ax = 0; ax < 3; ax++)
+            {
+                float o = ax == 0 ? lo.x : (ax == 1 ? lo.y : lo.z);
+                float d = ax == 0 ? ld.x : (ax == 1 ? ld.y : ld.z);
+                float e = ax == 0 ? halfExt.x : (ax == 1 ? halfExt.y : halfExt.z);
+                if (Mathf.Abs(d) < 1e-6f)
+                {
+                    if (o < -e || o > e) return false;
+                }
+                else
+                {
+                    float invD = 1f / d;
+                    float t1 = (-e - o) * invD;
+                    float t2 = (e - o) * invD;
+                    if (t1 > t2) (t1, t2) = (t2, t1);
+                    if (t1 > tMin) tMin = t1;
+                    if (t2 < tMax) tMax = t2;
+                    if (tMin > tMax) return false;
+                }
+            }
+            hitDist = tMin;
+            return hitDist >= 0.1f && hitDist <= maxDist;
         }
 
         private void RenderOpeningHighlightPreview(Vector3 bayBase, Quaternion bayLogRot, float baySpan, bool isWindow)

@@ -427,6 +427,13 @@ namespace Stratocraft.Character
             return ActiveModularPieceKind;
         }
 
+        public void SetActiveModularPieceDirect(ModularBuildPieceKind kind)
+        {
+            ActiveModularPieceKind = kind;
+        }
+
+        public bool SuppressLegacyKeyCycleInputs { get; set; } = true;
+
         public LogPlacementOrientation CycleLogPlacementOrientation()
         {
             CurrentLogOrientation = MindStructureClusterValidator.CycleLogOrientation(CurrentLogOrientation);
@@ -1902,8 +1909,8 @@ namespace Stratocraft.Character
                 return;
             }
 
-            // PT-04: [B] tusu yalnizca Rehber Kitaba ayrildigi icin parca degisimi [V] / [Shift+V] ile yapilir!
-            if (!ctrl && !alt && Input.GetKeyDown(KeyCode.V))
+            // PT-04: Eski [V]/[G]/[Shift+R] tikla-gec donguleri artik UnifiedRadialWheelController uzerinden acilir!
+            if (!self.SuppressLegacyKeyCycleInputs && !ctrl && !alt && Input.GetKeyDown(KeyCode.V))
             {
                 if (self.IsUnifiedBuildModeActive)
                 {
@@ -1922,20 +1929,19 @@ namespace Stratocraft.Character
                 }
             }
 
-            // Coklu yapi malzemesi secimi: [G] (Mese Kutuk -> Demir Agaci -> Orme Tas -> Kesme Bazalt -> Mermer -> Takviyeli Celik)
-            if (!ctrl && !alt && !shift && Input.GetKeyDown(KeyCode.G))
+            if (!self.SuppressLegacyKeyCycleInputs && !ctrl && !alt && !shift && Input.GetKeyDown(KeyCode.G))
             {
                 self.CycleStructuralMaterial(1);
             }
 
-            // [R]: 90 derece dondur | [Shift+R]: Kesit Kalinligi (Standart -> Ince -> Kalin Ana Tasiyici)
+            // [R]: 90 derece dondur | [Shift+R]: Kesit Kalinligi (yalnizca legacy mod aciksa)
             if (!ctrl && !alt && Input.GetKeyDown(KeyCode.R))
             {
-                if (shift)
+                if (shift && !self.SuppressLegacyKeyCycleInputs)
                 {
                     self.CycleSectionThickness(1);
                 }
-                else
+                else if (!shift)
                 {
                     self._modularYawDeg = Mathf.Repeat(self._modularYawDeg + 90f, 360f);
                 }

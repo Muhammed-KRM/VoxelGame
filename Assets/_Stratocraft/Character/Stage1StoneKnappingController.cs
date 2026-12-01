@@ -351,18 +351,33 @@ namespace Stratocraft.Character
             if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Keypad1))
             {
                 StartKnappingWithTemplate(KnappingTemplateId.PickaxeHead, miningCtrl, holsterCtrl);
+                return;
             }
-            else if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2))
+            if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2))
             {
                 StartKnappingWithTemplate(KnappingTemplateId.AxeHead, miningCtrl, holsterCtrl);
+                return;
             }
-            else if (Input.GetKeyDown(KeyCode.Alpha3) || Input.GetKeyDown(KeyCode.Keypad3))
+            if (Input.GetKeyDown(KeyCode.Alpha3) || Input.GetKeyDown(KeyCode.Keypad3))
             {
                 StartKnappingWithTemplate(KnappingTemplateId.HammerHead, miningCtrl, holsterCtrl);
+                return;
             }
-            else if (Input.GetKeyDown(KeyCode.Alpha4) || Input.GetKeyDown(KeyCode.Keypad4))
+            if (Input.GetKeyDown(KeyCode.Alpha4) || Input.GetKeyDown(KeyCode.Keypad4))
             {
                 StartKnappingWithTemplate(KnappingTemplateId.KnifeBlade, miningCtrl, holsterCtrl);
+                return;
+            }
+
+            if (Input.GetMouseButtonDown(0))
+            {
+                float dx = Input.mousePosition.x - Screen.width * 0.5f;
+                float dy = (Screen.height - Input.mousePosition.y) - Screen.height * 0.5f;
+                int slice = RadialWheelMath.ResolveSliceIndex(dx, dy, 4, 36f);
+                if (slice == 0) StartKnappingWithTemplate(KnappingTemplateId.PickaxeHead, miningCtrl, holsterCtrl);
+                else if (slice == 1) StartKnappingWithTemplate(KnappingTemplateId.AxeHead, miningCtrl, holsterCtrl);
+                else if (slice == 2) StartKnappingWithTemplate(KnappingTemplateId.HammerHead, miningCtrl, holsterCtrl);
+                else if (slice == 3) StartKnappingWithTemplate(KnappingTemplateId.KnifeBlade, miningCtrl, holsterCtrl);
             }
         }
 
@@ -1067,6 +1082,8 @@ namespace Stratocraft.Character
             }
         }
 
+        private Material? _knapWheelGlMat;
+
         private void DrawRadialTemplateMenuGui(
             float sw,
             float sh,
@@ -1075,47 +1092,79 @@ namespace Stratocraft.Character
         {
             float cx = sw * 0.5f;
             float cy = sh * 0.5f;
+            float dx = Input.mousePosition.x - cx;
+            float dy = (sh - Input.mousePosition.y) - cy;
+            int hovered = RadialWheelMath.ResolveSliceIndex(dx, dy, 4, 36f);
 
-            Rect header = new Rect(cx - 270f, cy - 228f, 540f, 56f);
-            GUI.color = new Color(0.07f, 0.09f, 0.12f, 0.92f);
-            GUI.Box(header, GUIContent.none, _panelStyle!);
-            GUI.color = Color.white;
-            GUI.Label(new Rect(header.x + 10f, header.y + 6f, header.width - 20f, 22f),
-                "🪨 ÇAKMAKTAŞI İLE TAŞ YONTMA KALIBI SEÇİN", _titleStyle!);
-            GUI.Label(new Rect(header.x + 10f, header.y + 28f, header.width - 20f, 22f),
-                "[1..4] Tuşuna Basın veya Kartı Tıklayın  |  [Sağ Tık / Esc] Vazgeç", _bodyStyle!);
+            const float innerR = 52f;
+            const float outerBase = 176f;
+            if (Event.current.type == EventType.Repaint)
+            {
+                if (_knapWheelGlMat == null)
+                {
+                    Shader s = Shader.Find("Hidden/Internal-Colored");
+                    if (s != null)
+                    {
+                        _knapWheelGlMat = new Material(s) { hideFlags = HideFlags.HideAndDontSave };
+                        _knapWheelGlMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                        _knapWheelGlMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                        _knapWheelGlMat.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
+                        _knapWheelGlMat.SetInt("_ZWrite", 0);
+                    }
+                }
+                if (_knapWheelGlMat != null)
+                {
+                    _knapWheelGlMat.SetPass(0);
+                    GL.PushMatrix();
+                    GL.LoadPixelMatrix(0f, sw, sh, 0f);
+                    float sector = Mathf.PI * 0.5f;
+                    for (int i = 0; i < 4; i++)
+                    {
+                        float aMid = -Mathf.PI * 0.5f + i * sector;
+                        float a0 = aMid - sector * 0.5f + 0.03f;
+                        float a1 = aMid + sector * 0.5f - 0.03f;
+                        float r1 = hovered == i ? outerBase + 14f : outerBase;
+                        Color c = hovered == i ? new Color(0.22f, 0.72f, 0.44f, 0.92f) : new Color(0.14f, 0.16f, 0.20f, 0.84f);
+                        GL.Begin(GL.TRIANGLES);
+                        GL.Color(c);
+                        for (int k = 0; k < 10; k++)
+                        {
+                            float t0 = Mathf.Lerp(a0, a1, k / 10f), t1 = Mathf.Lerp(a0, a1, (k + 1) / 10f);
+                            Vector3 p00 = new Vector3(cx + Mathf.Cos(t0) * innerR, cy + Mathf.Sin(t0) * innerR, 0f);
+                            Vector3 p01 = new Vector3(cx + Mathf.Cos(t0) * r1, cy + Mathf.Sin(t0) * r1, 0f);
+                            Vector3 p10 = new Vector3(cx + Mathf.Cos(t1) * innerR, cy + Mathf.Sin(t1) * innerR, 0f);
+                            Vector3 p11 = new Vector3(cx + Mathf.Cos(t1) * r1, cy + Mathf.Sin(t1) * r1, 0f);
+                            GL.Vertex(p00); GL.Vertex(p01); GL.Vertex(p11);
+                            GL.Vertex(p00); GL.Vertex(p11); GL.Vertex(p10);
+                        }
+                        GL.End();
+                    }
+                    GL.PopMatrix();
+                }
+            }
 
-            DrawTemplateOptionCard(
-                new Rect(cx - 115f, cy - 155f, 230f, 88f),
-                "[1] Kazma Başı",
-                "Kavisli çift uçlu taş kazma başı\n(Bağlama: +1 Dal + 1 Lif)",
-                KnappingTemplateId.PickaxeHead,
-                miningCtrl,
-                holsterCtrl);
+            GUI.Label(new Rect(cx - 56f, cy - 28f, 112f, 56f), "🪨 YONTMA\nKALIBI", _titleStyle!);
+            string[] lbls = { "⛏️ [1] Kazma Başı", "🪓 [2] Balta Başı", "🔨 [3] Çekiç Başı", "🔪 [4] Bıçak Ağzı" };
+            string[] subs =
+            {
+                "Kavisli taş kazma (+1 Dal +1 Lif)",
+                "Geniş kama ağızlı taş balta (+1 Dal +1 Lif)",
+                "Cevher kırma çekici (+1 Dal +2 Lif)",
+                "Keskin yüzme bıçağı (+1 Dal +1 Lif)"
+            };
+            float rMid = (innerR + outerBase) * 0.52f;
+            for (int i = 0; i < 4; i++)
+            {
+                float aMid = -Mathf.PI * 0.5f + i * (Mathf.PI * 0.5f);
+                float tx = cx + Mathf.Cos(aMid) * rMid - 64f;
+                float ty = cy + Mathf.Sin(aMid) * rMid - 22f;
+                GUI.Label(new Rect(tx, ty, 128f, 44f), lbls[i], _titleStyle!);
+            }
 
-            DrawTemplateOptionCard(
-                new Rect(cx - 265f, cy - 44f, 230f, 88f),
-                "[2] Balta Başı",
-                "Geniş kama ağızlı taş balta başı\n(Bağlama: +1 Dal + 1 Lif)",
-                KnappingTemplateId.AxeHead,
-                miningCtrl,
-                holsterCtrl);
-
-            DrawTemplateOptionCard(
-                new Rect(cx + 35f, cy - 44f, 230f, 88f),
-                "[3] Ağır Taş Çekiç Başı",
-                "Küt darbe ve cevher kırma çekici\n(Bağlama: +1 Dal + 2 Lif)",
-                KnappingTemplateId.HammerHead,
-                miningCtrl,
-                holsterCtrl);
-
-            DrawTemplateOptionCard(
-                new Rect(cx - 115f, cy + 67f, 230f, 88f),
-                "[4] Keskin Bıçak Ağzı",
-                "İnce keskin yüzme ve kesme bıçağı\n(Bağlama: +1 Dal + 1 Lif)",
-                KnappingTemplateId.KnifeBlade,
-                miningCtrl,
-                holsterCtrl);
+            string desc = hovered >= 0 ? subs[hovered] : "Fareyi dilime kaydırıp [Sol Tık] yap (veya [1..4] | [Sağ Tık / Esc] İptal)";
+            GUI.Box(new Rect(cx - 250f, cy + outerBase + 22f, 500f, 32f), desc, _bodyStyle!);
+            _ = miningCtrl;
+            _ = holsterCtrl;
         }
 
         private void DrawTemplateOptionCard(

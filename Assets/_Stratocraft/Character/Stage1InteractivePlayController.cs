@@ -370,7 +370,18 @@ namespace Stratocraft.Character
         private bool _timberPreviewConsumedClickThisFrame;
         private bool _cartConsumedKeyQThisFrame;
         private bool _stationOrBuildConsumedClickThisFrame;
-        private bool _soilVoxelBackfillMode = true;
+        public enum SoilPlacementMode : byte
+        {
+            FlushLevelWithGround = 0, // Cukuru cevre zeminle duz kapat (tumsek yapmaz)
+            NaturalMound = 1,         // Serbest tepecik / set yigma
+            SlopeBlend = 2,           // Egimli yamac / rampa doldurma
+            LooseClod = 3             // Serbest 3B topak birak
+        }
+
+        private SoilPlacementMode _soilPlacementMode = SoilPlacementMode.FlushLevelWithGround;
+        private readonly UnifiedRadialWheelController _unifiedRadialWheel = new();
+        private bool _unifiedRadialWheelWired;
+        private uint _radialStationTargetId;
         private readonly Stage1WindmillController _windmillCtrl = new();
         private readonly Stage1ArticulatedRigAnimator _rigAnimator = new();
         private static readonly Func<int, byte, Mesh?> ResolveArmorSlotGlbMeshCached = static (hitZoneIndex, tier) =>
@@ -3093,20 +3104,12 @@ namespace Stratocraft.Character
                 _isUserProneToggled = false;
                 wantProne = false;
             }
-            // Paket 1A: [V] basili tutma radyal carki (Plan, Balta, Kalas, Kutuk ve Bicki Sehpasi baglamlarinda 0-GC calisir!)
-            _timberPreviewCtrl.StepRadialWheelKeyV(
-                menuOpen,
-                transform,
-                _miningCtrl,
-                _logArchCartCtrl,
-                _timberSiteRigCtrl,
-                _timberInteriorCtrl,
-                _holsterCtrl,
-                _blueprintPlannerCtrl);
+            // Evrensel ARK Pasta-Dilimli Radyal Cark (14 tikla-gec sisteminin tek merkezi!)
+            StepUnifiedRadialWheelAndTrigger(menuOpen);
 
             // [N] 3B Mimari Ev Plani Cizim & Canli Yapisal Dayaniklilik Simulatörü (Valheim + SOTF + Gercek Statik Cozucu):
             _blueprintPlannerCtrl.Step(
-                menuOpen || _timberPreviewCtrl.IsRadialWheelOpen,
+                menuOpen || _unifiedRadialWheel.IsBlockingWorldInput,
                 PlayerCamera,
                 transform,
                 _miningCtrl,
@@ -3122,10 +3125,8 @@ namespace Stratocraft.Character
             else
             {
                 // Gercek 1:1 3B Hayalet Onizleme & Yerlestirme:
-                // - Kestigin gercek agaci arabaya [E] ile yuklediginde otomatik 1:1 kutuk onizlemesi cikar ([V] Dik/Yatay | [R] Dondur | [Sol Tik] Koy)
-                // - [T] menusunden secilen santiye/ev-ici araclari ([R] Dondur | [Sol Tik] Kur | [Sag Tik/ESC] Iptal)
                 _timberPreviewConsumedClickThisFrame = _timberPreviewCtrl.StepPreviewAndPlacement(
-                    menuOpen,
+                    menuOpen || _unifiedRadialWheel.IsBlockingWorldInput,
                     PlayerCamera,
                     transform,
                     _miningCtrl,
@@ -3374,6 +3375,18 @@ namespace Stratocraft.Character
             bool cabinBlocksWind = false;
             if (_rigidTimberBridge.ActivePieceCount > 0 || _timberInteriorCtrl.FixtureCount > 0)
             {
+                _timberInteriorCtrl.StepFireplaceSmokeAndAirflow(
+                    dt,
+                    _rigidTimberBridge,
+                    _worldChunks,
+                    new Vector3(_currentPlayerLocalWind3D.VelocityMps.X, _currentPlayerLocalWind3D.VelocityMps.Y, _currentPlayerLocalWind3D.VelocityMps.Z),
+                    SharedVoxelMaterial,
+                    out string? chimneyHazardAlert);
+                if (!string.IsNullOrEmpty(chimneyHazardAlert))
+                {
+                    _miningCtrl.LastFeedbackText = chimneyHazardAlert;
+                }
+
                 var shelter = _timberInteriorCtrl.EvaluatePlayerThermalShelter(transform.position + Vector3.up * 0.9f, _rigidTimberBridge, out cabinBlocksWind);
                 if (cabinBlocksWind)
                 {
@@ -3825,13 +3838,14 @@ namespace Stratocraft.Character
                 _miningCtrl, _looseBuildSystem, _campfireCtrl, _worldChunks, SharedVoxelMaterial,
                 _bloomeryCtrl, _wheelbarrowCtrl, _windmillCtrl, _siteLogisticsCtrl, _holsterCtrl);
 
-            bool uiBlocked = externalUiBlocked || _mindBuildingCtrl.IsMindMenuOpen;
+            bool uiBlocked = externalUiBlocked || _mindBuildingCtrl.IsMindMenuOpen || _unifiedRadialWheel.IsBlockingWorldInput;
 
             // [K] BIRLESIK SOKUM / KALDIRMA TUSU (Nisangah bir direk/kutuge bakiyorsa ILK ONCE onu butun kutuk olarak geri alir!):
             if (!uiBlocked && !_miningCtrl.IsCrystalActive && !_timberPreviewConsumedClickThisFrame &&
                 !_blueprintPlannerCtrl.IsDrawingModeActive && !_blueprintPlannerCtrl.ConsumedKeyKThisFrame &&
                 Input.GetKeyDown(KeyCode.K))
             {
+                string retrieveTimberMsg = string.Empty;
                 if (PlayerCamera != null && _rigidTimberBridge.TryRetrieveAimedTimberPiece(
                         PlayerCamera.transform.position,
                         PlayerCamera.transform.forward,
@@ -3839,7 +3853,8 @@ namespace Stratocraft.Character
                         out float retrievedLenM,
                         out float retrievedDiamM,
                         out byte retrievedWoodMat,
-                        out string retrieveTimberMsg))
+                        out retrieveTimberMsg,
+                        _timberInteriorCtrl))
                 {
                     if (!_holsterCtrl.IsCarryingShoulderLog && !_logArchCartCtrl.IsPullingCart && retrievedLenM <= 7.0f)
                     {
@@ -3857,6 +3872,10 @@ namespace Stratocraft.Character
                         _collapseBridge.SpawnExactLengthFallenLog(dropPt, fwdDrop, retrievedWoodMat, retrievedLenM, retrievedDiamM, SharedVoxelMaterial);
                         _miningCtrl.LastFeedbackText = $"{retrieveTimberMsg} Önüne bırakıldı — [E] ile omuzlayabilir veya el arabasına yükleyebilirsin!";
                     }
+                }
+                else if (!string.IsNullOrEmpty(retrieveTimberMsg))
+                {
+                    _miningCtrl.LastFeedbackText = retrieveTimberMsg;
                 }
                 else if (_timberPreviewCtrl.TryRemoveAimedBlueprint(PlayerCamera, transform, out string bpRemoveMsg))
                 {
@@ -4068,26 +4087,7 @@ namespace Stratocraft.Character
                 Mathf.Clamp(Stage1GameSettings.TimeScaleMultiplier, 1.0f, 20.0f),
                 out bool windmillConsumedClick);
 
-            if (!uiBlocked && !_miningCtrl.IsCrystalActive &&
-                !_looseBuildSystem.IsModularBuildModeActive && !_looseBuildSystem.IsUnifiedBuildModeActive &&
-                _holsterCtrl.InventoryUi.GetActiveHotbarSlot().Kind != InventoryItemKind.ToolAxe &&
-                Input.GetKeyDown(KeyCode.V))
-            {
-                if (TryResolveHeldSoilBackfillMaterial(out byte heldSoilMat))
-                {
-                    _soilVoxelBackfillMode = !_soilVoxelBackfillMode;
-                    string soilName = Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(heldSoilMat);
-                    _miningCtrl.LastFeedbackText = _soilVoxelBackfillMode
-                        ? $"🧱 ZEMİN VOKSEL DOLGU MODU [V]: {soilName} artık zeminle pürüzsüz birleşecek şekilde koyulur ve [C] Kristal ile KIRILAMAZ! ([V] Serbest Topak Modu)"
-                        : $"🪨 SERBEST TOPAK MODU [V]: {soilName} mevcut serbest topak/yer eşyası olarak bırakılır. ([V] Zemin Voksel Dolgu Modu)";
-                }
-                else
-                {
-                    bool vShift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-                    _siteLogisticsCtrl.TryHandleStationCycleKeyV(vShift, PlayerCamera, transform.position, _miningCtrl);
-                }
-            }
-
+            // Toprak ve istasyon [V] mod gecisleri artik StepUnifiedRadialWheelAndTrigger icindeki ARK Carkindan yonetilir.
             float maxWindmillOmega = 0f;
             ReadOnlySpan<WindmillInstanceState> wmSpan = _windmillCtrl.ActiveWindmillStates;
             for (int wi = 0; wi < wmSpan.Length; wi++)
@@ -4140,7 +4140,7 @@ namespace Stratocraft.Character
                                              !_miningCtrl.IsCrystalActive &&
                                              !_looseBuildSystem.IsModularBuildModeActive &&
                                              !_looseBuildSystem.IsUnifiedBuildModeActive &&
-                                             _soilVoxelBackfillMode &&
+                                             _soilPlacementMode != SoilPlacementMode.LooseClod &&
                                              Input.GetMouseButtonDown(1) &&
                                              TryPlaceCrystalImmuneSoilVoxelFromHand();
 
@@ -4186,7 +4186,8 @@ namespace Stratocraft.Character
                                       (!suppressLooseBuild && Input.GetMouseButtonDown(1) && _looseBuildSystem.HasValidGhostPlacement);
             _stationOrBuildConsumedClickThisFrame = stationConsumedClick || looseConsumedClick;
 
-            bool radialBlocked = _timberPreviewCtrl.IsRadialWheelOpen || Time.frameCount <= _timberPreviewCtrl.RadialSuppressCombatUntilFrame;
+            bool radialBlocked = _unifiedRadialWheel.IsOpen || Time.frameCount <= _unifiedRadialWheel.SuppressMouseActionUntilFrame ||
+                                 _timberPreviewCtrl.IsRadialWheelOpen || Time.frameCount <= _timberPreviewCtrl.RadialSuppressCombatUntilFrame;
             bool axeInCarpentryOnlyMode =
                 _holsterCtrl.InventoryUi.GetActiveHotbarSlot().Kind == InventoryItemKind.ToolAxe &&
                 _timberPreviewCtrl.ActiveAxeCarpentryMode != Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop;
@@ -4254,7 +4255,8 @@ namespace Stratocraft.Character
             }
 
             int slot = _holsterCtrl.ActiveHolsterSlot;
-            bool radialBlockCombatOrAim = _timberPreviewCtrl.IsRadialWheelOpen || Time.frameCount <= _timberPreviewCtrl.RadialSuppressCombatUntilFrame;
+            bool radialBlockCombatOrAim = _unifiedRadialWheel.IsOpen || Time.frameCount <= _unifiedRadialWheel.SuppressMouseActionUntilFrame ||
+                                          _timberPreviewCtrl.IsRadialWheelOpen || Time.frameCount <= _timberPreviewCtrl.RadialSuppressCombatUntilFrame;
             bool canCombat = !_miningCtrl.IsCrystalActive && !_looseBuildSystem.IsModularBuildModeActive &&
                              !_holsterCtrl.IsBackpackOpen && !_escapeMenuCtrl.IsMenuOpen &&
                              !_mindBuildingCtrl.IsMindMenuOpen && !_recipeBookUi.IsOpen && !_holsterCtrl.IsCarryingShoulderLog &&
@@ -4270,7 +4272,7 @@ namespace Stratocraft.Character
             bool anyModalOpen = _holsterCtrl.IsBackpackOpen || _holsterCtrl.InventoryUi.IsChestWindowOpen ||
                                 _escapeMenuCtrl.IsMenuOpen || _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
                                 _stoneKnappingCtrl.IsBusy || _mindBuildingCtrl.IsMindMenuOpen ||
-                                _recipeBookUi.IsOpen || _isBodyInspectMode || _timberPreviewCtrl.IsRadialWheelOpen;
+                                _recipeBookUi.IsOpen || _isBodyInspectMode || _timberPreviewCtrl.IsRadialWheelOpen || _unifiedRadialWheel.IsOpen;
             if (crystalAltPaletteOpen && !anyModalOpen)
             {
                 _wasCrystalAltPaletteCursorOpen = true;
@@ -4719,10 +4721,6 @@ namespace Stratocraft.Character
                 _showAllHud = !_showAllHud;
                 _miningCtrl.LastFeedbackText = _showAllHud ? "[F1] Arayuz (HUD) Acildi" : "[F1] Sinematik Mod: Tum Arayuz Gizlendi";
             }
-            if (Input.GetKeyDown(KeyCode.F2))
-            {
-                GrantQuickTimberTestKit();
-            }
             if (Input.GetKeyDown(KeyCode.F3))
             {
                 _showDebugHudText = !_showDebugHudText;
@@ -4811,16 +4809,20 @@ namespace Stratocraft.Character
             if ((Input.GetKeyDown(Stage1GameSettings.KeyMartialStance) || Input.GetKeyDown(KeyCode.G)) &&
                 !_mindBuildingCtrl.ConsumedKeyGThisFrame &&
                 !_looseBuildSystem.IsModularBuildModeActive &&
+                !_unifiedRadialWheel.IsBlockingWorldInput &&
+                Time.frameCount != _unifiedRadialWheel.LastClosedFrame &&
                 !shiftHeld && !ctrlHeld && !altHeld)
             {
                 if (_holsterCtrl.ActiveHolsterSlot == 1 || _holsterCtrl.TryDrawOwnedSwordFromHotbar(_miningCtrl))
                 {
-                    _combatBridge.CycleMartialStance(bypassUnlock: _holsterCtrl.IsCreativeMode);
-                    _miningCtrl.LastFeedbackText = _combatBridge.LastCombatActionText;
+                    KeyCode pressedKey = Input.GetKeyDown(Stage1GameSettings.KeyMartialStance)
+                        ? Stage1GameSettings.KeyMartialStance
+                        : KeyCode.G;
+                    OpenSwordStanceRadialWheel(pressedKey);
                 }
                 else
                 {
-                    _miningCtrl.LastFeedbackText = "Dövüş duruşu değiştirmek için elinizde veya kemerinizde [1..9] bir Kılıç olmalı!";
+                    _miningCtrl.LastFeedbackText = "Dövüş duruşu çarkı için elinizde veya kemerinizde [1..9] bir Kılıç olmalı!";
                 }
             }
             if (Input.GetKeyDown(KeyCode.X) &&
@@ -8414,18 +8416,76 @@ namespace Stratocraft.Character
             return false;
         }
 
+        private bool TrySampleColumnSolidTopY(int wx, int wz, int maxSearchY, out int topSolidY)
+        {
+            topSolidY = 0;
+            int cx = wx >= 0 ? (wx >> 4) : -(((-wx) + 15) >> 4);
+            int cz = wz >= 0 ? (wz >> 4) : -(((-wz) + 15) >> 4);
+            if (!_worldChunks.TryGetValue((cx, cz), out uint[]? voxels) || voxels == null) return false;
+            int lx = wx - (cx << 4), lz = wz - (cz << 4);
+            int startY = Mathf.Clamp(maxSearchY, 1, MaxEditableVoxelY - 1);
+            for (int y = startY; y >= 1; y--)
+            {
+                byte mat = VoxelBitUtility.GetMaterialId(voxels[(y << 8) | (lz << 4) | lx]);
+                if (mat != MaterialIdCatalog.Air && mat != MaterialIdCatalog.FiniteWaterSurface)
+                {
+                    topSolidY = y;
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private bool TryPlaceCrystalImmuneSoilVoxelFromHand()
         {
+            if (_soilPlacementMode == SoilPlacementMode.LooseClod) return false;
             if (!TryResolveHeldSoilBackfillMaterial(out byte soilMat) || !_miningCtrl.HasAimHit || _miningCtrl.AimHit.distance > 5.0f)
             {
                 return false;
             }
 
-            // Tam bakilan yuzeyin onune koy (Surface Nets tam sayi merkezi: RoundToInt — asla yana kaymaz veya ayaginin icine girmez!)
             Vector3 placePt = _miningCtrl.AimHit.point + _miningCtrl.AimHit.normal * 0.38f;
             int wx = Mathf.RoundToInt(placePt.x);
             int wy = Mathf.Clamp(Mathf.FloorToInt(placePt.y), 1, MaxEditableVoxelY - 1);
             int wz = Mathf.RoundToInt(placePt.z);
+
+            if (_soilPlacementMode == SoilPlacementMode.FlushLevelWithGround)
+            {
+                // 5x5 duvar-filtreli cevre zemin kotunu olc -> 3x3 cukur ortasinda bile cevreyle sifira sifir kapatir, duvar yaninda tasirmaz!
+                Span<int> rimSamples = stackalloc int[24];
+                int rimCnt = 0;
+                for (int dx = -2; dx <= 2; dx++)
+                {
+                    for (int dz = -2; dz <= 2; dz++)
+                    {
+                        if (dx == 0 && dz == 0) continue;
+                        if (TrySampleColumnSolidTopY(wx + dx, wz + dz, wy + 3, out int colTop))
+                        {
+                            rimSamples[rimCnt++] = colTop;
+                        }
+                    }
+                }
+                int targetRim = rimCnt > 0 ? SoilFlushLevelUtility.ComputeSurroundingRimY(rimSamples.Slice(0, rimCnt), wy) : wy;
+                int resolvedY = SoilFlushLevelUtility.ResolveFlushTargetY(wy, targetRim, out bool alreadyFlush);
+                if (alreadyFlush)
+                {
+                    _miningCtrl.LastFeedbackText = "✅ Zemin çevreyle zaten düz hizada! (Tepecik yığmak için [V Basılı Tut] -> Doğal Tepecik)";
+                    return true;
+                }
+                wy = Mathf.Clamp(resolvedY, 1, MaxEditableVoxelY - 1);
+            }
+            else if (_soilPlacementMode == SoilPlacementMode.SlopeBlend)
+            {
+                Vector3 fwd = PlayerCamera != null ? PlayerCamera.transform.forward : transform.forward;
+                int stepX = Mathf.Abs(fwd.x) >= Mathf.Abs(fwd.z) ? (fwd.x >= 0f ? 1 : -1) : 0;
+                int stepZ = stepX == 0 ? (fwd.z >= 0f ? 1 : -1) : 0;
+                if (TrySampleColumnSolidTopY(wx + stepX, wz + stepZ, wy + 4, out int aheadTop) &&
+                    TrySampleColumnSolidTopY(wx - stepX, wz - stepZ, wy + 4, out int behindTop))
+                {
+                    int slopeMax = Mathf.Max(aheadTop, behindTop);
+                    if (wy > slopeMax) wy = slopeMax;
+                }
+            }
 
             if (!Stage1PlayerMovementBridge.CanPlaceBlockOutsidePlayerCapsule(
                     wx, wy, wz,
@@ -8463,7 +8523,13 @@ namespace Stratocraft.Character
 
             _rigidTimberBridge.OnTerrainVoxelChanged(wx, wy, wz, _worldChunks);
             string soilName = Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(soilMat);
-            _miningCtrl.LastFeedbackText = $"🧱 {soilName} zeminle birleşik olarak yerleştirildi ([C] Kristal vakumuna %100 bağışık — [V] Serbest Topak Modu)!";
+            string modeLbl = _soilPlacementMode switch
+            {
+                SoilPlacementMode.FlushLevelWithGround => "Düz Kapatma (Flush)",
+                SoilPlacementMode.SlopeBlend => "Eğimli Doldurma",
+                _ => "Doğal Yığma"
+            };
+            _miningCtrl.LastFeedbackText = $"🧱 {soilName} [{modeLbl}] konuldu ([V Basılı Tut] Toprak Modları)!";
             return true;
         }
 
@@ -9502,7 +9568,7 @@ namespace Stratocraft.Character
                 _cachedF3RightPanelBottomY = 0f;
             }
 
-            _timberPreviewCtrl.DrawRadialWheelOnGui(Screen.width, Screen.height);
+            _unifiedRadialWheel.DrawOnGui(Screen.width, Screen.height);
             _recipeBookUi.DrawOnGui(Screen.width, Screen.height);
             _escapeMenuCtrl.DrawEscapeMenuOnGui(_creatureBridge, _miningCtrl, _saveAllChunksCached, _loadAllChunksCached);
         }
@@ -11328,11 +11394,18 @@ namespace Stratocraft.Character
         /// </summary>
         public void GrantQuickTimberTestKit()
         {
+            ExecuteHouseStagingPreset(1);
+        }
+
+        private void PrepareConstructionSitePadAndKit(
+            out Vector3 padCenter,
+            out float flatY,
+            out float houseYaw,
+            out Material? sharedMat,
+            bool clearExistingStructures = true)
+        {
             var inv = _holsterCtrl.InventoryUi;
 
-            // 1) Mevcut Hotbar (1..9) esyalarini hicbir sey kaybetmeden once bos sirt cantasi yuvalarina tasi,
-            // ardindan Hotbar 1..9 dizilimini dogrudan Insaat Test Seti olarak tertemiz yerlestir:
-            // [1] Kurek | [2] Demir Balta | [3] Demir Kazma | [4] Kaba Tas (Kama) x8 | [5] Toprak x8 | [6] Kalas x16 | [7] Yarma Odun | [8] Lif | [9] Cubuk
             for (int h = 0; h < Stage1VisualHotbarAndInventoryUi.HotbarSlotCount; h++)
             {
                 if (inv.HotbarSlots[h].IsEmpty) continue;
@@ -11367,7 +11440,6 @@ namespace Stratocraft.Character
             inv.HotbarSlots[7] = MakeKitSlot(InventoryItemKind.PlantFiber, 0, Stage1VisualHotbarAndInventoryUi.GetMaxStackCount(InventoryItemKind.PlantFiber));
             inv.HotbarSlots[8] = MakeKitSlot(InventoryItemKind.Stick, 0, Stage1VisualHotbarAndInventoryUi.GetMaxStackCount(InventoryItemKind.Stick));
 
-            // 2) Sirt cantasina yedek malzemeler + Hazir Bicki/Kapi/Merdiven/Ilkel orgu kitleri ekle!
             if (inv.CountItemInInventory(InventoryItemKind.TimberPlank, 0) < 48)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.TimberPlank, 0, 48 - inv.CountItemInInventory(InventoryItemKind.TimberPlank, 0), _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.RoughStoneChunk, 0) < 32)
@@ -11377,7 +11449,7 @@ namespace Stratocraft.Character
             if (inv.CountItemInInventory(InventoryItemKind.PlantFiber, 0) < 32)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.PlantFiber, 0, 32 - inv.CountItemInInventory(InventoryItemKind.PlantFiber, 0), _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.InteriorFurnitureKit, 1) < 1)
-                inv.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 1, 1, _miningCtrl); // Bicki Sehpasi
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 1, 1, _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.DoorKit, 0) < 1)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.DoorKit, 0, 1, _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.StairKit, 0) < 1)
@@ -11387,7 +11459,6 @@ namespace Stratocraft.Character
             if (inv.CountItemInInventory(InventoryItemKind.ThatchBundle, 0) < 4)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.ThatchBundle, 0, 4 - inv.CountItemInInventory(InventoryItemKind.ThatchBundle, 0), _miningCtrl);
 
-            // 3) [C] Madde Kristalini 3/3 Kuvarsla uyandir
             if (_miningCtrl.CurrentCrystalTier < 1)
             {
                 int neededQuartz = Mathf.Clamp(3 - _miningCtrl.AwakeningQuartzFedCount, 1, 3);
@@ -11404,15 +11475,15 @@ namespace Stratocraft.Character
             }
             _miningCtrl.IsCrystalActive = false;
 
-            // 4) Oyuncunun 10m onune 16x16m DUMDUZ cimen/toprak santiye zemini olustur!
             Vector3 fwd = PlayerCamera != null
                 ? new Vector3(PlayerCamera.transform.forward.x, 0f, PlayerCamera.transform.forward.z)
                 : new Vector3(transform.forward.x, 0f, transform.forward.z);
             if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
             fwd.Normalize();
             Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
+            houseYaw = Mathf.Atan2(fwd.x, fwd.z) * Mathf.Rad2Deg;
 
-            Vector3 padCenter = transform.position + fwd * 10.5f;
+            padCenter = transform.position + fwd * 10.5f;
             int padTopY = Mathf.Clamp(Mathf.FloorToInt(transform.position.y) - 1, 4, MaxEditableVoxelY - 12);
             int minWx = Mathf.FloorToInt(padCenter.x) - 10;
             int maxWx = Mathf.FloorToInt(padCenter.x) + 10;
@@ -11429,14 +11500,11 @@ namespace Stratocraft.Character
                     int lz = wz - (cz << 4);
                     if (!_worldChunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null) continue;
 
-                    // Altini sert toprakla doldur (cukur kazmaya hazir 5m derinlik!)
                     for (int y = Mathf.Max(2, padTopY - 5); y < padTopY; y++)
                     {
                         vox[(y << 8) | (lz << 4) | lx] = VoxelBitUtility.PackStandard(MaterialIdCatalog.Dirt, VoxelBitUtility.FullDensity, 0, 0, default, 0);
                     }
-                    // Yuzeyi temiz cimen yap
                     vox[(padTopY << 8) | (lz << 4) | lx] = VoxelBitUtility.PackStandard(MaterialIdCatalog.Grass, VoxelBitUtility.FullDensity, 0, 0, default, 0);
-                    // Ustundeki tum tepe/agac/kaya bloklarini temizle (14m acik gokyuzu!)
                     int clearTop = Mathf.Min(MaxEditableVoxelY - 1, padTopY + 14);
                     for (int y = padTopY + 1; y <= clearTop; y++)
                     {
@@ -11453,36 +11521,39 @@ namespace Stratocraft.Character
             }
             RebuildAllDirtyChunks(forceImmediateAll: true);
 
-            Material? mat = SharedVoxelMaterial;
-            if (mat == null)
+            sharedMat = SharedVoxelMaterial;
+            if (sharedMat == null)
             {
                 foreach (var kv in _chunkMeshRenderers)
                 {
                     if (kv.Value != null && kv.Value.sharedMaterial != null)
                     {
-                        mat = kv.Value.sharedMaterial;
+                        sharedMat = kv.Value.sharedMaterial;
                         break;
                     }
                 }
             }
 
-            float flatY = padTopY + 0.50f;
+            flatY = padTopY + 0.50f;
+            if (clearExistingStructures)
+            {
+                _rigidTimberBridge.ClearPiecesInRadius(padCenter, 12.0f);
+                _timberInteriorCtrl.ClearFixturesInRadius(padCenter, 12.0f);
+                _blueprintPlannerCtrl.ClearAllNodes(keepUndoHistory: false);
+            }
 
-            // 5) Oyuncunun 2.8m onune hazir Kutuk El Arabasi kur!
             float yawTowardsPlayer = Mathf.Atan2(-fwd.x, -fwd.z) * Mathf.Rad2Deg;
             Vector3 cartPos = new Vector3(
                 transform.position.x + fwd.x * 2.8f,
                 Mathf.Max(transform.position.y, flatY) + 0.25f,
                 transform.position.z + fwd.z * 2.8f);
-            _logArchCartCtrl.SpawnLogArchCart(cartPos, yawTowardsPlayer, mat, _worldChunks, out _);
+            _logArchCartCtrl.SpawnLogArchCart(cartPos, yawTowardsPlayer, sharedMat, _worldChunks, out _);
 
-            // 6) Santiye kenarina (orta 12x14m insaat alanini %100 acik birakacak sekilde paralel!) kesilmis kutukler diz:
-            // Sol kenar: 8x 8.5m 2-3 Katlik Uzun Ana Direk | Sag kenar: 10x 4.5m Duvar Kutugu (4x4m ev araliklarina tam yeter + Olcu Cubugu [M] ile kesilir!)
             for (int i = 0; i < 8; i++)
             {
                 Vector3 p = padCenter - right * (6.2f + i * 0.50f);
                 p.y = flatY + 0.30f;
-                _collapseBridge.SpawnExactLengthFallenLog(p, fwd, MaterialIdCatalog.OakWood, 8.5f, 0.40f, mat);
+                _collapseBridge.SpawnExactLengthFallenLog(p, fwd, MaterialIdCatalog.OakWood, 8.5f, 0.40f, sharedMat);
             }
             for (int i = 0; i < 10; i++)
             {
@@ -11490,13 +11561,681 @@ namespace Stratocraft.Character
                 int row = i / 5;
                 Vector3 p = padCenter + right * (6.2f + col * 0.46f) + fwd * ((row - 0.5f) * 3.8f);
                 p.y = flatY + 0.25f;
-                _collapseBridge.SpawnExactLengthFallenLog(p, fwd, MaterialIdCatalog.OakWood, 4.5f, 0.34f, mat);
+                _collapseBridge.SpawnExactLengthFallenLog(p, fwd, MaterialIdCatalog.OakWood, 4.5f, 0.34f, sharedMat);
             }
 
             _holsterCtrl.ApplySelectedInventoryHotbarSlot(_miningCtrl, _combatBridge);
-            _miningCtrl.LastFeedbackText =
-                "🏗️ [F2] HAZIR ŞANTİYE KURULDU! 16×16m Düz Zemin + 8× 8.5m Uzun Direk + 10× 4.5m Duvar Kütüğü + El Arabası + Bıçkı/Kapı/Merdiven Kitleri!";
         }
+
+        public void ExecuteHouseStagingPreset(int stage)
+        {
+            int clamped = Mathf.Clamp(stage, 1, 8);
+            PrepareConstructionSitePadAndKit(out Vector3 padCenter, out float flatY, out float houseYaw, out Material? sharedMat, clearExistingStructures: true);
+            padCenter.y = flatY;
+
+            if (clamped >= 2)
+            {
+                _blueprintPlannerCtrl.BuildStagedTwoStoryBlueprint(padCenter, houseYaw, _worldChunks);
+            }
+
+            float groundY = flatY;
+            if (clamped >= 3)
+            {
+                _rigidTimberBridge.SpawnStagedTwoStoryHouse(clamped, padCenter, houseYaw, sharedMat, _worldChunks, out groundY, out _);
+                _blueprintPlannerCtrl.SyncBuiltNodesFromWorld(_rigidTimberBridge);
+            }
+
+            if (clamped >= 7)
+            {
+                _timberInteriorCtrl.SpawnStagedHouseFixtures(clamped, padCenter, groundY, houseYaw, sharedMat, _rigidTimberBridge);
+                if (clamped >= 2)
+                {
+                    _blueprintPlannerCtrl.SyncBuiltNodesFromWorld(_rigidTimberBridge);
+                }
+            }
+
+            _miningCtrl.LastFeedbackText = clamped switch
+            {
+                1 => "🧱 [F2 Aşama 1/8] Ham Şantiye kuruldu! (Düz zemin, 8.5m + 4.5m kütükler, El Arabası & tüm malzemeler)",
+                2 => "📐 [F2 Aşama 2/8] Malzemeler + 2 Katlı, Kapı & Merdiven Boşluklu Beşik Çatı Planı çizildi!",
+                3 => "🪵 [F2 Aşama 3/8] Plan + Tüm köşe, kapı söve ve mahya direkleri dikilip toprağa gömüldü!",
+                4 => "🔨 [F2 Aşama 4/8] Direk olukları oyuldu + 1. ve 2. kat kütük duvarları kapı/pencere boşluklarıyla örüldü!",
+                5 => "🏗️ [F2 Aşama 5/8] 2. kat zemin kirişleri + direk tepesi U-beşikleri + mahya & eğimli mertekler atıldı!",
+                6 => "🪜 [F2 Aşama 6/8] 1. kat ve merdiven boşluklu 2. kat zemini döşendi + 13 basamaklı kat merdiveni kuruldu!",
+                7 => "🏠 [F2 Aşama 7/8] Eğimli ahşap zona çatı + çalışan ön kapı & pencere kepenkleri monte edildi!",
+                _ => "🛋️ [F2 Aşama 8/8] Tam döşeli 2 katlı ev hazır! (Şömine+Baca, Bıçkı Sehpası, Masa, Sandık, Üst Kat Yatağı)"
+            };
+        }
+
+        private void EnsureUnifiedRadialWheelWired()
+        {
+            if (_unifiedRadialWheelWired) return;
+            _unifiedRadialWheelWired = true;
+            _unifiedRadialWheel.OnSubWheelRequested = PopulateRadialSubWheel;
+            _unifiedRadialWheel.OnSliceSelected = HandleRadialSliceSelected;
+        }
+
+        private void StepUnifiedRadialWheelAndTrigger(bool menuOpen)
+        {
+            EnsureUnifiedRadialWheelWired();
+            if (menuOpen)
+            {
+                if (_unifiedRadialWheel.IsOpen) _unifiedRadialWheel.Close(restoreCursorLock: false);
+                return;
+            }
+
+            if (_unifiedRadialWheel.StepInput()) return;
+
+            bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+            bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+            if (ctrlHeld || altHeld || _holsterCtrl.IsBackpackOpen || _holsterCtrl.InventoryUi.IsCreativeCatalogOpen)
+                return;
+
+            if (Input.GetKeyDown(KeyCode.F2) && Time.frameCount != _unifiedRadialWheel.LastClosedFrame)
+            {
+                OpenHouseStagingRadialWheelF2();
+                return;
+            }
+
+            if (Input.GetKeyDown(KeyCode.V) && Time.frameCount != _unifiedRadialWheel.LastClosedFrame)
+            {
+                OpenContextWheelForKeyV();
+            }
+        }
+
+        private void OpenHouseStagingRadialWheelF2()
+        {
+            EnsureUnifiedRadialWheelWired();
+            _unifiedRadialWheel.StartKeyHoldOrToggle(
+                KeyCode.F2,
+                RadialWheelContextId.HouseStagingF2,
+                "🏗️ [F2] EV\nAŞAMALARI",
+                w =>
+                {
+                    w.AddMainSlice(1, "1: Ham Şantiye", "Sadece düz alan, araçlar ve tüm malzemeler (boş şantiye)", new Color(0.28f, 0.36f, 0.42f, 0.88f));
+                    w.AddMainSlice(2, "2: Plan Çizili", "Malzemeler + 2 katlı, kapı & merdiven boşluklu çatı planı", new Color(0.20f, 0.42f, 0.62f, 0.88f));
+                    w.AddMainSlice(3, "3: Direkler Dikili", "Plan + Tüm köşe, kapı söve ve mahya direkleri gömülü & sabit", new Color(0.32f, 0.42f, 0.26f, 0.88f));
+                    w.AddMainSlice(4, "4: Oluk & Duvar", "Direk olukları oyulu + 1. ve 2. kat kütük duvarları örülü", new Color(0.42f, 0.38f, 0.22f, 0.88f));
+                    w.AddMainSlice(5, "5: 2.Kat & Çatı Kirişi", "2. kat zemin kirişleri + tepe U-beşikleri + mahya & mertekler", new Color(0.48f, 0.34f, 0.20f, 0.88f));
+                    w.AddMainSlice(6, "6: Zemin & Merdiven", "1. & 2. kat zemini (merdiven boşluklu) + 13 basamak merdiven", new Color(0.30f, 0.46f, 0.36f, 0.88f));
+                    w.AddMainSlice(7, "7: Çatı & Kapı", "Eğimli ahşap çatı kaplaması + çalışan kapı & pencere kepenkleri", new Color(0.24f, 0.48f, 0.48f, 0.88f));
+                    w.AddMainSlice(8, "8: Mobilyalı Ev", "İçine şömine, yatak, sandık, masa, bıçkı ve meşaleler dizili tam ev", new Color(0.46f, 0.28f, 0.36f, 0.88f));
+                },
+                holdOnlyImmediate: true);
+        }
+
+        private void OpenSwordStanceRadialWheel(KeyCode key)
+        {
+            EnsureUnifiedRadialWheelWired();
+            _unifiedRadialWheel.StartKeyHoldOrToggle(key, RadialWheelContextId.SwordStances, "⚔️ KILIÇ\nSTİL ÇARKI", w =>
+            {
+                bool bypass = _holsterCtrl.IsCreativeMode;
+                for (int s = 0; s < 4; s++)
+                {
+                    var st = (CombatMartialStance)s;
+                    bool unlocked = _combatBridge.IsMartialStanceUnlocked(st, bypass);
+                    bool cur = _combatBridge.ActiveMartialStance == st;
+                    string lbl = Stage1DirectionalCombatBridge.GetStanceLabelForWheel(st);
+                    w.AddMainSlice(s, unlocked ? lbl : $"🔒 {lbl}",
+                        unlocked ? $"Dojo Stiline geç: {lbl}" : "Kilitli — Dojo parşömeni ile açılır",
+                        new Color(0.24f, 0.34f, 0.56f, 0.85f), isActiveCurrent: cur, isLocked: !unlocked);
+                }
+                bool halfActive = _combatBridge.IsHalfSwordActive;
+                w.AddMainSlice(100, halfActive ? "⚔️ Normal Tutuş" : "⚔️ Yarı-Kılıç",
+                    "Halbschwert zırh delme / yakın mesafe tutuşunu aç-kapat",
+                    new Color(0.55f, 0.28f, 0.24f, 0.85f), isActiveCurrent: halfActive);
+            });
+        }
+
+        private void OpenContextWheelForKeyV()
+        {
+            if (_blueprintPlannerCtrl.IsDrawingModeActive)
+            {
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.BlueprintPlanner, "📐 EV PLANI\nÇARKI", w =>
+                {
+                    int cur = (int)_blueprintPlannerCtrl.ActiveTool;
+                    w.AddMainSlice(0, "📐 Duvar Hattı", "Tıkla-uzat duvar planı", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 0);
+                    w.AddMainSlice(1, "🏠 Dikdörtgen Oda", "Tek çekişte tam oda planı", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 1);
+                    w.AddMainSlice(2, "🟫 Kat Döşemesi", "Kat döşeme / merdiven boşluğu", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 2);
+                    w.AddMainSlice(3, "🔺 Beşik Çatı", "Manuel çatı alanı çizimi", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 3);
+                    w.AddMainSlice(4, "🚪 Kapı / 🪟 Pencere", "Duvar açıklığı kes", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 4);
+                    w.AddMainSlice(5, "🪵 Tekli Direk", "Destek direği noktası", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 5);
+                    w.AddMainSlice(100, "🏗️ Kat & Ara Direk", "1./2./3. Kat seçimi veya ara direk", new Color(0.42f, 0.36f, 0.20f, 0.85f), opensSubWheel: true);
+                });
+                return;
+            }
+
+            if (_miningCtrl.IsCrystalActive)
+            {
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.MatterCrystal, "💎 KRİSTAL\nÇARKI", w =>
+                {
+                    bool isNat = !_miningCtrl.IsFlattenModeActive && _miningCtrl.SelectedShapeId == 0;
+                    bool isFlat = _miningCtrl.IsFlattenModeActive;
+                    w.AddMainSlice(0, "🌿 Doğal Fırça", "Zemini bozmadan doğal arazi saçılımı", new Color(0.18f, 0.46f, 0.28f, 0.85f), isActiveCurrent: isNat);
+                    w.AddMainSlice(1, "📐 Yer Düzleme", "Astroneer tipi düz teras açma/traşlama", new Color(0.18f, 0.48f, 0.54f, 0.85f), isActiveCurrent: isFlat);
+                    w.AddMainSlice(10, "🧱 Blok & Duvarlar", "Küp, Döşeme, Kiriş, Ok Mazgalı, Korniş, Izgara", new Color(0.32f, 0.36f, 0.56f, 0.85f), opensSubWheel: true);
+                    w.AddMainSlice(11, "⛰️ Rampa & Çatılar", "45°/22.5° Rampalar, Çatı Köşeleri, Merdiven", new Color(0.32f, 0.36f, 0.56f, 0.85f), opensSubWheel: true);
+                    w.AddMainSlice(12, "🏛️ Kemer & Detay", "Sütun, Kemerler, Payanda, Kaide, Mikro-Blok", new Color(0.32f, 0.36f, 0.56f, 0.85f), opensSubWheel: true);
+                    w.AddMainSlice(14, "🪨 Kristal Malzemesi", $"Şu an: {Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(_miningCtrl.SelectedMaterialId)}", new Color(0.42f, 0.34f, 0.24f, 0.85f), opensSubWheel: true);
+                    w.AddMainSlice(13, "🎯 Fırça Yarıçapı", $"Şu an: {_miningCtrl.BrushAreaLabel} ({_miningCtrl.BrushRadiusMeters:0.1}m)", new Color(0.46f, 0.36f, 0.20f, 0.85f), opensSubWheel: true);
+                });
+                return;
+            }
+
+            if (_looseBuildSystem.IsUnifiedBuildModeActive || _looseBuildSystem.IsModularBuildModeActive)
+            {
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.MindBuild9Ekol, "🏛️ 9-EKOL\nİNŞA ÇARKI", w =>
+                {
+                    if (_looseBuildSystem.IsUnifiedBuildModeActive)
+                    {
+                        var entries = _mindBuildingCtrl.GetActiveTabEntriesForWheel();
+                        int maxInline = entries.Length > 8 ? 7 : entries.Length;
+                        for (int i = 0; i < maxInline; i++)
+                        {
+                            w.AddMainSlice(i, entries[i].DisplayName, entries[i].SupportAndPhysicsHint,
+                                new Color(0.28f, 0.38f, 0.52f, 0.85f), isActiveCurrent: i == _mindBuildingCtrl.SelectedEntryIndex);
+                        }
+                        if (entries.Length > 8)
+                        {
+                            w.AddMainSlice(102, "📦 Diğer Parçalar", $"Sekmedeki kalan {entries.Length - 7} yapı parçasını aç", new Color(0.30f, 0.44f, 0.46f, 0.85f), opensSubWheel: true);
+                        }
+                    }
+                    else
+                    {
+                        w.AddMainSlice(103, "🧱 Duvar & Temel", "Kiriş, Direk, Kalas Duvar, Kapı, Pencere, Döşeme, Taş Temel", new Color(0.28f, 0.38f, 0.52f, 0.85f), opensSubWheel: true);
+                        w.AddMainSlice(104, "🏠 Çatı & Çapraz", "26°/45° Çatı Merteği, Mahya, Çapraz Payanda, Üçgen Kalkan", new Color(0.30f, 0.44f, 0.46f, 0.85f), opensSubWheel: true);
+                    }
+                    w.AddMainSlice(100, "🪨 Yapı Malzemesi", "6 malzemeden seç (Çam, Demir Odunu, Taş, Bazalt, Mermer, Çelik)", new Color(0.48f, 0.34f, 0.20f, 0.85f), opensSubWheel: true);
+                    w.AddMainSlice(101, "📏 Kesit Kalınlığı", "İnce / Standart / Kalın Taşıyıcı seç", new Color(0.38f, 0.42f, 0.24f, 0.85f), opensSubWheel: true);
+                });
+                return;
+            }
+
+            VisualInventorySlot activeSlot = _holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+            if (!activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ToolAxe)
+            {
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.AxeCarpentry, "🪓 BALTA\nKİP ÇARKI", w =>
+                {
+                    bool autoOn = _timberPreviewCtrl.AxeAutoAssistEnabled;
+                    var m = _timberPreviewCtrl.CurrentAxeMode;
+                    w.AddMainSlice(0, "✨ Akıllı Otomatik", "Baktığın yere göre Tepe Beşiği / Oluk / Zıvana / Kesim seçer", new Color(0.20f, 0.52f, 0.38f, 0.88f), isActiveCurrent: autoOn);
+                    w.AddMainSlice(5, "🪓 Tepe Kiriş Beşiği", "Direk tepesine kiriş/mahya için U-beşik oyar (Zıvanasız!)", new Color(0.26f, 0.44f, 0.32f, 0.85f), isActiveCurrent: !autoOn && m == Stage1RigidTimberBridge.AxeCarpentryToolMode.TopBeamSaddle);
+                    w.AddMainSlice(2, "🧱 Dikey Duvar Oluğu", "Dikili direğin yan yüzüne duvar oluğu oyar", new Color(0.32f, 0.38f, 0.52f, 0.85f), isActiveCurrent: !autoOn && m == Stage1RigidTimberBridge.AxeCarpentryToolMode.VerticalWallGroove);
+                    w.AddMainSlice(3, "🔩 Yan Kiriş & Zıvana", "Ara kat kiriş cebi, kütük zıvana dili veya eyer kertiği", new Color(0.46f, 0.36f, 0.20f, 0.85f), isActiveCurrent: !autoOn && m == Stage1RigidTimberBridge.AxeCarpentryToolMode.SideMortiseAndNotch);
+                    w.AddMainSlice(1, "🪵 Ağaç & Kütük Kesim", "Yerdeki kütüğü/ağacı keser (ayaktaki yapı %100 korumalı)", new Color(0.34f, 0.40f, 0.28f, 0.85f), isActiveCurrent: !autoOn && m == Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop);
+                    w.AddMainSlice(4, "✂️ Direk Ucu Budama", "Çatı üstünden taşan fazla direk ucunu keser", new Color(0.54f, 0.24f, 0.24f, 0.85f), isActiveCurrent: !autoOn && m == Stage1RigidTimberBridge.AxeCarpentryToolMode.StructuralTrimAndCut);
+                });
+                return;
+            }
+
+            if (!activeSlot.IsEmpty && (activeSlot.Kind is InventoryItemKind.TimberPlank or InventoryItemKind.ThatchBundle or InventoryItemKind.StairKit))
+            {
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.PlankOrThatchSurface, "🪵 KALAS / SAZ\nYÜZEY ÇARKI", w =>
+                {
+                    int pm = _timberPreviewCtrl.CurrentPlankMode;
+                    w.AddMainSlice(0, "✨ Otomatik Yüzey", "Yatayda döşeme, eğimde çatı, direkte duvar yapar (Modsuz!)", new Color(0.22f, 0.48f, 0.36f, 0.88f), isActiveCurrent: pm == 0);
+                    w.AddMainSlice(3, "🪵 Tekil Tahta (1×)", "Özgür tasarım için tek kalas/saz (Desteğe temas şart!)", new Color(0.44f, 0.36f, 0.22f, 0.85f), isActiveCurrent: pm == 3);
+                    w.AddMainSlice(1, "🪜 Kat Merdiveni", "13 basamaklı çıkılabilir kat merdiveni (Merdiven Kiti)", new Color(0.30f, 0.38f, 0.54f, 0.85f), isActiveCurrent: pm == 1);
+                });
+                return;
+            }
+
+            if (TryResolveHeldSoilBackfillMaterial(out _))
+            {
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.SoilPlacement, "🧱 TOPRAK\nDOLGU ÇARKI", w =>
+                {
+                    w.AddMainSlice(0, "🧱 Düz Kapat (Flush)", "Çukuru çevre zemin kotuyla sıfıra sıfır kapatır (Tümsek yapmaz)", new Color(0.22f, 0.50f, 0.34f, 0.88f), isActiveCurrent: _soilPlacementMode == SoilPlacementMode.FlushLevelWithGround);
+                    w.AddMainSlice(1, "⛰️ Doğal Tepecik", "İstediğinde doğal toprak tümsek / set yığar", new Color(0.46f, 0.36f, 0.20f, 0.85f), isActiveCurrent: _soilPlacementMode == SoilPlacementMode.NaturalMound);
+                    w.AddMainSlice(2, "📐 Eğimli Yamaç", "İki seviye arasını yürünülebilir eğimle doldurur", new Color(0.28f, 0.40f, 0.54f, 0.85f), isActiveCurrent: _soilPlacementMode == SoilPlacementMode.SlopeBlend);
+                    w.AddMainSlice(3, "🪨 Serbest Topak", "Kömür ocağı / Bloomery için fiziksel 3B topak bırakır", new Color(0.38f, 0.34f, 0.30f, 0.85f), isActiveCurrent: _soilPlacementMode == SoilPlacementMode.LooseClod);
+                });
+                return;
+            }
+
+            bool hasRealLog = Stage1TimberPlacementPreviewController.TryPeekAvailableRealLog(transform, _logArchCartCtrl, _holsterCtrl, _timberSiteRigCtrl, out int srcKind, out _, out _, out _, out _);
+            bool allowLog = activeSlot.IsEmpty || _logArchCartCtrl.IsPullingCart || _holsterCtrl.IsCarryingShoulderLog;
+            if (hasRealLog && allowLog && srcKind != 3)
+            {
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.RealLogPlacement, "🪵 KÜTÜK\nYERLEŞİM ÇARKI", w =>
+                {
+                    bool autoM = _timberPreviewCtrl.LogAutoOrientMode;
+                    bool vert = _timberPreviewCtrl.LogVerticalMode;
+                    w.AddMainSlice(0, "✨ Akıllı Otomatik", "Planda dikey direk, iki destek arası kiriş/eğimli mertek olur", new Color(0.22f, 0.48f, 0.36f, 0.88f), isActiveCurrent: autoM);
+                    w.AddMainSlice(1, "🪵 Dikey Ana Direk", "Her zaman dikey ana taşıyıcı direk olarak diker", new Color(0.32f, 0.42f, 0.52f, 0.85f), isActiveCurrent: !autoM && vert);
+                    w.AddMainSlice(2, "➖ Kiriş / Mertek / Duvar", "Yatay kiriş, eğimli mertek veya oluklu duvar kütüğü", new Color(0.46f, 0.36f, 0.22f, 0.85f), isActiveCurrent: !autoM && !vert);
+                });
+                return;
+            }
+
+            uint aimedStId = _siteLogisticsCtrl.FindAimedStationId(PlayerCamera, transform.position, 3.85f);
+            if (aimedStId != 0u && _siteLogisticsCtrl.Core.TryGetStationProfilesInfo(aimedStId, out var stType, out _, out _))
+            {
+                _radialStationTargetId = aimedStId;
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.ArchitecturalStationRecipes, $"🛠️ {BuildingSiteLogisticsCore.GetStationTurkishName(stType)}", w =>
+                {
+                    if (!_siteLogisticsCtrl.Core.TryGetStationProfilesInfo(_radialStationTargetId, out _, out var outputs, out int selIdx))
+                        return;
+                    int cnt = Mathf.Min(outputs.Length, 10);
+                    for (int i = 0; i < cnt; i++)
+                    {
+                        string title = PrimitiveSurvivalCraftingCatalog.TryGetBuildingProcessRecipe(outputs[i], out var rec)
+                            ? rec.DisplayName
+                            : outputs[i].ToString();
+                        w.AddMainSlice(i, title, $"İstasyon profilini seç ({i + 1}/{cnt})", new Color(0.38f, 0.32f, 0.22f, 0.85f), isActiveCurrent: i == selIdx);
+                    }
+                });
+                return;
+            }
+
+            if (_timberInteriorCtrl.HasNearbySawhorse(transform.position, 4.2f))
+            {
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.SawhorseRecipes, "🪚 BIÇKI\nSEHPASI", w =>
+                {
+                    w.AddMainSlice(0, "🪵 Yapı Parçaları", "4× Ahşap Kalas, Kat Merdiveni Kiti, Vinç Makarası", new Color(0.32f, 0.44f, 0.26f, 0.88f), opensSubWheel: true);
+                    w.AddMainSlice(1, "🚪 Kapı & Mobilya Kitleri", "Menteşeli Kapı, Pencere Kepengi, Yatak, Sandık, Masa, Meşale, Raf", new Color(0.46f, 0.34f, 0.22f, 0.88f), opensSubWheel: true);
+                });
+                return;
+            }
+
+            if (_holsterCtrl.IsCreativeMode)
+            {
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.CreativeDebug, "🛠️ [F4] TEST\nÇARKI", w =>
+                {
+                    w.AddMainSlice(0, "🌤️ Hava Durumu", "Otomatik, Yağmur, Fırtına, Kar, Tipi, Güneşli", new Color(0.22f, 0.42f, 0.58f, 0.85f), opensSubWheel: true);
+                    w.AddMainSlice(1, "🧭 Mağara & Biyom", "Başlangıç, 3 Mağara, Orman, Bataklık, Buzul, Kanyon, Uçan Adalar, Kıta Sınırı", new Color(0.34f, 0.44f, 0.28f, 0.85f), opensSubWheel: true);
+                    w.AddMainSlice(2, "⏱️ Zaman Ölçeği", $"Şu an: {Stage1GameSettings.TimeScaleMultiplier:0}x (1x .. 600x)", new Color(0.48f, 0.36f, 0.22f, 0.85f), opensSubWheel: true);
+                });
+            }
+        }
+
+        private void PopulateRadialSubWheel(RadialWheelContextId ctx, int parentActionId, int _)
+        {
+            if (ctx == RadialWheelContextId.BlueprintPlanner && parentActionId == 100)
+            {
+                for (int s = 0; s < 3; s++)
+                {
+                    _unifiedRadialWheel.AddSubSlice(s, $"{s + 1}. Kat (+{s * 2.6f:0.0}m)", $"Aktif çizim katını {s + 1}. kata al", new Color(0.22f, 0.42f, 0.58f, 0.88f), isActiveCurrent: _blueprintPlannerCtrl.ActiveStoryIndex == s);
+                }
+                _unifiedRadialWheel.AddSubSlice(10, "🪵 Ara Direk Aç/Kapat", "3.2m üstü duvarlarda otomatik ara destek direği", new Color(0.42f, 0.36f, 0.22f, 0.88f), isActiveCurrent: _blueprintPlannerCtrl.AutoIntermediatePosts);
+                _unifiedRadialWheel.AddSubSlice(11, "↩️ Geri Al (Undo)", "Son çizilen plan parçasını geri al", new Color(0.54f, 0.26f, 0.24f, 0.88f));
+                return;
+            }
+
+            if (ctx == RadialWheelContextId.MatterCrystal)
+            {
+                byte curShape = _miningCtrl.SelectedShapeId;
+                void AddCrystalShape(byte shapeId) => _unifiedRadialWheel.AddSubSlice(shapeId, Stage1MatterCrystalAndMiningController.GetShapeDisplayName(shapeId), "Bu mimari şekli seç", new Color(0.28f, 0.38f, 0.58f, 0.88f), isActiveCurrent: curShape == shapeId);
+                if (parentActionId == 10)
+                {
+                    AddCrystalShape(1); AddCrystalShape(8); AddCrystalShape(9); AddCrystalShape(15); AddCrystalShape(17); AddCrystalShape(19);
+                }
+                else if (parentActionId == 11)
+                {
+                    AddCrystalShape(3); AddCrystalShape(10); AddCrystalShape(11); AddCrystalShape(12); AddCrystalShape(13); AddCrystalShape(14);
+                }
+                else if (parentActionId == 12)
+                {
+                    AddCrystalShape(2); AddCrystalShape(4); AddCrystalShape(5); AddCrystalShape(18); AddCrystalShape(16); AddCrystalShape(20); AddCrystalShape(6); AddCrystalShape(7); AddCrystalShape(63);
+                }
+                else if (parentActionId == 13)
+                {
+                    int maxAllowed = _holsterCtrl.IsCreativeMode
+                        ? (Stage1MatterCrystalAndMiningController.BrushRadiusStepCount - 1)
+                        : Stage1MatterCrystalAndMiningController.GetMaxBrushIndexForCrystalTier(Mathf.Max(1, _miningCtrl.CurrentCrystalTier));
+                    for (int r = 0; r < Stage1MatterCrystalAndMiningController.BrushRadiusStepCount; r++)
+                    {
+                        bool locked = r > maxAllowed;
+                        string lbl = Stage1MatterCrystalAndMiningController.GetBrushRadiusLabelAt(r);
+                        _unifiedRadialWheel.AddSubSlice(
+                            200 + r,
+                            locked ? $"🔒 {lbl}" : lbl,
+                            locked ? $"Kilitli — Kademe T{r + 1} Kristal gerekir" : "Kristal vakum & fırça boyutu",
+                            new Color(0.46f, 0.36f, 0.20f, 0.88f),
+                            isActiveCurrent: _miningCtrl.CurrentBrushRadiusIndex == r,
+                            isLocked: locked);
+                    }
+                }
+                else if (parentActionId == 14)
+                {
+                    var mats = Stage1MatterCrystalAndMiningController.GetCrystalBuildableMaterials();
+                    int cnt = Mathf.Min(mats.Length, 12);
+                    for (int i = 0; i < cnt; i++)
+                    {
+                        byte matId = mats[i];
+                        int stock = _miningCtrl.GetMaterialCountInCrystal(matId);
+                        bool locked = !_holsterCtrl.IsCreativeMode && stock <= 0;
+                        string mName = Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(matId);
+                        string stockLbl = _holsterCtrl.IsCreativeMode ? "∞" : stock.ToString();
+                        _unifiedRadialWheel.AddSubSlice(
+                            300 + matId,
+                            locked ? $"🔒 {mName}" : $"{mName} ({stockLbl})",
+                            locked ? "Stok yok — önce Sol Tık ile vakumla" : $"Kristal yapı malzemesini seç (Stok: {stockLbl})",
+                            new Color(0.42f, 0.34f, 0.24f, 0.88f),
+                            isActiveCurrent: _miningCtrl.SelectedMaterialId == matId,
+                            isLocked: locked);
+                    }
+                }
+                return;
+            }
+
+            if (ctx == RadialWheelContextId.MindBuild9Ekol)
+            {
+                if (parentActionId == 100)
+                {
+                    for (int m = 0; m < 6; m++)
+                    {
+                        var mk = (BuildStructuralMaterialKind)m;
+                        _unifiedRadialWheel.AddSubSlice(100 + m, SotfStructuralBuildMechanics.GetMaterialTurkishName(mk), "Yapısal malzeme seç", new Color(0.44f, 0.34f, 0.22f, 0.88f), isActiveCurrent: _looseBuildSystem.ActiveStructuralMaterial == mk);
+                    }
+                }
+                else if (parentActionId == 101)
+                {
+                    for (int t = 0; t < 3; t++)
+                    {
+                        var tk = (BuildSectionThickness)t;
+                        _unifiedRadialWheel.AddSubSlice(200 + t, SotfStructuralBuildMechanics.GetThicknessTurkishName(tk), "Kesit kalınlığını seç", new Color(0.32f, 0.42f, 0.28f, 0.88f), isActiveCurrent: _looseBuildSystem.ActiveSectionThickness == tk);
+                    }
+                }
+                else if (parentActionId == 102)
+                {
+                    var entries = _mindBuildingCtrl.GetActiveTabEntriesForWheel();
+                    int limit = Mathf.Min(entries.Length, 19);
+                    for (int i = 7; i < limit; i++)
+                    {
+                        _unifiedRadialWheel.AddSubSlice(300 + i, entries[i].DisplayName, entries[i].SupportAndPhysicsHint,
+                            new Color(0.28f, 0.38f, 0.52f, 0.88f), isActiveCurrent: i == _mindBuildingCtrl.SelectedEntryIndex);
+                    }
+                }
+                else if (parentActionId == 103 || parentActionId == 104)
+                {
+                    int start = parentActionId == 103 ? 0 : 8;
+                    int end = parentActionId == 103 ? 7 : 12;
+                    for (int k = start; k <= end; k++)
+                    {
+                        var kind = (ModularBuildPieceKind)k;
+                        _unifiedRadialWheel.AddSubSlice(400 + k, GetModularPieceLabelForWheel(kind), "Modüler yapı parçasını seç",
+                            new Color(0.28f, 0.38f, 0.52f, 0.88f), isActiveCurrent: _looseBuildSystem.ActiveModularPieceKind == kind);
+                    }
+                }
+                return;
+            }
+
+            if (ctx == RadialWheelContextId.SawhorseRecipes)
+            {
+                int curIdx = _timberInteriorCtrl.GetSawhorseSelectedRecipeNear(transform.position, 4.2f);
+                if (parentActionId == 0)
+                {
+                    int[] ids = { 0, 9, 8 };
+                    for (int i = 0; i < ids.Length; i++)
+                    {
+                        var rec = Stratocraft.Physics.RigidTimber.TimberCabinInteriorSystem.SawhorseRecipes[ids[i]];
+                        _unifiedRadialWheel.AddSubSlice(ids[i], rec.DisplayName, "Bıçkı Sehpası [E] üretim tarifini ayarla", new Color(0.30f, 0.46f, 0.26f, 0.88f), isActiveCurrent: curIdx == ids[i]);
+                    }
+                }
+                else
+                {
+                    int[] ids = { 1, 2, 3, 4, 5, 6, 7 };
+                    for (int i = 0; i < ids.Length; i++)
+                    {
+                        var rec = Stratocraft.Physics.RigidTimber.TimberCabinInteriorSystem.SawhorseRecipes[ids[i]];
+                        _unifiedRadialWheel.AddSubSlice(ids[i], rec.DisplayName, "Bıçkı Sehpası [E] kit tarifini ayarla", new Color(0.46f, 0.34f, 0.22f, 0.88f), isActiveCurrent: curIdx == ids[i]);
+                    }
+                }
+                return;
+            }
+
+            if (ctx == RadialWheelContextId.CreativeDebug)
+            {
+                if (parentActionId == 0)
+                {
+                    string[] wNames = { "🔄 Otomatik İklim", "🌧️ Yağmur", "⛈️ Sağanak Fırtına", "❄️ Kar Yağışı", "🌨️ Tipi / Bora", "☀️ Açık Hava" };
+                    for (int i = 0; i < wNames.Length; i++)
+                        _unifiedRadialWheel.AddSubSlice(10 + i, wNames[i], "Hava durumunu anında değiştir", new Color(0.22f, 0.42f, 0.58f, 0.88f), isActiveCurrent: _testWeatherOverrideMode == i);
+                }
+                else if (parentActionId == 1)
+                {
+                    string[] bNames =
+                    {
+                        "🏠 Başlangıç Vadisi", "🕳️ Sığ Mağara (Y=75)", "💎 Orta Mağara (Y=54)", "🌋 Magma Tabanı (Y=12)",
+                        "🌲 Demir Ormanı", "☠️ Zehirli Bataklık", "🏔️ Buzul Dağları", "🏜️ Kızıl Kanyon",
+                        "☁️ Uçan Adalar", "🌌 Kıta Sınırı"
+                    };
+                    for (int i = 0; i < bNames.Length; i++)
+                        _unifiedRadialWheel.AddSubSlice(50 + i, bNames[i], "Bu bölgeye hızlı ışınlan", new Color(0.32f, 0.44f, 0.28f, 0.88f));
+                }
+                else if (parentActionId == 2)
+                {
+                    float[] speeds = { 1f, 5f, 20f, 60f, 240f, 600f };
+                    for (int i = 0; i < speeds.Length; i++)
+                        _unifiedRadialWheel.AddSubSlice(100 + i, $"{speeds[i]:0}× Hız", "Dünya zaman akış çarpanını seç", new Color(0.48f, 0.36f, 0.22f, 0.88f), isActiveCurrent: Mathf.Abs(Stage1GameSettings.TimeScaleMultiplier - speeds[i]) < 0.5f);
+                }
+            }
+        }
+
+        private void HandleRadialSliceSelected(RadialWheelContextId ctx, int actionId, bool isSubSlice)
+        {
+            switch (ctx)
+            {
+                case RadialWheelContextId.AxeCarpentry:
+                {
+                    if (actionId == 0)
+                    {
+                        _timberPreviewCtrl.SetAxeAutoAssist(true);
+                        _miningCtrl.LastFeedbackText = "✨ BALTA AKILLI OTOMATİK KİP: Tepede U-Beşik, ortada Dikey Oluk, kiriş kotunda Zıvana, yerde Kesim!";
+                    }
+                    else
+                    {
+                        var mode = actionId switch
+                        {
+                            5 => Stage1RigidTimberBridge.AxeCarpentryToolMode.TopBeamSaddle,
+                            2 => Stage1RigidTimberBridge.AxeCarpentryToolMode.VerticalWallGroove,
+                            3 => Stage1RigidTimberBridge.AxeCarpentryToolMode.SideMortiseAndNotch,
+                            4 => Stage1RigidTimberBridge.AxeCarpentryToolMode.StructuralTrimAndCut,
+                            _ => Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop
+                        };
+                        _timberPreviewCtrl.SetAxeModeDirect(mode);
+                        string modeTr = mode switch
+                        {
+                            Stage1RigidTimberBridge.AxeCarpentryToolMode.TopBeamSaddle => "Tepe Kiriş Beşiği (U-Oluk)",
+                            Stage1RigidTimberBridge.AxeCarpentryToolMode.VerticalWallGroove => "Dikey Duvar Oluğu",
+                            Stage1RigidTimberBridge.AxeCarpentryToolMode.SideMortiseAndNotch => "Yan Kiriş Yuvası & Eyer Kertiği",
+                            Stage1RigidTimberBridge.AxeCarpentryToolMode.StructuralTrimAndCut => "Yapı Kesim & Direk Budama",
+                            _ => "Ağaç & Kütük Kesim"
+                        };
+                        _miningCtrl.LastFeedbackText = $"🪓 Balta Kipi Seçildi ([V Basılı Tut] Çark): {modeTr}";
+                    }
+                    break;
+                }
+                case RadialWheelContextId.PlankOrThatchSurface:
+                {
+                    _timberPreviewCtrl.SetPlankModeDirect(actionId);
+                    _miningCtrl.LastFeedbackText = actionId switch
+                    {
+                        1 => "🪜 KAT MERDİVENİ seçildi.",
+                        3 => "🪵 TEKİL SERBEST TAHTA (1×) seçildi ([R] Yön, [Shift+R] Eğim).",
+                        _ => "✨ OTOMATİK FİZİKSEL YÜZEY seçildi (Desteklere göre Düz Tavan / Eğimli Çatı / Duvar yapar!)."
+                    };
+                    break;
+                }
+                case RadialWheelContextId.RealLogPlacement:
+                {
+                    if (actionId == 0) _timberPreviewCtrl.SetLogModeDirect(autoOrient: true, vertical: true);
+                    else if (actionId == 1) _timberPreviewCtrl.SetLogModeDirect(autoOrient: false, vertical: true);
+                    else _timberPreviewCtrl.SetLogModeDirect(autoOrient: false, vertical: false);
+                    _miningCtrl.LastFeedbackText = actionId == 0
+                        ? "✨ KÜTÜK AKILLI YÖN: Planda dikey direk, iki destek arası kiriş/mertek olur."
+                        : (actionId == 1 ? "🪵 Kütük: DİKEY ANA DİREK modu." : "➖ Kütük: YATAY KİRİŞ / EĞİMLİ MERTEK modu.");
+                    break;
+                }
+                case RadialWheelContextId.BlueprintPlanner:
+                {
+                    if (!isSubSlice && actionId >= 0 && actionId <= 5)
+                        _blueprintPlannerCtrl.SetActiveToolDirect((BlueprintDrawTool)actionId, _miningCtrl);
+                    else if (isSubSlice && actionId >= 0 && actionId <= 2)
+                        _blueprintPlannerCtrl.SetStoryIndex(actionId, _miningCtrl);
+                    else if (isSubSlice && actionId == 10)
+                        _blueprintPlannerCtrl.ToggleAutoIntermediatePosts(_miningCtrl);
+                    else if (isSubSlice && actionId == 11)
+                        _blueprintPlannerCtrl.UndoLastBatch(_miningCtrl);
+                    break;
+                }
+                case RadialWheelContextId.SawhorseRecipes:
+                {
+                    if (_timberInteriorCtrl.SetSawhorseRecipeNear(transform.position, actionId, out string shMsg, 4.2f))
+                        _miningCtrl.LastFeedbackText = shMsg;
+                    break;
+                }
+                case RadialWheelContextId.ArchitecturalStationRecipes:
+                {
+                    if (_radialStationTargetId != 0u && _siteLogisticsCtrl.Core.SetStationProfileByIndex(_radialStationTargetId, actionId, out string stMsg))
+                        _miningCtrl.LastFeedbackText = stMsg;
+                    break;
+                }
+                case RadialWheelContextId.MindBuild9Ekol:
+                {
+                    if (!isSubSlice)
+                    {
+                        _mindBuildingCtrl.SelectUnifiedEntryByIndex(actionId, _looseBuildSystem);
+                    }
+                    else if (actionId >= 100 && actionId < 110)
+                    {
+                        var mk = (BuildStructuralMaterialKind)(actionId - 100);
+                        _looseBuildSystem.SelectStructuralMaterial(mk);
+                        _miningCtrl.LastFeedbackText = $"🪨 Yapı Malzemesi: {SotfStructuralBuildMechanics.GetMaterialTurkishName(mk)}";
+                    }
+                    else if (actionId >= 200 && actionId < 210)
+                    {
+                        var tk = (BuildSectionThickness)(actionId - 200);
+                        _looseBuildSystem.SelectSectionThickness(tk);
+                        _miningCtrl.LastFeedbackText = $"📏 Kesit Kalınlığı: {SotfStructuralBuildMechanics.GetThicknessTurkishName(tk)}";
+                    }
+                    else if (actionId >= 300 && actionId < 400)
+                    {
+                        _mindBuildingCtrl.SelectUnifiedEntryByIndex(actionId - 300, _looseBuildSystem);
+                    }
+                    else if (actionId >= 400 && actionId < 420)
+                    {
+                        var kind = (ModularBuildPieceKind)(actionId - 400);
+                        _looseBuildSystem.SetActiveModularPieceDirect(kind);
+                        _miningCtrl.LastFeedbackText = $"🧱 Modüler Parça: {GetModularPieceLabelForWheel(kind)}";
+                    }
+                    break;
+                }
+                case RadialWheelContextId.MatterCrystal:
+                {
+                    if (!isSubSlice && actionId == 0) _miningCtrl.SetCrystalNaturalMode();
+                    else if (!isSubSlice && actionId == 1) _miningCtrl.SetCrystalFlattenMode();
+                    else if (isSubSlice && actionId >= 300) _miningCtrl.SetCrystalMaterialById((byte)(actionId - 300), _holsterCtrl.IsCreativeMode);
+                    else if (isSubSlice && actionId >= 200) _miningCtrl.SetCrystalBrushRadiusIndex(actionId - 200, _holsterCtrl.IsCreativeMode);
+                    else if (isSubSlice) _miningCtrl.SetCrystalArchitecturalShapeId((byte)actionId);
+                    break;
+                }
+                case RadialWheelContextId.SoilPlacement:
+                {
+                    _soilPlacementMode = (SoilPlacementMode)Mathf.Clamp(actionId, 0, 3);
+                    _miningCtrl.LastFeedbackText = _soilPlacementMode switch
+                    {
+                        SoilPlacementMode.FlushLevelWithGround => "🧱 TOPRAK: Zeminle Düz Kapat (Flush) — Çukuru çevre kotunu aşmadan kapatır!",
+                        SoilPlacementMode.NaturalMound => "⛰️ TOPRAK: Doğal Tepecik / Set Yığma modu.",
+                        SoilPlacementMode.SlopeBlend => "📐 TOPRAK: Eğimli Yamaç doldurma modu.",
+                        _ => "🪨 TOPRAK: Serbest 3B Topak Bırakma modu."
+                    };
+                    break;
+                }
+                case RadialWheelContextId.SwordStances:
+                {
+                    if (actionId == 100)
+                    {
+                        _combatBridge.ToggleHalfSwordMode(_rigAnimator.PlayerLeftArmSevered);
+                        _miningCtrl.LastFeedbackText = _combatBridge.LastCombatActionText;
+                    }
+                    else if (actionId >= 0 && actionId < 4)
+                    {
+                        _combatBridge.SetMartialStanceDirect((CombatMartialStance)actionId, bypassUnlock: _holsterCtrl.IsCreativeMode);
+                        _miningCtrl.LastFeedbackText = _combatBridge.LastCombatActionText;
+                    }
+                    break;
+                }
+                case RadialWheelContextId.CreativeDebug:
+                {
+                    if (actionId >= 10 && actionId < 20)
+                    {
+                        _testWeatherOverrideMode = (actionId - 10) - 1;
+                        CycleTestWeatherOverrideMode();
+                    }
+                    else if (actionId >= 50 && actionId < 70)
+                    {
+                        _biomeTeleportIndex = ((actionId - 50) - 1 + 10) % 10;
+                        CycleContinentBiomeAndCaveTeleport();
+                    }
+                    else if (actionId >= 100 && actionId < 110)
+                    {
+                        float[] speeds = { 1f, 5f, 20f, 60f, 240f, 600f };
+                        int idx = Mathf.Clamp(actionId - 100, 0, speeds.Length - 1);
+                        Stage1GameSettings.SetTimeScaleMultiplier(speeds[idx]);
+                        Stage1GameSettings.SaveToPrefs();
+                        _miningCtrl.LastFeedbackText = $"⏱️ Zaman Ölçeği: {speeds[idx]:0}×";
+                    }
+                    break;
+                }
+                case RadialWheelContextId.HouseStagingF2:
+                {
+                    if (actionId >= 1 && actionId <= 8)
+                    {
+                        ExecuteHouseStagingPreset(actionId);
+                    }
+                    break;
+                }
+            }
+        }
+
+        private static string GetModularPieceLabelForWheel(ModularBuildPieceKind kind) => kind switch
+        {
+            ModularBuildPieceKind.LogBeam2m => "🪵 Kütük Kiriş (2m)",
+            ModularBuildPieceKind.LogPillar3m => "🪵 Dikme Sütun (3m)",
+            ModularBuildPieceKind.PlankWall2x2m => "🧱 Kalas Duvar (2×2m)",
+            ModularBuildPieceKind.PlankDoorway2x2m => "🚪 Kapılı Duvar",
+            ModularBuildPieceKind.PlankWindow2x2m => "🪟 Pencereli Duvar",
+            ModularBuildPieceKind.PlankFloor2x2m => "🟫 Ahşap Döşeme (2×2m)",
+            ModularBuildPieceKind.StoneFoundation2x2m => "🪨 Taş Temel (2×2m)",
+            ModularBuildPieceKind.StoneArchPillar3m => "🏛️ Taş Kemer Sütun",
+            ModularBuildPieceKind.RoofRafter26Deg2x2m => "🏠 26° Çatı Merteği",
+            ModularBuildPieceKind.RoofRafter45Deg2x2m => "⛰️ 45° Dik Çatı Merteği",
+            ModularBuildPieceKind.RoofRidge2m => "🔺 Mahya Kirişi (2m)",
+            ModularBuildPieceKind.DiagonalBrace2m => "📐 Çapraz Payanda (2m)",
+            ModularBuildPieceKind.GableWall45Deg2m => "📐 45° Üçgen Kalkan",
+            _ => kind.ToString()
+        };
     }
 }
 #endif
+
+namespace Stratocraft.Character
+{
+    /// <summary>Toprak cukuru cevre zemin kotuna esitlemek icin saf yukseklik cozucu (DOK4 T10).</summary>
+    public static class SoilFlushLevelUtility
+    {
+        public static int ComputeSurroundingRimY(System.ReadOnlySpan<int> neighborTopYs, int candidateY)
+        {
+            int bestRim = int.MinValue;
+            for (int i = 0; i < neighborTopYs.Length; i++)
+            {
+                int y = neighborTopYs[i];
+                if (y > candidateY + 2 || y < candidateY - 2) continue;
+                if (y > bestRim) bestRim = y;
+            }
+            return bestRim == int.MinValue ? candidateY - 1 : bestRim;
+        }
+
+        public static int ResolveFlushTargetY(int candidateY, int surroundingRimY, out bool alreadyFlush)
+        {
+            if (candidateY > surroundingRimY)
+            {
+                alreadyFlush = true;
+                return surroundingRimY;
+            }
+            alreadyFlush = false;
+            return candidateY;
+        }
+    }
+}

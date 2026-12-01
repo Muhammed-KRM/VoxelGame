@@ -375,9 +375,12 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                 }
 
-                if (nd.IsBuilt && !ev.WillCollapse)
+                if (nd.IsBuilt)
                 {
                     ev.Tier = BlueprintStabilityTier.BuiltSolid;
+                    ev.WillCollapse = false;
+                    ev.Reason = BlueprintFailureReason.None;
+                    if (ev.StabilityPct < 90) ev.StabilityPct = 90;
                 }
 
                 outEvals[i] = ev;

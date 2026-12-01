@@ -67,6 +67,20 @@ namespace Stratocraft.Physics.RigidTimber
         public bool IsEnclosedWarmRoom => HasRoofOverhead != 0 && SealFactor01 >= 0.70f;
     }
 
+    /// <summary>
+    /// Gercekci baca hava cekisi (Stack Draft), yanma oksijeni (O2) ve duman geri tepme durumu (0 GC).
+    /// Baca cikisi veya ocak hava girisi tikanirsa duman odaya dolup O2 tukenir ve ates bogulup soner.
+    /// </summary>
+    public struct ChimneyCombustionState
+    {
+        public float Oxygen01;           // 1.0 = temiz hava; <= 0.12 = ates bogulup soner!
+        public float StackDraft01;       // 0.0 .. 1.0 yukari baca cekis gucu
+        public float IndoorSmoke01;      // 0.0 .. 1.0 tikanma nedeniyle iceri tepen duman yogunlugu
+        public byte HasAirIntake;        // 1 = ocak onunde temiz hava girisi var
+        public byte HasClearExhaust;     // 1 = baca ust cikis delikleri dis havaya acik
+        public byte ExtinguishedByChoke; // 1 = bu adimda bogulma sonucu sondu
+    }
+
     public static class TimberCabinInteriorSystem
     {
         public static readonly TimberInteriorRecipe[] SawhorseRecipes =
@@ -129,6 +143,86 @@ namespace Stratocraft.Physics.RigidTimber
                 state.SmokeHazardWarning = 0;
                 state.IndoorTempDeltaC = 4.5f * state.SealFactor01; // Ruzgar kesme (Wind Chill korumasi)
             }
+        }
+
+        /// <summary>
+        /// Baca cekisi (Stack Effect), yanma oksijeni ve tikanma durumunda duman geri tepip atesi bogmasini adimlar (0 GC).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ChimneyCombustionState StepChimneyCombustion(
+            in ChimneyCombustionState prev,
+            bool isLit,
+            bool hasAirIntake,
+            bool hasClearFlueExhaust,
+            float chimneyHeightM,
+            float dt)
+        {
+            float safeDt = dt > 0f ? (dt < 0.25f ? dt : 0.25f) : 0f;
+            ChimneyCombustionState next = prev;
+            next.HasAirIntake = hasAirIntake ? (byte)1 : (byte)0;
+            next.HasClearExhaust = hasClearFlueExhaust ? (byte)1 : (byte)0;
+            next.ExtinguishedByChoke = 0;
+
+            float oxygen = Math.Clamp(next.Oxygen01 <= 0f && isLit ? 1.0f : next.Oxygen01, 0f, 1f);
+            float smoke = Math.Clamp(next.IndoorSmoke01, 0f, 1f);
+
+            if (!isLit)
+            {
+                next.StackDraft01 = 0f;
+                next.Oxygen01 = Math.Clamp(oxygen + 0.38f * safeDt, 0f, 1f);
+                next.IndoorSmoke01 = Math.Clamp(smoke - 0.24f * safeDt, 0f, 1f);
+                return next;
+            }
+
+            if (hasAirIntake && hasClearFlueExhaust)
+            {
+                float targetDraft = Math.Clamp(0.55f + Math.Max(1.0f, chimneyHeightM) * 0.06f, 0.55f, 1.0f);
+                next.StackDraft01 = next.StackDraft01 + (targetDraft - next.StackDraft01) * Math.Clamp(safeDt * 3.5f, 0f, 1f);
+                next.Oxygen01 = Math.Clamp(oxygen + 0.30f * safeDt, 0f, 1f);
+                next.IndoorSmoke01 = Math.Clamp(smoke - 0.35f * safeDt, 0f, 1f);
+            }
+            else if (!hasClearFlueExhaust)
+            {
+                // Baca yukaridan tikanmissa duman iceri basar, O2 duser!
+                next.StackDraft01 = Math.Max(0f, next.StackDraft01 - 2.5f * safeDt);
+                next.IndoorSmoke01 = Math.Clamp(smoke + 0.28f * safeDt, 0f, 1f);
+                next.Oxygen01 = Math.Clamp(oxygen - 0.22f * safeDt, 0f, 1f);
+            }
+            else
+            {
+                // Hava girisi kapatilmissa oksijen hizla tukenir
+                next.StackDraft01 = Math.Max(0.05f, next.StackDraft01 - 2.0f * safeDt);
+                next.IndoorSmoke01 = Math.Clamp(smoke + 0.10f * safeDt, 0f, 1f);
+                next.Oxygen01 = Math.Clamp(oxygen - 0.32f * safeDt, 0f, 1f);
+            }
+
+            if (next.Oxygen01 <= 0.12f)
+            {
+                next.ExtinguishedByChoke = 1;
+                next.StackDraft01 = 0f;
+            }
+            return next;
+        }
+
+        /// <summary>
+        /// Euler aci isaret hatalarina bagisik, her bina yonu icin disa ve yukari bakan cati yamaci normali hesaplar (A-cati garantisi).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static System.Numerics.Vector3 ComputeGableRoofSlopeNormal(
+            System.Numerics.Vector3 ridgeDir,
+            System.Numerics.Vector3 slopeTowardRidgeHorizontalDir,
+            float halfWidth,
+            float ridgeRise)
+        {
+            System.Numerics.Vector3 fNorm = System.Numerics.Vector3.Normalize(
+                new System.Numerics.Vector3(ridgeDir.X, 0f, ridgeDir.Z));
+            System.Numerics.Vector3 rNorm = System.Numerics.Vector3.Normalize(
+                new System.Numerics.Vector3(slopeTowardRidgeHorizontalDir.X, 0f, slopeTowardRidgeHorizontalDir.Z));
+            System.Numerics.Vector3 upSlope = System.Numerics.Vector3.Normalize(
+                new System.Numerics.Vector3(rNorm.X * halfWidth, ridgeRise, rNorm.Z * halfWidth));
+            System.Numerics.Vector3 n = System.Numerics.Vector3.Normalize(
+                System.Numerics.Vector3.Cross(fNorm, upSlope));
+            return n.Y < 0f ? -n : n;
         }
     }
 }

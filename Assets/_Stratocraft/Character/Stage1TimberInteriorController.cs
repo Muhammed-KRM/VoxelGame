@@ -39,24 +39,81 @@ namespace Stratocraft.Character
             public Vector3 Position;
             public float BaseYawDeg;
             public float DoorWidthM = 1.90f;
+            public float ChimneyTopLocalY = 4.20f;
+            public float RoofExitLocalY = -1f;
             public bool IsOpenOrLit;
             public bool IsBoltedLocked;
             public bool HasChimney;
             public GameObject? RootGo;
             public Transform? PivotTr;
+            public GameObject? FlameGo;
             public Light? PointLight;
             public int SelectedRecipeIdx;
             public byte SourceSubId;
+            public ChimneyCombustionState Combustion = new ChimneyCombustionState
+            {
+                Oxygen01 = 1.0f,
+                StackDraft01 = 0f,
+                IndoorSmoke01 = 0f,
+                HasAirIntake = 1,
+                HasClearExhaust = 1,
+                ExtinguishedByChoke = 0
+            };
+            public float SmokeEmitAccum;
         }
 
+        private struct SmokePuffSlot
+        {
+            public bool Active;
+            public bool IsDarkIndoorSmoke;
+            public float Age;
+            public float MaxLife;
+            public Vector3 Position;
+            public Vector3 Velocity;
+            public float BaseScale;
+            public GameObject? Go;
+            public MeshFilter? Mf;
+            public MeshRenderer? Mr;
+        }
+
+        private const int MaxSmokePuffs = 28;
         private readonly List<InteriorFixture> _fixtures = new(32);
         private readonly List<FacetedVoxelTriangle> _meshScratch = new(256);
+        private readonly List<FacetedVoxelTriangle> _auxMeshScratch = new(64);
+        private readonly SmokePuffSlot[] _smokePool = new SmokePuffSlot[MaxSmokePuffs];
+        private Mesh? _cachedLightSmokeMesh;
+        private Mesh? _cachedDarkSmokeMesh;
+        private Mesh? _cachedFlameMesh;
+        private int _smokeCursor;
         private uint _nextId = 1;
         private CabinInteriorThermalState _lastThermalState;
         private int _chinkedWallsCount;
 
         public int FixtureCount => _fixtures.Count;
         public CabinInteriorThermalState LastThermalState => _lastThermalState;
+        public int ActiveSmokePuffCount
+        {
+            get
+            {
+                int c = 0;
+                for (int i = 0; i < _smokePool.Length; i++) if (_smokePool[i].Active) c++;
+                return c;
+            }
+        }
+
+        public bool TryGetFirstFireplace(out InteriorFixture? fireplace)
+        {
+            for (int i = 0; i < _fixtures.Count; i++)
+            {
+                if (_fixtures[i].Kind == InteriorFixtureKind.StoneFireplaceWithChimney)
+                {
+                    fireplace = _fixtures[i];
+                    return true;
+                }
+            }
+            fireplace = null;
+            return false;
+        }
 
         public bool HasNearbySawhorse(Vector3 playerPos, float maxDist = 4.2f)
         {
@@ -98,31 +155,120 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// Kapali Menteseli Ahsap Kapinin icinden gecilmesini onler; [E] ile acildiginda gecit serbest kalir (0 B GC).
+        /// Tum ic mekan esyalari (kapi, pencere, somine/baca kolonu, bicki sehpasi, yatak, sandik, masa/bank) icin katı 3B oyuncu carpismasi cozer (0 B GC).
+        /// Acilmis kapi/pencere kanadi gecidi serbest birakir; alcak mobilyalarin ustune cikilabilir.
         /// </summary>
         public void ResolvePlayerDoorCollision(ref Vector3 playerPos, float playerRadius, float playerHeight)
         {
+            static void PushOutSolidBox(
+                ref Vector3 wPos, Vector3 boxOrigin, Quaternion rot, Quaternion invRot,
+                Vector3 localCenter, Vector3 halfExt, float pRadius, float pHeight, bool allowStepTop)
+            {
+                float minY = boxOrigin.y + localCenter.y - halfExt.y;
+                float maxY = boxOrigin.y + localCenter.y + halfExt.y;
+                if (wPos.y + pHeight <= minY + 0.05f || wPos.y >= maxY) return;
+
+                Vector3 local = invRot * (wPos - boxOrigin);
+                float dx = local.x - localCenter.x;
+                float dz = local.z - localCenter.z;
+                float limX = halfExt.x + pRadius;
+                float limZ = halfExt.z + pRadius;
+                if (Mathf.Abs(dx) >= limX || Mathf.Abs(dz) >= limZ) return;
+
+                if (allowStepTop && wPos.y >= maxY - 0.36f)
+                {
+                    wPos.y = maxY;
+                    return;
+                }
+
+                float penX = limX - Mathf.Abs(dx);
+                float penZ = limZ - Mathf.Abs(dz);
+                if (penX < penZ)
+                    local.x = localCenter.x + (dx >= 0f ? limX : -limX);
+                else
+                    local.z = localCenter.z + (dz >= 0f ? limZ : -limZ);
+
+                Vector3 pushed = boxOrigin + rot * local;
+                wPos.x = pushed.x;
+                wPos.z = pushed.z;
+            }
+
             for (int i = 0; i < _fixtures.Count; i++)
             {
                 InteriorFixture fx = _fixtures[i];
-                if (fx.Kind != InteriorFixtureKind.HingedDoor || fx.IsOpenOrLit) continue;
-                if (playerPos.y > fx.Position.y + 2.25f || playerPos.y + playerHeight < fx.Position.y) continue;
+                Quaternion rot = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
+                Quaternion invRot = Quaternion.Inverse(rot);
 
-                Quaternion invRot = Quaternion.Inverse(Quaternion.Euler(0f, fx.BaseYawDeg, 0f));
-                Vector3 local = invRot * (playerPos - fx.Position);
-                float doorW = fx.DoorWidthM > 0.5f ? fx.DoorWidthM : 1.90f;
-                if (local.x >= -playerRadius && local.x <= doorW + playerRadius)
+                if (fx.Kind == InteriorFixtureKind.HingedDoor || fx.Kind == InteriorFixtureKind.WindowShutter)
                 {
-                    float minZ = 0.08f + playerRadius;
-                    if (Mathf.Abs(local.z) < minZ)
+                    if (fx.IsOpenOrLit) continue;
+                    float panelW = fx.DoorWidthM > 0.5f ? fx.DoorWidthM : 1.90f;
+                    float panelH = fx.Kind == InteriorFixtureKind.WindowShutter ? 1.00f : 2.15f;
+                    PushOutSolidBox(
+                        ref playerPos, fx.Position, rot, invRot,
+                        new Vector3(panelW * 0.5f, panelH * 0.5f, 0f),
+                        new Vector3(panelW * 0.5f, panelH * 0.5f, 0.08f),
+                        playerRadius, playerHeight, allowStepTop: false);
+                }
+                else if (fx.Kind == InteriorFixtureKind.StoneFireplaceWithChimney)
+                {
+                    // Alt tas ocak govdesi
+                    PushOutSolidBox(
+                        ref playerPos, fx.Position, rot, invRot,
+                        new Vector3(0f, 0.94f, -0.06f),
+                        new Vector3(0.92f, 0.96f, 0.62f),
+                        playerRadius, playerHeight, allowStepTop: false);
+                    // 1. ve 2. kattan gecen tum dikey taş baca borusu
+                    if (fx.HasChimney)
                     {
-                        local.z = local.z >= 0f ? minZ : -minZ;
-                        Vector3 pushed = fx.Position + Quaternion.Euler(0f, fx.BaseYawDeg, 0f) * local;
-                        playerPos.x = pushed.x;
-                        playerPos.z = pushed.z;
+                        float shaftH = Mathf.Max(2.0f, fx.ChimneyTopLocalY - 1.40f);
+                        PushOutSolidBox(
+                            ref playerPos, fx.Position, rot, invRot,
+                            new Vector3(0f, 1.40f + shaftH * 0.5f, 0f),
+                            new Vector3(0.44f, shaftH * 0.5f, 0.44f),
+                            playerRadius, playerHeight, allowStepTop: false);
                     }
                 }
+                else if (fx.Kind == InteriorFixtureKind.SawhorseBench ||
+                         fx.Kind == InteriorFixtureKind.WoodBed ||
+                         fx.Kind == InteriorFixtureKind.StorageChest ||
+                         fx.Kind == InteriorFixtureKind.TableAndBench)
+                {
+                    GetFixtureFootprint(fx.Kind, out Vector3 ext, out float heightM);
+                    PushOutSolidBox(
+                        ref playerPos, fx.Position, rot, invRot,
+                        new Vector3(0f, heightM * 0.5f, 0f),
+                        new Vector3(ext.x, heightM * 0.5f, ext.z),
+                        playerRadius, playerHeight, allowStepTop: true);
+                }
             }
+        }
+
+        /// <summary>
+        /// Verilen yatay doseme plakasinin ustunde kurulu bir mobilya/somine olup olmadigini denetler (tasima kilidi icin).
+        /// </summary>
+        public bool HasFixtureRestingOnBox(Vector3 slabCenter, Vector3 slabHalfExtents, Quaternion slabRot)
+        {
+            Quaternion inv = Quaternion.Inverse(slabRot);
+            float topY = slabCenter.y + slabHalfExtents.y;
+            for (int i = 0; i < _fixtures.Count; i++)
+            {
+                InteriorFixture fx = _fixtures[i];
+                if (fx.Kind == InteriorFixtureKind.WallTorchSconce ||
+                    fx.Kind == InteriorFixtureKind.HingedDoor ||
+                    fx.Kind == InteriorFixtureKind.WindowShutter)
+                {
+                    continue;
+                }
+                if (Mathf.Abs(fx.Position.y - topY) > 0.35f) continue;
+                Vector3 local = inv * (fx.Position - slabCenter);
+                if (Mathf.Abs(local.x) <= slabHalfExtents.x + 0.25f &&
+                    Mathf.Abs(local.z) <= slabHalfExtents.z + 0.25f)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public void DisposeAll()
@@ -132,7 +278,18 @@ namespace Stratocraft.Character
                 if (_fixtures[i].RootGo != null) UnityEngine.Object.Destroy(_fixtures[i].RootGo);
             }
             _fixtures.Clear();
+            DisposeSmokePool();
             _chinkedWallsCount = 0;
+        }
+
+        private void DisposeSmokePool()
+        {
+            for (int i = 0; i < _smokePool.Length; i++)
+            {
+                if (_smokePool[i].Go != null) UnityEngine.Object.Destroy(_smokePool[i].Go);
+                _smokePool[i] = default;
+            }
+            _smokeCursor = 0;
         }
 
         public bool TryDismantleNearestFixtureKeyK(
@@ -201,6 +358,211 @@ namespace Stratocraft.Character
             RecomputeThermalState();
         }
 
+        public void ClearFixturesInRadius(Vector3 centerXZ, float radiusM)
+        {
+            float rSq = radiusM * radiusM;
+            bool removedFireplace = false;
+            for (int i = _fixtures.Count - 1; i >= 0; i--)
+            {
+                float dx = _fixtures[i].Position.x - centerXZ.x;
+                float dz = _fixtures[i].Position.z - centerXZ.z;
+                if (dx * dx + dz * dz > rSq) continue;
+                if (_fixtures[i].Kind == InteriorFixtureKind.StoneFireplaceWithChimney) removedFireplace = true;
+                if (_fixtures[i].RootGo != null) UnityEngine.Object.Destroy(_fixtures[i].RootGo);
+                _fixtures.RemoveAt(i);
+            }
+            if (removedFireplace) DisposeSmokePool();
+            RecomputeThermalState();
+        }
+
+        /// <summary>
+        /// Her mobilyanin lokal taban yari-olculerini ve toplam yuksekligini dondurur (duvar/mobilya/baca cakisma engelleme icin).
+        /// </summary>
+        public static void GetFixtureFootprint(InteriorFixtureKind kind, out Vector3 halfExtents, out float heightM)
+        {
+            switch (kind)
+            {
+                case InteriorFixtureKind.StoneFireplaceWithChimney:
+                    halfExtents = new Vector3(0.92f, 0.95f, 0.62f);
+                    heightM = 1.90f;
+                    break;
+                case InteriorFixtureKind.SawhorseBench:
+                    halfExtents = new Vector3(1.05f, 0.47f, 0.28f);
+                    heightM = 0.94f;
+                    break;
+                case InteriorFixtureKind.WoodBed:
+                    halfExtents = new Vector3(0.55f, 0.31f, 1.05f);
+                    heightM = 0.62f;
+                    break;
+                case InteriorFixtureKind.StorageChest:
+                    halfExtents = new Vector3(0.52f, 0.31f, 0.32f);
+                    heightM = 0.62f;
+                    break;
+                case InteriorFixtureKind.TableAndBench:
+                    halfExtents = new Vector3(0.88f, 0.43f, 0.86f);
+                    heightM = 0.86f;
+                    break;
+                case InteriorFixtureKind.HingedDoor:
+                    halfExtents = new Vector3(0.95f, 1.05f, 0.12f);
+                    heightM = 2.10f;
+                    break;
+                case InteriorFixtureKind.WindowShutter:
+                    halfExtents = new Vector3(0.85f, 0.52f, 0.10f);
+                    heightM = 1.05f;
+                    break;
+                default:
+                    halfExtents = new Vector3(0.15f, 0.30f, 0.15f);
+                    heightM = 0.60f;
+                    break;
+            }
+        }
+
+        private static bool Do2DObbsOverlap(
+            Vector3 posA, Vector3 extA, float yawA,
+            Vector3 posB, Vector3 extB, float yawB)
+        {
+            Quaternion qA = Quaternion.Euler(0f, yawA, 0f);
+            Quaternion qB = Quaternion.Euler(0f, yawB, 0f);
+            Vector2 rightA = new Vector2((qA * Vector3.right).x, (qA * Vector3.right).z);
+            Vector2 fwdA = new Vector2((qA * Vector3.forward).x, (qA * Vector3.forward).z);
+            Vector2 rightB = new Vector2((qB * Vector3.right).x, (qB * Vector3.right).z);
+            Vector2 fwdB = new Vector2((qB * Vector3.forward).x, (qB * Vector3.forward).z);
+            Vector2 d = new Vector2(posB.x - posA.x, posB.z - posA.z);
+
+            bool SeparateOnAxis(Vector2 axis)
+            {
+                float rA = Mathf.Abs(Vector2.Dot(rightA, axis)) * extA.x + Mathf.Abs(Vector2.Dot(fwdA, axis)) * extA.z;
+                float rB = Mathf.Abs(Vector2.Dot(rightB, axis)) * extB.x + Mathf.Abs(Vector2.Dot(fwdB, axis)) * extB.z;
+                return Mathf.Abs(Vector2.Dot(d, axis)) >= (rA + rB - 0.04f);
+            }
+
+            return !SeparateOnAxis(rightA) && !SeparateOnAxis(fwdA) && !SeparateOnAxis(rightB) && !SeparateOnAxis(fwdB);
+        }
+
+        /// <summary>
+        /// Yerlestirilecek mobilyanin baska bir mobilya, ust kata cikan baca borusu veya ahsap duvar/direk icine girmesini engeller.
+        /// </summary>
+        public bool TryValidateFixtureClearance(
+            InteriorFixtureKind kind,
+            Vector3 worldPos,
+            float yawDeg,
+            Stage1RigidTimberBridge? rigidTimberBridge,
+            out string blockReason)
+        {
+            blockReason = string.Empty;
+            if (kind == InteriorFixtureKind.HingedDoor ||
+                kind == InteriorFixtureKind.WindowShutter ||
+                kind == InteriorFixtureKind.WallTorchSconce)
+            {
+                return true;
+            }
+
+            GetFixtureFootprint(kind, out Vector3 myExt, out float myHeight);
+            float myMinY = worldPos.y;
+            float myMaxY = worldPos.y + myHeight;
+            Vector3 myCenter = new Vector3(worldPos.x, worldPos.y + myHeight * 0.5f, worldPos.z);
+
+            for (int i = 0; i < _fixtures.Count; i++)
+            {
+                InteriorFixture other = _fixtures[i];
+                GetFixtureFootprint(other.Kind, out Vector3 oExt, out float oHeight);
+                float oMinY = other.Position.y;
+                float oMaxY = other.Position.y + oHeight;
+                if (myMinY < oMaxY - 0.05f && myMaxY > oMinY + 0.05f &&
+                    Do2DObbsOverlap(worldPos, myExt, yawDeg, other.Position, oExt, other.BaseYawDeg))
+                {
+                    blockReason = $"⚠️ Mobilya başka bir eşyayla ({other.Kind}) çakışıyor — daha boş bir yer seçin!";
+                    return false;
+                }
+
+                // 1. kattaki sominenin yukari uzanan BACA KOLONU ust kat esyalariyla da cakisamaz!
+                if (other.Kind == InteriorFixtureKind.StoneFireplaceWithChimney && other.HasChimney)
+                {
+                    float shaftTopY = other.Position.y + other.ChimneyTopLocalY + 0.30f;
+                    if (myMinY < shaftTopY && myMaxY > other.Position.y + 1.40f)
+                    {
+                        Vector3 shaftExt = new Vector3(0.46f, 1.0f, 0.46f);
+                        if (Do2DObbsOverlap(worldPos, myExt, yawDeg, other.Position, shaftExt, other.BaseYawDeg))
+                        {
+                            blockReason = "⚠️ Bu nokta alttaki şöminenin taş baca borusu hattına denk geliyor — baca kolonundan uzaklaştırın!";
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            if (rigidTimberBridge != null &&
+                rigidTimberBridge.DoesObbIntersectStructuralTimber(myCenter, new Vector3(myExt.x, myHeight * 0.45f, myExt.z), yawDeg, ignoreFlatDecksAndRoof: true, out string hitPart))
+            {
+                blockReason = $"⚠️ Eşya evin {hitPart} duvarına/direğine çarpıyor — duvardan biraz içe kaydırın!";
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// [F2] 8 Asamali Ev Carki (Asama 7: Kapi+Kepenk | Asama 8: 1. &amp; 2. Kat Tam Mobilya) icin parcalari 0 cakismayla kurar.
+        /// </summary>
+        public void SpawnStagedHouseFixtures(
+            int stage,
+            Vector3 cabinOrigin,
+            float groundY,
+            float yawDeg,
+            Material? sharedMat,
+            Stage1RigidTimberBridge? rigidTimberBridge = null)
+        {
+            if (stage < 7) return;
+            Quaternion rotY = Quaternion.Euler(0f, yawDeg, 0f);
+            Vector3 ToW(Vector3 local) => new Vector3(cabinOrigin.x, groundY, cabinOrigin.z) + (rotY * local);
+
+            // Asama 7: Calisan on menteseli kapi + 1. ve 2. kat 4x acilir-kapanir camli ahsap pencere!
+            SpawnFixtureInternal(InteriorFixtureKind.HingedDoor, ToW(new Vector3(-0.95f, 0.24f, -2.40f)), yawDeg, sharedMat, hasChimney: false, doorWidthM: 1.90f, doorHeightM: 2.10f);
+            SpawnFixtureInternal(InteriorFixtureKind.WindowShutter, ToW(new Vector3(-3.20f, 0.86f, -2.14f)), yawDeg - 90f, sharedMat, hasChimney: false, doorWidthM: 1.90f, doorHeightM: 0.86f);
+            SpawnFixtureInternal(InteriorFixtureKind.WindowShutter, ToW(new Vector3( 3.20f, 0.86f, -2.14f)), yawDeg - 90f, sharedMat, hasChimney: false, doorWidthM: 1.90f, doorHeightM: 0.86f);
+            SpawnFixtureInternal(InteriorFixtureKind.WindowShutter, ToW(new Vector3(-3.20f, 3.46f, -2.14f)), yawDeg - 90f, sharedMat, hasChimney: false, doorWidthM: 1.90f, doorHeightM: 0.86f);
+            SpawnFixtureInternal(InteriorFixtureKind.WindowShutter, ToW(new Vector3( 3.20f, 3.46f, -2.14f)), yawDeg - 90f, sharedMat, hasChimney: false, doorWidthM: 1.90f, doorHeightM: 0.86f);
+
+            if (stage >= 8)
+            {
+                // 1. Kat Yasam & Zanaat (tum mobilyalar ic duvardan >= 0.30m ve mertek aralarindan temiz!)
+                const float firstFloorY = 0.23f;
+                Vector3 fireplaceWorld = ToW(new Vector3(-1.95f, firstFloorY, 1.48f));
+                InteriorFixture fp = SpawnFixtureInternal(
+                    InteriorFixtureKind.StoneFireplaceWithChimney,
+                    fireplaceWorld,
+                    yawDeg,
+                    sharedMat,
+                    hasChimney: true,
+                    chimneyTopLocalY: 7.05f,
+                    roofExitLocalY: 5.88f);
+                fp.IsOpenOrLit = true;
+                if (fp.PointLight != null) fp.PointLight.enabled = true;
+                if (fp.FlameGo != null) fp.FlameGo.SetActive(true);
+
+                // Gercek 2. kat dosemesi & cati zona panelinde 0.92x0.92m fiziksel baca gecit deligi ac!
+                rigidTimberBridge?.CutChimneyOpeningInDecksAndRoof(
+                    fireplaceWorld,
+                    holeHalfExtentM: 0.46f,
+                    minWorldY: groundY + 1.50f,
+                    maxWorldY: groundY + 7.60f,
+                    sharedVoxelMat: sharedMat);
+
+                SpawnFixtureInternal(InteriorFixtureKind.SawhorseBench, ToW(new Vector3(-1.82f, firstFloorY, -1.25f)), yawDeg, sharedMat, hasChimney: false);
+                SpawnFixtureInternal(InteriorFixtureKind.TableAndBench, ToW(new Vector3(0.05f, firstFloorY, 0.45f)), yawDeg, sharedMat, hasChimney: false);
+                SpawnFixtureInternal(InteriorFixtureKind.StorageChest, ToW(new Vector3(-2.35f, firstFloorY, -0.15f)), yawDeg + 90f, sharedMat, hasChimney: false);
+                SpawnFixtureInternal(InteriorFixtureKind.WallTorchSconce, ToW(new Vector3(-2.82f, 1.90f, 0.0f)), yawDeg, sharedMat, hasChimney: false);
+
+                // 2. Kat Yatak Odasi (baca kolonundan ve duvarlardan tamamen temiz konumlar!)
+                const float secondFloorY = 2.91f;
+                SpawnFixtureInternal(InteriorFixtureKind.WoodBed, ToW(new Vector3(-2.22f, secondFloorY, -0.95f)), yawDeg, sharedMat, hasChimney: false);
+                SpawnFixtureInternal(InteriorFixtureKind.StorageChest, ToW(new Vector3(-0.30f, secondFloorY, -1.68f)), yawDeg, sharedMat, hasChimney: false);
+                SpawnFixtureInternal(InteriorFixtureKind.WallTorchSconce, ToW(new Vector3(0.0f, 4.45f, 2.04f)), yawDeg + 90f, sharedMat, hasChimney: false);
+            }
+
+            RecomputeThermalState(rigidTimberBridge);
+        }
+
         /// <summary>
         /// Survival'da oyuncu tarafindan Bicki Sehpasi, Tas Somine, Yatak, Sandik, Masa veya Kapi yerlestirir.
         /// </summary>
@@ -217,6 +579,7 @@ namespace Stratocraft.Character
             float doorWidth = kind == InteriorFixtureKind.WindowShutter ? 1.70f : 1.90f;
             float doorHeight = kind == InteriorFixtureKind.WindowShutter ? 1.05f : 2.20f;
             float chimneyTopLocalY = 4.20f;
+            float roofExitLocalY = -1f;
             if (rigidTimberBridge != null)
             {
                 if (kind == InteriorFixtureKind.HingedDoor)
@@ -247,8 +610,18 @@ namespace Stratocraft.Character
                 else if (kind == InteriorFixtureKind.StoneFireplaceWithChimney)
                 {
                     float roofTopWorldY = rigidTimberBridge.SampleHighestRoofTopYNear(worldPos.x, worldPos.z, worldPos.y);
-                    chimneyTopLocalY = Mathf.Clamp((roofTopWorldY - worldPos.y) + 0.65f, 3.80f, 15.50f);
+                    chimneyTopLocalY = Mathf.Clamp((roofTopWorldY - worldPos.y) + 0.85f, 3.80f, 15.50f);
+                    if (roofTopWorldY > worldPos.y + 2.20f)
+                    {
+                        roofExitLocalY = roofTopWorldY - worldPos.y - 0.10f;
+                    }
                 }
+            }
+
+            if (!TryValidateFixtureClearance(kind, worldPos, yawDeg, rigidTimberBridge, out string clearanceFail))
+            {
+                feedback = clearanceFail;
+                return false;
             }
 
             byte placedSubId = 0;
@@ -266,8 +639,20 @@ namespace Stratocraft.Character
                 hasChimney: kind == InteriorFixtureKind.StoneFireplaceWithChimney,
                 doorWidthM: doorWidth,
                 chimneyTopLocalY: chimneyTopLocalY,
-                doorHeightM: doorHeight);
+                doorHeightM: doorHeight,
+                roofExitLocalY: roofExitLocalY);
             spawned.SourceSubId = placedSubId;
+
+            if (kind == InteriorFixtureKind.StoneFireplaceWithChimney && rigidTimberBridge != null)
+            {
+                rigidTimberBridge.CutChimneyOpeningInDecksAndRoof(
+                    worldPos,
+                    holeHalfExtentM: 0.46f,
+                    minWorldY: worldPos.y + 1.50f,
+                    maxWorldY: worldPos.y + chimneyTopLocalY + 0.35f,
+                    sharedVoxelMat: sharedMat);
+            }
+
             RecomputeThermalState(rigidTimberBridge, worldPos);
             feedback = kind == InteriorFixtureKind.HingedDoor
                 ? $"🚪 {(placedSubId == 3 ? "İlkel Örgü Kapı" : "Menteşeli Ahşap Kapı")} ({doorWidth:F2}×{doorHeight:F2}m açıklığa sıfıra sıfır) monte edildi! [E] 90° Aç/Kapa | [Shift+E] İç Sürgü."
@@ -342,10 +727,12 @@ namespace Stratocraft.Character
 
                 case InteriorFixtureKind.StoneFireplaceWithChimney:
                     fx.IsOpenOrLit = !fx.IsOpenOrLit;
+                    if (fx.IsOpenOrLit && fx.Combustion.Oxygen01 <= 0.20f) fx.Combustion.Oxygen01 = 1.0f;
                     if (fx.PointLight != null) fx.PointLight.enabled = fx.IsOpenOrLit;
+                    if (fx.FlameGo != null) fx.FlameGo.SetActive(fx.IsOpenOrLit);
                     RecomputeThermalState(rigidTimberBridge, playerPos);
                     feedback = fx.IsOpenOrLit
-                        ? $"🔥 Taş şömine yakıldı! Baca çekişi aktif | İç Isı: +{_lastThermalState.IndoorTempDeltaC:F1}°C | Yalıtım: %{_lastThermalState.SealFactor01 * 100f:0}" +
+                        ? $"🔥 Taş şömine yakıldı! Gerçek baca çekişi başlatıldı (İç Isı: +{_lastThermalState.IndoorTempDeltaC:F1}°C | Yalıtım: %{_lastThermalState.SealFactor01 * 100f:0})" +
                           (_lastThermalState.IsEnclosedWarmRoom ? " (✅ SICAK KAPALI ODA!)" : "")
                         : "💨 Taş şömine söndürüldü. (Sökmek için [K])";
                     return true;
@@ -526,7 +913,8 @@ namespace Stratocraft.Character
             bool hasChimney,
             float doorWidthM = 1.90f,
             float chimneyTopLocalY = 12.20f,
-            float doorHeightM = 2.20f)
+            float doorHeightM = 2.20f,
+            float roofExitLocalY = -1f)
         {
             uint id = _nextId++;
             float clampedDoorW = Mathf.Clamp(doorWidthM, 0.85f, 3.00f);
@@ -541,6 +929,8 @@ namespace Stratocraft.Character
                 Position = pos,
                 BaseYawDeg = yawDeg,
                 DoorWidthM = clampedDoorW,
+                ChimneyTopLocalY = clampedChimneyTop,
+                RoofExitLocalY = roofExitLocalY,
                 HasChimney = hasChimney
             };
 
@@ -567,20 +957,77 @@ namespace Stratocraft.Character
                     EmitBox(_meshScratch, new Vector3(0.08f, clampedDoorH - 0.45f, -0.09f), new Vector3(clampedDoorW - 0.08f, clampedDoorH - 0.30f, 0.09f), MaterialIdCatalog.TreatedTimberBeam);
                     break;
                 case InteriorFixtureKind.WindowShutter:
-                    EmitBox(_meshScratch, new Vector3(0f, 0f, -0.05f), new Vector3(clampedDoorW, clampedDoorH, 0.05f), MaterialIdCatalog.WoodPlank);
-                    EmitBox(_meshScratch, new Vector3(0.06f, 0.14f, -0.07f), new Vector3(clampedDoorW - 0.06f, 0.24f, 0.07f), MaterialIdCatalog.TreatedTimberBeam);
-                    EmitBox(_meshScratch, new Vector3(0.06f, clampedDoorH - 0.24f, -0.07f), new Vector3(clampedDoorW - 0.06f, clampedDoorH - 0.14f, 0.07f), MaterialIdCatalog.TreatedTimberBeam);
+                    // Sabit dis pencere kasasi (bosluk birakmaz) + acilir camli ahsap kanat ([E] Ac/Kapa)
+                    _auxMeshScratch.Clear();
+                    EmitBox(_auxMeshScratch, new Vector3(-0.04f, -0.05f, -0.12f), new Vector3(clampedDoorW + 0.04f, 0.04f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_auxMeshScratch, new Vector3(-0.04f, clampedDoorH - 0.04f, -0.12f), new Vector3(clampedDoorW + 0.04f, clampedDoorH + 0.05f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_auxMeshScratch, new Vector3(-0.04f, 0.04f, -0.12f), new Vector3(0.05f, clampedDoorH - 0.04f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_auxMeshScratch, new Vector3(clampedDoorW - 0.05f, 0.04f, -0.12f), new Vector3(clampedDoorW + 0.04f, clampedDoorH - 0.04f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
+                    Mesh winFrameMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, $"Mesh_Int_WinFrame_{id}");
+                    root.AddComponent<MeshFilter>().sharedMesh = winFrameMesh;
+                    MeshRenderer wfmr = root.AddComponent<MeshRenderer>();
+                    if (sharedMat != null) wfmr.sharedMaterial = sharedMat;
+
+                    // Acilir kanat (ahsap cerceve + orta kayitlar + kursun cam LeadedGlassPane)
+                    EmitBox(_meshScratch, new Vector3(0.05f, 0.04f, -0.05f), new Vector3(clampedDoorW - 0.05f, 0.11f, 0.05f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(0.05f, clampedDoorH - 0.11f, -0.05f), new Vector3(clampedDoorW - 0.05f, clampedDoorH - 0.04f, 0.05f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(0.05f, 0.11f, -0.05f), new Vector3(0.12f, clampedDoorH - 0.11f, 0.05f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(clampedDoorW - 0.12f, 0.11f, -0.05f), new Vector3(clampedDoorW - 0.05f, clampedDoorH - 0.11f, 0.05f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(clampedDoorW * 0.5f - 0.03f, 0.11f, -0.04f), new Vector3(clampedDoorW * 0.5f + 0.03f, clampedDoorH - 0.11f, 0.04f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_meshScratch, new Vector3(0.12f, clampedDoorH * 0.5f - 0.025f, -0.04f), new Vector3(clampedDoorW - 0.12f, clampedDoorH * 0.5f + 0.025f, 0.04f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_meshScratch, new Vector3(0.12f, 0.11f, -0.015f), new Vector3(clampedDoorW - 0.12f, clampedDoorH - 0.11f, 0.015f), MaterialIdCatalog.LeadedGlassPane);
                     break;
                 case InteriorFixtureKind.StoneFireplaceWithChimney:
-                    // Yanmaz tas altlik + gercek oyuk ocak agzi (-Z odaya bakar) + icerde komur/kutuk kozleri + catidan 0.65m tasan baca!
+                    // Yanmaz tas altlik + gercek oyuk ocak agzi (-Z odaya bakar) + oyuk davlumbaz bogazi + GERCEK ICI OYUK 4 duvarli tas baca + 4 acik tepe cikisi!
                     EmitBox(_meshScratch, new Vector3(-0.92f, -0.04f, -0.68f), new Vector3(0.92f, 0.14f, 0.56f), MaterialIdCatalog.CutAshlarStone);
                     EmitBox(_meshScratch, new Vector3(-0.82f, 0.14f, -0.52f), new Vector3(-0.46f, 1.42f, 0.50f), MaterialIdCatalog.StoneBrick); // Sol yan duvar
                     EmitBox(_meshScratch, new Vector3( 0.46f, 0.14f, -0.52f), new Vector3( 0.82f, 1.42f, 0.50f), MaterialIdCatalog.StoneBrick); // Sag yan duvar
                     EmitBox(_meshScratch, new Vector3(-0.46f, 0.14f,  0.18f), new Vector3( 0.46f, 1.42f, 0.50f), MaterialIdCatalog.Basalt);     // Koyu isli arka ocak duvari
-                    EmitBox(_meshScratch, new Vector3(-0.84f, 1.42f, -0.56f), new Vector3( 0.84f, 1.88f, 0.52f), MaterialIdCatalog.StoneBrick); // Ocak kemeri / ust davlumbaz
                     EmitBox(_meshScratch, new Vector3(-0.34f, 0.15f, -0.28f), new Vector3( 0.34f, 0.30f, 0.12f), MaterialIdCatalog.OakWood);    // Ocak ici yakit kutukleri
-                    EmitBox(_meshScratch, new Vector3(-0.42f, 1.88f, -0.38f), new Vector3( 0.42f, clampedChimneyTop, 0.44f), MaterialIdCatalog.StoneBrick);
-                    EmitBox(_meshScratch, new Vector3(-0.56f, clampedChimneyTop, -0.52f), new Vector3(0.56f, clampedChimneyTop + 0.22f, 0.58f), MaterialIdCatalog.CutAshlarStone);
+
+                    // Oyuk Duman Davlumbazi (ortada -0.28..+0.28 gercek acik bogaz!)
+                    EmitBox(_meshScratch, new Vector3(-0.84f, 1.42f, -0.56f), new Vector3(-0.28f, 1.88f, 0.52f), MaterialIdCatalog.StoneBrick);
+                    EmitBox(_meshScratch, new Vector3( 0.28f, 1.42f, -0.56f), new Vector3( 0.84f, 1.88f, 0.52f), MaterialIdCatalog.StoneBrick);
+                    EmitBox(_meshScratch, new Vector3(-0.28f, 1.42f, -0.56f), new Vector3( 0.28f, 1.88f, -0.28f), MaterialIdCatalog.StoneBrick);
+                    EmitBox(_meshScratch, new Vector3(-0.28f, 1.42f,  0.28f), new Vector3( 0.28f, 1.88f,  0.52f), MaterialIdCatalog.Basalt);
+
+                    // 4 Ayri Duvarli GERCEK ICI OYUK Tas Baca Borusu (0.56 x 0.56m ic hava kanali!)
+                    EmitBox(_meshScratch, new Vector3(-0.42f, 1.88f, -0.42f), new Vector3(-0.28f, clampedChimneyTop, 0.42f), MaterialIdCatalog.StoneBrick); // Sol duvar
+                    EmitBox(_meshScratch, new Vector3( 0.28f, 1.88f, -0.42f), new Vector3( 0.42f, clampedChimneyTop, 0.42f), MaterialIdCatalog.StoneBrick); // Sag duvar
+                    EmitBox(_meshScratch, new Vector3(-0.28f, 1.88f, -0.42f), new Vector3( 0.28f, clampedChimneyTop, -0.28f), MaterialIdCatalog.StoneBrick); // On duvar
+                    EmitBox(_meshScratch, new Vector3(-0.28f, 1.88f,  0.28f), new Vector3( 0.28f, clampedChimneyTop,  0.42f), MaterialIdCatalog.StoneBrick); // Arka duvar
+
+                    // Cati kesitinden cikis sizdirmazlik etegi (Flashing Collar)
+                    if (roofExitLocalY > 2.20f && roofExitLocalY < clampedChimneyTop - 0.25f)
+                    {
+                        float fMinY = roofExitLocalY - 0.14f;
+                        float fMaxY = roofExitLocalY + 0.14f;
+                        EmitBox(_meshScratch, new Vector3(-0.54f, fMinY, -0.54f), new Vector3(-0.42f, fMaxY, 0.54f), MaterialIdCatalog.Basalt);
+                        EmitBox(_meshScratch, new Vector3( 0.42f, fMinY, -0.54f), new Vector3( 0.54f, fMaxY, 0.54f), MaterialIdCatalog.Basalt);
+                        EmitBox(_meshScratch, new Vector3(-0.42f, fMinY, -0.54f), new Vector3( 0.42f, fMaxY, -0.42f), MaterialIdCatalog.Basalt);
+                        EmitBox(_meshScratch, new Vector3(-0.42f, fMinY,  0.42f), new Vector3( 0.42f, fMaxY,  0.54f), MaterialIdCatalog.Basalt);
+                    }
+
+                    // 4 Kose Ayak + Yukseltilmis Yagmur Sapkasi (4 yanda 0.34m ACIK duman cikis penceresi!)
+                    float capBaseY = clampedChimneyTop;
+                    float capTopY = clampedChimneyTop + 0.34f;
+                    EmitBox(_meshScratch, new Vector3(-0.42f, capBaseY, -0.42f), new Vector3(-0.28f, capTopY, -0.28f), MaterialIdCatalog.CutAshlarStone);
+                    EmitBox(_meshScratch, new Vector3( 0.28f, capBaseY, -0.42f), new Vector3( 0.42f, capTopY, -0.28f), MaterialIdCatalog.CutAshlarStone);
+                    EmitBox(_meshScratch, new Vector3(-0.42f, capBaseY,  0.28f), new Vector3(-0.28f, capTopY,  0.42f), MaterialIdCatalog.CutAshlarStone);
+                    EmitBox(_meshScratch, new Vector3( 0.28f, capBaseY,  0.28f), new Vector3( 0.42f, capTopY,  0.42f), MaterialIdCatalog.CutAshlarStone);
+                    EmitBox(_meshScratch, new Vector3(-0.54f, capTopY, -0.54f), new Vector3( 0.54f, capTopY + 0.14f, 0.54f), MaterialIdCatalog.CutAshlarStone);
+
+                    // Dinamik 3B Alev orgusu (0 doku)
+                    EnsureSmokeAndFlameMeshes();
+                    GameObject flameGo = new GameObject("FireplaceFlame");
+                    flameGo.transform.SetParent(root.transform, false);
+                    flameGo.transform.localPosition = new Vector3(0f, 0.32f, -0.06f);
+                    flameGo.AddComponent<MeshFilter>().sharedMesh = _cachedFlameMesh;
+                    MeshRenderer fmr = flameGo.AddComponent<MeshRenderer>();
+                    if (sharedMat != null) fmr.sharedMaterial = sharedMat;
+                    flameGo.SetActive(false);
+                    fx.FlameGo = flameGo;
+
                     GameObject fireLightGo = new GameObject("FireplaceLight");
                     fireLightGo.transform.SetParent(root.transform, false);
                     fireLightGo.transform.localPosition = new Vector3(0f, 0.65f, -0.55f);
@@ -777,6 +1224,218 @@ namespace Stratocraft.Character
                     missing = $"🕯️ Duvar Meşalesi için en az 1x Dal ({sticks}/1) + 1x Bitki Lifi ({fibers}/1) gerekir!";
                     return false;
             }
+        }
+
+        /// <summary>
+        /// Her karede tum sominelerin hava girisini &amp; baca ust cikisini denetler, cekis/O2/bogulma simule eder
+        /// ve acik bacadan (veya tikanmissa odanin icine) 0-GC havuzlu 3B duman parcaciklari yayar.
+        /// </summary>
+        public void StepFireplaceSmokeAndAirflow(
+            float dt,
+            Stage1RigidTimberBridge? rigidTimberBridge,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Vector3 windVelocity,
+            Material? sharedMat,
+            out string? hazardAlert)
+        {
+            hazardAlert = null;
+            float safeDt = Mathf.Clamp(dt, 0f, 0.25f);
+
+            for (int i = 0; i < _fixtures.Count; i++)
+            {
+                InteriorFixture fx = _fixtures[i];
+                if (fx.Kind != InteriorFixtureKind.StoneFireplaceWithChimney) continue;
+
+                Quaternion rotY = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
+                // 1) Ocak onunden hava girisi kontrolu (tikanirsa O2 duser)
+                Vector3 intakeProbe = fx.Position + rotY * new Vector3(0f, 0.55f, -0.82f);
+                bool hasAirIntake = !IsPointBlockedByWorldOrTimber(intakeProbe, 0.20f, fx.Position.y + 0.15f, rigidTimberBridge, worldChunks);
+
+                // 2) Baca ust borusu + 4 yatay acik cikis penceresi kontrolu (tikanirsa duman geri teper & soner)
+                Vector3 flueMouth = fx.Position + new Vector3(0f, fx.ChimneyTopLocalY + 0.16f, 0f);
+                bool boreBlocked = IsPointBlockedByWorldOrTimber(flueMouth, 0.16f, fx.Position.y + fx.ChimneyTopLocalY - 0.10f, rigidTimberBridge, worldChunks);
+                int openVents = 0;
+                if (!boreBlocked)
+                {
+                    if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3( 0.64f, 0.02f, 0f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
+                    if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3(-0.64f, 0.02f, 0f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
+                    if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3(0f, 0.02f,  0.64f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
+                    if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3(0f, 0.02f, -0.64f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
+                }
+                bool hasClearExhaust = fx.HasChimney && !boreBlocked && openVents >= 2;
+
+                fx.Combustion = TimberCabinInteriorSystem.StepChimneyCombustion(
+                    in fx.Combustion,
+                    fx.IsOpenOrLit,
+                    hasAirIntake,
+                    hasClearExhaust,
+                    fx.ChimneyTopLocalY,
+                    safeDt);
+
+                if (fx.Combustion.ExtinguishedByChoke != 0 && fx.IsOpenOrLit)
+                {
+                    fx.IsOpenOrLit = false;
+                    if (fx.PointLight != null) fx.PointLight.enabled = false;
+                    if (fx.FlameGo != null) fx.FlameGo.SetActive(false);
+                    RecomputeThermalState(rigidTimberBridge, fx.Position);
+                    hazardAlert = !hasClearExhaust
+                        ? "💨 Baca çıkışı tıkalı — duman odaya doldu ve şömine oksijensizlikten söndü!"
+                        : "💨 Şömine hava girişi kapatıldığı için ateş boğularak söndü!";
+                }
+
+                if (fx.IsOpenOrLit)
+                {
+                    float flicker = 0.88f + 0.16f * Mathf.Sin(Time.time * 11.5f + fx.Id);
+                    float oxyScale = Mathf.Clamp(fx.Combustion.Oxygen01, 0.20f, 1.0f);
+                    if (fx.PointLight != null)
+                    {
+                        fx.PointLight.enabled = true;
+                        fx.PointLight.intensity = 3.6f * oxyScale * flicker;
+                    }
+                    if (fx.FlameGo != null)
+                    {
+                        fx.FlameGo.SetActive(true);
+                        fx.FlameGo.transform.localScale = new Vector3(
+                            0.85f + 0.25f * oxyScale,
+                            (0.55f + 0.65f * oxyScale) * flicker,
+                            0.85f + 0.25f * oxyScale);
+                    }
+
+                    fx.SmokeEmitAccum += safeDt;
+                    if (fx.SmokeEmitAccum >= 0.22f)
+                    {
+                        fx.SmokeEmitAccum = 0f;
+                        if (hasClearExhaust)
+                        {
+                            // Gercek acik baca tepesinden ruzgarla suzulup yukselen beyaz/gri duman!
+                            Vector3 exitPos = fx.Position + new Vector3(
+                                Mathf.Sin(Time.time * 2.7f + fx.Id) * 0.14f,
+                                fx.ChimneyTopLocalY + 0.10f,
+                                Mathf.Cos(Time.time * 3.1f + fx.Id) * 0.14f);
+                            Vector3 vel = new Vector3(
+                                windVelocity.x * 0.45f + Mathf.Sin(Time.time * 1.9f) * 0.15f,
+                                1.35f + fx.Combustion.StackDraft01 * 0.85f,
+                                windVelocity.z * 0.45f + Mathf.Cos(Time.time * 2.3f) * 0.15f);
+                            SpawnOrRecycleSmokePuff(exitPos, vel, isDarkIndoor: false, baseScale: 0.28f, maxLife: 2.8f, sharedMat);
+                        }
+                        else
+                        {
+                            // Tikanma -> koyu duman ocak agzindan geriye odanin icine yayilir!
+                            Vector3 spillPos = fx.Position + rotY * new Vector3(Mathf.Sin(Time.time * 4.0f) * 0.22f, 1.18f, -0.66f);
+                            Vector3 vel = rotY * new Vector3(0f, 0.65f, -0.45f);
+                            SpawnOrRecycleSmokePuff(spillPos, vel, isDarkIndoor: true, baseScale: 0.34f, maxLife: 2.2f, sharedMat);
+                        }
+                    }
+                }
+                else
+                {
+                    if (fx.FlameGo != null && fx.FlameGo.activeSelf) fx.FlameGo.SetActive(false);
+                    if (fx.PointLight != null && fx.PointLight.enabled) fx.PointLight.enabled = false;
+                }
+            }
+
+            // Aktif duman parcaciklarini adimla (0 GC)
+            for (int s = 0; s < _smokePool.Length; s++)
+            {
+                ref SmokePuffSlot slot = ref _smokePool[s];
+                if (!slot.Active || slot.Go == null) continue;
+                slot.Age += safeDt;
+                if (slot.Age >= slot.MaxLife)
+                {
+                    slot.Active = false;
+                    slot.Go.SetActive(false);
+                    continue;
+                }
+                float t = slot.Age / slot.MaxLife;
+                slot.Position += slot.Velocity * safeDt;
+                slot.Velocity *= Mathf.Max(0f, 1f - 0.18f * safeDt);
+                float grow = slot.BaseScale * (0.65f + t * 2.15f) * (t > 0.72f ? (1f - t) / 0.28f : 1f);
+                slot.Go.transform.position = slot.Position;
+                slot.Go.transform.Rotate(14f * safeDt, 22f * safeDt, 9f * safeDt, Space.Self);
+                slot.Go.transform.localScale = Vector3.one * Mathf.Max(0.05f, grow);
+            }
+        }
+
+        private static bool IsPointBlockedByWorldOrTimber(
+            Vector3 worldPoint,
+            float radiusM,
+            float minPieceBottomY,
+            Stage1RigidTimberBridge? bridge,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            if (bridge != null && bridge.IsPointBlockedBySolidTimber(worldPoint, radiusM, minPieceBottomY))
+                return true;
+            if (worldChunks == null) return false;
+
+            int wx = Mathf.FloorToInt(worldPoint.x);
+            int wy = Mathf.FloorToInt(worldPoint.y);
+            int wz = Mathf.FloorToInt(worldPoint.z);
+            if ((uint)wy >= 256u) return false;
+            int cx = wx >> 4;
+            int cz = wz >> 4;
+            if (!worldChunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null) return false;
+            byte matId = VoxelBitUtility.GetMaterialId(vox[(wy << 8) | ((wz & 15) << 4) | (wx & 15)]);
+            return matId != MaterialIdCatalog.Air &&
+                   matId != MaterialIdCatalog.FiniteWaterSurface &&
+                   matId != MaterialIdCatalog.FiniteLavaSurface;
+        }
+
+        private void EnsureSmokeAndFlameMeshes()
+        {
+            if (_cachedLightSmokeMesh == null)
+            {
+                _auxMeshScratch.Clear();
+                EmitBox(_auxMeshScratch, new Vector3(-0.5f, -0.5f, -0.5f), new Vector3(0.5f, 0.5f, 0.5f), MaterialIdCatalog.LimeWashPlaster);
+                _cachedLightSmokeMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, "Mesh_ChimneySmokeLight");
+            }
+            if (_cachedDarkSmokeMesh == null)
+            {
+                _auxMeshScratch.Clear();
+                EmitBox(_auxMeshScratch, new Vector3(-0.5f, -0.5f, -0.5f), new Vector3(0.5f, 0.5f, 0.5f), MaterialIdCatalog.Basalt);
+                _cachedDarkSmokeMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, "Mesh_ChimneySmokeDark");
+            }
+            if (_cachedFlameMesh == null)
+            {
+                _auxMeshScratch.Clear();
+                EmitBox(_auxMeshScratch, new Vector3(-0.22f, 0.0f, -0.14f), new Vector3(0.22f, 0.42f, 0.14f), MaterialIdCatalog.CampfireBlock);
+                EmitBox(_auxMeshScratch, new Vector3(-0.12f, 0.36f, -0.09f), new Vector3(0.12f, 0.64f, 0.09f), MaterialIdCatalog.CampfireBlock);
+                _cachedFlameMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, "Mesh_FireplaceFlame");
+            }
+        }
+
+        private void SpawnOrRecycleSmokePuff(
+            Vector3 startPos,
+            Vector3 velocity,
+            bool isDarkIndoor,
+            float baseScale,
+            float maxLife,
+            Material? sharedMat)
+        {
+            EnsureSmokeAndFlameMeshes();
+            int idx = _smokeCursor;
+            _smokeCursor = (_smokeCursor + 1) % _smokePool.Length;
+
+            ref SmokePuffSlot slot = ref _smokePool[idx];
+            if (slot.Go == null)
+            {
+                GameObject go = new GameObject($"ChimneySmokePuff_{idx}");
+                slot.Go = go;
+                slot.Mf = go.AddComponent<MeshFilter>();
+                slot.Mr = go.AddComponent<MeshRenderer>();
+                if (sharedMat != null) slot.Mr.sharedMaterial = sharedMat;
+            }
+            slot.Active = true;
+            slot.IsDarkIndoorSmoke = isDarkIndoor;
+            slot.Age = 0f;
+            slot.MaxLife = maxLife;
+            slot.Position = startPos;
+            slot.Velocity = velocity;
+            slot.BaseScale = baseScale;
+            if (slot.Mf != null) slot.Mf.sharedMesh = isDarkIndoor ? _cachedDarkSmokeMesh : _cachedLightSmokeMesh;
+            if (slot.Mr != null && sharedMat != null && slot.Mr.sharedMaterial == null) slot.Mr.sharedMaterial = sharedMat;
+            slot.Go.transform.position = startPos;
+            slot.Go.transform.localScale = Vector3.one * (baseScale * 0.65f);
+            slot.Go.SetActive(true);
         }
 
         private static void EmitBox(List<FacetedVoxelTriangle> dst, Vector3 min, Vector3 max, byte matId)

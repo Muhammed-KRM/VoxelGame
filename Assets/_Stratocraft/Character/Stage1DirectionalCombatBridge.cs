@@ -882,6 +882,36 @@ namespace Stratocraft.Character
             LastCombatActionText = $"DÖVÜŞ STİLİ DEĞİŞTİ [G]: {GetStanceDisplayName(ActiveMartialStance)} + {wName}{warn}";
         }
 
+        public bool SetMartialStanceDirect(CombatMartialStance stance, bool bypassUnlock = false)
+        {
+            if (!IsMartialStanceUnlocked(stance, bypassUnlock))
+            {
+                StatusBannerHighlightTimer = 3.2f;
+                LastCombatActionText = $"🔒 {GetStanceDisplayName(stance)} henüz kilitli (Dojo parşömeni ile açılır).";
+                return false;
+            }
+
+            ActiveMartialStance = stance;
+            _guardAnglesRad = GetDefaultStanceGuardAngles(ActiveMartialStance);
+            _targetWristAnglesRad = _guardAnglesRad;
+            _currentBladeAnglesRad = _guardAnglesRad;
+            _postSlashHoldBeforeVerticalTimer = 0f;
+            _preChamberWindowTimer = 0f;
+            _slashPhase = BallisticSlashPhase.IdleInGuard;
+            _momentumChainCount = 0;
+            _iaidoSheatheCharge01 = ActiveMartialStance == CombatMartialStance.Iaido_QuickDraw ? 1.0f : 0f;
+            StatusBannerHighlightTimer = 3.8f;
+            EvaluateWeaponStanceCompatibility(false, out float spd, out float dmg, out _, out bool mismatch);
+            GetWeaponStats(ActiveWeaponArchetype, out string wName, out _, out _, out _);
+            string warn = mismatch
+                ? " [⚠️ UYUMSUZ AĞIRLIK!]"
+                : $" [Hız {spd:0.00}x | Hasar {dmg:0.00}x | Ustalık %{(StanceMastery01 * 100f):F0}]";
+            LastCombatActionText = $"⚔️ DÖVÜŞ STİLİ: {GetStanceDisplayName(ActiveMartialStance)} + {wName}{warn}";
+            return true;
+        }
+
+        public static string GetStanceLabelForWheel(CombatMartialStance s) => GetStanceDisplayName(s);
+
         /// <summary>Faz K.4: Aktif kilic arketipini dogrudan ayarlar ve gorsel olcegi/meshi yeniler.</summary>
         public void SetWeaponArchetype(CombatWeaponArchetype archetype, Transform? weaponPivot = null)
         {

@@ -284,6 +284,63 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                 }
 
+                // 3.5) Tek ucu desteksiz kalan yatay duvar kutukleri & kirisler (ornegin ucundaki direk sokuldu/kesildi -> havada kalamaz, coker!)
+                for (int i = 0; i < n; i++)
+                {
+                    if (visited[i] == 0) continue;
+                    ref RigidStructurePiece p = ref pieces[i];
+                    if (p.State != RigidTimberState.StaticAnchored || (p.Flags & 2) != 0) continue;
+                    if (p.Kind != RigidTimberPieceKind.Log &&
+                        p.Kind != RigidTimberPieceKind.Beam &&
+                        p.Kind != RigidTimberPieceKind.RidgeBeam)
+                    {
+                        continue;
+                    }
+                    if (p.LengthM < 2.0f) continue;
+
+                    Vector3 axisW = Vector3.Transform(Vector3.UnitY, p.Rotation);
+                    if (MathF.Abs(axisW.Y) > 0.35f) continue; // Yalnizca yatay elemanlar
+
+                    float minSupportY = float.MaxValue;
+                    float maxSupportY = float.MinValue;
+                    int supportBondCount = 0;
+                    uint pid = p.PieceId;
+
+                    for (int b = 0; b < bonds.Length; b++)
+                    {
+                        if (bonds[b].IsActive == 0) continue;
+                        int otherIdx = -1;
+                        float localYProj = 0f;
+                        if (bonds[b].PieceA == pid)
+                        {
+                            otherIdx = FindPieceIndex(pieces, bonds[b].PieceB);
+                            localYProj = 0.25f * (bonds[b].LocalA0.Y + bonds[b].LocalA1.Y + bonds[b].LocalA2.Y + bonds[b].LocalA3.Y);
+                        }
+                        else if (bonds[b].PieceB == pid)
+                        {
+                            otherIdx = FindPieceIndex(pieces, bonds[b].PieceA);
+                            localYProj = 0.25f * (bonds[b].LocalB0.Y + bonds[b].LocalB1.Y + bonds[b].LocalB2.Y + bonds[b].LocalB3.Y);
+                        }
+
+                        if (otherIdx < 0 || pieces[otherIdx].State != RigidTimberState.StaticAnchored) continue;
+                        ref readonly RigidStructurePiece other = ref pieces[otherIdx];
+                        if (other.Kind != RigidTimberPieceKind.Post && other.Position.Y > p.Position.Y + 0.25f) continue;
+
+                        if (localYProj < minSupportY) minSupportY = localYProj;
+                        if (localYProj > maxSupportY) maxSupportY = localYProj;
+                        supportBondCount++;
+                    }
+
+                    // Tum yuk tasiyan baglantilar kirisin/duvarin yalnizca tek bir yarisinda toplanmissa (> %65 tek uclu konsol) -> bosta kalan uc asagi kirilir!
+                    if (supportBondCount > 0 && (minSupportY > 0.15f * p.LengthM || maxSupportY < -0.15f * p.LengthM))
+                    {
+                        Vector3 unsupportedDir = minSupportY > 0.15f * p.LengthM ? -axisW : axisW;
+                        BreakAllBondsForPiece(bonds, pid);
+                        WakePieceDynamic(ref p, unsupportedDir * 0.45f, currentTick, traceSink);
+                        wokenThisRound++;
+                    }
+                }
+
                 // 4) Bagli kalan parcalarda yuk birikimi + Kiris sehimi + Kertiksiz kayma + Cati Outward Thrust + Sutun Broms testi
                 double roofThrustPerSupportN = (!hasRoofTieOrRidge && totalRoofMassKg > 1.0 && topWallSupportCount > 0)
                     ? ComputeRoofOutwardThrustN(totalRoofMassKg * WoodSpeciesPhysicsLut.GravityMps2) / topWallSupportCount

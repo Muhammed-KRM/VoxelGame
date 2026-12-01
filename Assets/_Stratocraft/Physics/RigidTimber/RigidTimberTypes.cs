@@ -65,6 +65,7 @@ namespace Stratocraft.Physics.RigidTimber
         public byte EndSaddleNotchMask;
         public byte TenonEndMask;      // bit0: -Y tenon, bit1: +Y tenon
         public byte ChinkedSeamMask;
+        public byte TopSaddleAxisMask; // bit0: 0/180 deg, bit1: 45/225 deg, bit2: 90/270 deg, bit3: 135/315 deg (tepe kiris besigi)
         public byte SideMortiseCount;
         public float MortiseLocalY0, MortiseLocalY1, MortiseLocalY2, MortiseLocalY3, MortiseLocalY4, MortiseLocalY5, MortiseLocalY6, MortiseLocalY7;
         public byte MortiseSector0, MortiseSector1, MortiseSector2, MortiseSector3, MortiseSector4, MortiseSector5, MortiseSector6, MortiseSector7;
@@ -75,6 +76,28 @@ namespace Stratocraft.Physics.RigidTimber
             int prev = (s + 7) & 7;
             int next = (s + 1) & 7;
             return (GrooveSectorMask & ((1 << s) | (1 << prev) | (1 << next))) != 0;
+        }
+
+        public readonly bool HasTopSaddleNearSector(int targetSector)
+        {
+            if (TopSaddleAxisMask == 0) return false;
+            int s = ((targetSector % 8) + 8) % 8;
+            int axis = s & 3;
+            int prevAxis = (axis + 3) & 3;
+            int nextAxis = (axis + 1) & 3;
+            return (TopSaddleAxisMask & ((1 << axis) | (1 << prevAxis) | (1 << nextAxis))) != 0;
+        }
+
+        public void SetTopSaddleForSector(int targetSector)
+        {
+            int axis = (((targetSector % 8) + 8) % 8) & 3;
+            TopSaddleAxisMask |= (byte)(1 << axis);
+        }
+
+        public void ClearTopSaddleForSector(int targetSector)
+        {
+            int axis = (((targetSector % 8) + 8) % 8) & 3;
+            TopSaddleAxisMask &= unchecked((byte)~(1 << axis));
         }
 
         public readonly bool TryFindMortiseNear(int targetSector, float localY, float heightTol, out float snappedLocalY)
@@ -476,5 +499,32 @@ namespace Stratocraft.Physics.RigidTimber
         public float DirX;
         public float DirY;
         public float DirZ;
+    }
+
+    /// <summary>
+    /// Kat dosemelerini tek dev blok yerine ~2.0m moduler karelere bolmek ve merdiven boslugu birakmak icin saf izgaralama yardimcisi.
+    /// </summary>
+    public static class FloorDeckGridUtility
+    {
+        public static void ComputeSubdivisionCounts(
+            float spanAlongM,
+            float spanAcrossM,
+            float targetTileSizeM,
+            out int tilesAlong,
+            out int tilesAcross)
+        {
+            float tileM = targetTileSizeM > 0.5f ? targetTileSizeM : 2.0f;
+            tilesAlong = Math.Max(1, (int)MathF.Round(MathF.Abs(spanAlongM) / tileM));
+            tilesAcross = Math.Max(1, (int)MathF.Round(MathF.Abs(spanAcrossM) / tileM));
+        }
+
+        public static int SnapCellIndex(float offsetFromStartM, float cellSizeM, int cellCount)
+        {
+            if (cellCount <= 1 || cellSizeM <= 1e-4f) return 0;
+            int idx = (int)MathF.Floor(offsetFromStartM / cellSizeM);
+            if (idx < 0) return 0;
+            if (idx >= cellCount) return cellCount - 1;
+            return idx;
+        }
     }
 }

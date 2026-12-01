@@ -328,9 +328,11 @@ namespace Stratocraft.Character
             if (Mathf.Abs(scroll) <= 0.001f) return;
 
             int dir = scroll > 0f ? -1 : 1;
-            int cur = InventoryUi.SelectedHotbarIndex < 0 ? 0 : InventoryUi.SelectedHotbarIndex;
-            int next = (cur + dir + Stage1VisualHotbarAndInventoryUi.HotbarSlotCount) % Stage1VisualHotbarAndInventoryUi.HotbarSlotCount;
-            InventoryUi.SelectHotbarSlot(next);
+            int nextHotbarIdx = Stage1HotbarScrollHelper.StepHotbarVisualIndex(
+                InventoryUi.SelectedHotbarIndex,
+                dir,
+                Stage1VisualHotbarAndInventoryUi.HotbarSlotCount);
+            InventoryUi.SelectHotbarSlot(nextHotbarIdx);
             ApplySelectedInventoryHotbarSlot(miningCtrl, combatBridge);
             VisualInventorySlot chosenSlot = InventoryUi.GetActiveHotbarSlot();
             looseBuildSystem?.NotifyHotbarSlotChanged(!chosenSlot.IsEmpty && chosenSlot.Kind == InventoryItemKind.ToolStoneHammer);
@@ -4329,3 +4331,21 @@ namespace Stratocraft.Character
     }
 }
 #endif
+
+namespace Stratocraft.Character
+{
+    /// <summary>Boş El (Slot 0 = -1) dahil tam 10 yuvalı fare tekerleği geçiş yardımcısı.</summary>
+    public static class Stage1HotbarScrollHelper
+    {
+        public static int StepHotbarVisualIndex(int currentSelectedHotbarIndex, int dir, int hotbarSlotCount = 9)
+        {
+            int count = hotbarSlotCount > 0 ? hotbarSlotCount : 9;
+            int totalWithEmpty = count + 1; // 0 = Bos El (-1), 1..count = Slot 1..9 (0..8)
+            int curVisual = currentSelectedHotbarIndex < 0 ? 0 : (currentSelectedHotbarIndex + 1);
+            if (curVisual >= totalWithEmpty) curVisual = totalWithEmpty - 1;
+            int step = dir >= 0 ? 1 : -1;
+            int nextVisual = (curVisual + step + totalWithEmpty) % totalWithEmpty;
+            return nextVisual - 1;
+        }
+    }
+}
