@@ -29,7 +29,18 @@ namespace Stratocraft.Character
         PlankCarpentry = 12,
         TableAndBench = 13,
         WallTorchSconce = 14,
-        WattleWall = 15
+        WattleWall = 15,
+        MortarMixingTrough = 16,
+        FirewoodDryingRack = 17,
+        HearthPotAndDryingPole = 18,
+        RainWaterBarrel = 19,
+        PantryShelfAndJars = 20,
+        WallToolAndWeaponRack = 21,
+        WovenRugAndHideMat = 22,
+        RootCellarTrapdoor = 23,
+        OilTallowLamp = 24,
+        StairRailingSegment = 25,
+        MechanicalSawmill = 26
     }
 
     /// <summary>
@@ -1015,8 +1026,41 @@ namespace Stratocraft.Character
                 case TimberBuildPreviewKind.WallTorchSconce:
                     interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.WallTorchSconce, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
                     break;
+                default:
+                    if (TryMapPreviewToFixtureKind(kind, out InteriorFixtureKind extraFx))
+                    {
+                        interiorCtrl.TryPlaceInteriorFixture(extraFx, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
+                    }
+                    break;
             }
             return true;
+        }
+
+        private static bool TryMapPreviewToFixtureKind(TimberBuildPreviewKind kind, out InteriorFixtureKind fx)
+        {
+            switch (kind)
+            {
+                case TimberBuildPreviewKind.SawhorseBench: fx = InteriorFixtureKind.SawhorseBench; return true;
+                case TimberBuildPreviewKind.StoneFireplace: fx = InteriorFixtureKind.StoneFireplaceWithChimney; return true;
+                case TimberBuildPreviewKind.WoodBed: fx = InteriorFixtureKind.WoodBed; return true;
+                case TimberBuildPreviewKind.HingedDoor: fx = InteriorFixtureKind.HingedDoor; return true;
+                case TimberBuildPreviewKind.WindowShutter: fx = InteriorFixtureKind.WindowShutter; return true;
+                case TimberBuildPreviewKind.StorageChest: fx = InteriorFixtureKind.StorageChest; return true;
+                case TimberBuildPreviewKind.TableAndBench: fx = InteriorFixtureKind.TableAndBench; return true;
+                case TimberBuildPreviewKind.WallTorchSconce: fx = InteriorFixtureKind.WallTorchSconce; return true;
+                case TimberBuildPreviewKind.MortarMixingTrough: fx = InteriorFixtureKind.MortarMixingTrough; return true;
+                case TimberBuildPreviewKind.FirewoodDryingRack: fx = InteriorFixtureKind.FirewoodDryingRack; return true;
+                case TimberBuildPreviewKind.HearthPotAndDryingPole: fx = InteriorFixtureKind.HearthPotAndDryingPole; return true;
+                case TimberBuildPreviewKind.RainWaterBarrel: fx = InteriorFixtureKind.RainWaterBarrel; return true;
+                case TimberBuildPreviewKind.PantryShelfAndJars: fx = InteriorFixtureKind.PantryShelfAndJars; return true;
+                case TimberBuildPreviewKind.WallToolAndWeaponRack: fx = InteriorFixtureKind.WallToolAndWeaponRack; return true;
+                case TimberBuildPreviewKind.WovenRugAndHideMat: fx = InteriorFixtureKind.WovenRugAndHideMat; return true;
+                case TimberBuildPreviewKind.RootCellarTrapdoor: fx = InteriorFixtureKind.RootCellarTrapdoor; return true;
+                case TimberBuildPreviewKind.OilTallowLamp: fx = InteriorFixtureKind.OilTallowLamp; return true;
+                case TimberBuildPreviewKind.StairRailingSegment: fx = InteriorFixtureKind.StairRailingSegment; return true;
+                case TimberBuildPreviewKind.MechanicalSawmill: fx = InteriorFixtureKind.MechanicalSawmill; return true;
+                default: fx = default; return false;
+            }
         }
 
         private static void GetRequiredGroundMaterials(TimberBuildPreviewKind kind, out int wood, out int fiber, out int stone)
@@ -1305,6 +1349,17 @@ namespace Stratocraft.Character
                         2 or 5 => TimberBuildPreviewKind.WoodBed,
                         3 => TimberBuildPreviewKind.StorageChest,
                         4 => TimberBuildPreviewKind.TableAndBench,
+                        6 => TimberBuildPreviewKind.WallToolAndWeaponRack,
+                        7 => TimberBuildPreviewKind.MortarMixingTrough,
+                        8 => TimberBuildPreviewKind.FirewoodDryingRack,
+                        9 => TimberBuildPreviewKind.HearthPotAndDryingPole,
+                        10 => TimberBuildPreviewKind.RainWaterBarrel,
+                        11 => TimberBuildPreviewKind.PantryShelfAndJars,
+                        12 => TimberBuildPreviewKind.WovenRugAndHideMat,
+                        13 => TimberBuildPreviewKind.RootCellarTrapdoor,
+                        14 => TimberBuildPreviewKind.OilTallowLamp,
+                        15 => TimberBuildPreviewKind.StairRailingSegment,
+                        16 => TimberBuildPreviewKind.MechanicalSawmill,
                         _ => TimberBuildPreviewKind.TableAndBench
                     },
                     _ => TimberBuildPreviewKind.None
@@ -1469,6 +1524,14 @@ namespace Stratocraft.Character
                     targetPos, executePlace: false, sharedVoxelMat, blueprintPlanner, worldChunks,
                     out Vector3 wPos, out Quaternion wRot, out Vector3 wSize, out hudHint);
 
+                bool isGableWattle = hudHint.Contains("ÜÇGEN DAL ÖRGÜ");
+                if (isGableWattle && !holsterCtrl.IsCreativeMode)
+                {
+                    var watCost = Stratocraft.Physics.RigidTimber.GableRoofClosureMath.GetSurvivalCost(
+                        Stratocraft.Physics.RigidTimber.GableClosureMethod.WattleAndDaubInfill);
+                    hudHint += $" | Maliyet: {watCost.WattleCount}× Panel + {watCost.StickCount}× Dal";
+                }
+
                 EnsurePlankGhostVisual(wSize);
                 SetGhostTintColor(canWattle
                     ? new Color(0.32f, 0.94f, 0.48f, 0.62f)
@@ -1487,12 +1550,28 @@ namespace Stratocraft.Character
                         miningCtrl.LastFeedbackText = hudHint;
                         return true;
                     }
-                    if (!holsterCtrl.IsCreativeMode &&
-                        !holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1) &&
-                        !holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.WattlePanel, 0, 1, miningCtrl, ignoreSubId: true))
+                    if (!holsterCtrl.IsCreativeMode)
                     {
-                        miningCtrl.LastFeedbackText = "🌿 Örgü Duvar Paneli kalmadı! ([I] Bez Örtü: 4 Dal + 2 Lif = 2× Panel)";
-                        return true;
+                        if (isGableWattle)
+                        {
+                            var watCost = Stratocraft.Physics.RigidTimber.GableRoofClosureMath.GetSurvivalCost(
+                                Stratocraft.Physics.RigidTimber.GableClosureMethod.WattleAndDaubInfill);
+                            int haveW = holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.WattlePanel, 0, ignoreSubId: true);
+                            int haveS = holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true);
+                            if (haveW < watCost.WattleCount || haveS < watCost.StickCount)
+                            {
+                                miningCtrl.LastFeedbackText = $"🌿 Üçgen Dal Örgü Kalkan için {watCost.WattleCount}× Örgü Paneli + {watCost.StickCount}× Dal gerekir (Panel:{haveW}/{watCost.WattleCount}, Dal:{haveS}/{watCost.StickCount})!";
+                                return true;
+                            }
+                            holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.WattlePanel, 0, watCost.WattleCount, miningCtrl, ignoreSubId: true);
+                            holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, watCost.StickCount, miningCtrl, ignoreSubId: true);
+                        }
+                        else if (!holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1) &&
+                                 !holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.WattlePanel, 0, 1, miningCtrl, ignoreSubId: true))
+                        {
+                            miningCtrl.LastFeedbackText = "🌿 Örgü Duvar Paneli kalmadı! ([I] Bez Örtü: 4 Dal + 2 Lif = 2× Panel)";
+                            return true;
+                        }
                     }
                     rigidTimberBridge.TryPlacePrimitiveWattleWall(
                         targetPos, executePlace: true, sharedVoxelMat, blueprintPlanner, worldChunks,
@@ -1507,8 +1586,8 @@ namespace Stratocraft.Character
             // A) TIMBER PLANK / STAIR KIT / THATCH BUNDLE (MODSUZ FIZIKSEL YUZEY + KILITLI MALIYET!)
             if (effectiveKind == TimberBuildPreviewKind.PlankCarpentry)
             {
-                int activePlankMode = holdingStairKit ? 1 : (_plankCarpentryMode == 3 ? 3 : 0);
-                bool isThatchRoof = holdingThatch && activePlankMode != 1;
+                int activePlankMode = holdingStairKit ? 1 : (_plankCarpentryMode == 3 ? 3 : (_plankCarpentryMode == 4 ? 4 : 0));
+                bool isThatchRoof = holdingThatch && activePlankMode != 1 && activePlankMode != 4;
                 bool canPlaceCarpentry = rigidTimberBridge.TryEvaluateAndPlacePlankCarpentry(
                     activePlankMode,
                     targetPos,
@@ -1523,10 +1602,15 @@ namespace Stratocraft.Character
                     isThatchRoof: isThatchRoof,
                     manualTiltDeg: _plankTiltDeg);
 
+                bool isBoardAndBatten = activePlankMode == 0 && !isThatchRoof && hudHint.Contains("DÜŞEY BİNDİRME");
                 if (activePlankMode == 1 && !holsterCtrl.IsCreativeMode)
                     hudHint += " | Maliyet: 1× Merdiven Kiti";
+                else if (activePlankMode == 4 && !holsterCtrl.IsCreativeMode)
+                    hudHint += " | Maliyet: 2× Kalas + 1× Dal";
                 else if (activePlankMode == 3 && !holsterCtrl.IsCreativeMode)
                     hudHint += isThatchRoof ? " | Maliyet: 1× Saz" : $" | Maliyet: 1× Kalas (Eğim:{_plankTiltDeg:0}° [Shift+R])";
+                else if (isBoardAndBatten && !holsterCtrl.IsCreativeMode)
+                    hudHint += " | Maliyet: 4× Kalas + 2× Dal";
                 else if (!holsterCtrl.IsCreativeMode)
                     hudHint += isThatchRoof ? " | Maliyet: 2× Saz Demeti" : " | Maliyet: 4× Kalas";
 
@@ -1561,6 +1645,22 @@ namespace Stratocraft.Character
                                 miningCtrl.LastFeedbackText = "🪜 Kat merdiveni kurmak için önce Bıçkı Sehpasında Kat Merdiveni Kiti (6 Kalas + 2 Dal + 2 Lif) üretmelisin!";
                                 return true;
                             }
+                        }
+                        else if (activePlankMode == 4 || isBoardAndBatten)
+                        {
+                            var closureCost = Stratocraft.Physics.RigidTimber.GableRoofClosureMath.GetSurvivalCost(
+                                activePlankMode == 4
+                                    ? Stratocraft.Physics.RigidTimber.GableClosureMethod.BargeboardAndFriezeTrim
+                                    : Stratocraft.Physics.RigidTimber.GableClosureMethod.VerticalBoardAndBatten);
+                            int havePlanks = ui.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true);
+                            int haveSticks = ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true);
+                            if (havePlanks < closureCost.PlankCount || haveSticks < closureCost.StickCount)
+                            {
+                                miningCtrl.LastFeedbackText = $"⚠️ Bunun için {closureCost.PlankCount}× Ahşap Kalas + {closureCost.StickCount}× Dal gerekir (Kalas:{havePlanks}/{closureCost.PlankCount}, Dal:{haveSticks}/{closureCost.StickCount})!";
+                                return true;
+                            }
+                            ui.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, closureCost.PlankCount, miningCtrl, ignoreSubId: true);
+                            ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, closureCost.StickCount, miningCtrl, ignoreSubId: true);
                         }
                         else if (isThatchRoof)
                         {
@@ -1729,6 +1829,12 @@ namespace Stratocraft.Character
                         _ghostGo.transform.position = horizEval.CenterPos;
                         _ghostGo.transform.rotation = Quaternion.FromToRotation(Vector3.up, (horizEval.EndPosB - horizEval.EndPosA).normalized);
                     }
+                    else if (horizEval.Mode == Stage1RigidTimberBridge.HorizontalSnapMode.GableBevelLog &&
+                             horizEval.EndPosB.sqrMagnitude > 1e-4f)
+                    {
+                        _ghostGo.transform.position = horizEval.CenterPos;
+                        _ghostGo.transform.rotation = Quaternion.LookRotation(horizEval.EndPosB.normalized, Vector3.up) * Quaternion.Euler(90f, 0f, 0f);
+                    }
                     else
                     {
                         _ghostGo.transform.position = horizEval.CenterPos;
@@ -1771,6 +1877,11 @@ namespace Stratocraft.Character
                             "❌ HAVADA DURAMAZ! Zemine veya iki direk/kiriş desteğine bakarak yerleştir ([V Basılı Tut] Çark).",
                         Stage1RigidTimberBridge.HorizontalSnapMode.TopSaddleBeam =>
                             $"✅ TEPE KİRİŞ BEŞİĞİNE KİLİTLİ ({srcTag}): {horizEval.ClearBodyLengthM:F2}m zıvanasız oturacak | [Sol Tık] Koy",
+                        Stage1RigidTimberBridge.HorizontalSnapMode.GableBevelLog =>
+                            (!holsterCtrl.IsCreativeMode &&
+                             holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true) < 2)
+                                ? "⚠️ Açılı kalkan kütüğü yosun derzi için çantada en az 2× Bitki Lifi gerekir!"
+                                : $"✅ AÇILI KALKAN KÜTÜĞÜ #{horizEval.CourseNumber} ({srcTag}): {horizEval.ClearBodyLengthM:F2}m (30° açılı kesim + 2× Lif, artan düşer) | [Sol Tık] Çak",
                         Stage1RigidTimberBridge.HorizontalSnapMode.InclinedRafter =>
                             (!holsterCtrl.IsCreativeMode &&
                              (holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true) < 1 ||
@@ -1816,6 +1927,13 @@ namespace Stratocraft.Character
                         miningCtrl.LastFeedbackText = "⚠️ Merteği bağlamak için çantada 1x Bitki Lifi (halat sargısı) + 1x Dal (ahşap kavela pimi) gerekir! (Demir gerektirmez)";
                         return true;
                     }
+                    if (!effectiveVertical && !holsterCtrl.IsCreativeMode &&
+                        horizEval.Mode == Stage1RigidTimberBridge.HorizontalSnapMode.GableBevelLog &&
+                        holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true) < 2)
+                    {
+                        miningCtrl.LastFeedbackText = "⚠️ Açılı kalkan kütüğü yalıtım derzi için çantada en az 2× Bitki Lifi gerekir!";
+                        return true;
+                    }
 
                     if (TryConsumeAvailableRealLog(logSourceKind, playerTr, logCartCtrl, holsterCtrl, siteRigCtrl, out float len, out float diam, out byte wMat, out byte consumedTenonMask))
                     {
@@ -1835,6 +1953,16 @@ namespace Stratocraft.Character
                                     holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 1, miningCtrl, ignoreSubId: true);
                                     holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 1, miningCtrl, ignoreSubId: true);
                                 }
+                                else if (!holsterCtrl.IsCreativeMode && horizEval.Mode == Stage1RigidTimberBridge.HorizontalSnapMode.GableBevelLog)
+                                {
+                                    var bevelCost = Stratocraft.Physics.RigidTimber.GableRoofClosureMath.GetSurvivalCost(
+                                        Stratocraft.Physics.RigidTimber.GableClosureMethod.BeveledHorizontalLogs);
+                                    holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, bevelCost.FiberCount, miningCtrl, ignoreSubId: true);
+                                    if (leftoverLen < 0.85f && leftoverLen >= 0.12f && bevelCost.LeftoverLogRefund > 0)
+                                    {
+                                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SplitFirewood, 0, bevelCost.LeftoverLogRefund, miningCtrl);
+                                    }
+                                }
                                 // Artan kutuk >= 0.85m ise kaybolmaz -> bulundugun kat dosemesinin veya zeminin ustune gercek kutuk olarak duser!
                                 // Bir ucu zaten yontulmustu (bit 1), yeni kesilen ucu (bit 2) yeniden yontman gerekir -> tenonEndMask: 1!
                                 if (leftoverLen >= 0.85f)
@@ -1853,18 +1981,9 @@ namespace Stratocraft.Character
 
                 // Ev ici mobilya / kapi / kepenk / atolye secimlerinde oyuncunun envanterinde Kalas/Tas varsa DOGRUDAN kurar (pencere/duvar yuksekligine de takilabilir!);
                 // envanterinde yoksa yere 3B proje kilavuz plani sabitler!
-                InteriorFixtureKind? directFx = effectiveKind switch
-                {
-                    TimberBuildPreviewKind.SawhorseBench => InteriorFixtureKind.SawhorseBench,
-                    TimberBuildPreviewKind.StoneFireplace => InteriorFixtureKind.StoneFireplaceWithChimney,
-                    TimberBuildPreviewKind.WoodBed => InteriorFixtureKind.WoodBed,
-                    TimberBuildPreviewKind.HingedDoor => InteriorFixtureKind.HingedDoor,
-                    TimberBuildPreviewKind.WindowShutter => InteriorFixtureKind.WindowShutter,
-                    TimberBuildPreviewKind.StorageChest => InteriorFixtureKind.StorageChest,
-                    TimberBuildPreviewKind.TableAndBench => InteriorFixtureKind.TableAndBench,
-                    TimberBuildPreviewKind.WallTorchSconce => InteriorFixtureKind.WallTorchSconce,
-                    _ => null
-                };
+                InteriorFixtureKind? directFx = TryMapPreviewToFixtureKind(effectiveKind, out InteriorFixtureKind mappedFx)
+                    ? mappedFx
+                    : null;
                 if (directFx.HasValue)
                 {
                     if (interiorCtrl.TryPlaceInteriorFixture(
@@ -2008,6 +2127,12 @@ namespace Stratocraft.Character
 
             // Bitmis arac seklinde DEGIL -> Oyuncunun yere tek tek dizecegi HER BIR MATERYAL YUVASININ kendi sekli (Tekerlek halkasi, dal/odun cubugu, lif dugumu, tas blok)!
             BlueprintSlotSpec[] slots = GetSlotsForKind(kind);
+            if (slots.Length == 0 && TryMapPreviewToFixtureKind(kind, out InteriorFixtureKind fxKind))
+            {
+                Stage1TimberInteriorController.GetFixtureFootprint(fxKind, out Vector3 ext, out float hM);
+                EmitWireframeBox(dst, new Vector3(-ext.x, 0f, -ext.z), new Vector3(ext.x, hM, ext.z), 0.024f, MaterialIdCatalog.OakWood);
+                return;
+            }
             for (int s = 0; s < slots.Length; s++)
             {
                 ref readonly BlueprintSlotSpec slot = ref slots[s];
@@ -2065,6 +2190,17 @@ namespace Stratocraft.Character
             TimberBuildPreviewKind.TableAndBench => "Ahşap Masa & Bank",
             TimberBuildPreviewKind.WallTorchSconce => "Duvar Meşalesi",
             TimberBuildPreviewKind.WattleWall => "İlkel Dal Örgü Duvar",
+            TimberBuildPreviewKind.MortarMixingTrough => "Ahşap Harç Teknesi",
+            TimberBuildPreviewKind.FirewoodDryingRack => "Odun Kurutma Rafı",
+            TimberBuildPreviewKind.HearthPotAndDryingPole => "Ocak Kazanı & Kurutma Sırığı",
+            TimberBuildPreviewKind.RainWaterBarrel => "Yağmur Suyu Fıçısı",
+            TimberBuildPreviewKind.PantryShelfAndJars => "Kiler Rafı & Küpler",
+            TimberBuildPreviewKind.WallToolAndWeaponRack => "Duvar Alet / Silah Askısı",
+            TimberBuildPreviewKind.WovenRugAndHideMat => "Hasır / Post Zemin Halısı",
+            TimberBuildPreviewKind.RootCellarTrapdoor => "Zemin Altı Kiler Kapağı",
+            TimberBuildPreviewKind.OilTallowLamp => "Dumansız Yağ Kandili",
+            TimberBuildPreviewKind.StairRailingSegment => "Merdiven Korkuluğu",
+            TimberBuildPreviewKind.MechanicalSawmill => "Yel Değirmenli Mekanik Hızar",
             _ => "Kütük"
         };
 

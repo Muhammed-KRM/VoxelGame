@@ -1476,8 +1476,14 @@ namespace Stratocraft.Character
                             float maxDim = Mathf.Max(0.01f, Mathf.Max(worldSz.x, Mathf.Max(worldSz.y, worldSz.z)));
                             bool isLong = physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.NaturalStick ||
                                           physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ToolPrimitiveHammer ||
-                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ClayTuyerePipe;
-                            float maxHandMeters = isLong ? 0.34f : 0.21f;
+                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ClayTuyerePipe ||
+                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ToolHandSaw ||
+                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ToolAdze ||
+                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ToolTrowel ||
+                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.WoodenWedgeStake ||
+                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.TimberPlankBoard ||
+                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ThatchRoofBundle;
+                            float maxHandMeters = isLong ? 0.34f : 0.22f;
                             if (maxDim > maxHandMeters) handScale *= (maxHandMeters / maxDim);
                         }
                         _socketHeldItemGo.transform.localScale = handScale;

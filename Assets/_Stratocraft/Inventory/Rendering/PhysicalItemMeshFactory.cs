@@ -444,6 +444,16 @@ namespace Stratocraft.Inventory.Rendering
                 PhysicalItemArchetype.OiledLeatherWindbreaker => MaterialIdCatalog.LeatherPadding,
                 PhysicalItemArchetype.HeavyFurWinterParka => MaterialIdCatalog.CreatureFurAsh,
                 PhysicalItemArchetype.FurLinedWinterBoots => MaterialIdCatalog.CreatureFurAsh,
+                PhysicalItemArchetype.ToolHandSaw => MaterialIdCatalog.Steel,
+                PhysicalItemArchetype.ToolAdze => subMaterialId == 1 ? MaterialIdCatalog.Basalt : MaterialIdCatalog.Bronze,
+                PhysicalItemArchetype.ToolTrowel => subMaterialId == 1 ? MaterialIdCatalog.WoodPlank : MaterialIdCatalog.Steel,
+                PhysicalItemArchetype.WoodenWedgeStake => MaterialIdCatalog.OakWood,
+                PhysicalItemArchetype.CobPlasterBall => MaterialIdCatalog.Clay,
+                PhysicalItemArchetype.LimePasteBucket => MaterialIdCatalog.LimeWashPlaster,
+                PhysicalItemArchetype.TimberPlankBoard => MaterialIdCatalog.WoodPlank,
+                PhysicalItemArchetype.WattleWeavePanel => MaterialIdCatalog.OakWood,
+                PhysicalItemArchetype.ThatchRoofBundle => MaterialIdCatalog.ThatchTile,
+                PhysicalItemArchetype.CarpentryKitCrate => MaterialIdCatalog.TreatedTimberBeam,
                 _ => subMaterialId != 0 ? subMaterialId : MaterialIdCatalog.Stone
             };
         }
@@ -491,6 +501,11 @@ namespace Stratocraft.Inventory.Rendering
             if (archetype == PhysicalItemArchetype.ArchitecturalBlock)
             {
                 return new SysVec3(0.28f, 0.28f, 0.28f);
+            }
+            if ((byte)archetype >= (byte)PhysicalItemArchetype.ToolHandSaw &&
+                (byte)archetype <= (byte)PhysicalItemArchetype.CarpentryKitCrate)
+            {
+                return new SysVec3(1.0f, 1.0f, 1.0f);
             }
 
             uint h = PhysicalItemShapeDna.MixHash(dna.EffectiveSeed ^ 0x517CC1B7u);
@@ -746,6 +761,46 @@ namespace Stratocraft.Inventory.Rendering
 
                 case PhysicalItemArchetype.FurLinedWinterBoots:
                     EmitWinterBootsPairModel(primaryMatId, outTris);
+                    break;
+
+                case PhysicalItemArchetype.ToolHandSaw:
+                    EmitHandSawModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.ToolAdze:
+                    EmitAdzeModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.ToolTrowel:
+                    EmitTrowelModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.WoodenWedgeStake:
+                    EmitWoodenWedgeStakeModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.CobPlasterBall:
+                    EmitCobPlasterBallModel(vSeed, primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.LimePasteBucket:
+                    EmitLimePasteBucketModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.TimberPlankBoard:
+                    EmitTimberPlankBoardModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.WattleWeavePanel:
+                    EmitWattleWeavePanelModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.ThatchRoofBundle:
+                    EmitThatchRoofBundleModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.CarpentryKitCrate:
+                    EmitCarpentryKitCrateModel(primaryMatId, temp, outTris);
                     break;
 
                 default:
@@ -1614,6 +1669,110 @@ namespace Stratocraft.Inventory.Rendering
                 EmitHollowTubeSegment(new SysVec3(x, -0.08f, -0.02f), new SysVec3(x, 0.10f, -0.02f), 0.048f, 0.052f, primaryMat, 0, outTris, sides: 6);
                 EmitOrientedBox(new SysVec3(x, -0.09f, 0.03f), new SysVec3(0.046f, 0.032f, 0.085f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.LeatherPadding, 0, outTris);
             }
+        }
+
+        private static void EmitHandSawModel(byte bladeMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Ahşap çerçeveli germe testere: D-sap + üst gergi barı + çelik dişli lama + gergi ipi
+            EmitOrientedBox(new SysVec3(0f, 0f, -0.15f), new SysVec3(0.018f, 0.058f, 0.024f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.OakWood, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.095f, 0.02f), new SysVec3(0.014f, 0.014f, 0.19f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.WoodPlank, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0f, 0.19f), new SysVec3(0.014f, 0.056f, 0.016f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.OakWood, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.135f, 0.02f), new SysVec3(0.006f, 0.006f, 0.185f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.GlowingMoss, temp, outTris);
+            // Çelik testere laması + 5 belirgin diş
+            EmitOrientedBox(new SysVec3(0f, -0.025f, 0.02f), new SysVec3(0.005f, 0.024f, 0.175f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bladeMat, temp, outTris);
+            for (int t = 0; t < 5; t++)
+            {
+                float z = -0.11f + t * 0.065f;
+                EmitOrientedBox(new SysVec3(0f, -0.055f, z), new SysVec3(0.005f, 0.010f, 0.013f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bladeMat, temp, outTris);
+            }
+        }
+
+        private static void EmitAdzeModel(byte bladeMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Ahşap sap + bitki lifi sargısı + sap eksenine dik T-ağızlı keser başı (kalas yontma)
+            EmitHollowTubeSegment(new SysVec3(0f, -0.20f, 0f), new SysVec3(0f, 0.15f, 0.02f), 0.018f, 0.022f, MaterialIdCatalog.OakWood, temp, outTris, sides: 6);
+            EmitOrientedBox(new SysVec3(0f, 0.13f, 0.02f), new SysVec3(0.028f, 0.026f, 0.032f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.TacticalCloth, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.145f, 0.055f), new SysVec3(0.052f, 0.014f, 0.058f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bladeMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.125f, 0.105f), new SysVec3(0.054f, 0.007f, 0.022f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bladeMat, temp, outTris);
+        }
+
+        private static void EmitTrowelModel(byte bladeMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Kısa ahşap sap + deveboynu sap + üçgen mala ağzı
+            EmitHollowTubeSegment(new SysVec3(0f, 0.01f, -0.14f), new SysVec3(0f, 0.02f, -0.04f), 0.018f, 0.020f, MaterialIdCatalog.OakWood, temp, outTris, sides: 6);
+            EmitOrientedBox(new SysVec3(0f, -0.005f, -0.02f), new SysVec3(0.008f, 0.022f, 0.016f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bladeMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, -0.024f, 0.03f), new SysVec3(0.058f, 0.006f, 0.038f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bladeMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, -0.024f, 0.085f), new SysVec3(0.036f, 0.005f, 0.026f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bladeMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, -0.024f, 0.122f), new SysVec3(0.016f, 0.004f, 0.018f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bladeMat, temp, outTris);
+        }
+
+        private static void EmitWoodenWedgeStakeModel(byte woodMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Üstten vuruş başı kalın, aşağı doğru kama ucu keskinleşen meşe yarma kaması
+            EmitOrientedBox(new SysVec3(0f, 0.08f, 0f), new SysVec3(0.034f, 0.038f, 0.044f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, woodMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.01f, 0f), new SysVec3(0.026f, 0.038f, 0.040f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.WoodPlank, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, -0.06f, 0f), new SysVec3(0.014f, 0.038f, 0.036f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.WoodPlank, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, -0.115f, 0f), new SysVec3(0.006f, 0.022f, 0.032f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, woodMat, temp, outTris);
+        }
+
+        private static void EmitCobPlasterBallModel(uint seed, byte clayMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Saman kırpıklı ıslak kil sıva topağı
+            EmitSoftEarthMound(seed, clayMat, temp, 0.098f, outTris);
+            EmitOrientedBox(new SysVec3(0.02f, 0.06f, 0.01f), new SysVec3(0.055f, 0.008f, 0.008f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.StrawChinkingBundle, temp, outTris);
+            EmitOrientedBox(new SysVec3(-0.025f, 0.045f, -0.02f), new SysVec3(0.008f, 0.008f, 0.058f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.ThatchTile, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.08f, 0.02f), new SysVec3(0.042f, 0.007f, 0.009f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.ThatchTile, temp, outTris);
+        }
+
+        private static void EmitLimePasteBucketModel(byte limeMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Çemberli ahşap badana kovası + içi beyaz sönmüş kireç macunu + taşıma sapı
+            EmitHollowTubeSegment(new SysVec3(0f, -0.09f, 0f), new SysVec3(0f, 0.08f, 0f), 0.078f, 0.096f, MaterialIdCatalog.OakWood, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.02f, 0f), new SysVec3(0f, 0.072f, 0f), 0.074f, 0.086f, limeMat, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(-0.088f, 0.08f, 0f), new SysVec3(0f, 0.165f, 0f), 0.008f, 0.008f, MaterialIdCatalog.TacticalCloth, temp, outTris, sides: 5);
+            EmitHollowTubeSegment(new SysVec3(0.088f, 0.08f, 0f), new SysVec3(0f, 0.165f, 0f), 0.008f, 0.008f, MaterialIdCatalog.TacticalCloth, temp, outTris, sides: 5);
+        }
+
+        private static void EmitTimberPlankBoardModel(byte plankMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Pahlı kenarlı düz marangoz kalası
+            EmitOrientedBox(new SysVec3(0f, 0f, 0f), new SysVec3(0.085f, 0.018f, 0.24f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, plankMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.019f, 0f), new SysVec3(0.072f, 0.005f, 0.228f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.TreatedTimberBeam, temp, outTris);
+        }
+
+        private static void EmitWattleWeavePanelModel(byte woodMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // 3 dikey kazık + 4 yatay örgü çıtası (dal örgü duvar paneli)
+            for (int x = -1; x <= 1; x++)
+            {
+                EmitOrientedBox(new SysVec3(x * 0.072f, 0f, 0f), new SysVec3(0.013f, 0.135f, 0.013f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, woodMat, temp, outTris);
+            }
+            for (int y = 0; y < 4; y++)
+            {
+                byte rowMat = (y & 1) == 0 ? MaterialIdCatalog.WoodPlank : woodMat;
+                EmitOrientedBox(new SysVec3(0f, -0.085f + y * 0.056f, 0.014f), new SysVec3(0.115f, 0.012f, 0.010f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, rowMat, temp, outTris);
+            }
+        }
+
+        private static void EmitThatchRoofBundleModel(byte thatchMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Ortadan iplerle bağlı sarı saz/saman çatı demeti
+            EmitHollowTubeSegment(new SysVec3(0f, -0.14f, -0.025f), new SysVec3(0f, 0.14f, -0.025f), 0.048f, 0.036f, thatchMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(-0.03f, -0.14f, 0.025f), new SysVec3(-0.02f, 0.14f, 0.025f), 0.044f, 0.032f, MaterialIdCatalog.StrawChinkingBundle, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0.03f, -0.14f, 0.025f), new SysVec3(0.02f, 0.14f, 0.025f), 0.044f, 0.032f, thatchMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.015f, 0f), new SysVec3(0f, 0.015f, 0f), 0.088f, 0.088f, MaterialIdCatalog.GlowingMoss, temp, outTris, sides: 8);
+        }
+
+        private static void EmitCarpentryKitCrateModel(byte beamMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Çerçeveli marangozluk/mobilya kiti sandığı (köşe direkleri + üst çıtalar + çapraz kuşak)
+            EmitOrientedBox(new SysVec3(0f, 0f, 0f), new SysVec3(0.095f, 0.072f, 0.115f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.WoodPlank, temp, outTris);
+            EmitOrientedBox(new SysVec3(-0.085f, 0f, -0.105f), new SysVec3(0.018f, 0.084f, 0.018f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, beamMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0.085f, 0f, -0.105f), new SysVec3(0.018f, 0.084f, 0.018f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, beamMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(-0.085f, 0f, 0.105f), new SysVec3(0.018f, 0.084f, 0.018f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, beamMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0.085f, 0f, 0.105f), new SysVec3(0.018f, 0.084f, 0.018f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, beamMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.080f, 0f), new SysVec3(0.102f, 0.012f, 0.122f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.OakWood, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.092f, 0f), new SysVec3(0.024f, 0.012f, 0.095f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Bronze, temp, outTris);
         }
 
         private static void EmitDeformedOctaSphere(

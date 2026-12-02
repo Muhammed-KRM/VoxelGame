@@ -16,7 +16,17 @@ namespace Stratocraft.Physics.RigidTimber
         WallTorchSconce = 6,
         WeaponRack = 7,
         WoodenPulleyWheel = 8,
-        StairFlightKit = 9
+        StairFlightKit = 9,
+        MortarMixingTrough = 10,
+        FirewoodDryingRack = 11,
+        HearthPotAndDryingPole = 12,
+        RainWaterBarrel = 13,
+        PantryShelfAndJars = 14,
+        WovenRugAndHideMat = 15,
+        RootCellarTrapdoor = 16,
+        OilTallowLamp = 17,
+        StairRailingSegment = 18,
+        MechanicalSawmill = 19
     }
 
     public readonly struct TimberInteriorRecipe
@@ -85,7 +95,7 @@ namespace Stratocraft.Physics.RigidTimber
     {
         public static readonly TimberInteriorRecipe[] SawhorseRecipes =
         {
-            new(TimberInteriorCraftKind.WoodPlanks4,       "4x Ahşap Kalas (Biçme)",      oakLogs: 1, planks: 0, sticks: 0, fiber: 0, strikes: 2),
+            new(TimberInteriorCraftKind.WoodPlanks4,       "Kalas Biç/Yar (İlkel:2 | Testere:4 | Hızar:6)", oakLogs: 1, planks: 0, sticks: 0, fiber: 0, strikes: 2),
             new(TimberInteriorCraftKind.HingedWoodDoor,    "Menteşeli Ahşap Kapı",        oakLogs: 0, planks: 4, sticks: 2, fiber: 2, strikes: 2),
             new(TimberInteriorCraftKind.WindowShutter,     "Ahşap Pencere Kepengi",       oakLogs: 0, planks: 2, sticks: 1, fiber: 1, strikes: 1),
             new(TimberInteriorCraftKind.BedFrame,          "Ahşap Yatak (SpawnPoint)",    oakLogs: 0, planks: 4, sticks: 2, fiber: 4, strikes: 2),
@@ -94,7 +104,17 @@ namespace Stratocraft.Physics.RigidTimber
             new(TimberInteriorCraftKind.WallTorchSconce,   "Duvar Meşale Askısı",         oakLogs: 0, planks: 0, sticks: 3, fiber: 1, strikes: 1),
             new(TimberInteriorCraftKind.WeaponRack,        "Duvar Alet / Silah Rafı",     oakLogs: 0, planks: 2, sticks: 2, fiber: 0, strikes: 1),
             new(TimberInteriorCraftKind.WoodenPulleyWheel, "Ahşap Makara Çarkı (Vinç)",   oakLogs: 1, planks: 0, sticks: 2, fiber: 2, strikes: 2),
-            new(TimberInteriorCraftKind.StairFlightKit,    "Kat Merdiveni Kiti (13 Basamak)", oakLogs: 0, planks: 6, sticks: 2, fiber: 2, strikes: 2)
+            new(TimberInteriorCraftKind.StairFlightKit,    "Kat Merdiveni Kiti (13 Basamak)", oakLogs: 0, planks: 6, sticks: 2, fiber: 2, strikes: 2),
+            new(TimberInteriorCraftKind.MortarMixingTrough,"Ahşap Harç Teknesi (Kil Sıva)", oakLogs: 1, planks: 3, sticks: 2, fiber: 1, strikes: 2),
+            new(TimberInteriorCraftKind.FirewoodDryingRack,"Şömine Yanı Odun Kurutma Rafı", oakLogs: 0, planks: 2, sticks: 4, fiber: 1, strikes: 1),
+            new(TimberInteriorCraftKind.HearthPotAndDryingPole,"Ocak Kazanı & Kurutma Sırığı", oakLogs: 0, planks: 0, sticks: 3, fiber: 2, strikes: 1),
+            new(TimberInteriorCraftKind.RainWaterBarrel,   "Çemberli Yağmur Suyu Fıçısı",  oakLogs: 0, planks: 5, sticks: 2, fiber: 2, strikes: 2),
+            new(TimberInteriorCraftKind.PantryShelfAndJars,"Kiler Rafı & Toprak Küpler",   oakLogs: 0, planks: 3, sticks: 2, fiber: 1, strikes: 1),
+            new(TimberInteriorCraftKind.WovenRugAndHideMat,"Hasır / Post Zemin Halısı",    oakLogs: 0, planks: 0, sticks: 0, fiber: 6, strikes: 1),
+            new(TimberInteriorCraftKind.RootCellarTrapdoor,"Zemin Altı Kiler Kapağı",      oakLogs: 0, planks: 4, sticks: 2, fiber: 2, strikes: 2),
+            new(TimberInteriorCraftKind.OilTallowLamp,     "Dumansız İç Mekan Yağ Kandili",oakLogs: 0, planks: 0, sticks: 1, fiber: 2, strikes: 1),
+            new(TimberInteriorCraftKind.StairRailingSegment,"Merdiven & Galeri Korkuluğu", oakLogs: 0, planks: 2, sticks: 4, fiber: 0, strikes: 1),
+            new(TimberInteriorCraftKind.MechanicalSawmill, "Yel Değirmenli Mekanik Hızar", oakLogs: 2, planks: 6, sticks: 4, fiber: 4, strikes: 3)
         };
 
         /// <summary>

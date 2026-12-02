@@ -20,7 +20,18 @@ namespace Stratocraft.Character
         WoodBed = 4,
         StorageChest = 5,
         TableAndBench = 6,
-        WallTorchSconce = 7
+        WallTorchSconce = 7,
+        MortarMixingTrough = 8,
+        FirewoodDryingRack = 9,
+        HearthPotAndDryingPole = 10,
+        RainWaterBarrel = 11,
+        PantryShelfAndJars = 12,
+        WallToolAndWeaponRack = 13,
+        WovenRugAndHideMat = 14,
+        RootCellarTrapdoor = 15,
+        OilTallowLamp = 16,
+        StairRailingSegment = 17,
+        MechanicalSawmill = 18
     }
 
     /// <summary>
@@ -47,8 +58,12 @@ namespace Stratocraft.Character
             public GameObject? RootGo;
             public Transform? PivotTr;
             public GameObject? FlameGo;
+            public GameObject? WorkLogGo;
             public Light? PointLight;
             public int SelectedRecipeIdx;
+            public int WorkProgressStep;
+            public float DrynessOrFill01;
+            public bool HasOiledHidePane;
             public byte SourceSubId;
             public ChimneyCombustionState Combustion = new ChimneyCombustionState
             {
@@ -136,6 +151,9 @@ namespace Stratocraft.Character
             }
             int safe = ((recipeIdx % TimberCabinInteriorSystem.SawhorseRecipes.Length) + TimberCabinInteriorSystem.SawhorseRecipes.Length) % TimberCabinInteriorSystem.SawhorseRecipes.Length;
             _fixtures[idx].SelectedRecipeIdx = safe;
+            _fixtures[idx].WorkProgressStep = 0;
+            GameObject? wlg = _fixtures[idx].WorkLogGo;
+            if (wlg != null) wlg.SetActive(false);
             var rec = TimberCabinInteriorSystem.SawhorseRecipes[safe];
             feedback = $"🪚 Bıçkı Sehpası Tarifi: {rec.DisplayName} (Gerekli: {rec.RequiredOakLogs} Odun, {rec.RequiredPlanks} Kalas, {rec.RequiredSticks} Dal, {rec.RequiredFiber} Lif) — [E] Üret!";
             return true;
@@ -232,14 +250,20 @@ namespace Stratocraft.Character
                 else if (fx.Kind == InteriorFixtureKind.SawhorseBench ||
                          fx.Kind == InteriorFixtureKind.WoodBed ||
                          fx.Kind == InteriorFixtureKind.StorageChest ||
-                         fx.Kind == InteriorFixtureKind.TableAndBench)
+                         fx.Kind == InteriorFixtureKind.TableAndBench ||
+                         fx.Kind == InteriorFixtureKind.MortarMixingTrough ||
+                         fx.Kind == InteriorFixtureKind.FirewoodDryingRack ||
+                         fx.Kind == InteriorFixtureKind.RainWaterBarrel ||
+                         fx.Kind == InteriorFixtureKind.PantryShelfAndJars ||
+                         fx.Kind == InteriorFixtureKind.StairRailingSegment ||
+                         fx.Kind == InteriorFixtureKind.MechanicalSawmill)
                 {
                     GetFixtureFootprint(fx.Kind, out Vector3 ext, out float heightM);
                     PushOutSolidBox(
                         ref playerPos, fx.Position, rot, invRot,
                         new Vector3(0f, heightM * 0.5f, 0f),
                         new Vector3(ext.x, heightM * 0.5f, ext.z),
-                        playerRadius, playerHeight, allowStepTop: true);
+                        playerRadius, playerHeight, allowStepTop: fx.Kind != InteriorFixtureKind.StairRailingSegment);
                 }
             }
         }
@@ -323,6 +347,8 @@ namespace Stratocraft.Character
                     holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 3, 1, miningCtrl);
                 else if (fx.Kind == InteriorFixtureKind.TableAndBench)
                     holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 4, 1, miningCtrl);
+                else if (GetKitSubIdForFixture(fx.Kind) > 0)
+                    holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, GetKitSubIdForFixture(fx.Kind), 1, miningCtrl);
                 else
                     holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, fx.SourceSubId, 1, miningCtrl);
             }
@@ -410,12 +436,76 @@ namespace Stratocraft.Character
                     halfExtents = new Vector3(0.85f, 0.52f, 0.10f);
                     heightM = 1.05f;
                     break;
+                case InteriorFixtureKind.MortarMixingTrough:
+                    halfExtents = new Vector3(0.76f, 0.34f, 0.42f);
+                    heightM = 0.68f;
+                    break;
+                case InteriorFixtureKind.FirewoodDryingRack:
+                    halfExtents = new Vector3(0.55f, 0.45f, 0.24f);
+                    heightM = 0.90f;
+                    break;
+                case InteriorFixtureKind.HearthPotAndDryingPole:
+                    halfExtents = new Vector3(0.45f, 0.60f, 0.25f);
+                    heightM = 1.20f;
+                    break;
+                case InteriorFixtureKind.RainWaterBarrel:
+                    halfExtents = new Vector3(0.36f, 0.46f, 0.36f);
+                    heightM = 0.92f;
+                    break;
+                case InteriorFixtureKind.PantryShelfAndJars:
+                    halfExtents = new Vector3(0.65f, 0.72f, 0.24f);
+                    heightM = 1.44f;
+                    break;
+                case InteriorFixtureKind.WallToolAndWeaponRack:
+                    halfExtents = new Vector3(0.60f, 0.45f, 0.12f);
+                    heightM = 0.90f;
+                    break;
+                case InteriorFixtureKind.WovenRugAndHideMat:
+                    halfExtents = new Vector3(0.95f, 0.03f, 0.65f);
+                    heightM = 0.06f;
+                    break;
+                case InteriorFixtureKind.RootCellarTrapdoor:
+                    halfExtents = new Vector3(0.55f, 0.05f, 0.55f);
+                    heightM = 0.10f;
+                    break;
+                case InteriorFixtureKind.OilTallowLamp:
+                    halfExtents = new Vector3(0.14f, 0.18f, 0.14f);
+                    heightM = 0.36f;
+                    break;
+                case InteriorFixtureKind.StairRailingSegment:
+                    halfExtents = new Vector3(0.10f, 0.50f, 0.85f);
+                    heightM = 1.00f;
+                    break;
+                case InteriorFixtureKind.MechanicalSawmill:
+                    halfExtents = new Vector3(1.15f, 0.56f, 0.48f);
+                    heightM = 1.12f;
+                    break;
                 default:
                     halfExtents = new Vector3(0.15f, 0.30f, 0.15f);
                     heightM = 0.60f;
                     break;
             }
         }
+
+        public static byte GetKitSubIdForFixture(InteriorFixtureKind kind) => kind switch
+        {
+            InteriorFixtureKind.SawhorseBench => 1,
+            InteriorFixtureKind.WoodBed => 5,
+            InteriorFixtureKind.StorageChest => 3,
+            InteriorFixtureKind.TableAndBench => 4,
+            InteriorFixtureKind.WallToolAndWeaponRack => 6,
+            InteriorFixtureKind.MortarMixingTrough => 7,
+            InteriorFixtureKind.FirewoodDryingRack => 8,
+            InteriorFixtureKind.HearthPotAndDryingPole => 9,
+            InteriorFixtureKind.RainWaterBarrel => 10,
+            InteriorFixtureKind.PantryShelfAndJars => 11,
+            InteriorFixtureKind.WovenRugAndHideMat => 12,
+            InteriorFixtureKind.RootCellarTrapdoor => 13,
+            InteriorFixtureKind.OilTallowLamp => 14,
+            InteriorFixtureKind.StairRailingSegment => 15,
+            InteriorFixtureKind.MechanicalSawmill => 16,
+            _ => 0
+        };
 
         private static bool Do2DObbsOverlap(
             Vector3 posA, Vector3 extA, float yawA,
@@ -560,6 +650,43 @@ namespace Stratocraft.Character
                 SpawnFixtureInternal(InteriorFixtureKind.WallTorchSconce, ToW(new Vector3(0.0f, 4.45f, 2.04f)), yawDeg + 90f, sharedMat, hasChimney: false);
             }
 
+            if (stage >= 9)
+            {
+                // Asama 9: Dis giris yaninda Samanli Kil & Kirec Harc Teknesi + pencerelerde yagli deri isik perdesi!
+                SpawnFixtureInternal(InteriorFixtureKind.MortarMixingTrough, ToW(new Vector3(4.35f, 0.02f, -2.55f)), yawDeg, sharedMat, hasChimney: false);
+                for (int fi = 0; fi < _fixtures.Count; fi++)
+                {
+                    if (_fixtures[fi].Kind == InteriorFixtureKind.WindowShutter)
+                        _fixtures[fi].HasOiledHidePane = true;
+                }
+            }
+
+            if (stage >= 10)
+            {
+                // Asama 10: Tam Yasayan Ev Donatilari (Odun Kurutma Rafi, Ocak Kazani/Et Sirigi, Yagmur Suyu Ficisi, Kiler Rafi, Alet Askisi, Zemin Kiler Kapagi, Hali, Yag Kandili & Mekanik Hizar)
+                const float firstFloorY = 0.23f;
+                const float secondFloorY = 2.91f;
+
+                var fw = SpawnFixtureInternal(InteriorFixtureKind.FirewoodDryingRack, ToW(new Vector3(-0.62f, firstFloorY, 1.72f)), yawDeg, sharedMat, hasChimney: false);
+                fw.DrynessOrFill01 = 0.85f;
+                var pole = SpawnFixtureInternal(InteriorFixtureKind.HearthPotAndDryingPole, ToW(new Vector3(-1.95f, firstFloorY, 0.72f)), yawDeg, sharedMat, hasChimney: false);
+                pole.DrynessOrFill01 = 0.70f;
+                SpawnFixtureInternal(InteriorFixtureKind.PantryShelfAndJars, ToW(new Vector3(0.65f, firstFloorY, 1.98f)), yawDeg, sharedMat, hasChimney: false);
+                SpawnFixtureInternal(InteriorFixtureKind.WallToolAndWeaponRack, ToW(new Vector3(1.55f, 1.50f, -2.14f)), yawDeg, sharedMat, hasChimney: false);
+                SpawnFixtureInternal(InteriorFixtureKind.WovenRugAndHideMat, ToW(new Vector3(-0.10f, firstFloorY + 0.01f, -0.58f)), yawDeg, sharedMat, hasChimney: false);
+                SpawnFixtureInternal(InteriorFixtureKind.RootCellarTrapdoor, ToW(new Vector3(0.68f, firstFloorY, -1.42f)), yawDeg, sharedMat, hasChimney: false);
+                SpawnFixtureInternal(InteriorFixtureKind.OilTallowLamp, ToW(new Vector3(0.05f, firstFloorY + 0.86f, 0.45f)), yawDeg, sharedMat, hasChimney: false);
+
+                // 2. Kat Yatak Odasi Hali & Dumansiz Yag Kandili
+                SpawnFixtureInternal(InteriorFixtureKind.WovenRugAndHideMat, ToW(new Vector3(-1.12f, secondFloorY + 0.01f, -0.95f)), yawDeg + 90f, sharedMat, hasChimney: false);
+                SpawnFixtureInternal(InteriorFixtureKind.OilTallowLamp, ToW(new Vector3(-0.30f, secondFloorY + 0.64f, -1.68f)), yawDeg, sharedMat, hasChimney: false);
+
+                // Disari: Yagmur olugu altinda Su Ficisi & Mekanik Yel Degirmeni Hizari
+                var brl = SpawnFixtureInternal(InteriorFixtureKind.RainWaterBarrel, ToW(new Vector3(-2.45f, 0.02f, -2.92f)), yawDeg, sharedMat, hasChimney: false);
+                brl.DrynessOrFill01 = 0.65f;
+                SpawnFixtureInternal(InteriorFixtureKind.MechanicalSawmill, ToW(new Vector3(5.05f, 0.02f, -1.75f)), yawDeg, sharedMat, hasChimney: false);
+            }
+
             RecomputeThermalState(rigidTimberBridge);
         }
 
@@ -671,14 +798,99 @@ namespace Stratocraft.Character
             Stage1HolsterAndBackpackController holster,
             Stage1MatterCrystalAndMiningController miningCtrl,
             out string feedback,
-            Stage1RigidTimberBridge? rigidTimberBridge = null)
+            Stage1RigidTimberBridge? rigidTimberBridge = null,
+            float nearbyWindmillOmega = 0f,
+            bool isRaining = false)
         {
             feedback = string.Empty;
+            VisualInventorySlot held = holster.InventoryUi.GetActiveHotbarSlot();
+
+            // 0.75) Istasyon onceligi: oyuncu Bicki Sehpasi, Harc Teknesi, Mekanik Hizar, Somine, Fici vb. dibindeyken [E] duvar sivaya kacirilmaz!
+            int stationIdx = FindNearestFixture(playerPos, 2.25f);
+            bool prioritizeStation = stationIdx >= 0 &&
+                _fixtures[stationIdx].Kind is InteriorFixtureKind.SawhorseBench
+                    or InteriorFixtureKind.MortarMixingTrough
+                    or InteriorFixtureKind.MechanicalSawmill
+                    or InteriorFixtureKind.RainWaterBarrel
+                    or InteriorFixtureKind.FirewoodDryingRack
+                    or InteriorFixtureKind.HearthPotAndDryingPole
+                    or InteriorFixtureKind.RootCellarTrapdoor
+                    or InteriorFixtureKind.HingedDoor
+                    or InteriorFixtureKind.WindowShutter
+                    or InteriorFixtureKind.StoneFireplaceWithChimney;
+
+            // 0.85) Yontem A/B — Samanli Kil Ic Sivasi (CobMudBall / ToolTrowel) & Kirec Badana (SlakedLimePaste / QuicklimePowder)
+            if (!prioritizeStation && !shiftHeld && !held.IsEmpty && rigidTimberBridge != null)
+            {
+                if (held.Kind == InventoryItemKind.CobMudBall || held.Kind == InventoryItemKind.ToolTrowel)
+                {
+                    int haveCob = holster.InventoryUi.CountItemInInventory(InventoryItemKind.CobMudBall, 0, ignoreSubId: true);
+                    int haveClay = holster.InventoryUi.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true);
+                    int haveFiber = holster.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true);
+                    if (rigidTimberBridge.TryApplyInteriorWallPlasterNear(playerPos, 5.2f, (byte)WallPlasterStage.ClayStrawPlasterWet, out _, out string cobMsg))
+                    {
+                        if (!isCreativeMode)
+                        {
+                            if (haveCob >= 1)
+                                holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.CobMudBall, 0, 1, miningCtrl, ignoreSubId: true);
+                            else if (haveClay >= 2 && haveFiber >= 2)
+                            {
+                                holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 0, 2, miningCtrl, ignoreSubId: true);
+                                holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 2, miningCtrl, ignoreSubId: true);
+                            }
+                            else
+                            {
+                                feedback = "🧱 İç duvarı sıvamak için Harç Teknesinden 1× Samanlı Kil Harcı (CobMudBall) veya 2× Kil + 2× Bitki Lifi gerekir!";
+                                return true;
+                            }
+                        }
+                        RecomputeThermalState(rigidTimberBridge, playerPos);
+                        feedback = $"{cobMsg} (Termal Yalıtım: %{_lastThermalState.SealFactor01 * 100f:0})";
+                        return true;
+                    }
+                }
+                else if (held.Kind == InventoryItemKind.SlakedLimePaste || held.Kind == InventoryItemKind.QuicklimePowder)
+                {
+                    if (rigidTimberBridge.TryApplyInteriorWallPlasterNear(playerPos, 5.2f, (byte)WallPlasterStage.LimeWashedPlaster, out _, out string limeMsg))
+                    {
+                        if (!isCreativeMode)
+                            holster.InventoryUi.TryConsumeActiveHotbarSlot(1);
+                        RecomputeThermalState(rigidTimberBridge, playerPos);
+                        feedback = $"{limeMsg} (Termal Yalıtım: %{_lastThermalState.SealFactor01 * 100f:0})";
+                        return true;
+                    }
+                }
+            }
+
+            // 0.9) Yontem 3: Yakin acik Ucgen Dal Orgu Kalkan varsa 4x Kil Topagi + 2x Bitki Lifi ile [E] Siva & Kirec Badana uygula!
+            if (!prioritizeStation && !shiftHeld && rigidTimberBridge != null && rigidTimberBridge.HasWattleGablePendingDaubNear(playerPos, 6.2f))
+            {
+                var wattleCost = Stratocraft.Physics.RigidTimber.GableRoofClosureMath.GetSurvivalCost(
+                    Stratocraft.Physics.RigidTimber.GableClosureMethod.WattleAndDaubInfill);
+                if (!isCreativeMode)
+                {
+                    int haveClay = holster.InventoryUi.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true);
+                    int haveFiber = holster.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true);
+                    if (haveClay < wattleCost.ClayLumpCount || haveFiber < wattleCost.FiberCount)
+                    {
+                        feedback = $"🧱 Üçgen Dal Örgü Kalkanı sıvamak için {wattleCost.ClayLumpCount}× Kil Topağı + {wattleCost.FiberCount}× Bitki Lifi gerekir! (Kil:{haveClay}/{wattleCost.ClayLumpCount}, Lif:{haveFiber}/{wattleCost.FiberCount})";
+                        return true;
+                    }
+                    holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 0, wattleCost.ClayLumpCount, miningCtrl, ignoreSubId: true);
+                    holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, wattleCost.FiberCount, miningCtrl, ignoreSubId: true);
+                }
+                if (rigidTimberBridge.TryApplyClayDaubToGableNear(playerPos, 6.2f, null, out string daubMsg))
+                {
+                    _chinkedWallsCount = Mathf.Min(20, _chinkedWallsCount + 6);
+                    RecomputeThermalState(rigidTimberBridge, playerPos);
+                    feedback = $"{daubMsg} | İç Isı Farkı: +{_lastThermalState.IndoorTempDeltaC:F1}°C";
+                    return true;
+                }
+            }
 
             // 1) Elde Kil veya Lif varken GERCEK 3B Chinking (derz yalitimi seridi) uygulama — yalnizca yakinda sivanmamis duvar kutugu varsa (veya 2.2m dibimizde etkilesimli somine/kapi yoksa) devreye girer!
-            VisualInventorySlot held = holster.InventoryUi.GetActiveHotbarSlot();
             int nearInteractiveFixture = FindNearestFixture(playerPos, 2.25f);
-            if (!shiftHeld && !held.IsEmpty &&
+            if (!prioritizeStation && !shiftHeld && !held.IsEmpty &&
                 (held.Kind == InventoryItemKind.ClayLump || held.Kind == InventoryItemKind.PlantFiber))
             {
                 int newlyChinked = rigidTimberBridge != null
@@ -703,6 +915,15 @@ namespace Stratocraft.Character
             {
                 case InteriorFixtureKind.HingedDoor:
                 case InteriorFixtureKind.WindowShutter:
+                    if (fx.Kind == InteriorFixtureKind.WindowShutter && !shiftHeld && !fx.HasOiledHidePane &&
+                        !held.IsEmpty && held.Kind == InventoryItemKind.RawHide)
+                    {
+                        if (!isCreativeMode) holster.InventoryUi.TryConsumeActiveHotbarSlot(1);
+                        fx.HasOiledHidePane = true;
+                        RecomputeThermalState(rigidTimberBridge, playerPos);
+                        feedback = $"📜 Pencere kasasına YAĞLI DERİ / PARŞÖMEN PERDE gerildi! Soğuk kesildi + gün ışığı girer (Yalıtım: %{_lastThermalState.SealFactor01 * 100f:0})";
+                        return true;
+                    }
                     if (shiftHeld)
                     {
                         fx.IsBoltedLocked = !fx.IsBoltedLocked;
@@ -745,11 +966,78 @@ namespace Stratocraft.Character
                     if (shiftHeld)
                     {
                         fx.SelectedRecipeIdx = (fx.SelectedRecipeIdx + 1) % TimberCabinInteriorSystem.SawhorseRecipes.Length;
+                        fx.WorkProgressStep = 0;
+                        if (fx.WorkLogGo != null) fx.WorkLogGo.SetActive(false);
                         var nextRec = TimberCabinInteriorSystem.SawhorseRecipes[fx.SelectedRecipeIdx];
-                        feedback = $"🪚 Bıçkı Sehpası Tarifi [Shift+E]: {nextRec.DisplayName} (Gerekli: {nextRec.RequiredOakLogs} Odun, {nextRec.RequiredPlanks} Kalas, {nextRec.RequiredSticks} Dal, {nextRec.RequiredFiber} Lif) | Üret: [E] | Sök: [K]";
+                        feedback = $"🪚 Bıçkı Sehpası Tarifi [Shift+E]: {nextRec.DisplayName} (Gerekli: {nextRec.RequiredOakLogs} Odun, {nextRec.RequiredPlanks} Kalas, {nextRec.RequiredSticks} Dal, {nextRec.RequiredFiber} Lif) | Üret: [E] | Çark: [V] | Sök: [K]";
                         return true;
                     }
                     var rec = TimberCabinInteriorSystem.SawhorseRecipes[fx.SelectedRecipeIdx];
+                    if (rec.Kind == TimberInteriorCraftKind.WoodPlanks4)
+                    {
+                        // 3 Kademeli Gercekci Tahta / Kalas Uretimi:
+                        // Tier 2: Yel Degirmeni (>=0.45 rad/s) | Tier 1: El Testeresi (ToolHandSaw) | Tier 0: İlkel Kama & Keser (0 Demir!)
+                        bool hasWindmill = nearbyWindmillOmega >= TimberPlankAndCabinSystems.MinWindmillSawmillOmegaRadSec;
+                        bool hasHandSaw = holster.InventoryUi.CountItemInInventory(InventoryItemKind.ToolHandSaw, 0, ignoreSubId: true) >= 1;
+                        PlankMillingTier millTier = hasWindmill
+                            ? PlankMillingTier.WindmillMechanicalSawmill
+                            : (hasHandSaw ? PlankMillingTier.FrameHandSaw : PlankMillingTier.PrimitiveRivingAndAdze);
+
+                        TimberPlankAndCabinSystems.EvaluatePlankMillingStep(
+                            millTier, fx.WorkProgressStep, nearbyWindmillOmega,
+                            out int nextStep, out int outPlanks, out int outOffcutFirewood, out int outSawdustFiber, out bool completed);
+
+                        if (fx.WorkProgressStep == 0 && !isCreativeMode)
+                        {
+                            var ui = holster.InventoryUi;
+                            int haveWood = ui.CountItemInInventory(InventoryItemKind.SplitFirewood, 0, ignoreSubId: true)
+                                         + ui.CountItemInInventory(InventoryItemKind.LogDebarked, 0, ignoreSubId: true)
+                                         + ui.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.OakWood);
+                            int haveWedge = ui.CountItemInInventory(InventoryItemKind.WoodenStake, 0, ignoreSubId: true)
+                                          + ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true);
+                            if (haveWood < 1)
+                            {
+                                feedback = "🪵 Kalas biçmek/yarmak için en az 1× Kütük / Yarma Odun gerekir!";
+                                return true;
+                            }
+                            if (millTier == PlankMillingTier.PrimitiveRivingAndAdze && haveWedge < 1)
+                            {
+                                feedback = "🪵 İlkel (0 Demir) Yarma için 1× Ahşap Kama/Dal gerekir! ([E] Kama ile lif yönünde yar -> Keserle düzelt)";
+                                return true;
+                            }
+                            ConsumeSawhorseWood(ui, 1, miningCtrl);
+                            if (millTier == PlankMillingTier.PrimitiveRivingAndAdze &&
+                                !ui.TryConsumeItemFromInventory(InventoryItemKind.WoodenStake, 0, 1, miningCtrl, ignoreSubId: true))
+                            {
+                                ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 1, miningCtrl, ignoreSubId: true);
+                            }
+                        }
+
+                        fx.WorkProgressStep = nextStep;
+                        if (fx.WorkLogGo != null) fx.WorkLogGo.SetActive(fx.WorkProgressStep > 0);
+                        if (!completed)
+                        {
+                            feedback = millTier == PlankMillingTier.FrameHandSaw
+                                ? "🪚 [Adım 1/2] Kütük tebeşir çizgisinden Çerçeve Testereyle yarıya kesildi — bitirmek için tekrar [E] bas! (4× Kalas)"
+                                : "🪓 [Adım 1/2 — İlkel Yarma] Kama çakılarak kütük lif boyunca yarıldı! Keser/Baltayla düzeltmek için tekrar [E] bas (2× Kalas + 1× Yarma)!";
+                            return true;
+                        }
+
+                        if (outPlanks > 0) holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.TimberPlank, 0, outPlanks, miningCtrl);
+                        if (outOffcutFirewood > 0) holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SplitFirewood, MaterialIdCatalog.OakWood, outOffcutFirewood, miningCtrl);
+                        if (outSawdustFiber > 0) holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.PlantFiber, 0, outSawdustFiber, miningCtrl);
+
+                        feedback = millTier switch
+                        {
+                            PlankMillingTier.WindmillMechanicalSawmill =>
+                                $"🌬️ [Tier 2 Yel Değirmenli Hızar] Mekanik hızar tek hamlede +{outPlanks}× Düz Kalas + {outOffcutFirewood}× Yan Odun kesti!",
+                            PlankMillingTier.FrameHandSaw =>
+                                $"🪚 [Tier 1 Çerçeve Testere] İnce biçim tamam: +{outPlanks}× Düz Kalas + {outSawdustFiber}× Talaş Lifi!",
+                            _ =>
+                                $"🪓 [Tier 0 İlkel Kama & Keser] Yarma + düzeltme tamamlandı: +{outPlanks}× El Yontması Kalas + {outOffcutFirewood}× Yonga Odun!"
+                        };
+                        return true;
+                    }
                     if (!isCreativeMode)
                     {
                         var ui = holster.InventoryUi;
@@ -809,6 +1097,50 @@ namespace Stratocraft.Character
                             holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.RopeAndPulley, 0, 1, miningCtrl);
                             feedback = "⚙️ Bıçkı Sehpasında üretildi: +1x Halat & Ahşap Makara Çarkı!";
                             break;
+                        case TimberInteriorCraftKind.WeaponRack:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 6, 1, miningCtrl);
+                            feedback = "🪝 Bıçkı Sehpasında üretildi: +1x Duvar Alet / Silah Askısı Kiti!";
+                            break;
+                        case TimberInteriorCraftKind.MortarMixingTrough:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 7, 1, miningCtrl);
+                            feedback = "🥣 Bıçkı Sehpasında üretildi: +1x Ahşap Harç Teknesi Kiti!";
+                            break;
+                        case TimberInteriorCraftKind.FirewoodDryingRack:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 8, 1, miningCtrl);
+                            feedback = "🪵 Bıçkı Sehpasında üretildi: +1x Şömine Yanı Odun Kurutma Rafı Kiti!";
+                            break;
+                        case TimberInteriorCraftKind.HearthPotAndDryingPole:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 9, 1, miningCtrl);
+                            feedback = "🍲 Bıçkı Sehpasında üretildi: +1x Ocak Kazanı & Kurutma Sırığı Kiti!";
+                            break;
+                        case TimberInteriorCraftKind.RainWaterBarrel:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 10, 1, miningCtrl);
+                            feedback = "🛢️ Bıçkı Sehpasında üretildi: +1x Yağmur Suyu Fıçısı Kiti!";
+                            break;
+                        case TimberInteriorCraftKind.PantryShelfAndJars:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 11, 1, miningCtrl);
+                            feedback = "🏺 Bıçkı Sehpasında üretildi: +1x Kiler Rafı & Toprak Küp Kiti!";
+                            break;
+                        case TimberInteriorCraftKind.WovenRugAndHideMat:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 12, 1, miningCtrl);
+                            feedback = "🧶 Bıçkı Sehpasında üretildi: +1x Hasır / Post Zemin Halısı Kiti!";
+                            break;
+                        case TimberInteriorCraftKind.RootCellarTrapdoor:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 13, 1, miningCtrl);
+                            feedback = "🕳️ Bıçkı Sehpasında üretildi: +1x Zemin Altı Kiler Kapağı Kiti!";
+                            break;
+                        case TimberInteriorCraftKind.OilTallowLamp:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 14, 1, miningCtrl);
+                            feedback = "🪔 Bıçkı Sehpasında üretildi: +1x Dumansız Yağ Kandili Kiti!";
+                            break;
+                        case TimberInteriorCraftKind.StairRailingSegment:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 15, 1, miningCtrl);
+                            feedback = "🪜 Bıçkı Sehpasında üretildi: +1x Merdiven Korkuluğu Kiti!";
+                            break;
+                        case TimberInteriorCraftKind.MechanicalSawmill:
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 16, 1, miningCtrl);
+                            feedback = "⚙️ Bıçkı Sehpasında üretildi: +1x Yel Değirmenli Mekanik Hızar Kiti!";
+                            break;
                         default:
                             holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 0, 1, miningCtrl);
                             feedback = $"🪚 Bıçkı Sehpasında üretildi: +1x {rec.DisplayName} Kiti!";
@@ -829,6 +1161,155 @@ namespace Stratocraft.Character
                     feedback = fx.IsOpenOrLit ? "🔥 Duvar meşalesi yakıldı!" : "💨 Duvar meşalesi söndürüldü.";
                     return true;
 
+                case InteriorFixtureKind.MortarMixingTrough:
+                {
+                    if (shiftHeld)
+                    {
+                        if (!isCreativeMode)
+                        {
+                            int haveQ = holster.InventoryUi.CountItemInInventory(InventoryItemKind.QuicklimePowder, 0, ignoreSubId: true)
+                                      + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LimestoneChunk, 0, ignoreSubId: true);
+                            if (haveQ < 1)
+                            {
+                                feedback = "🪣 Kireç Badana harcı için en az 1× Sönmemiş Kireç/Kireçtaşı gerekir!";
+                                return true;
+                            }
+                            if (!holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.QuicklimePowder, 0, 1, miningCtrl, ignoreSubId: true))
+                                holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.LimestoneChunk, 0, 1, miningCtrl, ignoreSubId: true);
+                        }
+                        holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SlakedLimePaste, 0, 2, miningCtrl);
+                        feedback = "🪣 Harç Teknesinde hazırlandı: +2× Sönmüş Kireç Badana! (Duvar yanında [E] ile beyazlat)";
+                        return true;
+                    }
+                    if (!isCreativeMode)
+                    {
+                        int haveClay = holster.InventoryUi.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true)
+                                     + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LooseDirtClod, 0, ignoreSubId: true);
+                        int haveFib = holster.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true)
+                                    + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LeafPile, 0, ignoreSubId: true);
+                        if (haveClay < 2 || haveFib < 2)
+                        {
+                            feedback = $"🥣 Samanlı Kil Sıva Harcı için 2× Kil/Toprak ({haveClay}/2) + 2× Bitki Lifi/Yaprak ({haveFib}/2) gerekir! (Kireç için [Shift+E])";
+                            return true;
+                        }
+                        if (!holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 0, 2, miningCtrl, ignoreSubId: true))
+                            holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.LooseDirtClod, 0, 2, miningCtrl, ignoreSubId: true);
+                        if (!holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 2, miningCtrl, ignoreSubId: true))
+                            holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.LeafPile, 0, 2, miningCtrl, ignoreSubId: true);
+                    }
+                    holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.CobMudBall, 0, 3, miningCtrl);
+                    feedback = "🥣 Harç Teknesinde yoğruldu: +3× Samanlı Kil Harcı (CobMudBall)! İç duvara tutup [E] sıva vur ([Shift+E]: Kireç Badana).";
+                    return true;
+                }
+
+                case InteriorFixtureKind.FirewoodDryingRack:
+                {
+                    if (TryGetFirstFireplace(out var fpRef) && fpRef != null && fpRef.IsOpenOrLit && fx.DrynessOrFill01 >= 0.40f)
+                    {
+                        feedback = $"🪵 Şömine Yanı Odun Kurutma Rafı (Kuruluk: %{fx.DrynessOrFill01 * 100f:0}) — Kuru yakacak sayesinde şömine dumanı az, ısısı yüksek!";
+                    }
+                    else
+                    {
+                        fx.DrynessOrFill01 = Mathf.Clamp01(fx.DrynessOrFill01 + 0.15f);
+                        feedback = $"🪵 Odunlar havalandırılıp rafa dizildi (Kuruluk: %{fx.DrynessOrFill01 * 100f:0} | Şömine yanınca hızla kurur).";
+                    }
+                    return true;
+                }
+
+                case InteriorFixtureKind.HearthPotAndDryingPole:
+                {
+                    int rawMeat = holster.InventoryUi.CountItemInInventory(InventoryItemKind.FoodRawMeat, 0, ignoreSubId: true);
+                    if (rawMeat >= 1 || isCreativeMode)
+                    {
+                        if (!isCreativeMode)
+                            holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.FoodRawMeat, 0, 1, miningCtrl, ignoreSubId: true);
+                        holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.FoodCookedMeat, 0, 1, miningCtrl);
+                        feedback = $"🍲 Ocak Kazanı & Kurutma Sırığında pişirildi/tütsülendi: +1× Pişmiş Et (İlerleme: %{fx.DrynessOrFill01 * 100f:0})!";
+                    }
+                    else
+                    {
+                        feedback = $"🍲 Ocak Kazanı & Sırık (Kurutma: %{fx.DrynessOrFill01 * 100f:0}) — Çantada Çiğ Et varsa [E] ile tütsüleyip pişirebilirsin.";
+                    }
+                    return true;
+                }
+
+                case InteriorFixtureKind.RainWaterBarrel:
+                {
+                    if (isRaining) fx.DrynessOrFill01 = Mathf.Clamp01(fx.DrynessOrFill01 + 0.25f);
+                    if (fx.DrynessOrFill01 >= 0.25f || isCreativeMode)
+                    {
+                        fx.DrynessOrFill01 = Mathf.Max(0f, fx.DrynessOrFill01 - 0.25f);
+                        holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.FoodCleanWater, 0, 1, miningCtrl);
+                        feedback = $"🛢️ Yağmur Fıçısından +1× Temiz Su alındı! (Doluluk: %{fx.DrynessOrFill01 * 100f:0})";
+                    }
+                    else
+                    {
+                        feedback = $"🛢️ Yağmur Fıçısı boş sayılır (Doluluk: %{fx.DrynessOrFill01 * 100f:0}) — Saçak yağmur oluğundan yağmurda dolar.";
+                    }
+                    return true;
+                }
+
+                case InteriorFixtureKind.PantryShelfAndJars:
+                    feedback = "🏺 Kiler Rafı & Toprak Küpler: Kuru tahıl ve et saklamak için hazır (Altındaki Kiler Kapağı bozulmayı %70 yavaşlatır!).";
+                    return true;
+
+                case InteriorFixtureKind.WallToolAndWeaponRack:
+                    feedback = "🪝 Duvar Alet & Silah Askısı: Balta, Kazma, Keser ve El Testeresi gibi şantiye aletlerini asma noktası ([K] Sök).";
+                    return true;
+
+                case InteriorFixtureKind.WovenRugAndHideMat:
+                    feedback = "🧶 Hasır & Post Zemin Halısı: Ayak altındaki zemin soğuğunu keser ve ısı yalıtımını artırır.";
+                    return true;
+
+                case InteriorFixtureKind.RootCellarTrapdoor:
+                {
+                    fx.IsOpenOrLit = !fx.IsOpenOrLit;
+                    if (fx.PivotTr != null)
+                        fx.PivotTr.localRotation = Quaternion.Euler(fx.IsOpenOrLit ? -85f : 0f, 0f, 0f);
+                    float spoilMult = TimberPlankAndCabinSystems.ComputeRootCellarSpoilMultiplier(true);
+                    feedback = fx.IsOpenOrLit
+                        ? $"🕳️ Yeraltı Kiler Kapağı açıldı! (Serin mahzen yiyecek bozulma hızı: {spoilMult:0.0}×)"
+                        : "🕳️ Yeraltı Kiler Kapağı kapatıldı (Üzerinde yürünebilir).";
+                    return true;
+                }
+
+                case InteriorFixtureKind.OilTallowLamp:
+                    fx.IsOpenOrLit = !fx.IsOpenOrLit;
+                    if (fx.PointLight != null) fx.PointLight.enabled = fx.IsOpenOrLit;
+                    feedback = fx.IsOpenOrLit
+                        ? "🪔 Dumansız İç Mekan Yağ Kandili yakıldı! (Oda dumanı üretmeden temiz ışık verir)"
+                        : "🪔 Yağ Kandili söndürüldü.";
+                    return true;
+
+                case InteriorFixtureKind.StairRailingSegment:
+                    feedback = "🪜 Merdiven Güvenlik Korkuluğu — 2. kat düşmelerini önler ([K] Sök).";
+                    return true;
+
+                case InteriorFixtureKind.MechanicalSawmill:
+                {
+                    if (!isCreativeMode && nearbyWindmillOmega < TimberPlankAndCabinSystems.MinWindmillSawmillOmegaRadSec)
+                    {
+                        feedback = $"🌬️ Mekanik Hızar için yakında dönen bir Yel Değirmeni gerekir! (Şu anki hız: {nearbyWindmillOmega:F2} rad/s < {TimberPlankAndCabinSystems.MinWindmillSawmillOmegaRadSec:F2})";
+                        return true;
+                    }
+                    if (!isCreativeMode)
+                    {
+                        int haveWood = holster.InventoryUi.CountItemInInventory(InventoryItemKind.SplitFirewood, 0, ignoreSubId: true)
+                                     + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LogDebarked, 0, ignoreSubId: true)
+                                     + holster.InventoryUi.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.OakWood);
+                        if (haveWood < 1)
+                        {
+                            feedback = "⚙️ Mekanik Hızarda biçmek için en az 1× Kütük / Yarma Odun gerekir!";
+                            return true;
+                        }
+                        ConsumeSawhorseWood(holster.InventoryUi, 1, miningCtrl);
+                    }
+                    holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.TimberPlank, 0, 6, miningCtrl);
+                    holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SplitFirewood, MaterialIdCatalog.OakWood, 1, miningCtrl);
+                    feedback = "⚙️ Yel Değirmenli Mekanik Hızar tek geçişte +6× Düz Uzun Kalas + 1× Yan Odun üretti!";
+                    return true;
+                }
+
                 default:
                     return false;
             }
@@ -843,8 +1324,9 @@ namespace Stratocraft.Character
 
         private void RecomputeThermalState(Stage1RigidTimberBridge? rigidTimberBridge = null, Vector3 refPos = default)
         {
-            int openings = 0, closed = 0;
+            int openings = 0, closed = 0, oiledPanes = 0, rugs = 0;
             bool litFire = false, hasChimney = false;
+            float firewoodDry = 0f;
             for (int i = 0; i < _fixtures.Count; i++)
             {
                 var f = _fixtures[i];
@@ -852,17 +1334,29 @@ namespace Stratocraft.Character
                 {
                     openings++;
                     if (!f.IsOpenOrLit) closed++;
+                    if (f.HasOiledHidePane) oiledPanes++;
                 }
                 else if (f.Kind == InteriorFixtureKind.StoneFireplaceWithChimney)
                 {
                     if (f.IsOpenOrLit) litFire = true;
                     if (f.HasChimney) hasChimney = true;
                 }
+                else if (f.Kind == InteriorFixtureKind.WovenRugAndHideMat)
+                {
+                    rugs++;
+                }
+                else if (f.Kind == InteriorFixtureKind.FirewoodDryingRack)
+                {
+                    if (f.DrynessOrFill01 > firewoodDry) firewoodDry = f.DrynessOrFill01;
+                }
             }
 
             int totalLogs = 20;
             int chinkedLogs = _chinkedWallsCount;
             bool hasRoof = true;
+            float plasteredRatio01 = 0f;
+            float limewashRatio01 = 0f;
+            float atticInsulation01 = 0f;
 
             if (rigidTimberBridge != null && rigidTimberBridge.ActivePieceCount > 0)
             {
@@ -873,6 +1367,13 @@ namespace Stratocraft.Character
                     totalLogs = Mathf.Max(12, realWalls);
                     chinkedLogs = enclosedDirs >= 4 ? Mathf.Max(realChinked, _chinkedWallsCount) : realChinked;
                     hasRoof = realRoof && enclosedDirs >= 4;
+                }
+                rigidTimberBridge.GetInteriorPlasterCoverageNear(samplePos, 9.0f, out int pTotal, out int pPlast, out int pLime, out atticInsulation01);
+                if (pTotal > 0)
+                {
+                    plasteredRatio01 = Mathf.Clamp01((float)pPlast / pTotal);
+                    limewashRatio01 = Mathf.Clamp01((float)pLime / pTotal);
+                    chinkedLogs = Mathf.Max(chinkedLogs, pPlast);
                 }
             }
 
@@ -887,6 +1388,14 @@ namespace Stratocraft.Character
                 HasRoofChimneyFlue = hasChimney ? (byte)1 : (byte)0
             };
             TimberCabinInteriorSystem.EvaluateCabinThermalAndSmoke(ref _lastThermalState);
+            float rugAndHide01 = Mathf.Clamp01(rugs * 0.35f + oiledPanes * 0.15f);
+            TimberPlankAndCabinSystems.ComputeEnhancedCabinThermal(
+                ref _lastThermalState,
+                plasteredRatio01,
+                limewashRatio01,
+                atticInsulation01,
+                rugAndHide01,
+                firewoodDry);
         }
 
         private int FindNearestFixture(Vector3 pos, float maxDist)
@@ -940,10 +1449,12 @@ namespace Stratocraft.Character
             fx.RootGo = root;
 
             GameObject visualTarget = root;
-            if (kind == InteriorFixtureKind.HingedDoor || kind == InteriorFixtureKind.WindowShutter)
+            if (kind == InteriorFixtureKind.HingedDoor || kind == InteriorFixtureKind.WindowShutter || kind == InteriorFixtureKind.RootCellarTrapdoor)
             {
                 GameObject pivot = new GameObject("HingePivot");
                 pivot.transform.SetParent(root.transform, false);
+                if (kind == InteriorFixtureKind.RootCellarTrapdoor)
+                    pivot.transform.localPosition = new Vector3(0f, 0.04f, -0.52f);
                 fx.PivotTr = pivot.transform;
                 visualTarget = pivot;
             }
@@ -1043,6 +1554,20 @@ namespace Stratocraft.Character
                     EmitBox(_meshScratch, new Vector3(-1.05f, 0.78f, -0.26f), new Vector3(1.05f, 0.94f, 0.26f), MaterialIdCatalog.WoodPlank);
                     EmitBox(_meshScratch, new Vector3(-0.88f, 0f, -0.24f), new Vector3(-0.72f, 0.80f, 0.24f), MaterialIdCatalog.OakWood);
                     EmitBox(_meshScratch, new Vector3( 0.72f, 0f, -0.24f), new Vector3( 0.88f, 0.80f, 0.24f), MaterialIdCatalog.OakWood);
+
+                    // Tezgah ustunde yarilan/kesilen kutuk + cakili ahşap kama (Adim 1/2 sirasinda gorunur!)
+                    _auxMeshScratch.Clear();
+                    EmitBox(_auxMeshScratch, new Vector3(-0.82f, 0.94f, -0.14f), new Vector3(0.82f, 1.14f, 0.14f), MaterialIdCatalog.OakWood);
+                    EmitBox(_auxMeshScratch, new Vector3(-0.78f, 1.04f, -0.02f), new Vector3(0.78f, 1.15f, 0.02f), MaterialIdCatalog.Basalt);
+                    EmitBox(_auxMeshScratch, new Vector3(-0.08f, 1.12f, -0.05f), new Vector3(0.08f, 1.32f, 0.05f), MaterialIdCatalog.WoodPlank);
+                    GameObject workLogGo = new GameObject("SawhorseWorkLog");
+                    workLogGo.transform.SetParent(root.transform, false);
+                    workLogGo.AddComponent<MeshFilter>().sharedMesh =
+                        HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, $"Mesh_SawhorseWorkLog_{fx.Id}");
+                    MeshRenderer wlmr = workLogGo.AddComponent<MeshRenderer>();
+                    if (sharedMat != null) wlmr.sharedMaterial = sharedMat;
+                    workLogGo.SetActive(false);
+                    fx.WorkLogGo = workLogGo;
                     break;
                 case InteriorFixtureKind.WoodBed:
                     EmitBox(_meshScratch, new Vector3(-0.55f, 0f, -1.05f), new Vector3(0.55f, 0.42f, 1.05f), MaterialIdCatalog.TreatedTimberBeam);
@@ -1076,6 +1601,91 @@ namespace Stratocraft.Character
                     tl.enabled = true;
                     fx.PointLight = tl;
                     fx.IsOpenOrLit = true;
+                    break;
+                case InteriorFixtureKind.MortarMixingTrough:
+                    EmitBox(_meshScratch, new Vector3(-0.75f, 0.16f, -0.40f), new Vector3(0.75f, 0.24f, 0.40f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(_meshScratch, new Vector3(-0.75f, 0.24f, -0.40f), new Vector3(0.75f, 0.56f, -0.32f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.75f, 0.24f,  0.32f), new Vector3(0.75f, 0.56f,  0.40f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.75f, 0.24f, -0.32f), new Vector3(-0.67f, 0.56f, 0.32f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3( 0.67f, 0.24f, -0.32f), new Vector3( 0.75f, 0.56f, 0.32f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.64f, 0.24f, -0.30f), new Vector3( 0.64f, 0.44f, 0.30f), MaterialIdCatalog.Clay);
+                    break;
+                case InteriorFixtureKind.FirewoodDryingRack:
+                    EmitBox(_meshScratch, new Vector3(-0.52f, 0f, -0.22f), new Vector3(-0.44f, 0.88f, 0.22f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3( 0.44f, 0f, -0.22f), new Vector3( 0.52f, 0.88f, 0.22f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.50f, 0.12f, -0.20f), new Vector3(0.50f, 0.20f, 0.20f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_meshScratch, new Vector3(-0.42f, 0.22f, -0.18f), new Vector3(0.42f, 0.66f, 0.18f), MaterialIdCatalog.ChinkedLogBlock);
+                    break;
+                case InteriorFixtureKind.HearthPotAndDryingPole:
+                    EmitBox(_meshScratch, new Vector3(-0.44f, 0f, -0.05f), new Vector3(-0.38f, 1.15f, 0.05f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3( 0.38f, 0f, -0.05f), new Vector3( 0.44f, 1.15f, 0.05f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.44f, 1.08f, -0.04f), new Vector3(0.44f, 1.16f, 0.04f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_meshScratch, new Vector3(-0.18f, 0.42f, -0.18f), new Vector3(0.18f, 0.72f, 0.18f), MaterialIdCatalog.Basalt);
+                    EmitBox(_meshScratch, new Vector3( 0.22f, 0.76f, -0.06f), new Vector3(0.32f, 1.06f, 0.06f), MaterialIdCatalog.StrawChinkingBundle);
+                    break;
+                case InteriorFixtureKind.RainWaterBarrel:
+                    EmitBox(_meshScratch, new Vector3(-0.34f, 0f, -0.34f), new Vector3(0.34f, 0.86f, 0.34f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.36f, 0.18f, -0.36f), new Vector3(0.36f, 0.24f, 0.36f), MaterialIdCatalog.Basalt);
+                    EmitBox(_meshScratch, new Vector3(-0.36f, 0.62f, -0.36f), new Vector3(0.36f, 0.68f, 0.36f), MaterialIdCatalog.Basalt);
+                    EmitBox(_meshScratch, new Vector3(-0.28f, 0.72f, -0.28f), new Vector3(0.28f, 0.78f, 0.28f), MaterialIdCatalog.LeadedGlassPane);
+                    break;
+                case InteriorFixtureKind.PantryShelfAndJars:
+                    EmitBox(_meshScratch, new Vector3(-0.64f, 0f, -0.22f), new Vector3(-0.56f, 1.40f, 0.22f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3( 0.56f, 0f, -0.22f), new Vector3( 0.64f, 1.40f, 0.22f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.62f, 0.45f, -0.22f), new Vector3(0.62f, 0.52f, 0.22f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(_meshScratch, new Vector3(-0.62f, 0.96f, -0.22f), new Vector3(0.62f, 1.03f, 0.22f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(_meshScratch, new Vector3(-0.40f, 0.52f, -0.14f), new Vector3(-0.14f, 0.82f, 0.14f), MaterialIdCatalog.AdobeBrickBlock);
+                    EmitBox(_meshScratch, new Vector3( 0.12f, 0.52f, -0.14f), new Vector3( 0.40f, 0.84f, 0.14f), MaterialIdCatalog.Clay);
+                    EmitBox(_meshScratch, new Vector3(-0.32f, 1.03f, -0.14f), new Vector3( 0.30f, 1.32f, 0.14f), MaterialIdCatalog.StrawChinkingBundle);
+                    break;
+                case InteriorFixtureKind.WallToolAndWeaponRack:
+                    EmitBox(_meshScratch, new Vector3(-0.58f, -0.28f, -0.05f), new Vector3(0.58f, 0.28f, 0.05f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_meshScratch, new Vector3(-0.42f, -0.34f, 0.05f), new Vector3(-0.34f, 0.24f, 0.11f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.04f, -0.34f, 0.05f), new Vector3( 0.04f, 0.24f, 0.11f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3( 0.34f, -0.34f, 0.05f), new Vector3( 0.42f, 0.24f, 0.11f), MaterialIdCatalog.Basalt);
+                    break;
+                case InteriorFixtureKind.WovenRugAndHideMat:
+                    EmitBox(_meshScratch, new Vector3(-0.92f, 0f, -0.62f), new Vector3(0.92f, 0.03f, 0.62f), MaterialIdCatalog.StrawChinkingBundle);
+                    EmitBox(_meshScratch, new Vector3(-0.74f, 0.015f, -0.46f), new Vector3(0.74f, 0.045f, 0.46f), MaterialIdCatalog.TacticalCloth);
+                    break;
+                case InteriorFixtureKind.RootCellarTrapdoor:
+                    _auxMeshScratch.Clear();
+                    EmitBox(_auxMeshScratch, new Vector3(-0.58f, -0.02f, -0.58f), new Vector3(0.58f, 0.04f, 0.58f), MaterialIdCatalog.OakWood);
+                    EmitBox(_auxMeshScratch, new Vector3(-0.46f, -0.45f, -0.46f), new Vector3(0.46f, 0.00f, 0.46f), MaterialIdCatalog.Basalt);
+                    Mesh trapFrameMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, $"Mesh_Int_TrapFrame_{id}");
+                    root.AddComponent<MeshFilter>().sharedMesh = trapFrameMesh;
+                    MeshRenderer tfmr = root.AddComponent<MeshRenderer>();
+                    if (sharedMat != null) tfmr.sharedMaterial = sharedMat;
+                    EmitBox(_meshScratch, new Vector3(-0.50f, 0f, 0f), new Vector3(0.50f, 0.07f, 1.04f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(_meshScratch, new Vector3(-0.18f, 0.07f, 0.80f), new Vector3(0.18f, 0.11f, 0.94f), MaterialIdCatalog.Basalt);
+                    break;
+                case InteriorFixtureKind.OilTallowLamp:
+                    EmitBox(_meshScratch, new Vector3(-0.12f, 0f, -0.12f), new Vector3(0.12f, 0.12f, 0.12f), MaterialIdCatalog.CutAshlarStone);
+                    EmitBox(_meshScratch, new Vector3(-0.04f, 0.12f, -0.04f), new Vector3(0.04f, 0.24f, 0.04f), MaterialIdCatalog.StrawChinkingBundle);
+                    GameObject lampGo = new GameObject("LampLight");
+                    lampGo.transform.SetParent(root.transform, false);
+                    lampGo.transform.localPosition = new Vector3(0f, 0.30f, 0f);
+                    Light ll = lampGo.AddComponent<Light>();
+                    ll.type = LightType.Point;
+                    ll.color = new Color(1.0f, 0.82f, 0.48f);
+                    ll.intensity = 1.85f;
+                    ll.range = 8.0f;
+                    ll.enabled = true;
+                    fx.PointLight = ll;
+                    fx.IsOpenOrLit = true;
+                    break;
+                case InteriorFixtureKind.StairRailingSegment:
+                    EmitBox(_meshScratch, new Vector3(-0.06f, 0f, -0.82f), new Vector3(0.06f, 0.96f, -0.70f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.06f, 0f,  0.70f), new Vector3(0.06f, 0.96f,  0.82f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.07f, 0.90f, -0.85f), new Vector3(0.07f, 1.00f, 0.85f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_meshScratch, new Vector3(-0.04f, 0.50f, -0.82f), new Vector3(0.04f, 0.58f, 0.82f), MaterialIdCatalog.WoodPlank);
+                    break;
+                case InteriorFixtureKind.MechanicalSawmill:
+                    EmitBox(_meshScratch, new Vector3(-1.12f, 0f, -0.45f), new Vector3(-0.92f, 0.92f, 0.45f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3( 0.92f, 0f, -0.45f), new Vector3( 1.12f, 0.92f, 0.45f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-1.12f, 0.72f, -0.45f), new Vector3(1.12f, 0.86f, 0.45f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(_meshScratch, new Vector3(-0.18f, 0.45f, -0.48f), new Vector3(0.18f, 1.14f, -0.40f), MaterialIdCatalog.IronTieBeamBlock);
+                    EmitBox(_meshScratch, new Vector3(-0.03f, 0.65f, -0.36f), new Vector3(0.03f, 1.24f,  0.36f), MaterialIdCatalog.IronGrating);
                     break;
             }
 
@@ -1209,20 +1819,46 @@ namespace Stratocraft.Character
 
                 case InteriorFixtureKind.WallTorchSconce:
                 default:
+                {
+                    byte kitSub = GetKitSubIdForFixture(kind);
+                    if (kitSub != 0 && TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, kitSub, out placedSubId))
+                        return true;
                     if (TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 0, out placedSubId))
                         return true;
-                    int sticks = ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true)
-                               + ui.CountItemInInventory(InventoryItemKind.SplitFirewood, 0, ignoreSubId: true);
-                    int fibers = ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true);
-                    if (sticks >= 1 && fibers >= 1)
+
+                    if (kind == InteriorFixtureKind.WallTorchSconce || kind == InteriorFixtureKind.OilTallowLamp)
                     {
-                        if (!ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 1, ignoreSubId: true))
-                            ui.TryConsumeItemFromInventory(InventoryItemKind.SplitFirewood, 0, 1, ignoreSubId: true);
-                        ui.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 1, ignoreSubId: true);
+                        int sticks = ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true)
+                                   + ui.CountItemInInventory(InventoryItemKind.SplitFirewood, 0, ignoreSubId: true);
+                        int fibers = ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true);
+                        if (sticks >= 1 && fibers >= 1)
+                        {
+                            if (!ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 1, ignoreSubId: true))
+                                ui.TryConsumeItemFromInventory(InventoryItemKind.SplitFirewood, 0, 1, ignoreSubId: true);
+                            ui.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 1, ignoreSubId: true);
+                            return true;
+                        }
+                        missing = $"🕯️ Işık/Kandil için en az 1x Dal ({sticks}/1) + 1x Bitki Lifi ({fibers}/1) gerekir!";
+                        return false;
+                    }
+
+                    int havePlanks = ui.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true);
+                    int haveSticks = ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true);
+                    int haveFib = ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true);
+                    if (kind == InteriorFixtureKind.WovenRugAndHideMat && haveFib >= 6)
+                    {
+                        ui.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 6, ignoreSubId: true);
                         return true;
                     }
-                    missing = $"🕯️ Duvar Meşalesi için en az 1x Dal ({sticks}/1) + 1x Bitki Lifi ({fibers}/1) gerekir!";
+                    if (havePlanks >= 2 && haveSticks >= 2)
+                    {
+                        ui.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 2, ignoreSubId: true);
+                        ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 2, ignoreSubId: true);
+                        return true;
+                    }
+                    missing = $"🪚 {kind} için Bıçkı Sehpasında ilgili kiti veya 2× Kalas ({havePlanks}/2) + 2× Dal ({haveSticks}/2) gerekir!";
                     return false;
+                }
             }
         }
 
@@ -1236,10 +1872,37 @@ namespace Stratocraft.Character
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
             Vector3 windVelocity,
             Material? sharedMat,
-            out string? hazardAlert)
+            out string? hazardAlert,
+            bool isRaining = false)
         {
             hazardAlert = null;
             float safeDt = Mathf.Clamp(dt, 0f, 0.25f);
+            bool anyLitFireplace = false;
+            for (int f = 0; f < _fixtures.Count; f++)
+            {
+                if (_fixtures[f].Kind == InteriorFixtureKind.StoneFireplaceWithChimney && _fixtures[f].IsOpenOrLit)
+                {
+                    anyLitFireplace = true;
+                    break;
+                }
+            }
+
+            if (rigidTimberBridge != null && safeDt > 0f)
+            {
+                int cured = rigidTimberBridge.StepWallPlasterCuring(safeDt, anyLitFireplace);
+                if (cured > 0) RecomputeThermalState(rigidTimberBridge);
+            }
+
+            for (int f = 0; f < _fixtures.Count; f++)
+            {
+                var fxItem = _fixtures[f];
+                if (fxItem.Kind == InteriorFixtureKind.FirewoodDryingRack)
+                    fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepFirewoodDrying(fxItem.DrynessOrFill01, anyLitFireplace, safeDt);
+                else if (fxItem.Kind == InteriorFixtureKind.RainWaterBarrel)
+                    fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepRainBarrelFill(fxItem.DrynessOrFill01, isRaining, rigidTimberBridge != null, safeDt);
+                else if (fxItem.Kind == InteriorFixtureKind.HearthPotAndDryingPole)
+                    fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepHearthDryingPole(fxItem.DrynessOrFill01, anyLitFireplace, safeDt);
+            }
 
             for (int i = 0; i < _fixtures.Count; i++)
             {
@@ -1436,6 +2099,168 @@ namespace Stratocraft.Character
             slot.Go.transform.position = startPos;
             slot.Go.transform.localScale = Vector3.one * (baseScale * 0.65f);
             slot.Go.SetActive(true);
+        }
+
+        public bool TryBuildCrosshairOrProximityPrompt(
+            Vector3 playerPos,
+            Vector3 camPos,
+            Vector3 camFwd,
+            Stage1HolsterAndBackpackController holster,
+            float nearbyWindmillOmega,
+            out string titleLine,
+            out string detailLine,
+            out string controlsLine)
+        {
+            titleLine = string.Empty;
+            detailLine = string.Empty;
+            controlsLine = string.Empty;
+
+            int chosenIdx = -1;
+            float bestRayScore = float.MaxValue;
+            Vector3 fwd = camFwd.sqrMagnitude > 0.001f ? camFwd.normalized : Vector3.forward;
+
+            for (int i = 0; i < _fixtures.Count; i++)
+            {
+                Vector3 center = _fixtures[i].Position + Vector3.up * 0.65f;
+                Vector3 toFx = center - camPos;
+                float distCam = toFx.magnitude;
+                if (distCam <= 3.85f && distCam > 0.10f)
+                {
+                    float dot = Vector3.Dot(toFx / distCam, fwd);
+                    if (dot >= 0.84f)
+                    {
+                        float score = distCam * (1.25f - dot);
+                        if (score < bestRayScore)
+                        {
+                            bestRayScore = score;
+                            chosenIdx = i;
+                        }
+                    }
+                }
+            }
+
+            if (chosenIdx < 0)
+            {
+                chosenIdx = FindNearestFixture(playerPos, 2.75f);
+            }
+            if (chosenIdx < 0) return false;
+
+            InteriorFixture fx = _fixtures[chosenIdx];
+            var ui = holster.InventoryUi;
+
+            switch (fx.Kind)
+            {
+                case InteriorFixtureKind.SawhorseBench:
+                {
+                    var rec = TimberCabinInteriorSystem.SawhorseRecipes[
+                        Mathf.Clamp(fx.SelectedRecipeIdx, 0, TimberCabinInteriorSystem.SawhorseRecipes.Length - 1)];
+                    titleLine = $"🪚 MARANGOZ BIÇKI SEHPASI — Tarif {fx.SelectedRecipeIdx + 1}/{TimberCabinInteriorSystem.SawhorseRecipes.Length}: {rec.DisplayName}";
+
+                    int haveWood = ui.CountItemInInventory(InventoryItemKind.SplitFirewood, 0, ignoreSubId: true)
+                                 + ui.CountItemInInventory(InventoryItemKind.LogDebarked, 0, ignoreSubId: true)
+                                 + ui.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.OakWood);
+                    if (rec.Kind == TimberInteriorCraftKind.WoodPlanks4)
+                    {
+                        bool hasWindmill = nearbyWindmillOmega >= TimberPlankAndCabinSystems.MinWindmillSawmillOmegaRadSec;
+                        bool hasHandSaw = ui.CountItemInInventory(InventoryItemKind.ToolHandSaw, 0, ignoreSubId: true) >= 1;
+                        int haveWedge = ui.CountItemInInventory(InventoryItemKind.WoodenStake, 0, ignoreSubId: true)
+                                      + ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true);
+                        string tierTxt = hasWindmill
+                            ? "Tier 2 Hızar (6× Kalas / Tek Hamle)"
+                            : (hasHandSaw ? "Tier 1 Çerçeve Testere (4× Kalas / 2 Adım)" : "Tier 0 İlkel Kama+Keser (2× Kalas / 2 Adım)");
+                        string stepTxt = fx.WorkProgressStep > 0 ? " | 🪵 Adım 1/2 Kütük Tezgâhta!" : "";
+                        detailLine = $"{tierTxt}{stepTxt} | Odun: {haveWood}/1  •  Kama/Dal: {haveWedge}/1";
+                    }
+                    else
+                    {
+                        int havePlanks = ui.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true)
+                                       + ui.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.WoodPlank);
+                        int haveSticks = ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true);
+                        int haveFiber = ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true);
+                        detailLine = $"Gereken Stok — Odun: {haveWood}/{rec.RequiredOakLogs}  •  Kalas: {havePlanks}/{rec.RequiredPlanks}  •  Dal: {haveSticks}/{rec.RequiredSticks}  •  Lif: {haveFiber}/{rec.RequiredFiber}";
+                    }
+                    controlsLine = "[E] Üret / Adım İlerlet   |   [V] 20 Tarif Çarkı   |   [Shift+E] Sonraki Tarif   |   [K] Sök";
+                    return true;
+                }
+                case InteriorFixtureKind.MortarMixingTrough:
+                {
+                    int haveClay = ui.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true)
+                                 + ui.CountItemInInventory(InventoryItemKind.LooseDirtClod, 0, ignoreSubId: true);
+                    int haveFib = ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true)
+                                + ui.CountItemInInventory(InventoryItemKind.LeafPile, 0, ignoreSubId: true);
+                    int haveLime = ui.CountItemInInventory(InventoryItemKind.QuicklimePowder, 0, ignoreSubId: true)
+                                 + ui.CountItemInInventory(InventoryItemKind.LimestoneChunk, 0, ignoreSubId: true);
+                    titleLine = "🥣 AHŞAP HARÇ TEKNESİ (İç Sıva Harcı & Kireç Badana)";
+                    detailLine = $"Kil Sıva Harcı: Kil {haveClay}/2 + Lif {haveFib}/2 -> +3× Harç   •   Kireç Badana: Kireç {haveLime}/1 -> +2× Badana";
+                    controlsLine = "[E] Samanlı Kil Harcı Yoğur   |   [Shift+E] Sönmüş Kireç Badana Hazırla   |   [K] Sök";
+                    return true;
+                }
+                case InteriorFixtureKind.MechanicalSawmill:
+                {
+                    int haveWood = ui.CountItemInInventory(InventoryItemKind.SplitFirewood, 0, ignoreSubId: true)
+                                 + ui.CountItemInInventory(InventoryItemKind.LogDebarked, 0, ignoreSubId: true)
+                                 + ui.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.OakWood);
+                    bool powered = nearbyWindmillOmega >= TimberPlankAndCabinSystems.MinWindmillSawmillOmegaRadSec;
+                    titleLine = $"⚙️ YEL DEĞİRMENLİ MEKANİK HIZAR ({(powered ? "⚡ GÜÇ AKTİF" : "⏸️ Yel Değirmeni Gücü Bekleniyor")})";
+                    detailLine = $"Mil Hızı: {nearbyWindmillOmega:F2} / {TimberPlankAndCabinSystems.MinWindmillSawmillOmegaRadSec:F2} rad/s   •   Odun: {haveWood}/1 -> +6× Düz Kalas";
+                    controlsLine = "[E] Tek Hamlede 6× Kalas Biç   |   [K] Sök";
+                    return true;
+                }
+                case InteriorFixtureKind.StoneFireplaceWithChimney:
+                    titleLine = $"🔥 TAŞ ŞÖMİNE & BACA ({(fx.IsOpenOrLit ? "YANAR DURUMDA" : "SÖNÜK")})";
+                    detailLine = $"Oksijen: %{fx.Combustion.Oxygen01 * 100f:0}  •  Baca Çekişi: %{fx.Combustion.StackDraft01 * 100f:0}  •  İç Duman: %{fx.Combustion.IndoorSmoke01 * 100f:0}";
+                    controlsLine = "[E] Yak / Söndür   |   [K] Sök";
+                    return true;
+                case InteriorFixtureKind.HingedDoor:
+                    titleLine = $"🚪 MENTEŞELİ EV KAPISI ({(fx.IsBoltedLocked ? "🔒 SÜRGÜLÜ" : (fx.IsOpenOrLit ? "Açık" : "Kapalı"))})";
+                    detailLine = $"Oda Yalıtımı: %{_lastThermalState.SealFactor01 * 100f:0}   •   İç Isı Farkı: +{_lastThermalState.IndoorTempDeltaC:F1}°C";
+                    controlsLine = "[E] Aç / Kapat   |   [Shift+E] İç Sürgüyü Kilitle / Aç   |   [K] Sök";
+                    return true;
+                case InteriorFixtureKind.WindowShutter:
+                    titleLine = $"🪟 KEPENKLİ PENCERE ({(fx.IsOpenOrLit ? "Açık" : "Kapalı")}{(fx.HasOiledHidePane ? " • Yağlı Deri Perdeli" : "")})";
+                    detailLine = fx.HasOiledHidePane
+                        ? "Yağlı deri perde rüzgârı keser + doğal gün ışığı geçirir."
+                        : "Elde Ham Deri varken [E] ile yağlı deri pencere perdesi gerilebilir.";
+                    controlsLine = "[E] Aç / Kapat / Deri Ger   |   [Shift+E] Sürgüle   |   [K] Sök";
+                    return true;
+                case InteriorFixtureKind.RainWaterBarrel:
+                    titleLine = $"🛢️ YAĞMUR SUYU FIÇISI (Doluluk: %{fx.DrynessOrFill01 * 100f:0})";
+                    detailLine = "Çatı yağmur oluğu altında yağmurda dolar -> Temiz içme suyu sağlar.";
+                    controlsLine = "[E] Temiz Su Al (+1×)   |   [K] Sök";
+                    return true;
+                case InteriorFixtureKind.FirewoodDryingRack:
+                    titleLine = $"🪵 ODUN KURUTMA RAFI (Kuruluk: %{fx.DrynessOrFill01 * 100f:0})";
+                    detailLine = "Şömine yanında kütükleri kurutarak yanma verimini %40 artırır ve dumanı azaltır.";
+                    controlsLine = "[E] Odunları Havalandır   |   [K] Sök";
+                    return true;
+                case InteriorFixtureKind.HearthPotAndDryingPole:
+                    titleLine = $"🍲 OCAK KAZANI & KURUTMA SIRIĞI (Hazırlık: %{fx.DrynessOrFill01 * 100f:0})";
+                    detailLine = "Çantada Çiğ Et varsa şömine üzerinde dumansız pişirip tütsüler.";
+                    controlsLine = "[E] Çiğ Et Pişir (+1× Pişmiş Et)   |   [K] Sök";
+                    return true;
+                case InteriorFixtureKind.RootCellarTrapdoor:
+                    titleLine = $"🕳️ ZEMİN ALTI KİLER KAPAĞI ({(fx.IsOpenOrLit ? "Açık" : "Kapalı")})";
+                    detailLine = "Serin yeraltı mahzeni ev içi gıda bozulmasını %70 yavaşlatır.";
+                    controlsLine = "[E] Kapağı Aç / Kapat   |   [K] Sök";
+                    return true;
+                case InteriorFixtureKind.OilTallowLamp:
+                    titleLine = $"🪔 DUMANSIZ YAĞ KANDİLİ ({(fx.IsOpenOrLit ? "Aydınlık" : "Sönük")})";
+                    detailLine = "Kapalı odada sıfır duman ile sıcak iç aydınlatma sağlar.";
+                    controlsLine = "[E] Yak / Söndür   |   [K] Sök";
+                    return true;
+                case InteriorFixtureKind.StorageChest:
+                    titleLine = "📦 AHŞAP EŞYA SANDIĞI (16 Yuva)";
+                    detailLine = "[I] Çanta ekranında yakındaki sandık yuvalarıyla doğrudan aktarım yapılır.";
+                    controlsLine = "[E] Kapağı Aç / Kapat   |   [K] Sök";
+                    return true;
+                case InteriorFixtureKind.WoodBed:
+                    titleLine = "🛏️ AHŞAP YATAK / DÖŞEK";
+                    detailLine = "Yeniden doğma noktası (SpawnPoint) ve dinlenme noktasıdır.";
+                    controlsLine = "[E] Yeniden Doğma Noktasını Kaydet   |   [K] Sök";
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static void EmitBox(List<FacetedVoxelTriangle> dst, Vector3 min, Vector3 max, byte matId)

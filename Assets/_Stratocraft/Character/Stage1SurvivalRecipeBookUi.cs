@@ -715,7 +715,7 @@ namespace Stratocraft.Character
         private void DrawBlueprintHubSpread(Rect leftBody, Rect rightBody)
         {
             const float gap = 6f;
-            float cardH = Mathf.Floor((leftBody.height - gap * 5f) / 6f);
+            float cardH = Mathf.Floor((leftBody.height - gap * 6f) / 7f);
             void Btn(int slot, int actionId, string title, string desc)
             {
                 Rect r = new Rect(leftBody.x, leftBody.y + slot * (cardH + gap), leftBody.width, cardH);
@@ -726,10 +726,11 @@ namespace Stratocraft.Character
                 }
             }
 
-            Btn(0, 0, "📐 Duvar Hattı Çiz (Tekli / Zincir)", "[Sol Tık] Başlat & Uzat | [Ctrl] 90° Dik");
-            Btn(1, 1, "🏠 Dikdörtgen Oda Planı", "Köşe A -> Köşe B tek çekişte tam oda iskeleti");
-            Btn(2, 2, "🟫 Kat Döşemesi Alanı", "Üst kat yürüyüş döşemesi & merdiven açıklığı planı");
-            Rect roofRect = new Rect(leftBody.x, leftBody.y + 3 * (cardH + gap), leftBody.width, cardH);
+            Btn(0, 7, "🏡 Oto Ev Planı (İstenen Boyut — 1..3 Kat Kabuk)", "Köşe A->B çek: duvar, kapı/pencere, döşeme, çatı & şömine köşesi");
+            Btn(1, 0, "📐 Duvar Hattı Çiz (Tekli / Zincir)", "[Sol Tık] Başlat & Uzat | [Ctrl] 90° Dik");
+            Btn(2, 1, "🏠 Dikdörtgen Oda Planı", "Köşe A -> Köşe B tek çekişte tam oda iskeleti");
+            Btn(3, 2, "🟫 Kat Döşemesi Alanı", "Üst kat yürüyüş döşemesi & merdiven açıklığı planı");
+            Rect roofRect = new Rect(leftBody.x, leftBody.y + 4 * (cardH + gap), leftBody.width, cardH);
             if (DrawHubCardButton(roofRect, "🔺 Beşik Çatı & Mahya", "Mevcut direklere otomatik kur veya elle çiz", "Elle Çiz", "✨ Eve Otomatik", out bool autoRoofClick))
             {
                 OnBlueprintToolAction?.Invoke(3);
@@ -740,8 +741,18 @@ namespace Stratocraft.Character
                 OnBlueprintToolAction?.Invoke(30);
                 Close(restoreCursorLock: true);
             }
-            Btn(4, 4, "🚪 Kapı Boşluğu Aç (Duvar Üstü)", "Direk aralığına kapı kasası ekler (Kütük üstten atlar)");
-            Btn(5, 5, "🪟 Pencere Boşluğu Aç (Duvar Üstü)", "Yükseklik korumalı pencere çerçevesi ekler");
+            Rect hipRect = new Rect(leftBody.x, leftBody.y + 5 * (cardH + gap), leftBody.width, cardH);
+            if (DrawHubCardButton(hipRect, "⛺ Kırma Çatı (4 Eğim, 0 Kalkan)", "Üçgen açıklıksız 4 eğimli çatı: direklere otomatik kur veya çiz", "Elle Çiz", "✨ Otomatik Kırma", out bool autoHipClick))
+            {
+                OnBlueprintToolAction?.Invoke(6);
+                Close(restoreCursorLock: true);
+            }
+            else if (autoHipClick)
+            {
+                OnBlueprintToolAction?.Invoke(31);
+                Close(restoreCursorLock: true);
+            }
+            Btn(6, 4, "🚪 Kapı / 🪟 Pencere Aç ([J])", "Direk aralığına kapı/pencere çerçevesi ekler");
 
             float rH = Mathf.Floor((rightBody.height - gap * 5f) / 6f);
             void RBtn(int slot, int actionId, string title, string desc, string btnLbl)
@@ -774,11 +785,12 @@ namespace Stratocraft.Character
 
             Rect guide = new Rect(leftBody.x, leftBody.y, leftBody.width, lH * 1.35f);
             DrawFramedRect(guide, ColCardFill, ColCardBorder, 1.5f);
-            GUI.Label(new Rect(guide.x + 8f, guide.y + 4f, guide.width - 16f, 20f), "🏕️ İLK GÜN (0 METAL) İLKEL BARINAK REHBERİ ([I] Bez Örtü)", _entryTitleStyle!);
+            GUI.Label(new Rect(guide.x + 8f, guide.y + 4f, guide.width - 16f, 20f), "🏕️ İLKEL BARINAK & 4 YÖNTEMLİ ÇATI ARASI KALKAN REHBERİ (0 METAL)", _entryTitleStyle!);
             GUI.Label(new Rect(guide.x + 8f, guide.y + 24f, guide.width - 16f, guide.height - 28f),
-                "• Taş Kürek (1m Sığ): 1 Taş+1 Dal+1 Lif  |  • 2× Örgü Duvar: 4 Dal+2 Lif (Oluksuz)\n" +
-                "• 2× Saz Çatı: 4 Yaprak+1 Dal+2 Lif  |  • Örgü Kapı: 1 Odun+3 Dal+2 Lif\n" +
-                "• Yaprak Döşek: 6 Yaprak+2 Dal+2 Lif  |  • Bıçkı Sehpası: 2 Odun+2 Dal+2 Lif", _guideBodyStyle!);
+                "• 1) Açılı Kalkan Kütüğü: Kütük al -> Açık üçgene tut -> Sol Tık (+2× Lif yosun, artan düşer)\n" +
+                "• 2) Düşey Bindirme (Board&Batten): [Kalas] Otomatik modda üçgene Sol Tık (4 Kalas+2 Dal)\n" +
+                "• 3) Dal Örgü + Kil Sıva: 2× Örgü Paneli ör -> [E] 4× Kil + 2× Lif ile sızdırmaz sıva\n" +
+                "• 4) Alın Tahtası ([V] Kalas Mod 4: 2 Kalas+1 Dal) veya [B] Kırma Çatı (0 üçgen açık!)", _guideBodyStyle!);
 
             float startY = leftBody.y + guide.height + gap;
             float remH = (leftBody.yMax - startY - gap * 2f) / 3f;
@@ -829,8 +841,8 @@ namespace Stratocraft.Character
 
         private void DrawDoorsFurnitureAndKilnsHubSpread(Rect leftBody, Rect rightBody)
         {
-            const float gap = 6f;
-            float lH = Mathf.Floor((leftBody.height - gap * 5f) / 6f);
+            const float gap = 5f;
+            float lH = Mathf.Floor((leftBody.height - gap * 7f) / 8f);
             void FBtn(int idx, TimberBuildPreviewKind kind, string title, string desc)
             {
                 Rect r = new Rect(leftBody.x, leftBody.y + idx * (lH + gap), leftBody.width, lH);
@@ -841,14 +853,16 @@ namespace Stratocraft.Character
                 }
             }
 
-            FBtn(0, TimberBuildPreviewKind.SawhorseBench, "🪚 Bıçkı Sehpası", "Gereken: Bez Örtüde Bıçkı Sehpası Kiti (2 Odun+2 Dal+2 Lif)");
-            FBtn(1, TimberBuildPreviewKind.HingedDoor, "🚪 Menteşeli / Örgü Kapı", "Gereken: Kapı Kiti (Bıçkı Sehpasında veya Bez Örtüde üretilir)");
-            FBtn(2, TimberBuildPreviewKind.WindowShutter, "🪟 Pencere Kepengi", "Gereken: Pencere Kiti (Bıçkı Sehpasında veya Bez Örtüde üretilir)");
-            FBtn(3, TimberBuildPreviewKind.StoneFireplace, "🔥 Taş Şömine & Baca", "Gereken: 1 Şömine Kiti VEYA 8× Kaba Taş + 4× Kil/Toprak");
-            FBtn(4, TimberBuildPreviewKind.WoodBed, "🛏️ Ahşap Yatak / Yaprak Döşek", "Gereken: Yatak Kiti veya İlkel Yaprak Döşek (SpawnPoint)");
-            FBtn(5, TimberBuildPreviewKind.StorageChest, "📦 Sandık & Masa & Meşale", "Gereken: Sandık/Masa Kiti veya 1 Dal+1 Lif (Meşale)");
+            FBtn(0, TimberBuildPreviewKind.SawhorseBench, "🪚 Bıçkı Sehpası & Mekanik Hızar", "[I] Bezi (2 Odun+2 Dal+2 Lif) | Kalas: Kama(2×)->Testere(4×)->Hızar(6×)");
+            FBtn(1, TimberBuildPreviewKind.MortarMixingTrough, "🥣 Harç Teknesi ([I] 0 Demir: 2 Odun+1 Kil+2 Lif)", "[E] 2 Kil+2 Lif = 3× Kil Sıva Harcı | [Shift+E] Kireç Badana | Taş Keser: Çakmak+Dal+Lif");
+            FBtn(2, TimberBuildPreviewKind.HingedDoor, "🚪 Kapı & Pencere (+Deri Perde)", "Gereken: Kapı/Pencere Kiti (Pencereye [E] Ham Deri gerilebilir)");
+            FBtn(3, TimberBuildPreviewKind.StoneFireplace, "🔥 Taş Şömine, Odun Rafı & Kazan", "8 Taş+4 Kil (Odun kurutma rafı ve et/çorba kazanı takılır)");
+            FBtn(4, TimberBuildPreviewKind.RainWaterBarrel, "🛢️ Yağmur Fıçısı & Zemin Kileri", "Oluk altında yağmurda dolar; kiler kapağı bozulmayı %70 yavaşlatır");
+            FBtn(5, TimberBuildPreviewKind.PantryShelfAndJars, "🏺 Kiler Rafı, Alet Askısı & Korkuluk", "Toprak küpler, duvara alet asma ve 2. kat düşme korkuluğu");
+            FBtn(6, TimberBuildPreviewKind.WovenRugAndHideMat, "🧶 Hasır Halı & Dumansız Yağ Kandili", "Zemin soğuğunu keser; kandil kapalı odada dumansız ışık verir");
+            FBtn(7, TimberBuildPreviewKind.MechanicalSawmill, "⚙️ Yel Değirmenli Mekanik Hızar", "Dönen Yel Değirmeni yanında 1 Odun -> 6× Uzun Kalas keser!");
 
-            float rH = Mathf.Floor((rightBody.height - gap * 5f) / 6f);
+            float rH = Mathf.Floor((rightBody.height - gap * 7f) / 8f);
             void SRecipeBtn(int slot, int recipeIdx, string title, string cost)
             {
                 Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
@@ -859,12 +873,14 @@ namespace Stratocraft.Character
                 }
             }
 
-            SRecipeBtn(0, 0, "🪚 Bıçkı: 4× Ahşap Kalas Biç", "Maliyet: 1 Kütük -> 4 Kalas (Döşeme ve Çatı ham maddesi!)");
-            SRecipeBtn(1, 1, "🚪 Bıçkı: Menteşeli Ev Kapısı Kiti", "Maliyet: 4 Kalas + 2 Dal + 2 Lif");
-            SRecipeBtn(2, 2, "🪟 Bıçkı: Pencere Kepengi Kiti", "Maliyet: 2 Kalas + 1 Dal + 1 Lif");
-            SRecipeBtn(3, 9, "🪜 Bıçkı: Kat Merdiveni Kiti (13 Basamak)", "Maliyet: 6 Kalas + 2 Dal + 2 Lif");
-            SRecipeBtn(4, 3, "🛏️ Bıçkı: Ahşap Yatak Kiti (SpawnPoint)", "Maliyet: 4 Kalas + 2 Dal + 4 Lif");
-            SRecipeBtn(5, 4, "📦 Bıçkı: Ahşap Sandık Kiti (16 Yuva)", "Maliyet: 6 Kalas + 2 Lif");
+            SRecipeBtn(0, 0, "🪵 Kalas Biç/Yar (3 Kademeli)", "İlkel Kama(2×) | El Testeresi(4×) | Yel Değirmenli Hızar(6×)");
+            SRecipeBtn(1, 1, "🚪 Kapı & 🪟 Pencere & 🪜 Merdiven", "Tarif seç veya Bıçkıda [Shift+E] ile 20 tarif arası gez");
+            SRecipeBtn(2, 10, "🥣 Harç Teknesi Kiti (İç Sıva İçin)", "1 Odun + 3 Kalas + 2 Dal + 1 Lif -> [E] Duvara Kil Sıva vur");
+            SRecipeBtn(3, 11, "🪵 Odun Rafı & 🍲 Ocak Kazanı Kiti", "Şömine yanı odunu kurutur, taze eti dumansız tütsüler");
+            SRecipeBtn(4, 13, "🛢️ Yağmur Fıçısı & 🕳️ Kiler Kapağı", "Çatı oluğundan su biriktirir ve serin yeraltı kileri açar");
+            SRecipeBtn(5, 14, "🏺 Kiler Rafı & 🪝 Alet Askısı Kiti", "Duvara alet/silah asma ve toprak küp depolama rafı");
+            SRecipeBtn(6, 15, "🧶 Hasır Halı & 🪔 Yağ Kandili Kiti", "Isı konforu artırıcı post halı + temiz iç mekan kandili");
+            SRecipeBtn(7, 19, "⚙️ Yel Değirmenli Mekanik Hızar Kiti", "2 Odun + 6 Kalas + 4 Dal + 4 Lif (20 tarif [Shift+E])");
         }
 
         private void DrawPageCards(

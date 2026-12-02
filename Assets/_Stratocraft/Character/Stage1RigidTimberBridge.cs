@@ -136,6 +136,11 @@ namespace Stratocraft.Character
         private byte[] _pieceMaterialIds = new byte[128];
         private float[] _prevVerticalVel = new float[128];
         private byte[] _pieceRemoved = new byte[128];
+        private byte[] _gablePieceRole = new byte[128]; // 1=BevelLog, 2=BoardAndBatten, 3=WattleGable, 4=Bargeboard, 5=HipRoofTri
+        private byte[] _gableWattleState = new byte[128]; // 0=Yok, 1=Ham Orgu, 2=Kil/Kirec Sivali
+        private byte[] _wallPlasterStage = new byte[128]; // 0=Ciplak, 1=Yosun, 2=IslakSamanKil, 3=KurumusSiva, 4=KirecBadana
+        private float[] _wallPlasterCure01 = new float[128];
+        private byte[] _interiorRoleFlags = new byte[128]; // bit0=TavanYalitimi, bit1=KorkulukBolme, bit2=YagmurOlugu
         private readonly SwingInVisualAnim[] _swingInAnims = new SwingInVisualAnim[8];
         private Material? _lastSharedVoxelMat;
 
@@ -183,6 +188,11 @@ namespace Stratocraft.Character
             Array.Resize(ref _pieceMaterialIds, newCap);
             Array.Resize(ref _prevVerticalVel, newCap);
             Array.Resize(ref _pieceRemoved, newCap);
+            Array.Resize(ref _gablePieceRole, newCap);
+            Array.Resize(ref _gableWattleState, newCap);
+            Array.Resize(ref _wallPlasterStage, newCap);
+            Array.Resize(ref _wallPlasterCure01, newCap);
+            Array.Resize(ref _interiorRoleFlags, newCap);
         }
 
         private void EnsureBondCapacity(int required)
@@ -1013,7 +1023,23 @@ namespace Stratocraft.Character
             BlockedMissingTenonEnds = 6, // Eldeki kutugun iki ucu baltayla zivana dili olarak yontulmamis -> Kirmizi Engelli!
             TopSaddleBeam = 7,           // Direk tepesi U-besigine (TopSaddle) zivanasiz oturan yatay kiris/mahya!
             InclinedRafter = 8,          // Alcak <-> Yuksek iki destek arasina acili oturan egimli mertek / payanda!
-            BlockedUnsupportedAir = 9    // Desteksiz bos hava -> Kirmizi Engelli!
+            BlockedUnsupportedAir = 9,   // Desteksiz bos hava -> Kirmizi Engelli!
+            GableBevelLog = 10           // Cati ucgeni altina 30° acili kesilmis yatay kalkan kutugu (Yontem 1)
+        }
+
+        public struct GableTriangleFrame
+        {
+            public int CenterRidgePostIdx;
+            public int FrontCornerPostIdx;
+            public int BackCornerPostIdx;
+            public int RidgeBeamIdx;
+            public Vector3 BaseCenter;
+            public Vector3 UDir;
+            public Vector3 NormalDir;
+            public float HalfSpanM;
+            public float RidgeRiseM;
+            public float WallThicknessM;
+            public int IslandId;
         }
 
         public struct HorizontalPlacementEval
@@ -1027,6 +1053,11 @@ namespace Stratocraft.Character
             public float ClearBodyLengthM;
             public float RequiredTotalCutM;
             public float LeftoverLengthM;
+            public float BevelBottomHalfWidthM;
+            public float BevelTopHalfWidthM;
+            public float BevelHeightM;
+            public float BevelCenterShiftU;
+            public int BevelSignSide;
             public int PostA;
             public int PostB;
             public int UnderCourseIdx;
@@ -1142,6 +1173,15 @@ namespace Stratocraft.Character
                 SaddleSupportB = -1,
                 CourseNumber = 1
             };
+
+            // 0) Yontem 1: Acik Cati Arasi Kalkan Ucgeni (Gable Triangle) icinde acili kesilmis yatay kutuk (Beveled Gable Log)!
+            if (TryDetectOpenGableTriangleNear(targetPos, out GableTriangleFrame gableFrame, maxPlaneDist: 0.65f, allowClosedGable: false) &&
+                targetPos.y >= gableFrame.BaseCenter.y - 0.18f &&
+                targetPos.y <= gableFrame.BaseCenter.y + gableFrame.RidgeRiseM + 0.38f &&
+                TryEvaluateNextBeveledGableLogSlot(in gableFrame, targetPos, realHeldLen, realDiam, out HorizontalPlacementEval gableEval))
+            {
+                return gableEval;
+            }
 
             // 1) Yakindaki iki dikey ana direk (Post) cifitini bul (nisangah dogru parcasina <= 1.95m ise yakala!)
             int bestA = -1, bestB = -1;
@@ -1683,16 +1723,34 @@ namespace Stratocraft.Character
                 ? MaterialIdCatalog.TreatedTimberBeam
                 : MaterialIdCatalog.ChinkedLogBlock;
 
-            int idx = AddCylinderPieceInternal(
-                pieceKind,
-                species,
-                ev.ClearBodyLengthM,
-                realDiam,
-                ToSysVec3(ev.CenterPos),
-                ToSysQuat(qHoriz),
-                islandId,
-                matId,
-                sharedVoxelMat);
+            int idx;
+            if (ev.Mode == HorizontalSnapMode.GableBevelLog)
+            {
+                idx = AddBeveledGableLogPieceInternal(
+                    species,
+                    in ev,
+                    realDiam,
+                    islandId,
+                    MaterialIdCatalog.ChinkedLogBlock,
+                    sharedVoxelMat);
+                if (ev.PostA >= 0) AddBondInternal(ev.PostA, idx, TimberJoineryKind.GroovedChannel, realDiam, ToSysVec3(ev.CenterPos));
+                if (ev.PostB >= 0) AddBondInternal(ev.PostB, idx, TimberJoineryKind.GroovedChannel, realDiam, ToSysVec3(ev.CenterPos));
+                if (ev.UnderCourseIdx >= 0) AddBondInternal(ev.UnderCourseIdx, idx, TimberJoineryKind.GroovedChannel, realDiam, ToSysVec3(ev.CenterPos));
+                StartSwingInVisualAnimation(idx, ev.CenterPos, ToUnityQuat(_pieces[idx].Rotation));
+            }
+            else
+            {
+                idx = AddCylinderPieceInternal(
+                    pieceKind,
+                    species,
+                    ev.ClearBodyLengthM,
+                    realDiam,
+                    ToSysVec3(ev.CenterPos),
+                    ToSysQuat(qHoriz),
+                    islandId,
+                    matId,
+                    sharedVoxelMat);
+            }
 
             if (ev.Mode is HorizontalSnapMode.GroovedPostInfill or HorizontalSnapMode.SideMortiseMainGirder)
             {
@@ -1754,6 +1812,8 @@ namespace Stratocraft.Character
 
             feedback = ev.Mode switch
             {
+                HorizontalSnapMode.GableBevelLog =>
+                    $"🪵 Açılı Kalkan Kütüğü #{ev.CourseNumber} ({ev.ClearBodyLengthM:F2}m, 30° Çatı Eğimine Sıfır Kesim) kalkan üçgenine kilitlendi!{leftoverNote}",
                 HorizontalSnapMode.TopSaddleBeam =>
                     $"🪵 Tepe Kirişi ({ev.ClearBodyLengthM:F2}m) direk tepesindeki U-Beşiğine zıvanasız kilitlendi!{leftoverNote}",
                 HorizontalSnapMode.InclinedRafter =>
@@ -1970,6 +2030,37 @@ namespace Stratocraft.Character
             previewSize = new Vector3(2.2f, 0.20f, 2.2f);
             statusHint = string.Empty;
 
+            if (mode == 4)
+            {
+                // Yontem 4A: Alin Tahtasi & Sacak Pervazi (Bargeboard & Frieze Trim — kalkan ucgeni acik veya kapali olabilir!)
+                if (!TryDetectOpenGableTriangleNear(targetPos, out GableTriangleFrame trimGable, maxPlaneDist: 1.45f, allowClosedGable: true))
+                {
+                    statusHint = "📐 Alın Tahtası (Bargeboard) için kalkan üçgeninin dış saçak kenarına nişan alın!";
+                    return false;
+                }
+                if (HasGablePieceRoleNear(in trimGable, role: 4))
+                {
+                    statusHint = "✅ Bu kalkan kenarında Alın Tahtası pervazı zaten monte edilmiş!";
+                    return false;
+                }
+
+                float effRise = trimGable.RidgeRiseM + 0.24f;
+                Vector3 extCenter = trimGable.BaseCenter + trimGable.NormalDir * (trimGable.WallThicknessM * 0.5f + 0.08f) + Vector3.up * (effRise * 0.48f);
+                previewPos = extCenter;
+                previewRot = Quaternion.LookRotation(trimGable.UDir, Vector3.up);
+                previewSize = new Vector3(0.10f, effRise + 0.22f, (trimGable.HalfSpanM + 0.42f) * 2f);
+                statusHint = "📐 ALIN TAHTASI (Bargeboard & Frieze) — Çatı-Duvar birleşim derzini dışarıdan kapatır | [Sol Tık] Çak";
+
+                if (executePlace)
+                {
+                    AddBargeboardPairInternal(in trimGable, sharedVoxelMat);
+                    _needsStaticReeval = true;
+                    ReevaluateStaticEquilibrium(worldChunks);
+                    statusHint = "📐 Alın Tahtası (Bargeboard) kalkan saçak derzine kilitlendi!";
+                }
+                return true;
+            }
+
             if (mode == 3)
             {
                 // Tekil Serbest Tahta (1x Kalas / Saz): [R] ile doner, mutlaka kati yuzeye veya zemine temas etmelidir!
@@ -2040,6 +2131,39 @@ namespace Stratocraft.Character
 
             if (mode == 0 || mode == 2)
             {
+                // 00A) Yontem 2: Acik Kalkan Duvar Ucgeni (Gable Triangle) icinde DUSEY BINDİRME TAHTA (Board & Batten)!
+                if (!isThatchRoof &&
+                    TryDetectOpenGableTriangleNear(targetPos, out GableTriangleFrame bbGable, maxPlaneDist: 0.52f, allowClosedGable: false) &&
+                    !HasAnyBeveledOrPanelGableNear(in bbGable))
+                {
+                    Vector3 relBb = targetPos - bbGable.BaseCenter;
+                    float uBb = Mathf.Abs(Vector3.Dot(relBb, bbGable.UDir));
+                    float triRoofYAtU = (bbGable.RidgeRiseM + 0.24f) * Mathf.Max(0f, 1f - uBb / Mathf.Max(0.25f, bbGable.HalfSpanM));
+                    if (relBb.y >= -0.22f && relBb.y <= triRoofYAtU + 0.16f)
+                    {
+                        float effRise = bbGable.RidgeRiseM + 0.24f;
+                        previewPos = bbGable.BaseCenter + Vector3.up * (effRise * 0.48f);
+                        previewRot = Quaternion.LookRotation(bbGable.UDir, Vector3.up);
+                        previewSize = new Vector3(0.16f, effRise, bbGable.HalfSpanM * 2f);
+                        statusHint = "🪵 DÜŞEY BİNDİRME KALKAN (Board & Batten: 4× Kalas + 2× Dal) — Üçgeni tek hamlede sızdırmaz kapat | [Sol Tık] Çak";
+
+                        if (executePlace)
+                        {
+                            AddBoardAndBattenGablePanelInternal(in bbGable, sharedVoxelMat);
+                            _needsStaticReeval = true;
+                            ReevaluateStaticEquilibrium(worldChunks);
+                            statusHint = "🪵 Düşey Bindirme Kalkan Paneli (Board & Batten) üçgeni tamamen kapattı!";
+                        }
+                        return true;
+                    }
+                }
+
+                // 00B) Yontem 4B: Kirma Cati (Hip Roof) iceri cekilmis mahya + kose diregi/sacak kirisi ucgen yan egimi!
+                if (TryEvaluateHipRoofTriangleSlope(targetPos, executePlace, isThatchRoof, sharedVoxelMat, worldChunks, out previewPos, out previewRot, out previewSize, out statusHint))
+                {
+                    return true;
+                }
+
                 // 0A) ONCE EGIMLI DESTEKLER (Alcak sacak/duvar ustu <-> Yuksek mahya) var mi bak -> otomatik paralel egimli cati kaplamasi!
                 int inclLow = -1, inclHigh = -1;
                 float bestInclScore = float.MaxValue;
@@ -2539,6 +2663,28 @@ namespace Stratocraft.Character
             previewPos = targetPos;
             previewRot = Quaternion.identity;
             previewSize = new Vector3(0.12f, 0.55f, 2.0f);
+
+            // Yontem 3: Acik kalkan ucgeni hedefteyse ucgen Dal Orgu + sonradan [E] ile Kil Siva paneli kur!
+            if (TryDetectOpenGableTriangleNear(targetPos, out GableTriangleFrame watGable, maxPlaneDist: 0.65f, allowClosedGable: false) &&
+                targetPos.y >= watGable.BaseCenter.y - 0.22f &&
+                targetPos.y <= watGable.BaseCenter.y + watGable.RidgeRiseM + 0.30f &&
+                !HasAnyBeveledOrPanelGableNear(in watGable))
+            {
+                float effRise = watGable.RidgeRiseM + 0.24f;
+                previewPos = watGable.BaseCenter + Vector3.up * (effRise * 0.48f);
+                previewRot = Quaternion.LookRotation(watGable.UDir, Vector3.up);
+                previewSize = new Vector3(0.14f, effRise, watGable.HalfSpanM * 2f);
+                statusHint = "🌿 ÜÇGEN DAL ÖRGÜ KALKAN (2× Örgü Paneli) — Yerleştirip [E] ile Kil Sıva/Kireç Badana vur! | [Sol Tık] Ör";
+
+                if (executePlace)
+                {
+                    AddWattleGablePanelInternal(in watGable, sharedVoxelMat);
+                    _needsStaticReeval = true;
+                    ReevaluateStaticEquilibrium(worldChunks);
+                    statusHint = "🌿 Üçgen Dal Örgü Kalkan örüldü! Hava sızdırmazlık için çantadaki Kil Topağıyla [E] Sıva vur!";
+                }
+                return true;
+            }
 
             if (!FindBestStandingPostPairNearPoint(targetPos, 0.14f, 6.8f, 1.95f, out int pAIdx, out int pBIdx))
             {
@@ -3419,31 +3565,9 @@ namespace Stratocraft.Character
                     }
                 }
 
-                // Cati Arasi Ucgen Kalkan Duvari (Sol -X & Sag +X cati ucgenlerini ucmayan, mahya diregine ve alt siraya tam oturan kutuklerle kapat!)
-                float gableBaseY = storyH * 2f;
-                int AddGableLogSegment(int sideSign, float gy, float minAbsZ, float maxAbsZ, float dM, int centerPost, int belowFrontOrBack, int endPost)
-                {
-                    float segLen = maxAbsZ - minAbsZ;
-                    if (segLen < 0.24f) return -1;
-                    float segMidZ = (minAbsZ + maxAbsZ) * 0.5f;
-                    int lIdx = AddCylinderPieceInternal(
-                        RigidTimberPieceKind.Log,
-                        TimberWoodSpecies.Oak,
-                        segLen,
-                        dM,
-                        ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gy, segMidZ))),
-                        qAxisZ,
-                        islandId,
-                        MaterialIdCatalog.ChinkedLogBlock,
-                        sharedVoxelMat);
-                    _carpentryProfiles[lIdx].TenonEndMask = 1;
-                    RebuildPieceMeshVisual(lIdx);
-                    AddBondInternal(centerPost, lIdx, TimberJoineryKind.GroovedChannel, dM, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gy, minAbsZ >= 0f ? 0.16f : -0.16f))));
-                    if (endPost >= 0) AddBondInternal(endPost, lIdx, TimberJoineryKind.GroovedChannel, dM, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gy, minAbsZ >= 0f ? halfZ : -halfZ))));
-                    if (belowFrontOrBack >= 0) AddBondInternal(belowFrontOrBack, lIdx, TimberJoineryKind.GroovedChannel, dM, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gy - dM * 0.5f, segMidZ))));
-                    return lIdx;
-                }
-
+                // Cati Arasi Ucgen Kalkan Duvari (Yontem 1: 30° cati egimine sifir acili kesilmis kalkan kutukleri + tepe mahya takozu!)
+                float gableBaseY = storyH * 2f - 0.14f;
+                float effectiveGableRise = ridgeRise + 0.24f;
                 for (int sideIdx = 0; sideIdx < 2; sideIdx++)
                 {
                     int sideSign = sideIdx == 0 ? -1 : 1;
@@ -3451,15 +3575,60 @@ namespace Stratocraft.Character
                     int fCorner = sideIdx == 0 ? postIdx[0] : postIdx[1];
                     int bCorner = sideIdx == 0 ? postIdx[3] : postIdx[2];
 
-                    int prevF = AddGableLogSegment(sideSign, gableBaseY, -(halfZ - 0.16f), -0.16f, 0.44f, cPost, -1, fCorner);
-                    int prevB = AddGableLogSegment(sideSign, gableBaseY,  0.16f,  (halfZ - 0.16f), 0.44f, cPost, -1, bCorner);
-                    for (int g = 1; g <= 3; g++)
+                    Vector3 worldBaseCenter = ToWorld(new Vector3(sideSign * halfX, gableBaseY, 0f));
+                    Vector3 worldUDir = rotY * Vector3.forward;
+                    Vector3 worldNDir = rotY * new Vector3(sideSign, 0f, 0f);
+                    var refGable = new GableTriangleFrame
                     {
-                        float gy = gableBaseY + g * 0.35f;
-                        float t = Mathf.Clamp01((gy - gableBaseY) / Mathf.Max(0.25f, ridgeRise));
-                        float outerZ = halfZ * (1f - t) - 0.04f;
-                        prevF = AddGableLogSegment(sideSign, gy, -outerZ, -0.12f, 0.38f, cPost, prevF, -1);
-                        prevB = AddGableLogSegment(sideSign, gy,  0.12f,  outerZ, 0.38f, cPost, prevB, -1);
+                        CenterRidgePostIdx = cPost,
+                        FrontCornerPostIdx = fCorner,
+                        BackCornerPostIdx = bCorner,
+                        RidgeBeamIdx = -1,
+                        BaseCenter = worldBaseCenter,
+                        UDir = worldUDir,
+                        NormalDir = worldNDir,
+                        HalfSpanM = halfZ,
+                        RidgeRiseM = ridgeRise,
+                        WallThicknessM = 0.42f,
+                        IslandId = islandId
+                    };
+
+                    const float courseH = 0.34f;
+                    int prevF = -1, prevB = -1;
+                    for (int g = 0; g < 5; g++)
+                    {
+                        float y0 = g * courseH;
+                        float y1 = g == 4 ? effectiveGableRise : Mathf.Min(effectiveGableRise, y0 + courseH);
+                        if (!GableRoofClosureMath.ComputeBeveledCourseTrapezoid(halfZ, effectiveGableRise, y0, y1, 0.02f, out float hwBot, out float hwTop))
+                            break;
+
+                        bool splitCenter = g < 4 && hwTop > 0.26f;
+                        if (splitCenter)
+                        {
+                            float endF = g == 0 ? -(halfZ - 0.16f) : -hwBot;
+                            float endB = g == 0 ? (halfZ - 0.16f) : hwBot;
+                            int lF = AddBeveledCourseDirect(in refGable, y0, y1, endF, -0.14f, -hwTop, -0.14f, 0.40f, sharedVoxelMat);
+                            int lB = AddBeveledCourseDirect(in refGable, y0, y1, 0.14f, endB, 0.14f, hwTop, 0.40f, sharedVoxelMat);
+                            AddBondInternal(cPost, lF, TimberJoineryKind.GroovedChannel, 0.38f, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gableBaseY + (y0 + y1) * 0.5f, -0.14f))));
+                            AddBondInternal(cPost, lB, TimberJoineryKind.GroovedChannel, 0.38f, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gableBaseY + (y0 + y1) * 0.5f, 0.14f))));
+                            if (g == 0)
+                            {
+                                AddBondInternal(fCorner, lF, TimberJoineryKind.GroovedChannel, 0.40f, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gableBaseY + 0.17f, -halfZ))));
+                                AddBondInternal(bCorner, lB, TimberJoineryKind.GroovedChannel, 0.40f, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gableBaseY + 0.17f, halfZ))));
+                            }
+                            if (prevF >= 0) AddBondInternal(prevF, lF, TimberJoineryKind.GroovedChannel, 0.36f, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gableBaseY + y0, -hwBot * 0.5f))));
+                            if (prevB >= 0) AddBondInternal(prevB, lB, TimberJoineryKind.GroovedChannel, 0.36f, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gableBaseY + y0, hwBot * 0.5f))));
+                            prevF = lF;
+                            prevB = lB;
+                        }
+                        else
+                        {
+                            int apexIdx = AddBeveledCourseDirect(in refGable, y0, y1, -hwBot, hwBot, -hwTop, hwTop, 0.40f, sharedVoxelMat);
+                            AddBondInternal(cPost, apexIdx, TimberJoineryKind.GroovedChannel, 0.36f, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gableBaseY + y0, 0f))));
+                            if (prevF >= 0) AddBondInternal(prevF, apexIdx, TimberJoineryKind.GroovedChannel, 0.36f, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gableBaseY + y0, -hwBot * 0.4f))));
+                            if (prevB >= 0) AddBondInternal(prevB, apexIdx, TimberJoineryKind.GroovedChannel, 0.36f, ToSysVec3(ToWorld(new Vector3(sideSign * halfX, gableBaseY + y0, hwBot * 0.4f))));
+                            break;
+                        }
                     }
                 }
             }
@@ -3661,11 +3830,104 @@ namespace Stratocraft.Character
                 AddBondInternal(ridgeBeam, rFront, TimberJoineryKind.Pegged, 0.28f, ToSysVec3(ToWorld(new Vector3(0f, ridgeY + beamDiam * 0.5f, 0f))));
                 AddBondInternal(backEaveBeam, rBack, TimberJoineryKind.Pegged, 0.28f, ToSysVec3(ToWorld(new Vector3(0f, eaveY + beamDiam * 0.5f, halfZ))));
                 AddBondInternal(ridgeBeam, rBack, TimberJoineryKind.Pegged, 0.28f, ToSysVec3(ToWorld(new Vector3(0f, ridgeY + beamDiam * 0.5f, 0f))));
+
+                // Yontem 4A: Sol & Sag kalkan dis cephelerine Alin Tahtasi (Bargeboard & Frieze Trim) monte et -> zero dis derz acigi!
+                for (int sideIdx = 0; sideIdx < 2; sideIdx++)
+                {
+                    int sideSign = sideIdx == 0 ? -1 : 1;
+                    int cPost = sideIdx == 0 ? postIdx[4] : postIdx[5];
+                    int fCorner = sideIdx == 0 ? postIdx[0] : postIdx[1];
+                    int bCorner = sideIdx == 0 ? postIdx[3] : postIdx[2];
+                    var trimGable = new GableTriangleFrame
+                    {
+                        CenterRidgePostIdx = cPost,
+                        FrontCornerPostIdx = fCorner,
+                        BackCornerPostIdx = bCorner,
+                        RidgeBeamIdx = ridgeBeam,
+                        BaseCenter = ToWorld(new Vector3(sideSign * halfX, storyH * 2f - 0.14f, 0f)),
+                        UDir = rotY * Vector3.forward,
+                        NormalDir = rotY * new Vector3(sideSign, 0f, 0f),
+                        HalfSpanM = halfZ,
+                        RidgeRiseM = ridgeRise,
+                        WallThicknessM = 0.42f,
+                        IslandId = islandId
+                    };
+                    AddBargeboardPairInternal(in trimGable, sharedVoxelMat);
+                }
+            }
+
+            if (stage >= 9)
+            {
+                // 6) ASAMA 9: Samanli Kil Ic Sivasi (1. Kat) + Kirec Badana (2. Kat) + Merdiven Korkulugu + Ic Bolme + Cati Arasi Tavan Saman Yalitimi!
+                for (int i = 0; i < _pieceCount; i++)
+                {
+                    if (_pieceRemoved[i] != 0 || _pieces[i].Kind != RigidTimberPieceKind.Log || _gablePieceRole[i] != 0) continue;
+                    Vector3 axis = ToUnityQuat(_pieces[i].Rotation) * Vector3.up;
+                    if (Mathf.Abs(axis.y) >= 0.35f) continue;
+                    float logLocalY = _pieces[i].Position.Y - groundY;
+                    _wallPlasterStage[i] = logLocalY >= storyH - 0.10f
+                        ? (byte)WallPlasterStage.LimeWashedPlaster
+                        : (byte)WallPlasterStage.ClayStrawPlasterCured;
+                    _wallPlasterCure01[i] = 1f;
+                    RebuildPieceMeshVisual(i);
+                }
+
+                // 2. Kat Merdiven Boslugu Guvenlik Korkulugu & Tirabzani (x = +1.07, z = -1.60 .. +1.25)
+                const float railX = 1.07f;
+                int firstBal = -1, lastBal = -1;
+                for (int rp = 0; rp < 4; rp++)
+                {
+                    float rz = -1.55f + rp * 0.92f;
+                    int bal = AddBoxPieceInternal(RigidTimberPieceKind.Post, TimberWoodSpecies.Oak, new Vector3(0.11f, 0.92f, 0.11f), ToSysVec3(ToWorld(new Vector3(railX, storyH + 0.74f, rz))), qYaw, islandId, MaterialIdCatalog.OakWood, sharedVoxelMat);
+                    _interiorRoleFlags[bal] = 2;
+                    AddBondInternal(floorJoists[2], bal, TimberJoineryKind.Pegged, 0.16f, ToSysVec3(ToWorld(new Vector3(railX, storyH + 0.25f, rz))));
+                    if (firstBal < 0) firstBal = bal;
+                    lastBal = bal;
+                }
+                int handrail = AddBoxPieceInternal(RigidTimberPieceKind.Beam, TimberWoodSpecies.Oak, new Vector3(0.13f, 0.10f, 2.86f), ToSysVec3(ToWorld(new Vector3(railX, storyH + 1.22f, -0.17f))), qYaw, islandId, MaterialIdCatalog.TreatedTimberBeam, sharedVoxelMat);
+                _interiorRoleFlags[handrail] = 2;
+                int midRail = AddBoxPieceInternal(RigidTimberPieceKind.Beam, TimberWoodSpecies.Pine, new Vector3(0.08f, 0.08f, 2.86f), ToSysVec3(ToWorld(new Vector3(railX, storyH + 0.78f, -0.17f))), qYaw, islandId, MaterialIdCatalog.WoodPlank, sharedVoxelMat);
+                _interiorRoleFlags[midRail] = 2;
+                if (firstBal >= 0)
+                {
+                    AddBondInternal(firstBal, handrail, TimberJoineryKind.Pegged, 0.14f, ToSysVec3(ToWorld(new Vector3(railX, storyH + 1.18f, -1.55f))));
+                    AddBondInternal(firstBal, midRail, TimberJoineryKind.Pegged, 0.12f, ToSysVec3(ToWorld(new Vector3(railX, storyH + 0.78f, -1.55f))));
+                }
+                if (lastBal >= 0)
+                {
+                    AddBondInternal(lastBal, handrail, TimberJoineryKind.Pegged, 0.14f, ToSysVec3(ToWorld(new Vector3(railX, storyH + 1.18f, 1.21f))));
+                    AddBondInternal(lastBal, midRail, TimberJoineryKind.Pegged, 0.12f, ToSysVec3(ToWorld(new Vector3(railX, storyH + 0.78f, 1.21f))));
+                }
+
+                // 2. Kat Kirec Badana Ic Bolme Duvari (Yatak odasi bolmesi + 0.95m acik kapi gecidi)
+                int partWall = AddBoxPieceInternal(RigidTimberPieceKind.Plank, TimberWoodSpecies.Pine, new Vector3(2.45f, 2.12f, 0.14f), ToSysVec3(ToWorld(new Vector3(-1.72f, storyH + 1.38f, 0.22f))), qYaw, islandId, MaterialIdCatalog.LimeWashPlaster, sharedVoxelMat);
+                _interiorRoleFlags[partWall] = 2;
+                int partTrim = AddBoxPieceInternal(RigidTimberPieceKind.Beam, TimberWoodSpecies.Oak, new Vector3(2.50f, 0.12f, 0.18f), ToSysVec3(ToWorld(new Vector3(-1.72f, storyH + 2.46f, 0.22f))), qYaw, islandId, MaterialIdCatalog.OakWood, sharedVoxelMat);
+                _interiorRoleFlags[partTrim] = 2;
+                AddBondInternal(floorJoists[0], partWall, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(ToWorld(new Vector3(-2.90f, storyH + 0.30f, 0.22f))));
+                AddBondInternal(floorJoists[1], partWall, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(ToWorld(new Vector3(-1.07f, storyH + 0.30f, 0.22f))));
+                AddBondInternal(partWall, partTrim, TimberJoineryKind.Pegged, 0.16f, ToSysVec3(ToWorld(new Vector3(-1.72f, storyH + 2.42f, 0.22f))));
+
+                // Cati Arasi Tavan Saman Yalitimi (Collar beam kotunda)
+                float atticY = storyH * 2f + ridgeRise * 0.48f + 0.08f;
+                int atticStraw = AddBoxPieceInternal(RigidTimberPieceKind.Plank, TimberWoodSpecies.Pine, new Vector3(spanX - 0.50f, 0.10f, halfZ * 0.96f), ToSysVec3(ToWorld(new Vector3(0f, atticY, 0f))), qYaw, islandId, MaterialIdCatalog.StrawChinkingBundle, sharedVoxelMat);
+                _interiorRoleFlags[atticStraw] = 1;
+                if (ridgeBeam >= 0) AddBondInternal(ridgeBeam, atticStraw, TimberJoineryKind.Pegged, 0.22f, ToSysVec3(ToWorld(new Vector3(0f, atticY, 0f))));
+                if (frontEaveBeam >= 0) AddBondInternal(frontEaveBeam, atticStraw, TimberJoineryKind.Pegged, 0.22f, ToSysVec3(ToWorld(new Vector3(0f, atticY, -halfZ * 0.45f))));
+                if (backEaveBeam >= 0) AddBondInternal(backEaveBeam, atticStraw, TimberJoineryKind.Pegged, 0.22f, ToSysVec3(ToWorld(new Vector3(0f, atticY, halfZ * 0.45f))));
+            }
+
+            if (stage >= 10)
+            {
+                // 7) ASAMA 10: On Sacak Oyma Ahsap Yagmur Olugu (Rain Gutter -> Su Ficisina yagmur toplar)
+                int gutter = AddBoxPieceInternal(RigidTimberPieceKind.Beam, TimberWoodSpecies.Oak, new Vector3(spanX + 0.65f, 0.14f, 0.18f), ToSysVec3(ToWorld(new Vector3(0f, storyH * 2f + 0.06f, -halfZ - 0.56f))), qYaw, islandId, MaterialIdCatalog.OakWood, sharedVoxelMat);
+                _interiorRoleFlags[gutter] = 4;
+                if (frontEaveBeam >= 0) AddBondInternal(frontEaveBeam, gutter, TimberJoineryKind.Pegged, 0.18f, ToSysVec3(ToWorld(new Vector3(0f, storyH * 2f, -halfZ))));
             }
 
             _needsStaticReeval = true;
             ReevaluateStaticEquilibrium(worldChunks);
-            feedback = $"🏠 [F2 Aşama {stage}/8] Kurulum tamamlandı ({ActivePieceCount} yapı parçası)!";
+            feedback = $"🏠 [F2 Aşama {stage}/10] Kurulum tamamlandı ({ActivePieceCount} yapı parçası)!";
             return true;
         }
 
@@ -4640,6 +4902,11 @@ namespace Stratocraft.Character
             _soilProfiles[idx] = default;
             _carpentryProfiles[idx] = default;
             _pieceRemoved[idx] = 0;
+            _gablePieceRole[idx] = 0;
+            _gableWattleState[idx] = 0;
+            _wallPlasterStage[idx] = 0;
+            _wallPlasterCure01[idx] = 0f;
+            _interiorRoleFlags[idx] = 0;
             _pieceMaterialIds[idx] = materialId;
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
             float r = diameterM * 0.5f;
@@ -4671,6 +4938,11 @@ namespace Stratocraft.Character
             _soilProfiles[idx] = default;
             _carpentryProfiles[idx] = default;
             _pieceRemoved[idx] = 0;
+            _gablePieceRole[idx] = 0;
+            _gableWattleState[idx] = 0;
+            _wallPlasterStage[idx] = 0;
+            _wallPlasterCure01[idx] = 0f;
+            _interiorRoleFlags[idx] = 0;
             _pieceMaterialIds[idx] = materialId;
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
             _pieceHalfExtents[idx] = fullSize * 0.5f;
@@ -4790,7 +5062,152 @@ namespace Stratocraft.Character
             float halfL = piece.LengthM * 0.5f;
             byte matId = _pieceMaterialIds[idx] != 0 ? _pieceMaterialIds[idx] : MaterialIdCatalog.OakWood;
             EmitCarvedLogPrism(_meshScratch, r, -halfL, halfL, matId, in _carpentryProfiles[idx]);
+            if (_wallPlasterStage[idx] >= (byte)WallPlasterStage.ClayStrawPlasterWet)
+            {
+                EmitWallPlasterCoat(_meshScratch, r, -halfL, halfL, (WallPlasterStage)_wallPlasterStage[idx]);
+            }
             mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"TimberMesh_{piece.PieceId}_Carved");
+        }
+
+        private static void EmitWallPlasterCoat(
+            List<FacetedVoxelTriangle> dst,
+            float radius,
+            float yMin,
+            float yMax,
+            WallPlasterStage stage)
+        {
+            byte plasterMat = stage switch
+            {
+                WallPlasterStage.ClayStrawPlasterWet => MaterialIdCatalog.Clay,
+                WallPlasterStage.ClayStrawPlasterCured => MaterialIdCatalog.AdobeBrickBlock,
+                WallPlasterStage.LimeWashedPlaster => MaterialIdCatalog.LimeWashPlaster,
+                _ => MaterialIdCatalog.AdobeBrickBlock
+            };
+            float coatR = radius + 0.016f;
+            float pMin = yMin + 0.05f;
+            float pMax = yMax - 0.05f;
+            if (pMax <= pMin + 0.10f) return;
+
+            const int sides = 8;
+            const float halfStep = Mathf.PI / sides;
+            for (int i = 0; i < sides; i++)
+            {
+                float aMid = (i / (float)sides) * Mathf.PI * 2f;
+                float a0 = aMid - halfStep;
+                float a1 = aMid + halfStep;
+                Vector3 nOut = new Vector3(Mathf.Cos(aMid), 0f, Mathf.Sin(aMid));
+                Vector2 dir0 = new Vector2(Mathf.Cos(a0), Mathf.Sin(a0)) * coatR;
+                Vector2 dir1 = new Vector2(Mathf.Cos(a1), Mathf.Sin(a1)) * coatR;
+                EmitQuad(
+                    dst,
+                    new Vector3(dir0.x, pMin, dir0.y),
+                    new Vector3(dir0.x, pMax, dir0.y),
+                    new Vector3(dir1.x, pMax, dir1.y),
+                    new Vector3(dir1.x, pMin, dir1.y),
+                    nOut,
+                    plasterMat);
+            }
+        }
+
+        public bool TryApplyInteriorWallPlasterNear(
+            Vector3 playerPos,
+            float maxDist,
+            byte targetStage,
+            out int affectedCount,
+            out string feedback)
+        {
+            affectedCount = 0;
+            feedback = string.Empty;
+            float maxDistSq = maxDist * maxDist;
+
+            for (int i = 0; i < _pieceCount && affectedCount < 6; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[i].Kind != RigidTimberPieceKind.Log || _gablePieceRole[i] != 0) continue;
+                if (_pieces[i].LengthM < 0.70f) continue;
+                Vector3 axis = ToUnityQuat(_pieces[i].Rotation) * Vector3.up;
+                if (Mathf.Abs(axis.y) >= 0.35f) continue;
+
+                Vector3 p = ToUnityVec3(_pieces[i].Position);
+                if ((p - playerPos).sqrMagnitude > maxDistSq) continue;
+
+                byte cur = _wallPlasterStage[i];
+                if (targetStage == (byte)WallPlasterStage.ClayStrawPlasterWet)
+                {
+                    if (cur >= (byte)WallPlasterStage.ClayStrawPlasterWet) continue;
+                    _wallPlasterStage[i] = (byte)WallPlasterStage.ClayStrawPlasterWet;
+                    _wallPlasterCure01[i] = 0f;
+                    RebuildPieceMeshVisual(i);
+                    affectedCount++;
+                }
+                else if (targetStage == (byte)WallPlasterStage.LimeWashedPlaster)
+                {
+                    if (cur is not ((byte)WallPlasterStage.ClayStrawPlasterWet or (byte)WallPlasterStage.ClayStrawPlasterCured)) continue;
+                    _wallPlasterStage[i] = (byte)WallPlasterStage.LimeWashedPlaster;
+                    _wallPlasterCure01[i] = 1f;
+                    RebuildPieceMeshVisual(i);
+                    affectedCount++;
+                }
+            }
+
+            if (affectedCount == 0) return false;
+            feedback = targetStage == (byte)WallPlasterStage.LimeWashedPlaster
+                ? $"🪣 {affectedCount} kütük duvara KİREÇ BADANA vuruldu! Oda artık ışığı yansıtır ve nem geçirmez."
+                : $"🧱 {affectedCount} kütük duvara ISLAK SAMANLI KİL SIVA (Lath & Cob) sürüldü! Şömine ateşiyle hızla kurur.";
+            return true;
+        }
+
+        public int StepWallPlasterCuring(float dt, bool hasLitFireplace)
+        {
+            int curedCount = 0;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _wallPlasterStage[i] != (byte)WallPlasterStage.ClayStrawPlasterWet) continue;
+                TimberPlankAndCabinSystems.StepPlasterCuring(
+                    _wallPlasterCure01[i], hasLitFireplace, dt, out float nextCure, out bool justCured);
+                _wallPlasterCure01[i] = nextCure;
+                if (justCured)
+                {
+                    _wallPlasterStage[i] = (byte)WallPlasterStage.ClayStrawPlasterCured;
+                    RebuildPieceMeshVisual(i);
+                    curedCount++;
+                }
+            }
+            return curedCount;
+        }
+
+        public void GetInteriorPlasterCoverageNear(
+            Vector3 pos,
+            float radius,
+            out int totalWallLogs,
+            out int plasteredCount,
+            out int limewashedCount,
+            out float atticInsulation01)
+        {
+            totalWallLogs = 0;
+            plasteredCount = 0;
+            limewashedCount = 0;
+            atticInsulation01 = 0f;
+            float rSq = radius * radius;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if ((ToUnityVec3(_pieces[i].Position) - pos).sqrMagnitude > rSq) continue;
+                if ((_interiorRoleFlags[i] & 1) != 0)
+                {
+                    atticInsulation01 = 1f;
+                }
+                if (_pieces[i].Kind == RigidTimberPieceKind.Log && _gablePieceRole[i] == 0)
+                {
+                    Vector3 axis = ToUnityQuat(_pieces[i].Rotation) * Vector3.up;
+                    if (Mathf.Abs(axis.y) < 0.35f)
+                    {
+                        totalWallLogs++;
+                        if (_wallPlasterStage[i] >= (byte)WallPlasterStage.ClayStrawPlasterWet) plasteredCount++;
+                        if (_wallPlasterStage[i] >= (byte)WallPlasterStage.LimeWashedPlaster) limewashedCount++;
+                    }
+                }
+            }
         }
 
         private GameObject BuildBoxVisual(uint id, RigidTimberPieceKind kind, SysVec3 pos, SysQuat rot, Vector3 half, byte matId, Material? sharedVoxelMat)
@@ -4807,6 +5224,946 @@ namespace Stratocraft.Character
             MeshRenderer mr = go.AddComponent<MeshRenderer>();
             if (sharedVoxelMat != null) mr.sharedMaterial = sharedVoxelMat;
             return go;
+        }
+
+        private static void EmitTriOutward(
+            List<FacetedVoxelTriangle> dst,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c,
+            Vector3 desiredOutwardNormal,
+            byte matId)
+        {
+            Vector3 n = desiredOutwardNormal.sqrMagnitude > 1e-6f ? desiredOutwardNormal.normalized : Vector3.up;
+            Vector3 cross = Vector3.Cross(b - a, c - a);
+            if (cross.sqrMagnitude <= 1e-10f) return;
+            if (Vector3.Dot(cross, n) < 0f)
+                EmitTri(dst, a, c, b, n, matId);
+            else
+                EmitTri(dst, a, b, c, n, matId);
+        }
+
+        private static void EmitQuadOutward(
+            List<FacetedVoxelTriangle> dst,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c,
+            Vector3 d,
+            Vector3 desiredOutwardNormal,
+            byte matId)
+        {
+            EmitTriOutward(dst, a, b, c, desiredOutwardNormal, matId);
+            EmitTriOutward(dst, a, c, d, desiredOutwardNormal, matId);
+        }
+
+        private static void EmitBeveledTrapezoidPrism(
+            List<FacetedVoxelTriangle> dst,
+            float xHalf,
+            float yHalf,
+            float zBot0,
+            float zBot1,
+            float zTop0,
+            float zTop1,
+            byte mainMat,
+            byte chinkMat = 0,
+            float yOffset = 0f)
+        {
+            if (zBot1 < zBot0) (zBot0, zBot1) = (zBot1, zBot0);
+            if (zTop1 < zTop0) (zTop0, zTop1) = (zTop1, zTop0);
+
+            float y0 = yOffset - yHalf;
+            float y1 = yOffset + yHalf;
+
+            Vector3 b0 = new Vector3(-xHalf, y0, zBot0);
+            Vector3 b1 = new Vector3( xHalf, y0, zBot0);
+            Vector3 b2 = new Vector3( xHalf, y0, zBot1);
+            Vector3 b3 = new Vector3(-xHalf, y0, zBot1);
+
+            Vector3 t0 = new Vector3(-xHalf, y1, zTop0);
+            Vector3 t1 = new Vector3( xHalf, y1, zTop0);
+            Vector3 t2 = new Vector3( xHalf, y1, zTop1);
+            Vector3 t3 = new Vector3(-xHalf, y1, zTop1);
+
+            bool flatTop = Mathf.Abs(zTop1 - zTop0) > 0.01f;
+
+            // Alt ve Ust kapak
+            EmitQuadOutward(dst, b0, b1, b2, b3, Vector3.down, mainMat);
+            if (flatTop)
+            {
+                EmitQuadOutward(dst, t0, t3, t2, t1, Vector3.up, mainMat);
+            }
+
+            // -X ve +X yan yuzeyler (trapez veya tepe takozu ucgeni)
+            if (flatTop)
+            {
+                EmitQuadOutward(dst, b0, b3, t3, t0, Vector3.left, mainMat);
+                EmitQuadOutward(dst, b2, b1, t1, t2, Vector3.right, mainMat);
+            }
+            else
+            {
+                Vector3 tMidL = new Vector3(-xHalf, y1, (zTop0 + zTop1) * 0.5f);
+                Vector3 tMidR = new Vector3( xHalf, y1, (zTop0 + zTop1) * 0.5f);
+                EmitTriOutward(dst, b0, b3, tMidL, Vector3.left, mainMat);
+                EmitTriOutward(dst, b2, b1, tMidR, Vector3.right, mainMat);
+            }
+
+            // Egimli dis uclar (30° cati egimine paralel kesilmis alin yuzeyleri)
+            float h = Mathf.Max(0.01f, y1 - y0);
+            Vector3 nLeft = new Vector3(0f, zTop0 - zBot0, -h).normalized;
+            Vector3 nRight = new Vector3(0f, zBot1 - zTop1, h).normalized;
+            EmitQuadOutward(dst, b0, t0, t1, b1, nLeft, mainMat);
+            EmitQuadOutward(dst, b2, t2, t3, b3, nRight, mainMat);
+
+            // Kutuk alt derzi icin ince acik kil/yosun seridi (chinking)
+            if (chinkMat != 0 && (zBot1 - zBot0) > 0.10f)
+            {
+                float chY1 = y0 + Mathf.Min(0.032f, h * 0.16f);
+                float cxH = xHalf + 0.004f;
+                Vector3 c0 = new Vector3(-cxH, y0, zBot0 + 0.01f);
+                Vector3 c1 = new Vector3(-cxH, chY1, zBot0 + 0.01f);
+                Vector3 c2 = new Vector3(-cxH, chY1, zBot1 - 0.01f);
+                Vector3 c3 = new Vector3(-cxH, y0, zBot1 - 0.01f);
+                EmitQuadOutward(dst, c0, c3, c2, c1, Vector3.left, chinkMat);
+
+                Vector3 d0 = new Vector3(cxH, y0, zBot0 + 0.01f);
+                Vector3 d1 = new Vector3(cxH, chY1, zBot0 + 0.01f);
+                Vector3 d2 = new Vector3(cxH, chY1, zBot1 - 0.01f);
+                Vector3 d3 = new Vector3(cxH, y0, zBot1 - 0.01f);
+                EmitQuadOutward(dst, d3, d0, d1, d2, Vector3.right, chinkMat);
+            }
+        }
+
+        private int AddCustomMeshPieceInternal(
+            RigidTimberPieceKind kind,
+            TimberWoodSpecies species,
+            Vector3 worldPos,
+            Quaternion rot,
+            Vector3 halfExtents,
+            int islandId,
+            byte matId,
+            byte gableRole,
+            byte wattleState,
+            Material? sharedVoxelMat,
+            List<FacetedVoxelTriangle> builtTris)
+        {
+            EnsurePieceCapacity(_pieceCount + 1);
+            int idx = _pieceCount++;
+            uint id = _nextPieceId++;
+
+            float eqLen = Mathf.Max(halfExtents.z * 2f, halfExtents.x * 2f);
+            float eqDiam = Mathf.Max(0.20f, halfExtents.y * 2f);
+            RigidStructurePiece piece = RigidStructurePiece.Create(id, kind, species, eqLen, eqDiam, ToSysVec3(worldPos), ToSysQuat(rot));
+            piece.IslandId = islandId;
+            piece.HalfExtents = ToSysVec3(halfExtents);
+            _pieces[idx] = piece;
+            _soilProfiles[idx] = default;
+            _carpentryProfiles[idx] = default;
+            _pieceRemoved[idx] = 0;
+            _gablePieceRole[idx] = gableRole;
+            _gableWattleState[idx] = wattleState;
+            _wallPlasterStage[idx] = 0;
+            _wallPlasterCure01[idx] = 0f;
+            _interiorRoleFlags[idx] = 0;
+            _pieceMaterialIds[idx] = matId;
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            _pieceHalfExtents[idx] = halfExtents;
+
+            GameObject go = new GameObject($"RigidTimber_{kind}_{id}");
+            go.transform.position = worldPos;
+            go.transform.rotation = rot;
+            Mesh mesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(builtTris, $"TimberGable_{id}");
+            go.AddComponent<MeshFilter>().sharedMesh = mesh;
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            if (sharedVoxelMat != null) mr.sharedMaterial = sharedVoxelMat;
+            _pieceVisuals[idx] = go;
+            return idx;
+        }
+
+        private bool HasGablePieceRoleNear(in GableTriangleFrame gable, byte role)
+        {
+            Vector3 checkPt = gable.BaseCenter + Vector3.up * (gable.RidgeRiseM * 0.48f);
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if (_gablePieceRole[i] != role) continue;
+                Vector3 pi = ToUnityVec3(_pieces[i].Position);
+                Vector3 d = pi - checkPt;
+                if (Mathf.Abs(Vector3.Dot(d, gable.NormalDir)) <= 0.85f &&
+                    Mathf.Abs(Vector3.Dot(d, gable.UDir)) <= gable.HalfSpanM + 0.45f &&
+                    Mathf.Abs(d.y) <= gable.RidgeRiseM + 0.65f)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private bool HasAnyBeveledOrPanelGableNear(in GableTriangleFrame gable)
+        {
+            return HasGablePieceRoleNear(in gable, role: 1) ||
+                   HasGablePieceRoleNear(in gable, role: 2) ||
+                   HasGablePieceRoleNear(in gable, role: 3);
+        }
+
+        public bool TryDetectOpenGableTriangleNear(
+            Vector3 targetPos,
+            out GableTriangleFrame frame,
+            float maxPlaneDist = 0.65f,
+            bool allowClosedGable = false)
+        {
+            frame = default;
+
+            // Yapinin genel XZ merkezini hesapla (NormalDir daima dis cepheye baksin!)
+            Vector2 houseCentroidXZ = Vector2.zero;
+            int postCount = 0;
+            for (int p = 0; p < _pieceCount; p++)
+            {
+                if (_pieceRemoved[p] != 0 || _pieces[p].State != RigidTimberState.StaticAnchored || _pieces[p].Kind != RigidTimberPieceKind.Post) continue;
+                Vector3 pp = ToUnityVec3(_pieces[p].Position);
+                houseCentroidXZ += new Vector2(pp.x, pp.z);
+                postCount++;
+            }
+            if (postCount > 0) houseCentroidXZ /= postCount;
+
+            float bestScore = float.MaxValue;
+            bool found = false;
+
+            for (int f = 0; f < _pieceCount; f++)
+            {
+                if (_pieceRemoved[f] != 0 || _pieces[f].State != RigidTimberState.StaticAnchored || _pieces[f].Kind != RigidTimberPieceKind.Post) continue;
+                Vector3 pf = ToUnityVec3(_pieces[f].Position);
+                float topF = pf.y + _pieces[f].LengthM * 0.5f;
+
+                for (int b = f + 1; b < _pieceCount; b++)
+                {
+                    if (_pieceRemoved[b] != 0 || _pieces[b].State != RigidTimberState.StaticAnchored || _pieces[b].Kind != RigidTimberPieceKind.Post) continue;
+                    Vector3 pb = ToUnityVec3(_pieces[b].Position);
+                    float topB = pb.y + _pieces[b].LengthM * 0.5f;
+                    if (Mathf.Abs(topF - topB) > 0.45f) continue;
+
+                    Vector2 f2 = new Vector2(pf.x, pf.z);
+                    Vector2 b2 = new Vector2(pb.x, pb.z);
+                    float span = Vector2.Distance(f2, b2);
+                    if (span < 1.80f || span > 8.50f) continue;
+
+                    Vector2 u2 = (b2 - f2) / span;
+                    Vector2 mid2 = (f2 + b2) * 0.5f;
+                    float eaveBaseY = Mathf.Min(topF, topB) - 0.12f;
+
+                    // 1) Ayni eksen ortasinda daha yuksek mahya diregi var mi?
+                    int centerPost = -1;
+                    int ridgeBeam = -1;
+                    float apexY = 0f;
+
+                    for (int c = 0; c < _pieceCount; c++)
+                    {
+                        if (c == f || c == b || _pieceRemoved[c] != 0 || _pieces[c].State != RigidTimberState.StaticAnchored) continue;
+                        if (_pieces[c].Kind == RigidTimberPieceKind.Post)
+                        {
+                            Vector3 pc = ToUnityVec3(_pieces[c].Position);
+                            float topC = pc.y + _pieces[c].LengthM * 0.5f;
+                            if (topC - eaveBaseY < 0.55f || topC - eaveBaseY > 3.60f) continue;
+                            if (Vector2.Distance(new Vector2(pc.x, pc.z), mid2) <= 0.65f)
+                            {
+                                centerPost = c;
+                                apexY = topC - 0.12f;
+                                break;
+                            }
+                        }
+                    }
+
+                    // 2) Orta direk yoksa bu acikligin uzerinden gecen yuksek Mahya Kirisi var mi?
+                    for (int r = 0; r < _pieceCount; r++)
+                    {
+                        if (_pieceRemoved[r] != 0 || _pieces[r].State != RigidTimberState.StaticAnchored) continue;
+                        if (_pieces[r].Kind is not (RigidTimberPieceKind.RidgeBeam or RigidTimberPieceKind.Beam)) continue;
+                        Vector3 pr = ToUnityVec3(_pieces[r].Position);
+                        if (pr.y - eaveBaseY < 0.55f || pr.y - eaveBaseY > 3.60f) continue;
+
+                        Vector3 rAxis = ToUnityQuat(_pieces[r].Rotation) * Vector3.up;
+                        rAxis.y = 0f;
+                        if (rAxis.sqrMagnitude < 1e-4f) continue;
+                        rAxis.Normalize();
+
+                        Vector3 toMid = new Vector3(mid2.x - pr.x, 0f, mid2.y - pr.z);
+                        float alongR = Vector3.Dot(toMid, rAxis);
+                        float perpR = Vector3.Cross(toMid, rAxis).magnitude;
+                        if (Mathf.Abs(alongR) <= _pieces[r].LengthM * 0.5f + 0.55f && perpR <= 0.65f)
+                        {
+                            ridgeBeam = r;
+                            if (centerPost < 0) apexY = pr.y;
+                            break;
+                        }
+                    }
+
+                    if (centerPost < 0 && ridgeBeam < 0) continue;
+
+                    float rise = apexY - eaveBaseY;
+                    if (rise < 0.55f || rise > 3.60f) continue;
+
+                    Vector3 uDir = new Vector3(u2.x, 0f, u2.y);
+                    Vector3 nDir = new Vector3(-u2.y, 0f, u2.x);
+                    if (postCount > 2)
+                    {
+                        Vector2 fromHouse = mid2 - houseCentroidXZ;
+                        if (Vector2.Dot(fromHouse, new Vector2(nDir.x, nDir.z)) < 0f) nDir = -nDir;
+                    }
+
+                    Vector3 baseCenter = new Vector3(mid2.x, eaveBaseY - 0.14f, mid2.y);
+                    Vector3 rel = targetPos - baseCenter;
+                    float distPlane = Mathf.Abs(Vector3.Dot(rel, nDir));
+                    float uCoord = Vector3.Dot(rel, uDir);
+                    if (distPlane > maxPlaneDist || Mathf.Abs(uCoord) > span * 0.5f + 0.45f) continue;
+                    if (rel.y < -0.35f || rel.y > rise + 0.48f) continue;
+
+                    var cand = new GableTriangleFrame
+                    {
+                        CenterRidgePostIdx = centerPost,
+                        FrontCornerPostIdx = f,
+                        BackCornerPostIdx = b,
+                        RidgeBeamIdx = ridgeBeam,
+                        BaseCenter = baseCenter,
+                        UDir = uDir,
+                        NormalDir = nDir,
+                        HalfSpanM = span * 0.5f,
+                        RidgeRiseM = rise,
+                        WallThicknessM = 0.42f,
+                        IslandId = _pieces[f].IslandId > 0 ? _pieces[f].IslandId : _pieces[b].IslandId
+                    };
+
+                    if (!allowClosedGable &&
+                        (HasGablePieceRoleNear(in cand, role: 2) || HasGablePieceRoleNear(in cand, role: 3)))
+                    {
+                        continue;
+                    }
+
+                    float score = distPlane + Mathf.Abs(uCoord) * 0.08f;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        frame = cand;
+                        found = true;
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        private bool TryEvaluateNextBeveledGableLogSlot(
+            in GableTriangleFrame gable,
+            Vector3 targetPos,
+            float heldLenM,
+            float diamM,
+            out HorizontalPlacementEval eval)
+        {
+            eval = default;
+            eval.PostA = -1;
+            eval.PostB = -1;
+            eval.UnderCourseIdx = -1;
+            eval.SaddleSupportA = -1;
+            eval.SaddleSupportB = -1;
+
+            float effRise = gable.RidgeRiseM + 0.24f;
+            const float courseH = 0.34f;
+            float bestDist = float.MaxValue;
+            bool found = false;
+
+            float yaw = Mathf.Atan2(gable.UDir.z, -gable.UDir.x) * Mathf.Rad2Deg;
+
+            for (int g = 0; g < 5; g++)
+            {
+                float y0 = g * courseH;
+                float y1 = g == 4 ? effRise : Mathf.Min(effRise, y0 + courseH);
+                if (!GableRoofClosureMath.ComputeBeveledCourseTrapezoid(gable.HalfSpanM, effRise, y0, y1, 0.02f, out float hwBot, out float hwTop))
+                    break;
+
+                bool splitCenter = gable.CenterRidgePostIdx >= 0 && g < 4 && hwTop > 0.26f;
+                int subCount = splitCenter ? 2 : 1;
+                for (int s = 0; s < subCount; s++)
+                {
+                    int signSide = splitCenter ? (s == 0 ? -1 : 1) : 0;
+                    float zBot0, zBot1, zTop0, zTop1;
+                    if (signSide < 0)
+                    {
+                        float outerB = g == 0 ? -(gable.HalfSpanM - 0.16f) : -hwBot;
+                        zBot0 = outerB; zBot1 = -0.14f;
+                        zTop0 = -hwTop; zTop1 = -0.14f;
+                    }
+                    else if (signSide > 0)
+                    {
+                        float outerB = g == 0 ? (gable.HalfSpanM - 0.16f) : hwBot;
+                        zBot0 = 0.14f; zBot1 = outerB;
+                        zTop0 = 0.14f; zTop1 = hwTop;
+                    }
+                    else
+                    {
+                        zBot0 = -hwBot; zBot1 = hwBot;
+                        zTop0 = -hwTop; zTop1 = hwTop;
+                    }
+
+                    float reqLen = Mathf.Max(0.45f, Mathf.Abs(zBot1 - zBot0));
+                    float midU = (zBot0 + zBot1) * 0.5f;
+                    float midY = (y0 + y1) * 0.5f;
+                    Vector3 worldCenter = gable.BaseCenter + Vector3.up * midY + gable.UDir * midU;
+
+                    bool occupied = false;
+                    for (int k = 0; k < _pieceCount; k++)
+                    {
+                        if (_pieceRemoved[k] != 0 || _pieces[k].State != RigidTimberState.StaticAnchored) continue;
+                        if (_gablePieceRole[k] != 1 && _pieces[k].Kind != RigidTimberPieceKind.Log) continue;
+                        if (Vector3.Distance(ToUnityVec3(_pieces[k].Position), worldCenter) <= 0.26f)
+                        {
+                            occupied = true;
+                            break;
+                        }
+                    }
+                    if (occupied) continue;
+
+                    float d = Vector3.Distance(worldCenter, targetPos) + g * 0.18f;
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        found = true;
+                        eval.Mode = heldLenM + 0.05f < reqLen
+                            ? HorizontalSnapMode.BlockedTooShort
+                            : HorizontalSnapMode.GableBevelLog;
+                        eval.CenterPos = worldCenter;
+                        eval.EndPosA = gable.BaseCenter;
+                        eval.EndPosB = gable.UDir;
+                        eval.YawDeg = yaw;
+                        eval.ClearBodyLengthM = reqLen;
+                        eval.RequiredTotalCutM = reqLen;
+                        eval.LeftoverLengthM = Mathf.Max(0f, heldLenM - reqLen);
+                        eval.BevelBottomHalfWidthM = zBot1 - zBot0;
+                        eval.BevelTopHalfWidthM = zTop1 - zTop0;
+                        eval.BevelHeightM = y1 - y0;
+                        eval.BevelCenterShiftU = ((zBot0 + zBot1) * 0.5f) - ((zTop0 + zTop1) * 0.5f);
+                        eval.BevelSignSide = signSide;
+                        eval.CourseNumber = g + 1;
+                        eval.PostA = gable.CenterRidgePostIdx;
+                        eval.PostB = signSide < 0 ? gable.FrontCornerPostIdx : gable.BackCornerPostIdx;
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        private int AddBeveledGableLogPieceInternal(
+            TimberWoodSpecies species,
+            in HorizontalPlacementEval ev,
+            float realDiam,
+            int islandId,
+            byte matId,
+            Material? sharedVoxelMat)
+        {
+            Vector3 uDir = ev.EndPosB.sqrMagnitude > 1e-4f ? ev.EndPosB.normalized : Vector3.forward;
+            Quaternion qGable = Quaternion.LookRotation(uDir, Vector3.up);
+            float h = Mathf.Max(0.18f, ev.BevelHeightM);
+            float xHalf = Mathf.Clamp(realDiam * 0.45f, 0.16f, 0.24f);
+            float yHalf = h * 0.5f;
+            float botW = Mathf.Max(0.20f, ev.BevelBottomHalfWidthM);
+            float topW = Mathf.Max(0f, ev.BevelTopHalfWidthM);
+
+            float zBot0 = -botW * 0.5f;
+            float zBot1 =  botW * 0.5f;
+            float topShift = -ev.BevelCenterShiftU;
+            float zTop0 = topShift - topW * 0.5f;
+            float zTop1 = topShift + topW * 0.5f;
+
+            _meshScratch.Clear();
+            EmitBeveledTrapezoidPrism(
+                _meshScratch,
+                xHalf,
+                yHalf,
+                zBot0,
+                zBot1,
+                zTop0,
+                zTop1,
+                matId,
+                MaterialIdCatalog.StrawChinkingBundle);
+
+            return AddCustomMeshPieceInternal(
+                RigidTimberPieceKind.Log,
+                species,
+                ev.CenterPos,
+                qGable,
+                new Vector3(xHalf, yHalf, botW * 0.5f),
+                islandId,
+                matId,
+                gableRole: 1,
+                wattleState: 0,
+                sharedVoxelMat,
+                _meshScratch);
+        }
+
+        private int AddBeveledCourseDirect(
+            in GableTriangleFrame gable,
+            float y0,
+            float y1,
+            float zBot0,
+            float zBot1,
+            float zTop0,
+            float zTop1,
+            float wallThick,
+            Material? sharedVoxelMat)
+        {
+            float botMid = (zBot0 + zBot1) * 0.5f;
+            float yMid = (y0 + y1) * 0.5f;
+            Vector3 worldCenter = gable.BaseCenter + Vector3.up * yMid + gable.UDir * botMid;
+            Quaternion qGable = Quaternion.LookRotation(gable.UDir, Vector3.up);
+            float xHalf = wallThick * 0.5f;
+            float yHalf = Mathf.Max(0.10f, (y1 - y0) * 0.5f);
+
+            _meshScratch.Clear();
+            EmitBeveledTrapezoidPrism(
+                _meshScratch,
+                xHalf,
+                yHalf,
+                zBot0 - botMid,
+                zBot1 - botMid,
+                zTop0 - botMid,
+                zTop1 - botMid,
+                MaterialIdCatalog.ChinkedLogBlock,
+                MaterialIdCatalog.StrawChinkingBundle);
+
+            return AddCustomMeshPieceInternal(
+                RigidTimberPieceKind.Log,
+                TimberWoodSpecies.Oak,
+                worldCenter,
+                qGable,
+                new Vector3(xHalf, yHalf, Mathf.Max(0.15f, (zBot1 - zBot0) * 0.5f)),
+                gable.IslandId > 0 ? gable.IslandId : _nextIslandId++,
+                MaterialIdCatalog.ChinkedLogBlock,
+                gableRole: 1,
+                wattleState: 0,
+                sharedVoxelMat,
+                _meshScratch);
+        }
+
+        private int AddBoardAndBattenGablePanelInternal(in GableTriangleFrame gable, Material? sharedVoxelMat)
+        {
+            float effRise = gable.RidgeRiseM + 0.24f;
+            Vector3 centerPos = gable.BaseCenter + Vector3.up * (effRise * 0.45f);
+            Quaternion qGable = Quaternion.LookRotation(gable.UDir, Vector3.up);
+            float yOff = -(effRise * 0.45f);
+
+            _meshScratch.Clear();
+            const int totalStrips = 10;
+            for (int s = 0; s < totalStrips; s++)
+            {
+                if (!GableRoofClosureMath.ComputeVerticalBoardStripBounds(gable.HalfSpanM, effRise, s, totalStrips, out float cU, out float w, out _))
+                    continue;
+                float u0 = cU - w * 0.5f + 0.004f;
+                float u1 = cU + w * 0.5f - 0.004f;
+                float h0 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u0) / Mathf.Max(0.25f, gable.HalfSpanM));
+                float h1 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u1) / Mathf.Max(0.25f, gable.HalfSpanM));
+                EmitVerticalSlantedStripPrism(_meshScratch, 0.055f, yOff, h0, h1, u0, u1, MaterialIdCatalog.WoodPlank);
+            }
+
+            // Dusey Bindirme Citalari (Battens)
+            float stepW = (2f * gable.HalfSpanM) / totalStrips;
+            for (int k = 1; k < totalStrips; k++)
+            {
+                float seamU = -gable.HalfSpanM + k * stepW;
+                float u0 = seamU - 0.030f;
+                float u1 = seamU + 0.030f;
+                float h0 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u0) / Mathf.Max(0.25f, gable.HalfSpanM));
+                float h1 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u1) / Mathf.Max(0.25f, gable.HalfSpanM));
+                EmitVerticalSlantedStripPrism(_meshScratch, 0.082f, yOff, h0, h1, u0, u1, MaterialIdCatalog.OakWood);
+            }
+
+            // Alt etek cerceve tahtasi
+            EmitBeveledTrapezoidPrism(_meshScratch, 0.092f, 0.06f, -gable.HalfSpanM, gable.HalfSpanM, -gable.HalfSpanM + 0.05f, gable.HalfSpanM - 0.05f, MaterialIdCatalog.OakWood, 0, yOffset: yOff + 0.06f);
+
+            int idx = AddCustomMeshPieceInternal(
+                RigidTimberPieceKind.Plank,
+                TimberWoodSpecies.Pine,
+                centerPos,
+                qGable,
+                new Vector3(0.09f, effRise * 0.5f, gable.HalfSpanM),
+                gable.IslandId > 0 ? gable.IslandId : _nextIslandId++,
+                MaterialIdCatalog.WoodPlank,
+                gableRole: 2,
+                wattleState: 0,
+                sharedVoxelMat,
+                _meshScratch);
+
+            if (gable.FrontCornerPostIdx >= 0) AddBondInternal(gable.FrontCornerPostIdx, idx, TimberJoineryKind.Pegged, 0.22f, ToSysVec3(gable.BaseCenter));
+            if (gable.BackCornerPostIdx >= 0) AddBondInternal(gable.BackCornerPostIdx, idx, TimberJoineryKind.Pegged, 0.22f, ToSysVec3(gable.BaseCenter));
+            if (gable.RidgeBeamIdx >= 0) AddBondInternal(gable.RidgeBeamIdx, idx, TimberJoineryKind.Pegged, 0.22f, ToSysVec3(centerPos));
+            return idx;
+        }
+
+        private static void EmitVerticalSlantedStripPrism(
+            List<FacetedVoxelTriangle> dst,
+            float xHalf,
+            float yBase,
+            float hAtU0,
+            float hAtU1,
+            float u0,
+            float u1,
+            byte matId)
+        {
+            float yTop0 = yBase + Mathf.Max(0.02f, hAtU0);
+            float yTop1 = yBase + Mathf.Max(0.02f, hAtU1);
+
+            Vector3 b0 = new Vector3(-xHalf, yBase, u0);
+            Vector3 b1 = new Vector3( xHalf, yBase, u0);
+            Vector3 b2 = new Vector3( xHalf, yBase, u1);
+            Vector3 b3 = new Vector3(-xHalf, yBase, u1);
+
+            Vector3 t0 = new Vector3(-xHalf, yTop0, u0);
+            Vector3 t1 = new Vector3( xHalf, yTop0, u0);
+            Vector3 t2 = new Vector3( xHalf, yTop1, u1);
+            Vector3 t3 = new Vector3(-xHalf, yTop1, u1);
+
+            Vector3 topN = Vector3.Cross(t3 - t0, t1 - t0);
+            if (topN.y < 0f) topN = -topN;
+            if (topN.sqrMagnitude < 1e-6f) topN = Vector3.up;
+
+            EmitQuadOutward(dst, b0, b1, b2, b3, Vector3.down, matId);
+            EmitQuadOutward(dst, t0, t3, t2, t1, topN.normalized, matId);
+            EmitQuadOutward(dst, b0, b3, t3, t0, Vector3.left, matId);
+            EmitQuadOutward(dst, b2, b1, t1, t2, Vector3.right, matId);
+            EmitQuadOutward(dst, b0, t0, t1, b1, Vector3.back, matId);
+            EmitQuadOutward(dst, b2, t2, t3, b3, Vector3.forward, matId);
+        }
+
+        private void BuildWattleGableTriangles(float halfSpanM, float effRise, float yOff, bool daubed, List<FacetedVoxelTriangle> dst)
+        {
+            dst.Clear();
+            byte coreMat = daubed ? MaterialIdCatalog.LimeWashPlaster : MaterialIdCatalog.WattleDaubPanelBlock;
+            float coreThick = daubed ? 0.088f : 0.052f;
+
+            EmitBeveledTrapezoidPrism(dst, coreThick, effRise * 0.5f, -halfSpanM, halfSpanM, 0f, 0f, coreMat, 0, yOffset: yOff + effRise * 0.5f);
+
+            if (!daubed)
+            {
+                // Ham dal orgu yatay hasir seritleri
+                for (int r = 0; r < 5; r++)
+                {
+                    float y0 = r * (effRise / 5.2f) + 0.05f;
+                    float y1 = Mathf.Min(effRise - 0.08f, y0 + 0.08f);
+                    if (!GableRoofClosureMath.ComputeBeveledCourseTrapezoid(halfSpanM, effRise, y0, y1, 0.03f, out float hw0, out float hw1))
+                        continue;
+                    EmitBeveledTrapezoidPrism(dst, 0.068f, (y1 - y0) * 0.5f, -hw0, hw0, -hw1, hw1, MaterialIdCatalog.OakWood, 0, yOffset: yOff + (y0 + y1) * 0.5f);
+                }
+            }
+            else
+            {
+                // Kil/Kirec siva etrafinda ahsap pervaz cercevesi
+                EmitBeveledTrapezoidPrism(dst, 0.098f, 0.05f, -halfSpanM, halfSpanM, -halfSpanM + 0.05f, halfSpanM - 0.05f, MaterialIdCatalog.OakWood, 0, yOffset: yOff + 0.05f);
+            }
+        }
+
+        private int AddWattleGablePanelInternal(in GableTriangleFrame gable, Material? sharedVoxelMat)
+        {
+            float effRise = gable.RidgeRiseM + 0.24f;
+            Vector3 centerPos = gable.BaseCenter + Vector3.up * (effRise * 0.45f);
+            Quaternion qGable = Quaternion.LookRotation(gable.UDir, Vector3.up);
+            float yOff = -(effRise * 0.45f);
+
+            BuildWattleGableTriangles(gable.HalfSpanM, effRise, yOff, daubed: false, _meshScratch);
+            int idx = AddCustomMeshPieceInternal(
+                RigidTimberPieceKind.Log,
+                TimberWoodSpecies.Pine,
+                centerPos,
+                qGable,
+                new Vector3(0.08f, effRise * 0.5f, gable.HalfSpanM),
+                gable.IslandId > 0 ? gable.IslandId : _nextIslandId++,
+                MaterialIdCatalog.WattleDaubPanelBlock,
+                gableRole: 3,
+                wattleState: 1,
+                sharedVoxelMat,
+                _meshScratch);
+            _pieces[idx].MassKg = 32f;
+            _pieces[idx].InvMass = 1f / 32f;
+
+            if (gable.FrontCornerPostIdx >= 0) AddBondInternal(gable.FrontCornerPostIdx, idx, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(gable.BaseCenter));
+            if (gable.BackCornerPostIdx >= 0) AddBondInternal(gable.BackCornerPostIdx, idx, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(gable.BaseCenter));
+            return idx;
+        }
+
+        public bool HasWattleGablePendingDaubNear(Vector3 pos, float maxDist)
+        {
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if (_gablePieceRole[i] != 3 || _gableWattleState[i] != 1) continue;
+                if (Vector3.Distance(ToUnityVec3(_pieces[i].Position), pos) <= maxDist)
+                    return true;
+            }
+            return false;
+        }
+
+        public bool TryApplyClayDaubToGableNear(
+            Vector3 playerPos,
+            float maxDist,
+            Material? sharedVoxelMat,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            int bestIdx = -1;
+            float bestD = maxDist;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if (_gablePieceRole[i] != 3 || _gableWattleState[i] != 1) continue;
+                float d = Vector3.Distance(ToUnityVec3(_pieces[i].Position), playerPos);
+                if (d <= bestD)
+                {
+                    bestD = d;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx < 0) return false;
+
+            float halfSpan = Mathf.Max(0.8f, _pieceHalfExtents[bestIdx].z);
+            float effRise = Mathf.Max(0.8f, _pieceHalfExtents[bestIdx].y * 2f);
+            float yOff = -(effRise * 0.45f);
+            BuildWattleGableTriangles(halfSpan, effRise, yOff, daubed: true, _meshScratch);
+
+            _gableWattleState[bestIdx] = 2;
+            _pieceMaterialIds[bestIdx] = MaterialIdCatalog.LimeWashPlaster;
+            _pieceHalfExtents[bestIdx].x = 0.095f;
+            _pieces[bestIdx].HalfExtents = ToSysVec3(_pieceHalfExtents[bestIdx]);
+
+            if (_pieceVisuals[bestIdx] != null)
+            {
+                var mf = _pieceVisuals[bestIdx]!.GetComponent<MeshFilter>();
+                if (mf != null)
+                {
+                    mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"TimberWattleDaubed_{_pieces[bestIdx].PieceId}");
+                }
+                if (sharedVoxelMat != null)
+                {
+                    var mr = _pieceVisuals[bestIdx]!.GetComponent<MeshRenderer>();
+                    if (mr != null) mr.sharedMaterial = sharedVoxelMat;
+                }
+            }
+
+            feedback = "🧱 Üçgen Dal Örgü Kalkan KİL & KİREÇ HARCI ile sıvandı! Rüzgar ve yağmur sızdırmazlığı %100.";
+            return true;
+        }
+
+        private int AddBargeboardPairInternal(in GableTriangleFrame gable, Material? sharedVoxelMat)
+        {
+            float effRise = gable.RidgeRiseM + 0.24f;
+            Vector3 centerPos = gable.BaseCenter + Vector3.up * (effRise * 0.45f);
+            Quaternion qGable = Quaternion.LookRotation(gable.UDir, Vector3.up);
+            float yOff = -(effRise * 0.45f);
+
+            // Dis cephe yonunu parca yerel +X/-X eksenine esle
+            Vector3 localRight = qGable * Vector3.right;
+            float extSign = Vector3.Dot(localRight, gable.NormalDir) >= 0f ? 1f : -1f;
+            float xCenter = extSign * (gable.WallThicknessM * 0.5f + 0.06f);
+            float xMin = xCenter - 0.048f;
+            float xMax = xCenter + 0.048f;
+
+            _meshScratch.Clear();
+            float outerU = gable.HalfSpanM + 0.42f;
+            float eaveDropY = yOff - 0.08f;
+            float peakTopY = yOff + effRise + 0.22f;
+            float boardVertDepth = 0.24f;
+
+            // Sol & Sag Egimli Alin Tahtasi (Bargeboard) kanatlari
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float uStart = side * outerU;
+                float uEnd = 0f;
+                Vector3 a0 = new Vector3(xMin, eaveDropY, uStart);
+                Vector3 a1 = new Vector3(xMax, eaveDropY, uStart);
+                Vector3 b0 = new Vector3(xMin, eaveDropY + boardVertDepth, uStart);
+                Vector3 b1 = new Vector3(xMax, eaveDropY + boardVertDepth, uStart);
+
+                Vector3 c0 = new Vector3(xMin, peakTopY - boardVertDepth, uEnd);
+                Vector3 c1 = new Vector3(xMax, peakTopY - boardVertDepth, uEnd);
+                Vector3 d0 = new Vector3(xMin, peakTopY, uEnd);
+                Vector3 d1 = new Vector3(xMax, peakTopY, uEnd);
+
+                EmitQuadOutward(_meshScratch, a1, c1, d1, b1, Vector3.right, MaterialIdCatalog.TreatedTimberBeam);
+                EmitQuadOutward(_meshScratch, a0, b0, d0, c0, Vector3.left, MaterialIdCatalog.TreatedTimberBeam);
+                EmitQuadOutward(_meshScratch, b0, b1, d1, d0, Vector3.up, MaterialIdCatalog.TreatedTimberBeam);
+                EmitQuadOutward(_meshScratch, a0, c0, c1, a1, Vector3.down, MaterialIdCatalog.TreatedTimberBeam);
+                Vector3 endN = side < 0 ? Vector3.back : Vector3.forward;
+                EmitQuadOutward(_meshScratch, a0, a1, b1, b0, endN, MaterialIdCatalog.OakWood);
+            }
+
+            // Mahya Tepesi Kilit Baklava Takozu (Finial cap)
+            EmitBox(_meshScratch, new Vector3(xMin - 0.01f, peakTopY - 0.24f, -0.14f), new Vector3(xMax + 0.01f, peakTopY + 0.08f, 0.14f), MaterialIdCatalog.OakWood);
+
+            int idx = AddCustomMeshPieceInternal(
+                RigidTimberPieceKind.Plank,
+                TimberWoodSpecies.Oak,
+                centerPos,
+                qGable,
+                new Vector3(0.08f, effRise * 0.55f, outerU),
+                gable.IslandId > 0 ? gable.IslandId : _nextIslandId++,
+                MaterialIdCatalog.TreatedTimberBeam,
+                gableRole: 4,
+                wattleState: 0,
+                sharedVoxelMat,
+                _meshScratch);
+
+            if (gable.RidgeBeamIdx >= 0) AddBondInternal(gable.RidgeBeamIdx, idx, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(centerPos + Vector3.up * (effRise * 0.5f)));
+            else if (gable.CenterRidgePostIdx >= 0) AddBondInternal(gable.CenterRidgePostIdx, idx, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(centerPos));
+            return idx;
+        }
+
+        private bool TryEvaluateHipRoofTriangleSlope(
+            Vector3 targetPos,
+            bool executePlace,
+            bool isThatchRoof,
+            Material? sharedVoxelMat,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            out Vector3 previewPos,
+            out Quaternion previewRot,
+            out Vector3 previewSize,
+            out string statusHint)
+        {
+            previewPos = targetPos;
+            previewRot = Quaternion.identity;
+            previewSize = Vector3.one;
+            statusHint = string.Empty;
+
+            float bestDist = 2.60f;
+            int bestRidge = -1, bestEave = -1;
+            Vector3 bestCornerA = Vector3.zero, bestCornerB = Vector3.zero, bestApex = Vector3.zero;
+
+            for (int r = 0; r < _pieceCount; r++)
+            {
+                if (_pieceRemoved[r] != 0 || _pieces[r].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[r].Kind is not (RigidTimberPieceKind.RidgeBeam or RigidTimberPieceKind.Beam)) continue;
+                Vector3 pr = ToUnityVec3(_pieces[r].Position);
+                Vector3 rAxis = ToUnityQuat(_pieces[r].Rotation) * Vector3.up;
+                rAxis.y = 0f;
+                if (rAxis.sqrMagnitude < 1e-4f) continue;
+                rAxis.Normalize();
+                float halfR = _pieces[r].LengthM * 0.5f;
+
+                for (int e = 0; e < _pieceCount; e++)
+                {
+                    if (e == r || !IsValidBeamOrTopWallLogSupport(e, acceptRidgeBeam: false)) continue;
+                    Vector3 pe = ToUnityVec3(_pieces[e].Position);
+                    float rise = pr.y - pe.y;
+                    if (rise < 0.45f || rise > 3.80f) continue;
+
+                    Vector3 eAxis = ToUnityQuat(_pieces[e].Rotation) * Vector3.up;
+                    eAxis.y = 0f;
+                    if (eAxis.sqrMagnitude < 1e-4f) continue;
+                    eAxis.Normalize();
+                    // Kirma cati ucgeni: mahya ekseni sacak kirisine DIK olmalidir!
+                    if (Mathf.Abs(Vector3.Dot(eAxis, rAxis)) > 0.25f) continue;
+
+                    float projAlongR = Vector3.Dot(new Vector3(pe.x - pr.x, 0f, pe.z - pr.z), rAxis);
+                    float sideSign = projAlongR >= 0f ? 1f : -1f;
+                    Vector3 apexTip = pr + rAxis * (sideSign * halfR);
+                    float hipRun = Vector2.Distance(new Vector2(pe.x, pe.z), new Vector2(apexTip.x, apexTip.z));
+                    if (hipRun < 0.85f || hipRun > 5.50f) continue;
+
+                    float halfE = _pieces[e].LengthM * 0.5f;
+                    Vector3 cA = pe - eAxis * halfE;
+                    Vector3 cB = pe + eAxis * halfE;
+                    Vector3 triCenter = (cA + cB + apexTip) / 3f;
+                    float d = Vector3.Distance(targetPos, triCenter);
+                    if (d < bestDist)
+                    {
+                        bool alreadyCovered = false;
+                        for (int k = 0; k < _pieceCount; k++)
+                        {
+                            if (_pieceRemoved[k] != 0 || _gablePieceRole[k] != 5) continue;
+                            if (Vector3.Distance(ToUnityVec3(_pieces[k].Position), triCenter) <= 0.85f)
+                            {
+                                alreadyCovered = true;
+                                break;
+                            }
+                        }
+                        if (alreadyCovered) continue;
+
+                        bestDist = d;
+                        bestRidge = r;
+                        bestEave = e;
+                        bestCornerA = cA;
+                        bestCornerB = cB;
+                        bestApex = apexTip;
+                    }
+                }
+            }
+
+            if (bestRidge < 0 || bestEave < 0) return false;
+
+            Vector3 eaveMid = (bestCornerA + bestCornerB) * 0.5f;
+            Vector3 upSlope = (bestApex - eaveMid).normalized;
+            Vector3 edgeVec = (bestCornerB - bestCornerA);
+            Vector3 nOut = Vector3.Cross(edgeVec.normalized, upSlope).normalized;
+            if (nOut.y < 0f) nOut = -nOut;
+
+            float spanEave = edgeVec.magnitude;
+            float slopeLen = Vector3.Distance(eaveMid, bestApex);
+            float pitchDeg = Mathf.Atan2(bestApex.y - eaveMid.y, Vector2.Distance(new Vector2(eaveMid.x, eaveMid.z), new Vector2(bestApex.x, bestApex.z))) * Mathf.Rad2Deg;
+
+            previewPos = ((bestCornerA + bestCornerB + bestApex) / 3f) + nOut * 0.22f;
+            previewRot = Quaternion.LookRotation(upSlope, nOut);
+            previewSize = new Vector3(spanEave + 0.50f, isThatchRoof ? 0.16f : 0.20f, slopeLen + 0.45f);
+            statusHint = isThatchRoof
+                ? $"⛺ KIRMA ÇATI ÜÇGEN SAZ EĞİMİ ({pitchDeg:0}°) — Kalkan boşluğunu 4. eğimle kapatır | [Sol Tık] Ört"
+                : $"⛺ KIRMA ÇATI ÜÇGEN AHŞAP EĞİMİ ({pitchDeg:0}°) — Kalkan boşluğunu 4. eğimle kapatır | [Sol Tık] Kapla";
+
+            if (executePlace)
+            {
+                Vector3 dirA = (bestCornerA - bestApex).normalized;
+                Vector3 dirB = (bestCornerB - bestApex).normalized;
+                Vector3 pA = bestCornerA + dirA * 0.36f + nOut * 0.16f;
+                Vector3 pB = bestCornerB + dirB * 0.36f + nOut * 0.16f;
+                Vector3 pApex = bestApex + nOut * 0.18f;
+                Vector3 slabThick = nOut * (isThatchRoof ? 0.16f : 0.20f);
+
+                _meshScratch.Clear();
+                Vector3 center = (pA + pB + pApex) / 3f + slabThick * 0.5f;
+                Vector3 la = pA - center;
+                Vector3 lb = pB - center;
+                Vector3 lc = pApex - center;
+                Vector3 ta = la + slabThick;
+                Vector3 tb = lb + slabThick;
+                Vector3 tc = lc + slabThick;
+
+                byte roofMat = isThatchRoof ? MaterialIdCatalog.ThatchTile : MaterialIdCatalog.TimberShingleRoof;
+                EmitTriOutward(_meshScratch, ta, tb, tc, nOut, roofMat);
+                EmitTriOutward(_meshScratch, la, lc, lb, -nOut, roofMat);
+                EmitQuadOutward(_meshScratch, la, lb, tb, ta, -(upSlope), roofMat);
+                EmitQuadOutward(_meshScratch, lb, lc, tc, tb, Vector3.Cross(tb - lb, lc - lb).normalized, roofMat);
+                EmitQuadOutward(_meshScratch, lc, la, ta, tc, Vector3.Cross(ta - la, la - lc).normalized, roofMat);
+
+                int isl = _pieces[bestRidge].IslandId > 0 ? _pieces[bestRidge].IslandId : _pieces[bestEave].IslandId;
+                int hipIdx = AddCustomMeshPieceInternal(
+                    RigidTimberPieceKind.Rafter,
+                    TimberWoodSpecies.Pine,
+                    center,
+                    Quaternion.identity,
+                    new Vector3(spanEave * 0.45f, 0.22f, slopeLen * 0.45f),
+                    isl > 0 ? isl : _nextIslandId++,
+                    roofMat,
+                    gableRole: 5,
+                    wattleState: 0,
+                    sharedVoxelMat,
+                    _meshScratch);
+                if (isThatchRoof)
+                {
+                    _pieces[hipIdx].MassKg = 26f;
+                    _pieces[hipIdx].InvMass = 1f / 26f;
+                }
+                AddBondInternal(bestEave, hipIdx, TimberJoineryKind.Pegged, 0.24f, ToSysVec3(eaveMid));
+                AddBondInternal(bestRidge, hipIdx, TimberJoineryKind.Pegged, 0.24f, ToSysVec3(bestApex));
+                _needsStaticReeval = true;
+                ReevaluateStaticEquilibrium(worldChunks);
+                statusHint = isThatchRoof
+                    ? "🌿 Kırma Çatı üçgen saz eğimi saçak ve mahya kirişine kilitlendi!"
+                    : "⛺ Kırma Çatı üçgen ahşap eğimi saçak ve mahya kirişine kilitlendi!";
+            }
+            return true;
         }
 
         /// <summary>

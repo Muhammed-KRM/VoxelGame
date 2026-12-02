@@ -363,10 +363,14 @@ namespace Stratocraft.Physics.RigidTimber
                     int idxB = FindPieceIndex(pieces, bond.PieceB);
                     if (idxA < 0 || idxB < 0 || visited[idxA] == 0 || visited[idxB] == 0) continue;
 
-                    int upper = pieces[idxA].Position.Y >= pieces[idxB].Position.Y ? idxA : idxB;
+                    float dy = pieces[idxA].Position.Y - pieces[idxB].Position.Y;
+                    int upper = dy >= 0f ? idxA : idxB;
                     int lower = upper == idxA ? idxB : idxA;
-                    accumLoadKg[lower] += accumLoadKg[upper] * 0.55;
-                    accumLatN[lower] += accumLatN[upper] * 0.55f;
+                    if (MathF.Abs(dy) > 0.12f)
+                    {
+                        accumLoadKg[lower] += accumLoadKg[upper] * 0.55;
+                        accumLatN[lower] += accumLatN[upper] * 0.55f;
+                    }
 
                     // Kertiksiz (FrictionOnly) baglantida yanal kuvvet > mu * N ise kayip dagilir!
                     if (bond.Joinery == TimberJoineryKind.FrictionOnly)

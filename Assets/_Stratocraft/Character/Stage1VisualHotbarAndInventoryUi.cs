@@ -220,21 +220,29 @@ namespace Stratocraft.Character
             InventoryItemKind.OiledLeatherWindbreaker => PhysicalItemArchetype.OiledLeatherWindbreaker,
             InventoryItemKind.HeavyFurWinterParka => PhysicalItemArchetype.HeavyFurWinterParka,
             InventoryItemKind.FurLinedWinterBoots => PhysicalItemArchetype.FurLinedWinterBoots,
-            InventoryItemKind.LogDebarked or InventoryItemKind.TimberPlank or InventoryItemKind.TimberBeam or InventoryItemKind.WoodShingle => PhysicalItemArchetype.SplitFirewood,
-            InventoryItemKind.WattlePanel or InventoryItemKind.ThatchBundle => PhysicalItemArchetype.PlantFiber,
+            InventoryItemKind.LogDebarked or InventoryItemKind.TimberBeam or InventoryItemKind.WoodShingle => PhysicalItemArchetype.SplitFirewood,
+            InventoryItemKind.TimberPlank => PhysicalItemArchetype.TimberPlankBoard,
+            InventoryItemKind.WattlePanel => PhysicalItemArchetype.WattleWeavePanel,
+            InventoryItemKind.ThatchBundle => PhysicalItemArchetype.ThatchRoofBundle,
             InventoryItemKind.AdobeBrick or InventoryItemKind.AshlarBlock or InventoryItemKind.FiredBrick or InventoryItemKind.RoofTile or InventoryItemKind.GlassPane => PhysicalItemArchetype.ArchitecturalBlock,
-            InventoryItemKind.ChinkingMossClay or InventoryItemKind.MortarBucket or InventoryItemKind.SlakedLimePaste => PhysicalItemArchetype.ClayLump,
+            InventoryItemKind.ChinkingMossClay or InventoryItemKind.MortarBucket => PhysicalItemArchetype.ClayLump,
+            InventoryItemKind.SlakedLimePaste or InventoryItemKind.QuicklimePowder => PhysicalItemArchetype.LimePasteBucket,
             InventoryItemKind.LimestoneChunk => PhysicalItemArchetype.RoughStone,
-            InventoryItemKind.QuicklimePowder => PhysicalItemArchetype.CrushedFluxPowder,
             InventoryItemKind.IronHardware => PhysicalItemArchetype.WroughtIronBar,
-            InventoryItemKind.ToolTrowel or InventoryItemKind.ToolChalkLine or InventoryItemKind.ToolHandSaw or InventoryItemKind.ToolMasonChisel or InventoryItemKind.ToolAdze => PhysicalItemArchetype.ToolPrimitiveHammer,
+            InventoryItemKind.ToolHandSaw => PhysicalItemArchetype.ToolHandSaw,
+            InventoryItemKind.ToolAdze => PhysicalItemArchetype.ToolAdze,
+            InventoryItemKind.ToolTrowel => PhysicalItemArchetype.ToolTrowel,
+            InventoryItemKind.ToolChalkLine or InventoryItemKind.ToolMasonChisel => PhysicalItemArchetype.ToolPrimitiveHammer,
             InventoryItemKind.RopeAndPulley => PhysicalItemArchetype.WoodenWheel,
-            InventoryItemKind.ModularScaffoldingKit or InventoryItemKind.PulleyCraneKit or InventoryItemKind.DoorKit or InventoryItemKind.WindowKit or InventoryItemKind.StairKit or InventoryItemKind.FireplaceChimneyKit or InventoryItemKind.InteriorFurnitureKit => PhysicalItemArchetype.ArchitecturalBlock,
+            InventoryItemKind.ModularScaffoldingKit or InventoryItemKind.PulleyCraneKit => PhysicalItemArchetype.ArchitecturalBlock,
+            InventoryItemKind.DoorKit or InventoryItemKind.WindowKit or InventoryItemKind.StairKit or InventoryItemKind.FireplaceChimneyKit or InventoryItemKind.InteriorFurnitureKit => PhysicalItemArchetype.CarpentryKitCrate,
             InventoryItemKind.ToolShovel => PhysicalItemArchetype.ToolPrimitivePickaxe,
             InventoryItemKind.ToolEarthTamper or InventoryItemKind.ToolPlumbAndLevel or InventoryItemKind.ToolConcreteVibrator or InventoryItemKind.ToolTorqueWrench => PhysicalItemArchetype.ToolPrimitiveHammer,
-            InventoryItemKind.WoodenStake or InventoryItemKind.WoodenDowelPeg => PhysicalItemArchetype.NaturalStick,
+            InventoryItemKind.WoodenStake => PhysicalItemArchetype.WoodenWedgeStake,
+            InventoryItemKind.WoodenDowelPeg => PhysicalItemArchetype.NaturalStick,
             InventoryItemKind.TemporaryWoodBrace or InventoryItemKind.GroovedTimberPost => PhysicalItemArchetype.SplitFirewood,
-            InventoryItemKind.CobMudBall or InventoryItemKind.RammedEarthMixBucket or InventoryItemKind.FreshConcreteBucket => PhysicalItemArchetype.ClayLump,
+            InventoryItemKind.CobMudBall => PhysicalItemArchetype.CobPlasterBall,
+            InventoryItemKind.RammedEarthMixBucket or InventoryItemKind.FreshConcreteBucket => PhysicalItemArchetype.ClayLump,
             InventoryItemKind.PortlandCementBag => PhysicalItemArchetype.CrushedFluxPowder,
             InventoryItemKind.FloorJoistIronStrap or InventoryItemKind.SteelRebarBundle or InventoryItemKind.SteelAnchorBoltSet or InventoryItemKind.SteelGuyWireBrace => PhysicalItemArchetype.WroughtIronBar,
             InventoryItemKind.PlywoodSheathingPanel or InventoryItemKind.WoodenArchCentering or InventoryItemKind.SlidingEarthFormwork or InventoryItemKind.TelescopicShoringProp or InventoryItemKind.SteelHBeamColumn or InventoryItemKind.SteelXBraceAndDeck => PhysicalItemArchetype.ArchitecturalBlock,
@@ -1979,6 +1987,10 @@ namespace Stratocraft.Character
                 ClothCenterCraftOutput.PrimitiveWindowShutter => new VisualInventorySlot { Kind = InventoryItemKind.WindowKit, SubId = 2, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.LeafBedroll => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 2, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.SawhorseKit => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 1, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.PrimitiveStoneAdze => new VisualInventorySlot { Kind = InventoryItemKind.ToolAdze, SubId = 1, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WoodenPlasterTrowel => new VisualInventorySlot { Kind = InventoryItemKind.ToolTrowel, SubId = 1, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WoodenSplittingWedges => new VisualInventorySlot { Kind = InventoryItemKind.WoodenStake, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.PrimitiveMortarTroughKit => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 7, Count = 1, Durability01 = 1f },
                 _ => default
             };
             if (!slot.IsEmpty)
@@ -2151,6 +2163,7 @@ namespace Stratocraft.Character
             ConsumeCenterKindCount(InventoryItemKind.SandPile, ActiveCenterCraftEval.ConsumeSandPile);
             ConsumeCenterKindCount(InventoryItemKind.WroughtIronBar, ActiveCenterCraftEval.ConsumeWroughtIronBar);
             ConsumeCenterKindCount(InventoryItemKind.RoughStoneChunk, ActiveCenterCraftEval.ConsumeRoughStone);
+            ConsumeCenterKindCount(InventoryItemKind.FlintStone, ActiveCenterCraftEval.ConsumeFlintStone);
 
             RefreshCenterCraftEvaluation();
             PushUiCountsToCrystalStorage(miningCtrl);
@@ -3357,11 +3370,11 @@ namespace Stratocraft.Character
             InventoryItemKind.GlassPane => "CamLvh",
             InventoryItemKind.ThatchBundle => "SazDmt",
             InventoryItemKind.WoodShingle => "AhşZona",
-            InventoryItemKind.ToolTrowel => "Mala",
+            InventoryItemKind.ToolTrowel => slot.SubId == 1 ? "AhşMal" : "Mala",
             InventoryItemKind.ToolChalkLine => "Kireçİp",
             InventoryItemKind.ToolHandSaw => "Testere",
             InventoryItemKind.ToolMasonChisel => "TaşKsk",
-            InventoryItemKind.ToolAdze => "Keser",
+            InventoryItemKind.ToolAdze => slot.SubId == 1 ? "TaşKsr" : "Keser",
             InventoryItemKind.RopeAndPulley => "Makara",
             InventoryItemKind.ModularScaffoldingKit => "İskele",
             InventoryItemKind.PulleyCraneKit => "Vinç",
@@ -3376,6 +3389,17 @@ namespace Stratocraft.Character
                 3 => "Sandık",
                 4 => "Masa",
                 5 => "Yatak",
+                6 => "AletRaf",
+                7 => "HarçTkn",
+                8 => "OdunRaf",
+                9 => "Kazan",
+                10 => "SuFıçı",
+                11 => "KilerRf",
+                12 => "Halı",
+                13 => "KilerKp",
+                14 => "Kandil",
+                15 => "Korkulk",
+                16 => "Hızar",
                 _ => "Mobilya"
             },
             InventoryItemKind.ToolShovel => slot.SubId == 1 ? "TaşKrk" : "Kürek",
@@ -4168,11 +4192,15 @@ namespace Stratocraft.Character
             InventoryItemKind.GlassPane => "Kurşunlu Mimari Pencere Camı (1150 °C — %88 Işık / %100 Isı)",
             InventoryItemKind.ThatchBundle => "Saz / Saman Çatı Demeti (Ekol 1 İlk Gece Örtüsü)",
             InventoryItemKind.WoodShingle => "Yarma Ahşap Zona / Pedavra (Ekol 1-2 Kar Kaydırıcı Çatı)",
-            InventoryItemKind.ToolTrowel => "Demir Taşçı Malası (Sürüklemeli Şaşırtmalı Harç Örme)",
+            InventoryItemKind.ToolTrowel => slot.SubId == 1
+                ? "Ahşap Sıva Malası (0 Demir — [I] Bezinde: 1 Odun + 1 Dal + 1 Lif -> İç duvara kil sıva)"
+                : "Demir Taşçı Malası (Sürüklemeli Şaşırtmalı Harç & Sıva Uygulama)",
             InventoryItemKind.ToolChalkLine => "Kireç İpi & Kazık Seti (90° Gönye & Su Terazisi)",
-            InventoryItemKind.ToolHandSaw => "Marangoz El Testeresi (Bıçkı Sehpası Kereste Kesimi)",
+            InventoryItemKind.ToolHandSaw => "Marangoz El Testeresi (Bıçkı Sehpasında 1 Odun -> 4× Düz Kalas)",
             InventoryItemKind.ToolMasonChisel => "Taşçı Keskisi & Gönye (Kesme Taş & Mermer Yontma)",
-            InventoryItemKind.ToolAdze => "Marangoz Keseri (Kütük Soyma, Kırlangıç Kertik & Zona)",
+            InventoryItemKind.ToolAdze => slot.SubId == 1
+                ? "İlkel Taş Keser (0 Demir — [I] Bezinde: 1 Çakmak Taşı + 1 Dal + 1 Lif -> Kalas Yontar)"
+                : "Bakır / Demir Marangoz Keseri (Kütük Soyma, Kırlangıç Kertik & Kalas)",
             InventoryItemKind.RopeAndPulley => "Halat & Ahşap Makara Çarkı (Palanga / Vinç Mekanizması)",
             InventoryItemKind.ModularScaffoldingKit => "Yürünebilir Ahşap İskele Modülü (2×2×2m + İç Merdiven + Korkuluk)",
             InventoryItemKind.PulleyCraneKit => "Makaralı Şantiye Vinci / Palanga (14.0 m Yığın Besleme)",
@@ -4198,11 +4226,22 @@ namespace Stratocraft.Character
             InventoryItemKind.FireplaceChimneyKit => "Taş/Tuğla Şömine Ocağı & Baca Şaftı Kiti (Yanmaz Taban + %100 Çekiş)",
             InventoryItemKind.InteriorFurnitureKit => slot.SubId switch
             {
-                1 => "Marangoz Bıçkı Sehpası Kiti (Yere Kur -> Kalas, Kapı, Merdiven, Mobilya Biç)",
+                1 => "Marangoz Bıçkı Sehpası Kiti ([E] 20 Tarif Üret | [V] Çark | [Shift+E] Tarif Geç)",
                 2 => "İlkel Yaprak Döşek (0 Metal, Uyku & Dirilme Noktası)",
                 3 => "Ahşap Depolama Sandığı Kiti (16 Yuva)",
                 4 => "Ahşap Masa & Bank Kiti",
                 5 => "Yüksek Ahşap Yatak Kiti (Uyku & Dirilme Noktası)",
+                6 => "Duvar Alet & Silah Askısı Kiti (Aletleri Düzenli Asma)",
+                7 => "Ahşap Harç Teknesi Kiti (0 Demir — [E] Kil Sıva Harcı | [Shift+E] Kireç Badana)",
+                8 => "Şömine Yanı Odun Kurutma Rafı Kiti (+%40 Odun Yanma Süresi)",
+                9 => "Ocak Kazanı & Kurutma Sırığı Kiti ([E] Taze Çorba & Et Kurutma)",
+                10 => "Yağmur Suyu Fıçısı Kiti (Çatı Oluğu Altında Yağmurda Dolar -> [E] İç)",
+                11 => "Kiler Rafı & Toprak Küp Kiti (Düzenli Kiler Depolaması)",
+                12 => "Hasır / Post Zemin Halısı Kiti (Zemin Soğuğunu Keser + Konfor)",
+                13 => "Zemin Altı Kiler Kapağı Kiti (Gıda Bozulmasını %70 Yavaşlatır)",
+                14 => "Dumansız Yağ Kandili Kiti (Kapalı Odada Dumansız İç Aydınlatma)",
+                15 => "Merdiven Korkuluğu Kiti (2. Kat Merdiven Boşluğu Güvenlik Tırabzanı)",
+                16 => "Yel Değirmenli Mekanik Hızar Kiti (Mil Hızı >= 1.2 rad/sn -> Tek Hamlede 6× Kalas!)",
                 _ => "İç Mekân Mobilya Kiti (Masa, Bank, Sandık, Raf & Meşale Askısı)"
             },
             InventoryItemKind.ToolShovel => slot.SubId == 1

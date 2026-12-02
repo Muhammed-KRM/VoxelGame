@@ -5,6 +5,9 @@ using System.Numerics;
 using NUnit.Framework;
 using Stratocraft.Character;
 using Stratocraft.Core.Constants;
+using Stratocraft.Inventory.Data;
+using Stratocraft.Inventory.Rendering;
+using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
@@ -298,6 +301,272 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(summary.WillStand, Is.True);
             Assert.That(evals[2].Tier, Is.EqualTo(BlueprintStabilityTier.BuiltSolid));
             Assert.That(evals[2].WillCollapse, Is.False);
+        }
+
+        [Test]
+        public void GableClosureMath_BeveledTrapezoid_MonotonicallyNarrowsToZeroAtApex()
+        {
+            const float halfSpan = 2.40f;
+            const float ridgeRise = 1.60f;
+            float prevTop = halfSpan;
+            for (int c = 0; c < 5; c++)
+            {
+                float y0 = c * 0.32f;
+                float y1 = MathF.Min(ridgeRise, (c + 1) * 0.32f);
+                bool valid = GableRoofClosureMath.ComputeBeveledCourseTrapezoid(
+                    halfSpan, ridgeRise, y0, y1, 0.02f, out float hwBot, out float hwTop);
+                Assert.That(valid, Is.True);
+                Assert.That(hwBot, Is.GreaterThan(hwTop));
+                Assert.That(hwBot, Is.LessThanOrEqualTo(prevTop + 0.001f));
+                prevTop = hwTop;
+            }
+            Assert.That(prevTop, Is.EqualTo(0f).Within(0.001f));
+        }
+
+        [Test]
+        public void GableClosureMath_VerticalBoardAndBatten_SymmetricAndPeakMatchesRidge()
+        {
+            const float halfSpan = 2.40f;
+            const float ridgeRise = 1.60f;
+            const int strips = 10;
+
+            Assert.That(GableRoofClosureMath.ComputeVerticalBoardStripBounds(halfSpan, ridgeRise, 0, strips, out float u0, out float w0, out float h0), Is.True);
+            Assert.That(GableRoofClosureMath.ComputeVerticalBoardStripBounds(halfSpan, ridgeRise, strips - 1, strips, out float u9, out float w9, out float h9), Is.True);
+            Assert.That(GableRoofClosureMath.ComputeVerticalBoardStripBounds(halfSpan, ridgeRise, 4, strips, out float uMidL, out _, out float hMidL), Is.True);
+            Assert.That(GableRoofClosureMath.ComputeVerticalBoardStripBounds(halfSpan, ridgeRise, 5, strips, out float uMidR, out _, out float hMidR), Is.True);
+
+            Assert.That(w0, Is.EqualTo(w9).Within(0.001f));
+            Assert.That(u0, Is.EqualTo(-u9).Within(0.001f));
+            Assert.That(h0, Is.EqualTo(h9).Within(0.001f));
+            Assert.That(uMidL, Is.EqualTo(-uMidR).Within(0.001f));
+            Assert.That(hMidL, Is.EqualTo(hMidR).Within(0.001f));
+            Assert.That(hMidL, Is.GreaterThan(h0));
+            Assert.That(hMidL, Is.LessThanOrEqualTo(ridgeRise));
+        }
+
+        [Test]
+        public void GableClosureMath_HipRoofGeometry_RectangularAndSquareFootprints()
+        {
+            // Dikdortgen: 6.4 x 4.8 -> mahya uzunlugu 6.4 - 4.8 = 1.6m (+X ekseni)
+            GableRoofClosureMath.ComputeHipRoofGeometry(
+                6.4f, 4.8f, 5.2f, 1.4f,
+                out float rLenRect, out float rOffRect, out bool alongX, out float sideDeg, out float hipDeg);
+            Assert.That(alongX, Is.True);
+            Assert.That(rLenRect, Is.EqualTo(1.6f).Within(0.01f));
+            Assert.That(rOffRect, Is.EqualTo(0.8f).Within(0.01f));
+            Assert.That(sideDeg, Is.EqualTo(hipDeg).Within(0.1f));
+
+            // Kare: 4.8 x 4.8 -> 4 ucgen yuzey merkez noktada birlesir (ridgeLength == 0)
+            GableRoofClosureMath.ComputeHipRoofGeometry(
+                4.8f, 4.8f, 5.2f, 1.4f,
+                out float rLenSq, out float rOffSq, out _, out float sqSideDeg, out float sqHipDeg);
+            Assert.That(rLenSq, Is.EqualTo(0f).Within(0.001f));
+            Assert.That(rOffSq, Is.EqualTo(0f).Within(0.001f));
+            Assert.That(sqSideDeg, Is.EqualTo(sqHipDeg).Within(0.1f));
+        }
+
+        [Test]
+        public void GableClosureMath_SurvivalCosts_AllPreIronAndPositive()
+        {
+            foreach (GableClosureMethod method in Enum.GetValues<GableClosureMethod>())
+            {
+                GableSurvivalCost cost = GableRoofClosureMath.GetSurvivalCost(method);
+                Assert.That(cost.Method, Is.EqualTo(method));
+                int totalItems = cost.LogCount + cost.PlankCount + cost.StickCount + cost.WattleCount + cost.FiberCount + cost.ClayLumpCount;
+                Assert.That(totalItems, Is.GreaterThan(0));
+            }
+            Assert.That(GableRoofClosureMath.GetSurvivalCost(GableClosureMethod.BeveledHorizontalLogs).LeftoverLogRefund, Is.GreaterThan(0));
+        }
+
+        [Test]
+        public void PlankMilling_ThreeTierProgression_Riving2_HandSaw4_WindmillSawmill6()
+        {
+            // Tier 0: Ilkel kama yarma + keser (2 adim -> 2 kalas + 1 yarma odun)
+            TimberPlankAndCabinSystems.EvaluatePlankMillingStep(PlankMillingTier.PrimitiveRivingAndAdze, 0, 0f,
+                out int s1, out int p1, out _, out _, out bool done1);
+            Assert.That(done1, Is.False);
+            Assert.That(s1, Is.EqualTo(1));
+            Assert.That(p1, Is.EqualTo(0));
+            TimberPlankAndCabinSystems.EvaluatePlankMillingStep(PlankMillingTier.PrimitiveRivingAndAdze, s1, 0f,
+                out int s2, out int p2, out int off2, out _, out bool done2);
+            Assert.That(done2, Is.True);
+            Assert.That(s2, Is.EqualTo(0));
+            Assert.That(p2, Is.EqualTo(2));
+            Assert.That(off2, Is.EqualTo(1));
+
+            // Tier 1: Cerceve / El Testeresi (2 adim -> 4 kalas + 1 talas/lif)
+            TimberPlankAndCabinSystems.EvaluatePlankMillingStep(PlankMillingTier.FrameHandSaw, 0, 0f,
+                out int fs1, out _, out _, out _, out bool fDone1);
+            Assert.That(fDone1, Is.False);
+            TimberPlankAndCabinSystems.EvaluatePlankMillingStep(PlankMillingTier.FrameHandSaw, fs1, 0f,
+                out _, out int fp2, out _, out int fib2, out bool fDone2);
+            Assert.That(fDone2, Is.True);
+            Assert.That(fp2, Is.EqualTo(4));
+            Assert.That(fib2, Is.EqualTo(1));
+
+            // Tier 2: Yel degirmeni donmuyorsa uretmez; >=0.45 rad/s iken tek hamlede 6 kalas!
+            TimberPlankAndCabinSystems.EvaluatePlankMillingStep(PlankMillingTier.WindmillMechanicalSawmill, 0, 0.1f,
+                out _, out int wpLow, out _, out _, out bool wDoneLow);
+            Assert.That(wDoneLow, Is.False);
+            Assert.That(wpLow, Is.EqualTo(0));
+
+            TimberPlankAndCabinSystems.EvaluatePlankMillingStep(PlankMillingTier.WindmillMechanicalSawmill, 0, 1.2f,
+                out _, out int wpHi, out int wOff, out _, out bool wDoneHi);
+            Assert.That(wDoneHi, Is.True);
+            Assert.That(wpHi, Is.EqualTo(6));
+            Assert.That(wOff, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void WallPlaster_WetCuresFasterWithFireplace_AndBoostsThermalMass()
+        {
+            TimberPlankAndCabinSystems.StepPlasterCuring(0f, hasLitFireplace: false, dt: 10f, out float coldC, out bool coldDone);
+            TimberPlankAndCabinSystems.StepPlasterCuring(0f, hasLitFireplace: true, dt: 10f, out float warmC, out bool warmDone);
+            Assert.That(warmC, Is.GreaterThan(coldC * 2.5f));
+            Assert.That(coldDone, Is.False);
+            Assert.That(warmDone, Is.False);
+
+            TimberPlankAndCabinSystems.StepPlasterCuring(0.95f, hasLitFireplace: true, dt: 5f, out float finC, out bool justCured);
+            Assert.That(finC, Is.EqualTo(1.0f));
+            Assert.That(justCured, Is.True);
+
+            var bare = new CabinInteriorThermalState { TotalWallLogs = 20, ChinkedWallLogs = 10, TotalOpenings = 2, ClosedDoorsOrShutters = 2, HasRoofOverhead = 1, HasLitFireplace = 0 };
+            TimberCabinInteriorSystem.EvaluateCabinThermalAndSmoke(ref bare);
+            var plastered = bare;
+            TimberPlankAndCabinSystems.ComputeEnhancedCabinThermal(ref plastered, plasteredRatio01: 1f, limewashRatio01: 1f, atticInsulation01: 1f, rugAndHideBonus01: 1f, firewoodDryRatio01: 1f);
+            Assert.That(plastered.SealFactor01, Is.GreaterThan(bare.SealFactor01));
+            Assert.That(plastered.IndoorTempDeltaC, Is.GreaterThan(bare.IndoorTempDeltaC + 7.0f));
+        }
+
+        [Test]
+        public void LivingCabin_FirewoodDrying_RainBarrel_AndDryingPole_ProgressMonotonically()
+        {
+            float dryNoFire = TimberPlankAndCabinSystems.StepFirewoodDrying(0.1f, nearLitFireplace: false, dt: 10f);
+            float dryFire = TimberPlankAndCabinSystems.StepFirewoodDrying(0.1f, nearLitFireplace: true, dt: 10f);
+            Assert.That(dryFire, Is.GreaterThan(dryNoFire));
+
+            float barrelDry = TimberPlankAndCabinSystems.StepRainBarrelFill(0.2f, isRaining: false, hasRoofGutter: true, dt: 10f);
+            float barrelRainNoGutter = TimberPlankAndCabinSystems.StepRainBarrelFill(0.2f, isRaining: true, hasRoofGutter: false, dt: 10f);
+            float barrelRainGutter = TimberPlankAndCabinSystems.StepRainBarrelFill(0.2f, isRaining: true, hasRoofGutter: true, dt: 10f);
+            Assert.That(barrelDry, Is.EqualTo(0.2f).Within(0.001f));
+            Assert.That(barrelRainGutter, Is.GreaterThan(barrelRainNoGutter));
+
+            float poleCold = TimberPlankAndCabinSystems.StepHearthDryingPole(0.2f, nearLitFireplace: false, dt: 10f);
+            float poleHot = TimberPlankAndCabinSystems.StepHearthDryingPole(0.2f, nearLitFireplace: true, dt: 10f);
+            Assert.That(poleCold, Is.EqualTo(0.2f).Within(0.001f));
+            Assert.That(poleHot, Is.GreaterThan(0.8f));
+        }
+
+        [Test]
+        public void RootCellar_ReducesFoodSpoilageRateSignificantly()
+        {
+            float normal = TimberPlankAndCabinSystems.ComputeRootCellarSpoilMultiplier(hasRootCellar: false);
+            float cellar = TimberPlankAndCabinSystems.ComputeRootCellarSpoilMultiplier(hasRootCellar: true);
+            Assert.That(normal, Is.EqualTo(1.0f));
+            Assert.That(cellar, Is.LessThan(0.40f));
+        }
+
+        [Test]
+        public void SawhorseRecipes_ContainAllLivingCabinKitsAndPlankProduction()
+        {
+            bool hasMortarTrough = false, hasBarrel = false, hasCellar = false, hasSawmill = false;
+            for (int i = 0; i < TimberCabinInteriorSystem.SawhorseRecipes.Length; i++)
+            {
+                var k = TimberCabinInteriorSystem.SawhorseRecipes[i].Kind;
+                if (k == TimberInteriorCraftKind.MortarMixingTrough) hasMortarTrough = true;
+                if (k == TimberInteriorCraftKind.RainWaterBarrel) hasBarrel = true;
+                if (k == TimberInteriorCraftKind.RootCellarTrapdoor) hasCellar = true;
+                if (k == TimberInteriorCraftKind.MechanicalSawmill) hasSawmill = true;
+            }
+            Assert.That(hasMortarTrough && hasBarrel && hasCellar && hasSawmill, Is.True);
+        }
+
+        [Test]
+        public void ZeroIronClothRecipes_AdzeTrowelWedgesMortarTrough_DoNotCollide()
+        {
+            // 1) Ilkel Tas Keser (1 Cakmak + 1 Dal + 1 Lif)
+            var adzeEval = ClothMatCraftingSystem.EvaluateCenterPile(new[]
+            {
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.FlintStone, Count = 1 },
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.NaturalStick, Count = 1 },
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.PlantFiber, Count = 1 }
+            });
+            Assert.That(adzeEval.IsReadyToBind, Is.True);
+            Assert.That(adzeEval.Output, Is.EqualTo(ClothCenterCraftOutput.PrimitiveStoneAdze));
+            Assert.That(adzeEval.ConsumeFlintStone, Is.EqualTo(1));
+
+            // 2) Ahsap Siva Malasi (1 Odun + 1 Dal + 1 Lif)
+            var trowelEval = ClothMatCraftingSystem.EvaluateCenterPile(new[]
+            {
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.SplitFirewood, Count = 1 },
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.NaturalStick, Count = 1 },
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.PlantFiber, Count = 1 }
+            });
+            Assert.That(trowelEval.IsReadyToBind, Is.True);
+            Assert.That(trowelEval.Output, Is.EqualTo(ClothCenterCraftOutput.WoodenPlasterTrowel));
+
+            // 3) 4x Ahsap Yarma Kamasi (1 Odun + 1 Lif)
+            var wedgeEval = ClothMatCraftingSystem.EvaluateCenterPile(new[]
+            {
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.SplitFirewood, Count = 1 },
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.PlantFiber, Count = 1 }
+            });
+            Assert.That(wedgeEval.IsReadyToBind, Is.True);
+            Assert.That(wedgeEval.Output, Is.EqualTo(ClothCenterCraftOutput.WoodenSplittingWedges));
+            Assert.That(wedgeEval.OutputCount, Is.EqualTo(4));
+
+            // 4) 0-Demir Harc Teknesi Kiti (2 Odun + 1 Kil + 2 Lif)
+            var troughEval = ClothMatCraftingSystem.EvaluateCenterPile(new[]
+            {
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.SplitFirewood, Count = 2 },
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.ClayLump, Count = 1 },
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.PlantFiber, Count = 2 }
+            });
+            Assert.That(troughEval.IsReadyToBind, Is.True);
+            Assert.That(troughEval.Output, Is.EqualTo(ClothCenterCraftOutput.PrimitiveMortarTroughKit));
+
+            // Mevcut tarifler bozulmamali: Bicki Sehpasi, Taş Kürek, Ahşap Kova, Ahşap Tekerlek
+            var sawhorseEval = ClothMatCraftingSystem.EvaluateCenterPile(new[]
+            {
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.SplitFirewood, Count = 2 },
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.NaturalStick, Count = 2 },
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.PlantFiber, Count = 2 }
+            });
+            Assert.That(sawhorseEval.Output, Is.EqualTo(ClothCenterCraftOutput.SawhorseKit));
+
+            var bucketEval = ClothMatCraftingSystem.EvaluateCenterPile(new[]
+            {
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.SplitFirewood, Count = 2 },
+                new ClothCenterInputItem { Archetype = PhysicalItemArchetype.PlantFiber, Count = 2 }
+            });
+            Assert.That(bucketEval.Output, Is.EqualTo(ClothCenterCraftOutput.WoodenBucket));
+        }
+
+        [Test]
+        public void PhysicalItemMeshFactory_NewToolsAndKitsEmitNonEmptyTriangles()
+        {
+            var tris = new List<FacetedVoxelTriangle>(128);
+            var dna = PhysicalItemShapeDna.CreateNatural(0x12345678u, 100);
+            PhysicalItemArchetype[] added =
+            {
+                PhysicalItemArchetype.ToolHandSaw,
+                PhysicalItemArchetype.ToolAdze,
+                PhysicalItemArchetype.ToolTrowel,
+                PhysicalItemArchetype.WoodenWedgeStake,
+                PhysicalItemArchetype.CobPlasterBall,
+                PhysicalItemArchetype.LimePasteBucket,
+                PhysicalItemArchetype.TimberPlankBoard,
+                PhysicalItemArchetype.WattleWeavePanel,
+                PhysicalItemArchetype.ThatchRoofBundle,
+                PhysicalItemArchetype.CarpentryKitCrate
+            };
+            for (int i = 0; i < added.Length; i++)
+            {
+                tris.Clear();
+                byte matId = PhysicalItemMeshFactory.ResolvePrimaryMaterialId(added[i], 0);
+                PhysicalItemMeshFactory.EmitArchetypeTriangles(added[i], matId, in dna, tris);
+                Assert.That(tris.Count, Is.GreaterThanOrEqualTo(12), $"Archetype {added[i]} emitted too few triangles.");
+            }
         }
     }
 }

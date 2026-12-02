@@ -27,7 +27,11 @@ namespace Stratocraft.Inventory.Systems
         PrimitiveWattleDoor = 18,
         PrimitiveWindowShutter = 19,
         LeafBedroll = 20,
-        SawhorseKit = 21
+        SawhorseKit = 21,
+        PrimitiveStoneAdze = 22,
+        WoodenPlasterTrowel = 23,
+        WoodenSplittingWedges = 24,
+        PrimitiveMortarTroughKit = 25
     }
 
     public struct ClothCenterInputItem
@@ -61,6 +65,7 @@ namespace Stratocraft.Inventory.Systems
         public int ConsumeSandPile;
         public int ConsumeWroughtIronBar;
         public int ConsumeRoughStone;
+        public int ConsumeFlintStone;
         public int OutputCount;
     }
 
@@ -74,7 +79,7 @@ namespace Stratocraft.Inventory.Systems
         public static ClothCenterCraftEvaluation EvaluateCenterPile(ReadOnlySpan<ClothCenterInputItem> centerItems)
         {
             int pickHead = 0, axeHead = 0, hamHead = 0, knifeHead = 0;
-            int sticks = 0, firewood = 0, fibers = 0, leaves = 0, hides = 0, clay = 0, sand = 0, wroughtBars = 0, roughStones = 0, otherCount = 0;
+            int sticks = 0, firewood = 0, fibers = 0, leaves = 0, hides = 0, clay = 0, sand = 0, wroughtBars = 0, roughStones = 0, flints = 0, otherCount = 0;
 
             PhysicalItemShapeDna headDna = PhysicalItemShapeDna.CreateNatural(0x51A70C22u, 100);
             bool capturedHeadDna = false;
@@ -130,6 +135,9 @@ namespace Stratocraft.Inventory.Systems
                     case PhysicalItemArchetype.RoughStone:
                         roughStones += it.Count;
                         break;
+                    case PhysicalItemArchetype.FlintStone:
+                        flints += it.Count;
+                        break;
                     default:
                         otherCount += it.Count;
                         break;
@@ -138,7 +146,7 @@ namespace Stratocraft.Inventory.Systems
 
             int totalHeads = pickHead + axeHead + hamHead + knifeHead;
             if (totalHeads == 0 && sticks == 0 && firewood == 0 && fibers == 0 && leaves == 0 &&
-                hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && otherCount == 0)
+                hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && otherCount == 0)
             {
                 return new ClothCenterCraftEvaluation
                 {
@@ -229,7 +237,7 @@ namespace Stratocraft.Inventory.Systems
             }
 
             // 4B) Ilkel Tas Kurek (0 Metal, Maks 1.0m Sig Temel Hendegi): 1x Kaba Tas + 1x Kuru Dal + 1x Bitki Lifi
-            if (roughStones > 0 && totalHeads == 0 && leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && firewood == 0)
+            if (roughStones > 0 && totalHeads == 0 && leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && firewood == 0 && flints == 0)
             {
                 if (roughStones >= 1 && sticks >= 1 && fibers >= 1)
                 {
@@ -254,12 +262,64 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
+            // 4C) Ilkel Tas Keser / Adze (0 Demir): 1x Cakmak Tasi + 1x Kuru Dal + 1x Bitki Lifi
+            if (flints > 0 && totalHeads == 0 && leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && firewood == 0 && roughStones == 0)
+            {
+                if (flints >= 1 && sticks >= 1 && fibers >= 1)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.PrimitiveStoneAdze,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xAD2E0001u, 100),
+                        OutputDisplayName = "İlkel Taş Keser (0 Demir Kalas Yontucu)",
+                        HintOrActionMessage = "🪓 HAZIR: İlkel Taş Keser — [İple Bağla / R] ile bağla! (Bıçkı Sehpasında kütükten düz kalas yontar)",
+                        IsReadyToBind = true,
+                        ConsumeFlintStone = 1,
+                        ConsumeStick = 1,
+                        ConsumePlantFiber = 1,
+                        OutputCount = 1
+                    };
+                }
+                return new ClothCenterCraftEvaluation
+                {
+                    Output = ClothCenterCraftOutput.None,
+                    IsReadyToBind = false,
+                    HintOrActionMessage = "💭 İlkel Taş Keser için: 1x Çakmak Taşı + 1x Kuru Dal + 1x Bitki Lifi gerekli"
+                };
+            }
+
+            // 4D) 0-Demir Harc Teknesi Kiti (Ilk gun siva hazirlama): 2x Yarma Odun + 1x Kil Topagi + 2x Bitki Lifi
+            if (firewood >= 2 && clay >= 1 && totalHeads == 0 && leaves == 0 && hides == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0)
+            {
+                if (fibers >= 2)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.PrimitiveMortarTroughKit,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x40A7A007u, 100),
+                        OutputDisplayName = "Ahşap Harç Teknesi Kiti (0 Demir)",
+                        HintOrActionMessage = "🥣 HAZIR: Ahşap Harç Teknesi — [İple Bağla / R] ile üret! (Samanlı Kil Sıva & Kireç Badana yoğurur)",
+                        IsReadyToBind = true,
+                        ConsumeFirewood = 2,
+                        ConsumeClayLump = 1,
+                        ConsumePlantFiber = 2,
+                        OutputCount = 1
+                    };
+                }
+                return new ClothCenterCraftEvaluation
+                {
+                    Output = ClothCenterCraftOutput.None,
+                    IsReadyToBind = false,
+                    HintOrActionMessage = "💭 Harç Teknesi için: 2x Yarma Odun + 1x Kil Topağı + 2x Bitki Lifi gerekli"
+                };
+            }
+
             // 5) Yaprak + Dal + Lif Tarifleri:
             // - 6x Yaprak + 2x Dal + 2x Lif -> Ilkel Yaprak Dosek (Yatak)
             // - 4x Yaprak + 1x Dal + 2x Lif -> 2x Saz/Yaprak Cati Demeti
             // - 2x Yaprak + 2x Dal + 1x Lif -> Ilkel Dal Pencere Kepengi
             // - 2x Yaprak + 2x Lif (Dal yok) -> Bitkisel Sargi Bezi
-            if (leaves > 0 && totalHeads == 0 && firewood == 0 && hides == 0 && roughStones == 0 && clay == 0 && sand == 0 && wroughtBars == 0)
+            if (leaves > 0 && totalHeads == 0 && firewood == 0 && hides == 0 && roughStones == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && flints == 0)
             {
                 if (sticks >= 2 && leaves >= 6 && fibers >= 2)
                 {
@@ -333,7 +393,7 @@ namespace Stratocraft.Inventory.Systems
             }
 
             // 6) Deri Koruk (Faz 2.4): 2x Ham Deri + 2x (Yarma Odun veya Kuru Dal) + 2x Bitki Lifi
-            if (hides > 0 && totalHeads == 0 && leaves == 0 && roughStones == 0)
+            if (hides > 0 && totalHeads == 0 && leaves == 0 && roughStones == 0 && flints == 0)
             {
                 bool hasWood = firewood >= 2 || sticks >= 2;
                 if (hides >= 2 && hasWood && fibers >= 2)
@@ -366,8 +426,37 @@ namespace Stratocraft.Inventory.Systems
             // - 2x Yarma Odun (0 Dal) + 2x Lif -> Ilkel Ahsap Su Kovasi
             // - Toplam 3x Odun/Dal (en az 1 Odun) + 2x Lif -> Ahsap Tekerlek
             int totalWood = firewood + sticks;
-            if (totalWood > 0 && totalHeads == 0 && leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0)
+            if (totalWood > 0 && totalHeads == 0 && leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0)
             {
+                if (firewood == 1 && sticks == 1 && fibers == 1)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.WoodenPlasterTrowel,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x70AE1001u, 100),
+                        OutputDisplayName = "Ahşap Sıva Malası (0 Demir)",
+                        HintOrActionMessage = "🧱 HAZIR: Ahşap Sıva Malası — [İple Bağla / R] ile bağla! (İç duvara kil sıva sürer)",
+                        IsReadyToBind = true,
+                        ConsumeFirewood = 1,
+                        ConsumeStick = 1,
+                        ConsumePlantFiber = 1,
+                        OutputCount = 1
+                    };
+                }
+                if (firewood == 1 && sticks == 0 && fibers == 1)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.WoodenSplittingWedges,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x7ED6E004u, 100),
+                        OutputDisplayName = "4× Meşe Yarma Kaması (0 Demir)",
+                        HintOrActionMessage = "🪵 HAZIR: 4× Ahşap Kama — [İple Bağla / R] ile yont! (Bıçkı Sehpasında kütükten ilkel kalas yarar)",
+                        IsReadyToBind = true,
+                        ConsumeFirewood = 1,
+                        ConsumePlantFiber = 1,
+                        OutputCount = 4
+                    };
+                }
                 if (firewood >= 2 && sticks >= 2 && fibers >= 2)
                 {
                     return new ClothCenterCraftEvaluation

@@ -62,6 +62,16 @@ namespace Stratocraft.Inventory.Data
         OiledLeatherWindbreaker = 50,
         HeavyFurWinterParka = 51,
         FurLinedWinterBoots = 52,
+        ToolHandSaw = 53,
+        ToolAdze = 54,
+        ToolTrowel = 55,
+        WoodenWedgeStake = 56,
+        CobPlasterBall = 57,
+        LimePasteBucket = 58,
+        TimberPlankBoard = 59,
+        WattleWeavePanel = 60,
+        ThatchRoofBundle = 61,
+        CarpentryKitCrate = 62,
         None = 255
     }
 

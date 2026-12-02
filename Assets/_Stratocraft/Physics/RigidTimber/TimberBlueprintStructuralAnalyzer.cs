@@ -182,7 +182,7 @@ namespace Stratocraft.Physics.RigidTimber
             }
 
             // 2) Blueprint parcalari arasindaki fiziksel temas/baglantilari otomatik cikar
-            int maxBonds = Math.Max(64, n * 24);
+            int maxBonds = Math.Max(128, n * 48);
             var bondBuf = new CornerBond4Interface[maxBonds];
             int bondCount = 0;
 
@@ -499,10 +499,10 @@ namespace Stratocraft.Physics.RigidTimber
 
             float dist = Vector3.Distance(pa, pb);
             float radA = a.Kind is BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope
-                ? MathF.Max(a.HalfExtents.X, a.HalfExtents.Z) * 0.35f + 0.25f
+                ? 0.24f
                 : MathF.Max(0.22f, a.DiameterM * 0.55f);
             float radB = b.Kind is BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope
-                ? MathF.Max(b.HalfExtents.X, b.HalfExtents.Z) * 0.35f + 0.25f
+                ? 0.24f
                 : MathF.Max(0.22f, b.DiameterM * 0.55f);
 
             float tol = radA + radB + 0.28f;

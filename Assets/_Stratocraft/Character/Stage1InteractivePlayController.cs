@@ -435,6 +435,7 @@ namespace Stratocraft.Character
         private float _hydrologyStepTimer;
         private float _hydrologyAccumGameSeconds;
         private float _hydrologyAccumRealSeconds;
+        private float _lastMaxWindmillOmega;
         private int _testWeatherOverrideMode; // 0=Auto, 1=Rain, 2=Storm, 3=Snow, 4=Blizzard, 5=Clear
         private float _pendingThunderTimerSec = -1.0f;
         private float _pendingThunderDistanceMeters;
@@ -523,6 +524,14 @@ namespace Stratocraft.Character
         private bool _lastPromptHasGroundStone;
         private string _lastPromptLabel = string.Empty;
         private string _cachedInteractionPromptString = string.Empty;
+        private bool _wsHudVisible;
+        private string _wsHudTitle = string.Empty;
+        private string _wsHudDetail = string.Empty;
+        private string _wsHudControls = string.Empty;
+        private GUIStyle? _wsHudBoxStyle;
+        private GUIStyle? _wsHudTitleStyle;
+        private GUIStyle? _wsHudDetailStyle;
+        private GUIStyle? _wsHudCtrlStyle;
 
         private WeatherPromptMode _lastWeatherMode = WeatherPromptMode.None;
         private uint _lastWeatherInstId;
@@ -3375,13 +3384,16 @@ namespace Stratocraft.Character
             bool cabinBlocksWind = false;
             if (_rigidTimberBridge.ActivePieceCount > 0 || _timberInteriorCtrl.FixtureCount > 0)
             {
+                bool isRainingNow = _currentPlayerAtmosphereCell.ActiveKind == PrecipitationKind.Rain &&
+                                    _currentPlayerAtmosphereCell.SurfacePrecipMmPerHour > 0.1f;
                 _timberInteriorCtrl.StepFireplaceSmokeAndAirflow(
                     dt,
                     _rigidTimberBridge,
                     _worldChunks,
                     new Vector3(_currentPlayerLocalWind3D.VelocityMps.X, _currentPlayerLocalWind3D.VelocityMps.Y, _currentPlayerLocalWind3D.VelocityMps.Z),
                     SharedVoxelMaterial,
-                    out string? chimneyHazardAlert);
+                    out string? chimneyHazardAlert,
+                    isRaining: isRainingNow);
                 if (!string.IsNullOrEmpty(chimneyHazardAlert))
                 {
                     _miningCtrl.LastFeedbackText = chimneyHazardAlert;
@@ -3979,7 +3991,9 @@ namespace Stratocraft.Character
                              _holsterCtrl,
                              _miningCtrl,
                              out string interiorMsg,
-                             _rigidTimberBridge))
+                             _rigidTimberBridge,
+                             _lastMaxWindmillOmega,
+                             _currentPlayerAtmosphereCell.ActiveKind == PrecipitationKind.Rain && _currentPlayerAtmosphereCell.SurfacePrecipMmPerHour > 0.1f))
                 {
                     _miningCtrl.LastFeedbackText = interiorMsg;
                     consumedEarlyInteract = true;
@@ -4097,6 +4111,7 @@ namespace Stratocraft.Character
                     maxWindmillOmega = wmSpan[wi].AngularVelocityRadSec;
                 }
             }
+            _lastMaxWindmillOmega = maxWindmillOmega;
             _siteLogisticsCtrl.Step(dt, maxWindmillOmega, _holsterCtrl.IsCreativeMode, SharedVoxelMaterial);
 
             bool altHeldForLogistics = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
@@ -9231,6 +9246,65 @@ namespace Stratocraft.Character
                 {
                     GUI.Label(new Rect(cx - 260f, cy + 18f, 520f, 28f), _cachedInteractionPromptString, _interactionPromptStyle);
                 }
+
+                if (refreshPeriodicStrings)
+                {
+                    UnityEngine.Camera? wsCam = PlayerCamera != null ? PlayerCamera : UnityEngine.Camera.main;
+                    Vector3 camP = wsCam != null ? wsCam.transform.position : transform.position + Vector3.up * 1.65f;
+                    Vector3 camF = wsCam != null ? wsCam.transform.forward : transform.forward;
+                    _wsHudVisible = _timberInteriorCtrl.TryBuildCrosshairOrProximityPrompt(
+                        transform.position, camP, camF, _holsterCtrl, _lastMaxWindmillOmega,
+                        out _wsHudTitle, out _wsHudDetail, out _wsHudControls);
+                }
+
+                if (_wsHudVisible && !_unifiedRadialWheel.IsOpen && !_timberPreviewCtrl.IsRadialWheelOpen)
+                {
+                    if (IsHudStyleBroken(_wsHudBoxStyle, requiresBackground: true, _hudBackdropTex))
+                    {
+                        _wsHudBoxStyle = new GUIStyle(GUI.skin.box)
+                        {
+                            normal = { background = _hudBackdropTex }
+                        };
+                    }
+                    if (IsHudStyleBroken(_wsHudTitleStyle, requiresBackground: false))
+                    {
+                        _wsHudTitleStyle = new GUIStyle(GUI.skin.label)
+                        {
+                            alignment = TextAnchor.MiddleCenter,
+                            fontSize = 13,
+                            fontStyle = FontStyle.Bold,
+                            normal = { textColor = new Color(1.0f, 0.88f, 0.45f, 1.0f) }
+                        };
+                    }
+                    if (IsHudStyleBroken(_wsHudDetailStyle, requiresBackground: false))
+                    {
+                        _wsHudDetailStyle = new GUIStyle(GUI.skin.label)
+                        {
+                            alignment = TextAnchor.MiddleCenter,
+                            fontSize = 12,
+                            normal = { textColor = new Color(0.95f, 0.96f, 0.98f, 0.98f) }
+                        };
+                    }
+                    if (IsHudStyleBroken(_wsHudCtrlStyle, requiresBackground: false))
+                    {
+                        _wsHudCtrlStyle = new GUIStyle(GUI.skin.label)
+                        {
+                            alignment = TextAnchor.MiddleCenter,
+                            fontSize = 11,
+                            fontStyle = FontStyle.Bold,
+                            normal = { textColor = new Color(0.55f, 0.92f, 1.0f, 0.98f) }
+                        };
+                    }
+
+                    const float wsW = 640f;
+                    const float wsH = 74f;
+                    float wsX = cx - wsW * 0.5f;
+                    float wsY = Mathf.Max(cy + 48f, Screen.height - 230f);
+                    GUI.Box(new Rect(wsX, wsY, wsW, wsH), GUIContent.none, _wsHudBoxStyle);
+                    GUI.Label(new Rect(wsX + 8f, wsY + 4f, wsW - 16f, 22f), _wsHudTitle, _wsHudTitleStyle);
+                    GUI.Label(new Rect(wsX + 8f, wsY + 26f, wsW - 16f, 20f), _wsHudDetail, _wsHudDetailStyle);
+                    GUI.Label(new Rect(wsX + 8f, wsY + 48f, wsW - 16f, 20f), _wsHudControls, _wsHudCtrlStyle);
+                }
             }
 
             if (!_showDebugHudText)
@@ -9745,6 +9819,12 @@ namespace Stratocraft.Character
                     _blueprintPlannerCtrl.TryAutoPlanGableRoofOverStandingPosts(transform.position, _rigidTimberBridge, _worldChunks, out string autoRoofMsg);
                     _miningCtrl.LastFeedbackText = autoRoofMsg;
                 }
+                else if (actionId == 31)
+                {
+                    _timberPreviewCtrl.SetAxeAutoAssist(true);
+                    _blueprintPlannerCtrl.TryAutoPlanHipRoofOverStandingPosts(transform.position, _rigidTimberBridge, _worldChunks, out string hipRoofMsg);
+                    _miningCtrl.LastFeedbackText = hipRoofMsg;
+                }
                 else if (actionId == 98)
                 {
                     _blueprintPlannerCtrl.ExitDrawingMode();
@@ -9763,6 +9843,8 @@ namespace Stratocraft.Character
                         3 => BlueprintDrawTool.GableRoofArea,
                         4 => BlueprintDrawTool.DoorOrWindowCut,
                         5 => BlueprintDrawTool.DoorOrWindowCut,
+                        6 => BlueprintDrawTool.HipRoofArea,
+                        7 => BlueprintDrawTool.AutoHouseShell,
                         _ => BlueprintDrawTool.WallLine
                     };
                     _blueprintPlannerCtrl.OpenDrawingWithTool(tool, -1, windowCut: actionId == 5, _miningCtrl);
@@ -11458,6 +11540,24 @@ namespace Stratocraft.Character
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.WattlePanel, 0, 4 - inv.CountItemInInventory(InventoryItemKind.WattlePanel, 0), _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.ThatchBundle, 0) < 4)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.ThatchBundle, 0, 4 - inv.CountItemInInventory(InventoryItemKind.ThatchBundle, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.ToolAdze, 0) < 1)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.ToolAdze, 0, 1, _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.ToolHandSaw, 0) < 1)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.ToolHandSaw, 0, 1, _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.ToolTrowel, 0) < 1)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.ToolTrowel, 0, 1, _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.CobMudBall, 0) < 12)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.CobMudBall, 0, 12 - inv.CountItemInInventory(InventoryItemKind.CobMudBall, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0) < 8)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.SlakedLimePaste, 0, 8 - inv.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.ClayLump, 0) < 16)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.ClayLump, 0, 16 - inv.CountItemInInventory(InventoryItemKind.ClayLump, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.WoodenStake, 0) < 8)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.WoodenStake, 0, 8 - inv.CountItemInInventory(InventoryItemKind.WoodenStake, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.RawHide, 0) < 4)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.RawHide, 0, 4 - inv.CountItemInInventory(InventoryItemKind.RawHide, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.FoodRawMeat, 0) < 4)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.FoodRawMeat, 0, 4 - inv.CountItemInInventory(InventoryItemKind.FoodRawMeat, 0), _miningCtrl);
 
             if (_miningCtrl.CurrentCrystalTier < 1)
             {
@@ -11569,7 +11669,7 @@ namespace Stratocraft.Character
 
         public void ExecuteHouseStagingPreset(int stage)
         {
-            int clamped = Mathf.Clamp(stage, 1, 8);
+            int clamped = Mathf.Clamp(stage, 1, 10);
             PrepareConstructionSitePadAndKit(out Vector3 padCenter, out float flatY, out float houseYaw, out Material? sharedMat, clearExistingStructures: true);
             padCenter.y = flatY;
 
@@ -11596,14 +11696,16 @@ namespace Stratocraft.Character
 
             _miningCtrl.LastFeedbackText = clamped switch
             {
-                1 => "🧱 [F2 Aşama 1/8] Ham Şantiye kuruldu! (Düz zemin, 8.5m + 4.5m kütükler, El Arabası & tüm malzemeler)",
-                2 => "📐 [F2 Aşama 2/8] Malzemeler + 2 Katlı, Kapı & Merdiven Boşluklu Beşik Çatı Planı çizildi!",
-                3 => "🪵 [F2 Aşama 3/8] Plan + Tüm köşe, kapı söve ve mahya direkleri dikilip toprağa gömüldü!",
-                4 => "🔨 [F2 Aşama 4/8] Direk olukları oyuldu + 1. ve 2. kat kütük duvarları kapı/pencere boşluklarıyla örüldü!",
-                5 => "🏗️ [F2 Aşama 5/8] 2. kat zemin kirişleri + direk tepesi U-beşikleri + mahya & eğimli mertekler atıldı!",
-                6 => "🪜 [F2 Aşama 6/8] 1. kat ve merdiven boşluklu 2. kat zemini döşendi + 13 basamaklı kat merdiveni kuruldu!",
-                7 => "🏠 [F2 Aşama 7/8] Eğimli ahşap zona çatı + çalışan ön kapı & pencere kepenkleri monte edildi!",
-                _ => "🛋️ [F2 Aşama 8/8] Tam döşeli 2 katlı ev hazır! (Şömine+Baca, Bıçkı Sehpası, Masa, Sandık, Üst Kat Yatağı)"
+                1 => "🧱 [F2 Aşama 1/10] Ham Şantiye kuruldu! (Düz zemin, 8.5m + 4.5m kütükler, El Arabası & tüm malzemeler)",
+                2 => "📐 [F2 Aşama 2/10] Malzemeler + 2 Katlı, Kapı & Merdiven Boşluklu Beşik Çatı Planı çizildi!",
+                3 => "🪵 [F2 Aşama 3/10] Plan + Tüm köşe, kapı söve ve mahya direkleri dikilip toprağa gömüldü!",
+                4 => "🔨 [F2 Aşama 4/10] Direk olukları oyuldu + 1. ve 2. kat kütük duvarları kapı/pencere boşluklarıyla örüldü!",
+                5 => "🏗️ [F2 Aşama 5/10] 2. kat zemin kirişleri + direk tepesi U-beşikleri + mahya & eğimli mertekler atıldı!",
+                6 => "🪜 [F2 Aşama 6/10] 1. kat ve merdiven boşluklu 2. kat zemini döşendi + 13 basamaklı kat merdiveni kuruldu!",
+                7 => "🏠 [F2 Aşama 7/10] Eğimli ahşap zona çatı + çalışan ön kapı & pencere kepenkleri monte edildi!",
+                8 => "🛋️ [F2 Aşama 8/10] Temel mobilyalı ev hazır! (Şömine+Baca, Bıçkı Sehpası, Masa, Sandık, Üst Kat Yatağı)",
+                9 => "🧱 [F2 Aşama 9/10] Yalıtımlı & Sıvalı Ev! (Samanlı Kil İç Sıva, Kireç Badana, Korkuluk, İç Bölme, Çatı Saman Yalıtımı, Harç Teknesi)",
+                _ => "🏡 [F2 Aşama 10/10] Tam Yaşayan Ev! (Odun Kurutma, Kazan/Sırık, Yağmur Oluğu+Fıçı, Kiler Rafı/Kapağı, Alet Askısı, Halı, Kandil, Hızar)"
             };
         }
 
@@ -11660,6 +11762,8 @@ namespace Stratocraft.Character
                     w.AddMainSlice(6, "6: Zemin & Merdiven", "1. & 2. kat zemini (merdiven boşluklu) + 13 basamak merdiven", new Color(0.30f, 0.46f, 0.36f, 0.88f));
                     w.AddMainSlice(7, "7: Çatı & Kapı", "Eğimli ahşap çatı kaplaması + çalışan kapı & pencere kepenkleri", new Color(0.24f, 0.48f, 0.48f, 0.88f));
                     w.AddMainSlice(8, "8: Mobilyalı Ev", "İçine şömine, yatak, sandık, masa, bıçkı ve meşaleler dizili tam ev", new Color(0.46f, 0.28f, 0.36f, 0.88f));
+                    w.AddMainSlice(9, "9: Sıva, Yalıtım & Korkuluk", "Samanlı kil iç sıva, kireç badana, tavan yalıtımı, korkuluk & iç bölme", new Color(0.56f, 0.42f, 0.24f, 0.88f));
+                    w.AddMainSlice(10, "10: Tam Yaşayan Ev + Hızar", "Odun rafı, ocak kazanı, yağmur oluğu+fıçı, kiler, halı, kandil & hızar", new Color(0.24f, 0.52f, 0.32f, 0.88f));
                 },
                 holdOnlyImmediate: true);
         }
@@ -11694,10 +11798,12 @@ namespace Stratocraft.Character
                 _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.BlueprintPlanner, "📐 EV PLANI\nÇARKI", w =>
                 {
                     int cur = (int)_blueprintPlannerCtrl.ActiveTool;
+                    w.AddMainSlice(7, "🏡 Oto Ev Planı", "Köşe A->B çek: İstenen boyutta 1-3 kat tam ev kabuğu!", new Color(0.22f, 0.56f, 0.36f, 0.88f), isActiveCurrent: cur == 7);
                     w.AddMainSlice(0, "📐 Duvar Hattı", "Tıkla-uzat duvar planı", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 0);
                     w.AddMainSlice(1, "🏠 Dikdörtgen Oda", "Tek çekişte tam oda planı", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 1);
                     w.AddMainSlice(2, "🟫 Kat Döşemesi", "Kat döşeme / merdiven boşluğu", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 2);
-                    w.AddMainSlice(3, "🔺 Beşik Çatı", "Manuel çatı alanı çizimi", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 3);
+                    w.AddMainSlice(3, "🔺 Beşik Çatı", "Manuel beşik çatı alanı çizimi", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 3);
+                    w.AddMainSlice(6, "⛺ Kırma Çatı (4 Eğim)", "Kalkan üçgeni sıfır: 4 yüzey mahyaya kapanır!", new Color(0.24f, 0.46f, 0.56f, 0.85f), isActiveCurrent: cur == 6);
                     w.AddMainSlice(4, "🚪 Kapı / 🪟 Pencere", "Duvar açıklığı kes", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 4);
                     w.AddMainSlice(5, "🪵 Tekli Direk", "Destek direği noktası", new Color(0.20f, 0.42f, 0.62f, 0.85f), isActiveCurrent: cur == 5);
                     w.AddMainSlice(100, "🏗️ Kat & Ara Direk", "1./2./3. Kat seçimi veya ara direk", new Color(0.42f, 0.36f, 0.20f, 0.85f), opensSubWheel: true);
@@ -11773,7 +11879,8 @@ namespace Stratocraft.Character
                 _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.PlankOrThatchSurface, "🪵 KALAS / SAZ\nYÜZEY ÇARKI", w =>
                 {
                     int pm = _timberPreviewCtrl.CurrentPlankMode;
-                    w.AddMainSlice(0, "✨ Otomatik Yüzey", "Yatayda döşeme, eğimde çatı, direkte duvar yapar (Modsuz!)", new Color(0.22f, 0.48f, 0.36f, 0.88f), isActiveCurrent: pm == 0);
+                    w.AddMainSlice(0, "✨ Otomatik Yüzey", "Yatayda döşeme, eğimde çatı, kalkan üçgeninde dikey tahta yapar!", new Color(0.22f, 0.48f, 0.36f, 0.88f), isActiveCurrent: pm == 0);
+                    w.AddMainSlice(4, "📐 Alın Tahtası (Bargeboard)", "Çatı-kalkan dış pervazını kapatır (2× Kalas + 1× Dal)", new Color(0.36f, 0.44f, 0.28f, 0.88f), isActiveCurrent: pm == 4);
                     w.AddMainSlice(3, "🪵 Tekil Tahta (1×)", "Özgür tasarım için tek kalas/saz (Desteğe temas şart!)", new Color(0.44f, 0.36f, 0.22f, 0.85f), isActiveCurrent: pm == 3);
                     w.AddMainSlice(1, "🪜 Kat Merdiveni", "13 basamaklı çıkılabilir kat merdiveni (Merdiven Kiti)", new Color(0.30f, 0.38f, 0.54f, 0.85f), isActiveCurrent: pm == 1);
                 });
@@ -11831,8 +11938,9 @@ namespace Stratocraft.Character
             {
                 _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.SawhorseRecipes, "🪚 BIÇKI\nSEHPASI", w =>
                 {
-                    w.AddMainSlice(0, "🪵 Yapı Parçaları", "4× Ahşap Kalas, Kat Merdiveni Kiti, Vinç Makarası", new Color(0.32f, 0.44f, 0.26f, 0.88f), opensSubWheel: true);
-                    w.AddMainSlice(1, "🚪 Kapı & Mobilya Kitleri", "Menteşeli Kapı, Pencere Kepengi, Yatak, Sandık, Masa, Meşale, Raf", new Color(0.46f, 0.34f, 0.22f, 0.88f), opensSubWheel: true);
+                    w.AddMainSlice(0, "🪵 Yapı Parçaları", "4× Kalas, Kat Merdiveni Kiti, Vinç Makarası (3)", new Color(0.32f, 0.44f, 0.26f, 0.88f), opensSubWheel: true);
+                    w.AddMainSlice(1, "🚪 Kapı & Mobilya Kitleri", "Kapı, Pencere Kepengi, Yatak, Sandık, Masa, Meşale, Raf (7)", new Color(0.46f, 0.34f, 0.22f, 0.88f), opensSubWheel: true);
+                    w.AddMainSlice(2, "🏡 Yaşayan Ev & Sıva Kitleri", "Harç Teknesi, Odun Rafı, Kazan, Fıçı, Kiler, Halı, Kandil, Korkuluk, Hızar (10)", new Color(0.28f, 0.42f, 0.56f, 0.88f), opensSubWheel: true);
                 });
                 return;
             }
@@ -11972,13 +12080,22 @@ namespace Stratocraft.Character
                         _unifiedRadialWheel.AddSubSlice(ids[i], rec.DisplayName, "Bıçkı Sehpası [E] üretim tarifini ayarla", new Color(0.30f, 0.46f, 0.26f, 0.88f), isActiveCurrent: curIdx == ids[i]);
                     }
                 }
-                else
+                else if (parentActionId == 1)
                 {
                     int[] ids = { 1, 2, 3, 4, 5, 6, 7 };
                     for (int i = 0; i < ids.Length; i++)
                     {
                         var rec = Stratocraft.Physics.RigidTimber.TimberCabinInteriorSystem.SawhorseRecipes[ids[i]];
                         _unifiedRadialWheel.AddSubSlice(ids[i], rec.DisplayName, "Bıçkı Sehpası [E] kit tarifini ayarla", new Color(0.46f, 0.34f, 0.22f, 0.88f), isActiveCurrent: curIdx == ids[i]);
+                    }
+                }
+                else
+                {
+                    int[] ids = { 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };
+                    for (int i = 0; i < ids.Length; i++)
+                    {
+                        var rec = Stratocraft.Physics.RigidTimber.TimberCabinInteriorSystem.SawhorseRecipes[ids[i]];
+                        _unifiedRadialWheel.AddSubSlice(ids[i], rec.DisplayName, "Bıçkı Sehpası [E] yaşayan ev kiti tarifini ayarla", new Color(0.28f, 0.42f, 0.56f, 0.88f), isActiveCurrent: curIdx == ids[i]);
                     }
                 }
                 return;
@@ -12053,7 +12170,8 @@ namespace Stratocraft.Character
                     {
                         1 => "🪜 KAT MERDİVENİ seçildi.",
                         3 => "🪵 TEKİL SERBEST TAHTA (1×) seçildi ([R] Yön, [Shift+R] Eğim).",
-                        _ => "✨ OTOMATİK FİZİKSEL YÜZEY seçildi (Desteklere göre Düz Tavan / Eğimli Çatı / Duvar yapar!)."
+                        4 => "📐 ALIN TAHTASI (Bargeboard) seçildi — Kalkan üçgeninin dış saçak derzine nişan al (2× Kalas + 1× Dal).",
+                        _ => "✨ OTOMATİK FİZİKSEL YÜZEY seçildi (Düz Döşeme / Eğimli Çatı / Açık Kalkanda Board & Batten!)."
                     };
                     break;
                 }
@@ -12069,7 +12187,7 @@ namespace Stratocraft.Character
                 }
                 case RadialWheelContextId.BlueprintPlanner:
                 {
-                    if (!isSubSlice && actionId >= 0 && actionId <= 5)
+                    if (!isSubSlice && actionId >= 0 && actionId <= 6)
                         _blueprintPlannerCtrl.SetActiveToolDirect((BlueprintDrawTool)actionId, _miningCtrl);
                     else if (isSubSlice && actionId >= 0 && actionId <= 2)
                         _blueprintPlannerCtrl.SetStoryIndex(actionId, _miningCtrl);
@@ -12180,7 +12298,7 @@ namespace Stratocraft.Character
                 }
                 case RadialWheelContextId.HouseStagingF2:
                 {
-                    if (actionId >= 1 && actionId <= 8)
+                    if (actionId >= 1 && actionId <= 10)
                     {
                         ExecuteHouseStagingPreset(actionId);
                     }

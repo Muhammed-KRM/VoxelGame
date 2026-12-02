@@ -13,11 +13,11 @@
 
 | Alan | Değer |
 | :--- | :--- |
-| **Devir Numarası** | `#093` (**Devir #093 Özgür Fiziksel İnşa, 14-Kontekst Evrensel Radyal Çark, `[F2]` 8 Aşamalı Ev Test Çarkı, Gerçek İçi Oyuk Baca + Duman/Hava/Boğulma, Katı Mobilya & Tavan/Çatı Çarpışması, `[K]` Taşıyıcı Kilidi & Demir Çağı Öncesi Mertek Sargısı (`450` Test / `0 Error`):** (1) **Özgür İnşa & `İP-1..8` (`Stage1RigidTimberBridge.cs`, `Stage1TimberPlacementPreviewController.cs`):** Zıvanasız `TopBeamSaddle` tepe U-beşiği oturumu, eğimli `InclinedRafter` mertekler + kuşak gergi kirişleri (`TieBeam`), modsuz serbest Kalas/Saz çatı & döşeme, `~2×2m` modüler döşeme karoları + `[K]` tek karo silme, fare tekerleği `0 <-> 1` yuva düzeltmesi, `5×5` duvar-korumalı toprak düzleme (`FlushLevelWithGround`) ve şeffaf `[C]` Kristal halkası + `22` şekil seçici; (2) **14-Kontekst Evrensel Radyal Çark + `[F2]` 8-Aşamalı Ev Çarkı (`UnifiedRadialWheelController.cs`, `Stage1InteractivePlayController.cs`):** Tek basım spamlama yerine basılı tutunca açılan dairesel çark (14 bağlam + merkez ölü bölge iptalli `[F2]` 1..8 aşama ev test çarkı); (3) **Plan & Ev %100 Uyumu (`Stage1TimberBlueprintPlannerController.cs`, `TimberBlueprintStructuralAnalyzer.cs`):** Euler işareti yerine 3B normallerle A-çatı düzeltmesi, ön kapı işareti hizası, `built=96/96` ev tamamlanınca plan çizgileri + altın çerçeve + HUD panelinin %100 otomatik gizlenmesi; (4) **Sağlam 2 Katlı Ev, Kalkan Duvarlar, 4 Camlı Pencere & Demir Çağı Öncesi Mertek Sargısı:** `0.46m` 6 sıkı sıralı duvar, çatı arası uçmayan `16` kütüklü üçgen kalkan duvarı, `4` adet sabit kasalı ve `[E]` açılır `LeadedGlassPane` camlı pencere, açık geniş 13 basamaklı merdiven boşluğu, mertek birleşimlerinde siyah demir yerine **Bitki Lifi Halat Sargısı + Meşe Kavela Pimi** (Survival: `1x Bitki Lifi + 1x Dal`); (5) **Katı Çarpışma, Tavan Kafa Kilidi, Gerçek Oyuk Baca & `[K]` Kilidi (`Stage1TimberInteriorController.cs`, `TimberCabinInteriorSystem.cs`, `TimberStaticEquilibriumSolver.cs`):** `_auxMeshScratch` ayrımı ile `528` vertex taş şömine & içi oyuk baca restorasyonu, çatı/döşemede `CutChimneyOpeningInDecksAndRoof` ile gerçek delik kesimi, `0-GC` havuzlu duman + tıkanınca duman geri tepmesi & oksijensiz sönme (`ChimneyCombustionState`), tüm mobilya & baca borusuna katı 3B çarpışma + mobilya yerleşim çakışma kontrolü, 2. kat tavan & çatı altına zıplama kafa çarpması (`Step 1.5`), yük taşıyan parçalarda `[K]` geri alma kilidi (`HasDependentLoadedPieces`) ve taşıyıcı direk kesilince tek uçlu konsolların gerçek dinamik çöküşü.) |
-| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-01T17:52:00+03:00` |
+| **Devir Numarası** | `#094` (**Devir #094 — 4 Gerçek Kalkan Kapatma Yöntemi & Kırma Çatı, 3 Kademeli Kalas Üretimi, 3 Aşamalı Samanlı Kil Sıva & Kireç Badana, 11 Yaşayan Ev Eşyası (`[F2]` 10 Aşama), 10 Özgün 3B Alet/Kit Modeli, Tezgâh/Bıçkı HUD UX Yenilemesi & `🏡 Oto Ev Planı` (`461` Test / `0 Error`):** (1) **4 Gerçek Çatı Kalkanı Kapatma & Kırma Çatı (`GableRoofClosureMath.cs`, `Stage1RigidTimberBridge.cs`, `Stage1TimberBlueprintPlannerController.cs`):** Eğimli kalkan kütüğü + tepe takozu (`GableBevelLog = 10` + artan parça düşüşü), Dikey Kaplama Tahtası & Çıta (`VerticalBoardAndBatten`), Dal Örgü + `[E]` Kil Sıva Üçgeni (`WattleAndDaubInfill`) ve Rüzgâr Alın Tahtası + 4 Eğimli Kırma Çatı (`HipRoofArea = 6`); (2) **3 Kademeli Kalas Üretimi & 3 Aşamalı İç Sıva (`TimberPlankAndCabinSystems.cs`, `Stage1TimberInteriorController.cs`):** Tier 0 İlkel Ahşap Kama + Taş Keser (`2×` kalas), Tier 1 Çerçeve El Testeresi (`4×` kalas), Tier 2 Yel Değirmenli Mekanik Hızar (`6×` kalas); Harç Teknesinden yoğrulan Samanlı Kil Sıva -> Şömine ısısıyla Kuruma -> Sönmüş Kireç Badana (`+28.6°C` kapalı oda); (3) **11 Yaşayan Ev Eşyası & `[F2]` 10 Aşamalı Ev Çarkı (`TimberCabinInteriorSystem.cs`, `Stage1InteractivePlayController.cs`):** Harç Teknesi, Odun Kurutma Rafı, Ocak Kazanı & Sırık, Yağmur Suyu Fıçısı + Saçak Oluğu, Kiler Rafı, Alet Askısı, Zemin Halısı, Yeraltı Kiler Kapağı (`%70` yavaş bozulma), Dumansız Yağ Kandili, 2. Kat Merdiven Korkuluğu ve Yel Değirmenli Mekanik Hızar (`20` Bıçkı Sehpası tarifi); (4) **10 Özgün 3B Eşya/Alet Modeli, El Pozları & 0-Demir Tarifler (`PhysicalItemShapeDna.cs`, `PhysicalItemMeshFactory.cs`, `ClothMatCraftingSystem.cs`, `Stage1HolsterAndBackpackController.cs`):** `0` yeni doku VRAM'li `ToolHandSaw`, `ToolAdze`, `ToolTrowel`, `WoodenWedgeStake`, `CobPlasterBall`, `LimePasteBucket`, `TimberPlankBoard`, `WattleWeavePanel`, `ThatchRoofBundle`, `CarpentryKitCrate` modelleri, `ActiveHolsterSlot = 7` sağ el soketi + Türkçe kısa/uzun isimler ve 4 yeni 0-demir `[I]` çanta tarifi (Taş Keser, Ahşap Mala, 4× Ahşap Kama, Harç Teknesi); (5) **Bıçkı/Tezgâh HUD UX Yenilemesi & `🏡 Oto Ev Planı` (`BlueprintDrawTool.AutoHouseShell = 7`):** Tüm istasyonlarda canlı 3 satırlı nişangâh/yakınlık HUD kartı, tezgâh üstü 3B `SawhorseWorkLog`, `[E]` öncelik koruması, 3 kategorili `20` tarif `[V]` çarkı ve Köşe A->B çekerek 1–3 katlı tam ev kabuğu (direk+duvar+kapı/pencere+döşeme/merdiven boşluğu+beşik çatı+şömine köşesi) çizen **Oto Ev Planı**.) |
+| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-02T18:28:00+03:00` |
 | **Ortam / Donanım** | `Windows 11`, `NVIDIA GeForce RTX 3050 Ti Laptop GPU 4GB`, `16 GB RAM`, Unity 6 `6000.6.7f1` |
-| **Mevcut Çalışma Aşaması** | `Devir #093 Tamamlandı — Özgür Fiziksel İnşa, 14-Kontekst Evrensel Radyal Çark, [F2] 8-Aşamalı Ev Çarkı, Gerçek İçi Oyuk Baca/Duman/Hava Fiziği, 4 Camlı Pencere, Kalkan Duvarlar, Katı Mobilya + Tavan/Çatı Zıplama Çarpışması, [K] Taşıyıcı Kilidi & Demir Çağı Öncesi Mertek Sargısı Tamamlandı ve Doğrulandı (Unity 6: 0 Error / 0 Warning, 450/450 Test PASS). Sıradaki adım: Diğer PC'de Kullanıcı Canlı PlayTest.` |
-| **Aktif Test Durumu** | `.NET 10 Release: 450 Toplam Test (0 Başarısız, 0 Atlanan — FreeBuildAndRadialWheelTests dahil Tüm Paketler PASS)` \| `Unity 6 Recompile & Console: 0 Error / 0 Warning` \| `Canlı PlayMode (script_eval, ExecuteHouseStagingPreset(8)): built=96/96 (0 görünür plan/marker), fpVerts=528, solid=True/True/True/True, winCount=4, gableLogs=16, raftersWithPins=8, slabHitsAtChimney=0, openPuffs=4, chokedOut=True, ceilingStopped=True, roofStopped=True, stairsClear=14/14, kAllowed=False, dynamicWokenAfterPostCut=15 PASS` \| `4 Dondurulmuş Sıvı Dosyası: 0 diff` |
+| **Mevcut Çalışma Aşaması** | `Devir #094 Tamamlandı — 4 Kalkan Yöntemi, 3 Kademe Kalas, Samanlı Kil Sıva & Kireç Badana, 11 Yaşayan Ev Eşyası ([F2] 10 Aşama), 10 Özgün 3B Alet/Kit Modeli, Tezgâh HUD UX & 🏡 Oto Ev Planı Modu Tamamlandı, Doğrulandı ve Pushlandı (Unity 6: 0 Error / 0 Warning, 461/461 Test PASS). Sıradaki adım: Diğer PC'de Baştan Sona Ev & Oto Plan Canlı PlayTest.` |
+| **Aktif Test Durumu** | `.NET 10 Release: 461 Toplam Test (0 Başarısız, 0 Atlanan — FreeBuildAndRadialWheelTests dahil Tüm Paketler PASS)` \| `Unity 6 Recompile & Console: 0 Error / 0 Warning` \| `Canlı PlayMode (script_eval): Meshes=10/10, Held7=6/6, SawPrompt=True(workLog=True,step1=True), MortarPrompt=True, AutoHouse H1(5×4m, 1 kat)=True(%92), H2(7×5.4m, 2 kat, şömine)=True(%89), H3(6.4×4.8m, 3 kat)=True(%87); Stage9(ok=True,+28.6C,seal=1.0), Stage10(ok=True,fx=25,allLiving=True)` \| `4 Dondurulmuş Sıvı Dosyası: 0 diff` |
 | **Kaplama VRAM Bütçesi** | `3.133 MB / 16.000 MB` (`0` yeni gömülü doku, tüm 3B oyuklu kütük, oluk, zıvana, çatı ve mobilya üçgenleri `SharedVoxelMaterial` LUT üzerinden çizilir, Hedef: `< 16.0 MB`) |
 | **Çalışma Belleği (RAM)** | `< 2.5 GB` (`0 B/kare` kararlı-durum GC Alloc, `0` worldgen `.glb` instance, tekil chunk mesh mimarisi) |
 
@@ -119,7 +119,77 @@
 
 ---
 
-## 2. Tamamlanan İşler Geçmişi (Devir `#093` .. `#042`)
+## 1.2. 🧪 Baştan Sona Ev Yapma & Plan Çizme Test Rehberi (`Devir #094`)
+
+> [!TIP]
+> Diğer PC'de oyunu açtıktan sonra hem **0-Demir Survival** akışını hem **Oto Ev Planı / Serbest Plan Çizimini** hem de **`[F2]` Anında Aşamalı Test Çarkını** sırasıyla aşağıdaki adımlarla test edebilirsiniz.
+
+### Seçenek 1 — `[F2]` 10 Aşamalı Anında Ev Test Çarkı (Hızlı Kontrol)
+1. **`[F2]` tuşunu basılı tutun** (`>= 0.16 sn`): Dairesel 10 dilimli test çarkı açılır (merkezde bırakırsanız iptal olur).
+2. Sırasıyla test edilecek kritik aşamalar:
+   - **Aşama 1–4**: Temel direkler -> İskelet & Kirişler -> 1–2. Kat duvarlar + Beşik çatı + Eğimli Kalkan Duvarı.
+   - **Aşama 7–8**: Şömine + Baca + Duman fiziği + Pencere/Kapı + Mobilyalı 2 Katlı Ev.
+   - **Aşama 9**: Samanlı Kil İç Sıva (1. kat) + Kireç Badana (2. kat beyaz parlak duvar) + Merdiven Korkuluğu + İç Bölme Duvarı + Çatı Saman Yalıtımı + Harç Teknesi (`+28.6°C` sıcak oda).
+   - **Aşama 10**: Tam Yaşayan Kütük Ev — Saçak Yağmur Oluğu + Yağmur Fıçısı + Odun Kurutma Rafı + Ocak Kazanı + Yeraltı Kiler Kapağı + Kiler Rafı + Alet Askısı + Zemin Halısı + Dumansız Yağ Kandili + Yel Değirmenli Mekanik Hızar.
+
+### Seçenek 2 — Plan Çizme (`[N]` Modu): Yöntem A — `🏡 Oto Ev Planı` (İstenen Boyutta Tek Çekişte Ev)
+1. **`[N]` tuşuna basıp** Plan Çizim Modunu açın (sağ üstte canlı Statik Dayanıklılık HUD'ı açılır).
+2. **`[V]` basılı tutun -> `🏡 Oto Ev Planı`** dilimini seçin (veya **`[B]` -> Sekme 1 -> `🏡 Oto Ev Planı`** butonuna tıklayın).
+3. **`[H]`** (veya `PageUp`/`PageDown`) ile evin kat sayısını seçin: **`1. Kat` / `2. Kat` / `3. Kat`**.
+4. **`[J]`** ile ev içinde **Şömine & Baca Köşesi** işaretini açıp kapatın (varsayılan `AÇIK`).
+5. Evin bir köşesine nişan alıp **`[Sol Tık]`** yapın (Köşe A sabitlenir).
+6. Farenizi sürükleyerek evi istediğiniz en/boy boyutuna (`>= 3.6m × 3.2m`) getirin — **`[Ctrl]`** basılı tutarsanız 90° tam gönyeli hizalanır; canlı önizlemede tüm duvarlar, ön kapı boşluğu, yan pencereler, ara destek direkleri/kirişleri, üst kat merdiven boşluğu ve beşik çatı otomatik görünür.
+7. İstediğiniz boyutta **`[Sol Tık]`** ile onaylayın -> plan sabitlenir (döndürmek isterseniz onaylamadan önce `[R]`, geri almak için `[Backspace]`/`[Ctrl+Z]`).
+8. **`[N]`** ile çizimden çıkın; parlayan mavi/yeşil hedefleri elinizdeki balta/kütüklerle **`[E]` / `[T]`** veya doğrudan inşa ederek evi kurun!
+
+### Seçenek 3 — Plan Çizme (`[N]` Modu): Yöntem B — Serbest El Manuel Mimari Plan
+1. **`[N]`** -> **`[V]`** çarkı veya **`[B]` Sekme 1** üzerinden şu araçları serbestçe birleştirin:
+   - **`📐 Duvar Hattı`**: Köşe A -> Köşe B tıkla-uzat zincirli duvar (`[Ctrl]` 90°, `[J]` Otomatik Ara Direk Açık/Kapalı).
+   - **`🏠 Dikdörtgen Oda`**: Tek çekişte 4 duvar + kat kirişi + döşeme.
+   - **`🟫 Kat Döşemesi`**: Seçili katta (`[H]`) yürüyüş karoları; belirli bir karoya bakıp **`[K]`** basarak merdiven boşluğu açabilirsiniz.
+   - **`⛺ Beşik Çatı` / `⛺ Kırma Çatı (4 Eğim)`**: Elle sürükleyin veya `[B]` Sekme 1'deki **`✨ Eve Otomatik`** / **`✨ Otomatik Kırma`** tuşuyla dikili direklerin üstüne tek tıkla oturtun.
+   - **`🚪 Kapı / 🪟 Pencere Aç`**: Mevcut duvar bölmesine bakıp `[Sol Tık]` ile açın (`[J]` Kapı/Pencere değiştirir).
+   - **Canlı Statik Kontrol**: Mavi (`Kök`), Yeşil (`Güvenli`), Sarı (`Sınırda`), **Kırmızı (`Çöker`)** — kırmızı kiriş görürseniz altına **`🪵 Tekli Destek Direği`** koyduğunuz anda yeşile döner; yanlış hamleyi **`[Backspace]`** ile geri alın.
+
+### Seçenek 4 — 0-Demir Survival Başlangıçtan Tam Yaşayan Eve (Baştan Sona Adım Adım)
+1. **0-Demir İlkel Aletler (`[I]` Çanta Bezi):**
+   - **Taş Kürek**: `1× Kaba Taş + 1× Kuru Dal + 1× Bitki Lifi` -> `[R]` Bağla (temel çukuru kazar).
+   - **İlkel Taş Keser (`ToolAdze`)**: `1× Çakmak Taşı + 1× Kuru Dal + 1× Bitki Lifi` -> `[R]` Bağla.
+   - **4× Ahşap Yarma Kaması**: `1× Yarma Odun + 1× Bitki Lifi` -> `[R]` Bağla.
+   - **Ahşap Sıva Malası**: `1× Yarma Odun + 1× Kuru Dal + 1× Bitki Lifi` -> `[R]` Bağla.
+   - **Bıçkı Sehpası Kiti**: `2× Yarma Odun + 2× Kuru Dal + 2× Bitki Lifi` -> `[R]` Bağla -> Yere kur.
+   - **Harç Teknesi Kiti (0 Demir)**: `2× Yarma Odun + 1× Kil Topağı + 2× Bitki Lifi` -> `[R]` Bağla -> Yere kur.
+2. **Temel, Direk & Duvar:**
+   - Kürekle temel direk çukuru kaz -> `[LMB]`/`[E]` Kütüğü dik -> Kürekle çakıl/toprak sıkıştır (`Flags |= 2`).
+   - Elinde **`[1]`/`[2]` Balta** ile direklere oluk (`[LMB] x2`) veya yan zıvana (`[Shift+LMB]`) oy, yatay kütükleri direk arasına koy; ölçü için **`[M]` / Orta Tık** ile kütük boyu ölçüp yerdeki kütüğü sıfır-fire kes.
+3. **Bıçkı Sehpası (`SawhorseBench`) Kullanımı (Yeni Canlı HUD Kartı):**
+   - Sehpaya yaklaşıp baktığınızda ekranın alt-ortasında **3 satırlı canlı Tezgâh HUD Kartı** açılır (aktif tarif, eldeki stok/gereken malzeme, adım durumu ve tüm tuşlar).
+   - **`[V]` basılı tutarak** `20` tarifi `3` kategori altında görün (**Yapı Parçaları / Kapı & Mobilya / Yaşayan Ev & Sıva Kitleri**) veya **`[Shift+E]`** ile sıradaki tarife geçin.
+   - **Kalas Üretimi (3 Kademeli)**:
+     - *Tier 0 (0 Demir)*: Çantada Kama/Dal varsa `[E]` -> Kütük sehpada ikiye yarılır (tezgâhta `SawhorseWorkLog` 3B kütük + kama görünür!) -> tekrar `[E]` ile Keserle **`+2× Kalas + 1× Odun`**.
+     - *Tier 1 (Çerçeve El Testeresi)*: Çantada Testere varken 2 adımda **`+4× Düz Kalas + Talaş`**.
+     - *Tier 2 (Yel Değirmenli Mekanik Hızar)*: Dönen Yel Değirmeni yanında (`>= 1.2 rad/s`) tek `[E]` ile **`+6× Uzun Kalas`**.
+4. **Çatı Kalkanı Kapatma, İç Sıva & Yaşayan Ev:**
+   - Açık çatı üçgenini 4 gerçek yöntemden biriyle kapatın: (1) Eğimli Kalkan Kütüğü + takoz, (2) Dikey Kaplama Tahtası, (3) Dal Örgü Paneli + `[E]` Kil Sıva, veya (4) 4 Eğimli Kırma Çatı.
+   - **Harç Teknesine** (`[E]` 2 Kil+2 Lif) -> **`+3× Samanlı Kil Harcı (CobMudBall)`** yoğur; (`[Shift+E]` 1 Kireç) -> **`+2× Sönmüş Kireç Badana`**.
+   - Elinde Kil Harcı/Mala ile ev iç duvarının yanında **`[E]`** basarak ıslak sıva vur, şömine yakarak kurut, ardından Kireç Badana ile beyazlat (`+28.6°C` sıcak kapalı oda)!
+   - Kapı (`[E]` aç/kapa, `[Shift+E]` sürgü), pencere (+ `[E]` Ham Deri ile şeffaf deri perde), şömine (hava girişi & baca ucu açıkken beyaz duman, tıkalıysa geri tepip söner), yağmur fıçısı, odun rafı, kazan, kiler kapağı ve yağ kandilini yerleştirin.
+
+---
+
+## 2. Tamamlanan İşler Geçmişi (Devir `#094` .. `#042`)
+
+### 2.0.0000000000000000000b. Devir #094 (4 Kalkan Yöntemi, 3 Kademe Kalas, 3 Aşamalı Sıva & Kireç Badana, 11 Yaşayan Ev Eşyası (`[F2]` 10 Aşama), 10 Özgün 3B Alet/Kit Modeli, Tezgâh HUD UX & `🏡 Oto Ev Planı` — `461/461 PASS`)
+
+1. **4 Gerçek Kalkan Kapatma Yöntemi & 4 Eğimli Kırma Çatı (`GableRoofClosureMath.cs`, `Stage1RigidTimberBridge.cs`, `Stage1TimberBlueprintPlannerController.cs`):**
+   - Kalkan kütüklerinin yan duvar boşluğunda uçmaması için `GableTriangleFrame`, `TryDetectOpenGableTriangleNear` ve `HorizontalSnapMode.GableBevelLog = 10` ile kesimli üçgen dolgu + tepe takozu + artan parça düşüşü eklendi; alternatif olarak Dikey Kaplama Tahtası (`VerticalBoardAndBatten`), Dal Örgü + `[E]` Kil Sıva (`WattleAndDaubInfill`) ve `BlueprintDrawTool.HipRoofArea = 6` (`TryAutoPlanHipRoofOverStandingPosts`) sunuldu.
+2. **3 Kademeli Gerçekçi Kalas Üretimi, 3 Aşamalı Samanlı Kil Sıva & 11 Yaşayan Ev Eşyası (`TimberPlankAndCabinSystems.cs`, `Stage1TimberInteriorController.cs`, `TimberCabinInteriorSystem.cs`, `Stage1InteractivePlayController.cs`):**
+   - 0-demir ilkel kama+keser yarma (`2×` kalas), çerçeve el testeresi (`4×`) ve yel değirmenli mekanik hızar (`6×`) kademeleri; Harç Teknesinde yoğrulan Samanlı Kil Sıva -> kuruma -> Kireç Badana + tavan saman yalıtımı; Yağmur Suyu Fıçısı + çatı oluğu, Odun Kurutma Rafı, Ocak Kazanı & Sırık, Kiler Rafı, Duvar Alet Askısı, Zemin Halısı, Yeraltı Kiler Kapağı, Dumansız Yağ Kandili ve 2. kat Merdiven Korkuluğu + `[F2]` `9..10`. test aşamaları eklendi (`Stage9: +28.6°C, seal=1.00`; `Stage10: fx=25, allLiving=True`).
+3. **10 Özgün 3B Eşya Modeli, El Pozları, 0-Demir `[I]` Tarifleri & Türkçe İsimler (`PhysicalItemShapeDna.cs`, `PhysicalItemMeshFactory.cs`, `ClothMatCraftingSystem.cs`, `Stage1HolsterAndBackpackController.cs`, `Stage1VisualHotbarAndInventoryUi.cs`, `Stage1ArticulatedRigAnimator.cs`):**
+   - `0` yeni doku ile `ToolHandSaw`, `ToolAdze`, `ToolTrowel`, `WoodenWedgeStake`, `CobPlasterBall`, `LimePasteBucket`, `TimberPlankBoard`, `WattleWeavePanel`, `ThatchRoofBundle`, `CarpentryKitCrate` modelleri üretildi; tüm araç/malzeme/kitler için sağ el (`ActiveHolsterSlot = 7`) tutuşları, `InteriorFurnitureKit SubId 6..16` kısa/uzun isimleri ve 4 yeni 0-demir `[I]` çanta tarifi eklendi (`Meshes=10/10`, `Held7=6/6`).
+4. **Tezgâh HUD UX Yenilemesi & `🏡 Oto Ev Planı` (`Stage1TimberInteriorController.cs`, `Stage1InteractivePlayController.cs`, `Stage1TimberBlueprintPlannerController.cs`, `TimberBlueprintStructuralAnalyzer.cs`, `TimberStaticEquilibriumSolver.cs`):**
+   - `TryBuildCrosshairOrProximityPrompt` + OnGUI 0-GC 3 satırlı Tezgâh/İstasyon HUD Kartı, `SawhorseBench` üstünde 3B `SawhorseWorkLog`, `[E]` istasyon önceliği ve 20 tarifli 3-kategorili `[V]` çarkı (`SawPrompt=True, workLog=True, MortarPrompt=True`) eklendi.
+   - `BlueprintDrawTool.AutoHouseShell = 7` + `DrawAutoHouseShellBetween` ile Köşe A->B çekerek 1–3 katlı tam ev kabuğu (otomatik kapı/pencere açıklıkları, iç taşıyıcı dikme-kiriş ızgarası, merdiven boşluğu, uzun-eksen beşik çatı, şömine köşesi) üretimi eklendi; OBB yüzey yarıçapı ve dikey yük akışı düzeltilerek 1/2/3 katlı evlerde canlı PlayMode statiği doğrulandı (`H1=True/%92`, `H2=True/%89`, `H3=True/%87`). `.NET 10 Release`: **461/461 PASS**, Unity 6: **`0 Error / 0 Warning`**.
 
 ### 2.0.0000000000000000000a. Devir #093 (Özgür İnşa, 14-Kontekst Evrensel Radyal Çark, `[F2]` 8-Aşamalı Ev Test Çarkı, Gerçek İçi Oyuk Baca/Duman/Hava Fiziği, 4 Camlı Pencere, Kalkan Duvarlar, Katı Mobilya & Tavan/Çatı Çarpışması, `[K]` Taşıyıcı Kilidi & Demir Çağı Öncesi Mertek Sargısı — `450/450 PASS`)
 
@@ -1483,8 +1553,8 @@ Kullanıcının talimatı üzerine `STRATOCRAFT_ EVRENSEL OYUN TASARIM VE MANTIK
 | Tuş / Eylem | Fonksiyon | Durum |
 | :--- | :--- | :--- |
 | **`[ESC]` / `[Q]` / `Sağ Tık` / `[0..9]`** | **Aktif İnşa / Taslak İptali (`CancelActiveBuildPlacement`):** Eldeki kütük/yapı parçası yerleştirme kipini güvenli bırakır; `[Q]` aktif marangozlukta eşya düşürmeden iptal eder | ✅ Devir #092 (Aktif) |
-| **`[B]` / `[T]` / `[N]` / `[F2]`** | **Birleşik 4-Sekmeli Yapı Merkezi & `[F2]` Ev Test Çarkı:** `[B]` (`1: Ev Planı [N]`, `2: İlkel & Şantiye [T]`, `3: Kapı/Mobilya/Ocaklar`, `4: Tarifler`); **`[F2]` basılı tutunca** merkez iptalli `1..8` Aşamalı Ev Kurulum Test Çarkı açılır | ✅ Devir #093 (Aktif) |
-| **`[V]` (Basılı Tut `>= 0.16 sn` veya Tek Basım)** | **Evrensel 14-Kontekst Radyal Çark & Kip Geçişi:** Balta, Kürek, Çekiç, Kütük, Kristal, Planlayıcı, Bıçkı vb. tüm çoklu kipli aletlerde basılı tutunca 0-GC dairesel çark açar (`✨ Akıllı Otomatik Kip` dahil) | ✅ Devir #093 (Aktif) |
+| **`[B]` / `[T]` / `[N]` / `[F2]`** | **Birleşik 4-Sekmeli Yapı Merkezi & `[F2]` 10-Aşamalı Ev Çarkı:** `[B]` (`1: Ev Planı [N]` + `🏡 Oto Ev Planı`, `2: İlkel & Şantiye [T]`, `3: Kapı/Mobilya/Ocaklar`, `4: Tarifler`); **`[F2]` basılı tutunca** merkez iptalli `1..10` Aşamalı Ev Kurulum Test Çarkı açılır | ✅ Devir #094 (Aktif) |
+| **`[V]` (Basılı Tut `>= 0.16 sn` veya Tek Basım)** | **Evrensel 14-Kontekst Radyal Çark & Kip Geçişi:** Balta, Kürek, Çekiç, Kütük, Kristal, Planlayıcı (`🏡 Oto Ev Planı` dahil), Bıçkı (`3` Kategori / `20` Tarif) vb. tüm kiplerde dairesel çark açar | ✅ Devir #094 (Aktif) |
 | **`[M]` / `Orta Tık` / `[Shift+M]`** | **Ölçü Çubuğu (Story Pole):** İki dikili direk veya plan duvarına bakıp net boyu (`SavedCarpentryCutLengthM`) kopyalar, devrik kütükte fire bırakmayan tam `float` kesim sağlar (`[Shift+M]` temizler) | ✅ Devir #092 (Aktif) |
 | **`[R]` / `[J]` / `[K]` (Marangozluk & Taş)** | **`8`-Yön Oluk, Eşleme & Geri Alma:** `[R]` atlamasız `8` sektör (`45°`) hiza oku veya yerdeki taşı yontma; `[J]` karşı direkle tek/çift oluk eşleme; `[K]` birleşik oluk kapatma & parça/kütük geri alma (plan düğümü iadeli) | ✅ Devir #092 (Aktif) |
 | **`[C]` + `Tekerlek` / `[Shift+B]` / `[Shift+T]` / `[Alt]`** | **Madde Kristali Kontrolleri:** `[C]` açar/kapatır; hotbar üstünde `7`'li kayar şerit (`Tekerlek` / `[Shift+B]` malzeme); **`[Alt]` basılıyken** Dodge yapmadan sağ kenar `3×6` tam paletini imleçle açar; **`[Shift+T]`** vakum yarıçapını değiştirir; `[V]`/`[Shift+V]` şekil seçer | ✅ Devir #081 (Aktif) |
@@ -1511,12 +1581,12 @@ Kullanıcının talimatı üzerine `STRATOCRAFT_ EVRENSEL OYUN TASARIM VE MANTIK
 ## 5. Sıradaki İlk İş (Yeni Oturum / Diğer Bilgisayar İçin Başlangıç Kılavuzu)
 
 1. **Git ve Devir Teyidi (Zorunlu İlk Adım):**
-   - Diğer bilgisayarda oturuma başlar başlamaz `.\scripts\sync-pc.ps1 -Pull` (veya `git pull origin main`), ardından `git status -s` ve `git log -5 --oneline --date=iso` çalıştırıp reponun **`Devir #093`** ile birebir eşleştiğini doğrula.
-2. **Şimdi Sıradaki İlk İş — Kullanıcı Canlı PlayTest Final Onayı (`Devir #093` — Özgür İnşa, `[F2]` 8-Aşamalı Ev, Oyuk Baca/Duman, 4 Camlı Pencere & Çarpışma/Kilitler):**
-   - Kullanıcının **Devir #093** güncellemelerini bizzat PlayMode'da son kez doğrulaması bekleniyor:
-     1) **`[F2]` Aşama 8 & Plan Gizlenmesi:** `[F2]` basılı tutup Aşama 8'i seçtiğinde plan çizgilerinin, altın kapı çerçevesinin ve HUD panelinin tamamen gizlendiğini; duvar aralıklarının kapalı olduğunu, 16 kütüklü üçgen kalkan duvarların düzgün oturduğunu doğrulama.
-     2) **Gerçek İçi Oyuk Baca, 4 Camlı Pencere & Katı Mobilya/Tavan Çarpışması:** Taş şömine + içi oyuk baca + yükselen dumanı kontrol etme (baca ağzı/önü kapatılınca duman tepip sönmesi); 4 camlı pencereyi `[E]` ile açıp kapatma; zıplayınca 2. kat tavanından & çatıdan geçilmediğini, mobilyalar & baca kolonu içinden yürünemediğini doğrulama.
-     3) **Demir Çağı Öncesi Mertek Bağlantısı & `[K]` Taşıyıcı Kilidi:** Merteklerde siyah demir yerine Bitki Lifi Halat Sargısı + Ahşap Kavela görüldüğünü (Survival'da `1x Bitki Lifi + 1x Dal` tüketimi); yüklü direk/kirişte `[K]` geri alma kilidinin devreye girdiğini, `[V]` Kip 4 ile köşe direği kesilince tek uçlu yapıların çöktüğünü test etme.
+   - Diğer bilgisayarda oturuma başlar başlamaz `.\scripts\sync-pc.ps1 -Pull` (veya `git pull origin main`), ardından `git status -s` ve `git log -5 --oneline --date=iso` çalıştırıp reponun **`Devir #094`** ile birebir eşleştiğini doğrula.
+2. **Şimdi Sıradaki İlk İş — Kullanıcı Canlı PlayTest Final Onayı (`Devir #094` — Baştan Sona Ev Yapma & `🏡 Oto Ev Planı` Rehberi: yukarıda Bölüm 1.2):**
+   - Yukarıdaki **Bölüm 1.2 ("🧪 Baştan Sona Ev Yapma & Plan Çizme Test Rehberi")** adımlarını izleyin:
+     1) **`🏡 Oto Ev Planı` (`[N]` -> `[V]`/`[B]` -> `[H]` 1..3 Kat -> Köşe A -> sürükle -> Köşe B):** İstediğiniz en/boyda otomatik kapı/pencere, ara taşıyıcı, merdiven boşluğu, çatı ve şömine köşesi planı + canlı statik doğrulama (`PLAN SAĞLAM`).
+     2) **10 Özgün 3B Alet/Malzeme Modeli, El Tutuşları & 0-Demir `[I]` Tarifleri:** Taş Keser, Ahşap Mala, 4× Ahşap Kama, El Testeresi, Harç Teknesi Kiti, Kil Sıva Topu, Kireç Kovası ve Kalas elde seçilip `[E]`/`[T]` ile kullanım.
+     3) **Tezgâh HUD UX & 3 Kademeli Kalas + 3 Aşamalı Sıva + 11 Yaşayan Ev Eşyası (`[F2]` Aşama 9 & 10):** Bıçkı Sehpası ve Harç Teknesine yaklaşınca çıkan canlı 3 satırlı HUD kartını, `SawhorseWorkLog`'u ve `[V]` 20 tarif çarkını doğrulayın.
 3. **Faz 3 Öncesi Kalan Opsiyonel 2 Teknik Borç (Kullanıcı İsterse):**
    - `ChunkSnappedFloatingOriginSystem` (`±4096 m` merkez kaydırma jitter korumasını yeniden aktifleştirme).
    - Kalan `13 / 21` organik canlı `.glb` modellerinin (`Tools/AutonomousAssetFactory`) tamamlanması.

@@ -567,6 +567,32 @@ namespace Stratocraft.Character
                 case InventoryItemKind.WroughtIronBar:
                 case InventoryItemKind.SlagShard:
                 case InventoryItemKind.WoodenWheel:
+                case InventoryItemKind.ToolAdze:
+                case InventoryItemKind.ToolHandSaw:
+                case InventoryItemKind.ToolTrowel:
+                case InventoryItemKind.ToolShovel:
+                case InventoryItemKind.ToolChalkLine:
+                case InventoryItemKind.ToolMasonChisel:
+                case InventoryItemKind.ToolEarthTamper:
+                case InventoryItemKind.ToolPlumbAndLevel:
+                case InventoryItemKind.TimberPlank:
+                case InventoryItemKind.TimberBeam:
+                case InventoryItemKind.LogDebarked:
+                case InventoryItemKind.WattlePanel:
+                case InventoryItemKind.ThatchBundle:
+                case InventoryItemKind.CobMudBall:
+                case InventoryItemKind.SlakedLimePaste:
+                case InventoryItemKind.QuicklimePowder:
+                case InventoryItemKind.LimestoneChunk:
+                case InventoryItemKind.ChinkingMossClay:
+                case InventoryItemKind.WoodenStake:
+                case InventoryItemKind.DoorKit:
+                case InventoryItemKind.WindowKit:
+                case InventoryItemKind.StairKit:
+                case InventoryItemKind.FireplaceChimneyKit:
+                case InventoryItemKind.InteriorFurnitureKit:
+                case InventoryItemKind.RopeAndPulley:
+                case InventoryItemKind.ModularScaffoldingKit:
                     HolsterMachine.RequestSheatheToEmptyHands();
                     ActiveHolsterSlot = 7;
                     string rawLabel = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in slot, combatBridge);
@@ -574,6 +600,48 @@ namespace Stratocraft.Character
                     {
                         miningCtrl.LastFeedbackText =
                             $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) — Yerdeki taşa bakıp [R] ile Taş Yont | Sönük Kamp Ateşine Tıkla: Kıvılcım Çak!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.ToolAdze)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} Elde — Bıçkı Sehpası yanında [E]: Kütükten kalas yont ([I] bezinde çakmak+dal+lif ile 0-demir yapılır)!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.ToolHandSaw)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} Elde — Bıçkı Sehpası yanında [E]: 1 Kütükten 4× Düz Kalas biç!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.ToolTrowel || slot.Kind == InventoryItemKind.CobMudBall)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — Ev iç duvarı yanında [E]: Samanlı Kil Sıva vur!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.SlakedLimePaste || slot.Kind == InventoryItemKind.QuicklimePowder)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — Kurumuş sıvalı duvar yanında [E]: Kireç Badana / Harç Teknesi [Shift+E]!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.ToolShovel)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} Elde — Toprağa [Sol Tık]: 1.0–1.5m temel direk çukuru kaz!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.WoodenStake)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — Bıçkı Sehpasında [E]: 0-demir ilkel kalas yar!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.TimberPlank || slot.Kind == InventoryItemKind.WattlePanel || slot.Kind == InventoryItemKind.ThatchBundle)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — [T] Plan/İnşa | Bıçkı Sehpasında mobilya & çatı/kalkan tamamla!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.DoorKit || slot.Kind == InventoryItemKind.WindowKit ||
+                             slot.Kind == InventoryItemKind.StairKit || slot.Kind == InventoryItemKind.FireplaceChimneyKit ||
+                             slot.Kind == InventoryItemKind.InteriorFurnitureKit)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — Ev içi hedefe nişan alıp [T] veya [Sağ Tık] ile kur | [V] yön/şekil!";
                     }
                     else if (slot.Kind == InventoryItemKind.ClayTuyerePipe || slot.Kind == InventoryItemKind.ClayCruciblePot)
                     {
