@@ -17,6 +17,8 @@ namespace Stratocraft.Character.Systems
         public int BedX { get; private set; }
         public int BedY { get; private set; }
         public int BedZ { get; private set; }
+        public uint InteriorBedFixtureId { get; private set; }
+        public Vector3 InteriorBedWorldPos { get; private set; }
 
         public void SetBedSpawnPoint(int wx, int wy, int wz)
         {
@@ -24,6 +26,18 @@ namespace Stratocraft.Character.Systems
             BedX = wx;
             BedY = wy;
             BedZ = wz;
+            InteriorBedFixtureId = 0u;
+            InteriorBedWorldPos = Vector3.Zero;
+        }
+
+        public void SetInteriorWoodBedSpawnPoint(uint fixtureId, Vector3 worldPos)
+        {
+            HasBedSpawn = true;
+            InteriorBedFixtureId = fixtureId;
+            InteriorBedWorldPos = worldPos;
+            BedX = (int)MathF.Floor(worldPos.X);
+            BedY = (int)MathF.Floor(worldPos.Y);
+            BedZ = (int)MathF.Floor(worldPos.Z);
         }
 
         public void ClearBedSpawnPoint()
@@ -32,19 +46,50 @@ namespace Stratocraft.Character.Systems
             BedX = 0;
             BedY = 0;
             BedZ = 0;
+            InteriorBedFixtureId = 0u;
+            InteriorBedWorldPos = Vector3.Zero;
         }
 
         public Vector3 ResolveRespawnPosition(
             Func<int, int, int, uint> readWorldVoxelRaw,
             Vector3 worldOriginRespawnPos,
             out bool usedBedSpawn,
-            out string statusMessage)
+            out string statusMessage,
+            Func<uint, bool>? isInteriorBedIntact = null)
         {
             if (!HasBedSpawn)
             {
                 usedBedSpawn = false;
                 statusMessage = "🏠 Başlangıç noktasında yeniden doğdunuz (Yatak kurup [E] ile doğma noktası belirleyebilirsiniz).";
                 return worldOriginRespawnPos;
+            }
+
+            if (InteriorBedFixtureId != 0u)
+            {
+                bool intactWoodBed = isInteriorBedIntact != null && isInteriorBedIntact(InteriorBedFixtureId);
+                if (!intactWoodBed)
+                {
+                    ClearBedSpawnPoint();
+                    usedBedSpawn = false;
+                    statusMessage = "⚠️ Ev yatağınız sökülmüş veya yıkılmış! Başlangıç noktasına yeniden doğdunuz.";
+                    return worldOriginRespawnPos;
+                }
+
+                int bx = (int)MathF.Floor(InteriorBedWorldPos.X);
+                int by = (int)MathF.Floor(InteriorBedWorldPos.Y);
+                int bz = (int)MathF.Floor(InteriorBedWorldPos.Z);
+                uint wAbove1 = readWorldVoxelRaw(bx, by + 1, bz);
+                uint wAbove2 = readWorldVoxelRaw(bx, by + 2, bz);
+                if (VoxelBitUtility.IsPhysicallySolid(wAbove1) || VoxelBitUtility.IsPhysicallySolid(wAbove2))
+                {
+                    usedBedSpawn = false;
+                    statusMessage = "⚠️ Ev yatağınızın üstü kapalı/engelli! Güvenli başlangıç noktasına doğdunuz.";
+                    return worldOriginRespawnPos;
+                }
+
+                usedBedSpawn = true;
+                statusMessage = $"🛏️ Evinizdeki Ahşap Yatağınızda yeniden doğdunuz ({InteriorBedWorldPos.X:F1}, {InteriorBedWorldPos.Y + 0.65f:F1}, {InteriorBedWorldPos.Z:F1}).";
+                return InteriorBedWorldPos + new Vector3(0f, 0.65f, 0f);
             }
 
             uint bedRaw = readWorldVoxelRaw(BedX, BedY, BedZ);

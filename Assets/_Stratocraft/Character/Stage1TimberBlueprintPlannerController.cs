@@ -88,6 +88,8 @@ namespace Stratocraft.Character
         private bool _autoHouseIncludeFireplace = true; // [J]: AutoHouseShell icinde somine/baca kosesi isareti
         private bool _hasAutoHouseFireplaceCorner;
         private Vector3 _autoHouseFireplacePos;
+        private GameObject? _autoHouseHearthGuideGo;
+        private readonly List<(Vector3 basePos, Quaternion rot, float span)> _pendingAutoWindows = new(4);
         private int _pendingAutoDoorBayId;
         private Vector3 _pendingAutoDoorBase;
         private Quaternion _pendingAutoDoorRot = Quaternion.identity;
@@ -248,6 +250,12 @@ namespace Stratocraft.Character
             _hasRefAxis = false;
             _hasAutoHouseFireplaceCorner = false;
             _hasPendingAutoDoor = false;
+            _pendingAutoWindows.Clear();
+            if (_autoHouseHearthGuideGo != null)
+            {
+                UnityEngine.Object.Destroy(_autoHouseHearthGuideGo);
+                _autoHouseHearthGuideGo = null;
+            }
             _activeStoryIndex = 0;
             _lastSyncedRealPieceCount = -1;
             if (!keepUndoHistory) _undoStack.Clear();
@@ -617,7 +625,13 @@ namespace Stratocraft.Character
                         {
                             SpawnPermanentOpeningMarker(_pendingAutoDoorBayId, _pendingAutoDoorBase, _pendingAutoDoorRot, _pendingAutoDoorSpanM, isWindow: false);
                         }
+                        for (int wi = 0; wi < _pendingAutoWindows.Count; wi++)
+                        {
+                            var win = _pendingAutoWindows[wi];
+                            SpawnPermanentOpeningMarker(900 + wi, win.basePos, win.rot, win.span, isWindow: true);
+                        }
                         _hasAutoHouseFireplaceCorner = _autoHouseIncludeFireplace;
+                        RefreshAutoHouseHearthGuideVisual();
                         _hasAnchor = false;
                         string fpNote = _hasAutoHouseFireplaceCorner ? " | 🔥 Şömine & Baca Köşesi + Sıva Hazır" : "";
                         miningCtrl.LastFeedbackText =
@@ -1436,7 +1450,18 @@ namespace Stratocraft.Character
                     EmitWallRunItems(p01, p00, s, worldChunks, dst, ref bayId);
                     int leftWallBayEnd = bayId - 1;
 
-                    // Kapi alt loglarini ve yan duvar pencere acikliklarini ac
+                    // Pencere boşluğu 3B turkuaz kontur işaretçileri ekle (duvar örerken pencerenin kapanmasını önler!)
+                    if (s == 0) _pendingAutoWindows.Clear();
+                    if (lenR >= 3.4f)
+                    {
+                        float winSpan = Mathf.Clamp(lenR * 0.36f, 1.25f, 1.80f);
+                        float winBaseY = baseGroundY + s * StoryHeightM + 0.85f;
+                        Quaternion qSide = Quaternion.FromToRotation(Vector3.up, new Vector3(dirF.x, 0f, dirF.y));
+                        Vector2 winR2 = Vector2.Lerp(c10, c11, 0.5f);
+                        Vector2 winL2 = Vector2.Lerp(c01, c00, 0.5f);
+                        _pendingAutoWindows.Add((new Vector3(winR2.x, winBaseY, winR2.y), qSide, winSpan));
+                        _pendingAutoWindows.Add((new Vector3(winL2.x, winBaseY, winL2.y), qSide, winSpan));
+                    }
                     Vector2 rightMid = (c10 + c11) * 0.5f;
                     Vector2 leftMid = (c01 + c00) * 0.5f;
                     float winMinY = baseGroundY + s * StoryHeightM + 0.85f;
@@ -1654,7 +1679,13 @@ namespace Stratocraft.Character
             {
                 SpawnPermanentOpeningMarker(doorBayId, doorBase, doorRot, doorSpan, isWindow: false);
             }
+            for (int wi = 0; wi < _pendingAutoWindows.Count; wi++)
+            {
+                var win = _pendingAutoWindows[wi];
+                SpawnPermanentOpeningMarker(900 + wi, win.basePos, win.rot, win.span, isWindow: true);
+            }
             _hasAutoHouseFireplaceCorner = includeFireplaceCorner;
+            RefreshAutoHouseHearthGuideVisual();
             if (bridge != null)
             {
                 SyncBuiltNodesFromWorld(bridge);
@@ -2665,6 +2696,43 @@ namespace Stratocraft.Character
             node.InstanceMat = mat;
         }
 
+        private void RefreshAutoHouseHearthGuideVisual()
+        {
+            if (_autoHouseHearthGuideGo != null)
+            {
+                UnityEngine.Object.Destroy(_autoHouseHearthGuideGo);
+                _autoHouseHearthGuideGo = null;
+            }
+            if (!_hasAutoHouseFireplaceCorner) return;
+
+            var go = new GameObject("AutoHouse_HearthGuide3D");
+            go.transform.position = _autoHouseFireplacePos + Vector3.up * 0.04f;
+            go.transform.rotation = Quaternion.Euler(0f, _refAxisYawDeg, 0f);
+            var mf = go.AddComponent<MeshFilter>();
+            var mr = go.AddComponent<MeshRenderer>();
+            var shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+            if (shader != null)
+            {
+                var mat = new Material(shader);
+                mat.color = new Color(1.0f, 0.56f, 0.16f, 0.72f);
+                mr.sharedMaterial = mat;
+            }
+            _meshScratch.Clear();
+            void Bar(Vector3 c, Vector3 s)
+            {
+                Vector3 h = s * 0.5f;
+                Vector3 a = c - h, b = c + h;
+                _meshScratch.Add(new FacetedVoxelTriangle { V0 = new(a.x, b.y, a.z), V1 = new(a.x, b.y, b.z), V2 = new(b.x, b.y, b.z), Normal = new(0, 1, 0), MaterialId = 1, FacetShade = 255, AmbientOcclusion = 255 });
+                _meshScratch.Add(new FacetedVoxelTriangle { V0 = new(a.x, b.y, a.z), V1 = new(b.x, b.y, b.z), V2 = new(b.x, b.y, a.z), Normal = new(0, 1, 0), MaterialId = 1, FacetShade = 255, AmbientOcclusion = 255 });
+            }
+            Bar(new Vector3(0f, 0f, -0.58f), new Vector3(1.50f, 0.04f, 0.10f));
+            Bar(new Vector3(0f, 0f, 0.58f), new Vector3(1.50f, 0.04f, 0.10f));
+            Bar(new Vector3(-0.70f, 0f, 0f), new Vector3(0.10f, 0.04f, 1.26f));
+            Bar(new Vector3(0.70f, 0f, 0f), new Vector3(0.10f, 0.04f, 1.26f));
+            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, "AutoHearthGuideMesh");
+            _autoHouseHearthGuideGo = go;
+        }
+
         private void EnsurePreviewGo(Color initCol)
         {
             if (_previewGo != null) return;
@@ -2842,6 +2910,109 @@ namespace Stratocraft.Character
             BlueprintPieceKind.RidgeOrTieBeam => "Mahya Kirişi",
             _ => "Parça"
         };
+
+        public void WriteBinaryState(System.IO.BinaryWriter bw)
+        {
+            if (bw == null) return;
+            bw.Write(_nextNodeId);
+            bw.Write(_nextWallBayId);
+            bw.Write((byte)_tool);
+            bw.Write(_activeStoryIndex);
+            bw.Write(_autoIntermediatePosts);
+            bw.Write(_cutoutIsWindow);
+            bw.Write(_autoHouseIncludeFireplace);
+            bw.Write(_hasAutoHouseFireplaceCorner);
+            bw.Write(_autoHouseFireplacePos.x);
+            bw.Write(_autoHouseFireplacePos.y);
+            bw.Write(_autoHouseFireplacePos.z);
+            bw.Write(_hasRefAxis);
+            bw.Write(_refAxisYawDeg);
+
+            bw.Write(_nodes.Count);
+            for (int i = 0; i < _nodes.Count; i++)
+            {
+                PlacedBlueprintNode n = _nodes[i];
+                BlueprintNodeSpec sp = n.Spec;
+                bw.Write(sp.Id);
+                bw.Write((byte)sp.Kind);
+                bw.Write(sp.Position.X); bw.Write(sp.Position.Y); bw.Write(sp.Position.Z);
+                bw.Write(sp.Rotation.X); bw.Write(sp.Rotation.Y); bw.Write(sp.Rotation.Z); bw.Write(sp.Rotation.W);
+                bw.Write(sp.LengthM);
+                bw.Write(sp.DiameterM);
+                bw.Write(sp.HalfExtents.X); bw.Write(sp.HalfExtents.Y); bw.Write(sp.HalfExtents.Z);
+                bw.Write((byte)sp.Species);
+                bw.Write(sp.IsGrounded);
+                bw.Write(sp.PlannedEmbedDepthM);
+                bw.Write(sp.IsBuilt);
+                bw.Write(n.WallBayId);
+            }
+
+            bw.Write(_openingMarkers.Count);
+            for (int i = 0; i < _openingMarkers.Count; i++)
+            {
+                OpeningMarkerVisual om = _openingMarkers[i];
+                bw.Write(om.WallBayId);
+                bw.Write(om.IsWindow);
+                bw.Write(om.BayBase.x); bw.Write(om.BayBase.y); bw.Write(om.BayBase.z);
+                bw.Write(om.BayRot.x); bw.Write(om.BayRot.y); bw.Write(om.BayRot.z); bw.Write(om.BayRot.w);
+                bw.Write(om.BaySpan);
+            }
+        }
+
+        public void ReadBinaryState(System.IO.BinaryReader br, Stage1RigidTimberBridge? bridge = null)
+        {
+            if (br == null) return;
+            ClearAllNodes();
+            _nextNodeId = br.ReadUInt32();
+            _nextWallBayId = br.ReadInt32();
+            _tool = (BlueprintDrawTool)br.ReadByte();
+            _activeStoryIndex = br.ReadInt32();
+            _autoIntermediatePosts = br.ReadBoolean();
+            _cutoutIsWindow = br.ReadBoolean();
+            _autoHouseIncludeFireplace = br.ReadBoolean();
+            _hasAutoHouseFireplaceCorner = br.ReadBoolean();
+            _autoHouseFireplacePos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+            _hasRefAxis = br.ReadBoolean();
+            _refAxisYawDeg = br.ReadSingle();
+
+            int nCount = Math.Clamp(br.ReadInt32(), 0, 4096);
+            for (int i = 0; i < nCount; i++)
+            {
+                var sp = new BlueprintNodeSpec
+                {
+                    Id = br.ReadUInt32(),
+                    Kind = (BlueprintPieceKind)br.ReadByte(),
+                    Position = new SysVec3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                    Rotation = new SysQuat(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                    LengthM = br.ReadSingle(),
+                    DiameterM = br.ReadSingle(),
+                    HalfExtents = new SysVec3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                    Species = (TimberWoodSpecies)br.ReadByte(),
+                    IsGrounded = br.ReadBoolean(),
+                    PlannedEmbedDepthM = br.ReadSingle(),
+                    IsBuilt = br.ReadBoolean()
+                };
+                int bayId = br.ReadInt32();
+                var node = new PlacedBlueprintNode { Spec = sp, WallBayId = bayId };
+                BuildPlacedNodeVisual(node);
+                _nodes.Add(node);
+            }
+
+            int omCount = Math.Clamp(br.ReadInt32(), 0, 512);
+            for (int i = 0; i < omCount; i++)
+            {
+                int bayId = br.ReadInt32();
+                bool isWin = br.ReadBoolean();
+                Vector3 bBase = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                Quaternion bRot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                float span = br.ReadSingle();
+                SpawnPermanentOpeningMarker(bayId, bBase, bRot, span, isWin);
+            }
+
+            RefreshAutoHouseHearthGuideVisual();
+            if (bridge != null) SyncBuiltNodesFromWorld(bridge);
+            ReanalyzeAllPlacedNodes();
+        }
 
         private static SysVec3 ToSys(Vector3 v) => new(v.x, v.y, v.z);
         private static SysQuat ToSys(Quaternion q) => new(q.x, q.y, q.z, q.w);

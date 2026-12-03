@@ -2282,6 +2282,11 @@ namespace Stratocraft.Character
                 kind = InventoryItemKind.OreChunk;
                 subId = materialId;
             }
+            else if (materialId == MaterialIdCatalog.Limestone)
+            {
+                kind = InventoryItemKind.LimestoneChunk;
+                subId = MaterialIdCatalog.Limestone;
+            }
             else
             {
                 kind = InventoryItemKind.RoughStoneChunk;

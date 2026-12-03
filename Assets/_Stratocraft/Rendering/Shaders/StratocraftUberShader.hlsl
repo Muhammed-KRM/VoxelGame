@@ -127,8 +127,8 @@ float4 SampleBiplanarMicroDetail(float3 posWS, float3 normalWS, float layerIdx, 
 #endif
 }
 
-/// 3B Prosedurel Kati Doku: 1 = Sam Celigi (Damascus Sine-Wave), 2 = Ahsap Yas Halkasi, 3 = Kristal Faset
-float3 ApplyProceduralSolidPattern(float3 baseAlbedo, float3 posOS, uint procMode)
+/// 3B Prosedurel Kati Doku: 1 = Sam Celigi (Damascus Sine-Wave), 2 = Ahsap Damari (Kutuk/Kalas), 3 = Kristal Faset
+float3 ApplyProceduralSolidPattern(float3 baseAlbedo, float3 posOS, uint procMode, uint matId)
 {
     if (procMode == 1u)
     {
@@ -139,6 +139,16 @@ float3 ApplyProceduralSolidPattern(float3 baseAlbedo, float3 posOS, uint procMod
     }
     if (procMode == 2u)
     {
+        bool isSawnPlank = (matId == 121u || matId == 136u || matId == 141u || matId == 142u || matId == 152u);
+        if (isSawnPlank)
+        {
+            // Bicilmis kalaslarda yerel uzun eksen (Z) boyunca paralel ahşap damari, kucuk ofsetle gercekci kavis
+            float3 wp = posOS;
+            float plankWave = (wp.x + 0.14) * 28.0 + sin(wp.z * 3.4 + wp.y * 19.0) * 1.15 + cos(wp.z * 1.3) * 0.45;
+            float grain = 0.5 + 0.5 * sin(plankWave * 2.4 + wp.y * 22.0);
+            float fineStreak = 0.5 + 0.5 * sin(wp.x * 95.0 + sin(wp.z * 6.0) * 2.2);
+            return baseAlbedo * lerp(0.86, 1.12, grain * 0.72 + fineStreak * 0.28);
+        }
         float3 wp = posOS * 12.0;
         float radial = length(wp.xz) + 0.18 * sin(wp.y * 1.7 + wp.x * 2.1);
         float grain = 0.5 + 0.5 * sin(radial * 8.5);
@@ -754,7 +764,7 @@ half4 StratocraftUberFrag(StratocraftVaryings input) : SV_Target
         microLayer = floor(row1.b * 31.0 + 0.5);
         matCapIdx = (uint)round(row1.a * 15.0);
 
-        albedo = ApplyProceduralSolidPattern(albedo, input.positionOS, procMode);
+        albedo = ApplyProceduralSolidPattern(albedo, input.positionOS, procMode, safeMatId);
 
         // PT-10: 6 Bolge Cok-Biyomlu Sanat Paleti (GrassPrimary/Secondary, CliffStoneColor, Biome NeonPair)
         float biomeBlend01 = saturate(_StratoBiomeGrassPrimary.w);

@@ -30,6 +30,8 @@ namespace Stratocraft.Character
             public int BoundSegments;
             public float BoundExactLengthM;
             public byte BoundTenonEndMask;
+            public bool BoundIsPlankBundle;
+            public int BoundPlankCount;
             public Vector3 Position;
             public float VerticalVelocity;
             public float YawDeg;
@@ -51,7 +53,7 @@ namespace Stratocraft.Character
             woodMat = MaterialIdCatalog.OakWood;
             if (!IsPullingCart) return false;
             LogArchCartRuntime cart = _carts[_activePullingCartIndex];
-            if (cart.State.HasBoundLog == 0) return false;
+            if (cart.State.HasBoundLog == 0 || cart.BoundIsPlankBundle) return false;
             lengthM = cart.BoundExactLengthM > 0.2f
                 ? Mathf.Clamp(cart.BoundExactLengthM, 0.85f, 18.0f)
                 : Mathf.Clamp(cart.State.BoundLogLengthM, 1.0f, 18.0f);
@@ -206,7 +208,20 @@ namespace Stratocraft.Character
                     float logZOff = ComputeBoundLogLocalZOffset(Mathf.Max(1, Mathf.RoundToInt(exactLen)));
                     Vector3 dropCenter = cart.Position + fwd * logZOff;
                     dropCenter.y = cart.Position.y + 0.42f;
-                    collapseBridge.SpawnExactLengthFallenLog(dropCenter, fwd, cart.BoundWoodMat, exactLen, cart.State.BoundLogDiameterM, sharedVoxelMat, cart.BoundTenonEndMask);
+                    if (cart.BoundIsPlankBundle)
+                    {
+                        for (int pi = 0; pi < Mathf.Max(1, cart.BoundPlankCount); pi++)
+                        {
+                            collapseBridge.SpawnExactLengthFallenPlank(
+                                dropCenter + Vector3.up * (pi * 0.08f), fwd, cart.BoundWoodMat, exactLen, sharedVoxelMat);
+                        }
+                        feedback = $"🪵 Kalas Balyası ({cart.BoundPlankCount}× {exactLen:F2}m) indirildi.";
+                    }
+                    else
+                    {
+                        collapseBridge.SpawnExactLengthFallenLog(dropCenter, fwd, cart.BoundWoodMat, exactLen, cart.State.BoundLogDiameterM, sharedVoxelMat, cart.BoundTenonEndMask);
+                        feedback = $"🪵 Kütük ({exactLen:F2}m) indirildi.";
+                    }
                     if (cart.BoundLogVisualGo != null)
                     {
                         UnityEngine.Object.Destroy(cart.BoundLogVisualGo);
@@ -215,9 +230,40 @@ namespace Stratocraft.Character
                     cart.BoundExactLengthM = 0f;
                     cart.BoundSegments = 0;
                     cart.BoundTenonEndMask = 0;
+                    cart.BoundIsPlankBundle = false;
+                    cart.BoundPlankCount = 0;
                     LogArchCartPhysics.UnbindLog(ref cart.State);
-                    feedback = $"🪵 Kütük ({exactLen:F2}m) indirildi.";
                     return true;
+                }
+
+                if (collapseBridge.TryPeekFallenPlankForCart(cart.Position, 5.2f, out int pIdx, out byte pMat, out float pLen, out uint pId))
+                {
+                    int segs = Mathf.Clamp(Mathf.RoundToInt(pLen), 1, 8);
+                    RigidStructurePiece plankPiece = RigidStructurePiece.Create(
+                        pId, RigidTimberPieceKind.Plank, TimberWoodSpecies.Pine, pLen, 0.24f,
+                        System.Numerics.Vector3.Zero, System.Numerics.Quaternion.Identity, RigidTimberState.DynamicActive);
+                    if (LogArchCartPhysics.TryBindFullLog(ref cart.State, in plankPiece, 0.14f, System.Diagnostics.Stopwatch.GetTimestamp(), out feedback, RigidTimberPhysicsTraceRecorder.Shared))
+                    {
+                        collapseBridge.CommitDetachFallenTreeLogForCart(pIdx);
+                        cart.BoundWoodMat = pMat;
+                        cart.BoundSegments = segs;
+                        cart.BoundExactLengthM = pLen;
+                        cart.BoundIsPlankBundle = true;
+                        cart.BoundPlankCount = 1;
+                        for (int extra = 0; extra < 7; extra++)
+                        {
+                            if (!collapseBridge.TryPeekFallenPlankForCart(cart.Position, 5.2f, out int eIdx, out _, out _, out _)) break;
+                            collapseBridge.CommitDetachFallenTreeLogForCart(eIdx);
+                            cart.BoundPlankCount++;
+                        }
+                        AttachBoundLogVisual(cart, MaterialIdCatalog.WoodPlank, segs, sharedVoxelMat);
+                        if (cart.BoundLogVisualGo != null)
+                        {
+                            cart.BoundLogVisualGo.transform.localScale = new Vector3(0.85f, pLen / segs, 0.45f);
+                        }
+                        feedback = $"🪵 Kalas Balyası ({cart.BoundPlankCount}× {pLen:F2}m) kütük arabasına yüklendi! ([E] ile indir)";
+                        return true;
+                    }
                 }
 
                 byte woodMat = 0;

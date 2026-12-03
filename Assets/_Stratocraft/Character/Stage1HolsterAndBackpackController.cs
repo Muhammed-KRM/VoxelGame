@@ -181,23 +181,99 @@ namespace Stratocraft.Character
         public int IronIngotCount { get; private set; } = 12;
         public int MithrilIngotCount { get; private set; } = 12;
 
-        public bool IsCarryingShoulderLog { get; set; }
+        public enum ShoulderTimberKind : byte
+        {
+            None = 0,
+            RoundLog = 1,
+            LongPlankStack = 2
+        }
+
+        public const int MaxShoulderPlankCount = 3;
+        public ShoulderTimberKind CarriedShoulderKind { get; set; }
+        public int ShoulderPlankCount { get; set; }
+        public readonly float[] ShoulderPlankLengths = new float[MaxShoulderPlankCount];
+
+        public bool IsCarryingShoulderLog
+        {
+            get => CarriedShoulderKind != ShoulderTimberKind.None;
+            set
+            {
+                if (value)
+                {
+                    if (CarriedShoulderKind == ShoulderTimberKind.None)
+                        CarriedShoulderKind = ShoulderTimberKind.RoundLog;
+                }
+                else
+                {
+                    CarriedShoulderKind = ShoulderTimberKind.None;
+                    ShoulderPlankCount = 0;
+                }
+            }
+        }
+
+        public bool IsCarryingRoundLog => CarriedShoulderKind == ShoulderTimberKind.RoundLog;
+        public bool IsCarryingLongPlanks => CarriedShoulderKind == ShoulderTimberKind.LongPlankStack && ShoulderPlankCount > 0;
         public byte ShoulderLogMaterialId { get; set; }
         public float ShoulderLogExactLengthM { get; set; } = 2.4f;
         public float ShoulderLogDiameterM { get; set; } = 0.42f;
         public byte ShoulderLogTenonEndMask { get; set; }
-        public float ShoulderLogMassKg => IsCarryingShoulderLog ? Mathf.Clamp(ShoulderLogExactLengthM * 16.0f, 18.0f, 68.0f) : 0f;
+        public float ShoulderLogMassKg =>
+            IsCarryingLongPlanks
+                ? Mathf.Clamp(ShoulderPlankCount * ShoulderLogExactLengthM * 14.0f, 12.0f, 65.0f)
+                : (IsCarryingShoulderLog ? Mathf.Clamp(ShoulderLogExactLengthM * 16.0f, 18.0f, 68.0f) : 0f);
         private GameObject? _shoulderTimberLogProxyGo;
+        private GameObject? _lastShoulderBodyRoot;
+        private Material? _lastShoulderMat;
 
         public void ClearCarriedShoulderLog()
         {
-            IsCarryingShoulderLog = false;
+            CarriedShoulderKind = ShoulderTimberKind.None;
+            ShoulderPlankCount = 0;
             ShoulderLogExactLengthM = 2.4f;
             ShoulderLogTenonEndMask = 0;
             if (_shoulderTimberLogProxyGo != null && _shoulderTimberLogProxyGo.activeSelf)
             {
                 _shoulderTimberLogProxyGo.SetActive(false);
             }
+        }
+
+        public bool TryPushShoulderPlank(float exactLengthM, byte woodMat, GameObject? playerBodyRoot = null, Material? sharedVoxelMat = null)
+        {
+            if (IsCarryingRoundLog) return false;
+            if (ShoulderPlankCount >= MaxShoulderPlankCount) return false;
+            float clamped = Mathf.Clamp(exactLengthM, 1.0f, 6.0f);
+            ShoulderPlankLengths[ShoulderPlankCount++] = clamped;
+            CarriedShoulderKind = ShoulderTimberKind.LongPlankStack;
+            ShoulderLogMaterialId = woodMat != 0 ? woodMat : MaterialIdCatalog.WoodPlank;
+            ShoulderLogExactLengthM = clamped;
+            ShoulderLogDiameterM = 0.30f;
+            ShoulderLogTenonEndMask = 0;
+            HolsterMachine.RequestSheatheToEmptyHands();
+            ActiveHolsterSlot = 0;
+            InventoryUi.SelectHotbarSlot(-1);
+            EnsureShoulderTimberLogProxyInitialized(playerBodyRoot ?? _lastShoulderBodyRoot, sharedVoxelMat ?? _lastShoulderMat, ShoulderLogMaterialId);
+            return true;
+        }
+
+        public bool TryPopShoulderPlank(out float exactLengthM, out byte woodMat, GameObject? playerBodyRoot = null, Material? sharedVoxelMat = null)
+        {
+            exactLengthM = 0f;
+            woodMat = MaterialIdCatalog.WoodPlank;
+            if (!IsCarryingLongPlanks) return false;
+            int last = ShoulderPlankCount - 1;
+            exactLengthM = ShoulderPlankLengths[last];
+            woodMat = ShoulderLogMaterialId != 0 ? ShoulderLogMaterialId : MaterialIdCatalog.WoodPlank;
+            ShoulderPlankCount--;
+            if (ShoulderPlankCount <= 0)
+            {
+                ClearCarriedShoulderLog();
+            }
+            else
+            {
+                ShoulderLogExactLengthM = ShoulderPlankLengths[ShoulderPlankCount - 1];
+                EnsureShoulderTimberLogProxyInitialized(playerBodyRoot ?? _lastShoulderBodyRoot, sharedVoxelMat ?? _lastShoulderMat, woodMat);
+            }
+            return true;
         }
 
         public bool IsCreativeMode { get; set; }
@@ -634,7 +710,7 @@ namespace Stratocraft.Character
                     else if (slot.Kind == InventoryItemKind.TimberPlank || slot.Kind == InventoryItemKind.WattlePanel || slot.Kind == InventoryItemKind.ThatchBundle)
                     {
                         miningCtrl.LastFeedbackText =
-                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — [T] Plan/İnşa | Bıçkı Sehpasında mobilya & çatı/kalkan tamamla!";
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — [T] Tek Tek Yerleştir | [R] Çevir | [Shift+R] Eğim | [V] Yön Çarkı";
                     }
                     else if (slot.Kind == InventoryItemKind.DoorKit || slot.Kind == InventoryItemKind.WindowKit ||
                              slot.Kind == InventoryItemKind.StairKit || slot.Kind == InventoryItemKind.FireplaceChimneyKit ||
@@ -2758,12 +2834,27 @@ namespace Stratocraft.Character
                                   Input.GetKeyDown(KeyCode.X);
             if (IsCarryingShoulderLog && dropLogPressed)
             {
-                collapseBridge?.SpawnDroppedTimberLogFromShoulder(playerTransform.position, playerTransform.forward, ShoulderLogMaterialId, sharedVoxelMat, ShoulderLogExactLengthM, ShoulderLogTenonEndMask);
-                IsCarryingShoulderLog = false;
-                ShoulderLogExactLengthM = 2.4f;
-                ShoulderLogTenonEndMask = 0;
-                if (_shoulderTimberLogProxyGo != null) _shoulderTimberLogProxyGo.SetActive(false);
-                miningCtrl.LastFeedbackText = "🪵 OMUZDAKİ KÜTÜK YERE BIRAKILDI ([Q]/[X]): Aletler serbest!";
+                if (IsCarryingLongPlanks)
+                {
+                    Vector3 fwdXZ = new Vector3(playerTransform.forward.x, 0f, playerTransform.forward.z);
+                    if (fwdXZ.sqrMagnitude < 0.01f) fwdXZ = Vector3.forward;
+                    fwdXZ.Normalize();
+                    Vector3 dropBase = playerTransform.position + fwdXZ * 1.25f + new Vector3(0f, 0.35f, 0f);
+                    for (int pi = 0; pi < ShoulderPlankCount; pi++)
+                    {
+                        collapseBridge?.SpawnExactLengthFallenPlank(
+                            dropBase + Vector3.up * (pi * 0.09f), fwdXZ, ShoulderLogMaterialId, ShoulderPlankLengths[pi], sharedVoxelMat);
+                    }
+                    int droppedCnt = ShoulderPlankCount;
+                    ClearCarriedShoulderLog();
+                    miningCtrl.LastFeedbackText = $"🪵 OMUZDAKİ {droppedCnt}× UZUN KALAS YERE BIRAKILDI ([Q]/[X])!";
+                }
+                else
+                {
+                    collapseBridge?.SpawnDroppedTimberLogFromShoulder(playerTransform.position, playerTransform.forward, ShoulderLogMaterialId, sharedVoxelMat, ShoulderLogExactLengthM, ShoulderLogTenonEndMask);
+                    ClearCarriedShoulderLog();
+                    miningCtrl.LastFeedbackText = "🪵 OMUZDAKİ KÜTÜK YERE BIRAKILDI ([Q]/[X]): Aletler serbest!";
+                }
                 return;
             }
 
@@ -2838,12 +2929,21 @@ namespace Stratocraft.Character
 
             if (!Input.GetKeyDown(Stage1GameSettings.KeyInteract) && !Input.GetKeyDown(KeyCode.E)) return;
 
-            // [E] ONCELIK 0: Yerdeki Kesilmis Kutugu (<= 4.25m) Tam Boyuyla Omuzlama (merdivenden 2./3. kata cikarilabilir!)
-            if (!IsCarryingShoulderLog)
+            // [E] ONCELIK 0: Yerdeki Uzun Kalaslari (omuzda 1..3 deste) veya Kesilmis Kutugu (<= 4.25m) Omuzlama!
+            if (!IsCarryingRoundLog)
             {
                 Vector3 rayOrigin = playerCamera != null ? playerCamera.transform.position : playerTransform.position + Vector3.up * 1.5f;
                 Vector3 rayDir = playerCamera != null ? playerCamera.transform.forward : playerTransform.forward;
-                if (collapseBridge != null && collapseBridge.TryPickupBuckedTimberLogExactWithTenon(rayOrigin, rayDir, 2.85f, out byte logMat, out float pickedExactLen, out float pickedDiam, out byte pickedTenon))
+                if (collapseBridge != null &&
+                    ShoulderPlankCount < MaxShoulderPlankCount &&
+                    collapseBridge.TryPickupFallenLongPlank(rayOrigin, rayDir, 2.85f, out byte plankMat, out float plankLen))
+                {
+                    TryPushShoulderPlank(plankLen, plankMat, playerBodyRoot, sharedVoxelMat);
+                    miningCtrl.LastFeedbackText = $"🪵 UZUN KALAS OMUZLANDI ({ShoulderPlankCount}/{MaxShoulderPlankCount} | {plankLen:F2}m): Çatı/döşemeye [Sol Tık] tek tek döşe veya [Q/X] bırak!";
+                    return;
+                }
+                if (!IsCarryingShoulderLog && collapseBridge != null &&
+                    collapseBridge.TryPickupBuckedTimberLogExactWithTenon(rayOrigin, rayDir, 2.85f, out byte logMat, out float pickedExactLen, out float pickedDiam, out byte pickedTenon))
                 {
                     IsCarryingShoulderLog = true;
                     ShoulderLogMaterialId = logMat;
@@ -3632,6 +3732,10 @@ namespace Stratocraft.Character
 
         private void EnsureShoulderTimberLogProxyInitialized(GameObject? playerBodyRoot, Material? sharedMat, byte woodMat)
         {
+            if (playerBodyRoot != null) _lastShoulderBodyRoot = playerBodyRoot;
+            if (sharedMat != null) _lastShoulderMat = sharedMat;
+            playerBodyRoot ??= _lastShoulderBodyRoot;
+            sharedMat ??= _lastShoulderMat;
             if (playerBodyRoot == null) return;
             Transform bodyTr = playerBodyRoot.transform;
             Transform? pelvisPivot = bodyTr.Find("RigIK_PelvisRoot");
@@ -3653,17 +3757,52 @@ namespace Stratocraft.Character
 
             _shoulderTimberLogProxyGo.transform.localPosition = new Vector3(0.32f, 1.48f, -0.15f);
             _shoulderTimberLogProxyGo.transform.localRotation = Quaternion.Euler(78f, 12f, -8f);
-            _shoulderTimberLogProxyGo.transform.localScale = new Vector3(0.38f, 1.05f, 0.38f);
+            _shoulderTimberLogProxyGo.transform.localScale = IsCarryingLongPlanks
+                ? new Vector3(1.0f, 1.0f, 1.0f)
+                : new Vector3(0.38f, 1.05f, 0.38f);
 
             MeshFilter mf = _shoulderTimberLogProxyGo.GetComponent<MeshFilter>();
             _heldBlockTris.Clear();
             byte actualMat = woodMat != 0 ? woodMat : MaterialIdCatalog.OakWood;
-            HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
-                new System.Numerics.Vector3(-0.5f, -0.5f, -0.5f), actualMat, shapeId: 7, rotationState: 0, damageState: 0, _heldBlockTris);
-            HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
-                new System.Numerics.Vector3(-0.5f, 0.5f, -0.5f), actualMat, shapeId: 7, rotationState: 0, damageState: 0, _heldBlockTris);
+            if (IsCarryingLongPlanks)
+            {
+                int cnt = Mathf.Clamp(ShoulderPlankCount, 1, MaxShoulderPlankCount);
+                for (int pi = 0; pi < cnt; pi++)
+                {
+                    float ox = (pi - (cnt - 1) * 0.5f) * 0.08f;
+                    float oz = pi * 0.06f;
+                    float halfL = Mathf.Clamp(ShoulderPlankLengths[pi], 1.0f, 5.0f) * 0.5f;
+                    EmitBoxTris(
+                        _heldBlockTris,
+                        new System.Numerics.Vector3(ox - 0.14f, -halfL, oz - 0.03f),
+                        new System.Numerics.Vector3(ox + 0.14f, halfL, oz + 0.03f),
+                        MaterialIdCatalog.WoodPlank);
+                }
+            }
+            else
+            {
+                HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
+                    new System.Numerics.Vector3(-0.5f, -0.5f, -0.5f), actualMat, shapeId: 7, rotationState: 0, damageState: 0, _heldBlockTris);
+                HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
+                    new System.Numerics.Vector3(-0.5f, 0.5f, -0.5f), actualMat, shapeId: 7, rotationState: 0, damageState: 0, _heldBlockTris);
+            }
             mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_heldBlockTris, "Mesh_ShoulderCarriedTimberLog");
             _shoulderTimberLogProxyGo.SetActive(true);
+        }
+
+        private static void EmitBoxTris(List<FacetedVoxelTriangle> dst, System.Numerics.Vector3 min, System.Numerics.Vector3 max, byte matId)
+        {
+            static void Q(List<FacetedVoxelTriangle> t, System.Numerics.Vector3 a, System.Numerics.Vector3 b, System.Numerics.Vector3 c, System.Numerics.Vector3 d, System.Numerics.Vector3 n, byte m)
+            {
+                t.Add(new FacetedVoxelTriangle { V0 = a, V1 = b, V2 = c, Normal = n, MaterialId = m, FacetShade = 215, AmbientOcclusion = 255 });
+                t.Add(new FacetedVoxelTriangle { V0 = a, V1 = c, V2 = d, Normal = n, MaterialId = m, FacetShade = 215, AmbientOcclusion = 255 });
+            }
+            Q(dst, new(min.X, min.Y, min.Z), new(min.X, max.Y, min.Z), new(max.X, max.Y, min.Z), new(max.X, min.Y, min.Z), new(0, 0, -1), matId);
+            Q(dst, new(max.X, min.Y, max.Z), new(max.X, max.Y, max.Z), new(min.X, max.Y, max.Z), new(min.X, min.Y, max.Z), new(0, 0, 1), matId);
+            Q(dst, new(min.X, min.Y, max.Z), new(min.X, max.Y, max.Z), new(min.X, max.Y, min.Z), new(min.X, min.Y, min.Z), new(-1, 0, 0), matId);
+            Q(dst, new(max.X, min.Y, min.Z), new(max.X, max.Y, min.Z), new(max.X, max.Y, max.Z), new(max.X, min.Y, max.Z), new(1, 0, 0), matId);
+            Q(dst, new(min.X, max.Y, min.Z), new(min.X, max.Y, max.Z), new(max.X, max.Y, max.Z), new(max.X, max.Y, min.Z), new(0, 1, 0), matId);
+            Q(dst, new(min.X, min.Y, max.Z), new(min.X, min.Y, min.Z), new(max.X, min.Y, min.Z), new(max.X, min.Y, max.Z), new(0, -1, 0), matId);
         }
 
         private void UpdateBodyHolsteredWeaponProxies(

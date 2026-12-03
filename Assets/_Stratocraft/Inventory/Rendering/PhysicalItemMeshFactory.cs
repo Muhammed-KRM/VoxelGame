@@ -1735,9 +1735,8 @@ namespace Stratocraft.Inventory.Rendering
 
         private static void EmitTimberPlankBoardModel(byte plankMat, byte temp, List<FacetedVoxelTriangle> outTris)
         {
-            // Pahlı kenarlı düz marangoz kalası
-            EmitOrientedBox(new SysVec3(0f, 0f, 0f), new SysVec3(0.085f, 0.018f, 0.24f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, plankMat, temp, outTris);
-            EmitOrientedBox(new SysVec3(0f, 0.019f, 0f), new SysVec3(0.072f, 0.005f, 0.228f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.TreatedTimberBeam, temp, outTris);
+            // Ince, uzun, duz bicilmis marangoz kalasi (0.13m genislik x 0.024m kalinlik x 0.96m boy)
+            EmitOrientedBox(new SysVec3(0f, 0f, 0f), new SysVec3(0.065f, 0.012f, 0.48f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, plankMat, temp, outTris);
         }
 
         private static void EmitWattleWeavePanelModel(byte woodMat, byte temp, List<FacetedVoxelTriangle> outTris)

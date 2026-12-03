@@ -113,7 +113,7 @@ namespace Stratocraft.Physics.RigidTimber
                 if (nd.Kind == BlueprintPieceKind.RidgeOrTieBeam) hasRidgeOrTie = true;
                 if (nd.Kind == BlueprintPieceKind.RoofSlope) roofCount++;
 
-                RigidTimberPieceKind rKind = MapToRigidKind(nd.Kind);
+                RigidTimberPieceKind rKind = MapToRigidKind(nd.Kind, in nd);
                 float diam = MathF.Max(0.16f, nd.DiameterM);
                 float len = MathF.Max(0.50f, nd.LengthM);
                 Vector3 he = nd.HalfExtents.LengthSquared() > 1e-4f
@@ -422,14 +422,14 @@ namespace Stratocraft.Physics.RigidTimber
             _ => "Yapı dengeli ve ayakta kalır."
         };
 
-        private static RigidTimberPieceKind MapToRigidKind(BlueprintPieceKind kind) => kind switch
+        private static RigidTimberPieceKind MapToRigidKind(BlueprintPieceKind kind, in BlueprintNodeSpec nd = default) => kind switch
         {
             BlueprintPieceKind.Post => RigidTimberPieceKind.Post,
             BlueprintPieceKind.WallLog => RigidTimberPieceKind.Log,
             BlueprintPieceKind.FloorBeam => RigidTimberPieceKind.Beam,
             BlueprintPieceKind.FloorDeck => RigidTimberPieceKind.Plank,
             BlueprintPieceKind.RoofSlope => RigidTimberPieceKind.Rafter,
-            BlueprintPieceKind.RidgeOrTieBeam => RigidTimberPieceKind.RidgeBeam,
+            BlueprintPieceKind.RidgeOrTieBeam => (nd.DiameterM <= 0.24f ? RigidTimberPieceKind.TieBeam : RigidTimberPieceKind.RidgeBeam),
             _ => RigidTimberPieceKind.Log
         };
 

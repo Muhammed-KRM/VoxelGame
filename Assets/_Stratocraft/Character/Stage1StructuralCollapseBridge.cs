@@ -1544,6 +1544,7 @@ namespace Stratocraft.Character
             public float CurrentDamage;
             public float VerticalVelocity;
             public bool IsBuckedTimberLog;
+            public bool IsSawnLongPlank;
             public byte TenonEndMask; // bit 1 = alt (-) uc yontulmus, bit 2 = ust (+) uc yontulmus, 3 = iki ucu hazir!
         }
 
@@ -3279,6 +3280,7 @@ namespace Stratocraft.Character
             for (int i = _fallenTreeLogs.Count - 1; i >= 0; i--)
             {
                 FallenTreeLogInstance log = _fallenTreeLogs[i];
+                if (log.IsSawnLongPlank) continue;
                 float effLen = log.ExactLengthMeters > 0.2f ? log.ExactLengthMeters : log.RemainingSegments * Mathf.Max(0.5f, log.SegmentLengthMeters);
                 if ((!log.IsBuckedTimberLog && effLen > 4.25f) || log.LogObject == null || log.Collider == null) continue;
 
@@ -3546,6 +3548,99 @@ namespace Stratocraft.Character
             int segments)
             => SpawnExactLengthFallenLog(dropCenter, forwardDirXZ, woodMat, Mathf.Max(1.0f, segments), 0.42f);
 
+        public bool TryPickupFallenLongPlank(
+            Vector3 rayOrigin,
+            Vector3 rayDirection,
+            float maxDistance,
+            out byte woodMat,
+            out float exactLengthM)
+        {
+            woodMat = MaterialIdCatalog.WoodPlank;
+            exactLengthM = 2.4f;
+            if (_fallenTreeLogs.Count == 0) return false;
+
+            int bestIdx = -1;
+            float bestDist = maxDistance;
+            for (int i = _fallenTreeLogs.Count - 1; i >= 0; i--)
+            {
+                FallenTreeLogInstance log = _fallenTreeLogs[i];
+                if (!log.IsSawnLongPlank || log.LogObject == null || log.Collider == null) continue;
+
+                Ray ray = new Ray(rayOrigin, rayDirection);
+                if (log.Collider.Raycast(ray, out RaycastHit hit, bestDist))
+                {
+                    bestDist = hit.distance;
+                    bestIdx = i;
+                }
+                else
+                {
+                    Vector3 closest = log.Collider.ClosestPoint(rayOrigin + rayDirection * Mathf.Min(2.2f, maxDistance));
+                    float d = Vector3.Distance(rayOrigin, closest);
+                    if (d <= 2.85f && Vector3.Dot((closest - rayOrigin).normalized, rayDirection) >= 0.35f && d < bestDist)
+                    {
+                        bestDist = d;
+                        bestIdx = i;
+                    }
+                }
+            }
+
+            if (bestIdx < 0) return false;
+            FallenTreeLogInstance target = _fallenTreeLogs[bestIdx];
+            woodMat = target.WoodMaterialId != 0 ? target.WoodMaterialId : MaterialIdCatalog.WoodPlank;
+            exactLengthM = target.ExactLengthMeters > 0.2f ? target.ExactLengthMeters : 2.4f;
+            if (target.LogObject != null) UnityEngine.Object.Destroy(target.LogObject);
+            _fallenTreeLogs.RemoveAt(bestIdx);
+            return true;
+        }
+
+        public bool TryPeekFallenPlankForCart(
+            Vector3 cartPosition,
+            float maxSearchRadius,
+            out int foundIndex,
+            out byte woodMat,
+            out float exactLengthM,
+            out uint pieceId)
+        {
+            foundIndex = -1;
+            woodMat = MaterialIdCatalog.WoodPlank;
+            exactLengthM = 2.4f;
+            pieceId = 0;
+            float bestSq = maxSearchRadius * maxSearchRadius;
+            for (int i = _fallenTreeLogs.Count - 1; i >= 0; i--)
+            {
+                FallenTreeLogInstance log = _fallenTreeLogs[i];
+                if (!log.IsSawnLongPlank || log.LogObject == null) continue;
+                float dSq = (log.LogObject.transform.position - cartPosition).sqrMagnitude;
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    foundIndex = i;
+                    woodMat = log.WoodMaterialId != 0 ? log.WoodMaterialId : MaterialIdCatalog.WoodPlank;
+                    exactLengthM = log.ExactLengthMeters > 0.2f ? log.ExactLengthMeters : 2.4f;
+                    pieceId = log.PieceId != 0 ? log.PieceId : ++_nextRigidTimberPieceId;
+                }
+            }
+            return foundIndex >= 0;
+        }
+
+        public void SpawnExactLengthFallenPlank(
+            Vector3 dropCenter,
+            Vector3 forwardDirXZ,
+            byte woodMat,
+            float exactLengthM,
+            Material? sharedMat = null)
+        {
+            if (sharedMat != null) DefaultVoxelMaterial = sharedMat;
+            Vector3 dir = new Vector3(forwardDirXZ.x, 0f, forwardDirXZ.z);
+            if (dir.sqrMagnitude < 1e-4f) dir = Vector3.forward;
+            dir.Normalize();
+
+            float clampedLen = Mathf.Clamp(exactLengthM, 1.0f, 6.5f);
+            int segs = Mathf.Clamp(Mathf.RoundToInt(clampedLen), 1, 8);
+            Quaternion rot = Quaternion.FromToRotation(Vector3.up, dir);
+            SpawnPartialFallenTreeLog(dropCenter, rot, woodMat != 0 ? woodMat : MaterialIdCatalog.WoodPlank, segs, dir, clampedLen, 0.30f, 0, isSawnLongPlank: true);
+        }
+
         public void SpawnExactLengthFallenLog(
             Vector3 dropCenter,
             Vector3 forwardDirXZ,
@@ -3563,7 +3658,7 @@ namespace Stratocraft.Character
             float clampedLen = Mathf.Clamp(exactLengthM, 0.85f, 18.0f);
             int segs = Mathf.Clamp(Mathf.RoundToInt(clampedLen), 1, 18);
             Quaternion rot = Quaternion.FromToRotation(Vector3.up, dir);
-            SpawnPartialFallenTreeLog(dropCenter, rot, woodMat, segs, dir, clampedLen, diameterM, tenonEndMask);
+            SpawnPartialFallenTreeLog(dropCenter, rot, woodMat, segs, dir, clampedLen, diameterM, tenonEndMask, isSawnLongPlank: false);
         }
 
         /// <summary>
@@ -3586,7 +3681,7 @@ namespace Stratocraft.Character
             }
         }
 
-        private void SpawnPartialFallenTreeLog(Vector3 centerPos, Quaternion rot, byte woodMat, int segments, Vector3 trunkDir, float exactLengthOverride = 0f, float diameterM = 0.42f, byte tenonEndMask = 0)
+        private void SpawnPartialFallenTreeLog(Vector3 centerPos, Quaternion rot, byte woodMat, int segments, Vector3 trunkDir, float exactLengthOverride = 0f, float diameterM = 0.42f, byte tenonEndMask = 0, bool isSawnLongPlank = false)
         {
             if (woodMat == MaterialIdCatalog.Air) woodMat = MaterialIdCatalog.OakWood;
             if (_fallenTreeLogs.Count >= 64)
@@ -3602,10 +3697,22 @@ namespace Stratocraft.Character
             float realExactLen = exactLengthOverride > 0.2f ? exactLengthOverride : safeSegs * 1.0f;
 
             _proxyTris.Clear();
-            BuildFallenLogVisualTris(_proxyTris, safeSegs, woodMat, tenonEndMask);
+            if (isSawnLongPlank)
+            {
+                float halfY = safeSegs * 0.5f;
+                EmitScaledTenonBox(
+                    _proxyTris,
+                    new System.Numerics.Vector3(-0.16f, -halfY, -0.045f),
+                    new System.Numerics.Vector3(0.16f, halfY, 0.045f),
+                    MaterialIdCatalog.WoodPlank);
+            }
+            else
+            {
+                BuildFallenLogVisualTris(_proxyTris, safeSegs, woodMat, tenonEndMask);
+            }
 
             Mesh logMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_proxyTris, $"Mesh_PartialTreeLog_{Time.frameCount}");
-            GameObject logGo = new GameObject($"FallenTreeLog_{woodMat}_{Time.frameCount}");
+            GameObject logGo = new GameObject(isSawnLongPlank ? $"FallenLongPlank_{Time.frameCount}" : $"FallenTreeLog_{woodMat}_{Time.frameCount}");
             logGo.AddComponent<MeshFilter>().sharedMesh = logMesh;
             MeshRenderer mr = logGo.AddComponent<MeshRenderer>();
             if (DefaultVoxelMaterial != null) mr.sharedMaterial = DefaultVoxelMaterial;
@@ -3615,10 +3722,10 @@ namespace Stratocraft.Character
             logGo.transform.localScale = new Vector3(1f, realExactLen / safeSegs, 1f);
 
             BoxCollider col = logGo.AddComponent<BoxCollider>();
-            col.size = new Vector3(1.15f, safeSegs * 1.02f, 1.15f);
+            col.size = isSawnLongPlank ? new Vector3(0.45f, safeSegs * 1.02f, 0.28f) : new Vector3(1.15f, safeSegs * 1.02f, 1.15f);
 
             Rigidbody rb = logGo.AddComponent<Rigidbody>();
-            rb.mass = realExactLen * 85f;
+            rb.mass = isSawnLongPlank ? realExactLen * 18f : realExactLen * 85f;
             rb.useGravity = false;
             rb.isKinematic = true;
 
@@ -3628,12 +3735,13 @@ namespace Stratocraft.Character
                 Body = rb,
                 Collider = col,
                 WoodMaterialId = woodMat,
-                DiameterMeters = Mathf.Clamp(diameterM, 0.34f, 0.56f),
+                DiameterMeters = Mathf.Clamp(diameterM, 0.24f, 0.56f),
                 RemainingSegments = safeSegs,
                 InitialSegments = safeSegs,
                 SegmentLengthMeters = realExactLen / safeSegs,
                 ExactLengthMeters = realExactLen,
-                IsBuckedTimberLog = realExactLen <= 2.35f,
+                IsBuckedTimberLog = isSawnLongPlank || realExactLen <= 2.35f,
+                IsSawnLongPlank = isSawnLongPlank,
                 TenonEndMask = tenonEndMask,
                 TrunkDirection = trunkDir,
                 CurrentDamage = 0f,

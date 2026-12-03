@@ -177,9 +177,9 @@ namespace Stratocraft.Character
         public void SetAxeAutoAssist(bool enabled) => _axeAutoAssistEnabled = enabled;
         private static readonly GUIContent[] s_PlankRadialLabels =
         {
-            new("1. Kat Döşemesi (4 Kalas)"),
-            new("2. Kat Merdiveni (Kit)"),
-            new("3. Eğimli Çatı (4 Kalas)")
+            new("1. Yüzeye & Kenara Hizala"),
+            new("2. Yüzeyde 90° Çevir"),
+            new("3. Serbest Açı / Rampa")
         };
         private static readonly GUIContent[] s_LogRadialLabels =
         {
@@ -385,7 +385,12 @@ namespace Stratocraft.Character
                     break;
                 }
                 case RadialWheelContext.PlankCarpentry:
-                    _plankCarpentryMode = (_plankCarpentryMode + 1) % 3;
+                    _plankCarpentryMode = _plankCarpentryMode switch
+                    {
+                        0 => 2,
+                        2 => 3,
+                        _ => 0
+                    };
                     break;
                 case RadialWheelContext.RealLogOrientation:
                     _logVerticalMode = !_logVerticalMode;
@@ -440,7 +445,12 @@ namespace Stratocraft.Character
                     }
                     break;
                 case RadialWheelContext.PlankCarpentry:
-                    _plankCarpentryMode = Mathf.Clamp(idx, 0, 2);
+                    _plankCarpentryMode = idx switch
+                    {
+                        1 => 2,
+                        2 => 3,
+                        _ => 0
+                    };
                     break;
                 case RadialWheelContext.RealLogOrientation:
                     _logVerticalMode = idx == 0;
@@ -1223,7 +1233,7 @@ namespace Stratocraft.Character
                 tenonEndMask = logCartCtrl.PeekBoundLogTenonEndMask();
                 return true;
             }
-            if (holsterCtrl.IsCarryingShoulderLog)
+            if (holsterCtrl.IsCarryingRoundLog)
             {
                 sourceKind = 2;
                 lengthM = Mathf.Clamp(holsterCtrl.ShoulderLogExactLengthM, 1.0f, 5.0f);
@@ -1331,10 +1341,14 @@ namespace Stratocraft.Character
             bool holdingThatch = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ThatchBundle;
             bool holdingWattle = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.WattlePanel;
             bool holdingAxe = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ToolAxe;
-            bool allowCartLogPreview = activeSlot.IsEmpty || logCartCtrl.IsPullingCart || holsterCtrl.IsCarryingShoulderLog;
+            bool allowCartLogPreview = activeSlot.IsEmpty || logCartCtrl.IsPullingCart || holsterCtrl.IsCarryingRoundLog;
 
             TimberBuildPreviewKind heldAutoKind = TimberBuildPreviewKind.None;
-            if (!activeSlot.IsEmpty)
+            if (holsterCtrl.IsCarryingLongPlanks && activeSlot.IsEmpty)
+            {
+                heldAutoKind = TimberBuildPreviewKind.PlankCarpentry;
+            }
+            else if (!activeSlot.IsEmpty)
             {
                 heldAutoKind = activeSlot.Kind switch
                 {
@@ -1473,10 +1487,10 @@ namespace Stratocraft.Character
                 return true;
             }
 
-            // [R]: 15 derece dondur (Tekil Tahta modunda [Shift+R] 0/30/45/90 egim verir; digerlerinde 5 deg hassas dondurme!)
+            // [R]: Kalas modunda [Shift+R] 0/30/45/90 egim verir; [R] yuzeyde 90° veya serbestte 45° dondurur!
             if (Input.GetKeyDown(KeyCode.R))
             {
-                if (effectiveKind == TimberBuildPreviewKind.PlankCarpentry && _plankCarpentryMode == 3 && shiftHeld)
+                if (effectiveKind == TimberBuildPreviewKind.PlankCarpentry && shiftHeld)
                 {
                     _plankTiltDeg = _plankTiltDeg switch
                     {
@@ -1485,6 +1499,11 @@ namespace Stratocraft.Character
                         < 70f => 90f,
                         _ => 0f
                     };
+                }
+                else if (effectiveKind == TimberBuildPreviewKind.PlankCarpentry)
+                {
+                    float plankYawStep = _plankCarpentryMode == 3 ? 45f : 90f;
+                    _previewYawDeg = (_previewYawDeg + plankYawStep) % 360f;
                 }
                 else
                 {
@@ -1583,11 +1602,23 @@ namespace Stratocraft.Character
                 return false;
             }
 
-            // A) TIMBER PLANK / STAIR KIT / THATCH BUNDLE (MODSUZ FIZIKSEL YUZEY + KILITLI MALIYET!)
+            // A) TIMBER PLANK / OMUZ UZUN KALAS / STAIR KIT / THATCH BUNDLE (TEK TIP TEKIL KALAS + MERTEK/KENAR KILITLEME!)
             if (effectiveKind == TimberBuildPreviewKind.PlankCarpentry)
             {
-                int activePlankMode = holdingStairKit ? 1 : (_plankCarpentryMode == 3 ? 3 : (_plankCarpentryMode == 4 ? 4 : 0));
-                bool isThatchRoof = holdingThatch && activePlankMode != 1 && activePlankMode != 4;
+                bool nearHalfStair = holdingPlank && rigidTimberBridge.HasHalfStairStringerNear(targetPos, 2.4f);
+                int activePlankMode = (holdingStairKit || nearHalfStair) ? 1 : (_plankCarpentryMode == 3 ? 3 : (_plankCarpentryMode == 2 ? 2 : 0));
+                bool isThatchRoof = holdingThatch && activePlankMode != 1;
+                bool carryingShoulderPlanks = holsterCtrl.IsCarryingLongPlanks && activeSlot.IsEmpty;
+                float availPlankLen = (holdingStairKit && holsterCtrl.IsCreativeMode)
+                    ? 6.0f
+                    : (carryingShoulderPlanks
+                        ? holsterCtrl.ShoulderPlankLengths[holsterCtrl.ShoulderPlankCount - 1]
+                        : (isThatchRoof ? 1.75f : 2.20f));
+
+                Vector3 rayOrigin = cam != null ? cam.transform.position : playerTr.position + Vector3.up * 1.5f;
+                Vector3 rayDir = cam != null ? cam.transform.forward : playerTr.forward;
+                int directHitIdx = hitTimber ? hitTimberIdx : -1;
+
                 bool canPlaceCarpentry = rigidTimberBridge.TryEvaluateAndPlacePlankCarpentry(
                     activePlankMode,
                     targetPos,
@@ -1600,19 +1631,18 @@ namespace Stratocraft.Character
                     out Vector3 pSize,
                     out hudHint,
                     isThatchRoof: isThatchRoof,
-                    manualTiltDeg: _plankTiltDeg);
+                    manualTiltDeg: _plankTiltDeg,
+                    availablePlankLengthM: availPlankLen,
+                    rayOrigin: rayOrigin,
+                    rayDir: rayDir,
+                    directHitPieceIdx: directHitIdx);
 
-                bool isBoardAndBatten = activePlankMode == 0 && !isThatchRoof && hudHint.Contains("DÜŞEY BİNDİRME");
                 if (activePlankMode == 1 && !holsterCtrl.IsCreativeMode)
                     hudHint += " | Maliyet: 1× Merdiven Kiti";
-                else if (activePlankMode == 4 && !holsterCtrl.IsCreativeMode)
-                    hudHint += " | Maliyet: 2× Kalas + 1× Dal";
-                else if (activePlankMode == 3 && !holsterCtrl.IsCreativeMode)
-                    hudHint += isThatchRoof ? " | Maliyet: 1× Saz" : $" | Maliyet: 1× Kalas (Eğim:{_plankTiltDeg:0}° [Shift+R])";
-                else if (isBoardAndBatten && !holsterCtrl.IsCreativeMode)
-                    hudHint += " | Maliyet: 4× Kalas + 2× Dal";
+                else if (carryingShoulderPlanks)
+                    hudHint += $" | Omuzda Kalas: {holsterCtrl.ShoulderPlankCount}/3 ({availPlankLen:F2}m)";
                 else if (!holsterCtrl.IsCreativeMode)
-                    hudHint += isThatchRoof ? " | Maliyet: 2× Saz Demeti" : " | Maliyet: 4× Kalas";
+                    hudHint += isThatchRoof ? " | Maliyet: 1× Saz Demeti" : $" | Maliyet: 1× Kalas (Eğim:{_plankTiltDeg:0}° [Shift+R])";
 
                 EnsurePlankGhostVisual(pSize);
                 SetGhostTintColor(canPlaceCarpentry
@@ -1637,48 +1667,46 @@ namespace Stratocraft.Character
                         var ui = holsterCtrl.InventoryUi;
                         if (activePlankMode == 1)
                         {
-                            bool hasStairKit = holdingStairKit
-                                ? ui.TryConsumeActiveHotbarSlot(1)
-                                : ui.TryConsumeItemFromInventory(InventoryItemKind.StairKit, 0, 1, miningCtrl, ignoreSubId: true);
-                            if (!hasStairKit)
+                            if (nearHalfStair && !holdingStairKit)
                             {
-                                miningCtrl.LastFeedbackText = "🪜 Kat merdiveni kurmak için önce Bıçkı Sehpasında Kat Merdiveni Kiti (6 Kalas + 2 Dal + 2 Lif) üretmelisin!";
-                                return true;
+                                if (ui.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true) < 4 ||
+                                    !ui.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 4, miningCtrl, ignoreSubId: true))
+                                {
+                                    miningCtrl.LastFeedbackText = "🪜 Merdiven basamaklarını çakmak için 4× Kalas gerekir!";
+                                    return true;
+                                }
+                            }
+                            else
+                            {
+                                bool hasStairKit = holdingStairKit
+                                    ? ui.TryConsumeActiveHotbarSlot(1)
+                                    : ui.TryConsumeItemFromInventory(InventoryItemKind.StairKit, 0, 1, miningCtrl, ignoreSubId: true);
+                                if (!hasStairKit)
+                                {
+                                    miningCtrl.LastFeedbackText = "🪜 Kat merdiveni kurmak için önce Bıçkı Sehpasında Kat Merdiveni Kiti (6 Kalas + 2 Dal + 2 Lif) üretmelisin!";
+                                    return true;
+                                }
                             }
                         }
-                        else if (activePlankMode == 4 || isBoardAndBatten)
+                        else if (carryingShoulderPlanks)
                         {
-                            var closureCost = Stratocraft.Physics.RigidTimber.GableRoofClosureMath.GetSurvivalCost(
-                                activePlankMode == 4
-                                    ? Stratocraft.Physics.RigidTimber.GableClosureMethod.BargeboardAndFriezeTrim
-                                    : Stratocraft.Physics.RigidTimber.GableClosureMethod.VerticalBoardAndBatten);
-                            int havePlanks = ui.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true);
-                            int haveSticks = ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true);
-                            if (havePlanks < closureCost.PlankCount || haveSticks < closureCost.StickCount)
-                            {
-                                miningCtrl.LastFeedbackText = $"⚠️ Bunun için {closureCost.PlankCount}× Ahşap Kalas + {closureCost.StickCount}× Dal gerekir (Kalas:{havePlanks}/{closureCost.PlankCount}, Dal:{haveSticks}/{closureCost.StickCount})!";
-                                return true;
-                            }
-                            ui.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, closureCost.PlankCount, miningCtrl, ignoreSubId: true);
-                            ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, closureCost.StickCount, miningCtrl, ignoreSubId: true);
+                            // Omuzdaki uzun kalasi kullan (kalan artigi offcut olarak hesaplanacak)
                         }
                         else if (isThatchRoof)
                         {
-                            int reqThatch = activePlankMode == 3 ? 1 : 2;
-                            int haveThatch = ui.CountItemInInventory(InventoryItemKind.ThatchBundle, 0, ignoreSubId: true);
-                            if (haveThatch < reqThatch || !ui.TryConsumeItemFromInventory(InventoryItemKind.ThatchBundle, 0, reqThatch, miningCtrl, ignoreSubId: true))
+                            if (ui.CountItemInInventory(InventoryItemKind.ThatchBundle, 0, ignoreSubId: true) < 1 ||
+                                !ui.TryConsumeItemFromInventory(InventoryItemKind.ThatchBundle, 0, 1, miningCtrl, ignoreSubId: true))
                             {
-                                miningCtrl.LastFeedbackText = $"🌿 Saz kaplama için en az {reqThatch}× Saz Demeti gerekir (Şu an: {haveThatch}/{reqThatch} | [I] Bez Örtü: 4 Yaprak + 1 Dal + 2 Lif)!";
+                                miningCtrl.LastFeedbackText = "🌿 Saz yerleştirmek için en az 1× Saz Demeti gerekir!";
                                 return true;
                             }
                         }
                         else
                         {
-                            int reqPlanks = activePlankMode == 3 ? 1 : 4;
-                            int havePlanks = ui.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true);
-                            if (havePlanks < reqPlanks || !ui.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, reqPlanks, miningCtrl, ignoreSubId: true))
+                            if (ui.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true) < 1 ||
+                                !ui.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 1, miningCtrl, ignoreSubId: true))
                             {
-                                miningCtrl.LastFeedbackText = $"⚠️ Bunun için en az {reqPlanks}× Ahşap Kalas gerekir (Şu an: {havePlanks}/{reqPlanks} | Bıçkı Sehpası [E])!";
+                                miningCtrl.LastFeedbackText = "⚠️ Bunun için omuzda uzun kalas veya en az 1× Kalas gerekir! (Bıçkı Sehpası [E])";
                                 return true;
                             }
                         }
@@ -1686,7 +1714,31 @@ namespace Stratocraft.Character
 
                     rigidTimberBridge.TryEvaluateAndPlacePlankCarpentry(
                         activePlankMode, targetPos, _previewYawDeg, executePlace: true, sharedVoxelMat, worldChunks,
-                        out _, out _, out _, out string placedPlankMsg, isThatchRoof: isThatchRoof, manualTiltDeg: _plankTiltDeg);
+                        out _, out _, out _, out string placedPlankMsg,
+                        isThatchRoof: isThatchRoof, manualTiltDeg: _plankTiltDeg, availablePlankLengthM: availPlankLen,
+                        rayOrigin: rayOrigin, rayDir: rayDir, directHitPieceIdx: directHitIdx);
+
+                    if (carryingShoulderPlanks && !holsterCtrl.IsCreativeMode &&
+                        holsterCtrl.TryPopShoulderPlank(out float poppedLen, out byte poppedMat))
+                    {
+                        float leftover = poppedLen - rigidTimberBridge.LastConsumedPlankSpanLengthM;
+                        if (leftover >= 0.55f)
+                        {
+                            if (leftover <= 1.35f)
+                            {
+                                holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.TimberPlank, 0, 1, miningCtrl);
+                                placedPlankMsg += $" (Artan {leftover:F1}m -> +1× Kısa Tahta cebe alındı!)";
+                            }
+                            else
+                            {
+                                Vector3 dropF = new Vector3(playerTr.forward.x, 0f, playerTr.forward.z).normalized;
+                                if (dropF.sqrMagnitude < 1e-4f) dropF = Vector3.forward;
+                                collapseBridge.SpawnExactLengthFallenPlank(playerTr.position + dropF * 1.1f + Vector3.up * 0.35f, dropF, poppedMat, leftover, sharedVoxelMat);
+                                placedPlankMsg += $" (Artan {leftover:F2}m uzun parça yere düştü!)";
+                            }
+                        }
+                    }
+
                     holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl);
                     miningCtrl.LastFeedbackText = placedPlankMsg;
                     return true;

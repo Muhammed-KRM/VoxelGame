@@ -75,6 +75,12 @@ namespace Stratocraft.Character
             InventoryItemKind.SlagShard => true,
             InventoryItemKind.RawHide => true,
             InventoryItemKind.FlintStone => true,
+            InventoryItemKind.TimberPlank => true,
+            InventoryItemKind.LimestoneChunk => true,
+            InventoryItemKind.CobMudBall => true,
+            InventoryItemKind.QuicklimePowder => true,
+            InventoryItemKind.SlakedLimePaste => true,
+            InventoryItemKind.WoodenStake => true,
             _ => false
         };
 

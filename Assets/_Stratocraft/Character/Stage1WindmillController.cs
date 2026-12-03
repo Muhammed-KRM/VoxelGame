@@ -71,6 +71,28 @@ namespace Stratocraft.Character
 
         public ReadOnlySpan<WindmillInstanceState> ActiveWindmillStates => _states.AsSpan(0, _activeCount);
 
+        /// <summary>
+        /// Verilen dunya konumunun maxRadius (varsayilan 14m) yakinindaki donen yel degirmenlerinin en yuksek mil hizini dondurur.
+        /// </summary>
+        public float GetMaxOmegaNear(Vector3 worldPos, float maxRadius = 14.0f)
+        {
+            float maxSq = maxRadius * maxRadius;
+            float best = 0f;
+            for (int i = 0; i < _activeCount; i++)
+            {
+                if (_visuals[i].RootGo == null) continue;
+                Vector3 wmPos = _visuals[i].RootGo!.transform.position;
+                float dx = wmPos.x - worldPos.x;
+                float dz = wmPos.z - worldPos.z;
+                float dy = wmPos.y - worldPos.y;
+                if (dx * dx + dy * dy + dz * dz <= maxSq && _states[i].AngularVelocityRadSec > best)
+                {
+                    best = _states[i].AngularVelocityRadSec;
+                }
+            }
+            return best;
+        }
+
         public WindmillInstanceState GetWindmillState(int index)
         {
             if ((uint)index >= (uint)_activeCount) return default;

@@ -23,7 +23,8 @@ namespace Stratocraft.Physics.RigidTimber
         Rafter = 4,
         Brace = 5,
         TieBeam = 6,
-        RidgeBeam = 7
+        RidgeBeam = 7,
+        RoofSheathing = 8
     }
 
     /// <summary>Agac turleri — gercek yogunluk (kg/m^3), E (Pa) ve egilme dayanimi f_b (Pa) icin (DOK3 Bolum 5.2).</summary>

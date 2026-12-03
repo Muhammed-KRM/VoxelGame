@@ -52,6 +52,20 @@ namespace Stratocraft.Physics.RigidTimber
             long currentTick,
             IRigidPhysicsTraceSink? traceSink = null)
         {
+            return EvaluateDirtyIslandWithSnow(
+                islandId, pieces, soilProfiles, bonds, externalWindAccel, currentTick, roofSnowLoadKgPerSqM: 0f, traceSink);
+        }
+
+        public int EvaluateDirtyIslandWithSnow(
+            int islandId,
+            Span<RigidStructurePiece> pieces,
+            Span<SoilEmbedProfile> soilProfiles,
+            Span<CornerBond4Interface> bonds,
+            Vector3 externalWindAccel,
+            long currentTick,
+            float roofSnowLoadKgPerSqM,
+            IRigidPhysicsTraceSink? traceSink = null)
+        {
             int n = pieces.Length;
             if (n == 0) return 0;
 
@@ -71,28 +85,75 @@ namespace Stratocraft.Physics.RigidTimber
                 Array.Clear(accumLoadKg, 0, n);
                 Array.Clear(accumLatN, 0, n);
 
-                // 1) Adada RidgeBeam veya TieBeam (gergi kirisi) var mi? (Cati disa itme kontrolu!)
-                bool hasRoofTieOrRidge = false;
+                // 1) Adada TieBeam (gergi kirisi) veya alttan dikmeyle zemine oturan gercek RidgeBeam var mi?
+                bool hasTieBeam = false;
+                bool hasSupportedRidgeBeam = false;
                 double totalRoofMassKg = 0.0;
+                double totalRoofAreaSqM = 0.0;
                 int topWallSupportCount = 0;
+                float minRoofX = float.MaxValue, maxRoofX = float.MinValue;
+                float minRoofZ = float.MaxValue, maxRoofZ = float.MinValue;
+                float roofCenterX = 0f, roofCenterZ = 0f;
+                int roofCentroidCount = 0;
 
                 for (int i = 0; i < n; i++)
                 {
                     ref readonly RigidStructurePiece p = ref pieces[i];
                     if (p.IslandId != islandId || p.State != RigidTimberState.StaticAnchored) continue;
-                    if (p.Kind == RigidTimberPieceKind.RidgeBeam || p.Kind == RigidTimberPieceKind.TieBeam)
+                    if (p.Kind == RigidTimberPieceKind.TieBeam)
                     {
-                        hasRoofTieOrRidge = true;
+                        hasTieBeam = true;
                     }
-                    else if (p.Kind == RigidTimberPieceKind.Rafter)
+                    else if (p.Kind == RigidTimberPieceKind.RidgeBeam)
+                    {
+                        // Mahya yalnizca altinda destek sutunu (Post/duvar) bagliysa yuk tasir; yuzer mahya itmeyi tek basina tutmaz!
+                        for (int b = 0; b < bonds.Length; b++)
+                        {
+                            if (bonds[b].IsActive == 0) continue;
+                            int supIdx = -1;
+                            if (bonds[b].PieceA == p.PieceId) supIdx = FindPieceIndex(pieces, bonds[b].PieceB);
+                            else if (bonds[b].PieceB == p.PieceId) supIdx = FindPieceIndex(pieces, bonds[b].PieceA);
+                            if (supIdx >= 0 && pieces[supIdx].State == RigidTimberState.StaticAnchored &&
+                                (pieces[supIdx].Kind == RigidTimberPieceKind.Post || pieces[supIdx].Position.Y < p.Position.Y - 0.35f) &&
+                                pieces[supIdx].Kind != RigidTimberPieceKind.Rafter &&
+                                pieces[supIdx].Kind != RigidTimberPieceKind.RoofSheathing)
+                            {
+                                hasSupportedRidgeBeam = true;
+                                break;
+                            }
+                        }
+                    }
+                    else if (p.Kind == RigidTimberPieceKind.Rafter || p.Kind == RigidTimberPieceKind.RoofSheathing)
                     {
                         totalRoofMassKg += p.MassKg;
+                        if (p.Kind == RigidTimberPieceKind.RoofSheathing || p.HalfExtents.X >= 0.40f)
+                        {
+                            totalRoofAreaSqM += Math.Max(0.4, (p.HalfExtents.X * 2.0) * (p.HalfExtents.Z * 2.0));
+                        }
+                        if (p.Position.X < minRoofX) minRoofX = p.Position.X;
+                        if (p.Position.X > maxRoofX) maxRoofX = p.Position.X;
+                        if (p.Position.Z < minRoofZ) minRoofZ = p.Position.Z;
+                        if (p.Position.Z > maxRoofZ) maxRoofZ = p.Position.Z;
+                        roofCenterX += p.Position.X;
+                        roofCenterZ += p.Position.Z;
+                        roofCentroidCount++;
                     }
                     else if (p.Kind == RigidTimberPieceKind.Post)
                     {
                         topWallSupportCount++;
                     }
                 }
+                if (roofSnowLoadKgPerSqM > 0.1f && totalRoofAreaSqM > 0.1)
+                {
+                    totalRoofMassKg += totalRoofAreaSqM * roofSnowLoadKgPerSqM;
+                }
+                float roofSpanXZ = roofCentroidCount > 0 ? MathF.Max(maxRoofX - minRoofX, maxRoofZ - minRoofZ) : 0f;
+                if (roofCentroidCount > 0)
+                {
+                    roofCenterX /= roofCentroidCount;
+                    roofCenterZ /= roofCentroidCount;
+                }
+                bool hasRoofTieOrRidge = hasTieBeam || hasSupportedRidgeBeam;
 
                 // 2) Ground-Anchor BFS: Saglam gomulu kok sutunlardan basla
                 int qHead = 0, qTail = 0;
@@ -342,17 +403,33 @@ namespace Stratocraft.Physics.RigidTimber
                 }
 
                 // 4) Bagli kalan parcalarda yuk birikimi + Kiris sehimi + Kertiksiz kayma + Cati Outward Thrust + Sutun Broms testi
-                double roofThrustPerSupportN = (!hasRoofTieOrRidge && totalRoofMassKg > 1.0 && topWallSupportCount > 0)
+                // Kucuk kulube (<= 3.65m ve dusuk kar yuku): duvar kose gecme direnci itmeyi karsilar.
+                // Buyuk aciklik (> 3.65m) veya kar yuku altinda TieBeam / destekli RidgeBeam yoksa disa itme duvarlara biner!
+                bool requiresTieOrRidgeThrust = !hasRoofTieOrRidge && totalRoofMassKg > 1.0 && topWallSupportCount > 0 &&
+                                                (roofSpanXZ > 3.65f || roofSnowLoadKgPerSqM >= 15.0f);
+                double roofThrustPerSupportN = requiresTieOrRidgeThrust
                     ? ComputeRoofOutwardThrustN(totalRoofMassKg * WoodSpeciesPhysicsLut.GravityMps2) / topWallSupportCount
                     : 0.0;
 
-                // Yukari -> Asagi basit yuk aktarimi (Y yuksekligine gore ustteki parcalarin yuku alt komsulara iner)
+                // Yukari -> Asagi yuk & disa itme birikimi
                 for (int i = 0; i < n; i++)
                 {
                     if (visited[i] == 0) continue;
                     ref readonly RigidStructurePiece p = ref pieces[i];
-                    accumLoadKg[i] += p.MassKg;
-                    accumLatN[i] += externalWindAccel * p.MassKg;
+                    double pieceSnowKg = (roofSnowLoadKgPerSqM > 0.1f && (p.Kind == RigidTimberPieceKind.RoofSheathing || (p.Kind == RigidTimberPieceKind.Rafter && p.HalfExtents.X >= 0.40f)))
+                        ? Math.Max(0.25, (p.HalfExtents.X * 2.0) * (p.HalfExtents.Z * 2.0)) * roofSnowLoadKgPerSqM
+                        : 0.0;
+                    accumLoadKg[i] += p.MassKg + pieceSnowKg;
+                    accumLatN[i] += externalWindAccel * (float)(p.MassKg + pieceSnowKg);
+                    if (roofThrustPerSupportN > 1.0 && p.Kind == RigidTimberPieceKind.Post)
+                    {
+                        Vector3 outDir = new Vector3(p.Position.X - roofCenterX, 0f, p.Position.Z - roofCenterZ);
+                        float len = outDir.Length();
+                        if (len > 0.05f)
+                        {
+                            accumLatN[i] += (outDir / len) * (float)roofThrustPerSupportN;
+                        }
+                    }
                 }
 
                 for (int b = 0; b < bonds.Length; b++)
@@ -395,14 +472,15 @@ namespace Stratocraft.Physics.RigidTimber
                     ref RigidStructurePiece p = ref pieces[i];
                     if (p.State != RigidTimberState.StaticAnchored) continue;
 
-                    if (p.Kind is RigidTimberPieceKind.Beam or RigidTimberPieceKind.Plank or RigidTimberPieceKind.Rafter)
+                    if (p.Kind is RigidTimberPieceKind.Beam or RigidTimberPieceKind.Plank or RigidTimberPieceKind.Rafter or RigidTimberPieceKind.RoofSheathing)
                     {
                         double wDistNPerM = (p.MassKg * WoodSpeciesPhysicsLut.GravityMps2) / Math.Max(0.5, p.LengthM);
                         double extraCenterN = Math.Max(0.0, (accumLoadKg[i] - p.MassKg) * WoodSpeciesPhysicsLut.GravityMps2);
                         double mMax = (wDistNPerM * p.LengthM * p.LengthM) / 8.0 + (extraCenterN * p.LengthM) / 4.0;
-                        // Genis doseme/cati panelleri (Plank/Rafter) tek bir ince cubuk degil, tam genislikli tabliyedir!
+                        // RoofSheathing gercek ince kalastir (sadece mertek araligini tasir, genislik carpanini abartmaz!).
                         double panelWidthFactor = 1.0;
-                        if (p.HalfExtents.X > p.DiameterM * 0.65f || p.HalfExtents.Z > p.DiameterM * 0.65f)
+                        if (p.Kind != RigidTimberPieceKind.RoofSheathing &&
+                            (p.HalfExtents.X > p.DiameterM * 0.65f || p.HalfExtents.Z > p.DiameterM * 0.65f))
                         {
                             double panelW = Math.Max(p.HalfExtents.X * 2.0, p.HalfExtents.Z * 2.0);
                             panelWidthFactor = Math.Max(1.0, (panelW / Math.Max(0.15, p.DiameterM)) * 1.4);

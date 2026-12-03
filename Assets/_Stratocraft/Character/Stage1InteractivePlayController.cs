@@ -3496,7 +3496,8 @@ namespace Stratocraft.Character
                 (wx, wy, wz) => Stage1PlayerMovementBridge.ReadWorldVoxelRaw(_worldChunks, wx, wy, wz),
                 new System.Numerics.Vector3(fallbackOrigin.x, fallbackOrigin.y, fallbackOrigin.z),
                 out _,
-                out string spawnMsg);
+                out string spawnMsg,
+                id => _timberInteriorCtrl.HasIntactWoodBed(id));
             transform.position = new Vector3(resolvedNum.X, resolvedNum.Y, resolvedNum.Z);
             _movementBridge.Vitals.CurrentHp = _movementBridge.Vitals.MaxHp;
             _movementBridge.Vitals.Stamina = _movementBridge.Vitals.MaxStamina;
@@ -3552,7 +3553,10 @@ namespace Stratocraft.Character
                 }
 
                 VisualInventorySlot eSlot = _holsterCtrl.InventoryUi.GetActiveHotbarSlot();
-                if (eSlot.Kind == InventoryItemKind.ToolFluidFlask && eSlot.SubId == 1 && _freshwaterDrinkCooldownSec <= 0f)
+                if (eSlot.Kind == InventoryItemKind.ToolFluidFlask &&
+                    eSlot.SubId == 1 &&
+                    _freshwaterDrinkCooldownSec <= 0f &&
+                    !_timberInteriorCtrl.IsAimingWaterReceiver(PlayerCamera, transform.position, 3.3f))
                 {
                     _movementBridge.Vitals.ThirstHydration = Mathf.Min(100f, _movementBridge.Vitals.ThirstHydration + 30f);
                     _movementBridge.Vitals.Stamina = Mathf.Min(_movementBridge.Vitals.MaxStamina, _movementBridge.Vitals.Stamina + 15f);
@@ -3929,7 +3933,7 @@ namespace Stratocraft.Character
                 {
                     consumedEarlyInteract = true;
                 }
-                else if (shiftHeld)
+                if (shiftHeld)
                 {
                     if (_bloomeryCtrl.TryHandleInteractKeyE(PlayerCamera, transform.position, AnvilTransform, _miningCtrl, _holsterCtrl, _combatBridge, _looseBuildSystem, SharedVoxelMaterial))
                     {
@@ -3946,16 +3950,16 @@ namespace Stratocraft.Character
                         consumedEarlyInteract = true;
                     }
                 }
-                else if (_siteLogisticsCtrl.TryHandleInteractKeyE(
+                if (!consumedEarlyInteract && _siteLogisticsCtrl.TryHandleInteractKeyE(
                              shiftHeld: false, PlayerCamera, transform, _miningCtrl, _holsterCtrl, _combatBridge, _looseBuildSystem, _windmillCtrl, SharedVoxelMaterial))
                 {
                     consumedEarlyInteract = true;
                 }
-                else if (TryBuryOrWedgeOpenPostInteractive(fromKeyE: true))
+                if (!consumedEarlyInteract && TryBuryOrWedgeOpenPostInteractive(fromKeyE: true))
                 {
                     consumedEarlyInteract = true;
                 }
-                else if (_logArchCartCtrl.TryInteract(
+                if (!consumedEarlyInteract && _logArchCartCtrl.TryInteract(
                              transform.position,
                              PlayerCamera != null ? PlayerCamera.transform.forward : transform.forward,
                              _collapseBridge,
@@ -3967,7 +3971,7 @@ namespace Stratocraft.Character
                     _miningCtrl.LastFeedbackText = logCartMsg;
                     consumedEarlyInteract = true;
                 }
-                else if (_timberSiteRigCtrl.TryInteractWithRig(
+                if (!consumedEarlyInteract && _timberSiteRigCtrl.TryInteractWithRig(
                              transform.position,
                              shiftHeld,
                              eHeldContinuous: false,
@@ -3984,7 +3988,7 @@ namespace Stratocraft.Character
                     _miningCtrl.LastFeedbackText = rigInteractMsg;
                     consumedEarlyInteract = true;
                 }
-                else if (_timberInteriorCtrl.TryInteract(
+                if (!consumedEarlyInteract && _timberInteriorCtrl.TryInteract(
                              transform.position,
                              shiftHeld,
                              _holsterCtrl.IsCreativeMode,
@@ -3992,13 +3996,17 @@ namespace Stratocraft.Character
                              _miningCtrl,
                              out string interiorMsg,
                              _rigidTimberBridge,
-                             _lastMaxWindmillOmega,
-                             _currentPlayerAtmosphereCell.ActiveKind == PrecipitationKind.Rain && _currentPlayerAtmosphereCell.SurfacePrecipMmPerHour > 0.1f))
+                             _windmillCtrl.GetMaxOmegaNear(transform.position, 14.0f),
+                             _currentPlayerAtmosphereCell.ActiveKind == PrecipitationKind.Rain && _currentPlayerAtmosphereCell.SurfacePrecipMmPerHour > 0.1f,
+                             bedSpawnService: _bedSpawnService,
+                             aimOrigin: PlayerCamera != null ? PlayerCamera.transform.position : (transform.position + Vector3.up * 1.65f),
+                             aimForward: PlayerCamera != null ? PlayerCamera.transform.forward : transform.forward,
+                             collapseBridge: _collapseBridge))
                 {
                     _miningCtrl.LastFeedbackText = interiorMsg;
                     consumedEarlyInteract = true;
                 }
-                else if (PlayerCamera != null && _rigidTimberBridge.TrySalvageAimedDebris(
+                if (!consumedEarlyInteract && PlayerCamera != null && _rigidTimberBridge.TrySalvageAimedDebris(
                              PlayerCamera.transform.position,
                              PlayerCamera.transform.forward,
                              4.8f,
@@ -4016,15 +4024,15 @@ namespace Stratocraft.Character
                     _miningCtrl.LastFeedbackText = salvageMsg;
                     consumedEarlyInteract = true;
                 }
-                else if (_wheelbarrowCtrl.TryHandleInteractKeyE(PlayerCamera, transform, _miningCtrl, _holsterCtrl, _combatBridge))
+                if (!consumedEarlyInteract && _wheelbarrowCtrl.TryHandleInteractKeyE(PlayerCamera, transform, _miningCtrl, _holsterCtrl, _combatBridge))
                 {
                     consumedEarlyInteract = true;
                 }
-                else if (_bloomeryCtrl.TryHandleInteractKeyE(PlayerCamera, transform.position, AnvilTransform, _miningCtrl, _holsterCtrl, _combatBridge, _looseBuildSystem, SharedVoxelMaterial))
+                if (!consumedEarlyInteract && _bloomeryCtrl.TryHandleInteractKeyE(PlayerCamera, transform.position, AnvilTransform, _miningCtrl, _holsterCtrl, _combatBridge, _looseBuildSystem, SharedVoxelMaterial))
                 {
                     consumedEarlyInteract = true;
                 }
-                else if (_campfireCtrl.TryHandleInteractKeyE(PlayerCamera, transform.position, _miningCtrl, _holsterCtrl, _combatBridge, _looseBuildSystem))
+                if (!consumedEarlyInteract && _campfireCtrl.TryHandleInteractKeyE(PlayerCamera, transform.position, _miningCtrl, _holsterCtrl, _combatBridge, _looseBuildSystem))
                 {
                     consumedEarlyInteract = true;
                 }
@@ -5208,7 +5216,10 @@ namespace Stratocraft.Character
             {
                 _chunkDeltaLog.ClearAppliedOverlayForSavedChunk(batch[i].ChunkX, batch[i].ChunkZ);
             }
-            _miningCtrl.LastFeedbackText = $"[F6] .sregion V3 Kaydedildi ({batch.Count} chunk Voxel+Fluid+Nem+Kar -> Seed-Delta XOR + Zstd + XXH64)";
+            bool savedTimber = SaveTimberWorldStateSidecar();
+            _miningCtrl.LastFeedbackText = savedTimber
+                ? $"[F6] .sregion V3 + Ahşap Ev & Plan Kaydedildi ({batch.Count} chunk Voxel+Fluid+Nem+Kar + timber_cabin_state_v1.bin)"
+                : $"[F6] .sregion V3 Kaydedildi ({batch.Count} chunk Voxel+Fluid+Nem+Kar -> Seed-Delta XOR + Zstd + XXH64)";
         }
 
         private static bool ChunkContainsPlayerPlacedBlocks(uint[] voxels)
@@ -5277,7 +5288,94 @@ namespace Stratocraft.Character
                     loadedCount++;
                 }
             }
-            _miningCtrl.LastFeedbackText = $"[F9] .sregion Yuklendi ({loadedCount} chunk Voxel+Fluid geri yuklendi)";
+            bool loadedTimber = TryLoadTimberWorldStateSidecar();
+            _miningCtrl.LastFeedbackText = loadedTimber
+                ? $"[F9] .sregion + Ahşap Ev & Plan Yüklendi ({loadedCount} chunk + timber_cabin_state_v1.bin geri yüklendi)"
+                : $"[F9] .sregion Yuklendi ({loadedCount} chunk Voxel+Fluid geri yuklendi)";
+        }
+
+        private string GetTimberSidecarPath()
+        {
+            string dir = System.IO.Path.Combine(Application.persistentDataPath, "StratocraftStage1Save");
+            return System.IO.Path.Combine(dir, "timber_cabin_state_v1.bin");
+        }
+
+        public bool SaveTimberWorldStateSidecar()
+        {
+            try
+            {
+                string path = GetTimberSidecarPath();
+                string? dir = System.IO.Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+                string tmp = path + ".tmp";
+                using (var fs = new System.IO.FileStream(tmp, System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.None))
+                using (var bw = new System.IO.BinaryWriter(fs))
+                {
+                    bw.Write(0x53435442u); // 'SCTB'
+                    bw.Write(1);           // Version
+                    bw.Write(StratocraftFloatingIslandWorldGen.ActiveWorldSeed);
+
+                    bw.Write(_bedSpawnService.HasBedSpawn);
+                    bw.Write(_bedSpawnService.BedX);
+                    bw.Write(_bedSpawnService.BedY);
+                    bw.Write(_bedSpawnService.BedZ);
+                    bw.Write(_bedSpawnService.InteriorBedFixtureId);
+                    bw.Write(_bedSpawnService.InteriorBedWorldPos.X);
+                    bw.Write(_bedSpawnService.InteriorBedWorldPos.Y);
+                    bw.Write(_bedSpawnService.InteriorBedWorldPos.Z);
+
+                    _rigidTimberBridge.WriteBinaryState(bw);
+                    _timberInteriorCtrl.WriteBinaryState(bw);
+                    _blueprintPlannerCtrl.WriteBinaryState(bw);
+                }
+                if (System.IO.File.Exists(path))
+                {
+                    System.IO.File.Delete(path);
+                }
+                System.IO.File.Move(tmp, path);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[Stratocraft] Timber sidecar kaydedilemedi: {ex.Message}");
+                return false;
+            }
+        }
+
+        public bool TryLoadTimberWorldStateSidecar()
+        {
+            try
+            {
+                string path = GetTimberSidecarPath();
+                if (!System.IO.File.Exists(path)) return false;
+                using var fs = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.Read);
+                using var br = new System.IO.BinaryReader(fs);
+                uint magic = br.ReadUInt32();
+                int version = br.ReadInt32();
+                int savedSeed = br.ReadInt32();
+                if (magic != 0x53435442u || version != 1 || savedSeed != StratocraftFloatingIslandWorldGen.ActiveWorldSeed)
+                    return false;
+
+                bool hasBed = br.ReadBoolean();
+                int bx = br.ReadInt32();
+                int by = br.ReadInt32();
+                int bz = br.ReadInt32();
+                uint bedFixId = br.ReadUInt32();
+                var bedWPos = new System.Numerics.Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                if (!hasBed) _bedSpawnService.ClearBedSpawnPoint();
+                else if (bedFixId != 0) _bedSpawnService.SetInteriorWoodBedSpawnPoint(bedFixId, bedWPos);
+                else _bedSpawnService.SetBedSpawnPoint(bx, by, bz);
+
+                _rigidTimberBridge.ReadBinaryState(br, SharedVoxelMaterial);
+                _timberInteriorCtrl.ReadBinaryState(br, SharedVoxelMaterial, _bedSpawnService, _rigidTimberBridge);
+                _blueprintPlannerCtrl.ReadBinaryState(br, _rigidTimberBridge);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[Stratocraft] Timber sidecar yüklenemedi: {ex.Message}");
+                return false;
+            }
         }
 
         private void UpdateOxygenAndFloatingOrigin(float dt)
@@ -9253,7 +9351,7 @@ namespace Stratocraft.Character
                     Vector3 camP = wsCam != null ? wsCam.transform.position : transform.position + Vector3.up * 1.65f;
                     Vector3 camF = wsCam != null ? wsCam.transform.forward : transform.forward;
                     _wsHudVisible = _timberInteriorCtrl.TryBuildCrosshairOrProximityPrompt(
-                        transform.position, camP, camF, _holsterCtrl, _lastMaxWindmillOmega,
+                        transform.position, camP, camF, _holsterCtrl, _windmillCtrl.GetMaxOmegaNear(transform.position, 14.0f),
                         out _wsHudTitle, out _wsHudDetail, out _wsHudControls);
                 }
 
@@ -11874,15 +11972,22 @@ namespace Stratocraft.Character
                 return;
             }
 
-            if (!activeSlot.IsEmpty && (activeSlot.Kind is InventoryItemKind.TimberPlank or InventoryItemKind.ThatchBundle or InventoryItemKind.StairKit))
+            if (!activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.StairKit)
             {
-                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.PlankOrThatchSurface, "🪵 KALAS / SAZ\nYÜZEY ÇARKI", w =>
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.PlankOrThatchSurface, "🪜 KAT MERDİVENİ\nYÖN ÇARKI", w =>
+                {
+                    w.AddMainSlice(1, "🪜 Kat Merdiveni", "13 basamaklı çıkılabilir kat merdiveni (Merdiven Kiti) | [R] Döndür", new Color(0.30f, 0.38f, 0.54f, 0.88f), isActiveCurrent: true);
+                });
+                return;
+            }
+            if (!activeSlot.IsEmpty && (activeSlot.Kind is InventoryItemKind.TimberPlank or InventoryItemKind.ThatchBundle))
+            {
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.PlankOrThatchSurface, "🪵 TEKİL KALAS / SAZ\nYERLEŞTİRME ÇARKI", w =>
                 {
                     int pm = _timberPreviewCtrl.CurrentPlankMode;
-                    w.AddMainSlice(0, "✨ Otomatik Yüzey", "Yatayda döşeme, eğimde çatı, kalkan üçgeninde dikey tahta yapar!", new Color(0.22f, 0.48f, 0.36f, 0.88f), isActiveCurrent: pm == 0);
-                    w.AddMainSlice(4, "📐 Alın Tahtası (Bargeboard)", "Çatı-kalkan dış pervazını kapatır (2× Kalas + 1× Dal)", new Color(0.36f, 0.44f, 0.28f, 0.88f), isActiveCurrent: pm == 4);
-                    w.AddMainSlice(3, "🪵 Tekil Tahta (1×)", "Özgür tasarım için tek kalas/saz (Desteğe temas şart!)", new Color(0.44f, 0.36f, 0.22f, 0.85f), isActiveCurrent: pm == 3);
-                    w.AddMainSlice(1, "🪜 Kat Merdiveni", "13 basamaklı çıkılabilir kat merdiveni (Merdiven Kiti)", new Color(0.30f, 0.38f, 0.54f, 0.85f), isActiveCurrent: pm == 1);
+                    w.AddMainSlice(0, "🪵 Yüzeye & Kenara Hizala", "Mertek, kiriş, duvar veya komşu kalasa 1× tekil tahta yaslar", new Color(0.22f, 0.48f, 0.36f, 0.88f), isActiveCurrent: pm == 0);
+                    w.AddMainSlice(2, "🔄 Yüzeyde 90° Çevir", "Mertek veya kiriş boyunca 90° dik yönde tekil tahta çakar", new Color(0.36f, 0.44f, 0.28f, 0.88f), isActiveCurrent: pm == 2);
+                    w.AddMainSlice(3, "📐 Serbest Açı / Rampa", "Desteğe/zemine serbest açıyla tekil tahta ([R] 45°, [Shift+R] Eğim)", new Color(0.44f, 0.36f, 0.22f, 0.88f), isActiveCurrent: pm == 3);
                 });
                 return;
             }
@@ -12168,10 +12273,10 @@ namespace Stratocraft.Character
                     _timberPreviewCtrl.SetPlankModeDirect(actionId);
                     _miningCtrl.LastFeedbackText = actionId switch
                     {
-                        1 => "🪜 KAT MERDİVENİ seçildi.",
-                        3 => "🪵 TEKİL SERBEST TAHTA (1×) seçildi ([R] Yön, [Shift+R] Eğim).",
-                        4 => "📐 ALIN TAHTASI (Bargeboard) seçildi — Kalkan üçgeninin dış saçak derzine nişan al (2× Kalas + 1× Dal).",
-                        _ => "✨ OTOMATİK FİZİKSEL YÜZEY seçildi (Düz Döşeme / Eğimli Çatı / Açık Kalkanda Board & Batten!)."
+                        1 => "🪜 KAT MERDİVENİ seçildi ([R] Yön).",
+                        2 => "🔄 YÜZEYDE 90° ÇEVİR seçildi — Tekil tahtayı destek eksenine dik koyar.",
+                        3 => "📐 SERBEST AÇI / RAMPA seçildi ([R] 45° Yön, [Shift+R] 0°/30°/45°/90° Eğim).",
+                        _ => "🪵 YÜZEYE & KENARA HİZALA seçildi — Tekil kalası mertek, kiriş veya yan kalasa düz çakar."
                     };
                     break;
                 }

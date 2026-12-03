@@ -712,7 +712,7 @@ namespace Stratocraft.WorldGen.Generators
             return biomeId switch
             {
                 1 => strataWave > 1.25f ? MaterialIdCatalog.GlowingMoss : MaterialIdCatalog.Grass,
-                2 => strataWave > 0.35f ? MaterialIdCatalog.Grass : (strataWave > -0.45f ? MaterialIdCatalog.Stone : MaterialIdCatalog.Marble),
+                2 => strataWave > 0.35f ? MaterialIdCatalog.Grass : (strataWave > -0.45f ? MaterialIdCatalog.Limestone : MaterialIdCatalog.Stone),
                 3 => strataWave > 0.45f ? MaterialIdCatalog.Dirt : MaterialIdCatalog.Grass,
                 4 => topH >= snowlineY - 12.0f || strataWave > -0.15f ? MaterialIdCatalog.PackedIce : MaterialIdCatalog.Stone,
                 5 => strataWave > 1.05f ? MaterialIdCatalog.QuartzGem : (strataWave > -0.2f ? MaterialIdCatalog.Sand : MaterialIdCatalog.Grass),
@@ -3151,7 +3151,11 @@ namespace Stratocraft.WorldGen.Generators
             }
 
             // Katman 1 — Sig Tortul (effectiveDepth < 22f ve y > 54):
-            // ~%86 Stone (1) + ~%14 Cobblestone (8)
+            // ~%72 Stone (1) + ~%14 Cobblestone (8) + ~%14 dogal Kirectasi damarlari (Limestone ID=20)
+            if (patchWave < -0.58f)
+            {
+                return MaterialIdCatalog.Limestone;
+            }
             return patchWave > 0.54f ? MaterialIdCatalog.Cobblestone : MaterialIdCatalog.Stone;
         }
 

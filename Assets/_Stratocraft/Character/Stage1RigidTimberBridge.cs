@@ -93,6 +93,7 @@ namespace Stratocraft.Character
             return false;
         }
 
+
         public float SampleSurfaceHeightY(float worldX, float worldZ, float fallbackY)
         {
             if (Stage1LogArchCartController.TryRaycastRenderedTerrainY(worldX, worldZ, fallbackY, out float meshY))
@@ -140,7 +141,9 @@ namespace Stratocraft.Character
         private byte[] _gableWattleState = new byte[128]; // 0=Yok, 1=Ham Orgu, 2=Kil/Kirec Sivali
         private byte[] _wallPlasterStage = new byte[128]; // 0=Ciplak, 1=Yosun, 2=IslakSamanKil, 3=KurumusSiva, 4=KirecBadana
         private float[] _wallPlasterCure01 = new float[128];
-        private byte[] _interiorRoleFlags = new byte[128]; // bit0=TavanYalitimi, bit1=KorkulukBolme, bit2=YagmurOlugu
+        private byte[] _interiorRoleFlags = new byte[128]; // bit0=TavanYalitimi, bit1=KorkulukBolme, bit2=YagmurOlugu, bit3=MerdivenYarim
+        private byte[] _plankStripCount = new byte[128];
+        public float LastConsumedPlankSpanLengthM { get; private set; }
         private readonly SwingInVisualAnim[] _swingInAnims = new SwingInVisualAnim[8];
         private Material? _lastSharedVoxelMat;
 
@@ -193,6 +196,7 @@ namespace Stratocraft.Character
             Array.Resize(ref _wallPlasterStage, newCap);
             Array.Resize(ref _wallPlasterCure01, newCap);
             Array.Resize(ref _interiorRoleFlags, newCap);
+            Array.Resize(ref _plankStripCount, newCap);
         }
 
         private void EnsureBondCapacity(int required)
@@ -233,6 +237,7 @@ namespace Stratocraft.Character
             }
             return false;
         }
+
 
         private static bool TryFindVoxelPitFloorY(
             float targetX,
@@ -577,6 +582,7 @@ namespace Stratocraft.Character
             return false;
         }
 
+
         /// <summary>
         /// Kutuk El Arabasi ([E]) ile arabadan dusmus/devrilmis (veya henuz cukurda gecici duran) kutugu tekrar arabaya yukler!
         /// </summary>
@@ -894,6 +900,7 @@ namespace Stratocraft.Character
                 {
                     if (other.Kind == RigidTimberPieceKind.Plank ||
                         other.Kind == RigidTimberPieceKind.Rafter ||
+                        other.Kind == RigidTimberPieceKind.RoofSheathing ||
                         other.Kind == RigidTimberPieceKind.TieBeam ||
                         other.Position.Y > p.Position.Y + 0.10f)
                     {
@@ -904,6 +911,7 @@ namespace Stratocraft.Character
                 {
                     if (p.HalfExtents.X < 0.30f &&
                         ((other.Kind == RigidTimberPieceKind.Rafter && other.HalfExtents.X >= 0.45f) ||
+                         other.Kind == RigidTimberPieceKind.RoofSheathing ||
                          other.Kind == RigidTimberPieceKind.TieBeam))
                     {
                         isDependent = true;
@@ -949,7 +957,8 @@ namespace Stratocraft.Character
                     }
                 }
             }
-            else if (p.Kind == RigidTimberPieceKind.Plank && p.HalfExtents.X > 0.45f && p.HalfExtents.Z > 0.45f)
+            else if ((p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.RoofSheathing) &&
+                     p.HalfExtents.X > 0.08f && p.HalfExtents.Z > 0.08f)
             {
                 if (interiorCtrl != null &&
                     interiorCtrl.HasFixtureRestingOnBox(
@@ -1105,6 +1114,7 @@ namespace Stratocraft.Character
             }
             return false;
         }
+
 
         public static bool TryFindMortiseFacingWorldDir(in PieceCarpentryProfile carp, Quaternion pieceRot, Vector2 targetDirXZ, float localY, float heightTol, out float snappedLocalY, float minDot = 0.50f)
         {
@@ -2010,8 +2020,20 @@ namespace Stratocraft.Character
             return true;
         }
 
+        public bool HasHalfStairStringerNear(Vector3 targetPos, float maxDist = 2.4f)
+        {
+            float maxSq = maxDist * maxDist;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored || (_interiorRoleFlags[i] & 8) == 0) continue;
+                if ((ToUnityVec3(_pieces[i].Position) - targetPos).sqrMagnitude <= maxSq) return true;
+            }
+            return false;
+        }
+
+
         public bool TryEvaluateAndPlacePlankCarpentry(
-            int mode, // 0=Otomatik Fiziksel Yuzey (destekten anlar!), 1=StairFlight, 2=Otomatik(geriye donuk), 3=Tekil Serbest Tahta
+            int mode, // 0=Yuzeye & Kenara Hizala, 1=StairFlight, 2=Yuzeyde 90° Cevir, 3=Serbest Aci / Rampa
             Vector3 targetPos,
             float manualYawDeg,
             bool executePlace,
@@ -2022,491 +2044,204 @@ namespace Stratocraft.Character
             out Vector3 previewSize,
             out string statusHint,
             bool isThatchRoof = false,
-            float manualTiltDeg = 0f)
+            float manualTiltDeg = 0f,
+            float availablePlankLengthM = 2.20f,
+            Vector3 rayOrigin = default,
+            Vector3 rayDir = default,
+            int directHitPieceIdx = -1)
         {
             _soilSampler.WorldChunks = worldChunks;
+            LastConsumedPlankSpanLengthM = 0f;
+            float boardWidth = isThatchRoof ? 0.65f : 0.24f;
+            float boardThick = isThatchRoof ? 0.09f : 0.045f;
+            float boardLen = isThatchRoof
+                ? 1.75f
+                : Mathf.Clamp(availablePlankLengthM > 0.10f ? availablePlankLengthM : 2.20f, 0.90f, 3.60f);
+
             previewPos = targetPos;
             previewRot = Quaternion.Euler(0f, manualYawDeg, 0f);
-            previewSize = new Vector3(2.2f, 0.20f, 2.2f);
+            previewSize = new Vector3(boardWidth, boardThick, boardLen);
             statusHint = string.Empty;
 
-            if (mode == 4)
+            if (mode != 1)
             {
-                // Yontem 4A: Alin Tahtasi & Sacak Pervazi (Bargeboard & Frieze Trim — kalkan ucgeni acik veya kapali olabilir!)
-                if (!TryDetectOpenGableTriangleNear(targetPos, out GableTriangleFrame trimGable, maxPlaneDist: 1.45f, allowClosedGable: true))
-                {
-                    statusHint = "📐 Alın Tahtası (Bargeboard) için kalkan üçgeninin dış saçak kenarına nişan alın!";
-                    return false;
-                }
-                if (HasGablePieceRoleNear(in trimGable, role: 4))
-                {
-                    statusHint = "✅ Bu kalkan kenarında Alın Tahtası pervazı zaten monte edilmiş!";
-                    return false;
-                }
+                Vector3 effRayOrigin = rayDir.sqrMagnitude > 1e-6f ? rayOrigin : targetPos + Vector3.up * 2.5f;
+                Vector3 effRayDir = rayDir.sqrMagnitude > 1e-6f ? rayDir.normalized : Vector3.down;
 
-                float effRise = trimGable.RidgeRiseM + 0.24f;
-                Vector3 extCenter = trimGable.BaseCenter + trimGable.NormalDir * (trimGable.WallThicknessM * 0.5f + 0.08f) + Vector3.up * (effRise * 0.48f);
-                previewPos = extCenter;
-                previewRot = Quaternion.LookRotation(trimGable.UDir, Vector3.up);
-                previewSize = new Vector3(0.10f, effRise + 0.22f, (trimGable.HalfSpanM + 0.42f) * 2f);
-                statusHint = "📐 ALIN TAHTASI (Bargeboard & Frieze) — Çatı-Duvar birleşim derzini dışarıdan kapatır | [Sol Tık] Çak";
+                int primarySupportIdx = -1;
+                RigidTimberPieceKind targetKind = RigidTimberPieceKind.Plank;
+                bool placedOnGround = false;
+                bool solved = false;
 
-                if (executePlace)
+                // Katman 1: Mevcut tekil kalas / cati kaplamasi yuzeyine kenar-kenara veya uc-uca kilitleme
+                if (directHitPieceIdx >= 0 && directHitPieceIdx < _pieceCount &&
+                    _pieceRemoved[directHitPieceIdx] == 0 &&
+                    _pieces[directHitPieceIdx].State == RigidTimberState.StaticAnchored &&
+                    (_pieces[directHitPieceIdx].Kind == RigidTimberPieceKind.Plank ||
+                     _pieces[directHitPieceIdx].Kind == RigidTimberPieceKind.RoofSheathing) &&
+                    !(mode == 3 && Mathf.Abs(manualTiltDeg) >= 5f))
                 {
-                    AddBargeboardPairInternal(in trimGable, sharedVoxelMat);
-                    _needsStaticReeval = true;
-                    ReevaluateStaticEquilibrium(worldChunks);
-                    statusHint = "📐 Alın Tahtası (Bargeboard) kalkan saçak derzine kilitlendi!";
-                }
-                return true;
-            }
-
-            if (mode == 3)
-            {
-                // Tekil Serbest Tahta (1x Kalas / Saz): [R] ile doner, mutlaka kati yuzeye veya zemine temas etmelidir!
-                previewRot = Quaternion.Euler(manualTiltDeg, manualYawDeg, 0f);
-                previewSize = isThatchRoof ? new Vector3(0.95f, 0.12f, 1.45f) : new Vector3(0.38f, 0.14f, 1.80f);
-                previewPos = targetPos + Vector3.up * (previewSize.y * 0.5f + 0.02f);
-
-                float groundSurfY = ResolveSupportingSurfaceY(targetPos.x, targetPos.z, targetPos.y + 0.8f);
-                bool touchesGround = Mathf.Abs(targetPos.y - groundSurfY) <= 0.48f;
-                int touchPiece = -1;
-                float bestTouchDist = 0.85f;
-                for (int i = 0; i < _pieceCount; i++)
-                {
-                    if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
-                    Vector3 cp = ToUnityVec3(_pieces[i].Position);
-                    float maxSpan = Mathf.Max(_pieces[i].LengthM * 0.5f, _pieceHalfExtents[i].magnitude) + 0.55f;
-                    float d = Vector3.Distance(cp, targetPos);
-                    if (d <= maxSpan && d < bestTouchDist + _pieces[i].LengthM * 0.45f)
+                    if (TrySnapOntoDirectPlank(
+                            directHitPieceIdx, effRayOrigin, effRayDir, targetPos, previewSize,
+                            mode, manualYawDeg, isThatchRoof,
+                            out previewPos, out previewRot, out targetKind, out statusHint))
                     {
-                        // Gercek parca yuzeyine yakinlik kontrolu
-                        Vector3 loc = Quaternion.Inverse(ToUnityQuat(_pieces[i].Rotation)) * (targetPos - cp);
-                        Vector3 he = _pieceHalfExtents[i];
-                        Vector3 clamped = new Vector3(Mathf.Clamp(loc.x, -he.x, he.x), Mathf.Clamp(loc.y, -he.y, he.y), Mathf.Clamp(loc.z, -he.z, he.z));
-                        float surfDist = Vector3.Distance(loc, clamped);
-                        if (surfDist <= 0.48f && surfDist < bestTouchDist)
-                        {
-                            bestTouchDist = surfDist;
-                            touchPiece = i;
-                        }
+                        primarySupportIdx = directHitPieceIdx;
+                        solved = true;
                     }
-                }
-
-                if (!touchesGround && touchPiece < 0)
-                {
-                    statusHint = "❌ Tekil tahta havada duramaz! Bir kirişe, direğe, duvar üstüne veya zemine yaslayarak koy ([V Basılı Tut] Çark).";
-                    return false;
-                }
-
-                statusHint = isThatchRoof
-                    ? "🌿 Tekil Saz Demeti (Serbest | [R] Yön | [V Basılı Tut] Çark) — [Sol Tık] Koy"
-                    : "🪵 Tekil Ahşap Kalas (1× Serbest | [R] Yön | [V Basılı Tut] Çark) — [Sol Tık] Çak";
-
-                if (executePlace)
-                {
-                    int isl = touchPiece >= 0 && _pieces[touchPiece].IslandId > 0 ? _pieces[touchPiece].IslandId : _nextIslandId++;
-                    byte singleMat = isThatchRoof ? MaterialIdCatalog.ThatchTile : MaterialIdCatalog.WoodPlank;
-                    RigidTimberPieceKind singleKind = Mathf.Abs(manualTiltDeg) >= 12f ? RigidTimberPieceKind.Rafter : RigidTimberPieceKind.Plank;
-                    int sIdx = AddBoxPieceInternal(singleKind, TimberWoodSpecies.Pine, previewSize, ToSysVec3(previewPos), ToSysQuat(previewRot), isl, singleMat, sharedVoxelMat);
-                    if (isThatchRoof)
+                    else if (!string.IsNullOrEmpty(statusHint))
                     {
-                        _pieces[sIdx].MassKg = 14f;
-                        _pieces[sIdx].InvMass = 1f / 14f;
-                    }
-                    if (touchPiece >= 0)
-                    {
-                        AddBondInternal(touchPiece, sIdx, TimberJoineryKind.Pegged, 0.22f, ToSysVec3(targetPos));
-                        _needsStaticReeval = true;
-                        ReevaluateStaticEquilibrium(worldChunks);
-                    }
-                    else
-                    {
-                        _pieces[sIdx].Flags |= 2;
-                    }
-                    statusHint = isThatchRoof ? "🌿 Tekil saz demeti yaslandı ve bağlandı." : "🪵 Tekil ahşap kalas çakıldı.";
-                }
-                return true;
-            }
-
-            if (mode == 0 || mode == 2)
-            {
-                // 00A) Yontem 2: Acik Kalkan Duvar Ucgeni (Gable Triangle) icinde DUSEY BINDİRME TAHTA (Board & Batten)!
-                if (!isThatchRoof &&
-                    TryDetectOpenGableTriangleNear(targetPos, out GableTriangleFrame bbGable, maxPlaneDist: 0.52f, allowClosedGable: false) &&
-                    !HasAnyBeveledOrPanelGableNear(in bbGable))
-                {
-                    Vector3 relBb = targetPos - bbGable.BaseCenter;
-                    float uBb = Mathf.Abs(Vector3.Dot(relBb, bbGable.UDir));
-                    float triRoofYAtU = (bbGable.RidgeRiseM + 0.24f) * Mathf.Max(0f, 1f - uBb / Mathf.Max(0.25f, bbGable.HalfSpanM));
-                    if (relBb.y >= -0.22f && relBb.y <= triRoofYAtU + 0.16f)
-                    {
-                        float effRise = bbGable.RidgeRiseM + 0.24f;
-                        previewPos = bbGable.BaseCenter + Vector3.up * (effRise * 0.48f);
-                        previewRot = Quaternion.LookRotation(bbGable.UDir, Vector3.up);
-                        previewSize = new Vector3(0.16f, effRise, bbGable.HalfSpanM * 2f);
-                        statusHint = "🪵 DÜŞEY BİNDİRME KALKAN (Board & Batten: 4× Kalas + 2× Dal) — Üçgeni tek hamlede sızdırmaz kapat | [Sol Tık] Çak";
-
-                        if (executePlace)
-                        {
-                            AddBoardAndBattenGablePanelInternal(in bbGable, sharedVoxelMat);
-                            _needsStaticReeval = true;
-                            ReevaluateStaticEquilibrium(worldChunks);
-                            statusHint = "🪵 Düşey Bindirme Kalkan Paneli (Board & Batten) üçgeni tamamen kapattı!";
-                        }
-                        return true;
-                    }
-                }
-
-                // 00B) Yontem 4B: Kirma Cati (Hip Roof) iceri cekilmis mahya + kose diregi/sacak kirisi ucgen yan egimi!
-                if (TryEvaluateHipRoofTriangleSlope(targetPos, executePlace, isThatchRoof, sharedVoxelMat, worldChunks, out previewPos, out previewRot, out previewSize, out statusHint))
-                {
-                    return true;
-                }
-
-                // 0A) ONCE EGIMLI DESTEKLER (Alcak sacak/duvar ustu <-> Yuksek mahya) var mi bak -> otomatik paralel egimli cati kaplamasi!
-                int inclLow = -1, inclHigh = -1;
-                float bestInclScore = float.MaxValue;
-                for (int i = 0; i < _pieceCount; i++)
-                {
-                    if (!IsValidBeamOrTopWallLogSupport(i, acceptRidgeBeam: false)) continue;
-                    Vector3 pLow = ToUnityVec3(_pieces[i].Position);
-                    Vector3 lowAxis = ToUnityQuat(_pieces[i].Rotation) * Vector3.up;
-                    lowAxis.y = 0f;
-                    if (lowAxis.sqrMagnitude < 1e-4f) continue;
-                    lowAxis.Normalize();
-
-                    for (int j = 0; j < _pieceCount; j++)
-                    {
-                        if (i == j || !IsValidBeamOrTopWallLogSupport(j, acceptRidgeBeam: true)) continue;
-                        Vector3 pHigh = ToUnityVec3(_pieces[j].Position);
-                        float rise = pHigh.y - pLow.y;
-                        if (rise < 0.35f || rise > 4.6f) continue;
-
-                        Vector3 highAxis = ToUnityQuat(_pieces[j].Rotation) * Vector3.up;
-                        highAxis.y = 0f;
-                        if (highAxis.sqrMagnitude < 1e-4f) continue;
-                        highAxis.Normalize();
-                        if (Mathf.Abs(Vector3.Dot(lowAxis, highAxis)) < 0.90f) continue;
-
-                        Vector3 rawDiffXZ = new Vector3(pHigh.x - pLow.x, 0f, pHigh.z - pLow.z);
-                        float alongCenterOffset = Vector3.Dot(rawDiffXZ, highAxis);
-                        float maxOverlapOffset = (_pieces[i].LengthM + _pieces[j].LengthM) * 0.5f - 0.35f;
-                        if (Mathf.Abs(alongCenterOffset) > maxOverlapOffset) continue;
-
-                        Vector3 perpXZ = rawDiffXZ - highAxis * alongCenterOffset;
-                        float runXZ = perpXZ.magnitude;
-                        if (runXZ < 1.1f || runXZ > 7.5f) continue;
-
-                        Vector3 pLowAligned = pLow + highAxis * Vector3.Dot(pHigh - pLow, highAxis);
-                        Vector3 mid = (pLowAligned + pHigh) * 0.5f;
-                        float halfRidgeL = _pieces[j].LengthM * 0.5f + 0.85f;
-                        float alongProj = Mathf.Clamp(Vector3.Dot(targetPos - mid, highAxis), -halfRidgeL, halfRidgeL);
-                        Vector3 sheetPt = mid + highAxis * alongProj;
-                        float d = Vector3.Distance(sheetPt, targetPos);
-                        if (d <= 4.4f && targetPos.y >= pLow.y - 0.65f && d < bestInclScore)
-                        {
-                            bestInclScore = d;
-                            inclLow = i;
-                            inclHigh = j;
-                        }
-                    }
-                }
-
-                if (inclLow >= 0 && inclHigh >= 0)
-                {
-                    Vector3 pL = ToUnityVec3(_pieces[inclLow].Position);
-                    Vector3 pH = ToUnityVec3(_pieces[inclHigh].Position);
-                    Vector3 ridgeAxis = ToUnityQuat(_pieces[inclHigh].Rotation) * Vector3.up;
-                    ridgeAxis.y = 0f;
-                    if (ridgeAxis.sqrMagnitude < 1e-4f) ridgeAxis = Vector3.forward;
-                    ridgeAxis.Normalize();
-
-                    Vector3 pLAligned = pL + ridgeAxis * Vector3.Dot(pH - pL, ridgeAxis);
-                    Vector3 slopeVec = pH - pLAligned;
-                    Vector3 horizSlope = new Vector3(slopeVec.x, 0f, slopeVec.z);
-                    float run = horizSlope.magnitude;
-                    float rise = pH.y - pL.y;
-                    float pitchRad = Mathf.Atan2(rise, Mathf.Max(0.2f, run));
-                    float pitchDeg = pitchRad * Mathf.Rad2Deg;
-                    float eaveOverhang = 0.85f;
-                    float ridgeOverlap = 0.18f;
-                    float slopeLen = (run + eaveOverhang + ridgeOverlap) / Mathf.Max(0.35f, Mathf.Cos(pitchRad));
-
-                    Vector3 upSlopeDir = horizSlope.normalized;
-                    Vector3 slopeUnit3D = (upSlopeDir * Mathf.Cos(pitchRad) + Vector3.up * Mathf.Sin(pitchRad)).normalized;
-                    previewRot = Quaternion.LookRotation(upSlopeDir, Vector3.up) * Quaternion.Euler(-pitchDeg, 0f, 0f);
-
-                    float totalRidgeCover = _pieces[inclHigh].LengthM + 2.24f;
-                    float widthAlongRidge = Mathf.Max(2.45f, totalRidgeCover / 3.0f + 0.08f);
-                    Vector3 mid = (pLAligned + pH) * 0.5f;
-                    float halfCover = totalRidgeCover * 0.5f;
-                    float proj = Mathf.Clamp(Vector3.Dot(targetPos - mid, ridgeAxis), -halfCover + widthAlongRidge * 0.5f, halfCover - widthAlongRidge * 0.5f);
-                    float shiftAlongSlope = (ridgeOverlap - eaveOverhang) * 0.5f;
-                    previewPos = mid + ridgeAxis * proj + slopeUnit3D * shiftAlongSlope + Vector3.up * 0.26f;
-                    previewSize = new Vector3(widthAlongRidge, isThatchRoof ? 0.16f : 0.22f, slopeLen);
-                    statusHint = isThatchRoof
-                        ? $"🌿 Eğimli Saz Çatı ({pitchDeg:0}°, otomatik eğime kilitli) | [V Basılı Tut] Çark | [Sol Tık] Ört"
-                        : $"🏠 Eğimli Ahşap Çatı ({pitchDeg:0}°, otomatik eğime kilitli) | [V Basılı Tut] Çark | [Sol Tık] Kapla";
-
-                    if (executePlace)
-                    {
-                        int isl = _pieces[inclHigh].IslandId > 0 ? _pieces[inclHigh].IslandId : _nextIslandId++;
-                        byte roofMat = isThatchRoof ? MaterialIdCatalog.ThatchTile : MaterialIdCatalog.TimberShingleRoof;
-                        int rIdx = AddBoxPieceInternal(RigidTimberPieceKind.Rafter, TimberWoodSpecies.Pine, previewSize, ToSysVec3(previewPos), ToSysQuat(previewRot), isl, roofMat, sharedVoxelMat);
-                        if (isThatchRoof)
-                        {
-                            _pieces[rIdx].MassKg = 28f;
-                            _pieces[rIdx].InvMass = 1f / 28f;
-                        }
-                        AddBondInternal(inclLow, rIdx, TimberJoineryKind.Pegged, 0.28f, ToSysVec3(pL));
-                        AddBondInternal(inclHigh, rIdx, TimberJoineryKind.Pegged, 0.28f, ToSysVec3(pH));
-                        _needsStaticReeval = true;
-                        ReevaluateStaticEquilibrium(worldChunks);
-                        statusHint = isThatchRoof
-                            ? "🌿 Eğimli saz kaplama kirişlere/merteklere kilitlendi!"
-                            : "🏠 Eğimli ahşap kaplama desteklere kilitlendi!";
-                    }
-                    return true;
-                }
-
-                // 0B) ES KOTLU YATAY DESTEKLER (Duz doseme veya duz tavan — mod secmeye gerek yok!)
-                int beamA = -1, beamB = -1;
-                float bestScore = float.MaxValue;
-                for (int i = 0; i < _pieceCount; i++)
-                {
-                    if (!IsValidBeamOrTopWallLogSupport(i, acceptRidgeBeam: false)) continue;
-                    Vector3 pA = ToUnityVec3(_pieces[i].Position);
-                    if (Mathf.Abs(pA.y - targetPos.y) > 1.35f) continue;
-
-                    Vector3 axisA = (ToUnityQuat(_pieces[i].Rotation) * Vector3.up).normalized;
-                    for (int j = i + 1; j < _pieceCount; j++)
-                    {
-                        if (!IsValidBeamOrTopWallLogSupport(j, acceptRidgeBeam: false)) continue;
-                        Vector3 pB = ToUnityVec3(_pieces[j].Position);
-                        if (Mathf.Abs(pA.y - pB.y) > 0.30f) continue;
-
-                        Vector3 axisB = (ToUnityQuat(_pieces[j].Rotation) * Vector3.up).normalized;
-                        if (Mathf.Abs(Vector3.Dot(axisA, axisB)) < 0.90f) continue;
-
-                        float span = Vector2.Distance(new Vector2(pA.x, pA.z), new Vector2(pB.x, pB.z));
-                        if (span < 1.2f || span > 9.5f) continue;
-
-                        Vector3 mid = (pA + pB) * 0.5f;
-                        float dTarget = Vector2.Distance(new Vector2(mid.x, mid.z), new Vector2(targetPos.x, targetPos.z)) + Mathf.Abs(pA.y - targetPos.y) * 0.5f;
-                        if (dTarget <= span * 0.85f + 1.8f && dTarget < bestScore)
-                        {
-                            bestScore = dTarget;
-                            beamA = i;
-                            beamB = j;
-                        }
-                    }
-                }
-
-                if (beamA >= 0 && beamB >= 0)
-                {
-                    Vector3 pA = ToUnityVec3(_pieces[beamA].Position);
-                    Vector3 pB = ToUnityVec3(_pieces[beamB].Position);
-                    Vector3 axisAlong = ToUnityQuat(_pieces[beamA].Rotation) * Vector3.up;
-                    axisAlong.y = 0f;
-                    if (axisAlong.sqrMagnitude < 1e-4f) axisAlong = Vector3.right;
-                    axisAlong.Normalize();
-
-                    Vector3 across = new Vector3(pB.x - pA.x, 0f, pB.z - pA.z);
-                    float spanAcross = across.magnitude;
-                    Vector3 acrossDir = spanAcross > 0.05f ? (across / spanAcross) : Vector3.forward;
-
-                    float maxAlong = Mathf.Min(_pieces[beamA].LengthM, _pieces[beamB].LengthM);
-                    FloorDeckGridUtility.ComputeSubdivisionCounts(maxAlong, spanAcross, 2.10f, out int tilesAlong, out int tilesAcross);
-                    float cellAlong = maxAlong / tilesAlong;
-                    float rawStepAcross = spanAcross / tilesAcross;
-                    float cellAcross = (spanAcross + 0.16f) / tilesAcross;
-
-                    Vector3 midBase = (pA + pB) * 0.5f;
-                    float rawAlongOffset = Vector3.Dot(targetPos - midBase, axisAlong) + maxAlong * 0.5f;
-                    float rawAcrossOffset = Vector3.Dot(targetPos - midBase, acrossDir) + spanAcross * 0.5f;
-                    int iu = FloorDeckGridUtility.SnapCellIndex(rawAlongOffset, cellAlong, tilesAlong);
-                    int iv = FloorDeckGridUtility.SnapCellIndex(rawAcrossOffset, rawStepAcross, tilesAcross);
-
-                    float snapAlong = -maxAlong * 0.5f + (iu + 0.5f) * cellAlong;
-                    float snapAcross = -spanAcross * 0.5f + (iv + 0.5f) * rawStepAcross;
-                    float topBeamY = Mathf.Max(pA.y + _pieces[beamA].DiameterM * 0.5f, pB.y + _pieces[beamB].DiameterM * 0.5f);
-                    float plankThick = isThatchRoof ? 0.16f : 0.20f;
-                    previewPos = new Vector3(
-                        midBase.x + axisAlong.x * snapAlong + acrossDir.x * snapAcross,
-                        topBeamY + plankThick * 0.5f,
-                        midBase.z + axisAlong.z * snapAlong + acrossDir.z * snapAcross);
-                    previewRot = Quaternion.LookRotation(acrossDir, Vector3.up);
-                    previewSize = new Vector3(cellAlong, plankThick, cellAcross);
-
-                    for (int m = 0; m < _pieceCount; m++)
-                    {
-                        if (_pieceRemoved[m] != 0 || _pieces[m].State != RigidTimberState.StaticAnchored || _pieces[m].Kind != RigidTimberPieceKind.Plank) continue;
-                        if (Vector3.Distance(ToUnityVec3(_pieces[m].Position), previewPos) <= 0.55f)
-                        {
-                            statusHint = "⚠️ Bu döşeme karesi zaten dolu! Başka bir kareye bak (Merdiven boşluğu için 1 kareyi boş bırak).";
-                            return false;
-                        }
-                    }
-
-                    statusHint = isThatchRoof
-                        ? $"🌿 Tavan Saz Karesi ({cellAlong:F1}×{cellAcross:F1}m | Merdiven için kareyi boş bırakabilirsin) | [Sol Tık] Ört"
-                        : $"🟫 Kat Döşeme Karesi ({cellAlong:F1}×{cellAcross:F1}m | Merdiven için istediğin kareyi boş bırak) | [Sol Tık] Döşe";
-
-                    if (executePlace)
-                    {
-                        int isl = _pieces[beamA].IslandId > 0 ? _pieces[beamA].IslandId : _nextIslandId++;
-                        byte mat = isThatchRoof ? MaterialIdCatalog.ThatchTile : MaterialIdCatalog.WoodPlank;
-                        int dIdx = AddBoxPieceInternal(RigidTimberPieceKind.Plank, TimberWoodSpecies.Pine, previewSize, ToSysVec3(previewPos), ToSysQuat(previewRot), isl, mat, sharedVoxelMat);
-                        bool bonded = false;
-                        if (iv == 0 || tilesAcross == 1)
-                        {
-                            AddBondInternal(beamA, dIdx, TimberJoineryKind.JoistPocket, 0.25f, ToSysVec3(new Vector3(pA.x, topBeamY, pA.z)));
-                            bonded = true;
-                        }
-                        if (iv == tilesAcross - 1 || tilesAcross == 1)
-                        {
-                            AddBondInternal(beamB, dIdx, TimberJoineryKind.JoistPocket, 0.25f, ToSysVec3(new Vector3(pB.x, topBeamY, pB.z)));
-                            bonded = true;
-                        }
-                        float maxAdjDist = Mathf.Max(cellAlong, cellAcross) + 0.65f;
-                        for (int n = 0; n < _pieceCount; n++)
-                        {
-                            if (n == dIdx || _pieceRemoved[n] != 0 || _pieces[n].State != RigidTimberState.StaticAnchored || _pieces[n].Kind != RigidTimberPieceKind.Plank) continue;
-                            Vector3 pn = ToUnityVec3(_pieces[n].Position);
-                            if (Mathf.Abs(pn.y - previewPos.y) <= 0.35f && Vector2.Distance(new Vector2(pn.x, pn.z), new Vector2(previewPos.x, previewPos.z)) <= maxAdjDist)
-                            {
-                                AddBondInternal(n, dIdx, TimberJoineryKind.JoistPocket, 0.25f, ToSysVec3((pn + previewPos) * 0.5f));
-                                bonded = true;
-                            }
-                        }
-                        if (!bonded)
-                        {
-                            AddBondInternal(beamA, dIdx, TimberJoineryKind.JoistPocket, 0.25f, ToSysVec3(new Vector3(pA.x, topBeamY, pA.z)));
-                            AddBondInternal(beamB, dIdx, TimberJoineryKind.JoistPocket, 0.25f, ToSysVec3(new Vector3(pB.x, topBeamY, pB.z)));
-                        }
-                        _needsStaticReeval = true;
-                        ReevaluateStaticEquilibrium(worldChunks);
-                        statusHint = isThatchRoof ? "🌿 Tavan karesi bağlandı!" : "🟫 Kat döşeme karesi kirişlere/komşu kareye kilitlendi!";
-                    }
-                    return true;
-                }
-
-                // 0C) IKI DIKILI DIREK ARASI KALAS DUVAR / KORKULUK (Yere bakarken zemin dosemesini asla engellemez!)
-                if (FindBestStandingPostPairNearPoint(targetPos, 0.16f, 6.8f, 0.78f, out int pPostA, out int pPostB))
-                {
-                    Vector3 wpA = ToUnityVec3(_pieces[pPostA].Position);
-                    Vector3 wpB = ToUnityVec3(_pieces[pPostB].Position);
-                    float maxPostTopY = Mathf.Max(wpA.y + _pieces[pPostA].LengthM * 0.5f, wpB.y + _pieces[pPostB].LengthM * 0.5f);
-                    float minPostFootY = Mathf.Min(wpA.y - _pieces[pPostA].LengthM * 0.5f, wpB.y - _pieces[pPostB].LengthM * 0.5f);
-                    Vector3 midWallPt = (wpA + wpB) * 0.5f;
-                    float surfWallY = ResolveSupportingSurfaceY(midWallPt.x, midWallPt.z, targetPos.y + 0.5f);
-                    if (targetPos.y >= surfWallY + 0.55f && targetPos.y <= maxPostTopY + 0.45f && targetPos.y >= minPostFootY - 0.5f)
-                    {
-                        Vector3 wallDirXZ = new Vector3(wpB.x - wpA.x, 0f, wpB.z - wpA.z);
-                        float wallSpan = wallDirXZ.magnitude;
-                        float panelSpan = Mathf.Max(0.8f, wallSpan - 0.30f);
-                        float panelY = Mathf.Max(surfWallY + 0.55f, targetPos.y);
-                        previewPos = new Vector3(midWallPt.x, panelY, midWallPt.z);
-                        previewRot = wallSpan > 0.01f ? Quaternion.FromToRotation(Vector3.right, wallDirXZ / wallSpan) : Quaternion.identity;
-                        previewSize = new Vector3(panelSpan, 1.05f, 0.16f);
-                        statusHint = $"🧱 Kalas Duvar / Korkuluk ({panelSpan:F1}m) | [V Basılı Tut] Çark | [Sol Tık] Çak";
-                        if (executePlace)
-                        {
-                            int isl = _pieces[pPostA].IslandId > 0 ? _pieces[pPostA].IslandId : _nextIslandId++;
-                            byte mat = isThatchRoof ? MaterialIdCatalog.ThatchTile : MaterialIdCatalog.WoodPlank;
-                            int wIdx = AddBoxPieceInternal(RigidTimberPieceKind.Plank, TimberWoodSpecies.Pine, previewSize, ToSysVec3(previewPos), ToSysQuat(previewRot), isl, mat, sharedVoxelMat);
-                            AddBondInternal(pPostA, wIdx, TimberJoineryKind.Pegged, 0.25f, ToSysVec3(previewPos));
-                            AddBondInternal(pPostB, wIdx, TimberJoineryKind.Pegged, 0.25f, ToSysVec3(previewPos));
-                            _needsStaticReeval = true;
-                            ReevaluateStaticEquilibrium(worldChunks);
-                            statusHint = "🧱 Kalas duvar/korkuluk direklere çakıldı!";
-                        }
-                        return true;
-                    }
-                }
-
-                // 0D) ZEMIN YAKINI KONTROLU (Havada asla duramaz + komsu zemin karesine kenar-kenara kilitlenir!)
-                if (!TryResolveSupportingSurfaceY(targetPos.x, targetPos.z, targetPos.y + 1.0f, out float surfY) ||
-                    targetPos.y > surfY + 0.85f)
-                {
-                    previewPos = targetPos;
-                    previewSize = new Vector3(2.2f, 0.20f, 2.2f);
-                    statusHint = "❌ Havada duramaz! Kiriş, mertek veya direk arasına bak (Serbest 1× tahta için [V Basılı Tut] -> Tekil Tahta).";
-                    return false;
-                }
-
-                float groundThick = isThatchRoof ? 0.16f : 0.20f;
-                previewSize = new Vector3(2.2f, groundThick, 2.2f);
-                previewPos = new Vector3(targetPos.x, surfY + groundThick * 0.5f + 0.01f, targetPos.z);
-
-                int bestSnapTile = -1;
-                float bestTileDist = 3.4f;
-                for (int g = 0; g < _pieceCount; g++)
-                {
-                    if (_pieceRemoved[g] != 0 || _pieces[g].State != RigidTimberState.StaticAnchored || _pieces[g].Kind != RigidTimberPieceKind.Plank) continue;
-                    bool isGroundTile = (_pieces[g].Flags & 2) != 0;
-                    Vector3 gc = ToUnityVec3(_pieces[g].Position);
-                    if (!isGroundTile && Mathf.Abs(gc.y - previewPos.y) > 0.40f) continue;
-                    float d2 = Vector2.Distance(new Vector2(gc.x, gc.z), new Vector2(targetPos.x, targetPos.z));
-                    if (d2 <= bestTileDist)
-                    {
-                        bestTileDist = d2;
-                        bestSnapTile = g;
-                    }
-                }
-                if (bestSnapTile >= 0)
-                {
-                    Quaternion snapRot = ToUnityQuat(_pieces[bestSnapTile].Rotation);
-                    Vector3 refC = ToUnityVec3(_pieces[bestSnapTile].Position);
-                    Vector3 localDelta = Quaternion.Inverse(snapRot) * (new Vector3(targetPos.x, refC.y, targetPos.z) - refC);
-                    int gx = Mathf.RoundToInt(localDelta.x / 2.20f);
-                    int gz = Mathf.RoundToInt(localDelta.z / 2.20f);
-                    if (gx == 0 && gz == 0)
-                    {
-                        if (Mathf.Abs(localDelta.x) >= Mathf.Abs(localDelta.z)) gx = localDelta.x >= 0f ? 1 : -1;
-                        else gz = localDelta.z >= 0f ? 1 : -1;
-                    }
-                    Vector3 snappedWorld = refC + snapRot * new Vector3(gx * 2.20f, 0f, gz * 2.20f);
-                    float snapY = Mathf.Abs(snappedWorld.y - (surfY + groundThick * 0.5f + 0.01f)) <= 0.35f
-                        ? snappedWorld.y
-                        : (surfY + groundThick * 0.5f + 0.01f);
-                    previewPos = new Vector3(snappedWorld.x, snapY, snappedWorld.z);
-                    previewRot = snapRot;
-                }
-
-                for (int m = 0; m < _pieceCount; m++)
-                {
-                    if (_pieceRemoved[m] != 0 || _pieces[m].State != RigidTimberState.StaticAnchored || _pieces[m].Kind != RigidTimberPieceKind.Plank) continue;
-                    if (Vector3.Distance(ToUnityVec3(_pieces[m].Position), previewPos) <= 0.65f)
-                    {
-                        statusHint = "⚠️ Bu zemin karesi zaten döşeli! Yanındaki boş alana bak.";
                         return false;
                     }
                 }
 
-                statusHint = isThatchRoof
-                    ? "🌿 Zemin Saz Örtüsü (2.2×2.2m) | [R] Döndür | [V Basılı Tut] Çark | [Sol Tık] Ser"
-                    : "🟫 Zemin Ahşap Döşeme Karesi (2.2×2.2m) | [R] Döndür | [V Basılı Tut] Çark | [Sol Tık] Döşe";
+                // Katman 2: Egik cati mertek duzlemine isin-duzlem kesişimi (mertekler arasi bosluga bakarken bile calisir!)
+                if (!solved && !(mode == 3 && Mathf.Abs(manualTiltDeg) >= 5f))
+                {
+                    if (TrySnapOntoInclinedRafterRoofPlane(
+                            effRayOrigin, effRayDir, previewSize, mode, manualYawDeg, isThatchRoof,
+                            out int rafterIdx, out previewPos, out previewRot, out statusHint))
+                    {
+                        primarySupportIdx = rafterIdx;
+                        targetKind = RigidTimberPieceKind.RoofSheathing;
+                        solved = true;
+                    }
+                }
+
+                // Katman 3: Yatay doseme kirisi veya ust duvar kutugu duzlemine isin-duzlem kesişimi
+                if (!solved && !(mode == 3 && Mathf.Abs(manualTiltDeg) >= 5f))
+                {
+                    if (TrySnapOntoHorizontalBeamDeck(
+                            effRayOrigin, effRayDir, targetPos, previewSize, mode, manualYawDeg, isThatchRoof,
+                            out int beamIdx, out previewPos, out previewRot, out statusHint))
+                    {
+                        primarySupportIdx = beamIdx;
+                        targetKind = RigidTimberPieceKind.Plank;
+                        solved = true;
+                    }
+                }
+
+                // Katman 4: Dikey direk veya yatay duvar kutugunun dis/ic yuzune kaplama tahtasi
+                if (!solved && directHitPieceIdx >= 0 && directHitPieceIdx < _pieceCount &&
+                    _pieceRemoved[directHitPieceIdx] == 0 &&
+                    _pieces[directHitPieceIdx].State == RigidTimberState.StaticAnchored &&
+                    (_pieces[directHitPieceIdx].Kind == RigidTimberPieceKind.Post ||
+                     _pieces[directHitPieceIdx].Kind == RigidTimberPieceKind.Log) &&
+                    Mathf.Abs(effRayDir.y) < 0.72f)
+                {
+                    if (TrySnapOntoWallFace(
+                            directHitPieceIdx, effRayOrigin, targetPos, previewSize, mode, manualYawDeg, isThatchRoof,
+                            out previewPos, out previewRot, out statusHint))
+                    {
+                        primarySupportIdx = directHitPieceIdx;
+                        targetKind = RigidTimberPieceKind.Plank;
+                        solved = true;
+                    }
+                }
+
+                // Katman 5: Zemin / Serbest Yuzey Tekil Kalas (2.2x2.2m dev kare yok, hep gercek tek kalas!)
+                if (!solved)
+                {
+                    if (TrySolveFreeOrGroundSinglePlank(
+                            targetPos, previewSize, mode, manualYawDeg, manualTiltDeg, isThatchRoof,
+                            out primarySupportIdx, out placedOnGround, out previewPos, out previewRot, out targetKind, out statusHint))
+                    {
+                        solved = true;
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+
+                if (HasSinglePlankOverlapNear(previewPos, previewRot, previewSize, targetKind))
+                {
+                    statusHint = "⚠️ Bu konumda zaten bir kalas/saz var! Yanına veya [R] ile 90° döndürerek koy.";
+                    return false;
+                }
+
                 if (executePlace)
                 {
-                    byte mat = isThatchRoof ? MaterialIdCatalog.ThatchTile : MaterialIdCatalog.WoodPlank;
-                    int isl = bestSnapTile >= 0 && _pieces[bestSnapTile].IslandId > 0 ? _pieces[bestSnapTile].IslandId : _nextIslandId++;
-                    int gIdx = AddBoxPieceInternal(RigidTimberPieceKind.Plank, TimberWoodSpecies.Pine, previewSize, ToSysVec3(previewPos), ToSysQuat(previewRot), isl, mat, sharedVoxelMat);
-                    _pieces[gIdx].Flags |= 2; // Dogrudan zemine oturan doseme
-                    if (bestSnapTile >= 0)
+                    LastConsumedPlankSpanLengthM = boardLen;
+                    int isl = primarySupportIdx >= 0 && _pieces[primarySupportIdx].IslandId > 0
+                        ? _pieces[primarySupportIdx].IslandId
+                        : _nextIslandId++;
+                    byte mat = isThatchRoof
+                        ? MaterialIdCatalog.ThatchTile
+                        : (targetKind == RigidTimberPieceKind.RoofSheathing ? MaterialIdCatalog.TimberShingleRoof : MaterialIdCatalog.WoodPlank);
+
+                    int pIdx = AddBoxPieceInternal(targetKind, TimberWoodSpecies.Pine, previewSize, ToSysVec3(previewPos), ToSysQuat(previewRot), isl, mat, sharedVoxelMat);
+                    _plankStripCount[pIdx] = 1;
+                    _pieces[pIdx].MassKg = isThatchRoof ? 9f : 12f;
+                    _pieces[pIdx].InvMass = 1f / _pieces[pIdx].MassKg;
+                    if (placedOnGround)
                     {
-                        AddBondInternal(bestSnapTile, gIdx, TimberJoineryKind.Pegged, 0.22f, ToSysVec3((ToUnityVec3(_pieces[bestSnapTile].Position) + previewPos) * 0.5f));
+                        _pieces[pIdx].Flags |= 2;
+                    }
+
+                    int bondCount = BondSinglePlankToNearbySupports(pIdx, previewPos, previewRot, previewSize, primarySupportIdx);
+                    if (bondCount > 0)
+                    {
                         _needsStaticReeval = true;
                         ReevaluateStaticEquilibrium(worldChunks);
                     }
-                    statusHint = isThatchRoof ? "🌿 Zemin saz örtüsü serildi." : "🟫 Zemin ahşap döşeme karesi yerleştirildi.";
+                    else if (!placedOnGround && primarySupportIdx >= 0)
+                    {
+                        AddBondInternal(primarySupportIdx, pIdx, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(previewPos));
+                        _needsStaticReeval = true;
+                        ReevaluateStaticEquilibrium(worldChunks);
+                    }
+
+                    statusHint = targetKind == RigidTimberPieceKind.RoofSheathing
+                        ? (isThatchRoof ? "🌿 Tekil çatı saz demeti merteklere bağlandı." : "🪵 Tekil çatı kalası merteklere çakıldı.")
+                        : (isThatchRoof ? "🌿 Tekil saz demeti yerleştirildi." : "🪵 Tekil kalas yerleştirildi.");
                 }
                 return true;
             }
 
             if (mode == 1)
             {
+                // 0) YARIM MERDIVEN BASAMAK TAMAMLAMA (Asamali Insa — 2. Asama: yan kirisler uzerine basamaklari cak!)
+                for (int i = 0; i < _pieceCount; i++)
+                {
+                    if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored || (_interiorRoleFlags[i] & 8) == 0) continue;
+                    Vector3 sp = ToUnityVec3(_pieces[i].Position);
+                    if (Vector3.Distance(sp, targetPos) <= 2.4f)
+                    {
+                        previewPos = sp;
+                        previewRot = ToUnityQuat(_pieces[i].Rotation);
+                        previewSize = _pieceHalfExtents[i] * 2f;
+                        statusHint = "🪜 YARIM MERDİVEN KİRİŞLERİ — Basamakları çakıp merdiveni tamamla | [Sol Tık] Tamamla";
+                        if (executePlace)
+                        {
+                            _interiorRoleFlags[i] &= unchecked((byte)~8);
+                            int isl = _pieces[i].IslandId;
+                            Quaternion flatRot = Quaternion.Euler(0f, previewRot.eulerAngles.y, 0f);
+                            float halfStoryRise = 3.0f;
+                            const int halfSteps = 13;
+                            const float halfStepRunZ = 0.29f;
+                            float halfTotalRun = (halfSteps - 1) * halfStepRunZ;
+                            Vector3 halfBaseStart = sp - (previewRot * Vector3.forward) * (halfTotalRun * 0.5f) - Vector3.up * (halfStoryRise * 0.5f);
+                            float halfRiser = halfStoryRise / halfSteps;
+                            int prevStepIdx = -1;
+                            for (int s = 0; s < halfSteps; s++)
+                            {
+                                float topStepY = halfBaseStart.y + (s + 1) * halfRiser;
+                                Vector3 stP = new Vector3(halfBaseStart.x, topStepY - 0.09f, halfBaseStart.z) + (flatRot * new Vector3(0f, 0f, s * halfStepRunZ));
+                                int stIdx = AddBoxPieceInternal(RigidTimberPieceKind.Plank, TimberWoodSpecies.Oak, new Vector3(1.50f, 0.18f, 0.36f), ToSysVec3(stP), ToSysQuat(flatRot), isl, MaterialIdCatalog.TreatedTimberBeam, sharedVoxelMat);
+                                if (s == 0) _pieces[stIdx].Flags |= 2;
+                                AddBondInternal(i, stIdx, TimberJoineryKind.Pegged, 0.24f, ToSysVec3(stP));
+                                if (prevStepIdx >= 0) AddBondInternal(prevStepIdx, stIdx, TimberJoineryKind.Pegged, 0.24f, ToSysVec3(stP));
+                                prevStepIdx = stIdx;
+                            }
+                            _needsStaticReeval = true;
+                            ReevaluateStaticEquilibrium(worldChunks);
+                            statusHint = "🪜 Merdiven basamakları tamamlandı! Artık üst kata yürüyebilirsiniz.";
+                        }
+                        return true;
+                    }
+                }
+
                 // Kat Merdiveni (13 basamakli, <= 0.24m alcak rihtli puruzsuz yurunebilir merdiven — kiris olmadan da zemine basarak ayakta kalir!)
                 float baseY = ResolveSupportingSurfaceY(targetPos.x, targetPos.z, targetPos.y + 0.5f);
                 float storyRise = 2.72f;
@@ -2542,38 +2277,635 @@ namespace Stratocraft.Character
                 if (executePlace)
                 {
                     int isl = nearBeam >= 0 && _pieces[nearBeam].IslandId > 0 ? _pieces[nearBeam].IslandId : _nextIslandId++;
-                    Quaternion flatRot = Quaternion.Euler(0f, manualYawDeg, 0f);
-                    float riser = storyRise / steps;
-                    int prevStepIdx = -1;
-                    for (int s = 0; s < steps; s++)
+                    if (availablePlankLengthM >= 5.5f)
                     {
-                        float topStepY = baseY + (s + 1) * riser;
-                        float sy = topStepY - 0.09f;
-                        float sz = s * stepRunZ;
-                        Vector3 sp = new Vector3(targetPos.x, sy, targetPos.z) + (flatRot * new Vector3(0f, 0f, sz));
-                        int stepIdx = AddBoxPieceInternal(RigidTimberPieceKind.Plank, TimberWoodSpecies.Oak, new Vector3(1.50f, 0.18f, 0.36f), ToSysVec3(sp), ToSysQuat(flatRot), isl, MaterialIdCatalog.TreatedTimberBeam, sharedVoxelMat);
-                        if (s == 0)
+                        // Yaratici mod veya hazir uzun kiris kiti: 13 basamak tam merdiven
+                        Quaternion flatRot = Quaternion.Euler(0f, manualYawDeg, 0f);
+                        float riser = storyRise / steps;
+                        int prevStepIdx = -1;
+                        for (int s = 0; s < steps; s++)
                         {
-                            _pieces[stepIdx].Flags |= 2; // Alt basamak doğrudan zemin/taban ankrajlı!
+                            float topStepY = baseY + (s + 1) * riser;
+                            float sy = topStepY - 0.09f;
+                            float sz = s * stepRunZ;
+                            Vector3 sp = new Vector3(targetPos.x, sy, targetPos.z) + (flatRot * new Vector3(0f, 0f, sz));
+                            int stepIdx = AddBoxPieceInternal(RigidTimberPieceKind.Plank, TimberWoodSpecies.Oak, new Vector3(1.50f, 0.18f, 0.36f), ToSysVec3(sp), ToSysQuat(flatRot), isl, MaterialIdCatalog.TreatedTimberBeam, sharedVoxelMat);
+                            if (s == 0) _pieces[stepIdx].Flags |= 2;
+                            if (prevStepIdx >= 0) AddBondInternal(prevStepIdx, stepIdx, TimberJoineryKind.Pegged, 0.24f, ToSysVec3(sp));
+                            if (nearBeam >= 0 && (s == steps - 1 || s == 0)) AddBondInternal(nearBeam, stepIdx, TimberJoineryKind.Pegged, 0.24f, ToSysVec3(sp));
+                            prevStepIdx = stepIdx;
                         }
-                        if (prevStepIdx >= 0)
-                        {
-                            AddBondInternal(prevStepIdx, stepIdx, TimberJoineryKind.Pegged, 0.24f, ToSysVec3(sp));
-                        }
-                        if (nearBeam >= 0 && (s == steps - 1 || s == 0))
-                        {
-                            AddBondInternal(nearBeam, stepIdx, TimberJoineryKind.Pegged, 0.24f, ToSysVec3(sp));
-                        }
-                        prevStepIdx = stepIdx;
+                        _needsStaticReeval = true;
+                        ReevaluateStaticEquilibrium(worldChunks);
+                        statusHint = $"🪜 {steps} basamaklı Çıkılabilir Kat Merdiveni kuruldu! Zıplamadan üst kata yürüyebilirsiniz.";
                     }
-                    _needsStaticReeval = true;
-                    ReevaluateStaticEquilibrium(worldChunks);
-                    statusHint = $"🪜 {steps} basamaklı Çıkılabilir Kat Merdiveni kuruldu! Zıplamadan üst kata yürüyebilirsiniz.";
+                    else
+                    {
+                        // Survival 2 asamali insa: Asama 1/2 -> Egik Yan Tasiyici Kirisler (Stringers) konur; ustune tiklayinca basamaklar cakilir!
+                        float slopeLenM = Mathf.Sqrt(storyRise * storyRise + totalRun * totalRun);
+                        int strIdx = AddBoxPieceInternal(RigidTimberPieceKind.Beam, TimberWoodSpecies.Oak, new Vector3(1.48f, 0.22f, slopeLenM), ToSysVec3(previewPos), ToSysQuat(previewRot), isl, MaterialIdCatalog.OakWood, sharedVoxelMat);
+                        _pieces[strIdx].Flags |= 2;
+                        _interiorRoleFlags[strIdx] |= 8; // bit3: yarim merdiven
+                        if (nearBeam >= 0) AddBondInternal(nearBeam, strIdx, TimberJoineryKind.Pegged, 0.24f, ToSysVec3(previewPos));
+                        _needsStaticReeval = true;
+                        ReevaluateStaticEquilibrium(worldChunks);
+                        statusHint = "🪜 [Aşama 1/2] Merdiven Yan Kirişleri (Stringers) kuruldu! Üzerine tekrar [Sol Tık] ile basamakları çak.";
+                    }
                 }
                 return true;
             }
 
             return false;
+        }
+
+        private bool TrySnapOntoDirectPlank(
+            int hitIdx,
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            Vector3 fallbackTargetPos,
+            Vector3 boardSize,
+            int mode,
+            float manualYawDeg,
+            bool isThatchRoof,
+            out Vector3 outPos,
+            out Quaternion outRot,
+            out RigidTimberPieceKind outKind,
+            out string outHint)
+        {
+            Vector3 hPos = ToUnityVec3(_pieces[hitIdx].Position);
+            Quaternion hRot = ToUnityQuat(_pieces[hitIdx].Rotation);
+            Vector3 hHE = _pieceHalfExtents[hitIdx];
+            Vector3 hRight = hRot * Vector3.right;
+            Vector3 hUp = hRot * Vector3.up;
+            Vector3 hFwd = hRot * Vector3.forward;
+
+            outKind = _pieces[hitIdx].Kind == RigidTimberPieceKind.RoofSheathing
+                ? RigidTimberPieceKind.RoofSheathing
+                : RigidTimberPieceKind.Plank;
+
+            Vector3 topPlanePt = hPos + hUp * hHE.y;
+            Vector3 planeHit = fallbackTargetPos;
+            float denom = Vector3.Dot(rayDir, hUp);
+            if (Mathf.Abs(denom) > 0.06f)
+            {
+                float t = Vector3.Dot(topPlanePt - rayOrigin, hUp) / denom;
+                if (t > 0.20f && t <= 9.0f)
+                {
+                    planeHit = rayOrigin + rayDir * t;
+                }
+            }
+
+            Vector3 loc = Quaternion.Inverse(hRot) * (planeHit - hPos);
+            int rotQuarter = (mode == 2 ? 1 : 0) + Mathf.RoundToInt(manualYawDeg / 90f);
+            bool crossDir = (rotQuarter & 1) != 0;
+
+            if (crossDir)
+            {
+                outRot = Quaternion.LookRotation(hRight, hUp);
+                float snU = Mathf.Round(loc.x / (boardSize.z + 0.002f)) * (boardSize.z + 0.002f);
+                float snV = Mathf.Round(loc.z / (boardSize.x + 0.002f)) * (boardSize.x + 0.002f);
+                outPos = hPos + hRight * snU + hFwd * snV + hUp * (hHE.y + boardSize.y * 0.5f + 0.002f);
+                outHint = isThatchRoof
+                    ? "🌿 Üst Katman Çapraz Saz Demeti | [R] Yön | [Sol Tık] Ört"
+                    : "🪵 Üst Katman Çapraz Kalas (90°) | [R] Yön | [Sol Tık] Çak";
+                return true;
+            }
+
+            outRot = hRot;
+            float alignTopYOffset = hHE.y - boardSize.y * 0.5f;
+            Vector3 alignedCenter = hPos + hUp * alignTopYOffset;
+            bool sideDominant = (Mathf.Abs(loc.x) / Mathf.Max(0.06f, hHE.x)) >= (Mathf.Abs(loc.z) / Mathf.Max(0.15f, hHE.z));
+
+            if (sideDominant)
+            {
+                float sideSign = loc.x >= 0f ? 1f : -1f;
+                Vector3 cand = alignedCenter + hRight * (sideSign * (hHE.x + boardSize.x * 0.5f + 0.002f));
+                if (!HasSinglePlankOverlapNear(cand, outRot, boardSize, outKind))
+                {
+                    outPos = cand;
+                    outHint = outKind == RigidTimberPieceKind.RoofSheathing
+                        ? (isThatchRoof ? "🌿 Yan Saz Sırasına Kilitle | [R] 90° | [Sol Tık] Ört" : "🪵 Yan Çatı Kalasına Kilitle | [R] 90° | [Sol Tık] Çak")
+                        : (isThatchRoof ? "🌿 Yan Saza Kenar-Kenara Kilitle | [Sol Tık] Koy" : "🪵 Yan Kalasa Kenar-Kenara Kilitle | [R] 90° | [Sol Tık] Çak");
+                    return true;
+                }
+                Vector3 opp = alignedCenter - hRight * (sideSign * (hHE.x + boardSize.x * 0.5f + 0.002f));
+                if (!HasSinglePlankOverlapNear(opp, outRot, boardSize, outKind))
+                {
+                    outPos = opp;
+                    outHint = "🪵 Komşu Kalas Boşluğuna Kilitle | [Sol Tık] Çak";
+                    return true;
+                }
+            }
+
+            float endSign = loc.z >= 0f ? 1f : -1f;
+            Vector3 endCand = alignedCenter + hFwd * (endSign * (hHE.z + boardSize.z * 0.5f + 0.002f));
+            if (!HasSinglePlankOverlapNear(endCand, outRot, boardSize, outKind))
+            {
+                outPos = endCand;
+                outHint = "🪵 Kalas Ucuna Uzat (Uç-Uca) | [R] 90° | [Sol Tık] Çak";
+                return true;
+            }
+
+            outPos = hPos + hUp * (hHE.y + boardSize.y * 0.5f + 0.002f);
+            if (!HasSinglePlankOverlapNear(outPos, outRot, boardSize, outKind))
+            {
+                outHint = isThatchRoof
+                    ? "🌿 Üst Bindirme Saz Demeti | [Sol Tık] Ört"
+                    : "🪵 Üst Bindirme Kalas | [Sol Tık] Çak";
+                return true;
+            }
+
+            outHint = "⚠️ Bu kalasın çevresi dolu! Yanındaki boş mertek/zemin alanına bak.";
+            return false;
+        }
+
+        private bool TrySnapOntoInclinedRafterRoofPlane(
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            Vector3 boardSize,
+            int mode,
+            float manualYawDeg,
+            bool isThatchRoof,
+            out int outRafterIdx,
+            out Vector3 outPos,
+            out Quaternion outRot,
+            out string outHint)
+        {
+            outRafterIdx = -1;
+            outPos = Vector3.zero;
+            outRot = Quaternion.identity;
+            outHint = string.Empty;
+
+            float bestScore = float.MaxValue;
+            Vector3 bestAxis = Vector3.forward;
+            Vector3 bestRidgeAxis = Vector3.right;
+            Vector3 bestNormal = Vector3.up;
+            Vector3 bestPlaneOrigin = Vector3.zero;
+            Vector3 bestHitPt = Vector3.zero;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[i].Kind != RigidTimberPieceKind.Rafter || _pieceHalfExtents[i].x > 0.35f) continue;
+
+                Vector3 rAxis = (ToUnityQuat(_pieces[i].Rotation) * Vector3.up).normalized;
+                if (rAxis.y < 0f) rAxis = -rAxis;
+                Vector3 upHoriz = new Vector3(rAxis.x, 0f, rAxis.z);
+                if (upHoriz.sqrMagnitude < 1e-4f || rAxis.y < 0.08f) continue;
+                upHoriz.Normalize();
+
+                Vector3 ridgeAxis = Vector3.Cross(Vector3.up, upHoriz).normalized;
+                Vector3 roofNormal = Vector3.Cross(rAxis, ridgeAxis).normalized;
+                if (roofNormal.y < 0f) roofNormal = -roofNormal;
+
+                float denom = Vector3.Dot(rayDir, roofNormal);
+                if (Mathf.Abs(denom) < 0.06f) continue;
+
+                Vector3 rCenter = ToUnityVec3(_pieces[i].Position);
+                float rRad = Mathf.Max(0.08f, _pieces[i].DiameterM * 0.5f);
+                Vector3 planeOrigin = rCenter + roofNormal * (rRad + boardSize.y * 0.5f + 0.002f);
+
+                float tHit = Vector3.Dot(planeOrigin - rayOrigin, roofNormal) / denom;
+                if (tHit < 0.25f || tHit > 8.5f) continue;
+
+                Vector3 hitPt = rayOrigin + rayDir * tHit;
+                float slopeOff = Vector3.Dot(hitPt - rCenter, rAxis);
+                if (Mathf.Abs(slopeOff) > _pieces[i].LengthM * 0.5f + 0.65f) continue;
+
+                float latOff = Mathf.Abs(Vector3.Dot(hitPt - rCenter, ridgeAxis));
+                if (latOff > boardSize.z * 0.5f + 0.65f) continue;
+
+                float score = tHit + latOff * 0.20f;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    outRafterIdx = i;
+                    bestAxis = rAxis;
+                    bestRidgeAxis = ridgeAxis;
+                    bestNormal = roofNormal;
+                    bestPlaneOrigin = planeOrigin;
+                    bestHitPt = hitPt;
+                }
+            }
+
+            if (outRafterIdx < 0) return false;
+
+            int rotQuarter = (mode == 2 ? 1 : 0) + Mathf.RoundToInt(manualYawDeg / 90f);
+            bool alongSlope = (rotQuarter & 1) != 0;
+            Vector3 candFwd = alongSlope ? bestAxis : bestRidgeAxis;
+            outRot = Quaternion.LookRotation(candFwd, bestNormal);
+
+            // Mevcut ayni duzlemdeki cati kalasi izgara hizasini yakala
+            int seedIdx = -1;
+            float bestSeedDist = 3.2f;
+            for (int m = 0; m < _pieceCount; m++)
+            {
+                if (_pieceRemoved[m] != 0 || _pieces[m].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[m].Kind != RigidTimberPieceKind.RoofSheathing) continue;
+                Quaternion mRot = ToUnityQuat(_pieces[m].Rotation);
+                if (Quaternion.Angle(mRot, outRot) > 5.0f) continue;
+                Vector3 mPos = ToUnityVec3(_pieces[m].Position);
+                if (Mathf.Abs(Vector3.Dot(mPos - bestPlaneOrigin, bestNormal)) > 0.16f) continue;
+                float d = Vector3.Distance(mPos, bestHitPt);
+                if (d < bestSeedDist)
+                {
+                    bestSeedDist = d;
+                    seedIdx = m;
+                }
+            }
+
+            if (seedIdx >= 0)
+            {
+                Vector3 seedPos = ToUnityVec3(_pieces[seedIdx].Position);
+                Quaternion seedRot = ToUnityQuat(_pieces[seedIdx].Rotation);
+                Vector3 sRight = seedRot * Vector3.right;
+                Vector3 sFwd = seedRot * Vector3.forward;
+                float stepU = boardSize.x + 0.002f;
+                float stepV = boardSize.z + 0.002f;
+                float u = Mathf.Round(Vector3.Dot(bestHitPt - seedPos, sRight) / stepU) * stepU;
+                float v = Mathf.Round(Vector3.Dot(bestHitPt - seedPos, sFwd) / stepV) * stepV;
+                outPos = seedPos + sRight * u + sFwd * v;
+                outRot = seedRot;
+            }
+            else
+            {
+                float stepSlope = (alongSlope ? boardSize.z : boardSize.x) + 0.002f;
+                float stepLat = (alongSlope ? boardSize.x : boardSize.z) + 0.002f;
+                float sOff = Mathf.Round(Vector3.Dot(bestHitPt - bestPlaneOrigin, bestAxis) / stepSlope) * stepSlope;
+                float lOff = Mathf.Round(Vector3.Dot(bestHitPt - bestPlaneOrigin, bestRidgeAxis) / 0.25f) * 0.25f;
+                if (Mathf.Abs(lOff) < 0.20f) lOff = 0f;
+                outPos = bestPlaneOrigin + bestAxis * sOff + bestRidgeAxis * (alongSlope ? Mathf.Round(lOff / stepLat) * stepLat : lOff);
+            }
+
+            if (CountSupportingRaftersUnderPlank(outPos, outRot, boardSize) <= 0)
+            {
+                return false;
+            }
+
+            float pitchDeg = Mathf.Asin(Mathf.Clamp(bestAxis.y, 0f, 1f)) * Mathf.Rad2Deg;
+            outHint = isThatchRoof
+                ? $"🌿 Eğimli Çatı Saz Demeti ({pitchDeg:0}° eğime düz | [R] 90° | [Sol Tık] Ört)"
+                : $"🪵 Tekil Çatı Kalası ({pitchDeg:0}° merteklere düz | {boardSize.z:F2}m | [R] 90° | [Sol Tık] Çak)";
+            return true;
+        }
+
+        private int CountSupportingRaftersUnderPlank(Vector3 plankPos, Quaternion plankRot, Vector3 boardSize)
+        {
+            int count = 0;
+            Quaternion invRot = Quaternion.Inverse(plankRot);
+            float halfW = boardSize.x * 0.5f + 0.14f;
+            float halfL = boardSize.z * 0.5f + 0.14f;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[i].Kind != RigidTimberPieceKind.Rafter || _pieceHalfExtents[i].x > 0.35f) continue;
+
+                Vector3 rCenter = ToUnityVec3(_pieces[i].Position);
+                Vector3 rAxis = (ToUnityQuat(_pieces[i].Rotation) * Vector3.up).normalized;
+                float halfSpan = _pieces[i].LengthM * 0.5f + 0.20f;
+                Vector3 closest = rCenter + rAxis * Mathf.Clamp(Vector3.Dot(plankPos - rCenter, rAxis), -halfSpan, halfSpan);
+                Vector3 loc = invRot * (closest - plankPos);
+                if (Mathf.Abs(loc.x) <= halfW && Mathf.Abs(loc.y) <= 0.36f && Mathf.Abs(loc.z) <= halfL)
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private bool TrySnapOntoHorizontalBeamDeck(
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            Vector3 targetPos,
+            Vector3 boardSize,
+            int mode,
+            float manualYawDeg,
+            bool isThatchRoof,
+            out int outBeamIdx,
+            out Vector3 outPos,
+            out Quaternion outRot,
+            out string outHint)
+        {
+            outBeamIdx = -1;
+            outPos = Vector3.zero;
+            outRot = Quaternion.identity;
+            outHint = string.Empty;
+
+            if (Mathf.Abs(rayDir.y) < 0.06f) return false;
+
+            float bestScore = float.MaxValue;
+            Vector3 bestAxis = Vector3.right;
+            float bestPlaneY = 0f;
+            Vector3 bestHitPt = targetPos;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (!IsValidBeamOrTopWallLogSupport(i, acceptRidgeBeam: false)) continue;
+                Vector3 bAxis = (ToUnityQuat(_pieces[i].Rotation) * Vector3.up).normalized;
+                if (Mathf.Abs(bAxis.y) >= 0.25f) continue;
+                bAxis.y = 0f;
+                if (bAxis.sqrMagnitude < 1e-4f) bAxis = Vector3.right;
+                bAxis.Normalize();
+
+                Vector3 bCenter = ToUnityVec3(_pieces[i].Position);
+                float topY = bCenter.y + _pieces[i].DiameterM * 0.5f + boardSize.y * 0.5f + 0.002f;
+                float tHit = (topY - rayOrigin.y) / rayDir.y;
+                if (tHit < 0.25f || tHit > 8.5f) continue;
+
+                Vector3 hitPt = rayOrigin + rayDir * tHit;
+                float along = Vector3.Dot(hitPt - bCenter, bAxis);
+                if (Mathf.Abs(along) > _pieces[i].LengthM * 0.5f + 0.55f) continue;
+
+                Vector3 bPerp = new Vector3(-bAxis.z, 0f, bAxis.x);
+                float perpDist = Mathf.Abs(Vector3.Dot(hitPt - bCenter, bPerp));
+                if (perpDist > boardSize.z * 0.5f + 0.45f) continue;
+
+                float score = tHit + perpDist * 0.25f;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    outBeamIdx = i;
+                    bestAxis = bAxis;
+                    bestPlaneY = topY;
+                    bestHitPt = hitPt;
+                }
+            }
+
+            if (outBeamIdx < 0) return false;
+
+            int rotQuarter = (mode == 2 ? 1 : 0) + Mathf.RoundToInt(manualYawDeg / 90f);
+            bool alongBeam = (rotQuarter & 1) != 0;
+            Vector3 acrossDir = new Vector3(-bestAxis.z, 0f, bestAxis.x);
+            Vector3 candFwd = alongBeam ? bestAxis : acrossDir;
+            outRot = Quaternion.LookRotation(candFwd, Vector3.up);
+
+            int seedIdx = -1;
+            float bestSeedDist = 3.2f;
+            for (int m = 0; m < _pieceCount; m++)
+            {
+                if (_pieceRemoved[m] != 0 || _pieces[m].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[m].Kind != RigidTimberPieceKind.Plank) continue;
+                Quaternion mRot = ToUnityQuat(_pieces[m].Rotation);
+                if (Quaternion.Angle(mRot, outRot) > 5.0f) continue;
+                Vector3 mPos = ToUnityVec3(_pieces[m].Position);
+                if (Mathf.Abs(mPos.y - bestPlaneY) > 0.14f) continue;
+                float d = Vector3.Distance(mPos, bestHitPt);
+                if (d < bestSeedDist)
+                {
+                    bestSeedDist = d;
+                    seedIdx = m;
+                }
+            }
+
+            if (seedIdx >= 0)
+            {
+                Vector3 seedPos = ToUnityVec3(_pieces[seedIdx].Position);
+                Quaternion seedRot = ToUnityQuat(_pieces[seedIdx].Rotation);
+                Vector3 sRight = seedRot * Vector3.right;
+                Vector3 sFwd = seedRot * Vector3.forward;
+                float stepU = boardSize.x + 0.002f;
+                float stepV = boardSize.z + 0.002f;
+                float u = Mathf.Round(Vector3.Dot(bestHitPt - seedPos, sRight) / stepU) * stepU;
+                float v = Mathf.Round(Vector3.Dot(bestHitPt - seedPos, sFwd) / stepV) * stepV;
+                outPos = seedPos + sRight * u + sFwd * v;
+                outRot = seedRot;
+            }
+            else
+            {
+                Vector3 beamPos = ToUnityVec3(_pieces[outBeamIdx].Position);
+                float uStep = boardSize.x + 0.002f;
+                Vector3 bRight = outRot * Vector3.right;
+                float u = Mathf.Round(Vector3.Dot(bestHitPt - beamPos, bRight) / uStep) * uStep;
+                float v = Mathf.Round(Vector3.Dot(bestHitPt - beamPos, candFwd) / 0.25f) * 0.25f;
+                outPos = new Vector3(beamPos.x, bestPlaneY, beamPos.z) + bRight * u + candFwd * v;
+            }
+
+            outHint = isThatchRoof
+                ? "🌿 Tekil Saz Demeti (Kiriş Üstü | [R] 90° | [Sol Tık] Ört)"
+                : $"🪵 Tekil Döşeme Kalası ({boardSize.x * 100f:0}cm × {boardSize.z:F2}m | [R] 90° | [Sol Tık] Çak)";
+            return true;
+        }
+
+        private bool TrySnapOntoWallFace(
+            int hitIdx,
+            Vector3 rayOrigin,
+            Vector3 targetPos,
+            Vector3 boardSize,
+            int mode,
+            float manualYawDeg,
+            bool isThatchRoof,
+            out Vector3 outPos,
+            out Quaternion outRot,
+            out string outHint)
+        {
+            Vector3 cPos = ToUnityVec3(_pieces[hitIdx].Position);
+            Vector3 axis = (ToUnityQuat(_pieces[hitIdx].Rotation) * Vector3.up).normalized;
+            float halfLen = _pieces[hitIdx].LengthM * 0.5f;
+            Vector3 closest = cPos + axis * Mathf.Clamp(Vector3.Dot(targetPos - cPos, axis), -halfLen, halfLen);
+
+            Vector3 horizToCam = new Vector3(rayOrigin.x - closest.x, 0f, rayOrigin.z - closest.z);
+            Vector3 wallNormal = horizToCam.sqrMagnitude > 1e-4f ? horizToCam.normalized : Vector3.forward;
+            Vector3 horizAlongWall = Vector3.Cross(Vector3.up, wallNormal).normalized;
+
+            float radius = Mathf.Max(0.10f, _pieces[hitIdx].DiameterM * 0.5f);
+            float snapY = Mathf.Round(targetPos.y / (boardSize.x + 0.002f)) * (boardSize.x + 0.002f);
+            outPos = new Vector3(closest.x, snapY, closest.z) + wallNormal * (radius + boardSize.y * 0.5f + 0.002f);
+
+            int rotQuarter = (mode == 2 ? 1 : 0) + Mathf.RoundToInt(manualYawDeg / 90f);
+            bool verticalPlank = (rotQuarter & 1) != 0;
+            outRot = verticalPlank
+                ? Quaternion.LookRotation(Vector3.up, wallNormal)
+                : Quaternion.LookRotation(horizAlongWall, wallNormal);
+
+            outHint = isThatchRoof
+                ? "🌿 Duvara Yaslı Saz Demeti | [R] Dik/Yatay | [Sol Tık] Koy"
+                : (verticalPlank
+                    ? "🪵 Dikey Duvar Tahtası | [R] Yatay/Dikey | [Sol Tık] Çak"
+                    : "🪵 Yatay Duvar Kaplama Kalası | [R] Yatay/Dikey | [Sol Tık] Çak");
+            return true;
+        }
+
+        private bool TrySolveFreeOrGroundSinglePlank(
+            Vector3 targetPos,
+            Vector3 boardSize,
+            int mode,
+            float manualYawDeg,
+            float manualTiltDeg,
+            bool isThatchRoof,
+            out int outTouchPieceIdx,
+            out bool outOnGround,
+            out Vector3 outPos,
+            out Quaternion outRot,
+            out RigidTimberPieceKind outKind,
+            out string outHint)
+        {
+            outTouchPieceIdx = -1;
+            outOnGround = false;
+
+            float extraYaw = mode == 2 ? 90f : 0f;
+            outRot = Quaternion.Euler(manualTiltDeg, manualYawDeg + extraYaw, 0f);
+            outKind = Mathf.Abs(manualTiltDeg) >= 12f ? RigidTimberPieceKind.Rafter : RigidTimberPieceKind.Plank;
+
+            Vector3 r = outRot * Vector3.right;
+            Vector3 u = outRot * Vector3.up;
+            Vector3 f = outRot * Vector3.forward;
+            float halfExtentWorldY =
+                Mathf.Abs(r.y) * (boardSize.x * 0.5f) +
+                Mathf.Abs(u.y) * (boardSize.y * 0.5f) +
+                Mathf.Abs(f.y) * (boardSize.z * 0.5f);
+
+            bool hasGround = TryResolveSupportingSurfaceY(targetPos.x, targetPos.z, targetPos.y + 0.85f, out float groundSurfY) &&
+                             Mathf.Abs(targetPos.y - groundSurfY) <= 0.55f;
+
+            float bestTouchDist = 0.50f;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                Vector3 cp = ToUnityVec3(_pieces[i].Position);
+                Vector3 he = _pieceHalfExtents[i];
+                float maxSpan = Mathf.Max(_pieces[i].LengthM * 0.5f, he.magnitude) + 0.55f;
+                if (Vector3.Distance(cp, targetPos) > maxSpan) continue;
+
+                Vector3 loc = Quaternion.Inverse(ToUnityQuat(_pieces[i].Rotation)) * (targetPos - cp);
+                Vector3 clamped = new Vector3(Mathf.Clamp(loc.x, -he.x, he.x), Mathf.Clamp(loc.y, -he.y, he.y), Mathf.Clamp(loc.z, -he.z, he.z));
+                float surfDist = Vector3.Distance(loc, clamped);
+                if (surfDist < bestTouchDist)
+                {
+                    bestTouchDist = surfDist;
+                    outTouchPieceIdx = i;
+                }
+            }
+
+            if (!hasGround && outTouchPieceIdx < 0)
+            {
+                outPos = targetPos + Vector3.up * halfExtentWorldY;
+                outHint = "❌ Havada duramaz! Merteğe, kirişe, başka bir tahtaya veya zemine yasla ([Shift+R] Eğim).";
+                return false;
+            }
+
+            if (hasGround)
+            {
+                outOnGround = true;
+                outPos = new Vector3(targetPos.x, groundSurfY + halfExtentWorldY + 0.005f, targetPos.z);
+
+                // Duz zemindeki komsu tekil kalaslarla hafif kenar hizalamasi
+                if (Mathf.Abs(manualTiltDeg) < 5f)
+                {
+                    int nearGroundPlank = -1;
+                    float bestGD = 0.42f;
+                    for (int g = 0; g < _pieceCount; g++)
+                    {
+                        if (_pieceRemoved[g] != 0 || _pieces[g].State != RigidTimberState.StaticAnchored) continue;
+                        if (_pieces[g].Kind != RigidTimberPieceKind.Plank || _pieceHalfExtents[g].x > 0.40f) continue;
+                        Vector3 gp = ToUnityVec3(_pieces[g].Position);
+                        if (Mathf.Abs(gp.y - outPos.y) > 0.14f) continue;
+                        Quaternion gRot = ToUnityQuat(_pieces[g].Rotation);
+                        if (Quaternion.Angle(gRot, outRot) > 8f) continue;
+                        Vector3 gRight = gRot * Vector3.right;
+                        float sideGap = Mathf.Abs(Vector3.Dot(outPos - gp, gRight)) - (_pieceHalfExtents[g].x + boardSize.x * 0.5f);
+                        float fwdOff = Mathf.Abs(Vector3.Dot(outPos - gp, gRot * Vector3.forward));
+                        if (Mathf.Abs(sideGap) < bestGD && fwdOff < boardSize.z * 0.65f)
+                        {
+                            bestGD = Mathf.Abs(sideGap);
+                            nearGroundPlank = g;
+                        }
+                    }
+                    if (nearGroundPlank >= 0)
+                    {
+                        Vector3 gp = ToUnityVec3(_pieces[nearGroundPlank].Position);
+                        Quaternion gRot = ToUnityQuat(_pieces[nearGroundPlank].Rotation);
+                        Vector3 gRight = gRot * Vector3.right;
+                        float sign = Vector3.Dot(outPos - gp, gRight) >= 0f ? 1f : -1f;
+                        outRot = gRot;
+                        outPos = gp + gRight * (sign * (_pieceHalfExtents[nearGroundPlank].x + boardSize.x * 0.5f + 0.002f));
+                        outTouchPieceIdx = nearGroundPlank;
+                    }
+                }
+            }
+            else
+            {
+                outPos = targetPos + Vector3.up * halfExtentWorldY;
+            }
+
+            outHint = isThatchRoof
+                ? $"🌿 Tekil Saz Demeti ({boardSize.x:F2}×{boardSize.z:F2}m | Eğim:{manualTiltDeg:0}°) | [R] Çevir | [Sol Tık] Koy"
+                : $"🪵 Tekil Kalas ({boardSize.x * 100f:0}×{boardSize.y * 100f:0}cm, Boy:{boardSize.z:F2}m | Eğim:{manualTiltDeg:0}°) | [R] Çevir | [Shift+R] Eğim | [Sol Tık] Çak";
+            return true;
+        }
+
+        private bool HasSinglePlankOverlapNear(Vector3 pos, Quaternion rot, Vector3 boardSize, RigidTimberPieceKind kind)
+        {
+            Quaternion invRot = Quaternion.Inverse(rot);
+            float halfX = boardSize.x * 0.5f;
+            float halfY = boardSize.y * 0.5f;
+            float halfZ = boardSize.z * 0.5f;
+
+            for (int m = 0; m < _pieceCount; m++)
+            {
+                if (_pieceRemoved[m] != 0 || _pieces[m].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[m].Kind != kind && _pieces[m].Kind != RigidTimberPieceKind.Plank && _pieces[m].Kind != RigidTimberPieceKind.RoofSheathing) continue;
+                if (Quaternion.Angle(ToUnityQuat(_pieces[m].Rotation), rot) > 18f) continue;
+
+                Vector3 loc = invRot * (ToUnityVec3(_pieces[m].Position) - pos);
+                Vector3 he = _pieceHalfExtents[m];
+                if (Mathf.Abs(loc.x) < (he.x + halfX - 0.045f) &&
+                    Mathf.Abs(loc.y) < (he.y + halfY - 0.015f) &&
+                    Mathf.Abs(loc.z) < (he.z + halfZ - 0.045f))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private int BondSinglePlankToNearbySupports(int newIdx, Vector3 pos, Quaternion rot, Vector3 boardSize, int primarySupportIdx)
+        {
+            int bonds = 0;
+            Quaternion invRot = Quaternion.Inverse(rot);
+            float halfX = boardSize.x * 0.5f + 0.16f;
+            float halfY = boardSize.y * 0.5f + 0.24f;
+            float halfZ = boardSize.z * 0.5f + 0.16f;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (i == newIdx || _pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                RigidTimberPieceKind k = _pieces[i].Kind;
+                if (k is not (RigidTimberPieceKind.Rafter or RigidTimberPieceKind.Beam or RigidTimberPieceKind.RidgeBeam
+                    or RigidTimberPieceKind.TieBeam or RigidTimberPieceKind.Post or RigidTimberPieceKind.Log
+                    or RigidTimberPieceKind.Plank or RigidTimberPieceKind.RoofSheathing))
+                {
+                    continue;
+                }
+
+                Vector3 p = ToUnityVec3(_pieces[i].Position);
+                Vector3 closest = p;
+                if (k is RigidTimberPieceKind.Rafter or RigidTimberPieceKind.Beam or RigidTimberPieceKind.RidgeBeam
+                    or RigidTimberPieceKind.TieBeam or RigidTimberPieceKind.Post or RigidTimberPieceKind.Log)
+                {
+                    Vector3 axis = (ToUnityQuat(_pieces[i].Rotation) * Vector3.up).normalized;
+                    float halfL = _pieces[i].LengthM * 0.5f + 0.15f;
+                    closest = p + axis * Mathf.Clamp(Vector3.Dot(pos - p, axis), -halfL, halfL);
+                }
+
+                Vector3 loc = invRot * (closest - pos);
+                float extra = _pieces[i].DiameterM > 0.05f ? _pieces[i].DiameterM * 0.5f : _pieceHalfExtents[i].magnitude * 0.35f;
+                if (Mathf.Abs(loc.x) <= halfX + extra &&
+                    Mathf.Abs(loc.y) <= halfY + extra &&
+                    Mathf.Abs(loc.z) <= halfZ + extra)
+                {
+                    AddBondInternal(i, newIdx, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(closest));
+                    bonds++;
+                    if (bonds >= 4) break;
+                }
+            }
+
+            if (bonds == 0 && primarySupportIdx >= 0 && primarySupportIdx != newIdx && _pieceRemoved[primarySupportIdx] == 0)
+            {
+                AddBondInternal(primarySupportIdx, newIdx, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(pos));
+                bonds = 1;
+            }
+            return bonds;
         }
 
         private bool FindBestStandingPostPairNearPoint(
@@ -3039,7 +3371,7 @@ namespace Stratocraft.Character
                 Vector3 d = p - playerPos;
                 float distXZ = new Vector2(d.x, d.z).magnitude;
 
-                if ((_pieces[i].Kind == RigidTimberPieceKind.Plank || _pieces[i].Kind == RigidTimberPieceKind.Rafter) &&
+                if ((_pieces[i].Kind == RigidTimberPieceKind.Plank || _pieces[i].Kind == RigidTimberPieceKind.Rafter || _pieces[i].Kind == RigidTimberPieceKind.RoofSheathing) &&
                     d.y >= 1.2f && d.y <= 11.5f && distXZ <= 4.5f)
                 {
                     hasRoofOverhead = true;
@@ -4473,10 +4805,10 @@ namespace Stratocraft.Character
                 if (_pieceRemoved[i] != 0) continue;
                 ref readonly RigidStructurePiece p = ref _pieces[i];
                 if (p.State != RigidTimberState.StaticAnchored) continue;
-                if (p.Kind != RigidTimberPieceKind.Plank && p.Kind != RigidTimberPieceKind.Rafter) continue;
+                if (p.Kind != RigidTimberPieceKind.Plank && p.Kind != RigidTimberPieceKind.Rafter && p.Kind != RigidTimberPieceKind.RoofSheathing) continue;
 
-                // Yalnizca genis doseme / cati plakalari (merdiven basamaklari ve yuvarlak mertekler haric!)
-                if (p.HalfExtents.X < 0.45f || p.HalfExtents.Z < 0.45f || p.HalfExtents.Y > 0.25f) continue;
+                // Yalnizca doseme / cati plakalari (merdiven basamaklari ve yuvarlak mertekler haric!)
+                if ((p.HalfExtents.X < 0.30f && p.HalfExtents.Z < 0.30f) || p.HalfExtents.Y > 0.25f) continue;
 
                 Vector3 slabPos = ToUnityVec3(p.Position);
                 Quaternion slabRot = ToUnityQuat(p.Rotation);
@@ -4602,8 +4934,8 @@ namespace Stratocraft.Character
             {
                 if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
                 ref readonly RigidStructurePiece p = ref _pieces[i];
-                bool isFlatSlab = (p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.Rafter) &&
-                                  p.HalfExtents.X > 0.45f && p.HalfExtents.Z > 0.45f && p.HalfExtents.Y <= 0.25f;
+                bool isFlatSlab = (p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.Rafter || p.Kind == RigidTimberPieceKind.RoofSheathing) &&
+                                  (p.HalfExtents.X > 0.30f || p.HalfExtents.Z > 0.30f) && p.HalfExtents.Y <= 0.25f;
                 if (ignoreFlatDecksAndRoof && isFlatSlab) continue;
 
                 // Y ekseni kontrolu
@@ -4645,6 +4977,7 @@ namespace Stratocraft.Character
             return false;
         }
 
+
         /// <summary>
         /// Somine hava girisi veya baca agzi cikisinin gercek ahsap/kalas parcalarla kapanip kapanmadigini olcer (0 B GC).
         /// </summary>
@@ -4677,6 +5010,7 @@ namespace Stratocraft.Character
             }
             return false;
         }
+
 
         public void OnTerrainVoxelChanged(int wx, int wy, int wz, Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
@@ -4907,6 +5241,7 @@ namespace Stratocraft.Character
             _wallPlasterStage[idx] = 0;
             _wallPlasterCure01[idx] = 0f;
             _interiorRoleFlags[idx] = 0;
+            _plankStripCount[idx] = 1;
             _pieceMaterialIds[idx] = materialId;
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
             float r = diameterM * 0.5f;
@@ -4943,6 +5278,7 @@ namespace Stratocraft.Character
             _wallPlasterStage[idx] = 0;
             _wallPlasterCure01[idx] = 0f;
             _interiorRoleFlags[idx] = 0;
+            _plankStripCount[idx] = 1;
             _pieceMaterialIds[idx] = materialId;
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
             _pieceHalfExtents[idx] = fullSize * 0.5f;
@@ -5050,6 +5386,74 @@ namespace Stratocraft.Character
             return go;
         }
 
+        public bool TryApplyAtticStrawOrEaveGutterAimed(
+            Vector3 playerPos,
+            Vector3 aimOrigin,
+            Vector3 aimForward,
+            bool isGutter,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            Vector3 fwd = aimForward.sqrMagnitude > 0.001f ? aimForward.normalized : Vector3.forward;
+            int bestIdx = -1;
+            float bestDist = 5.5f;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                Vector3 p = ToUnityVec3(_pieces[i].Position);
+                if ((p - playerPos).sqrMagnitude > 6.2f * 6.2f) continue;
+
+                if (isGutter)
+                {
+                    if (_pieces[i].Kind != RigidTimberPieceKind.RoofSheathing && _pieces[i].Kind != RigidTimberPieceKind.Rafter && _pieces[i].Kind != RigidTimberPieceKind.Beam) continue;
+                    if ((_interiorRoleFlags[i] & 4) != 0) continue;
+                }
+                else
+                {
+                    if (_pieces[i].Kind != RigidTimberPieceKind.Plank || p.y < playerPos.y + 1.15f) continue;
+                    if ((_interiorRoleFlags[i] & 1) != 0) continue;
+                }
+
+                if (TryRaycastPieceObb(i, aimOrigin, fwd, bestDist, out float hitDist))
+                {
+                    bestDist = hitDist;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx < 0) return false;
+            if (isGutter)
+            {
+                _interiorRoleFlags[bestIdx] |= 4;
+                if (_pieceVisuals[bestIdx] != null)
+                {
+                    var mf = _pieceVisuals[bestIdx]!.GetComponent<MeshFilter>();
+                    if (mf != null)
+                    {
+                        RebuildBoxStripVisual(bestIdx);
+                        Vector3 he = _pieceHalfExtents[bestIdx];
+                        _meshScratch.Clear();
+                        if (mf.sharedMesh != null)
+                        {
+                            // Oyma U-oluk eave altına görsel oluk cizimi ekle
+                            EmitBox(_meshScratch, new Vector3(-he.x, -he.y, -he.z), new Vector3(he.x, he.y, he.z), _pieceMaterialIds[bestIdx]);
+                            EmitBox(_meshScratch, new Vector3(-he.x, -he.y - 0.14f, -he.z - 0.10f), new Vector3(he.x, -he.y - 0.02f, -he.z + 0.10f), MaterialIdCatalog.WoodPlank);
+                            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"TimberGutter_{_pieces[bestIdx].PieceId}");
+                        }
+                    }
+                }
+                feedback = "🌧️ Çatı saçağına OYMA AHŞAP YAĞMUR OLUĞU takıldı! Altındaki Yağmur Fıçısı yağmurda 3× hızlı dolar.";
+            }
+            else
+            {
+                _interiorRoleFlags[bestIdx] |= 1;
+                RebuildBoxStripVisual(bestIdx);
+                feedback = "🌾 Tavan döşemesine ÇATI ARASI SAMAN YALITIMI serildi! Oda ısı kaybı azaldı.";
+            }
+            return true;
+        }
+
         public void RebuildPieceMeshVisual(int idx)
         {
             if ((uint)idx >= (uint)_pieceCount || _pieceRemoved[idx] != 0 || _pieceVisuals[idx] == null) return;
@@ -5109,6 +5513,195 @@ namespace Stratocraft.Character
             }
         }
 
+        public void ClassifyRainBarrelRoofContext(
+            Vector3 barrelPos,
+            out bool hasGutter,
+            out bool underEaveDrip,
+            out bool blockedUnderRoof)
+        {
+            hasGutter = false;
+            underEaveDrip = false;
+            blockedUnderRoof = false;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                Vector3 p = ToUnityVec3(_pieces[i].Position);
+                if ((_interiorRoleFlags[i] & 4) != 0)
+                {
+                    float dx = p.x - barrelPos.x;
+                    float dz = p.z - barrelPos.z;
+                    if (dx * dx + dz * dz <= 2.2f * 2.2f && p.y >= barrelPos.y + 0.5f)
+                    {
+                        hasGutter = true;
+                        return;
+                    }
+                }
+            }
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[i].Kind != RigidTimberPieceKind.Rafter && _pieces[i].Kind != RigidTimberPieceKind.RoofSheathing && _pieces[i].Kind != RigidTimberPieceKind.Plank) continue;
+                Vector3 p = ToUnityVec3(_pieces[i].Position);
+                if (p.y <= barrelPos.y + 0.5f) continue;
+
+                Quaternion invR = Quaternion.Inverse(ToUnityQuat(_pieces[i].Rotation));
+                Vector3 local = invR * (barrelPos - p);
+                Vector3 he = _pieceHalfExtents[i];
+                if (Mathf.Abs(local.x) <= he.x + 0.25f && Mathf.Abs(local.z) <= he.z + 0.25f)
+                {
+                    bool nearEdge = Mathf.Abs(local.x) >= he.x - 0.55f || Mathf.Abs(local.z) >= he.z - 0.55f;
+                    if (nearEdge)
+                        underEaveDrip = true;
+                    else
+                        blockedUnderRoof = true;
+                }
+            }
+            if (underEaveDrip) blockedUnderRoof = false;
+        }
+
+        public bool TryApplyInteriorWallPlasterAimed(
+            Vector3 playerPos,
+            Vector3 aimOrigin,
+            Vector3 aimForward,
+            float maxDist,
+            bool hasTrowel,
+            byte targetStage,
+            out int affectedCount,
+            out string feedback)
+        {
+            affectedCount = 0;
+            feedback = string.Empty;
+            float maxDistSq = maxDist * maxDist;
+            Vector3 fwd = aimForward.sqrMagnitude > 0.001f ? aimForward.normalized : Vector3.forward;
+
+            // 1) Kameranin baktigi duvar kutugunu sec (arkadaki veya yan duvara asla sicramasin)
+            int anchorIdx = -1;
+            float bestRayDist = 6.0f;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[i].Kind != RigidTimberPieceKind.Log || _gablePieceRole[i] != 0) continue;
+                if (_pieces[i].LengthM < 0.70f) continue;
+                Vector3 axis = ToUnityQuat(_pieces[i].Rotation) * Vector3.up;
+                if (Mathf.Abs(axis.y) >= 0.35f) continue;
+
+                Vector3 p = ToUnityVec3(_pieces[i].Position);
+                if ((p - playerPos).sqrMagnitude > maxDistSq) continue;
+
+                if (TryRaycastPieceObb(i, aimOrigin, fwd, bestRayDist, out float hitDist) &&
+                    hitDist <= 5.5f && hitDist < bestRayDist)
+                {
+                    bestRayDist = hitDist;
+                    anchorIdx = i;
+                }
+            }
+
+            if (anchorIdx < 0)
+            {
+                // Yakin baktigi yonde ray denk gelmediyse bakis konisi icindeki en yakin duvar kutugu
+                float bestDotScore = float.MaxValue;
+                for (int i = 0; i < _pieceCount; i++)
+                {
+                    if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                    if (_pieces[i].Kind != RigidTimberPieceKind.Log || _gablePieceRole[i] != 0) continue;
+                    if (_pieces[i].LengthM < 0.70f) continue;
+                    Vector3 axis = ToUnityQuat(_pieces[i].Rotation) * Vector3.up;
+                    if (Mathf.Abs(axis.y) >= 0.35f) continue;
+
+                    Vector3 toPiece = ToUnityVec3(_pieces[i].Position) - aimOrigin;
+                    float dist = toPiece.magnitude;
+                    if (dist > 5.0f || dist < 0.1f) continue;
+                    float dot = Vector3.Dot(toPiece / dist, fwd);
+                    if (dot >= 0.55f)
+                    {
+                        float score = dist * (1.35f - dot);
+                        if (score < bestDotScore)
+                        {
+                            bestDotScore = score;
+                            anchorIdx = i;
+                        }
+                    }
+                }
+            }
+
+            if (anchorIdx < 0) return false;
+
+            Vector3 anchorPos = ToUnityVec3(_pieces[anchorIdx].Position);
+            Vector3 anchorAxis = (ToUnityQuat(_pieces[anchorIdx].Rotation) * Vector3.up);
+            anchorAxis.y = 0f;
+            if (anchorAxis.sqrMagnitude < 1e-4f) anchorAxis = Vector3.right;
+            anchorAxis.Normalize();
+            Vector3 anchorWallNormal = new Vector3(-anchorAxis.z, 0f, anchorAxis.x);
+
+            int maxBatch = hasTrowel ? 6 : 2;
+            bool sawWetBlockingLime = false;
+
+            for (int pass = 0; pass < 2 && affectedCount < maxBatch; pass++)
+            {
+                for (int i = 0; i < _pieceCount && affectedCount < maxBatch; i++)
+                {
+                    int idx = (pass == 0) ? anchorIdx : i;
+                    if (pass == 1 && idx == anchorIdx) continue;
+                    if (_pieceRemoved[idx] != 0 || _pieces[idx].State != RigidTimberState.StaticAnchored) continue;
+                    if (_pieces[idx].Kind != RigidTimberPieceKind.Log || _gablePieceRole[idx] != 0) continue;
+                    if (_pieces[idx].LengthM < 0.70f) continue;
+
+                    Vector3 axis = ToUnityQuat(_pieces[idx].Rotation) * Vector3.up;
+                    if (Mathf.Abs(axis.y) >= 0.35f) continue;
+                    axis.y = 0f;
+                    if (axis.sqrMagnitude < 1e-4f) continue;
+                    axis.Normalize();
+
+                    if (Mathf.Abs(Vector3.Dot(axis, anchorAxis)) < 0.90f) continue;
+                    Vector3 p = ToUnityVec3(_pieces[idx].Position);
+                    Vector3 delta = p - anchorPos;
+                    if (Mathf.Abs(Vector3.Dot(delta, anchorWallNormal)) > 0.55f) continue;
+                    if (Mathf.Abs(Vector3.Dot(delta, anchorAxis)) > 2.20f) continue;
+                    if (Mathf.Abs(delta.y) > 2.20f) continue;
+
+                    byte cur = _wallPlasterStage[idx];
+                    if (targetStage == (byte)WallPlasterStage.ClayStrawPlasterWet)
+                    {
+                        if (cur >= (byte)WallPlasterStage.ClayStrawPlasterWet) continue;
+                        _wallPlasterStage[idx] = (byte)WallPlasterStage.ClayStrawPlasterWet;
+                        _wallPlasterCure01[idx] = 0f;
+                        RebuildPieceMeshVisual(idx);
+                        affectedCount++;
+                    }
+                    else if (targetStage == (byte)WallPlasterStage.LimeWashedPlaster)
+                    {
+                        if (cur == (byte)WallPlasterStage.ClayStrawPlasterWet)
+                        {
+                            sawWetBlockingLime = true;
+                            continue;
+                        }
+                        if (cur != (byte)WallPlasterStage.ClayStrawPlasterCured) continue;
+                        _wallPlasterStage[idx] = (byte)WallPlasterStage.LimeWashedPlaster;
+                        _wallPlasterCure01[idx] = 1f;
+                        RebuildPieceMeshVisual(idx);
+                        affectedCount++;
+                    }
+                    if (pass == 0) break;
+                }
+            }
+
+            if (affectedCount == 0)
+            {
+                if (sawWetBlockingLime)
+                {
+                    feedback = "🧱 Bu duvardaki kil sıva henüz YAŞ! Badana vurmak için kurumasını bekle (Şömine yanıyorsa 3× hızlı kurur).";
+                    return true;
+                }
+                return false;
+            }
+            feedback = targetStage == (byte)WallPlasterStage.LimeWashedPlaster
+                ? $"🪣 Baktığın duvardaki {affectedCount} kütüğe KİREÇ BADANA vuruldu! Oda ışığı yansıtır ve nem geçirmez."
+                : $"🧱 Baktığın duvardaki {affectedCount} kütüğe{(hasTrowel ? " (Mala ile)" : "")} ISLAK SAMANLI KİL SIVA sürüldü! Şömine yanarsa 3× hızlı kurur.";
+            return true;
+        }
+
         public bool TryApplyInteriorWallPlasterNear(
             Vector3 playerPos,
             float maxDist,
@@ -5142,7 +5735,7 @@ namespace Stratocraft.Character
                 }
                 else if (targetStage == (byte)WallPlasterStage.LimeWashedPlaster)
                 {
-                    if (cur is not ((byte)WallPlasterStage.ClayStrawPlasterWet or (byte)WallPlasterStage.ClayStrawPlasterCured)) continue;
+                    if (cur != (byte)WallPlasterStage.ClayStrawPlasterCured) continue;
                     _wallPlasterStage[i] = (byte)WallPlasterStage.LimeWashedPlaster;
                     _wallPlasterCure01[i] = 1f;
                     RebuildPieceMeshVisual(i);
@@ -5210,14 +5803,61 @@ namespace Stratocraft.Character
             }
         }
 
-        private GameObject BuildBoxVisual(uint id, RigidTimberPieceKind kind, SysVec3 pos, SysQuat rot, Vector3 half, byte matId, Material? sharedVoxelMat)
+        private void RebuildBoxStripVisual(int idx)
+        {
+            if ((uint)idx >= (uint)_pieceCount || _pieceRemoved[idx] != 0 || _pieceVisuals[idx] == null) return;
+            var mf = _pieceVisuals[idx]!.GetComponent<MeshFilter>();
+            if (mf == null) return;
+            _pieceVisuals[idx]!.transform.position = ToUnityVec3(_pieces[idx].Position);
+            _pieceVisuals[idx]!.transform.rotation = ToUnityQuat(_pieces[idx].Rotation);
+            _meshScratch.Clear();
+            Vector3 he = _pieceHalfExtents[idx];
+            byte matId = _pieceMaterialIds[idx] != 0 ? _pieceMaterialIds[idx] : MaterialIdCatalog.WoodPlank;
+            int strips = Math.Clamp((int)_plankStripCount[idx], 1, 8);
+            if (strips <= 1)
+            {
+                EmitBox(_meshScratch, -he, he, matId);
+            }
+            else
+            {
+                float fullW = he.x * 2f;
+                float singleW = fullW / strips;
+                for (int s = 0; s < strips; s++)
+                {
+                    float x0 = -he.x + s * singleW + 0.004f;
+                    float x1 = -he.x + (s + 1) * singleW - 0.004f;
+                    EmitBox(_meshScratch, new Vector3(x0, -he.y, -he.z), new Vector3(x1, he.y, he.z), matId);
+                }
+            }
+            if ((_interiorRoleFlags[idx] & 1) != 0)
+            {
+                EmitBox(_meshScratch, new Vector3(-he.x + 0.04f, he.y, -he.z + 0.04f), new Vector3(he.x - 0.04f, he.y + 0.14f, he.z - 0.04f), MaterialIdCatalog.ThatchTile);
+            }
+            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"TimberBox_{_pieces[idx].PieceId}");
+        }
+
+        private GameObject BuildBoxVisual(uint id, RigidTimberPieceKind kind, SysVec3 pos, SysQuat rot, Vector3 half, byte matId, Material? sharedVoxelMat, int stripCount = 1)
         {
             GameObject go = new GameObject($"RigidTimber_{kind}_{id}");
             go.transform.position = ToUnityVec3(pos);
             go.transform.rotation = ToUnityQuat(rot);
 
             _meshScratch.Clear();
-            EmitBox(_meshScratch, -half, half, matId);
+            if (stripCount <= 1)
+            {
+                EmitBox(_meshScratch, -half, half, matId);
+            }
+            else
+            {
+                float fullW = half.x * 2f;
+                float singleW = fullW / stripCount;
+                for (int s = 0; s < stripCount; s++)
+                {
+                    float x0 = -half.x + s * singleW + 0.004f;
+                    float x1 = -half.x + (s + 1) * singleW - 0.004f;
+                    EmitBox(_meshScratch, new Vector3(x0, -half.y, -half.z), new Vector3(x1, half.y, half.z), matId);
+                }
+            }
 
             Mesh mesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"TimberBox_{id}");
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
@@ -5397,6 +6037,7 @@ namespace Stratocraft.Character
             }
             return false;
         }
+
 
         private bool HasAnyBeveledOrPanelGableNear(in GableTriangleFrame gable)
         {
@@ -5742,40 +6383,12 @@ namespace Stratocraft.Character
                 _meshScratch);
         }
 
-        private int AddBoardAndBattenGablePanelInternal(in GableTriangleFrame gable, Material? sharedVoxelMat)
+        private int AddBoardAndBattenGablePanelInternal(in GableTriangleFrame gable, Material? sharedVoxelMat, int buildStripsLimit = 10)
         {
             float effRise = gable.RidgeRiseM + 0.24f;
             Vector3 centerPos = gable.BaseCenter + Vector3.up * (effRise * 0.45f);
             Quaternion qGable = Quaternion.LookRotation(gable.UDir, Vector3.up);
-            float yOff = -(effRise * 0.45f);
-
-            _meshScratch.Clear();
-            const int totalStrips = 10;
-            for (int s = 0; s < totalStrips; s++)
-            {
-                if (!GableRoofClosureMath.ComputeVerticalBoardStripBounds(gable.HalfSpanM, effRise, s, totalStrips, out float cU, out float w, out _))
-                    continue;
-                float u0 = cU - w * 0.5f + 0.004f;
-                float u1 = cU + w * 0.5f - 0.004f;
-                float h0 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u0) / Mathf.Max(0.25f, gable.HalfSpanM));
-                float h1 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u1) / Mathf.Max(0.25f, gable.HalfSpanM));
-                EmitVerticalSlantedStripPrism(_meshScratch, 0.055f, yOff, h0, h1, u0, u1, MaterialIdCatalog.WoodPlank);
-            }
-
-            // Dusey Bindirme Citalari (Battens)
-            float stepW = (2f * gable.HalfSpanM) / totalStrips;
-            for (int k = 1; k < totalStrips; k++)
-            {
-                float seamU = -gable.HalfSpanM + k * stepW;
-                float u0 = seamU - 0.030f;
-                float u1 = seamU + 0.030f;
-                float h0 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u0) / Mathf.Max(0.25f, gable.HalfSpanM));
-                float h1 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u1) / Mathf.Max(0.25f, gable.HalfSpanM));
-                EmitVerticalSlantedStripPrism(_meshScratch, 0.082f, yOff, h0, h1, u0, u1, MaterialIdCatalog.OakWood);
-            }
-
-            // Alt etek cerceve tahtasi
-            EmitBeveledTrapezoidPrism(_meshScratch, 0.092f, 0.06f, -gable.HalfSpanM, gable.HalfSpanM, -gable.HalfSpanM + 0.05f, gable.HalfSpanM - 0.05f, MaterialIdCatalog.OakWood, 0, yOffset: yOff + 0.06f);
+            BuildBoardAndBattenGableMeshTris(in gable, buildStripsLimit, _meshScratch);
 
             int idx = AddCustomMeshPieceInternal(
                 RigidTimberPieceKind.Plank,
@@ -5794,6 +6407,47 @@ namespace Stratocraft.Character
             if (gable.BackCornerPostIdx >= 0) AddBondInternal(gable.BackCornerPostIdx, idx, TimberJoineryKind.Pegged, 0.22f, ToSysVec3(gable.BaseCenter));
             if (gable.RidgeBeamIdx >= 0) AddBondInternal(gable.RidgeBeamIdx, idx, TimberJoineryKind.Pegged, 0.22f, ToSysVec3(centerPos));
             return idx;
+        }
+
+        private void RebuildBoardAndBattenGablePanelMesh(int idx, in GableTriangleFrame gable, int buildStripsLimit)
+        {
+            if ((uint)idx >= (uint)_pieceCount || _pieceRemoved[idx] != 0 || _pieceVisuals[idx] == null) return;
+            var mf = _pieceVisuals[idx]!.GetComponent<MeshFilter>();
+            if (mf == null) return;
+            BuildBoardAndBattenGableMeshTris(in gable, buildStripsLimit, _meshScratch);
+            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"GableBB_{_pieces[idx].PieceId}");
+        }
+
+        private static void BuildBoardAndBattenGableMeshTris(in GableTriangleFrame gable, int buildStripsLimit, List<FacetedVoxelTriangle> dst)
+        {
+            float effRise = gable.RidgeRiseM + 0.24f;
+            float yOff = -(effRise * 0.45f);
+            dst.Clear();
+            const int totalStrips = 10;
+            int limit = Mathf.Clamp(buildStripsLimit, 1, totalStrips);
+            for (int s = 0; s < limit; s++)
+            {
+                if (!GableRoofClosureMath.ComputeVerticalBoardStripBounds(gable.HalfSpanM, effRise, s, totalStrips, out float cU, out float w, out _))
+                    continue;
+                float u0 = cU - w * 0.5f + 0.004f;
+                float u1 = cU + w * 0.5f - 0.004f;
+                float h0 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u0) / Mathf.Max(0.25f, gable.HalfSpanM));
+                float h1 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u1) / Mathf.Max(0.25f, gable.HalfSpanM));
+                EmitVerticalSlantedStripPrism(dst, 0.055f, yOff, h0, h1, u0, u1, MaterialIdCatalog.WoodPlank);
+            }
+
+            float stepW = (2f * gable.HalfSpanM) / totalStrips;
+            for (int k = 1; k < limit; k++)
+            {
+                float seamU = -gable.HalfSpanM + k * stepW;
+                float u0 = seamU - 0.030f;
+                float u1 = seamU + 0.030f;
+                float h0 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u0) / Mathf.Max(0.25f, gable.HalfSpanM));
+                float h1 = effRise * Mathf.Max(0f, 1f - Mathf.Abs(u1) / Mathf.Max(0.25f, gable.HalfSpanM));
+                EmitVerticalSlantedStripPrism(dst, 0.082f, yOff, h0, h1, u0, u1, MaterialIdCatalog.OakWood);
+            }
+
+            EmitBeveledTrapezoidPrism(dst, 0.092f, 0.06f, -gable.HalfSpanM, gable.HalfSpanM, -gable.HalfSpanM + 0.05f, gable.HalfSpanM - 0.05f, MaterialIdCatalog.OakWood, 0, yOffset: yOff + 0.06f);
         }
 
         private static void EmitVerticalSlantedStripPrism(
@@ -5897,6 +6551,7 @@ namespace Stratocraft.Character
             }
             return false;
         }
+
 
         public bool TryApplyClayDaubToGableNear(
             Vector3 playerPos,
@@ -7038,6 +7693,7 @@ namespace Stratocraft.Character
             return false;
         }
 
+
         public bool TryExecuteAxeCarpentryAction(
             AxeCarpentryToolMode mode,
             int manualSectorOffset,
@@ -7322,6 +7978,7 @@ namespace Stratocraft.Character
 
             return false;
         }
+
 
         /// <summary>
         /// Faz M2: Kamera nisangahi (<= 3.15m) uzerinden dikili direge 3B Dikey Oluk, Yan Kiris Zivanasi,
@@ -7730,14 +8387,15 @@ namespace Stratocraft.Character
                 if (bpKind == BlueprintPieceKind.RidgeOrTieBeam &&
                     p.Kind != RigidTimberPieceKind.RidgeBeam && p.Kind != RigidTimberPieceKind.TieBeam && p.Kind != RigidTimberPieceKind.Beam) continue;
                 if (bpKind == BlueprintPieceKind.FloorDeck && p.Kind != RigidTimberPieceKind.Plank) continue;
-                if (bpKind == BlueprintPieceKind.RoofSlope && p.Kind != RigidTimberPieceKind.Rafter) continue;
+                if (bpKind == BlueprintPieceKind.RoofSlope &&
+                    p.Kind != RigidTimberPieceKind.Rafter && p.Kind != RigidTimberPieceKind.RoofSheathing) continue;
 
                 Vector3 pos = ToUnityVec3(p.Position);
                 Quaternion rot = ToUnityQuat(p.Rotation);
                 Vector3 local = Quaternion.Inverse(rot) * (blueprintCenter - pos);
 
-                bool isSlab = (p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.Rafter) &&
-                              p.HalfExtents.X > 0.35f && p.HalfExtents.Z > 0.35f;
+                bool isSlab = (p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.RoofSheathing || p.Kind == RigidTimberPieceKind.Rafter) &&
+                              p.HalfExtents.X > 0.08f && p.HalfExtents.Z > 0.08f;
                 if (isSlab)
                 {
                     float dx = Mathf.Max(0f, Mathf.Abs(local.x) - p.HalfExtents.X);
@@ -7757,6 +8415,358 @@ namespace Stratocraft.Character
                 }
             }
             return false;
+        }
+
+
+        public void WriteBinaryState(System.IO.BinaryWriter bw)
+        {
+            if (bw == null) return;
+            static void WVec(System.IO.BinaryWriter w, SysVec3 v) { w.Write(v.X); w.Write(v.Y); w.Write(v.Z); }
+            static void WQuat(System.IO.BinaryWriter w, SysQuat q) { w.Write(q.X); w.Write(q.Y); w.Write(q.Z); w.Write(q.W); }
+
+            bw.Write(_nextPieceId);
+            bw.Write(_nextBondId);
+            bw.Write(_nextIslandId);
+
+            int activePieces = 0;
+            for (int i = 0; i < _pieceCount; i++)
+                if (_pieceRemoved[i] == 0) activePieces++;
+            bw.Write(activePieces);
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0) continue;
+                ref readonly RigidStructurePiece p = ref _pieces[i];
+                bw.Write(p.PieceId);
+                bw.Write(p.SplitParentId);
+                bw.Write(p.IslandId);
+                bw.Write((byte)p.State);
+                bw.Write((byte)p.Kind);
+                bw.Write((byte)p.Species);
+                bw.Write((byte)p.NotchFlags);
+                bw.Write(p.Flags);
+                bw.Write(p.LengthM);
+                bw.Write(p.DiameterM);
+                bw.Write(p.MassKg);
+                bw.Write(p.InvMass);
+                WVec(bw, p.Position);
+                WQuat(bw, p.Rotation);
+                WVec(bw, p.LinearVelocity);
+                WVec(bw, p.AngularVelocity);
+                WVec(bw, p.InvInertiaLocal);
+                WVec(bw, p.HalfExtents);
+                bw.Write(p.PlasticTiltRad);
+                bw.Write(p.VisualSagMeters);
+                bw.Write(p.Damage01);
+                bw.Write(p.SleepTimerSec);
+
+                ref readonly SoilEmbedProfile sp = ref _soilProfiles[i];
+                bw.Write(sp.PieceId);
+                bw.Write(sp.EmbedDepthM);
+                bw.Write(sp.DirDepthPosX);
+                bw.Write(sp.DirDepthNegX);
+                bw.Write(sp.DirDepthPosZ);
+                bw.Write(sp.DirDepthNegZ);
+                bw.Write(sp.DirSoilMatPosX);
+                bw.Write(sp.DirSoilMatNegX);
+                bw.Write(sp.DirSoilMatPosZ);
+                bw.Write(sp.DirSoilMatNegZ);
+                bw.Write(sp.CompactionFactor);
+                bw.Write(sp.HasStoneCollar);
+                bw.Write((byte)sp.LastDecision);
+                bw.Write(sp.PivotDepthZr);
+                bw.Write(sp.ResistMomentPosX);
+                bw.Write(sp.ResistMomentNegX);
+                bw.Write(sp.ResistMomentPosZ);
+                bw.Write(sp.ResistMomentNegZ);
+                bw.Write(sp.RotStiffnessPosX);
+                bw.Write(sp.RotStiffnessNegX);
+                bw.Write(sp.RotStiffnessPosZ);
+                bw.Write(sp.RotStiffnessNegZ);
+                bw.Write(sp.AsymmetricPushX);
+                bw.Write(sp.AsymmetricPushZ);
+                bw.Write(sp.LastDriveMomentNm);
+                bw.Write(sp.LastEffectiveResistMomentNm);
+                bw.Write(sp.LastWoodYieldMomentNm);
+                bw.Write(sp.LastTiltAngleRad);
+                bw.Write(sp.OverturnDirX);
+                bw.Write(sp.OverturnDirZ);
+
+                ref readonly PieceCarpentryProfile cp = ref _carpentryProfiles[i];
+                bw.Write(cp.GrooveSectorMask);
+                bw.Write(cp.PendingSector);
+                bw.Write(cp.PendingHits);
+                bw.Write(cp.PendingActionKind);
+                bw.Write(cp.EndSaddleNotchMask);
+                bw.Write(cp.TenonEndMask);
+                bw.Write(cp.ChinkedSeamMask);
+                bw.Write(cp.TopSaddleAxisMask);
+                bw.Write(cp.SideMortiseCount);
+                for (int m = 0; m < 8; m++)
+                {
+                    bw.Write(cp.GetMortiseLocalY(m));
+                    bw.Write(cp.GetMortiseSector(m));
+                }
+
+                bw.Write(_pieceMaterialIds[i]);
+                bw.Write(_gablePieceRole[i]);
+                bw.Write(_gableWattleState[i]);
+                bw.Write(_wallPlasterStage[i]);
+                bw.Write(_wallPlasterCure01[i]);
+                bw.Write(_interiorRoleFlags[i]);
+                bw.Write(_plankStripCount[i]);
+
+                // Kalkan duvar/kirik ucgen gibi ozel meshler varsa ham geometriyi de sakla
+                Mesh? customMesh = _gablePieceRole[i] != 0 && _pieceVisuals[i] != null
+                    ? _pieceVisuals[i]!.GetComponent<MeshFilter>()?.sharedMesh
+                    : null;
+                if (customMesh != null && customMesh.vertexCount > 0)
+                {
+                    bw.Write((byte)1);
+                    Vector3[] verts = customMesh.vertices;
+                    Vector3[] norms = customMesh.normals;
+                    Color32[] cols = customMesh.colors32;
+                    int[] tris = customMesh.triangles;
+                    bw.Write(verts.Length);
+                    for (int vi = 0; vi < verts.Length; vi++)
+                    {
+                        bw.Write(verts[vi].x); bw.Write(verts[vi].y); bw.Write(verts[vi].z);
+                        Vector3 n = vi < norms.Length ? norms[vi] : Vector3.up;
+                        bw.Write(n.x); bw.Write(n.y); bw.Write(n.z);
+                        Color32 c = vi < cols.Length ? cols[vi] : new Color32(255, 255, 255, 255);
+                        bw.Write(c.r); bw.Write(c.g); bw.Write(c.b); bw.Write(c.a);
+                    }
+                    bw.Write(tris.Length);
+                    for (int ti = 0; ti < tris.Length; ti++) bw.Write(tris[ti]);
+                }
+                else
+                {
+                    bw.Write((byte)0);
+                }
+            }
+
+            int activeBonds = 0;
+            for (int b = 0; b < _bondCount; b++)
+                if (_bonds[b].IsActive != 0) activeBonds++;
+            bw.Write(activeBonds);
+
+            for (int b = 0; b < _bondCount; b++)
+            {
+                if (_bonds[b].IsActive == 0) continue;
+                ref readonly CornerBond4Interface cb = ref _bonds[b];
+                bw.Write(cb.BondId);
+                bw.Write(cb.PieceA);
+                bw.Write(cb.PieceB);
+                bw.Write((byte)cb.Joinery);
+                bw.Write(cb.CornerBrokenMask);
+                bw.Write(cb.IsActive);
+                bw.Write(cb.ContactAreaM2);
+                bw.Write(cb.ComplianceMPerN);
+                bw.Write(cb.LastStressRatio01);
+                WVec(bw, cb.LocalA0); WVec(bw, cb.LocalA1); WVec(bw, cb.LocalA2); WVec(bw, cb.LocalA3);
+                WVec(bw, cb.LocalB0); WVec(bw, cb.LocalB1); WVec(bw, cb.LocalB2); WVec(bw, cb.LocalB3);
+                bw.Write(cb.LambdaN0); bw.Write(cb.LambdaN1); bw.Write(cb.LambdaN2); bw.Write(cb.LambdaN3);
+                bw.Write(cb.LambdaT0); bw.Write(cb.LambdaT1); bw.Write(cb.LambdaT2); bw.Write(cb.LambdaT3);
+            }
+        }
+
+        public void ReadBinaryState(System.IO.BinaryReader br, Material? sharedVoxelMat)
+        {
+            if (br == null) return;
+            static SysVec3 RVec(System.IO.BinaryReader r) => new SysVec3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            static SysQuat RQuat(System.IO.BinaryReader r) => new SysQuat(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+
+            DisposeAll();
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            Material? useMat = sharedVoxelMat != null ? sharedVoxelMat : _lastSharedVoxelMat;
+
+            _nextPieceId = br.ReadUInt32();
+            _nextBondId = br.ReadUInt32();
+            _nextIslandId = br.ReadInt32();
+
+            int count = Math.Clamp(br.ReadInt32(), 0, 4096);
+            EnsurePieceCapacity(count);
+            _pieceCount = count;
+
+            for (int i = 0; i < count; i++)
+            {
+                var p = new RigidStructurePiece
+                {
+                    PieceId = br.ReadUInt32(),
+                    SplitParentId = br.ReadUInt32(),
+                    IslandId = br.ReadInt32(),
+                    State = (RigidTimberState)br.ReadByte(),
+                    Kind = (RigidTimberPieceKind)br.ReadByte(),
+                    Species = (TimberWoodSpecies)br.ReadByte(),
+                    NotchFlags = (TimberJoineryKind)br.ReadByte(),
+                    Flags = br.ReadByte(),
+                    LengthM = br.ReadSingle(),
+                    DiameterM = br.ReadSingle(),
+                    MassKg = br.ReadSingle(),
+                    InvMass = br.ReadSingle(),
+                    Position = RVec(br),
+                    Rotation = RQuat(br),
+                    LinearVelocity = RVec(br),
+                    AngularVelocity = RVec(br),
+                    InvInertiaLocal = RVec(br),
+                    HalfExtents = RVec(br),
+                    PlasticTiltRad = br.ReadSingle(),
+                    VisualSagMeters = br.ReadSingle(),
+                    Damage01 = br.ReadSingle(),
+                    SleepTimerSec = br.ReadSingle()
+                };
+                _pieces[i] = p;
+
+                var sp = new SoilEmbedProfile
+                {
+                    PieceId = br.ReadUInt32(),
+                    EmbedDepthM = br.ReadSingle(),
+                    DirDepthPosX = br.ReadSingle(),
+                    DirDepthNegX = br.ReadSingle(),
+                    DirDepthPosZ = br.ReadSingle(),
+                    DirDepthNegZ = br.ReadSingle(),
+                    DirSoilMatPosX = br.ReadByte(),
+                    DirSoilMatNegX = br.ReadByte(),
+                    DirSoilMatPosZ = br.ReadByte(),
+                    DirSoilMatNegZ = br.ReadByte(),
+                    CompactionFactor = br.ReadSingle(),
+                    HasStoneCollar = br.ReadByte(),
+                    LastDecision = (SoilEmbedDecision)br.ReadByte(),
+                    PivotDepthZr = br.ReadSingle(),
+                    ResistMomentPosX = br.ReadSingle(),
+                    ResistMomentNegX = br.ReadSingle(),
+                    ResistMomentPosZ = br.ReadSingle(),
+                    ResistMomentNegZ = br.ReadSingle(),
+                    RotStiffnessPosX = br.ReadSingle(),
+                    RotStiffnessNegX = br.ReadSingle(),
+                    RotStiffnessPosZ = br.ReadSingle(),
+                    RotStiffnessNegZ = br.ReadSingle(),
+                    AsymmetricPushX = br.ReadSingle(),
+                    AsymmetricPushZ = br.ReadSingle(),
+                    LastDriveMomentNm = br.ReadSingle(),
+                    LastEffectiveResistMomentNm = br.ReadSingle(),
+                    LastWoodYieldMomentNm = br.ReadSingle(),
+                    LastTiltAngleRad = br.ReadSingle(),
+                    OverturnDirX = br.ReadSingle(),
+                    OverturnDirZ = br.ReadSingle()
+                };
+                _soilProfiles[i] = sp;
+
+                var cp = new PieceCarpentryProfile
+                {
+                    GrooveSectorMask = br.ReadByte(),
+                    PendingSector = br.ReadByte(),
+                    PendingHits = br.ReadByte(),
+                    PendingActionKind = br.ReadByte(),
+                    EndSaddleNotchMask = br.ReadByte(),
+                    TenonEndMask = br.ReadByte(),
+                    ChinkedSeamMask = br.ReadByte(),
+                    TopSaddleAxisMask = br.ReadByte(),
+                    SideMortiseCount = 0
+                };
+                byte savedMortiseCount = br.ReadByte();
+                for (int m = 0; m < 8; m++)
+                {
+                    float my = br.ReadSingle();
+                    byte ms = br.ReadByte();
+                    if (m < savedMortiseCount) cp.AddOrUpdateMortise(ms, my);
+                }
+                _carpentryProfiles[i] = cp;
+
+                byte matId = br.ReadByte();
+                byte gableRole = br.ReadByte();
+                byte gableWattle = br.ReadByte();
+                byte plasterStage = br.ReadByte();
+                float plasterCure = br.ReadSingle();
+                byte roleFlags = br.ReadByte();
+                byte stripCount = br.ReadByte();
+
+                _pieceMaterialIds[i] = matId;
+                _gablePieceRole[i] = gableRole;
+                _gableWattleState[i] = gableWattle;
+                _wallPlasterStage[i] = plasterStage;
+                _wallPlasterCure01[i] = plasterCure;
+                _interiorRoleFlags[i] = roleFlags;
+                _plankStripCount[i] = stripCount == 0 ? (byte)1 : stripCount;
+                _pieceRemoved[i] = 0;
+                _pieceHalfExtents[i] = ToUnityVec3(p.HalfExtents);
+
+                byte hasCustomMesh = br.ReadByte();
+                if (hasCustomMesh != 0)
+                {
+                    int vCount = Math.Clamp(br.ReadInt32(), 0, 65535);
+                    var verts = new Vector3[vCount];
+                    var norms = new Vector3[vCount];
+                    var cols = new Color32[vCount];
+                    for (int vi = 0; vi < vCount; vi++)
+                    {
+                        verts[vi] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                        norms[vi] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                        cols[vi] = new Color32(br.ReadByte(), br.ReadByte(), br.ReadByte(), br.ReadByte());
+                    }
+                    int tCount = Math.Clamp(br.ReadInt32(), 0, 196605);
+                    var tris = new int[tCount];
+                    for (int ti = 0; ti < tCount; ti++) tris[ti] = br.ReadInt32();
+
+                    GameObject go = new GameObject($"RigidTimber_{p.Kind}_{p.PieceId}");
+                    go.transform.position = ToUnityVec3(p.Position);
+                    go.transform.rotation = ToUnityQuat(p.Rotation);
+                    Mesh mesh = new Mesh { name = $"TimberGable_{p.PieceId}" };
+                    mesh.SetVertices(verts);
+                    mesh.SetNormals(norms);
+                    mesh.SetColors(cols);
+                    mesh.SetIndices(tris, MeshTopology.Triangles, 0, calculateBounds: true);
+                    go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                    MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                    if (useMat != null) mr.sharedMaterial = useMat;
+                    _pieceVisuals[i] = go;
+                }
+                else
+                {
+                    bool isBoxPiece = p.Kind == RigidTimberPieceKind.Plank
+                        || p.Kind == RigidTimberPieceKind.RoofSheathing
+                        || MathF.Abs(p.HalfExtents.X - p.HalfExtents.Z) > 0.025f;
+                    if (isBoxPiece)
+                    {
+                        _pieceVisuals[i] = BuildBoxVisual(
+                            p.PieceId, p.Kind, p.Position, p.Rotation, _pieceHalfExtents[i], matId, useMat, _plankStripCount[i]);
+                    }
+                    else
+                    {
+                        _pieceVisuals[i] = BuildCylinderVisual(in p, matId, useMat);
+                    }
+                    if (cp.GrooveSectorMask != 0 || cp.SideMortiseCount != 0 || cp.TenonEndMask != 0 ||
+                        cp.EndSaddleNotchMask != 0 || cp.TopSaddleAxisMask != 0 || cp.ChinkedSeamMask != 0 ||
+                        plasterStage != 0)
+                    {
+                        RebuildPieceMeshVisual(i);
+                    }
+                }
+            }
+
+            int bCount = Math.Clamp(br.ReadInt32(), 0, 16384);
+            EnsureBondCapacity(bCount);
+            _bondCount = bCount;
+            for (int b = 0; b < bCount; b++)
+            {
+                _bonds[b] = new CornerBond4Interface
+                {
+                    BondId = br.ReadUInt32(),
+                    PieceA = br.ReadUInt32(),
+                    PieceB = br.ReadUInt32(),
+                    Joinery = (TimberJoineryKind)br.ReadByte(),
+                    CornerBrokenMask = br.ReadByte(),
+                    IsActive = br.ReadByte(),
+                    ContactAreaM2 = br.ReadSingle(),
+                    ComplianceMPerN = br.ReadSingle(),
+                    LastStressRatio01 = br.ReadSingle(),
+                    LocalA0 = RVec(br), LocalA1 = RVec(br), LocalA2 = RVec(br), LocalA3 = RVec(br),
+                    LocalB0 = RVec(br), LocalB1 = RVec(br), LocalB2 = RVec(br), LocalB3 = RVec(br),
+                    LambdaN0 = br.ReadSingle(), LambdaN1 = br.ReadSingle(), LambdaN2 = br.ReadSingle(), LambdaN3 = br.ReadSingle(),
+                    LambdaT0 = br.ReadSingle(), LambdaT1 = br.ReadSingle(), LambdaT2 = br.ReadSingle(), LambdaT3 = br.ReadSingle()
+                };
+            }
+            _needsStaticReeval = false;
         }
 
         private static SysVec3 ToSysVec3(Vector3 v) => new SysVec3(v.x, v.y, v.z);

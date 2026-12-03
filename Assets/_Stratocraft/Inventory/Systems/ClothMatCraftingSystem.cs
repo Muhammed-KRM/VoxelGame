@@ -31,7 +31,8 @@ namespace Stratocraft.Inventory.Systems
         PrimitiveStoneAdze = 22,
         WoodenPlasterTrowel = 23,
         WoodenSplittingWedges = 24,
-        PrimitiveMortarTroughKit = 25
+        PrimitiveMortarTroughKit = 25,
+        FrameHandSaw = 26
     }
 
     public struct ClothCenterInputItem
@@ -66,6 +67,7 @@ namespace Stratocraft.Inventory.Systems
         public int ConsumeWroughtIronBar;
         public int ConsumeRoughStone;
         public int ConsumeFlintStone;
+        public int ConsumeWoodPlank;
         public int OutputCount;
     }
 
@@ -79,7 +81,7 @@ namespace Stratocraft.Inventory.Systems
         public static ClothCenterCraftEvaluation EvaluateCenterPile(ReadOnlySpan<ClothCenterInputItem> centerItems)
         {
             int pickHead = 0, axeHead = 0, hamHead = 0, knifeHead = 0;
-            int sticks = 0, firewood = 0, fibers = 0, leaves = 0, hides = 0, clay = 0, sand = 0, wroughtBars = 0, roughStones = 0, flints = 0, otherCount = 0;
+            int sticks = 0, firewood = 0, fibers = 0, leaves = 0, hides = 0, clay = 0, sand = 0, wroughtBars = 0, roughStones = 0, flints = 0, planks = 0, otherCount = 0;
 
             PhysicalItemShapeDna headDna = PhysicalItemShapeDna.CreateNatural(0x51A70C22u, 100);
             bool capturedHeadDna = false;
@@ -138,6 +140,9 @@ namespace Stratocraft.Inventory.Systems
                     case PhysicalItemArchetype.FlintStone:
                         flints += it.Count;
                         break;
+                    case PhysicalItemArchetype.TimberPlankBoard:
+                        planks += it.Count;
+                        break;
                     default:
                         otherCount += it.Count;
                         break;
@@ -146,7 +151,7 @@ namespace Stratocraft.Inventory.Systems
 
             int totalHeads = pickHead + axeHead + hamHead + knifeHead;
             if (totalHeads == 0 && sticks == 0 && firewood == 0 && fibers == 0 && leaves == 0 &&
-                hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && otherCount == 0)
+                hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && planks == 0 && otherCount == 0)
             {
                 return new ClothCenterCraftEvaluation
                 {
@@ -596,8 +601,34 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
+            // 10B) Cerceve El Testeresi (Tier 1 ToolHandSaw): 1x WroughtIronBar + 1x TimberPlankBoard + 1x PlantFiber (IronPickaxe ile %0 cakisma!)
+            if (planks > 0 && totalHeads == 0 && clay == 0 && sand == 0 && leaves == 0 && hides == 0 && roughStones == 0 && flints == 0 && sticks == 0 && firewood == 0)
+            {
+                if (wroughtBars >= 1 && planks >= 1 && fibers >= 1)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.FrameHandSaw,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x4A5D5A31u, 100),
+                        OutputDisplayName = "Çerçeve El Testeresi (Tier 1)",
+                        HintOrActionMessage = "🪚 HAZIR: Çerçeve El Testeresi — [İple Bağla / R] ile üret! (Bıçkı Sehpasında 4× ince kalas biçer)",
+                        IsReadyToBind = true,
+                        ConsumeWroughtIronBar = 1,
+                        ConsumeWoodPlank = 1,
+                        ConsumePlantFiber = 1,
+                        OutputCount = 1
+                    };
+                }
+                return new ClothCenterCraftEvaluation
+                {
+                    Output = ClothCenterCraftOutput.None,
+                    IsReadyToBind = false,
+                    HintOrActionMessage = "💭 Çerçeve El Testeresi için: 1× Dövme Demir Lama + 1× Kalas/Tahta + 1× Bitki Lifi gerekir"
+                };
+            }
+
             // 11..14) T2 Dovme Demir Aletler & Silah (WroughtIronBar + Dal/Odun + Bitki Lifi)
-            if (wroughtBars > 0 && totalHeads == 0 && clay == 0 && sand == 0 && leaves == 0 && hides == 0 && roughStones == 0)
+            if (wroughtBars > 0 && totalHeads == 0 && clay == 0 && sand == 0 && leaves == 0 && hides == 0 && roughStones == 0 && planks == 0)
             {
                 bool hasHandle = sticks >= 1 || firewood >= 1;
                 if (wroughtBars >= 3 && hasHandle && fibers >= 1)

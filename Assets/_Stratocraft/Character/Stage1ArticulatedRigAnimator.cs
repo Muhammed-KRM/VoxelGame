@@ -1090,6 +1090,10 @@ namespace Stratocraft.Character
                 kind == InventoryItemKind.FoodBurntMeat ||
                 kind == InventoryItemKind.FoodWildBerries;
 
+            bool isPlankOrBoard =
+                kind == InventoryItemKind.TimberPlank ||
+                kind == InventoryItemKind.ThatchBundle;
+
             useOffhandSupport = isTwoHandHeavyContainerOrBlock;
             float act = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(rightAction01));
 
@@ -1168,6 +1172,12 @@ namespace Stratocraft.Character
             {
                 localSocketPosOffset = new Vector3(0.025f, 0.015f, 0.025f);
                 localSocketRotOffset = Quaternion.Euler(0f, 90f, -75f);
+            }
+            else if (isPlankOrBoard)
+            {
+                // Ince uzun kalas/saz: elden one ve yukari dogru tasinir, kolu delmez
+                localSocketPosOffset = new Vector3(0.020f, 0.025f, 0.145f);
+                localSocketRotOffset = Quaternion.Euler(12f, 18f, -24f);
             }
             else
             {
@@ -1480,10 +1490,10 @@ namespace Stratocraft.Character
                                           physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ToolHandSaw ||
                                           physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ToolAdze ||
                                           physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ToolTrowel ||
-                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.WoodenWedgeStake ||
-                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.TimberPlankBoard ||
-                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ThatchRoofBundle;
-                            float maxHandMeters = isLong ? 0.34f : 0.22f;
+                                          physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.WoodenWedgeStake;
+                            bool isBoardLength = physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.TimberPlankBoard ||
+                                                 physArch == Stratocraft.Inventory.Data.PhysicalItemArchetype.ThatchRoofBundle;
+                            float maxHandMeters = isBoardLength ? 0.92f : (isLong ? 0.34f : 0.22f);
                             if (maxDim > maxHandMeters) handScale *= (maxHandMeters / maxDim);
                         }
                         _socketHeldItemGo.transform.localScale = handScale;

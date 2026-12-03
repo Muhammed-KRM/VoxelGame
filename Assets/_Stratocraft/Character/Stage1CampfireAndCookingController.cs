@@ -817,16 +817,27 @@ namespace Stratocraft.Character
                 case CampfirePayloadKind.OreRoast:
                     if (stage == CookingMeatStage.Cooked)
                     {
-                        targetKind = InventoryItemKind.RoastedOreChunk;
-                        targetSubId = subMatId;
-                        collectedMsg =
-                            "🔥 KAVRULMUŞ CEVHER ALINDI! Şimdi düz bir kayaya (veya Örse) [Sağ Tık] ile koyup Taş Çekiçle 3 kez kırarak Cevher Tozuna çevir!";
+                        if (srcKindByte == (byte)InventoryItemKind.LimestoneChunk || subMatId == MaterialIdCatalog.Limestone)
+                        {
+                            targetKind = InventoryItemKind.QuicklimePowder;
+                            targetSubId = 0;
+                            collectedMsg = "🪣 KİREÇTAŞI PİŞİRİLDİ! Sönmemiş Kireç Tozu (QuicklimePowder) elde edildi — Harç Teknesinde suyla söndürün!";
+                        }
+                        else
+                        {
+                            targetKind = InventoryItemKind.RoastedOreChunk;
+                            targetSubId = subMatId;
+                            collectedMsg =
+                                "🔥 KAVRULMUŞ CEVHER ALINDI! Şimdi düz bir kayaya (veya Örse) [Sağ Tık] ile koyup Taş Çekiçle 3 kez kırarak Cevher Tozuna çevir!";
+                        }
                     }
                     else
                     {
-                        targetKind = InventoryItemKind.OreChunk;
+                        targetKind = srcKindByte == (byte)InventoryItemKind.LimestoneChunk || subMatId == MaterialIdCatalog.Limestone
+                            ? InventoryItemKind.LimestoneChunk
+                            : InventoryItemKind.OreChunk;
                         targetSubId = subMatId;
-                        collectedMsg = "🪨 Cevher henüz tam kavrulmadan ateşten geri alındı.";
+                        collectedMsg = "🪨 Parça henüz tam kavrulmadan ateşten geri alındı.";
                     }
                     break;
 
@@ -869,7 +880,7 @@ namespace Stratocraft.Character
                     break;
             }
 
-            if (!holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(targetKind, targetSubId, 1, miningCtrl, outDna))
+            if (!holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(targetKind, targetSubId, targetKind == InventoryItemKind.QuicklimePowder ? 2 : 1, miningCtrl, outDna))
             {
                 miningCtrl.SpawnPhysicalWorldItem(
                     entry.RootGo.transform.position + new Vector3(0f, 0.38f, 0f),
@@ -951,6 +962,8 @@ namespace Stratocraft.Character
                     else if (Input.GetMouseButtonDown(1) &&
                              (activeSlot.Kind == InventoryItemKind.FoodRawMeat ||
                               (activeSlot.Kind == InventoryItemKind.OreChunk && (activeSlot.SubId == MaterialIdCatalog.CopperOre || activeSlot.SubId == MaterialIdCatalog.IronOre)) ||
+                              activeSlot.Kind == InventoryItemKind.LimestoneChunk ||
+                              (activeSlot.Kind == InventoryItemKind.VoxelBlock && activeSlot.SubId == MaterialIdCatalog.Limestone) ||
                               ((activeSlot.Kind == InventoryItemKind.ClayTuyerePipe || activeSlot.Kind == InventoryItemKind.ClayCruciblePot) &&
                                (activeSlot.GetEffectiveShapeDna().Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0) ||
                               activeSlot.Kind == InventoryItemKind.IronBloomSponge ||
@@ -1287,7 +1300,8 @@ namespace Stratocraft.Character
 
             CampfirePayloadKind payloadKind = activeSlot.Kind switch
             {
-                InventoryItemKind.OreChunk => CampfirePayloadKind.OreRoast,
+                InventoryItemKind.OreChunk or InventoryItemKind.LimestoneChunk => CampfirePayloadKind.OreRoast,
+                InventoryItemKind.VoxelBlock when activeSlot.SubId == MaterialIdCatalog.Limestone => CampfirePayloadKind.OreRoast,
                 InventoryItemKind.ClayTuyerePipe or InventoryItemKind.ClayCruciblePot => CampfirePayloadKind.ClayFiring,
                 InventoryItemKind.IronBloomSponge or InventoryItemKind.WroughtIronBar => CampfirePayloadKind.IronReheat,
                 _ => CampfirePayloadKind.Meat
@@ -1295,7 +1309,7 @@ namespace Stratocraft.Character
 
             PhysicalItemShapeDna srcDna = activeSlot.GetEffectiveShapeDna();
             byte srcKindByte = (byte)activeSlot.Kind;
-            byte subId = activeSlot.SubId;
+            byte subId = activeSlot.Kind == InventoryItemKind.LimestoneChunk ? MaterialIdCatalog.Limestone : activeSlot.SubId;
             if (!CampfireSimulationLogic.TryPlacePayload(
                     ref entry.Data, payloadKind, srcKindByte, subId, in srcDna, out int slotIdx))
             {

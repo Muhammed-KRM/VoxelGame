@@ -587,11 +587,11 @@ namespace Stratocraft.Character
             InventoryItemKind.RopeAndPulley => 4,
             InventoryItemKind.ModularScaffoldingKit => 8,
             InventoryItemKind.PulleyCraneKit => 2,
-            InventoryItemKind.DoorKit => 4,
-            InventoryItemKind.WindowKit => 4,
-            InventoryItemKind.StairKit => 4,
-            InventoryItemKind.FireplaceChimneyKit => 4,
-            InventoryItemKind.InteriorFurnitureKit => 4,
+            InventoryItemKind.DoorKit => 2,
+            InventoryItemKind.WindowKit => 2,
+            InventoryItemKind.StairKit => 1,
+            InventoryItemKind.FireplaceChimneyKit => 1,
+            InventoryItemKind.InteriorFurnitureKit => 1,
             InventoryItemKind.WoodenStake => 16,
             InventoryItemKind.WoodenDowelPeg => 24,
             InventoryItemKind.TemporaryWoodBrace => 8,
@@ -1589,6 +1589,7 @@ namespace Stratocraft.Character
                 InventoryItemKind.KnappedPickaxeHead => CraftIngredientToken.KnappedPickaxeHead,
                 InventoryItemKind.KnappedKnifeBlade => CraftIngredientToken.KnappedKnifeBlade,
                 InventoryItemKind.SplitFirewood => CraftIngredientToken.SplitFirewood,
+                InventoryItemKind.RoughStoneChunk when slot.SubId == MaterialIdCatalog.Limestone => CraftIngredientToken.LimestoneChunk,
                 InventoryItemKind.RoughStoneChunk => CraftIngredientToken.RoughStoneChunk,
                 InventoryItemKind.LooseDirtClod => CraftIngredientToken.LooseDirtClod,
                 InventoryItemKind.ClayLump => CraftIngredientToken.ClayLump,
@@ -1991,6 +1992,7 @@ namespace Stratocraft.Character
                 ClothCenterCraftOutput.WoodenPlasterTrowel => new VisualInventorySlot { Kind = InventoryItemKind.ToolTrowel, SubId = 1, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.WoodenSplittingWedges => new VisualInventorySlot { Kind = InventoryItemKind.WoodenStake, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.PrimitiveMortarTroughKit => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 7, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.FrameHandSaw => new VisualInventorySlot { Kind = InventoryItemKind.ToolHandSaw, SubId = 0, Count = 1, Durability01 = 1f },
                 _ => default
             };
             if (!slot.IsEmpty)
@@ -2164,6 +2166,7 @@ namespace Stratocraft.Character
             ConsumeCenterKindCount(InventoryItemKind.WroughtIronBar, ActiveCenterCraftEval.ConsumeWroughtIronBar);
             ConsumeCenterKindCount(InventoryItemKind.RoughStoneChunk, ActiveCenterCraftEval.ConsumeRoughStone);
             ConsumeCenterKindCount(InventoryItemKind.FlintStone, ActiveCenterCraftEval.ConsumeFlintStone);
+            ConsumeCenterKindCount(InventoryItemKind.TimberPlank, ActiveCenterCraftEval.ConsumeWoodPlank);
 
             RefreshCenterCraftEvaluation();
             PushUiCountsToCrystalStorage(miningCtrl);
@@ -4834,15 +4837,15 @@ namespace Stratocraft.Character
                 case InventoryItemKind.FoodRawMeat: DrawRawMeatIcon(tex, false); break;
                 case InventoryItemKind.FoodBurntMeat: DrawRawMeatIcon(tex, true); break;
                 case InventoryItemKind.RawHide: DrawRawHideIcon(tex); break;
-                case InventoryItemKind.CharcoalChunk: DrawRoughStoneIcon(tex, MaterialIdCatalog.Coal); break;
+                case InventoryItemKind.CharcoalChunk: DrawCharcoalChunkIcon(tex); break;
                 case InventoryItemKind.RoastedOreChunk: DrawOreChunkIcon(tex, slot.SubId == 0 ? MaterialIdCatalog.IronOre : slot.SubId); break;
                 case InventoryItemKind.CrushedOrePowder: DrawSoilMoundIcon(tex, new Color(0.54f, 0.28f, 0.20f, 1f), new Color(0.76f, 0.42f, 0.26f, 1f)); break;
                 case InventoryItemKind.ClayTuyerePipe: DrawTuyereIcon(tex); break;
                 case InventoryItemKind.LeatherBellows: DrawBellowsIcon(tex); break;
                 case InventoryItemKind.ClayCruciblePot: DrawCrucibleIcon(tex); break;
                 case InventoryItemKind.IronBloomSponge: DrawBloomSpongeIcon(tex); break;
-                case InventoryItemKind.WroughtIronBar: DrawIngotIcon(tex, 2); break;
-                case InventoryItemKind.SlagShard: DrawRoughStoneIcon(tex, MaterialIdCatalog.Basalt); break;
+                case InventoryItemKind.WroughtIronBar: DrawWroughtIronBarIcon(tex); break;
+                case InventoryItemKind.SlagShard: DrawSlagShardIcon(tex); break;
                 case InventoryItemKind.WoodenWheel: DrawWoodenWheelIcon(tex); break;
                 case InventoryItemKind.ArmorHelmet: DrawHelmetIcon(tex, slot.SubId); break;
                 case InventoryItemKind.ArmorChestplate: DrawChestplateIcon(tex, slot.SubId); break;
@@ -4857,67 +4860,67 @@ namespace Stratocraft.Character
                 case InventoryItemKind.PlaceableCampfire: DrawCampfireIcon(tex); break;
                 case InventoryItemKind.PlaceableStoneKiln: DrawStoneKilnIcon(tex); break;
                 case InventoryItemKind.ResonanceCrystal: DrawResonanceCrystalIcon(tex, slot.SubId); break;
-                case InventoryItemKind.WindmillSailPanel: DrawRawHideIcon(tex); break;
-                case InventoryItemKind.WildGrainBundle: DrawPlantFiberIcon(tex); break;
-                case InventoryItemKind.MilledFlour: DrawSoilMoundIcon(tex, new Color(0.86f, 0.84f, 0.76f, 1f), new Color(0.96f, 0.95f, 0.90f, 1f)); break;
-                case InventoryItemKind.CrushedFluxPowder: DrawSoilMoundIcon(tex, new Color(0.76f, 0.78f, 0.82f, 1f), new Color(0.92f, 0.94f, 0.96f, 1f)); break;
-                case InventoryItemKind.WovenClothTunic: DrawChestplateIcon(tex, 1); break;
-                case InventoryItemKind.OiledLeatherWindbreaker: DrawHelmetIcon(tex, 1); break;
-                case InventoryItemKind.HeavyFurWinterParka: DrawChestplateIcon(tex, 2); break;
-                case InventoryItemKind.FurLinedWinterBoots: DrawGreavesIcon(tex, 1); break;
-                case InventoryItemKind.LogDebarked: DrawFirewoodIcon(tex, MaterialIdCatalog.OakWood); break;
-                case InventoryItemKind.TimberPlank: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.WoodPlank); break;
-                case InventoryItemKind.TimberBeam: DrawFirewoodIcon(tex, MaterialIdCatalog.Ironwood); break;
-                case InventoryItemKind.WattlePanel: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.WattleDaubPanelBlock); break;
-                case InventoryItemKind.AdobeBrick: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.AdobeBrickBlock); break;
-                case InventoryItemKind.ChinkingMossClay: DrawSoilMoundIcon(tex, new Color(0.32f, 0.48f, 0.24f, 1f), new Color(0.56f, 0.44f, 0.30f, 1f)); break;
-                case InventoryItemKind.LimestoneChunk: DrawRoughStoneIcon(tex, MaterialIdCatalog.Limestone); break;
-                case InventoryItemKind.QuicklimePowder: DrawSoilMoundIcon(tex, new Color(0.88f, 0.87f, 0.82f, 1f), new Color(0.97f, 0.96f, 0.92f, 1f)); break;
-                case InventoryItemKind.SlakedLimePaste: DrawSoilMoundIcon(tex, new Color(0.82f, 0.84f, 0.80f, 1f), new Color(0.94f, 0.96f, 0.94f, 1f)); break;
-                case InventoryItemKind.MortarBucket: DrawFluidBucketIcon(tex, 0); break;
-                case InventoryItemKind.AshlarBlock: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.CutAshlarStone); break;
-                case InventoryItemKind.FiredBrick: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.FiredClayBrick); break;
-                case InventoryItemKind.RoofTile: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.RoofClayTile); break;
-                case InventoryItemKind.IronHardware: DrawIngotIcon(tex, 2); break;
-                case InventoryItemKind.GlassPane: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.LeadedGlassPane); break;
-                case InventoryItemKind.ThatchBundle: DrawPlantFiberIcon(tex); break;
-                case InventoryItemKind.WoodShingle: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.TimberShingleRoof); break;
-                case InventoryItemKind.ToolTrowel: DrawChiselIcon(tex); break;
-                case InventoryItemKind.ToolChalkLine: DrawBandageIcon(tex); break;
-                case InventoryItemKind.ToolHandSaw: DrawAxeIcon(tex, false); break;
-                case InventoryItemKind.ToolMasonChisel: DrawChiselIcon(tex); break;
-                case InventoryItemKind.ToolAdze: DrawAxeIcon(tex, false); break;
-                case InventoryItemKind.RopeAndPulley: DrawWoodenWheelIcon(tex); break;
-                case InventoryItemKind.ModularScaffoldingKit: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.WoodPlank); break;
-                case InventoryItemKind.PulleyCraneKit: DrawWoodenWheelIcon(tex); break;
-                case InventoryItemKind.DoorKit: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.ChinkedLogBlock); break;
-                case InventoryItemKind.WindowKit: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.LeadedGlassPane); break;
-                case InventoryItemKind.StairKit: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.StoneBrick); break;
-                case InventoryItemKind.FireplaceChimneyKit: DrawStoneKilnIcon(tex); break;
-                case InventoryItemKind.InteriorFurnitureKit: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.WoodPlank); break;
-                case InventoryItemKind.ToolShovel: DrawPickaxeIcon(tex, slot.SubId == 1); break;
-                case InventoryItemKind.ToolEarthTamper: DrawHammerIcon(tex, false); break;
-                case InventoryItemKind.ToolPlumbAndLevel: DrawChiselIcon(tex); break;
-                case InventoryItemKind.WoodenStake:
-                case InventoryItemKind.WoodenDowelPeg: DrawStickIcon(tex); break;
-                case InventoryItemKind.TemporaryWoodBrace:
-                case InventoryItemKind.GroovedTimberPost: DrawFirewoodIcon(tex, MaterialIdCatalog.GroovedLogTimber); break;
-                case InventoryItemKind.CobMudBall: DrawSoilMoundIcon(tex, new Color(0.68f, 0.50f, 0.34f, 1f), new Color(0.82f, 0.68f, 0.46f, 1f)); break;
-                case InventoryItemKind.RammedEarthMixBucket:
-                case InventoryItemKind.FreshConcreteBucket: DrawFluidBucketIcon(tex, 1); break;
-                case InventoryItemKind.PlywoodSheathingPanel: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.PlywoodOsbPanel); break;
-                case InventoryItemKind.WoodenArchCentering:
-                case InventoryItemKind.SlidingEarthFormwork:
-                case InventoryItemKind.TelescopicShoringProp: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.FormworkTimberBoard); break;
-                case InventoryItemKind.FloorJoistIronStrap:
-                case InventoryItemKind.SteelRebarBundle:
-                case InventoryItemKind.SteelAnchorBoltSet:
-                case InventoryItemKind.SteelGuyWireBrace: DrawIngotIcon(tex, 3); break;
-                case InventoryItemKind.PortlandCementBag: DrawSoilMoundIcon(tex, new Color(0.64f, 0.66f, 0.68f, 1f), new Color(0.82f, 0.84f, 0.85f, 1f)); break;
-                case InventoryItemKind.SteelHBeamColumn: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.StructuralSteelHBeam); break;
-                case InventoryItemKind.SteelXBraceAndDeck: DrawIsometricVoxelCubeIcon(tex, MaterialIdCatalog.CorrugatedSteelDeck); break;
-                case InventoryItemKind.ToolConcreteVibrator:
-                case InventoryItemKind.ToolTorqueWrench: DrawChiselIcon(tex); break;
+                case InventoryItemKind.WindmillSailPanel: DrawWindmillSailIcon(tex); break;
+                case InventoryItemKind.WildGrainBundle: DrawWildGrainIcon(tex); break;
+                case InventoryItemKind.MilledFlour: DrawFlourSackIcon(tex); break;
+                case InventoryItemKind.CrushedFluxPowder: DrawFluxPowderIcon(tex); break;
+                case InventoryItemKind.WovenClothTunic: DrawClothTunicIcon(tex); break;
+                case InventoryItemKind.OiledLeatherWindbreaker: DrawLeatherWindbreakerIcon(tex); break;
+                case InventoryItemKind.HeavyFurWinterParka: DrawFurParkaIcon(tex); break;
+                case InventoryItemKind.FurLinedWinterBoots: DrawFurBootsIcon(tex); break;
+                case InventoryItemKind.LogDebarked: DrawLogDebarkedIcon(tex); break;
+                case InventoryItemKind.TimberPlank: DrawTimberPlankIcon(tex); break;
+                case InventoryItemKind.TimberBeam: DrawTimberBeamIcon(tex); break;
+                case InventoryItemKind.WattlePanel: DrawWattlePanelIcon(tex); break;
+                case InventoryItemKind.AdobeBrick: DrawAdobeBrickIcon(tex); break;
+                case InventoryItemKind.ChinkingMossClay: DrawChinkingMossClayIcon(tex); break;
+                case InventoryItemKind.LimestoneChunk: DrawLimestoneChunkIcon(tex); break;
+                case InventoryItemKind.QuicklimePowder: DrawQuicklimePowderIcon(tex); break;
+                case InventoryItemKind.SlakedLimePaste: DrawSlakedLimePasteIcon(tex); break;
+                case InventoryItemKind.MortarBucket: DrawMortarBucketIcon(tex); break;
+                case InventoryItemKind.AshlarBlock: DrawAshlarBlockIcon(tex); break;
+                case InventoryItemKind.FiredBrick: DrawFiredBrickIcon(tex); break;
+                case InventoryItemKind.RoofTile: DrawRoofTileIcon(tex); break;
+                case InventoryItemKind.IronHardware: DrawIronHardwareIcon(tex); break;
+                case InventoryItemKind.GlassPane: DrawGlassPaneIcon(tex); break;
+                case InventoryItemKind.ThatchBundle: DrawThatchBundleIcon(tex); break;
+                case InventoryItemKind.WoodShingle: DrawWoodShingleIcon(tex); break;
+                case InventoryItemKind.ToolTrowel: DrawTrowelIcon(tex, slot.SubId == 1); break;
+                case InventoryItemKind.ToolChalkLine: DrawChalkLineIcon(tex); break;
+                case InventoryItemKind.ToolHandSaw: DrawHandSawIcon(tex, slot.SubId == 1); break;
+                case InventoryItemKind.ToolMasonChisel: DrawMasonChiselIcon(tex); break;
+                case InventoryItemKind.ToolAdze: DrawAdzeIcon(tex, slot.SubId == 1); break;
+                case InventoryItemKind.RopeAndPulley: DrawRopeAndPulleyIcon(tex); break;
+                case InventoryItemKind.ModularScaffoldingKit: DrawScaffoldingKitIcon(tex); break;
+                case InventoryItemKind.PulleyCraneKit: DrawPulleyCraneKitIcon(tex); break;
+                case InventoryItemKind.DoorKit: DrawDoorIcon(tex, slot.SubId); break;
+                case InventoryItemKind.WindowKit: DrawWindowIcon(tex, slot.SubId); break;
+                case InventoryItemKind.StairKit: DrawStairIcon(tex, slot.SubId); break;
+                case InventoryItemKind.FireplaceChimneyKit: DrawFireplaceChimneyKitIcon(tex); break;
+                case InventoryItemKind.InteriorFurnitureKit: DrawFurnitureKitIcon(tex, slot.SubId); break;
+                case InventoryItemKind.ToolShovel: DrawShovelIcon(tex, slot.SubId == 1); break;
+                case InventoryItemKind.ToolEarthTamper: DrawEarthTamperIcon(tex); break;
+                case InventoryItemKind.ToolPlumbAndLevel: DrawPlumbAndLevelIcon(tex); break;
+                case InventoryItemKind.WoodenStake: DrawWoodenStakeIcon(tex); break;
+                case InventoryItemKind.WoodenDowelPeg: DrawWoodenDowelPegIcon(tex); break;
+                case InventoryItemKind.TemporaryWoodBrace: DrawTemporaryWoodBraceIcon(tex); break;
+                case InventoryItemKind.GroovedTimberPost: DrawGroovedTimberPostIcon(tex); break;
+                case InventoryItemKind.CobMudBall: DrawCobMudBallIcon(tex); break;
+                case InventoryItemKind.RammedEarthMixBucket: DrawRammedEarthBucketIcon(tex); break;
+                case InventoryItemKind.FreshConcreteBucket: DrawFreshConcreteBucketIcon(tex); break;
+                case InventoryItemKind.PlywoodSheathingPanel: DrawPlywoodPanelIcon(tex); break;
+                case InventoryItemKind.WoodenArchCentering: DrawWoodenArchCenteringIcon(tex); break;
+                case InventoryItemKind.SlidingEarthFormwork: DrawSlidingFormworkIcon(tex); break;
+                case InventoryItemKind.TelescopicShoringProp: DrawTelescopicPropIcon(tex); break;
+                case InventoryItemKind.FloorJoistIronStrap: DrawFloorJoistStrapIcon(tex); break;
+                case InventoryItemKind.SteelRebarBundle: DrawSteelRebarBundleIcon(tex); break;
+                case InventoryItemKind.SteelAnchorBoltSet: DrawSteelAnchorBoltIcon(tex); break;
+                case InventoryItemKind.SteelGuyWireBrace: DrawSteelGuyWireIcon(tex); break;
+                case InventoryItemKind.PortlandCementBag: DrawPortlandCementIcon(tex, slot.SubId == 1); break;
+                case InventoryItemKind.SteelHBeamColumn: DrawSteelHBeamIcon(tex); break;
+                case InventoryItemKind.SteelXBraceAndDeck: DrawSteelXBraceDeckIcon(tex); break;
+                case InventoryItemKind.ToolConcreteVibrator: DrawConcreteVibratorIcon(tex); break;
+                case InventoryItemKind.ToolTorqueWrench: DrawTorqueWrenchIcon(tex); break;
             }
 
             tex.Apply(false, false);
@@ -5471,6 +5474,845 @@ namespace Stratocraft.Character
             FillCircle(tex, 24, 24, 3, new Color(0.38f, 0.24f, 0.12f, 1f));
         }
 
+        private static void DrawHandSawIcon(Texture2D tex, bool stoneTier)
+        {
+            Color wood = stoneTier ? new Color(0.46f, 0.30f, 0.16f, 1f) : new Color(0.60f, 0.38f, 0.20f, 1f);
+            Color blade = stoneTier ? new Color(0.40f, 0.42f, 0.46f, 1f) : new Color(0.84f, 0.88f, 0.94f, 1f);
+            FillRect(tex, 10, 12, 4, 24, wood);
+            FillRect(tex, 34, 14, 4, 22, wood);
+            FillRect(tex, 10, 32, 28, 4, wood);
+            DrawThickLine(tex, 12, 36, 36, 38, 1, new Color(0.74f, 0.72f, 0.56f, 1f));
+            FillRect(tex, 12, 16, 24, 5, blade);
+            for (int x = 12; x < 36; x += 3) FillRect(tex, x, 14, 1, 2, blade);
+            if (stoneTier) FillRect(tex, 9, 28, 6, 5, new Color(0.50f, 0.66f, 0.28f, 1f));
+        }
+
+        private static void DrawAdzeIcon(Texture2D tex, bool stoneTier)
+        {
+            Color handle = new Color(0.54f, 0.36f, 0.18f, 1f);
+            Color head = stoneTier ? new Color(0.32f, 0.34f, 0.38f, 1f) : new Color(0.76f, 0.82f, 0.90f, 1f);
+            Color edge = stoneTier ? new Color(0.64f, 0.68f, 0.74f, 1f) : new Color(0.94f, 0.97f, 1.0f, 1f);
+            DrawThickLine(tex, 11, 9, 27, 32, 3, handle);
+            FillRect(tex, 19, 30, 16, 5, head);
+            FillRect(tex, 32, 23, 5, 11, head);
+            FillRect(tex, 32, 21, 5, 2, edge);
+            if (stoneTier) FillRect(tex, 23, 28, 6, 5, new Color(0.50f, 0.66f, 0.28f, 1f));
+        }
+
+        private static void DrawTrowelIcon(Texture2D tex, bool woodTier)
+        {
+            Color handle = new Color(0.56f, 0.36f, 0.18f, 1f);
+            if (woodTier)
+            {
+                Color board = new Color(0.72f, 0.54f, 0.32f, 1f);
+                Color rim = new Color(0.46f, 0.30f, 0.16f, 1f);
+                FillRect(tex, 10, 12, 28, 12, board);
+                FillRect(tex, 10, 12, 28, 2, rim);
+                FillRect(tex, 18, 24, 12, 4, handle);
+                FillRect(tex, 16, 28, 16, 4, rim);
+                FillRect(tex, 21, 24, 6, 4, new Color(0.52f, 0.66f, 0.28f, 1f));
+                return;
+            }
+            Color blade = new Color(0.78f, 0.82f, 0.88f, 1f);
+            DrawThickLine(tex, 9, 10, 18, 19, 3, handle);
+            DrawThickLine(tex, 18, 19, 21, 22, 1, new Color(0.84f, 0.72f, 0.28f, 1f));
+            for (int row = 0; row < 15; row++)
+            {
+                int w = Mathf.Max(2, 15 - row);
+                FillRect(tex, 20 + row / 2, 22 + row, w, 2, blade);
+            }
+        }
+
+        private static void DrawChalkLineIcon(Texture2D tex)
+        {
+            Color stake = new Color(0.56f, 0.38f, 0.20f, 1f);
+            Color chalk = new Color(0.92f, 0.95f, 0.98f, 1f);
+            FillRect(tex, 10, 10, 4, 24, stake);
+            FillRect(tex, 34, 14, 4, 24, stake);
+            DrawThickLine(tex, 12, 28, 36, 32, 2, chalk);
+            FillCircle(tex, 24, 18, 5, new Color(0.24f, 0.46f, 0.72f, 1f));
+            FillCircle(tex, 24, 18, 3, chalk);
+        }
+
+        private static void DrawMasonChiselIcon(Texture2D tex)
+        {
+            Color steel = new Color(0.76f, 0.82f, 0.88f, 1f);
+            Color dark = new Color(0.42f, 0.46f, 0.52f, 1f);
+            Color brass = new Color(0.84f, 0.70f, 0.28f, 1f);
+            DrawThickLine(tex, 10, 10, 26, 26, 3, dark);
+            DrawThickLine(tex, 25, 25, 34, 34, 4, steel);
+            FillRect(tex, 30, 32, 8, 6, steel);
+            // 90-derece L-gonye
+            FillRect(tex, 8, 28, 14, 3, brass);
+            FillRect(tex, 8, 28, 3, 14, brass);
+        }
+
+        private static void DrawShovelIcon(Texture2D tex, bool stoneTier)
+        {
+            Color wood = new Color(0.56f, 0.36f, 0.18f, 1f);
+            Color scoop = stoneTier ? new Color(0.42f, 0.44f, 0.48f, 1f) : new Color(0.76f, 0.82f, 0.88f, 1f);
+            Color edge = stoneTier ? new Color(0.62f, 0.64f, 0.68f, 1f) : new Color(0.92f, 0.96f, 1.0f, 1f);
+            FillRect(tex, 8, 34, 8, 7, wood);
+            FillRect(tex, 10, 36, 4, 3, new Color(0f, 0f, 0f, 0f));
+            DrawThickLine(tex, 14, 34, 28, 20, 2, wood);
+            FillRect(tex, 25, 10, 13, 13, scoop);
+            FillRect(tex, 28, 7, 7, 4, edge);
+            if (stoneTier) FillRect(tex, 25, 20, 6, 4, new Color(0.50f, 0.66f, 0.28f, 1f));
+        }
+
+        private static void DrawDoorIcon(Texture2D tex, byte subId)
+        {
+            Color wood = subId == 3 ? new Color(0.48f, 0.34f, 0.16f, 1f) : new Color(0.58f, 0.38f, 0.20f, 1f);
+            Color dark = new Color(0.34f, 0.20f, 0.10f, 1f);
+            Color iron = new Color(0.46f, 0.50f, 0.56f, 1f);
+            Color brass = new Color(0.88f, 0.74f, 0.28f, 1f);
+            if (subId == 1) // SlidingBarnDoor
+            {
+                FillRect(tex, 8, 37, 32, 3, iron);
+                FillRect(tex, 13, 35, 4, 5, brass);
+                FillRect(tex, 31, 35, 4, 5, brass);
+                FillRect(tex, 12, 8, 24, 28, wood);
+                DrawThickLine(tex, 14, 10, 34, 34, 2, dark);
+                FillRect(tex, 12, 20, 24, 3, dark);
+                return;
+            }
+            if (subId == 2) // DoubleGate
+            {
+                FillRect(tex, 9, 8, 30, 32, wood);
+                FillRect(tex, 23, 8, 2, 32, dark);
+                FillRect(tex, 9, 14, 30, 3, iron);
+                FillRect(tex, 9, 29, 30, 3, iron);
+                FillCircle(tex, 20, 22, 2, brass);
+                FillCircle(tex, 28, 22, 2, brass);
+                return;
+            }
+            if (subId == 3) // PrimitiveWattleDoor
+            {
+                FillRect(tex, 13, 8, 22, 32, wood);
+                for (int y = 10; y < 38; y += 5) FillRect(tex, 14, y, 20, 2, new Color(0.62f, 0.46f, 0.22f, 1f));
+                FillRect(tex, 13, 22, 22, 3, new Color(0.44f, 0.64f, 0.24f, 1f));
+                return;
+            }
+            FillRect(tex, 14, 6, 20, 36, wood);
+            FillRect(tex, 16, 8, 16, 32, dark);
+            FillRect(tex, 18, 10, 12, 28, wood);
+            FillCircle(tex, 28, 22, 2, brass);
+        }
+
+        private static void DrawWindowIcon(Texture2D tex, byte subId)
+        {
+            Color wood = new Color(0.56f, 0.36f, 0.18f, 1f);
+            Color dark = new Color(0.36f, 0.22f, 0.10f, 1f);
+            if (subId == 1) // LeadedGlassWindow
+            {
+                Color glass = new Color(0.56f, 0.86f, 0.98f, 1f);
+                FillRect(tex, 10, 10, 28, 28, wood);
+                FillRect(tex, 13, 13, 10, 10, glass);
+                FillRect(tex, 25, 13, 10, 10, glass);
+                FillRect(tex, 13, 25, 10, 10, glass);
+                FillRect(tex, 25, 25, 10, 10, glass);
+                FillRect(tex, 14, 31, 4, 2, Color.white);
+                return;
+            }
+            if (subId == 2) // PrimitiveTwigWindow
+            {
+                FillRect(tex, 10, 10, 28, 28, dark);
+                for (int x = 14; x < 34; x += 6) FillRect(tex, x, 12, 2, 24, new Color(0.64f, 0.46f, 0.24f, 1f));
+                FillCircle(tex, 16, 32, 4, new Color(0.32f, 0.64f, 0.22f, 1f));
+                FillCircle(tex, 32, 16, 4, new Color(0.32f, 0.64f, 0.22f, 1f));
+                return;
+            }
+            // Kepenkli ahsap pencere
+            FillRect(tex, 9, 10, 30, 28, dark);
+            FillRect(tex, 11, 12, 12, 24, wood);
+            FillRect(tex, 25, 12, 12, 24, wood);
+            for (int y = 15; y < 34; y += 5)
+            {
+                FillRect(tex, 12, y, 10, 2, dark);
+                FillRect(tex, 26, y, 10, 2, dark);
+            }
+        }
+
+        private static void DrawStairIcon(Texture2D tex, byte subId)
+        {
+            if (subId == 1) // L-Stair
+            {
+                Color wood = new Color(0.62f, 0.42f, 0.22f, 1f);
+                Color side = new Color(0.44f, 0.28f, 0.14f, 1f);
+                FillRect(tex, 8, 8, 12, 7, wood);
+                FillRect(tex, 8, 15, 14, 7, side);
+                FillRect(tex, 10, 22, 16, 8, wood);
+                FillRect(tex, 24, 28, 15, 6, wood);
+                FillRect(tex, 28, 34, 12, 6, side);
+                return;
+            }
+            if (subId == 2) // StoneSpiralStair
+            {
+                Color stone = new Color(0.60f, 0.62f, 0.66f, 1f);
+                Color pillar = new Color(0.40f, 0.42f, 0.46f, 1f);
+                FillRect(tex, 21, 8, 6, 32, pillar);
+                FillRect(tex, 10, 10, 12, 5, stone);
+                FillRect(tex, 18, 16, 15, 5, stone);
+                FillRect(tex, 24, 22, 14, 5, stone);
+                FillRect(tex, 16, 28, 14, 5, stone);
+                FillRect(tex, 10, 34, 12, 5, stone);
+                return;
+            }
+            Color oak = new Color(0.62f, 0.42f, 0.22f, 1f);
+            FillRect(tex, 8, 10, 10, 6, oak);
+            FillRect(tex, 14, 16, 12, 6, oak);
+            FillRect(tex, 20, 22, 12, 6, oak);
+            FillRect(tex, 26, 28, 14, 6, oak);
+            DrawThickLine(tex, 10, 20, 36, 40, 1, new Color(0.44f, 0.28f, 0.14f, 1f));
+        }
+
+        private static void DrawFireplaceChimneyKitIcon(Texture2D tex)
+        {
+            Color stone = new Color(0.56f, 0.56f, 0.58f, 1f);
+            Color dark = new Color(0.32f, 0.33f, 0.36f, 1f);
+            Color ember = new Color(1.0f, 0.48f, 0.10f, 1f);
+            Color flame = new Color(1.0f, 0.82f, 0.24f, 1f);
+            FillRect(tex, 18, 24, 12, 16, stone);
+            FillRect(tex, 16, 39, 16, 4, dark);
+            FillRect(tex, 9, 8, 30, 18, stone);
+            FillRect(tex, 15, 8, 18, 11, new Color(0.14f, 0.12f, 0.12f, 1f));
+            FillCircle(tex, 24, 12, 5, ember);
+            FillCircle(tex, 24, 13, 3, flame);
+        }
+
+        private static void DrawFurnitureKitIcon(Texture2D tex, byte subId)
+        {
+            Color wood = new Color(0.62f, 0.42f, 0.22f, 1f);
+            Color darkWood = new Color(0.42f, 0.26f, 0.14f, 1f);
+            Color cloth = new Color(0.76f, 0.28f, 0.24f, 1f);
+            Color water = new Color(0.28f, 0.68f, 0.94f, 1f);
+            Color iron = new Color(0.58f, 0.62f, 0.68f, 1f);
+            switch (subId)
+            {
+                case 1: // SawhorseBench
+                    DrawThickLine(tex, 12, 10, 18, 28, 2, wood);
+                    DrawThickLine(tex, 36, 10, 30, 28, 2, wood);
+                    FillRect(tex, 10, 26, 28, 5, wood);
+                    FillRect(tex, 14, 31, 20, 4, darkWood);
+                    break;
+                case 2: // LeafBedroll
+                    FillRect(tex, 10, 14, 28, 10, new Color(0.30f, 0.58f, 0.22f, 1f));
+                    FillCircle(tex, 12, 24, 6, new Color(0.42f, 0.72f, 0.28f, 1f));
+                    FillRect(tex, 18, 22, 18, 4, new Color(0.68f, 0.58f, 0.28f, 1f));
+                    break;
+                case 3: // StorageChest
+                    FillRect(tex, 10, 10, 28, 22, wood);
+                    FillRect(tex, 10, 23, 28, 3, darkWood);
+                    FillRect(tex, 13, 10, 3, 22, iron);
+                    FillRect(tex, 32, 10, 3, 22, iron);
+                    FillRect(tex, 21, 20, 6, 6, new Color(0.90f, 0.74f, 0.24f, 1f));
+                    break;
+                case 4: // TableAndBench
+                    FillRect(tex, 10, 22, 28, 4, wood);
+                    FillRect(tex, 13, 11, 4, 11, darkWood);
+                    FillRect(tex, 31, 11, 4, 11, darkWood);
+                    FillRect(tex, 6, 15, 7, 3, wood);
+                    FillRect(tex, 35, 15, 7, 3, wood);
+                    break;
+                case 5: // WoodBed
+                    FillRect(tex, 8, 12, 32, 10, wood);
+                    FillRect(tex, 8, 10, 4, 22, darkWood);
+                    FillRect(tex, 36, 10, 4, 16, darkWood);
+                    FillRect(tex, 12, 20, 24, 8, cloth);
+                    FillRect(tex, 12, 26, 8, 5, new Color(0.94f, 0.92f, 0.86f, 1f));
+                    break;
+                case 6: // WallToolAndWeaponRack
+                    FillRect(tex, 8, 30, 32, 5, wood);
+                    FillRect(tex, 12, 14, 3, 16, darkWood);
+                    FillRect(tex, 11, 12, 7, 5, iron);
+                    FillRect(tex, 23, 12, 3, 18, iron);
+                    FillRect(tex, 33, 13, 3, 17, iron);
+                    break;
+                case 7: // MortarMixingTrough
+                    FillRect(tex, 8, 14, 32, 14, wood);
+                    FillRect(tex, 11, 20, 26, 8, new Color(0.64f, 0.48f, 0.34f, 1f));
+                    DrawThickLine(tex, 28, 22, 38, 36, 2, darkWood);
+                    break;
+                case 8: // FirewoodDryingRack
+                    FillRect(tex, 10, 10, 4, 26, darkWood);
+                    FillRect(tex, 34, 10, 4, 26, darkWood);
+                    FillRect(tex, 10, 12, 28, 3, wood);
+                    FillCircle(tex, 19, 20, 4, wood);
+                    FillCircle(tex, 29, 20, 4, wood);
+                    FillCircle(tex, 24, 27, 4, new Color(0.76f, 0.56f, 0.32f, 1f));
+                    break;
+                case 9: // HearthPotAndDryingPole
+                    FillRect(tex, 8, 34, 32, 4, wood);
+                    FillRect(tex, 10, 10, 3, 24, darkWood);
+                    FillRect(tex, 35, 10, 3, 24, darkWood);
+                    DrawThickLine(tex, 20, 34, 20, 24, 1, iron);
+                    FillCircle(tex, 20, 18, 7, new Color(0.22f, 0.24f, 0.28f, 1f));
+                    FillRect(tex, 29, 20, 4, 14, new Color(0.76f, 0.26f, 0.22f, 1f));
+                    break;
+                case 10: // RainWaterBarrel
+                    FillRect(tex, 14, 10, 20, 28, wood);
+                    FillRect(tex, 14, 16, 20, 3, iron);
+                    FillRect(tex, 16, 33, 16, 5, water);
+                    break;
+                case 11: // PantryShelfAndJars
+                    FillRect(tex, 10, 10, 28, 28, darkWood);
+                    FillRect(tex, 12, 22, 24, 3, wood);
+                    FillCircle(tex, 18, 29, 4, new Color(0.76f, 0.42f, 0.24f, 1f));
+                    FillCircle(tex, 30, 29, 4, new Color(0.76f, 0.42f, 0.24f, 1f));
+                    FillRect(tex, 16, 13, 6, 8, new Color(0.84f, 0.72f, 0.48f, 1f));
+                    FillRect(tex, 26, 13, 6, 8, new Color(0.68f, 0.36f, 0.20f, 1f));
+                    break;
+                case 12: // WovenRugAndHideMat
+                    FillRect(tex, 8, 12, 32, 24, cloth);
+                    FillRect(tex, 12, 16, 24, 16, new Color(0.86f, 0.74f, 0.48f, 1f));
+                    FillCircle(tex, 24, 24, 5, new Color(0.56f, 0.20f, 0.18f, 1f));
+                    break;
+                case 13: // RootCellarTrapdoor
+                    FillRect(tex, 10, 10, 28, 28, darkWood);
+                    FillRect(tex, 13, 13, 22, 22, wood);
+                    DrawThickLine(tex, 13, 24, 35, 24, 1, darkWood);
+                    FillCircle(tex, 24, 19, 3, iron);
+                    break;
+                case 14: // OilTallowLamp
+                    FillRect(tex, 14, 10, 20, 7, new Color(0.82f, 0.66f, 0.24f, 1f));
+                    FillCircle(tex, 24, 20, 8, new Color(0.74f, 0.46f, 0.22f, 1f));
+                    FillRect(tex, 30, 20, 7, 4, new Color(0.82f, 0.66f, 0.24f, 1f));
+                    FillCircle(tex, 36, 28, 4, new Color(1.0f, 0.80f, 0.22f, 1f));
+                    break;
+                case 15: // StaircaseGuardrail
+                    FillRect(tex, 9, 10, 5, 28, darkWood);
+                    FillRect(tex, 34, 10, 5, 28, darkWood);
+                    FillRect(tex, 9, 32, 30, 4, wood);
+                    FillRect(tex, 18, 14, 3, 18, wood);
+                    FillRect(tex, 27, 14, 3, 18, wood);
+                    break;
+                case 16: // MechanicalSawmill
+                    FillCircle(tex, 24, 25, 11, iron);
+                    FillCircle(tex, 24, 25, 4, wood);
+                    FillRect(tex, 10, 10, 28, 5, wood);
+                    break;
+                default: // Genel Mobilya Kiti (SubId 0)
+                    FillRect(tex, 10, 10, 28, 28, wood);
+                    FillRect(tex, 10, 10, 28, 3, darkWood);
+                    FillRect(tex, 10, 35, 28, 3, darkWood);
+                    DrawThickLine(tex, 12, 12, 36, 36, 2, darkWood);
+                    FillRect(tex, 18, 18, 12, 12, new Color(0.84f, 0.66f, 0.34f, 1f));
+                    break;
+            }
+        }
+
+        private static void DrawCharcoalChunkIcon(Texture2D tex)
+        {
+            Color coal = new Color(0.14f, 0.14f, 0.16f, 1f);
+            Color glint = new Color(0.36f, 0.38f, 0.44f, 1f);
+            DrawThickLine(tex, 11, 14, 27, 34, 4, coal);
+            DrawThickLine(tex, 22, 12, 37, 29, 3, coal);
+            DrawThickLine(tex, 15, 22, 26, 33, 1, glint);
+        }
+
+        private static void DrawWroughtIronBarIcon(Texture2D tex)
+        {
+            Color iron = new Color(0.46f, 0.50f, 0.56f, 1f);
+            Color light = new Color(0.76f, 0.80f, 0.86f, 1f);
+            Color dark = new Color(0.28f, 0.30f, 0.35f, 1f);
+            DrawThickLine(tex, 9, 13, 38, 33, 4, dark);
+            DrawThickLine(tex, 10, 15, 37, 34, 3, iron);
+            DrawThickLine(tex, 12, 17, 36, 34, 1, light);
+        }
+
+        private static void DrawSlagShardIcon(Texture2D tex)
+        {
+            Color slag = new Color(0.24f, 0.18f, 0.30f, 1f);
+            Color glass = new Color(0.54f, 0.44f, 0.68f, 1f);
+            DrawThickLine(tex, 13, 11, 31, 37, 3, slag);
+            DrawThickLine(tex, 19, 10, 37, 26, 2, glass);
+            FillCircle(tex, 24, 22, 5, slag);
+        }
+
+        private static void DrawWindmillSailIcon(Texture2D tex)
+        {
+            Color wood = new Color(0.54f, 0.36f, 0.18f, 1f);
+            Color canvas = new Color(0.92f, 0.88f, 0.78f, 1f);
+            FillRect(tex, 12, 10, 24, 28, canvas);
+            FillRect(tex, 10, 8, 4, 32, wood);
+            for (int y = 12; y <= 36; y += 8) FillRect(tex, 12, y, 24, 2, wood);
+        }
+
+        private static void DrawWildGrainIcon(Texture2D tex)
+        {
+            Color gold = new Color(0.88f, 0.74f, 0.24f, 1f);
+            Color stem = new Color(0.68f, 0.56f, 0.20f, 1f);
+            DrawThickLine(tex, 18, 9, 14, 34, 1, stem);
+            DrawThickLine(tex, 24, 9, 24, 37, 2, stem);
+            DrawThickLine(tex, 30, 9, 34, 34, 1, stem);
+            FillCircle(tex, 14, 35, 3, gold);
+            FillCircle(tex, 24, 38, 4, gold);
+            FillCircle(tex, 34, 35, 3, gold);
+            FillRect(tex, 17, 17, 14, 3, new Color(0.74f, 0.24f, 0.18f, 1f));
+        }
+
+        private static void DrawFlourSackIcon(Texture2D tex)
+        {
+            Color sack = new Color(0.84f, 0.78f, 0.64f, 1f);
+            Color tie = new Color(0.64f, 0.44f, 0.24f, 1f);
+            FillRect(tex, 13, 9, 22, 22, sack);
+            FillCircle(tex, 24, 18, 11, sack);
+            FillRect(tex, 17, 30, 14, 3, tie);
+            FillRect(tex, 15, 33, 18, 6, new Color(0.96f, 0.95f, 0.90f, 1f));
+        }
+
+        private static void DrawFluxPowderIcon(Texture2D tex)
+        {
+            Color bowl = new Color(0.46f, 0.48f, 0.52f, 1f);
+            Color dust = new Color(0.86f, 0.92f, 0.98f, 1f);
+            FillRect(tex, 11, 10, 26, 12, bowl);
+            FillCircle(tex, 24, 24, 9, dust);
+            FillRect(tex, 16, 33, 4, 3, dust);
+            FillRect(tex, 28, 34, 4, 3, dust);
+        }
+
+        private static void DrawClothTunicIcon(Texture2D tex)
+        {
+            Color cloth = new Color(0.84f, 0.78f, 0.66f, 1f);
+            Color belt = new Color(0.48f, 0.30f, 0.16f, 1f);
+            FillRect(tex, 14, 9, 20, 29, cloth);
+            FillRect(tex, 8, 26, 32, 10, cloth);
+            FillRect(tex, 20, 32, 8, 6, new Color(0f, 0f, 0f, 0f));
+            FillRect(tex, 14, 19, 20, 3, belt);
+        }
+
+        private static void DrawLeatherWindbreakerIcon(Texture2D tex)
+        {
+            Color leather = new Color(0.42f, 0.26f, 0.15f, 1f);
+            Color collar = new Color(0.58f, 0.38f, 0.22f, 1f);
+            FillRect(tex, 12, 8, 24, 28, leather);
+            FillRect(tex, 7, 23, 34, 11, leather);
+            FillCircle(tex, 24, 36, 7, collar);
+            FillRect(tex, 22, 10, 4, 22, new Color(0.84f, 0.70f, 0.28f, 1f));
+        }
+
+        private static void DrawFurParkaIcon(Texture2D tex)
+        {
+            Color coat = new Color(0.36f, 0.26f, 0.20f, 1f);
+            Color fur = new Color(0.90f, 0.88f, 0.84f, 1f);
+            FillRect(tex, 11, 8, 26, 28, coat);
+            FillRect(tex, 6, 23, 36, 11, coat);
+            FillRect(tex, 11, 8, 26, 4, fur);
+            FillCircle(tex, 24, 35, 8, fur);
+            FillCircle(tex, 24, 35, 4, coat);
+        }
+
+        private static void DrawFurBootsIcon(Texture2D tex)
+        {
+            Color leather = new Color(0.44f, 0.28f, 0.16f, 1f);
+            Color fur = new Color(0.90f, 0.88f, 0.84f, 1f);
+            FillRect(tex, 9, 10, 9, 20, leather);
+            FillRect(tex, 9, 10, 14, 7, leather);
+            FillRect(tex, 9, 27, 9, 5, fur);
+            FillRect(tex, 26, 12, 9, 20, leather);
+            FillRect(tex, 26, 12, 14, 7, leather);
+            FillRect(tex, 26, 29, 9, 5, fur);
+        }
+
+        private static void DrawLogDebarkedIcon(Texture2D tex)
+        {
+            Color inner = new Color(0.72f, 0.52f, 0.30f, 1f);
+            Color side = new Color(0.60f, 0.42f, 0.22f, 1f);
+            DrawThickLine(tex, 12, 16, 32, 32, 6, side);
+            FillCircle(tex, 13, 17, 7, inner);
+            FillCircle(tex, 13, 17, 4, new Color(0.50f, 0.34f, 0.18f, 1f));
+        }
+
+        private static void DrawTimberPlankIcon(Texture2D tex)
+        {
+            Color p1 = new Color(0.76f, 0.56f, 0.32f, 1f);
+            Color p2 = new Color(0.66f, 0.46f, 0.24f, 1f);
+            Color edge = new Color(0.44f, 0.28f, 0.14f, 1f);
+            FillRect(tex, 8, 10, 30, 7, p2);
+            FillRect(tex, 10, 20, 30, 7, p1);
+            FillRect(tex, 8, 30, 30, 7, p2);
+            FillRect(tex, 8, 17, 30, 1, edge);
+            FillRect(tex, 10, 27, 30, 1, edge);
+        }
+
+        private static void DrawTimberBeamIcon(Texture2D tex)
+        {
+            Color beam = new Color(0.44f, 0.32f, 0.22f, 1f);
+            Color top = new Color(0.62f, 0.46f, 0.32f, 1f);
+            DrawThickLine(tex, 10, 14, 34, 30, 6, beam);
+            FillRect(tex, 8, 10, 11, 11, top);
+            FillRect(tex, 33, 28, 7, 7, new Color(0.32f, 0.22f, 0.14f, 1f));
+        }
+
+        private static void DrawWattlePanelIcon(Texture2D tex)
+        {
+            Color stake = new Color(0.46f, 0.30f, 0.16f, 1f);
+            Color weave = new Color(0.68f, 0.52f, 0.28f, 1f);
+            FillRect(tex, 9, 9, 30, 30, new Color(0.54f, 0.40f, 0.24f, 1f));
+            for (int x = 13; x <= 34; x += 7) FillRect(tex, x, 9, 3, 30, stake);
+            for (int y = 12; y <= 34; y += 6) FillRect(tex, 9, y, 30, 3, weave);
+        }
+
+        private static void DrawAdobeBrickIcon(Texture2D tex)
+        {
+            Color clay = new Color(0.76f, 0.58f, 0.38f, 1f);
+            Color shade = new Color(0.58f, 0.42f, 0.26f, 1f);
+            FillRect(tex, 9, 10, 22, 12, clay);
+            FillRect(tex, 16, 24, 22, 12, shade);
+            FillRect(tex, 12, 15, 5, 1, new Color(0.92f, 0.84f, 0.46f, 1f));
+            FillRect(tex, 24, 29, 5, 1, new Color(0.92f, 0.84f, 0.46f, 1f));
+        }
+
+        private static void DrawChinkingMossClayIcon(Texture2D tex)
+        {
+            Color clay = new Color(0.58f, 0.44f, 0.28f, 1f);
+            Color moss = new Color(0.32f, 0.64f, 0.24f, 1f);
+            DrawThickLine(tex, 10, 14, 38, 32, 5, clay);
+            FillCircle(tex, 18, 22, 5, moss);
+            FillCircle(tex, 30, 26, 4, moss);
+        }
+
+        private static void DrawLimestoneChunkIcon(Texture2D tex)
+        {
+            DrawRoughStoneIcon(tex, MaterialIdCatalog.Limestone);
+            FillRect(tex, 13, 18, 22, 2, new Color(0.68f, 0.66f, 0.58f, 1f));
+            FillRect(tex, 15, 26, 18, 2, new Color(0.96f, 0.94f, 0.88f, 1f));
+        }
+
+        private static void DrawQuicklimePowderIcon(Texture2D tex)
+        {
+            DrawSoilMoundIcon(tex, new Color(0.88f, 0.88f, 0.84f, 1f), new Color(0.98f, 0.98f, 0.95f, 1f));
+            FillRect(tex, 18, 34, 3, 4, new Color(1.0f, 0.72f, 0.34f, 1f));
+            FillRect(tex, 27, 35, 3, 4, new Color(1.0f, 0.72f, 0.34f, 1f));
+        }
+
+        private static void DrawSlakedLimePasteIcon(Texture2D tex)
+        {
+            Color wood = new Color(0.54f, 0.36f, 0.18f, 1f);
+            Color paste = new Color(0.94f, 0.96f, 0.94f, 1f);
+            FillRect(tex, 10, 10, 28, 14, wood);
+            FillRect(tex, 12, 21, 24, 9, paste);
+            FillCircle(tex, 24, 28, 6, paste);
+        }
+
+        private static void DrawMortarBucketIcon(Texture2D tex)
+        {
+            DrawFluidBucketIcon(tex, 0);
+            FillRect(tex, 12, 28, 24, 6, new Color(0.74f, 0.72f, 0.66f, 1f));
+            DrawThickLine(tex, 28, 31, 38, 41, 2, new Color(0.82f, 0.84f, 0.88f, 1f));
+        }
+
+        private static void DrawAshlarBlockIcon(Texture2D tex)
+        {
+            Color stone = new Color(0.76f, 0.75f, 0.72f, 1f);
+            Color rim = new Color(0.54f, 0.53f, 0.50f, 1f);
+            FillRect(tex, 9, 12, 30, 24, rim);
+            FillRect(tex, 12, 15, 24, 18, stone);
+            FillRect(tex, 20, 32, 8, 4, new Color(0.28f, 0.28f, 0.30f, 1f));
+        }
+
+        private static void DrawFiredBrickIcon(Texture2D tex)
+        {
+            Color red = new Color(0.76f, 0.30f, 0.20f, 1f);
+            Color mortar = new Color(0.84f, 0.82f, 0.76f, 1f);
+            FillRect(tex, 8, 10, 32, 26, mortar);
+            FillRect(tex, 9, 11, 14, 10, red);
+            FillRect(tex, 25, 11, 14, 10, red);
+            FillRect(tex, 15, 23, 18, 11, red);
+        }
+
+        private static void DrawRoofTileIcon(Texture2D tex)
+        {
+            Color clay = new Color(0.82f, 0.36f, 0.18f, 1f);
+            Color dark = new Color(0.56f, 0.22f, 0.10f, 1f);
+            for (int row = 0; row < 3; row++)
+            {
+                int y = 10 + row * 9;
+                FillRect(tex, 9 + row * 2, y, 28, 8, clay);
+                FillRect(tex, 9 + row * 2, y, 28, 2, dark);
+            }
+        }
+
+        private static void DrawIronHardwareIcon(Texture2D tex)
+        {
+            Color iron = new Color(0.46f, 0.50f, 0.56f, 1f);
+            Color light = new Color(0.76f, 0.80f, 0.86f, 1f);
+            FillRect(tex, 9, 25, 28, 8, iron);
+            FillRect(tex, 9, 17, 6, 20, light);
+            FillCircle(tex, 22, 29, 2, Color.black);
+            FillCircle(tex, 31, 29, 2, Color.black);
+            DrawThickLine(tex, 16, 10, 32, 18, 1, light);
+            DrawThickLine(tex, 18, 16, 36, 10, 1, light);
+        }
+
+        private static void DrawGlassPaneIcon(Texture2D tex)
+        {
+            Color frame = new Color(0.42f, 0.28f, 0.16f, 1f);
+            Color glass = new Color(0.60f, 0.88f, 0.98f, 0.90f);
+            FillRect(tex, 9, 9, 30, 30, glass);
+            FillRect(tex, 9, 9, 30, 3, frame);
+            FillRect(tex, 9, 36, 30, 3, frame);
+            FillRect(tex, 9, 9, 3, 30, frame);
+            FillRect(tex, 36, 9, 3, 30, frame);
+            DrawThickLine(tex, 13, 14, 24, 33, 1, Color.white);
+        }
+
+        private static void DrawThatchBundleIcon(Texture2D tex)
+        {
+            Color straw = new Color(0.84f, 0.72f, 0.32f, 1f);
+            Color band = new Color(0.46f, 0.30f, 0.16f, 1f);
+            for (int dx = -6; dx <= 6; dx += 3) DrawThickLine(tex, 24 + dx, 9, 24 + dx * 2, 38, 2, straw);
+            FillRect(tex, 14, 21, 20, 5, band);
+        }
+
+        private static void DrawWoodShingleIcon(Texture2D tex)
+        {
+            Color wood = new Color(0.56f, 0.36f, 0.18f, 1f);
+            Color shade = new Color(0.38f, 0.24f, 0.12f, 1f);
+            FillRect(tex, 9, 24, 14, 14, wood);
+            FillRect(tex, 25, 24, 14, 14, shade);
+            FillRect(tex, 17, 10, 14, 16, wood);
+        }
+
+        private static void DrawRopeAndPulleyIcon(Texture2D tex)
+        {
+            Color rope = new Color(0.76f, 0.64f, 0.38f, 1f);
+            DrawThickLine(tex, 15, 6, 15, 28, 2, rope);
+            DrawThickLine(tex, 33, 6, 33, 28, 2, rope);
+            DrawWoodenWheelIcon(tex);
+            FillRect(tex, 21, 36, 6, 6, new Color(0.50f, 0.54f, 0.60f, 1f));
+        }
+
+        private static void DrawScaffoldingKitIcon(Texture2D tex)
+        {
+            Color wood = new Color(0.68f, 0.48f, 0.26f, 1f);
+            FillRect(tex, 10, 8, 4, 32, wood);
+            FillRect(tex, 34, 8, 4, 32, wood);
+            FillRect(tex, 8, 30, 32, 4, wood);
+            DrawThickLine(tex, 12, 10, 36, 30, 1, wood);
+            DrawThickLine(tex, 36, 10, 12, 30, 1, wood);
+        }
+
+        private static void DrawPulleyCraneKitIcon(Texture2D tex)
+        {
+            Color wood = new Color(0.58f, 0.38f, 0.20f, 1f);
+            Color rope = new Color(0.84f, 0.76f, 0.52f, 1f);
+            FillRect(tex, 10, 8, 5, 32, wood);
+            DrawThickLine(tex, 12, 26, 37, 38, 3, wood);
+            DrawThickLine(tex, 35, 37, 35, 16, 1, rope);
+            FillCircle(tex, 35, 14, 4, new Color(0.66f, 0.70f, 0.76f, 1f));
+        }
+
+        private static void DrawEarthTamperIcon(Texture2D tex)
+        {
+            Color wood = new Color(0.56f, 0.36f, 0.18f, 1f);
+            Color iron = new Color(0.40f, 0.44f, 0.50f, 1f);
+            FillRect(tex, 16, 36, 16, 4, wood);
+            FillRect(tex, 22, 16, 4, 22, wood);
+            FillRect(tex, 13, 8, 22, 9, iron);
+        }
+
+        private static void DrawPlumbAndLevelIcon(Texture2D tex)
+        {
+            Color wood = new Color(0.68f, 0.48f, 0.24f, 1f);
+            Color bubble = new Color(0.32f, 0.92f, 0.44f, 1f);
+            Color brass = new Color(0.88f, 0.74f, 0.26f, 1f);
+            FillRect(tex, 8, 28, 32, 8, wood);
+            FillRect(tex, 19, 30, 10, 4, bubble);
+            DrawThickLine(tex, 24, 28, 24, 15, 1, Color.white);
+            FillCircle(tex, 24, 13, 4, brass);
+            FillRect(tex, 23, 7, 2, 4, brass);
+        }
+
+        private static void DrawWoodenStakeIcon(Texture2D tex)
+        {
+            Color wood = new Color(0.72f, 0.52f, 0.28f, 1f);
+            Color dark = new Color(0.46f, 0.30f, 0.14f, 1f);
+            FillRect(tex, 16, 26, 16, 12, wood);
+            FillRect(tex, 18, 16, 12, 10, dark);
+            DrawThickLine(tex, 20, 16, 24, 7, 3, wood);
+        }
+
+        private static void DrawWoodenDowelPegIcon(Texture2D tex)
+        {
+            Color oak = new Color(0.64f, 0.44f, 0.22f, 1f);
+            Color tip = new Color(0.82f, 0.64f, 0.38f, 1f);
+            DrawThickLine(tex, 11, 14, 25, 34, 3, oak);
+            DrawThickLine(tex, 24, 11, 37, 31, 3, tip);
+        }
+
+        private static void DrawTemporaryWoodBraceIcon(Texture2D tex)
+        {
+            Color pine = new Color(0.76f, 0.58f, 0.32f, 1f);
+            DrawThickLine(tex, 10, 10, 38, 38, 4, pine);
+            FillRect(tex, 8, 8, 6, 6, new Color(0.44f, 0.28f, 0.14f, 1f));
+            FillRect(tex, 34, 34, 6, 6, new Color(0.44f, 0.28f, 0.14f, 1f));
+        }
+
+        private static void DrawGroovedTimberPostIcon(Texture2D tex)
+        {
+            Color wood = new Color(0.62f, 0.42f, 0.22f, 1f);
+            Color groove = new Color(0.24f, 0.14f, 0.08f, 1f);
+            FillRect(tex, 16, 8, 16, 32, wood);
+            FillRect(tex, 22, 10, 4, 28, groove);
+        }
+
+        private static void DrawCobMudBallIcon(Texture2D tex)
+        {
+            FillCircle(tex, 24, 23, 12, new Color(0.66f, 0.48f, 0.30f, 1f));
+            DrawThickLine(tex, 15, 20, 29, 28, 1, new Color(0.92f, 0.82f, 0.42f, 1f));
+            DrawThickLine(tex, 19, 30, 32, 18, 1, new Color(0.92f, 0.82f, 0.42f, 1f));
+        }
+
+        private static void DrawRammedEarthBucketIcon(Texture2D tex)
+        {
+            DrawFluidBucketIcon(tex, 0);
+            FillRect(tex, 12, 28, 24, 6, new Color(0.68f, 0.50f, 0.28f, 1f));
+            FillRect(tex, 14, 32, 20, 3, new Color(0.82f, 0.64f, 0.38f, 1f));
+        }
+
+        private static void DrawFreshConcreteBucketIcon(Texture2D tex)
+        {
+            DrawFluidBucketIcon(tex, 0);
+            FillRect(tex, 12, 28, 24, 6, new Color(0.58f, 0.62f, 0.64f, 1f));
+            FillCircle(tex, 21, 31, 2, new Color(0.36f, 0.38f, 0.40f, 1f));
+            FillCircle(tex, 29, 30, 2, new Color(0.76f, 0.78f, 0.80f, 1f));
+        }
+
+        private static void DrawPlywoodPanelIcon(Texture2D tex)
+        {
+            Color osb = new Color(0.78f, 0.62f, 0.38f, 1f);
+            Color flake = new Color(0.62f, 0.46f, 0.26f, 1f);
+            FillRect(tex, 9, 9, 30, 30, osb);
+            for (int y = 13; y < 35; y += 7) FillRect(tex, 12 + (y % 5), y, 8, 3, flake);
+            FillRect(tex, 11, 11, 2, 2, Color.black);
+            FillRect(tex, 35, 11, 2, 2, Color.black);
+            FillRect(tex, 11, 35, 2, 2, Color.black);
+            FillRect(tex, 35, 35, 2, 2, Color.black);
+        }
+
+        private static void DrawWoodenArchCenteringIcon(Texture2D tex)
+        {
+            Color wood = new Color(0.68f, 0.48f, 0.24f, 1f);
+            FillCircle(tex, 24, 16, 15, wood);
+            FillCircle(tex, 24, 16, 10, new Color(0f, 0f, 0f, 0f));
+            FillRect(tex, 8, 8, 32, 9, new Color(0f, 0f, 0f, 0f));
+            FillRect(tex, 9, 15, 30, 4, wood);
+            FillRect(tex, 22, 16, 4, 12, wood);
+        }
+
+        private static void DrawSlidingFormworkIcon(Texture2D tex)
+        {
+            Color board = new Color(0.66f, 0.48f, 0.26f, 1f);
+            Color rod = new Color(0.46f, 0.50f, 0.56f, 1f);
+            FillRect(tex, 10, 10, 8, 28, board);
+            FillRect(tex, 30, 10, 8, 28, board);
+            FillRect(tex, 8, 17, 32, 3, rod);
+            FillRect(tex, 8, 29, 32, 3, rod);
+        }
+
+        private static void DrawTelescopicPropIcon(Texture2D tex)
+        {
+            Color steel = new Color(0.68f, 0.72f, 0.78f, 1f);
+            Color collar = new Color(0.86f, 0.22f, 0.18f, 1f);
+            FillRect(tex, 15, 7, 18, 4, steel);
+            FillRect(tex, 15, 37, 18, 4, steel);
+            FillRect(tex, 20, 11, 8, 16, collar);
+            FillRect(tex, 22, 24, 4, 14, steel);
+        }
+
+        private static void DrawFloorJoistStrapIcon(Texture2D tex)
+        {
+            Color steel = new Color(0.56f, 0.62f, 0.68f, 1f);
+            FillRect(tex, 11, 10, 8, 26, steel);
+            FillRect(tex, 11, 10, 26, 8, steel);
+            FillCircle(tex, 15, 29, 2, Color.black);
+            FillCircle(tex, 15, 20, 2, Color.black);
+            FillCircle(tex, 28, 14, 2, Color.black);
+        }
+
+        private static void DrawSteelRebarBundleIcon(Texture2D tex)
+        {
+            Color dark = new Color(0.38f, 0.40f, 0.44f, 1f);
+            Color wire = new Color(0.86f, 0.56f, 0.22f, 1f);
+            DrawThickLine(tex, 9, 13, 35, 37, 2, dark);
+            DrawThickLine(tex, 13, 10, 39, 34, 2, dark);
+            DrawThickLine(tex, 11, 11, 37, 35, 2, new Color(0.60f, 0.64f, 0.70f, 1f));
+            FillCircle(tex, 24, 23, 5, wire);
+        }
+
+        private static void DrawSteelAnchorBoltIcon(Texture2D tex)
+        {
+            Color steel = new Color(0.66f, 0.72f, 0.78f, 1f);
+            FillRect(tex, 10, 22, 28, 6, steel);
+            FillRect(tex, 15, 11, 4, 24, steel);
+            FillRect(tex, 15, 11, 9, 4, steel);
+            FillRect(tex, 29, 11, 4, 24, steel);
+            FillRect(tex, 29, 11, 9, 4, steel);
+        }
+
+        private static void DrawSteelGuyWireIcon(Texture2D tex)
+        {
+            Color wire = new Color(0.76f, 0.80f, 0.86f, 1f);
+            DrawThickLine(tex, 10, 10, 38, 38, 1, wire);
+            FillCircle(tex, 10, 10, 3, wire);
+            FillCircle(tex, 38, 38, 3, wire);
+            FillRect(tex, 20, 20, 8, 8, new Color(0.36f, 0.42f, 0.48f, 1f));
+        }
+
+        private static void DrawPortlandCementIcon(Texture2D tex, bool clinker)
+        {
+            if (clinker)
+            {
+                DrawRoughStoneIcon(tex, MaterialIdCatalog.Basalt);
+                FillCircle(tex, 18, 22, 4, new Color(0.52f, 0.54f, 0.56f, 1f));
+                FillCircle(tex, 29, 25, 4, new Color(0.42f, 0.44f, 0.46f, 1f));
+                return;
+            }
+            FillRect(tex, 12, 9, 24, 30, new Color(0.76f, 0.64f, 0.46f, 1f));
+            FillRect(tex, 12, 20, 24, 8, new Color(0.66f, 0.24f, 0.20f, 1f));
+            FillRect(tex, 16, 22, 16, 4, new Color(0.82f, 0.84f, 0.86f, 1f));
+        }
+
+        private static void DrawSteelHBeamIcon(Texture2D tex)
+        {
+            Color steel = new Color(0.52f, 0.58f, 0.66f, 1f);
+            Color top = new Color(0.76f, 0.82f, 0.90f, 1f);
+            FillRect(tex, 11, 32, 26, 6, top);
+            FillRect(tex, 11, 10, 26, 6, steel);
+            FillRect(tex, 21, 16, 6, 16, steel);
+        }
+
+        private static void DrawSteelXBraceDeckIcon(Texture2D tex)
+        {
+            Color deck = new Color(0.56f, 0.62f, 0.68f, 1f);
+            Color cross = new Color(0.84f, 0.54f, 0.22f, 1f);
+            for (int x = 10; x <= 34; x += 6) FillRect(tex, x, 10, 4, 28, deck);
+            DrawThickLine(tex, 11, 11, 37, 37, 2, cross);
+            DrawThickLine(tex, 11, 37, 37, 11, 2, cross);
+        }
+
+        private static void DrawConcreteVibratorIcon(Texture2D tex)
+        {
+            Color orange = new Color(0.92f, 0.44f, 0.14f, 1f);
+            Color hose = new Color(0.20f, 0.22f, 0.24f, 1f);
+            Color head = new Color(0.84f, 0.88f, 0.92f, 1f);
+            FillRect(tex, 9, 26, 13, 11, orange);
+            DrawThickLine(tex, 20, 30, 32, 20, 2, hose);
+            FillRect(tex, 31, 8, 6, 14, head);
+            FillRect(tex, 39, 10, 2, 10, Color.yellow);
+        }
+
+        private static void DrawTorqueWrenchIcon(Texture2D tex)
+        {
+            Color steel = new Color(0.76f, 0.80f, 0.86f, 1f);
+            Color grip = new Color(0.24f, 0.26f, 0.30f, 1f);
+            DrawThickLine(tex, 9, 9, 20, 20, 3, grip);
+            DrawThickLine(tex, 20, 20, 36, 36, 2, steel);
+            FillCircle(tex, 36, 36, 6, steel);
+            FillCircle(tex, 36, 36, 2, grip);
+        }
+
         private static void DrawStoneKilnIcon(Texture2D tex)
         {
             Color stone = new Color(0.46f, 0.48f, 0.52f, 1f);
@@ -5965,6 +6807,17 @@ namespace Stratocraft.Character
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.IronGrating),
 
             // Kireç Zinciri & Yapı Bağlayıcıları
+            (InventoryItemKind.LogDebarked, 0),
+            (InventoryItemKind.TimberPlank, 0),
+            (InventoryItemKind.TimberBeam, 0),
+            (InventoryItemKind.WattlePanel, 0),
+            (InventoryItemKind.AdobeBrick, 0),
+            (InventoryItemKind.AshlarBlock, 0),
+            (InventoryItemKind.FiredBrick, 0),
+            (InventoryItemKind.RoofTile, 0),
+            (InventoryItemKind.GlassPane, 0),
+            (InventoryItemKind.ThatchBundle, 0),
+            (InventoryItemKind.WoodShingle, 0),
             (InventoryItemKind.LimestoneChunk, MaterialIdCatalog.Limestone),
             (InventoryItemKind.QuicklimePowder, 0),
             (InventoryItemKind.SlakedLimePaste, 0),
@@ -5975,9 +6828,12 @@ namespace Stratocraft.Character
             // İnşaat El Aletleri & Şantiye Lojistiği
             (InventoryItemKind.ToolChalkLine, 0),
             (InventoryItemKind.ToolTrowel, 0),
+            (InventoryItemKind.ToolTrowel, 1), // Ahşap Sıva Malası (0 Demir)
             (InventoryItemKind.ToolHandSaw, 0),
             (InventoryItemKind.ToolMasonChisel, 0),
             (InventoryItemKind.ToolAdze, 0),
+            (InventoryItemKind.ToolAdze, 1),   // İlkel Taş Keser (0 Demir)
+            (InventoryItemKind.ToolShovel, 1), // İlkel Taş Kürek
             (InventoryItemKind.RopeAndPulley, 0),
             (InventoryItemKind.ModularScaffoldingKit, 0),
             (InventoryItemKind.PulleyCraneKit, 0),
@@ -5986,13 +6842,31 @@ namespace Stratocraft.Character
             (InventoryItemKind.DoorKit, 0), // Menteşeli Ev Kapısı
             (InventoryItemKind.DoorKit, 1), // Sürgülü Atölye/Ahır Kapısı
             (InventoryItemKind.DoorKit, 2), // Çift Kanatlı Kale/Saray Kapısı
+            (InventoryItemKind.DoorKit, 3), // İlkel Örgü Dal Kapı
             (InventoryItemKind.WindowKit, 0), // Kepenkli Pencere
             (InventoryItemKind.WindowKit, 1), // Kurşunlu Camlı Pencere
+            (InventoryItemKind.WindowKit, 2), // İlkel Dal & Yaprak Kepengi
             (InventoryItemKind.StairKit, 0), // Düz Merdiven
             (InventoryItemKind.StairKit, 1), // L-Dönüşlü Sahanlıklı Merdiven
             (InventoryItemKind.StairKit, 2), // Taş Sarmal Merdiven
             (InventoryItemKind.FireplaceChimneyKit, 0),
             (InventoryItemKind.InteriorFurnitureKit, 0),
+            (InventoryItemKind.InteriorFurnitureKit, 1),
+            (InventoryItemKind.InteriorFurnitureKit, 2),
+            (InventoryItemKind.InteriorFurnitureKit, 3),
+            (InventoryItemKind.InteriorFurnitureKit, 4),
+            (InventoryItemKind.InteriorFurnitureKit, 5),
+            (InventoryItemKind.InteriorFurnitureKit, 6),
+            (InventoryItemKind.InteriorFurnitureKit, 7),
+            (InventoryItemKind.InteriorFurnitureKit, 8),
+            (InventoryItemKind.InteriorFurnitureKit, 9),
+            (InventoryItemKind.InteriorFurnitureKit, 10),
+            (InventoryItemKind.InteriorFurnitureKit, 11),
+            (InventoryItemKind.InteriorFurnitureKit, 12),
+            (InventoryItemKind.InteriorFurnitureKit, 13),
+            (InventoryItemKind.InteriorFurnitureKit, 14),
+            (InventoryItemKind.InteriorFurnitureKit, 15),
+            (InventoryItemKind.InteriorFurnitureKit, 16),
 
             // 9-Ekol Yeni İşlenmiş Mimari Bloklar (137..152 — %100 CrystalImmune)
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.EnglishBondBrickMasonry),
