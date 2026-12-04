@@ -293,18 +293,54 @@ namespace Stratocraft.Character
 
             Vector3 hitPt = fallbackTargetPos;
             bool hitAnySurface = false;
+            float bestRayHitDist = float.MaxValue;
 
             if (TryRaycastAnyPiece(rayOrigin, rayDir, 8.2f, out int pieceIdx, out Vector3 pHit, out Vector3 pNormal, out float pDist))
             {
                 hitPt = pHit;
                 outSurfaceNormal = pNormal.sqrMagnitude > 1e-4f ? pNormal.normalized : Vector3.up;
                 directHitIdx = pieceIdx;
+                bestRayHitDist = pDist;
                 hitAnySurface = true;
             }
-            else
+
+            bool hitBoardSurfaceDirectly = directHitIdx >= 0 && directHitIdx < _pieceCount &&
+                (_pieces[directHitIdx].Kind == RigidTimberPieceKind.Plank ||
+                 _pieces[directHitIdx].Kind == RigidTimberPieceKind.RoofSheathing);
+
+            // 1B) Iki mertek arasindaki bosluga bakarken (ev icine dusmesini engelle!):
+            // Mevcut bir tahtanin ustune bakmiyorsak ve isin egik cati mertek duzlemini daha yakinda kesiyorsa cati duzlemine otur!
+            if (!hitBoardSurfaceDirectly &&
+                TryIntersectNearestRafterRoofPlaneFree(rayOrigin, rayDir, bestRayHitDist, boardSize.z, out int rIdxPlane, out Vector3 rPlaneHit, out Vector3 rPlaneNormal, out float rPlaneDist))
             {
-                // Voksel veya arazi yuzey normali ornekleme
-                if (TryResolveSupportingSurfaceY(fallbackTargetPos.x, fallbackTargetPos.z, fallbackTargetPos.y + 0.85f, out float surfY))
+                hitPt = rPlaneHit;
+                outSurfaceNormal = rPlaneNormal;
+                directHitIdx = rIdxPlane;
+                bestRayHitDist = rPlaneDist;
+                hitAnySurface = true;
+            }
+            // 1C) Iki doseme kirisi arasindaki bosluga bakarken:
+            else if (!hitBoardSurfaceDirectly &&
+                TryIntersectNearestBeamDeckPlaneFree(rayOrigin, rayDir, bestRayHitDist, boardSize.z, out int bIdxPlane, out Vector3 bPlaneHit, out float bPlaneDist))
+            {
+                hitPt = bPlaneHit;
+                outSurfaceNormal = Vector3.up;
+                directHitIdx = bIdxPlane;
+                bestRayHitDist = bPlaneDist;
+                hitAnySurface = true;
+            }
+
+            // 1D) Crosshair duvar kenarindan hafif disari (gokyuzune) tasmissa yakindaki duvar/direk yuzeyini yokla:
+            if (!hitAnySurface)
+            {
+                if (TryFindNearestSupportSurfaceNear(fallbackTargetPos, rayOrigin, out int nearIdx, out Vector3 nearPt, out Vector3 nearNrm))
+                {
+                    hitPt = nearPt;
+                    outSurfaceNormal = nearNrm;
+                    directHitIdx = nearIdx;
+                    hitAnySurface = true;
+                }
+                else if (TryResolveSupportingSurfaceY(fallbackTargetPos.x, fallbackTargetPos.z, fallbackTargetPos.y + 0.85f, out float surfY))
                 {
                     hitPt = new Vector3(fallbackTargetPos.x, surfY, fallbackTargetPos.z);
                     float yL = SampleTerrainOrSoilY(hitPt.x - 0.35f, hitPt.z, surfY);
@@ -328,19 +364,50 @@ namespace Stratocraft.Character
                 return false;
             }
 
-            if (directHitIdx >= 0 && directHitIdx < _pieceCount && !UniversalCollisionAndSupportSolver.IsBoxShape(in _pieces[directHitIdx]))
+            if (directHitIdx >= 0 && directHitIdx < _pieceCount)
             {
-                Vector3 cPos = ToUnityVec3(_pieces[directHitIdx].Position);
-                Vector3 cAxis = (ToUnityQuat(_pieces[directHitIdx].Rotation) * Vector3.up).normalized;
-                float halfL = _pieces[directHitIdx].LengthM * 0.5f;
-                Vector3 closest = cPos + cAxis * Mathf.Clamp(Vector3.Dot(hitPt - cPos, cAxis), -halfL, halfL);
-                Vector3 radial = outSurfaceNormal - cAxis * Vector3.Dot(outSurfaceNormal, cAxis);
-                if (radial.sqrMagnitude < 1e-4f) radial = (hitPt - closest) - cAxis * Vector3.Dot(hitPt - closest, cAxis);
-                if (radial.sqrMagnitude >= 1e-4f)
+                if (UniversalCollisionAndSupportSolver.IsBoxShape(in _pieces[directHitIdx]))
                 {
-                    outSurfaceNormal = radial.normalized;
-                    if (outSurfaceNormal.y < 0f && Mathf.Abs(cAxis.y) < 0.85f) outSurfaceNormal = -outSurfaceNormal;
-                    hitPt = closest + outSurfaceNormal * Mathf.Max(0.04f, _pieces[directHitIdx].DiameterM * 0.5f);
+                    Vector3 bPos = ToUnityVec3(_pieces[directHitIdx].Position);
+                    Quaternion bRot = ToUnityQuat(_pieces[directHitIdx].Rotation);
+                    Vector3 bHe = _pieceHalfExtents[directHitIdx];
+                    Vector3 locHit = Quaternion.Inverse(bRot) * (hitPt - bPos);
+                    Vector3 locNrm = Quaternion.Inverse(bRot) * outSurfaceNormal;
+                    if (Mathf.Abs(locNrm.y) >= Mathf.Abs(locNrm.x) && Mathf.Abs(locNrm.y) >= Mathf.Abs(locNrm.z))
+                    {
+                        locHit.y = (locNrm.y >= 0f ? 1f : -1f) * bHe.y;
+                        outSurfaceNormal = bRot * (locNrm.y >= 0f ? Vector3.up : Vector3.down);
+                    }
+                    else if (Mathf.Abs(locNrm.x) >= Mathf.Abs(locNrm.z))
+                    {
+                        locHit.x = (locNrm.x >= 0f ? 1f : -1f) * bHe.x;
+                        outSurfaceNormal = bRot * (locNrm.x >= 0f ? Vector3.right : Vector3.left);
+                    }
+                    else
+                    {
+                        locHit.z = (locNrm.z >= 0f ? 1f : -1f) * bHe.z;
+                        outSurfaceNormal = bRot * (locNrm.z >= 0f ? Vector3.forward : Vector3.back);
+                    }
+                    locHit = new Vector3(
+                        Mathf.Clamp(locHit.x, -bHe.x, bHe.x),
+                        Mathf.Clamp(locHit.y, -bHe.y, bHe.y),
+                        Mathf.Clamp(locHit.z, -bHe.z, bHe.z));
+                    hitPt = bPos + bRot * locHit;
+                }
+                else
+                {
+                    Vector3 cPos = ToUnityVec3(_pieces[directHitIdx].Position);
+                    Vector3 cAxis = (ToUnityQuat(_pieces[directHitIdx].Rotation) * Vector3.up).normalized;
+                    float halfL = _pieces[directHitIdx].LengthM * 0.5f;
+                    Vector3 closest = cPos + cAxis * Mathf.Clamp(Vector3.Dot(hitPt - cPos, cAxis), -halfL, halfL);
+                    Vector3 radial = outSurfaceNormal - cAxis * Vector3.Dot(outSurfaceNormal, cAxis);
+                    if (radial.sqrMagnitude < 1e-4f) radial = (hitPt - closest) - cAxis * Vector3.Dot(hitPt - closest, cAxis);
+                    if (radial.sqrMagnitude >= 1e-4f)
+                    {
+                        outSurfaceNormal = radial.normalized;
+                        if (outSurfaceNormal.y < 0f && Mathf.Abs(cAxis.y) < 0.85f) outSurfaceNormal = -outSurfaceNormal;
+                        hitPt = closest + outSurfaceNormal * Mathf.Max(0.04f, _pieces[directHitIdx].DiameterM * 0.5f);
+                    }
                 }
             }
 
@@ -386,6 +453,171 @@ namespace Stratocraft.Character
         private float SampleTerrainOrSoilY(float wx, float wz, float refY)
         {
             return TryResolveSupportingSurfaceY(wx, wz, refY + 0.65f, out float y) ? y : refY;
+        }
+
+        private bool TryIntersectNearestRafterRoofPlaneFree(
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            float maxDist,
+            float boardLenM,
+            out int outRafterIdx,
+            out Vector3 outPlaneHit,
+            out Vector3 outRoofNormal,
+            out float outDist)
+        {
+            outRafterIdx = -1;
+            outPlaneHit = Vector3.zero;
+            outRoofNormal = Vector3.up;
+            outDist = maxDist;
+
+            float bestDist = MathF.Min(maxDist, 8.2f);
+            float halfSupportReach = boardLenM * 0.5f + 0.25f;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[i].Kind != RigidTimberPieceKind.Rafter || _pieceHalfExtents[i].x > 0.35f) continue;
+
+                Vector3 rAxis = (ToUnityQuat(_pieces[i].Rotation) * Vector3.up).normalized;
+                if (rAxis.y < 0f) rAxis = -rAxis;
+                Vector3 upHoriz = new Vector3(rAxis.x, 0f, rAxis.z);
+                if (upHoriz.sqrMagnitude < 1e-4f || rAxis.y < 0.08f) continue;
+                upHoriz.Normalize();
+
+                Vector3 ridgeAxis = Vector3.Cross(Vector3.up, upHoriz).normalized;
+                Vector3 roofNormal = Vector3.Cross(rAxis, ridgeAxis).normalized;
+                if (roofNormal.y < 0f) roofNormal = -roofNormal;
+
+                float denom = Vector3.Dot(rayDir, roofNormal);
+                if (Mathf.Abs(denom) < 0.06f) continue;
+
+                Vector3 rCenter = ToUnityVec3(_pieces[i].Position);
+                float rRad = Mathf.Max(0.05f, _pieces[i].DiameterM * 0.5f);
+                Vector3 planePt = rCenter + roofNormal * rRad;
+
+                float tHit = Vector3.Dot(planePt - rayOrigin, roofNormal) / denom;
+                if (tHit < 0.25f || tHit >= bestDist - 0.02f) continue;
+
+                Vector3 hit = rayOrigin + rayDir * tHit;
+                float slopeOff = Vector3.Dot(hit - rCenter, rAxis);
+                if (Mathf.Abs(slopeOff) > _pieces[i].LengthM * 0.5f + 0.25f) continue;
+
+                float latOff = Mathf.Abs(Vector3.Dot(hit - rCenter, ridgeAxis));
+                if (latOff > halfSupportReach) continue;
+
+                bestDist = tHit;
+                outRafterIdx = i;
+                outPlaneHit = hit;
+                outRoofNormal = roofNormal;
+                outDist = tHit;
+            }
+
+            return outRafterIdx >= 0;
+        }
+
+        private bool TryIntersectNearestBeamDeckPlaneFree(
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            float maxDist,
+            float boardLenM,
+            out int outBeamIdx,
+            out Vector3 outPlaneHit,
+            out float outDist)
+        {
+            outBeamIdx = -1;
+            outPlaneHit = Vector3.zero;
+            outDist = maxDist;
+            if (Mathf.Abs(rayDir.y) < 0.08f) return false;
+
+            float bestDist = MathF.Min(maxDist, 8.2f);
+            float halfReach = boardLenM * 0.5f + 0.20f;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (!IsValidBeamOrTopWallLogSupport(i, acceptRidgeBeam: false)) continue;
+                Vector3 bAxis = (ToUnityQuat(_pieces[i].Rotation) * Vector3.up).normalized;
+                if (Mathf.Abs(bAxis.y) >= 0.25f) continue;
+                bAxis.y = 0f;
+                if (bAxis.sqrMagnitude < 1e-4f) bAxis = Vector3.right;
+                bAxis.Normalize();
+
+                Vector3 bCenter = ToUnityVec3(_pieces[i].Position);
+                float topY = bCenter.y + _pieces[i].DiameterM * 0.5f;
+                float tHit = (topY - rayOrigin.y) / rayDir.y;
+                if (tHit < 0.25f || tHit >= bestDist - 0.02f) continue;
+
+                Vector3 hit = rayOrigin + rayDir * tHit;
+                if (Mathf.Abs(Vector3.Dot(hit - bCenter, bAxis)) > _pieces[i].LengthM * 0.5f + 0.25f) continue;
+                Vector3 bPerp = new Vector3(-bAxis.z, 0f, bAxis.x);
+                if (Mathf.Abs(Vector3.Dot(hit - bCenter, bPerp)) > halfReach) continue;
+
+                bestDist = tHit;
+                outBeamIdx = i;
+                outPlaneHit = hit;
+                outDist = tHit;
+            }
+            return outBeamIdx >= 0;
+        }
+
+        private bool TryFindNearestSupportSurfaceNear(
+            Vector3 probePos,
+            Vector3 rayOrigin,
+            out int outPieceIdx,
+            out Vector3 outHitPt,
+            out Vector3 outNormal)
+        {
+            outPieceIdx = -1;
+            outHitPt = probePos;
+            outNormal = Vector3.up;
+            float bestDistSq = 1.05f * 1.05f;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                Vector3 p = ToUnityVec3(_pieces[i].Position);
+                float maxR = Mathf.Max(_pieces[i].LengthM * 0.5f, _pieceHalfExtents[i].magnitude) + 1.15f;
+                if ((p - probePos).sqrMagnitude > maxR * maxR) continue;
+
+                if (UniversalCollisionAndSupportSolver.IsBoxShape(in _pieces[i]))
+                {
+                    Quaternion rot = ToUnityQuat(_pieces[i].Rotation);
+                    Vector3 he = _pieceHalfExtents[i];
+                    Vector3 loc = Quaternion.Inverse(rot) * (probePos - p);
+                    Vector3 cl = new Vector3(Mathf.Clamp(loc.x, -he.x, he.x), Mathf.Clamp(loc.y, -he.y, he.y), Mathf.Clamp(loc.z, -he.z, he.z));
+                    Vector3 surf = p + rot * cl;
+                    float dSq = (surf - probePos).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        outPieceIdx = i;
+                        outHitPt = surf;
+                        Vector3 toCam = (rayOrigin - surf);
+                        Vector3 n = rot * Vector3.up;
+                        if (Vector3.Dot(n, toCam) < 0f) n = -n;
+                        outNormal = n;
+                    }
+                }
+                else
+                {
+                    Vector3 cAx = (ToUnityQuat(_pieces[i].Rotation) * Vector3.up).normalized;
+                    float halfL = _pieces[i].LengthM * 0.5f;
+                    Vector3 closest = p + cAx * Mathf.Clamp(Vector3.Dot(probePos - p, cAx), -halfL, halfL);
+                    Vector3 toCam = rayOrigin - closest;
+                    Vector3 radial = toCam - cAx * Vector3.Dot(toCam, cAx);
+                    if (radial.sqrMagnitude < 1e-4f) radial = Vector3.up;
+                    radial.Normalize();
+                    Vector3 surf = closest + radial * Mathf.Max(0.05f, _pieces[i].DiameterM * 0.5f);
+                    float dSq = (surf - probePos).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        outPieceIdx = i;
+                        outHitPt = surf;
+                        outNormal = radial;
+                    }
+                }
+            }
+            return outPieceIdx >= 0;
         }
 
         private int CollectPlankAllContactsAndSubstrates(
@@ -664,7 +896,7 @@ namespace Stratocraft.Character
                         if (Mathf.Abs(Vector3.Dot(plankUp, oUp)) > 0.85f)
                         {
                             float verticalCenterDiff = Mathf.Abs(Vector3.Dot(plankPos - oPos, plankUp));
-                            if (verticalCenterDiff < (halfExtents.y + oHe.y - 0.015f))
+                            if (verticalCenterDiff < (halfExtents.y + oHe.y) * 0.50f)
                             {
                                 endGrainRejected++;
                                 continue;
