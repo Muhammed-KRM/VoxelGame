@@ -399,6 +399,8 @@ namespace Stratocraft.Character
 
         // Faz K.4 (Posture & Turn Cap), Faz K.5 (Bind & Winden), Faz K.6 (Half-Swording / Halbschwert)
         private float _playerPosture01 = 1.0f;
+        public bool ExternalSuppressKeyFKick { get; set; }
+
         private float _postureRegenDelayTimer;
         private bool _wasPostureBrokenLastBreak;
         public float PlayerPosture01 => _playerPosture01;
@@ -2442,7 +2444,7 @@ namespace Stratocraft.Character
             {
                 bool wantFeint = feintPressed || (Application.isPlaying && (Input.GetKeyDown(Stage1GameSettings.KeyFeintOrSheathe) || Input.GetKeyDown(KeyCode.Q)));
                 bool wantMorph = morphScrollUp || (Application.isPlaying && Input.GetAxis("Mouse ScrollWheel") > 0.005f);
-                bool wantKick = kickPressed || (Application.isPlaying && (Input.GetKeyDown(Stage1GameSettings.KeyKickOrBash) || Input.GetKeyDown(KeyCode.F)));
+                bool wantKick = !ExternalSuppressKeyFKick && (kickPressed || (Application.isPlaying && (Input.GetKeyDown(Stage1GameSettings.KeyKickOrBash) || Input.GetKeyDown(KeyCode.F))));
 
                 if (IsWeaponLodged)
                 {

@@ -1,0 +1,883 @@
+#if UNITY_5_3_OR_NEWER
+#nullable enable
+using System;
+using System.Collections.Generic;
+using Stratocraft.Core.Constants;
+using Stratocraft.Physics.RigidTimber;
+using Stratocraft.Voxel.Data;
+using Stratocraft.Voxel.Jobs;
+using UnityEngine;
+using SysVec3 = System.Numerics.Vector3;
+
+namespace Stratocraft.Character
+{
+    public sealed partial class Stage1RigidTimberBridge
+    {
+        private readonly DualHandFasteningTarget[] _lastFasteningTargets = new DualHandFasteningTarget[WorldTargetDualHandIkSequencer.MaxQueuedContacts];
+        private bool _useUniversalPlacementPipeline = true;
+
+        public int LastFasteningContactCount { get; private set; }
+        public FastenerKind LastFasteningUsedKind { get; private set; }
+        public HandToolAvailabilityFlags LastFasteningRequiredTool { get; private set; }
+        public Vector3 LastFasteningLeftHandPos { get; private set; }
+        public Vector3 LastFasteningLeftHandNormal { get; private set; } = Vector3.up;
+        public bool LastPlacementSlidOrTipped { get; private set; }
+        public bool LastPlacementGhostBlockedBySat { get; private set; }
+
+        public int LastDismantleIntactNails { get; private set; }
+        public int LastDismantleBentNails { get; private set; }
+        public int LastDismantleShatteredPegs { get; private set; }
+
+        public int GetLastFasteningTargets(Span<DualHandFasteningTarget> dst)
+        {
+            int c = Math.Min(LastFasteningContactCount, dst.Length);
+            for (int i = 0; i < c; i++)
+            {
+                dst[i] = _lastFasteningTargets[i];
+            }
+            return c;
+        }
+
+        /// <summary>
+        /// Evrensel 3B SAT carpisma kontrolu (0 B GC):
+        /// OBB-OBB (15 eksen) + OBB-Silindir testini tum aktif yapi parcalarina uygular.
+        /// Ic ice gecme varsa en kucuk ayirma vektoru (pushOutMtv) ve carpan parca bilgisini doner.
+        /// </summary>
+        public bool TryCheckUniversal3DSatCollision(
+            Vector3 center,
+            Quaternion rot,
+            Vector3 halfExtents,
+            int ignorePieceIdx,
+            bool ignoreFlatDecksAndRoof,
+            out Vector3 pushOutMtv,
+            out int hitPieceIdx,
+            out string hitPartLabel,
+            int secondaryIgnoreIdx = -1,
+            bool ignoreDynamicPieces = true)
+        {
+            pushOutMtv = Vector3.zero;
+            hitPieceIdx = -1;
+            hitPartLabel = string.Empty;
+
+            // 2 mm yuzey oturma toleransi icinde kalan kismi cok hafif daraltarak temas ile cakismayi ayirt et
+            Vector3 innerHalf = new Vector3(
+                Mathf.Max(0.008f, halfExtents.x - 0.004f),
+                Mathf.Max(0.008f, halfExtents.y - 0.004f),
+                Mathf.Max(0.008f, halfExtents.z - 0.004f));
+            var testObb = OrientedBox3D.FromPositionRotationHalfExtents(ToSysVec3(center), ToSysQuat(rot), ToSysVec3(innerHalf));
+
+            float maxPen = 0f;
+            float queryRadius = innerHalf.magnitude + 0.15f;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (i == ignorePieceIdx || i == secondaryIgnoreIdx || _pieceRemoved[i] != 0) continue;
+                ref readonly RigidStructurePiece other = ref _pieces[i];
+                if (ignoreDynamicPieces && other.State == RigidTimberState.DynamicActive) continue;
+                if (ignoreFlatDecksAndRoof &&
+                    (other.Kind == RigidTimberPieceKind.Plank || other.Kind == RigidTimberPieceKind.RoofSheathing) &&
+                    _pieceHalfExtents[i].y <= 0.12f)
+                {
+                    continue;
+                }
+
+                float boundR = Mathf.Max(_pieces[i].LengthM * 0.5f, _pieceHalfExtents[i].magnitude) + queryRadius;
+                Vector3 otherPos = ToUnityVec3(other.Position);
+                if ((otherPos - center).sqrMagnitude > boundR * boundR) continue;
+
+                bool hit;
+                float pen;
+                SysVec3 nBtoA;
+
+                if (UniversalCollisionAndSupportSolver.IsBoxShape(in other))
+                {
+                    Vector3 he = _pieceHalfExtents[i];
+                    if (he.sqrMagnitude < 1e-6f) he = new Vector3(0.12f, 0.04f, 0.5f);
+                    var otherObb = OrientedBox3D.FromPositionRotationHalfExtents(other.Position, other.Rotation, ToSysVec3(he));
+                    hit = UniversalCollisionAndSupportSolver.TryTestObbVsObb(in testObb, in otherObb, out pen, out nBtoA, out _);
+                }
+                else
+                {
+                    var cyl = FiniteCylinder3D.FromPiece(in other);
+                    hit = UniversalCollisionAndSupportSolver.TryTestObbVsCylinder(in testObb, in cyl, out pen, out nBtoA, out _);
+                }
+
+                if (hit && pen > 0.005f && pen > maxPen)
+                {
+                    maxPen = pen;
+                    hitPieceIdx = i;
+                    pushOutMtv = ToUnityVec3(nBtoA) * pen;
+                    hitPartLabel = other.Kind switch
+                    {
+                        RigidTimberPieceKind.Post => "Ahşap Direk",
+                        RigidTimberPieceKind.Beam => "Taşıyıcı Kiriş",
+                        RigidTimberPieceKind.Rafter => "Çatı Merteği",
+                        RigidTimberPieceKind.RoofSheathing => "Çatı Kaplaması",
+                        RigidTimberPieceKind.Plank => "Ahşap Kalas/Döşeme",
+                        _ => "Duvar Kütüğü"
+                    };
+                }
+            }
+
+            return hitPieceIdx >= 0;
+        }
+
+        private bool TryResolveSatOverlapWithPushOut(
+            ref Vector3 center,
+            Quaternion rot,
+            Vector3 halfExtents,
+            Vector3 preferredNormal,
+            out string blockedReason)
+        {
+            blockedReason = string.Empty;
+            Vector3 nrm = preferredNormal.sqrMagnitude > 1e-4f ? preferredNormal.normalized : Vector3.up;
+
+            for (int iter = 0; iter < 3; iter++)
+            {
+                if (!TryCheckUniversal3DSatCollision(center, rot, halfExtents, -1, false, out Vector3 mtv, out int hitIdx, out string label))
+                {
+                    return true;
+                }
+
+                // Kucuk yuzey temas itmesi ->MTV veya normal yonunde disari cikar
+                float mtvMag = mtv.magnitude;
+                if (mtvMag <= 0.16f)
+                {
+                    Vector3 pushDir = Vector3.Dot(mtv, nrm) > 0f ? mtv : nrm * mtvMag;
+                    center += pushDir + mtv.normalized * 0.003f;
+                }
+                else
+                {
+                    blockedReason = $"⛔ İç içe geçemez ({label} #{hitIdx} — {mtvMag * 100f:0.0} cm çakışma)!";
+                    return false;
+                }
+            }
+
+            if (TryCheckUniversal3DSatCollision(center, rot, halfExtents, -1, false, out Vector3 finalMtv, out int fIdx, out string fLabel) &&
+                finalMtv.magnitude > 0.012f)
+            {
+                blockedReason = $"⛔ İç içe geçemez ({fLabel} #{fIdx} — {finalMtv.magnitude * 100f:0.0} cm çakışma)!";
+                return false;
+            }
+            return true;
+        }
+
+        public static SubstrateMaterialClass ClassifyVoxelOrPieceMaterial(byte materialId, RigidTimberPieceKind pieceKind = RigidTimberPieceKind.Plank)
+        {
+            if (materialId == MaterialIdCatalog.ThatchTile ||
+                materialId == MaterialIdCatalog.StrawChinkingBundle ||
+                materialId == MaterialIdCatalog.WattleDaubPanelBlock)
+            {
+                return SubstrateMaterialClass.ThatchOrWattle;
+            }
+
+            if (materialId == MaterialIdCatalog.Stone ||
+                materialId == MaterialIdCatalog.Cobblestone ||
+                materialId == MaterialIdCatalog.Basalt ||
+                materialId == MaterialIdCatalog.Marble ||
+                materialId == MaterialIdCatalog.QuartzGem ||
+                materialId == MaterialIdCatalog.IronOre ||
+                materialId == MaterialIdCatalog.CopperOre ||
+                materialId == MaterialIdCatalog.StoneBrick ||
+                materialId == MaterialIdCatalog.ObsidianBrick ||
+                materialId == MaterialIdCatalog.CutAshlarStone ||
+                materialId == MaterialIdCatalog.DressedMarbleBlock ||
+                materialId == MaterialIdCatalog.FiredClayBrick ||
+                materialId == MaterialIdCatalog.EnglishBondBrickMasonry ||
+                materialId == MaterialIdCatalog.LimeMortarStoneWall ||
+                materialId == MaterialIdCatalog.RoofClayTile)
+            {
+                return SubstrateMaterialClass.StoneOrBrick;
+            }
+
+            if (materialId == MaterialIdCatalog.Dirt ||
+                materialId == MaterialIdCatalog.Grass ||
+                materialId == MaterialIdCatalog.Clay ||
+                materialId == MaterialIdCatalog.Sand ||
+                materialId == MaterialIdCatalog.AdobeBrickBlock ||
+                materialId == MaterialIdCatalog.CobMudBrick ||
+                materialId == MaterialIdCatalog.LimeWashPlaster)
+            {
+                return SubstrateMaterialClass.EarthOrClay;
+            }
+
+            if (materialId == MaterialIdCatalog.Steel ||
+                materialId == MaterialIdCatalog.Bronze)
+            {
+                return SubstrateMaterialClass.Metal;
+            }
+
+            if (pieceKind == RigidTimberPieceKind.Post ||
+                pieceKind == RigidTimberPieceKind.Log ||
+                pieceKind == RigidTimberPieceKind.Beam ||
+                pieceKind == RigidTimberPieceKind.Rafter ||
+                pieceKind == RigidTimberPieceKind.Plank ||
+                pieceKind == RigidTimberPieceKind.RoofSheathing)
+            {
+                return SubstrateMaterialClass.Wood;
+            }
+
+            return SubstrateMaterialClass.Wood;
+        }
+
+        private bool TrySolveFreeSurfaceTangentPlank(
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            Vector3 fallbackTargetPos,
+            Vector3 boardSize,
+            float manualYawDeg,
+            float manualTiltDeg,
+            bool isThatchRoof,
+            out Vector3 outPos,
+            out Quaternion outRot,
+            out Vector3 outSurfaceNormal,
+            out RigidTimberPieceKind outKind,
+            out int directHitIdx,
+            out string statusHint)
+        {
+            outSurfaceNormal = Vector3.up;
+            directHitIdx = -1;
+            outKind = isThatchRoof ? RigidTimberPieceKind.RoofSheathing : RigidTimberPieceKind.Plank;
+
+            Vector3 hitPt = fallbackTargetPos;
+            bool hitAnySurface = false;
+
+            if (TryRaycastAnyPiece(rayOrigin, rayDir, 8.2f, out int pieceIdx, out Vector3 pHit, out Vector3 pNormal, out float pDist))
+            {
+                hitPt = pHit;
+                outSurfaceNormal = pNormal.sqrMagnitude > 1e-4f ? pNormal.normalized : Vector3.up;
+                directHitIdx = pieceIdx;
+                hitAnySurface = true;
+            }
+            else
+            {
+                // Voksel veya arazi yuzey normali ornekleme
+                if (TryResolveSupportingSurfaceY(fallbackTargetPos.x, fallbackTargetPos.z, fallbackTargetPos.y + 0.85f, out float surfY))
+                {
+                    hitPt = new Vector3(fallbackTargetPos.x, surfY, fallbackTargetPos.z);
+                    float yL = SampleTerrainOrSoilY(hitPt.x - 0.35f, hitPt.z, surfY);
+                    float yR = SampleTerrainOrSoilY(hitPt.x + 0.35f, hitPt.z, surfY);
+                    float yB = SampleTerrainOrSoilY(hitPt.x, hitPt.z - 0.35f, surfY);
+                    float yF = SampleTerrainOrSoilY(hitPt.x, hitPt.z + 0.35f, surfY);
+                    outSurfaceNormal = Vector3.Cross(
+                        new Vector3(0f, yF - yB, 0.70f),
+                        new Vector3(0.70f, yR - yL, 0f)).normalized;
+                    if (outSurfaceNormal.y < 0f) outSurfaceNormal = -outSurfaceNormal;
+                    hitAnySurface = true;
+                }
+            }
+
+            if (!hitAnySurface)
+            {
+                float yawRadAir = manualYawDeg * Mathf.Deg2Rad;
+                outRot = Quaternion.Euler(manualTiltDeg, manualYawDeg, 0f);
+                outPos = fallbackTargetPos + Vector3.up * (boardSize.y * 0.5f);
+                statusHint = "❌ Havada sabit nokta yok — yüzeye, merteğe veya zemine tutun ([Ctrl] Hizala).";
+                return false;
+            }
+
+            if (directHitIdx >= 0 && directHitIdx < _pieceCount && !UniversalCollisionAndSupportSolver.IsBoxShape(in _pieces[directHitIdx]))
+            {
+                Vector3 cPos = ToUnityVec3(_pieces[directHitIdx].Position);
+                Vector3 cAxis = (ToUnityQuat(_pieces[directHitIdx].Rotation) * Vector3.up).normalized;
+                float halfL = _pieces[directHitIdx].LengthM * 0.5f;
+                Vector3 closest = cPos + cAxis * Mathf.Clamp(Vector3.Dot(hitPt - cPos, cAxis), -halfL, halfL);
+                Vector3 radial = outSurfaceNormal - cAxis * Vector3.Dot(outSurfaceNormal, cAxis);
+                if (radial.sqrMagnitude < 1e-4f) radial = (hitPt - closest) - cAxis * Vector3.Dot(hitPt - closest, cAxis);
+                if (radial.sqrMagnitude >= 1e-4f)
+                {
+                    outSurfaceNormal = radial.normalized;
+                    if (outSurfaceNormal.y < 0f && Mathf.Abs(cAxis.y) < 0.85f) outSurfaceNormal = -outSurfaceNormal;
+                    hitPt = closest + outSurfaceNormal * Mathf.Max(0.04f, _pieces[directHitIdx].DiameterM * 0.5f);
+                }
+            }
+
+            // Serbest Mod: Yüzey normaline (teğet) hizala ama ZORLAMA YAPMADAN oyuncunun [R] 15°/5° ve [Shift+R] eğim açısını serbest bırak!
+            float yr = manualYawDeg * Mathf.Deg2Rad;
+            Vector3 desiredFwd = new Vector3(Mathf.Sin(yr), 0f, Mathf.Cos(yr));
+            Vector3 projFwd = desiredFwd - outSurfaceNormal * Vector3.Dot(desiredFwd, outSurfaceNormal);
+            if (projFwd.sqrMagnitude < 1e-4f)
+            {
+                Vector3 upRef = Mathf.Abs(outSurfaceNormal.y) < 0.90f ? Vector3.up : Vector3.right;
+                projFwd = Vector3.Cross(outSurfaceNormal, upRef);
+                projFwd = Quaternion.AngleAxis(manualYawDeg, outSurfaceNormal) * projFwd;
+            }
+            projFwd.Normalize();
+
+            Quaternion baseTangentRot = Quaternion.LookRotation(projFwd, outSurfaceNormal);
+            outRot = Mathf.Abs(manualTiltDeg) > 0.25f
+                ? baseTangentRot * Quaternion.Euler(manualTiltDeg, 0f, 0f)
+                : baseTangentRot;
+
+            Vector3 rAxis = outRot * Vector3.right;
+            Vector3 uAxis = outRot * Vector3.up;
+            Vector3 fAxis = outRot * Vector3.forward;
+            float halfExtentAlongNormal =
+                Mathf.Abs(Vector3.Dot(rAxis, outSurfaceNormal)) * (boardSize.x * 0.5f) +
+                Mathf.Abs(Vector3.Dot(uAxis, outSurfaceNormal)) * (boardSize.y * 0.5f) +
+                Mathf.Abs(Vector3.Dot(fAxis, outSurfaceNormal)) * (boardSize.z * 0.5f);
+
+            outPos = hitPt + outSurfaceNormal * (halfExtentAlongNormal + 0.002f);
+
+            // Egik cati mertegine veya egik zemine degiyorsa RoofSheathing rolunu siniflandir
+            if (!isThatchRoof && outSurfaceNormal.y < 0.94f && outSurfaceNormal.y >= 0.30f)
+            {
+                outKind = RigidTimberPieceKind.RoofSheathing;
+            }
+
+            statusHint = isThatchRoof
+                ? $"🌿 Serbest Saz ([R] 15°: {manualYawDeg:0}° | [Ctrl] Hizala)"
+                : $"🪵 Serbest Kalas ([R] 15°: {manualYawDeg:0}° | [Shift+R] Eğim: {manualTiltDeg:0}° | [Ctrl] Hizala)";
+            return true;
+        }
+
+        private float SampleTerrainOrSoilY(float wx, float wz, float refY)
+        {
+            return TryResolveSupportingSurfaceY(wx, wz, refY + 0.65f, out float y) ? y : refY;
+        }
+
+        private int CollectPlankAllContactsAndSubstrates(
+            Vector3 plankPos,
+            Quaternion plankRot,
+            Vector3 halfExtents,
+            out ContactManifold4 outTopSupports,
+            out ContactManifold4 outAllTouchContacts,
+            out SubstrateMaterialClass dominantSubstrateMat)
+        {
+            outTopSupports = default;
+            outAllTouchContacts = default;
+            dominantSubstrateMat = SubstrateMaterialClass.Wood;
+
+            // 1) Destekleyici ust temaslar (yercekimi CoM / Coulomb egim hesabi)
+            var pieceObb = OrientedBox3D.FromPositionRotationHalfExtents(
+                ToSysVec3(plankPos), ToSysQuat(plankRot), ToSysVec3(halfExtents));
+            UniversalCollisionAndSupportSolver.CollectObbSupportContacts(
+                in pieceObb, _pieces.AsSpan(0, _pieceCount), -1, _soilSampler, out outTopSupports, contactSkinMeters: 0.055f);
+
+            // 2) Tum yuzey temaslari (duvar/direk yan yuzeyleri + cati mertekleri + doseme + tas voksel)
+            var expandedObb = new OrientedBox3D(
+                pieceObb.Center, pieceObb.AxisX, pieceObb.AxisY, pieceObb.AxisZ,
+                pieceObb.HalfExtents + new SysVec3(0.055f, 0.055f, 0.055f));
+
+            bool sawStone = false;
+            bool sawMetal = false;
+            bool sawThatch = false;
+            bool sawEarth = false;
+
+            float searchR = halfExtents.magnitude + 0.25f;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0) continue;
+                ref readonly RigidStructurePiece other = ref _pieces[i];
+                if (other.State == RigidTimberState.DynamicActive) continue;
+
+                float rOther = Mathf.Max(other.LengthM * 0.5f, _pieceHalfExtents[i].magnitude) + searchR;
+                if ((ToUnityVec3(other.Position) - plankPos).sqrMagnitude > rOther * rOther) continue;
+
+                bool hit;
+                float pen;
+                SysVec3 nBtoA;
+                SysVec3 cpt;
+                if (UniversalCollisionAndSupportSolver.IsBoxShape(in other))
+                {
+                    Vector3 he = _pieceHalfExtents[i];
+                    var otherObb = OrientedBox3D.FromPositionRotationHalfExtents(other.Position, other.Rotation, ToSysVec3(he));
+                    hit = UniversalCollisionAndSupportSolver.TryTestObbVsObb(in expandedObb, in otherObb, out pen, out nBtoA, out cpt);
+                }
+                else
+                {
+                    var cyl = FiniteCylinder3D.FromPiece(in other);
+                    hit = UniversalCollisionAndSupportSolver.TryTestObbVsCylinder(in expandedObb, in cyl, out pen, out nBtoA, out cpt);
+                }
+
+                if (!hit) continue;
+
+                SubstrateMaterialClass sMat = ClassifyVoxelOrPieceMaterial(_pieceMaterialIds[i], other.Kind);
+                if (sMat == SubstrateMaterialClass.StoneOrBrick) sawStone = true;
+                else if (sMat == SubstrateMaterialClass.Metal) sawMetal = true;
+                else if (sMat == SubstrateMaterialClass.ThatchOrWattle) sawThatch = true;
+                else if (sMat == SubstrateMaterialClass.EarthOrClay) sawEarth = true;
+
+                // Temas noktasini kalasin ust/dis yuzeyine yansit ki civi basi gorunsun
+                Vector3 plankUp = plankRot * Vector3.up;
+                Vector3 hitU = ToUnityVec3(cpt);
+                float onNormal = Vector3.Dot(hitU - plankPos, plankUp);
+                Vector3 projectedPin = hitU + plankUp * (halfExtents.y - onNormal);
+
+                outAllTouchContacts.AddOrReplace(new SupportContactPoint
+                {
+                    WorldPos = ToSysVec3(projectedPin),
+                    Normal = ToSysVec3(plankUp),
+                    SupportIndex = i,
+                    PenetrationDepth = MathF.Max(0.002f, pen)
+                });
+            }
+
+            // Voksel/arazi temaslarini ekle (tas/toprak ayirimi dahil!)
+            if (_soilSampler.WorldChunks != null)
+            {
+                Vector3[] testDirs = { Vector3.zero, plankRot * (Vector3.forward * halfExtents.z * 0.72f), plankRot * (-Vector3.forward * halfExtents.z * 0.72f) };
+                Vector3 plankUp = plankRot * Vector3.up;
+                for (int t = 0; t < testDirs.Length; t++)
+                {
+                    Vector3 pt = plankPos + testDirs[t];
+                    Vector3 bottomPt = pt - plankUp * halfExtents.y;
+                    if (_soilSampler.TrySampleSolidMaterialAt(bottomPt.x, bottomPt.y - 0.04f, bottomPt.z, out byte vMat) ||
+                        _soilSampler.TrySampleGroundSurfaceY(bottomPt.x, bottomPt.z, bottomPt.y + 0.15f, out float gy, out vMat) && Mathf.Abs(bottomPt.y - gy) <= 0.06f)
+                    {
+                        SubstrateMaterialClass vClass = ClassifyVoxelOrPieceMaterial(vMat);
+                        if (vClass == SubstrateMaterialClass.StoneOrBrick) sawStone = true;
+                        else if (vClass == SubstrateMaterialClass.EarthOrClay) sawEarth = true;
+
+                        outAllTouchContacts.AddOrReplace(new SupportContactPoint
+                        {
+                            WorldPos = ToSysVec3(pt + plankUp * halfExtents.y),
+                            Normal = ToSysVec3(plankUp),
+                            SupportIndex = -1,
+                            PenetrationDepth = 0.004f
+                        });
+                    }
+                }
+            }
+
+            // En sert temas yuzeyi tasiyici kurali belirler (tas ustune ahşap civi cakamazsin!)
+            if (sawStone) dominantSubstrateMat = SubstrateMaterialClass.StoneOrBrick;
+            else if (sawMetal) dominantSubstrateMat = SubstrateMaterialClass.Metal;
+            else if (sawEarth && outAllTouchContacts.Count <= outTopSupports.Count) dominantSubstrateMat = SubstrateMaterialClass.EarthOrClay;
+            else if (sawThatch) dominantSubstrateMat = SubstrateMaterialClass.ThatchOrWattle;
+            else dominantSubstrateMat = SubstrateMaterialClass.Wood;
+
+            return outAllTouchContacts.Count;
+        }
+
+        private GameObject SpawnSingleFastenerPinVisual(
+            GameObject parentGo,
+            Vector3 worldPos,
+            Vector3 worldNormal,
+            FastenerKind fastener,
+            Material? sharedVoxelMat)
+        {
+            GameObject pinGo = new GameObject($"FastenerPin_{fastener}");
+            pinGo.transform.position = worldPos + worldNormal * WorldTargetDualHandIkSequencer.DefaultInitialProtrusionMeters;
+            pinGo.transform.rotation = Quaternion.FromToRotation(Vector3.up, worldNormal);
+            pinGo.transform.SetParent(parentGo.transform, worldPositionStays: true);
+
+            _joineryHardwareScratch.Clear();
+            byte mat = fastener switch
+            {
+                FastenerKind.WroughtIronNail => MaterialIdCatalog.Steel,
+                FastenerKind.PlantFiberLashing => MaterialIdCatalog.StrawChinkingBundle,
+                FastenerKind.WetMortar => MaterialIdCatalog.LimeWashPlaster,
+                _ => MaterialIdCatalog.OakWood
+            };
+
+            if (fastener == FastenerKind.WetMortar)
+            {
+                EmitBox(_joineryHardwareScratch, new Vector3(-0.045f, -0.012f, -0.045f), new Vector3(0.045f, 0.010f, 0.045f), mat);
+            }
+            else if (fastener == FastenerKind.PlantFiberLashing)
+            {
+                EmitBox(_joineryHardwareScratch, new Vector3(-0.055f, -0.014f, -0.018f), new Vector3(0.055f, 0.014f, 0.018f), mat);
+                EmitBox(_joineryHardwareScratch, new Vector3(-0.018f, -0.014f, -0.055f), new Vector3(0.018f, 0.014f, 0.055f), mat);
+            }
+            else if (fastener == FastenerKind.WroughtIronNail)
+            {
+                EmitBox(_joineryHardwareScratch, new Vector3(-0.005f, -0.040f, -0.005f), new Vector3(0.005f, 0.004f, 0.005f), mat);
+                EmitBox(_joineryHardwareScratch, new Vector3(-0.014f, 0.004f, -0.014f), new Vector3(0.014f, 0.011f, 0.014f), MaterialIdCatalog.IronOre);
+            }
+            else
+            {
+                // Mese Kavela / Tas Dubel
+                EmitBox(_joineryHardwareScratch, new Vector3(-0.009f, -0.040f, -0.009f), new Vector3(0.009f, 0.012f, 0.009f), mat);
+            }
+
+            Mesh mesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_joineryHardwareScratch, $"FastenerPin_{fastener}");
+            pinGo.AddComponent<MeshFilter>().sharedMesh = mesh;
+            MeshRenderer mr = pinGo.AddComponent<MeshRenderer>();
+            if (sharedVoxelMat != null) mr.sharedMaterial = sharedVoxelMat;
+            return pinGo;
+        }
+
+        private bool EvaluateAndExecuteUniversalPlankCarpentry(
+            int mode,
+            Vector3 targetPos,
+            float manualYawDeg,
+            bool executePlace,
+            Material? sharedVoxelMat,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            out Vector3 previewPos,
+            out Quaternion previewRot,
+            out Vector3 previewSize,
+            out string statusHint,
+            bool isThatchRoof,
+            float manualTiltDeg,
+            float availablePlankLengthM,
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            int directHitPieceIdx,
+            bool ctrlSnapHeld,
+            bool unfastenedOnly,
+            FastenerAvailabilityFlags availFasteners,
+            HandToolAvailabilityFlags availTools,
+            bool isCreativeMode,
+            bool freezePhysics,
+            FastenerKind preferredFastener)
+        {
+            LastPlacementSlidOrTipped = false;
+            LastPlacementGhostBlockedBySat = false;
+            _soilSampler.WorldChunks = worldChunks;
+            if (executePlace)
+            {
+                LastFasteningContactCount = 0;
+                LastFasteningUsedKind = FastenerKind.None;
+                LastFasteningRequiredTool = HandToolAvailabilityFlags.None;
+            }
+
+            float boardWidth = isThatchRoof ? 0.65f : 0.24f;
+            float boardThick = isThatchRoof ? 0.09f : 0.045f;
+            float boardLen = isThatchRoof
+                ? 1.75f
+                : Mathf.Clamp(availablePlankLengthM > 0.10f ? availablePlankLengthM : 2.20f, 0.90f, 3.60f);
+
+            previewPos = targetPos;
+            previewRot = Quaternion.Euler(0f, manualYawDeg, 0f);
+            previewSize = new Vector3(boardWidth, boardThick, boardLen);
+            statusHint = string.Empty;
+
+            Vector3 effRayOrigin = rayDir.sqrMagnitude > 1e-6f ? rayOrigin : targetPos + Vector3.up * 2.5f;
+            Vector3 effRayDir = rayDir.sqrMagnitude > 1e-6f ? rayDir.normalized : Vector3.down;
+
+            int primarySupportIdx = -1;
+            RigidTimberPieceKind targetKind = isThatchRoof ? RigidTimberPieceKind.RoofSheathing : RigidTimberPieceKind.Plank;
+            Vector3 surfaceNormal = Vector3.up;
+            bool solved = false;
+
+            if (ctrlSnapHeld)
+            {
+                // [Ctrl] BASILI: Istege bagli akilli kenar/uc/mertek/kiris hizalama yardimi!
+                if (directHitPieceIdx >= 0 && directHitPieceIdx < _pieceCount &&
+                    _pieceRemoved[directHitPieceIdx] == 0 &&
+                    _pieces[directHitPieceIdx].State == RigidTimberState.StaticAnchored &&
+                    (_pieces[directHitPieceIdx].Kind == RigidTimberPieceKind.Plank ||
+                     _pieces[directHitPieceIdx].Kind == RigidTimberPieceKind.RoofSheathing) &&
+                    !(mode == 3 && Mathf.Abs(manualTiltDeg) >= 5f))
+                {
+                    if (TrySnapOntoDirectPlank(
+                            directHitPieceIdx, effRayOrigin, effRayDir, targetPos, previewSize,
+                            mode, manualYawDeg, isThatchRoof,
+                            out previewPos, out previewRot, out targetKind, out statusHint))
+                    {
+                        primarySupportIdx = directHitPieceIdx;
+                        surfaceNormal = previewRot * Vector3.up;
+                        solved = true;
+                    }
+                    else if (!string.IsNullOrEmpty(statusHint))
+                    {
+                        LastPlacementGhostBlockedBySat = true;
+                        return false;
+                    }
+                }
+
+                if (!solved && !(mode == 3 && Mathf.Abs(manualTiltDeg) >= 5f))
+                {
+                    if (TrySnapOntoInclinedRafterRoofPlane(
+                            effRayOrigin, effRayDir, previewSize, mode, manualYawDeg, isThatchRoof,
+                            out int rafterIdx, out previewPos, out previewRot, out statusHint))
+                    {
+                        primarySupportIdx = rafterIdx;
+                        targetKind = RigidTimberPieceKind.RoofSheathing;
+                        surfaceNormal = previewRot * Vector3.up;
+                        solved = true;
+                    }
+                }
+
+                if (!solved && !(mode == 3 && Mathf.Abs(manualTiltDeg) >= 5f))
+                {
+                    if (TrySnapOntoHorizontalBeamDeck(
+                            effRayOrigin, effRayDir, targetPos, previewSize, mode, manualYawDeg, isThatchRoof,
+                            out int beamIdx, out previewPos, out previewRot, out statusHint))
+                    {
+                        primarySupportIdx = beamIdx;
+                        targetKind = RigidTimberPieceKind.Plank;
+                        surfaceNormal = previewRot * Vector3.up;
+                        solved = true;
+                    }
+                }
+
+                if (!solved && directHitPieceIdx >= 0 && directHitPieceIdx < _pieceCount &&
+                    _pieceRemoved[directHitPieceIdx] == 0 &&
+                    _pieces[directHitPieceIdx].State == RigidTimberState.StaticAnchored &&
+                    (_pieces[directHitPieceIdx].Kind == RigidTimberPieceKind.Post ||
+                     _pieces[directHitPieceIdx].Kind == RigidTimberPieceKind.Log) &&
+                    Mathf.Abs(effRayDir.y) < 0.72f)
+                {
+                    if (TrySnapOntoWallFace(
+                            directHitPieceIdx, effRayOrigin, targetPos, previewSize, mode, manualYawDeg, isThatchRoof,
+                            out previewPos, out previewRot, out statusHint))
+                    {
+                        primarySupportIdx = directHitPieceIdx;
+                        targetKind = RigidTimberPieceKind.Plank;
+                        surfaceNormal = previewRot * Vector3.up;
+                        solved = true;
+                    }
+                }
+            }
+
+            // VARSAYILAN SERBEST MOD (veya [Ctrl] eslesmesi bulamadiysa): Yuzeye teget, ozgur [R] acili yerlestirme
+            if (!solved)
+            {
+                if (!TrySolveFreeSurfaceTangentPlank(
+                        effRayOrigin, effRayDir, targetPos, previewSize, manualYawDeg, manualTiltDeg, isThatchRoof,
+                        out previewPos, out previewRot, out surfaceNormal, out targetKind, out int hitSurfIdx, out statusHint))
+                {
+                    LastPlacementGhostBlockedBySat = true;
+                    return false;
+                }
+                primarySupportIdx = hitSurfIdx;
+            }
+
+            // Evrensel 3B SAT Zero-Clipping itme + red kontrolu (0°..360° her acida gecerli!)
+            if (!TryResolveSatOverlapWithPushOut(ref previewPos, previewRot, previewSize * 0.5f, surfaceNormal, out string satFail))
+            {
+                statusHint = satFail;
+                LastPlacementGhostBlockedBySat = true;
+                return false;
+            }
+
+            // Gerekli temas noktalarini + alt destek cokgenini topla
+            int touchCount = CollectPlankAllContactsAndSubstrates(
+                previewPos, previewRot, previewSize * 0.5f,
+                out ContactManifold4 topSupports,
+                out ContactManifold4 touchContacts,
+                out SubstrateMaterialClass dominantSubMat);
+
+            if (touchCount == 0 && topSupports.Count == 0)
+            {
+                statusHint = "❌ Havada duramaz / çakılamaz — önce bir yüzeye veya merteğe yasla!";
+                LastPlacementGhostBlockedBySat = true;
+                return false;
+            }
+
+            float pieceMassKg = isThatchRoof ? 9.5f : Mathf.Max(6.0f, previewSize.z * 7.2f);
+            UnfastenedStabilityResult stab = UniversalCollisionAndSupportSolver.EvaluateUnfastenedStability(
+                ToSysVec3(previewPos), pieceMassKg, in topSupports, 0.42f);
+
+            SubstrateMaterialClass pieceMat = isThatchRoof ? SubstrateMaterialClass.ThatchOrWattle : SubstrateMaterialClass.Wood;
+
+            // Sabitleme uygunlugu on-kontrolu (hem [F] hem HUD icin net bilgi verir!)
+            FastenerAvailabilityFlags queryFasteners = preferredFastener != FastenerKind.None
+                ? preferredFastener switch
+                {
+                    FastenerKind.WroughtIronNail => FastenerAvailabilityFlags.WroughtIronNail,
+                    FastenerKind.WoodenPeg => FastenerAvailabilityFlags.WoodenPeg,
+                    FastenerKind.PlantFiberLashing => FastenerAvailabilityFlags.PlantFiberLashing,
+                    FastenerKind.WetMortar => FastenerAvailabilityFlags.WetMortar,
+                    _ => availFasteners
+                }
+                : availFasteners;
+
+            FasteningEvalResult fastEval = FastenerCompatibilityMatrix.EvaluateFastening(
+                pieceMat, dominantSubMat, queryFasteners, availTools, hasPreCutJoinery: false, isCreativeMode);
+
+            if (!fastEval.IsAllowed && preferredFastener != FastenerKind.None && dominantSubMat != SubstrateMaterialClass.StoneOrBrick)
+            {
+                // Eger secili tercih uyumsuz ama canta baska uygun baglayici iceriyorsa (or. ahşaba halat), tam listeyi dene
+                FasteningEvalResult fallbackEval = FastenerCompatibilityMatrix.EvaluateFastening(
+                    pieceMat, dominantSubMat, availFasteners, availTools, hasPreCutJoinery: false, isCreativeMode);
+                if (fallbackEval.IsAllowed) fastEval = fallbackEval;
+            }
+
+            if (!executePlace)
+            {
+                string ctrlTag = ctrlSnapHeld ? "[CTRL Hizalı]" : "[Serbest | CTRL: Hizala]";
+                string physNote = (topSupports.Count == 0 || stab.Outcome != UnfastenedOutcome.RestingStable)
+                    ? "⚠️ Sabitlenmezse DÜŞER/KAYAR"
+                    : "⚖️ Dengede durur";
+                string fastNote = fastEval.IsAllowed
+                    ? $"[Basılı+F] {touchCount}× {GetFastenerDisplayNameTr(fastEval.ChosenFastener)}"
+                    : fastEval.FeedbackReason;
+                statusHint = $"{ctrlTag} {physNote} | {fastNote}";
+                return true;
+            }
+
+            // GERCEK YERLESTIRME ([Sol Tik] Tekil veya [Sol Tik Basili + F] Sabitli):
+            byte matId = isThatchRoof ? MaterialIdCatalog.ThatchTile : MaterialIdCatalog.WoodPlank;
+            int islandId = _nextIslandId++;
+            bool touchesAnchoredPiece = false;
+            for (int c = 0; c < touchContacts.Count; c++)
+            {
+                int sIdx = touchContacts.Get(c).SupportIndex;
+                if (sIdx >= 0 && sIdx < _pieceCount && _pieceRemoved[sIdx] == 0)
+                {
+                    if (_pieces[sIdx].IslandId > 0) islandId = _pieces[sIdx].IslandId;
+                    if (_pieces[sIdx].State == RigidTimberState.StaticAnchored) touchesAnchoredPiece = true;
+                }
+            }
+
+            if (unfastenedOnly)
+            {
+                // TEK SOL TIK -> SIFIR CIVI / SIFIR YAPISMA!
+                int pIdx = AddBoxPieceInternal(targetKind, TimberWoodSpecies.Pine, previewSize, ToSysVec3(previewPos), ToSysQuat(previewRot), islandId, matId, sharedVoxelMat);
+                _pieces[pIdx].MassKg = pieceMassKg;
+                LastConsumedPlankSpanLengthM = boardLen;
+
+                bool willBeDynamic = !freezePhysics && (topSupports.Count == 0 || stab.Outcome != UnfastenedOutcome.RestingStable);
+                if (willBeDynamic)
+                {
+                    _pieces[pIdx].State = RigidTimberState.DynamicActive;
+                    _pieces[pIdx].InvMass = 1.0f / Mathf.Max(1.0f, pieceMassKg);
+                    _pieces[pIdx].LinearVelocity = ToSysVec3(Vector3.down * 0.45f + ToUnityVec3(stab.DownhillDirectionWorld) * 0.65f);
+                    _pieces[pIdx].AngularVelocity = ToSysVec3(ToUnityVec3(stab.TorqueDirectionWorld) * 1.15f);
+                    _hasDynamicPieces = true;
+                    LastPlacementSlidOrTipped = true;
+                    statusHint = "⚠️ Sabitlemeden bırakıldı -> Fizik gereği kayıp/devrilip düştü! (Sabitlemek için [Sol Tık Basılı + F])";
+                }
+                else
+                {
+                    _pieces[pIdx].State = RigidTimberState.RestingUnfastened;
+                    _pieces[pIdx].InvMass = 0f;
+                    statusHint = freezePhysics
+                        ? "❄️ [Shift+F4] Fizik Donduruldu — Sabitsiz yerleştirildi (çivisiz)."
+                        : "🪵 Çivisiz yerleştirildi (Dengedeki serbest parça — altı boşalırsa düşer | [Sol Tık Basılı + F] Sabitle).";
+                }
+                return true;
+            }
+
+            // [SOL TIK BASILI + F] -> 3 KOSUL DOGRULAMA + GERCEK BAG + 3B CIVI/KAVELA + CIFT-EL IK!
+            if (touchContacts.Count <= 0)
+            {
+                statusHint = "❌ Sabitlemek için en az 1 destek teması gerekir — havaya çivi çakılamaz!";
+                return false;
+            }
+            if (!fastEval.IsAllowed)
+            {
+                statusHint = fastEval.FeedbackReason;
+                return false;
+            }
+
+            int reqPins = Mathf.Clamp(touchContacts.Count, 1, WorldTargetDualHandIkSequencer.MaxQueuedContacts);
+            int placedIdx = AddBoxPieceInternal(targetKind, TimberWoodSpecies.Pine, previewSize, ToSysVec3(previewPos), ToSysQuat(previewRot), islandId, matId, sharedVoxelMat);
+            _pieces[placedIdx].MassKg = pieceMassKg;
+            LastConsumedPlankSpanLengthM = boardLen;
+
+            // Sadece havada yuzmeyen gercek toprak/voksel veya StaticAnchored destege civi cakildiginda ankrajli olur!
+            bool touchesVoxel = false;
+            for (int c = 0; c < reqPins; c++)
+            {
+                if (touchContacts.Get(c).SupportIndex < 0) touchesVoxel = true;
+            }
+            if (touchesAnchoredPiece || touchesVoxel)
+            {
+                _pieces[placedIdx].State = RigidTimberState.StaticAnchored;
+                _pieces[placedIdx].InvMass = 0f;
+            }
+            else
+            {
+                _pieces[placedIdx].State = RigidTimberState.DynamicActive;
+                _pieces[placedIdx].InvMass = 1.0f / Mathf.Max(1.0f, pieceMassKg);
+                _hasDynamicPieces = true;
+            }
+
+            GameObject? plankVisual = _pieceVisuals[placedIdx];
+            LastFasteningContactCount = reqPins;
+            LastFasteningUsedKind = fastEval.ChosenFastener;
+            LastFasteningRequiredTool = fastEval.RequiredTool;
+            LastFasteningLeftHandPos = previewPos + (previewRot * Vector3.right) * 0.02f;
+            LastFasteningLeftHandNormal = surfaceNormal;
+
+            for (int c = 0; c < reqPins; c++)
+            {
+                SupportContactPoint pt = touchContacts.Get(c);
+                if (pt.SupportIndex >= 0 && pt.SupportIndex < _pieceCount && _pieceRemoved[pt.SupportIndex] == 0)
+                {
+                    AddBondInternal(pt.SupportIndex, placedIdx, fastEval.ResultJoineryKind, 0.20f, pt.WorldPos);
+                }
+
+                Vector3 wPos = ToUnityVec3(pt.WorldPos);
+                Vector3 wNrm = ToUnityVec3(pt.Normal);
+                if (wNrm.sqrMagnitude < 1e-4f) wNrm = Vector3.up;
+                wNrm.Normalize();
+
+                GameObject? pinGo = plankVisual != null && fastEval.NeedsVisibleHardware
+                    ? SpawnSingleFastenerPinVisual(plankVisual, wPos, wNrm, fastEval.ChosenFastener, sharedVoxelMat)
+                    : null;
+
+                _lastFasteningTargets[c] = new DualHandFasteningTarget
+                {
+                    NailHeadWorldPos = wPos,
+                    SurfaceNormal = wNrm,
+                    Fastener = fastEval.ChosenFastener,
+                    NailVisualTransform = pinGo != null ? pinGo.transform : null,
+                    InitialProtrusionMeters = WorldTargetDualHandIkSequencer.DefaultInitialProtrusionMeters
+                };
+            }
+
+            _needsStaticReeval = true;
+            ReevaluateStaticEquilibrium(worldChunks);
+            statusHint = $"🔨 Sabitlendi: {reqPins}× {GetFastenerDisplayNameTr(fastEval.ChosenFastener)} çakıldı!";
+            return true;
+        }
+
+        private static string GetFastenerDisplayNameTr(FastenerKind k) => k switch
+        {
+            FastenerKind.WroughtIronNail => "Dövme Demir Çivi",
+            FastenerKind.WoodenPeg => "Meşe Kavela",
+            FastenerKind.PlantFiberLashing => "Bitki Lifi Bağ",
+            FastenerKind.WetMortar => "Islak Harç",
+            FastenerKind.ChiselStoneDowel => "Taş Dübeli",
+            FastenerKind.AxeGrooveNotch => "Balta Geçme Kertik",
+            _ => "Bağlantı"
+        };
+
+        /// <summary>
+        /// [K] Sokum oncesi hedefteki parcanin aktif baglarindan saglam/egik civi ve kirilan kavela sayisini hesaplar (0 B GC).
+        /// </summary>
+        public void PrepareAimedPieceDismantleSalvage(Vector3 rayOrigin, Vector3 rayDir, float maxDistMeters)
+        {
+            LastDismantleIntactNails = 0;
+            LastDismantleBentNails = 0;
+            LastDismantleShatteredPegs = 0;
+
+            if (!TryRaycastAnyPiece(rayOrigin, rayDir, maxDistMeters, out int hitIdx, out _, out _, out _)) return;
+            if (hitIdx < 0 || hitIdx >= _pieceCount || _pieceRemoved[hitIdx] != 0) return;
+
+            uint pid = _pieces[hitIdx].PieceId;
+            for (int b = 0; b < _bondCount; b++)
+            {
+                ref readonly CornerBond4Interface bond = ref _bonds[b];
+                if (bond.IsActive == 0) continue;
+                if (bond.PieceA != pid && bond.PieceB != pid) continue;
+
+                uint seed = pid * 19349663u ^ (uint)(b * 73856093);
+                FastenerCompatibilityMatrix.EvaluateDismantleSalvage(bond.Joinery, seed, out DismantleSalvageResult sal);
+                if (sal.Shattered)
+                {
+                    LastDismantleShatteredPegs++;
+                }
+                else if (sal.SalvagedCount > 0)
+                {
+                    if (sal.IsIntactNail) LastDismantleIntactNails += sal.SalvagedCount;
+                    else if (sal.IsBentNail) LastDismantleBentNails += sal.SalvagedCount;
+                }
+            }
+        }
+
+        public int WakeUnsupportedRestingPieces(Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            _soilSampler.WorldChunks = worldChunks;
+            if (_pieceCount <= 0) return 0;
+            int woken = XpbdRigidTimberSolver.WakeUnsupportedRestingPieces(
+                _pieces.AsSpan(0, _pieceCount),
+                _soilSampler);
+            if (woken > 0)
+            {
+                _hasDynamicPieces = true;
+            }
+            return woken;
+        }
+
+        public static bool HasActiveHandTool(HandToolAvailabilityFlags flags, HandToolAvailabilityFlags required)
+            => (flags & required) == required;
+    }
+}
+#endif

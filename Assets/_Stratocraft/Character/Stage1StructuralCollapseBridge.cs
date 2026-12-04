@@ -3623,6 +3623,24 @@ namespace Stratocraft.Character
             return foundIndex >= 0;
         }
 
+        public void ClearFallenLogsInRadius(Vector3 center, float radius)
+        {
+            float rSq = radius * radius;
+            for (int i = _fallenTreeLogs.Count - 1; i >= 0; i--)
+            {
+                FallenTreeLogInstance log = _fallenTreeLogs[i];
+                if (log.LogObject != null)
+                {
+                    Vector3 pos = log.LogObject.transform.position;
+                    float dx = pos.x - center.x;
+                    float dz = pos.z - center.z;
+                    if (dx * dx + dz * dz > rSq) continue;
+                    UnityEngine.Object.Destroy(log.LogObject);
+                }
+                _fallenTreeLogs.RemoveAt(i);
+            }
+        }
+
         public void SpawnExactLengthFallenPlank(
             Vector3 dropCenter,
             Vector3 forwardDirXZ,

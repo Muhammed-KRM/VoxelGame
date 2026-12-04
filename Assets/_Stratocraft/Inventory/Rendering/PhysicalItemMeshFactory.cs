@@ -454,6 +454,8 @@ namespace Stratocraft.Inventory.Rendering
                 PhysicalItemArchetype.WattleWeavePanel => MaterialIdCatalog.OakWood,
                 PhysicalItemArchetype.ThatchRoofBundle => MaterialIdCatalog.ThatchTile,
                 PhysicalItemArchetype.CarpentryKitCrate => MaterialIdCatalog.TreatedTimberBeam,
+                PhysicalItemArchetype.WoodenDowelPegPin => MaterialIdCatalog.OakWood,
+                PhysicalItemArchetype.WroughtIronNailPin or PhysicalItemArchetype.BentIronNailPin => MaterialIdCatalog.Steel,
                 _ => subMaterialId != 0 ? subMaterialId : MaterialIdCatalog.Stone
             };
         }
@@ -503,7 +505,7 @@ namespace Stratocraft.Inventory.Rendering
                 return new SysVec3(0.28f, 0.28f, 0.28f);
             }
             if ((byte)archetype >= (byte)PhysicalItemArchetype.ToolHandSaw &&
-                (byte)archetype <= (byte)PhysicalItemArchetype.CarpentryKitCrate)
+                (byte)archetype <= (byte)PhysicalItemArchetype.BentIronNailPin)
             {
                 return new SysVec3(1.0f, 1.0f, 1.0f);
             }
@@ -801,6 +803,18 @@ namespace Stratocraft.Inventory.Rendering
 
                 case PhysicalItemArchetype.CarpentryKitCrate:
                     EmitCarpentryKitCrateModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.WoodenDowelPegPin:
+                    EmitWoodenDowelPegPinModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.WroughtIronNailPin:
+                    EmitWroughtIronNailPinModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PhysicalItemArchetype.BentIronNailPin:
+                    EmitBentIronNailPinModel(primaryMatId, temp, outTris);
                     break;
 
                 default:
@@ -1772,6 +1786,32 @@ namespace Stratocraft.Inventory.Rendering
             EmitOrientedBox(new SysVec3(0.085f, 0f, 0.105f), new SysVec3(0.018f, 0.084f, 0.018f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, beamMat, temp, outTris);
             EmitOrientedBox(new SysVec3(0f, 0.080f, 0f), new SysVec3(0.102f, 0.012f, 0.122f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.OakWood, temp, outTris);
             EmitOrientedBox(new SysVec3(0f, 0.092f, 0f), new SysVec3(0.024f, 0.012f, 0.095f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Bronze, temp, outTris);
+        }
+
+        private static void EmitWoodenDowelPegPinModel(byte oakMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Sivriltilmis ahsap kavela pimi (duz pahli silindirik govde + konik uc)
+            EmitHollowTubeSegment(new SysVec3(0f, -0.055f, 0f), new SysVec3(0f, 0.045f, 0f), 0.014f, 0.016f, oakMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.085f, 0f), new SysVec3(0f, -0.055f, 0f), 0.005f, 0.014f, MaterialIdCatalog.WoodPlank, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.045f, 0f), new SysVec3(0f, 0.060f, 0f), 0.018f, 0.015f, MaterialIdCatalog.TreatedTimberBeam, temp, outTris, sides: 6);
+        }
+
+        private static void EmitWroughtIronNailPinModel(byte steelMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Kare kesitli dovme demir civi + genis sapka bas
+            EmitOrientedBox(new SysVec3(0f, -0.010f, 0f), new SysVec3(0.008f, 0.055f, 0.008f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, steelMat, temp, outTris);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.082f, 0f), new SysVec3(0f, -0.062f, 0f), 0.002f, 0.008f, MaterialIdCatalog.IronOre, temp, outTris, sides: 4);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.045f, 0f), new SysVec3(0f, 0.057f, 0f), 0.022f, 0.024f, MaterialIdCatalog.IronOre, temp, outTris, sides: 6);
+        }
+
+        private static void EmitBentIronNailPinModel(byte steelMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Sokulurken ~40 derece egilmis demir civi
+            SysVec3 bAxisX = SysVec3.Normalize(new SysVec3(0.76f, 0.65f, 0f));
+            SysVec3 bAxisY = SysVec3.Normalize(new SysVec3(-0.65f, 0.76f, 0f));
+            EmitOrientedBox(new SysVec3(0f, 0.020f, 0f), new SysVec3(0.008f, 0.032f, 0.008f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, steelMat, temp, outTris);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.052f, 0f), new SysVec3(0f, 0.062f, 0f), 0.021f, 0.023f, MaterialIdCatalog.IronOre, temp, outTris, sides: 6);
+            EmitOrientedBox(new SysVec3(0.018f, -0.032f, 0f), new SysVec3(0.008f, 0.034f, 0.008f), bAxisX, bAxisY, SysVec3.UnitZ, MaterialIdCatalog.IronOre, temp, outTris);
         }
 
         private static void EmitDeformedOctaSphere(

@@ -73,6 +73,7 @@ namespace Stratocraft.Character
             public byte SourceSubId;
             public float FuelRemainingSec = 720f;
             public byte BuildStage = 3;
+            public float VerticalVelocityY;
             public VisualInventorySlot[]? StoredSlots;
             public GameObject?[]? RackItemVisuals;
             public ChimneyCombustionState Combustion = new ChimneyCombustionState
@@ -791,6 +792,147 @@ namespace Stratocraft.Character
             RecomputeThermalState(rigidTimberBridge);
         }
 
+        private static bool TryValidateUniversalFixtureSupportAndSatClearance(
+            InteriorFixtureKind kind,
+            Vector3 worldPos,
+            float doorWidthM,
+            float doorHeightM,
+            float yawDeg,
+            Stage1RigidTimberBridge? rigidTimberBridge,
+            out string failReason)
+        {
+            failReason = string.Empty;
+            if (rigidTimberBridge == null) return true;
+
+            // 1) Pencere Kepengi (WindowShutter): aciklik veya gercek yan duvar destek kontrolu (artik kosulsuz true donmez!)
+            if (kind == InteriorFixtureKind.WindowShutter)
+            {
+                bool hasWindowOpening = rigidTimberBridge.TryMeasureWindowClearSpanAndHeight(worldPos, out _, out _, out _, out _);
+                if (!hasWindowOpening)
+                {
+                    bool wallSupport = rigidTimberBridge.TryCheckUniversal3DSatCollision(
+                        worldPos, Quaternion.Euler(0f, yawDeg, 0f), new Vector3(0.45f, 0.35f, 0.45f),
+                        -1, ignoreFlatDecksAndRoof: true, out _, out _, out _);
+                    if (!wallSupport)
+                    {
+                        failReason = "⛔ Pencere kepengi havaya konulamaz — pencere boşluğu veya kütük duvar yüzeyi gerekir!";
+                        return false;
+                    }
+                }
+            }
+
+            // 2) Duvar Mesalesi (WallTorchSconce): havada duramaz, arkasinda/yaninda gercek direk veya duvar olmali!
+            if (kind == InteriorFixtureKind.WallTorchSconce)
+            {
+                bool hasWallBehind = rigidTimberBridge.TryCheckUniversal3DSatCollision(
+                    worldPos, Quaternion.Euler(0f, yawDeg, 0f), new Vector3(0.32f, 0.32f, 0.42f),
+                    -1, ignoreFlatDecksAndRoof: true, out _, out _, out _);
+                if (!hasWallBehind)
+                {
+                    failReason = "⛔ Duvar meşalesi boş havaya takılamaz — önce duvara veya direğe yasla!";
+                    return false;
+                }
+                return true;
+            }
+
+            // 3) Kapi & Zemin Mobilyalari: Alt yuzey destegi + 3B SAT ic ice gecme denetimi
+            if (kind == InteriorFixtureKind.HingedDoor || kind == InteriorFixtureKind.WindowShutter)
+            {
+                Vector3 spanCenter = worldPos + (Quaternion.Euler(0f, yawDeg, 0f) * Vector3.right) * (doorWidthM * 0.5f)
+                    + Vector3.up * (doorHeightM * 0.5f);
+                if (rigidTimberBridge.TryCheckUniversal3DSatCollision(
+                        spanCenter, Quaternion.Euler(0f, yawDeg, 0f),
+                        new Vector3(Mathf.Max(0.30f, doorWidthM * 0.34f), Mathf.Max(0.30f, doorHeightM * 0.40f), 0.14f),
+                        -1, ignoreFlatDecksAndRoof: true, out _, out _, out string hitLbl))
+                {
+                    failReason = $"⛔ {kind} açıklık içinde başka bir yapıyla ({hitLbl}) çakışıyor!";
+                    return false;
+                }
+                return true;
+            }
+
+            // Dik duran esyalar (Yatak, Sandik, Masa, Somine, Bicki, Tekne, Fici) zemine veya kat dosemesine basmali!
+            bool hasFloorBelow = rigidTimberBridge.TrySampleSupportingFloorTopY(worldPos.x, worldPos.z, worldPos.y + 0.35f, out float deckY)
+                && Mathf.Abs(worldPos.y - deckY) <= 0.45f;
+            float terrainY = rigidTimberBridge.ResolveSupportingSurfaceY(worldPos.x, worldPos.z, worldPos.y + 0.35f);
+            bool hasGroundBelow = Mathf.Abs(worldPos.y - terrainY) <= 0.45f;
+            if (!hasFloorBelow && !hasGroundBelow)
+            {
+                failReason = "⛔ Eşya boş havaya konulamaz — zemin veya döşeme kalası üzerine yerleştirin!";
+                return false;
+            }
+
+            Vector3 bodyHalf = kind switch
+            {
+                InteriorFixtureKind.StoneFireplaceWithChimney => new Vector3(0.55f, 0.45f, 0.50f),
+                InteriorFixtureKind.WoodBed => new Vector3(0.45f, 0.25f, 0.85f),
+                InteriorFixtureKind.TableAndBench => new Vector3(0.65f, 0.35f, 0.45f),
+                _ => new Vector3(0.42f, 0.32f, 0.42f)
+            };
+            if (rigidTimberBridge.TryCheckUniversal3DSatCollision(
+                    worldPos + Vector3.up * (bodyHalf.y + 0.08f),
+                    Quaternion.Euler(0f, yawDeg, 0f),
+                    bodyHalf,
+                    -1,
+                    ignoreFlatDecksAndRoof: true,
+                    out _,
+                    out _,
+                    out string satHit))
+            {
+                failReason = $"⛔ Eşya duvar veya yapı elemanı ({satHit}) içine geçemez!";
+                return false;
+            }
+            return true;
+        }
+
+        private void StepUnsupportedFixturesGravity(
+            float dt,
+            Stage1RigidTimberBridge? rigidTimberBridge,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            if (rigidTimberBridge == null || dt <= 0f) return;
+            for (int f = 0; f < _fixtures.Count; f++)
+            {
+                var fx = _fixtures[f];
+                if (fx.Kind == InteriorFixtureKind.WallTorchSconce ||
+                    fx.Kind == InteriorFixtureKind.WindowShutter ||
+                    fx.Kind == InteriorFixtureKind.HingedDoor ||
+                    fx.Kind == InteriorFixtureKind.WovenRugAndHideMat)
+                {
+                    continue;
+                }
+
+                float groundY = rigidTimberBridge.ResolveSupportingSurfaceY(fx.Position.x, fx.Position.z, fx.Position.y + 0.20f);
+                float supportY = groundY;
+                if (rigidTimberBridge.TrySampleSupportingFloorTopY(fx.Position.x, fx.Position.z, fx.Position.y + 0.25f, out float deckY) &&
+                    deckY > supportY)
+                {
+                    supportY = deckY;
+                }
+
+                if (fx.Position.y > supportY + 0.06f)
+                {
+                    fx.VerticalVelocityY = Mathf.Max(-14.0f, fx.VerticalVelocityY - 9.81f * dt);
+                    float nextY = fx.Position.y + fx.VerticalVelocityY * dt;
+                    if (nextY <= supportY + 0.02f)
+                    {
+                        nextY = supportY + 0.01f;
+                        fx.VerticalVelocityY = 0f;
+                    }
+                    fx.Position = new Vector3(fx.Position.x, nextY, fx.Position.z);
+                    if (fx.RootGo != null)
+                    {
+                        fx.RootGo.transform.position = fx.Position;
+                    }
+                }
+                else
+                {
+                    fx.VerticalVelocityY = 0f;
+                }
+            }
+            _ = worldChunks;
+        }
+
         /// <summary>
         /// Survival'da oyuncu tarafindan Bicki Sehpasi, Tas Somine, Yatak, Sandik, Masa veya Kapi yerlestirir.
         /// </summary>
@@ -846,6 +988,11 @@ namespace Stratocraft.Character
                 }
             }
 
+            if (!TryValidateUniversalFixtureSupportAndSatClearance(kind, worldPos, doorWidth, doorHeight, yawDeg, rigidTimberBridge, out string satFail))
+            {
+                feedback = satFail;
+                return false;
+            }
             if (!TryValidateFixtureClearance(kind, worldPos, yawDeg, rigidTimberBridge, out string clearanceFail))
             {
                 feedback = clearanceFail;
@@ -2342,6 +2489,7 @@ namespace Stratocraft.Character
             {
                 int cured = rigidTimberBridge.StepWallPlasterCuring(safeDt, anyLitFireplace);
                 if (cured > 0) RecomputeThermalState(rigidTimberBridge);
+                StepUnsupportedFixturesGravity(safeDt, rigidTimberBridge, worldChunks);
             }
 
             for (int f = 0; f < _fixtures.Count; f++)

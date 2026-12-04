@@ -72,6 +72,9 @@ namespace Stratocraft.Inventory.Data
         WattleWeavePanel = 60,
         ThatchRoofBundle = 61,
         CarpentryKitCrate = 62,
+        WoodenDowelPegPin = 63,
+        WroughtIronNailPin = 64,
+        BentIronNailPin = 65,
         None = 255
     }
 

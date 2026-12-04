@@ -365,6 +365,7 @@ namespace Stratocraft.Character
         private readonly Stage1TimberSiteRigController _timberSiteRigCtrl = new();
         private readonly Stage1TimberInteriorController _timberInteriorCtrl = new();
         private readonly Stage1TimberPlacementPreviewController _timberPreviewCtrl = new();
+        private readonly WorldTargetDualHandIkSequencer _dualHandIkSequencer = new();
         private readonly Stage1TimberBlueprintPlannerController _blueprintPlannerCtrl = new();
         private string _lastTimberPreviewHudHint = string.Empty;
         private bool _timberPreviewConsumedClickThisFrame;
@@ -3133,6 +3134,8 @@ namespace Stratocraft.Character
             }
             else
             {
+                _timberPreviewCtrl.DualHandIkSequencer ??= _dualHandIkSequencer;
+                _rigAnimator.DualHandIkSequencer ??= _dualHandIkSequencer;
                 // Gercek 1:1 3B Hayalet Onizleme & Yerlestirme:
                 _timberPreviewConsumedClickThisFrame = _timberPreviewCtrl.StepPreviewAndPlacement(
                     menuOpen || _unifiedRadialWheel.IsBlockingWorldInput,
@@ -3862,6 +3865,10 @@ namespace Stratocraft.Character
                 Input.GetKeyDown(KeyCode.K))
             {
                 string retrieveTimberMsg = string.Empty;
+                if (PlayerCamera != null)
+                {
+                    _rigidTimberBridge.PrepareAimedPieceDismantleSalvage(PlayerCamera.transform.position, PlayerCamera.transform.forward, 6.2f);
+                }
                 if (PlayerCamera != null && _rigidTimberBridge.TryRetrieveAimedTimberPiece(
                         PlayerCamera.transform.position,
                         PlayerCamera.transform.forward,
@@ -3888,6 +3895,19 @@ namespace Stratocraft.Character
                         _collapseBridge.SpawnExactLengthFallenLog(dropPt, fwdDrop, retrievedWoodMat, retrievedLenM, retrievedDiamM, SharedVoxelMaterial);
                         _miningCtrl.LastFeedbackText = $"{retrieveTimberMsg} Önüne bırakıldı — [E] ile omuzlayabilir veya el arabasına yükleyebilirsin!";
                     }
+
+                    int salIntact = _rigidTimberBridge.LastDismantleIntactNails;
+                    int salBent = _rigidTimberBridge.LastDismantleBentNails;
+                    int salShattered = _rigidTimberBridge.LastDismantleShatteredPegs;
+                    if (salIntact > 0)
+                        _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WroughtIronNail, 0, salIntact, _miningCtrl);
+                    if (salBent > 0)
+                        _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.BentIronNail, 0, salBent, _miningCtrl);
+                    if (salIntact > 0 || salBent > 0 || salShattered > 0)
+                    {
+                        _miningCtrl.LastFeedbackText += $" | Söküm: +{salIntact} Çivi, +{salBent} Eğik Çivi, {salShattered} Kavela Kırıldı";
+                    }
+                    _rigidTimberBridge.WakeUnsupportedRestingPieces(_worldChunks);
                 }
                 else if (!string.IsNullOrEmpty(retrieveTimberMsg))
                 {
@@ -4350,6 +4370,7 @@ namespace Stratocraft.Character
                 _holsterCtrl.InventoryUi.GetActiveHotbarSlot().Kind == InventoryItemKind.ToolAxe &&
                 _timberPreviewCtrl.ActiveAxeCarpentryMode != Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop;
             bool blockCombatMouseThisFrame = lockCamForUi || _stationOrBuildConsumedClickThisFrame || _timberPreviewConsumedClickThisFrame || axeInCarpentryOnlyModeCombat;
+            _combatBridge.ExternalSuppressKeyFKick = _timberPreviewCtrl.ConsumedKeyFThisFrame;
             _combatBridge.StepCombatAndCameraInput(
                 mouseX, mouseY,
                 !blockCombatMouseThisFrame && Input.GetMouseButton(0), !blockCombatMouseThisFrame && Input.GetMouseButton(1), !lockCamForUi && Input.GetMouseButtonUp(0),
@@ -4450,10 +4471,12 @@ namespace Stratocraft.Character
                     ? _holsterCtrl.HeldMaterialBlockTransform
                     : null);
 
-            // Faz K.1: Gercek insan karakterinin kendi omuz->dirsek->bilek->el 2-Kemik IK kollarini aktif kilic/alet/esyaya kilitle!
+            // Faz K.1 + F5: Dunya-hedefli cift-el IK cekicleme/mala sekanseri + kolları aktif esyaya kilitle!
+            _dualHandIkSequencer.Tick(dt);
             bool isPlayerProne = _movementBridge.MovementState.Stance == CharacterStance.ProneCrawling ||
                                  _movementBridge.MovementState.Stance == CharacterStance.BleedOutCrawl;
             VisualInventorySlot activeHotbarItem = _holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+            _rigAnimator.DualHandIkSequencer = _dualHandIkSequencer;
             _rigAnimator.SolveRealArmsToActiveItem(
                 transform,
                 PlayerCamera,
@@ -4751,7 +4774,17 @@ namespace Stratocraft.Character
             }
             if (Input.GetKeyDown(KeyCode.F4))
             {
-                _holsterCtrl.ToggleCreativeMode(_miningCtrl);
+                if (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift))
+                {
+                    _timberPreviewCtrl.FreezePhysicsMode = !_timberPreviewCtrl.FreezePhysicsMode;
+                    _miningCtrl.LastFeedbackText = _timberPreviewCtrl.FreezePhysicsMode
+                        ? "❄️ FİZİK DONDURMA [Shift+F4] AÇIK (Test): Sabitsiz koyulan parçalar kaymaz/devrilmez!"
+                        : "🌍 FİZİK DONDURMA [Shift+F4] KAPALI: Gerçek yerçekimi, devrilme ve eğim kayması aktif!";
+                }
+                else
+                {
+                    _holsterCtrl.ToggleCreativeMode(_miningCtrl);
+                }
             }
             if (Input.GetKeyDown(KeyCode.Tab) && !_escapeMenuCtrl.IsMenuOpen && !_recipeBookUi.IsOpen && !_mindBuildingCtrl.IsMindMenuOpen)
             {
@@ -11622,12 +11655,20 @@ namespace Stratocraft.Character
 
             if (inv.CountItemInInventory(InventoryItemKind.TimberPlank, 0) < 48)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.TimberPlank, 0, 48 - inv.CountItemInInventory(InventoryItemKind.TimberPlank, 0), _miningCtrl);
-            if (inv.CountItemInInventory(InventoryItemKind.RoughStoneChunk, 0) < 32)
-                inv.TryAddHarvestedWorldItem(InventoryItemKind.RoughStoneChunk, 0, 32 - inv.CountItemInInventory(InventoryItemKind.RoughStoneChunk, 0), _miningCtrl);
-            if (inv.CountItemInInventory(InventoryItemKind.LooseDirtClod, 0) < 32)
-                inv.TryAddHarvestedWorldItem(InventoryItemKind.LooseDirtClod, 0, 32 - inv.CountItemInInventory(InventoryItemKind.LooseDirtClod, 0), _miningCtrl);
-            if (inv.CountItemInInventory(InventoryItemKind.PlantFiber, 0) < 32)
-                inv.TryAddHarvestedWorldItem(InventoryItemKind.PlantFiber, 0, 32 - inv.CountItemInInventory(InventoryItemKind.PlantFiber, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.ToolStoneHammer, 0) < 1)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.ToolStoneHammer, 0, 1, _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.WroughtIronNail, 0) < 16)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.WroughtIronNail, 0, 16 - inv.CountItemInInventory(InventoryItemKind.WroughtIronNail, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.WoodenDowelPeg, 0) < 16)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.WoodenDowelPeg, 0, 16 - inv.CountItemInInventory(InventoryItemKind.WoodenDowelPeg, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.ToolTrowel, 0) < 1)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.ToolTrowel, 0, 1, _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.RoughStoneChunk, 0) < 20)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.RoughStoneChunk, 0, 20 - inv.CountItemInInventory(InventoryItemKind.RoughStoneChunk, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.LooseDirtClod, 0) < 20)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.LooseDirtClod, 0, 20 - inv.CountItemInInventory(InventoryItemKind.LooseDirtClod, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.PlantFiber, 0) < 24)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.PlantFiber, 0, 24 - inv.CountItemInInventory(InventoryItemKind.PlantFiber, 0), _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.InteriorFurnitureKit, 1) < 1)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.InteriorFurnitureKit, 1, 1, _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.DoorKit, 0) < 1)
@@ -11642,14 +11683,12 @@ namespace Stratocraft.Character
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.ToolAdze, 0, 1, _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.ToolHandSaw, 0) < 1)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.ToolHandSaw, 0, 1, _miningCtrl);
-            if (inv.CountItemInInventory(InventoryItemKind.ToolTrowel, 0) < 1)
-                inv.TryAddHarvestedWorldItem(InventoryItemKind.ToolTrowel, 0, 1, _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.CobMudBall, 0) < 12)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.CobMudBall, 0, 12 - inv.CountItemInInventory(InventoryItemKind.CobMudBall, 0), _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0) < 8)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.SlakedLimePaste, 0, 8 - inv.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0), _miningCtrl);
-            if (inv.CountItemInInventory(InventoryItemKind.ClayLump, 0) < 16)
-                inv.TryAddHarvestedWorldItem(InventoryItemKind.ClayLump, 0, 16 - inv.CountItemInInventory(InventoryItemKind.ClayLump, 0), _miningCtrl);
+            if (inv.CountItemInInventory(InventoryItemKind.ClayLump, 0) < 12)
+                inv.TryAddHarvestedWorldItem(InventoryItemKind.ClayLump, 0, 12 - inv.CountItemInInventory(InventoryItemKind.ClayLump, 0), _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.WoodenStake, 0) < 8)
                 inv.TryAddHarvestedWorldItem(InventoryItemKind.WoodenStake, 0, 8 - inv.CountItemInInventory(InventoryItemKind.WoodenStake, 0), _miningCtrl);
             if (inv.CountItemInInventory(InventoryItemKind.RawHide, 0) < 4)
@@ -11737,6 +11776,7 @@ namespace Stratocraft.Character
             {
                 _rigidTimberBridge.ClearPiecesInRadius(padCenter, 12.0f);
                 _timberInteriorCtrl.ClearFixturesInRadius(padCenter, 12.0f);
+                _collapseBridge.ClearFallenLogsInRadius(padCenter, 14.0f);
                 _blueprintPlannerCtrl.ClearAllNodes(keepUndoHistory: false);
             }
 
@@ -11760,6 +11800,25 @@ namespace Stratocraft.Character
                 Vector3 p = padCenter + right * (6.2f + col * 0.46f) + fwd * ((row - 0.5f) * 3.8f);
                 p.y = flatY + 0.25f;
                 _collapseBridge.SpawnExactLengthFallenLog(p, fwd, MaterialIdCatalog.OakWood, 4.5f, 0.34f, sharedMat);
+            }
+
+            // Sol kutuklerin yanina cati/kiris icin 12x gercek 3.60m uzun kalas istifi (4 kolon x 3 kat)
+            for (int i = 0; i < 12; i++)
+            {
+                int col = i % 4;
+                int layer = i / 4;
+                Vector3 p = padCenter - right * (3.8f + col * 0.42f) - fwd * 5.2f;
+                p.y = flatY + 0.08f + layer * 0.11f;
+                _collapseBridge.SpawnExactLengthFallenPlank(p, fwd, MaterialIdCatalog.WoodPlank, 3.60f, sharedMat);
+            }
+            // Sag kutuklerin yanina doseme/duvar icin 8x gercek 2.40m uzun kalas istifi (4 kolon x 2 kat)
+            for (int i = 0; i < 8; i++)
+            {
+                int col = i % 4;
+                int layer = i / 4;
+                Vector3 p = padCenter + right * (3.8f + col * 0.42f) - fwd * 5.2f;
+                p.y = flatY + 0.08f + layer * 0.11f;
+                _collapseBridge.SpawnExactLengthFallenPlank(p, fwd, MaterialIdCatalog.WoodPlank, 2.40f, sharedMat);
             }
 
             _holsterCtrl.ApplySelectedInventoryHotbarSlot(_miningCtrl, _combatBridge);
@@ -11794,7 +11853,7 @@ namespace Stratocraft.Character
 
             _miningCtrl.LastFeedbackText = clamped switch
             {
-                1 => "🧱 [F2 Aşama 1/10] Ham Şantiye kuruldu! (Düz zemin, 8.5m + 4.5m kütükler, El Arabası & tüm malzemeler)",
+                1 => "🧱 [F2 Aşama 1/10] Ham Şantiye kuruldu! (8.5m+4.5m kütükler, 3.6m+2.4m omuz kalası istifi, El Arabası & malzemeler)",
                 2 => "📐 [F2 Aşama 2/10] Malzemeler + 2 Katlı, Kapı & Merdiven Boşluklu Beşik Çatı Planı çizildi!",
                 3 => "🪵 [F2 Aşama 3/10] Plan + Tüm köşe, kapı söve ve mahya direkleri dikilip toprağa gömüldü!",
                 4 => "🔨 [F2 Aşama 4/10] Direk olukları oyuldu + 1. ve 2. kat kütük duvarları kapı/pencere boşluklarıyla örüldü!",

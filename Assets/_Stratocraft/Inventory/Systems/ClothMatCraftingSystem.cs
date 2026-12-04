@@ -32,7 +32,9 @@ namespace Stratocraft.Inventory.Systems
         WoodenPlasterTrowel = 23,
         WoodenSplittingWedges = 24,
         PrimitiveMortarTroughKit = 25,
-        FrameHandSaw = 26
+        FrameHandSaw = 26,
+        WoodenDowelPegs = 27,
+        WroughtIronNails = 28
     }
 
     public struct ClothCenterInputItem
@@ -267,7 +269,9 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
-            // 4C) Ilkel Tas Keser / Adze (0 Demir): 1x Cakmak Tasi + 1x Kuru Dal + 1x Bitki Lifi
+            // 4C) Ilkel Tas Keser / Adze veya Mese Kavela (0 Demir):
+            // - 1x Cakmak Tasi + 1x Kuru Dal + 1x Bitki Lifi -> Ilkel Tas Keser
+            // - 1x Cakmak Tasi + 1x Kuru Dal (0 Lif) -> 4x Mese Kavela Pimi
             if (flints > 0 && totalHeads == 0 && leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && firewood == 0 && roughStones == 0)
             {
                 if (flints >= 1 && sticks >= 1 && fibers >= 1)
@@ -285,11 +289,25 @@ namespace Stratocraft.Inventory.Systems
                         OutputCount = 1
                     };
                 }
+                if (flints >= 1 && sticks >= 1 && fibers == 0)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.WoodenDowelPegs,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xD0AE1097u, 100),
+                        OutputDisplayName = "4× Meşe Kavela Pimi (0 Demir)",
+                        HintOrActionMessage = "🪵 HAZIR: 4× Meşe Kavela — [İple Bağla / R] ile yont! (+1 Bitki Lifi eklerseniz Taş Keser olur)",
+                        IsReadyToBind = true,
+                        ConsumeFlintStone = 1,
+                        ConsumeStick = 1,
+                        OutputCount = 4
+                    };
+                }
                 return new ClothCenterCraftEvaluation
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 İlkel Taş Keser için: 1x Çakmak Taşı + 1x Kuru Dal + 1x Bitki Lifi gerekli"
+                    HintOrActionMessage = "💭 Çakmaktaşı Tarifleri: +1 Kuru Dal -> 4× Meşe Kavela | +1 Kuru Dal + 1× Bitki Lifi -> Taş Keser"
                 };
             }
 
@@ -689,11 +707,24 @@ namespace Stratocraft.Inventory.Systems
                         ConsumePlantFiber = 1
                     };
                 }
+                if (wroughtBars >= 1 && !hasHandle && fibers == 0)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.WroughtIronNails,
+                        InheritedOutputDna = headDna.WithTemperature(0),
+                        OutputDisplayName = "12× Dövme Demir Çivi",
+                        HintOrActionMessage = "🔩 HAZIR: 12× Dövme Demir Çivi — [İple Bağla / R] ile döverek ayır!",
+                        IsReadyToBind = true,
+                        ConsumeWroughtIronBar = 1,
+                        OutputCount = 12
+                    };
+                }
                 return new ClothCenterCraftEvaluation
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 Dövme Demir Alet: 1x Lama + Dal + Lif -> Demir Kazma | 2x Lama + Dal + Lif -> Balta | 2x Lama + Odun + Lif -> Çekiç | 3x Lama + Dal + Lif -> Kılıç"
+                    HintOrActionMessage = "💭 Dövme Demir: 1x Lama -> 12x Çivi | +Dal+Lif -> Kazma | 2x Lama+Dal+Lif -> Balta | 2x Lama+Odun+Lif -> Çekiç"
                 };
             }
 

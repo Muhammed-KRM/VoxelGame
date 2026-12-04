@@ -89,6 +89,22 @@ namespace Stratocraft.Character
             _activeKind != TimberBuildPreviewKind.RealLogFromCart &&
             _activeKind != TimberBuildPreviewKind.PlankCarpentry;
         public bool ConsumedKeyQThisFrame { get; private set; }
+        public bool ConsumedKeyFThisFrame { get; private set; }
+        public bool FreezePhysicsMode { get; set; }
+        public WorldTargetDualHandIkSequencer? DualHandIkSequencer { get; set; }
+
+        private bool _isHoldingPlankAtTarget;
+        private bool _isHoldingPlankFastenedAlready;
+        private Vector3 _heldPlankTargetPos;
+        private Vector3 _heldPlankRayOrigin;
+        private Vector3 _heldPlankRayDir;
+        private int _heldPlankHitTimberIdx = -1;
+        private float _heldPlankYawDeg;
+        private float _heldPlankTiltDeg;
+        private bool _heldPlankIsThatch;
+        private float _heldPlankAvailLenM;
+        private bool _heldPlankFromShoulder;
+        private readonly DualHandFasteningTarget[] _ikTargetScratch = new DualHandFasteningTarget[WorldTargetDualHandIkSequencer.MaxQueuedContacts];
         public bool IsConsumingKeyR =>
             HasActiveToolPreview ||
             _isShowingRealLogOrPlankPreviewThisFrame ||
@@ -1099,7 +1115,329 @@ namespace Stratocraft.Character
         public void CancelPreview()
         {
             _activeKind = TimberBuildPreviewKind.None;
+            _isHoldingPlankAtTarget = false;
+            _isHoldingPlankFastenedAlready = false;
             if (_ghostGo != null) _ghostGo.SetActive(false);
+        }
+
+        private static void QueryPlayerFastenerAndToolAvailability(
+            Stage1HolsterAndBackpackController holsterCtrl,
+            out FastenerAvailabilityFlags availFasteners,
+            out HandToolAvailabilityFlags availTools,
+            out FastenerKind preferredFastener)
+        {
+            availFasteners = FastenerAvailabilityFlags.None;
+            availTools = HandToolAvailabilityFlags.None;
+            preferredFastener = FastenerKind.None;
+
+            var inv = holsterCtrl.InventoryUi;
+            if (inv == null) return;
+
+            int nails = inv.CountItemInInventory(InventoryItemKind.WroughtIronNail, 0, ignoreSubId: true);
+            int pegs = inv.CountItemInInventory(InventoryItemKind.WoodenDowelPeg, 0, ignoreSubId: true);
+            int fibers = inv.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true);
+            int cob = inv.CountItemInInventory(InventoryItemKind.CobMudBall, 0, ignoreSubId: true);
+            int mortar = inv.CountItemInInventory(InventoryItemKind.MortarBucket, 0, ignoreSubId: true) +
+                         inv.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0, ignoreSubId: true);
+
+            if (nails > 0) availFasteners |= FastenerAvailabilityFlags.WroughtIronNail;
+            if (pegs > 0) availFasteners |= FastenerAvailabilityFlags.WoodenPeg;
+            if (fibers > 0) availFasteners |= FastenerAvailabilityFlags.PlantFiberLashing;
+            if (cob > 0 || mortar > 0) availFasteners |= FastenerAvailabilityFlags.WetMortar;
+
+            if (inv.CountItemInInventory(InventoryItemKind.ToolStoneHammer, 0, ignoreSubId: true) > 0)
+                availTools |= HandToolAvailabilityFlags.Hammer;
+            if (inv.CountItemInInventory(InventoryItemKind.ToolTrowel, 0, ignoreSubId: true) > 0)
+                availTools |= HandToolAvailabilityFlags.Trowel;
+            if (inv.CountItemInInventory(InventoryItemKind.ToolAxe, 0, ignoreSubId: true) > 0 ||
+                inv.CountItemInInventory(InventoryItemKind.ToolAdze, 0, ignoreSubId: true) > 0)
+                availTools |= HandToolAvailabilityFlags.Axe;
+            if (inv.CountItemInInventory(InventoryItemKind.ToolMasonChisel, 0, ignoreSubId: true) > 0 ||
+                inv.CountItemInInventory(InventoryItemKind.ToolMicroChisel, 0, ignoreSubId: true) > 0)
+                availTools |= HandToolAvailabilityFlags.Chisel;
+
+            // El/kemer slotunda secili baglayici varsa oncelik ver; yoksa cekiç + civi / kavela sirasi
+            var activeSlot = inv.GetActiveHotbarSlot();
+            preferredFastener = activeSlot.Kind switch
+            {
+                InventoryItemKind.WroughtIronNail => FastenerKind.WroughtIronNail,
+                InventoryItemKind.WoodenDowelPeg => FastenerKind.WoodenPeg,
+                InventoryItemKind.PlantFiber => FastenerKind.PlantFiberLashing,
+                InventoryItemKind.CobMudBall or InventoryItemKind.MortarBucket or InventoryItemKind.SlakedLimePaste => FastenerKind.WetMortar,
+                _ => nails > 0 ? FastenerKind.WroughtIronNail : (pegs > 0 ? FastenerKind.WoodenPeg : FastenerKind.None)
+            };
+        }
+
+        private bool StepUniversalPlankCarpentryPreviewAndFastening(
+            UnityEngine.Camera? cam,
+            Vector3 liveTargetPos,
+            int liveHitTimberIdx,
+            bool shiftHeld,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            Stage1RigidTimberBridge rigidTimberBridge,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Material? sharedVoxelMat,
+            out string hudHint)
+        {
+            hudHint = string.Empty;
+            var activeSlot = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+            bool carryingShoulderPlanks = holsterCtrl.IsCarryingLongPlanks && activeSlot.IsEmpty;
+            bool isThatchRoof = !carryingShoulderPlanks && activeSlot.Kind == InventoryItemKind.ThatchBundle;
+            float availPlankLen = isThatchRoof
+                ? 1.75f
+                : (carryingShoulderPlanks && holsterCtrl.ShoulderPlankCount > 0
+                    ? holsterCtrl.ShoulderPlankLengths[holsterCtrl.ShoulderPlankCount - 1]
+                    : 2.20f);
+
+            bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+            Vector3 rayOrig = cam != null ? cam.transform.position : liveTargetPos + Vector3.up * 2.5f;
+            Vector3 rayDir = cam != null ? cam.transform.forward : Vector3.down;
+
+            QueryPlayerFastenerAndToolAvailability(
+                holsterCtrl, out var availFasteners, out var availTools, out var preferredFastener);
+
+            if (Time.frameCount >= _ignorePlaceUntilFrame && Input.GetMouseButtonDown(0) && !_isHoldingPlankAtTarget)
+            {
+                _isHoldingPlankAtTarget = true;
+                _isHoldingPlankFastenedAlready = false;
+                _heldPlankTargetPos = liveTargetPos;
+                _heldPlankRayOrigin = rayOrig;
+                _heldPlankRayDir = rayDir;
+                _heldPlankHitTimberIdx = liveHitTimberIdx;
+                _heldPlankYawDeg = _previewYawDeg;
+                _heldPlankTiltDeg = _plankTiltDeg;
+                _heldPlankIsThatch = isThatchRoof;
+                _heldPlankAvailLenM = availPlankLen;
+                _heldPlankFromShoulder = carryingShoulderPlanks;
+            }
+
+            Vector3 evalTarget = _isHoldingPlankAtTarget ? _heldPlankTargetPos : liveTargetPos;
+            Vector3 evalOrigin = _isHoldingPlankAtTarget ? _heldPlankRayOrigin : rayOrig;
+            Vector3 evalDir = _isHoldingPlankAtTarget ? _heldPlankRayDir : rayDir;
+            int evalHitIdx = _isHoldingPlankAtTarget ? _heldPlankHitTimberIdx : liveHitTimberIdx;
+            float evalYaw = _isHoldingPlankAtTarget ? _heldPlankYawDeg : _previewYawDeg;
+            float evalTilt = _isHoldingPlankAtTarget ? _heldPlankTiltDeg : _plankTiltDeg;
+            bool evalThatch = _isHoldingPlankAtTarget ? _heldPlankIsThatch : isThatchRoof;
+            float evalLen = _isHoldingPlankAtTarget ? _heldPlankAvailLenM : availPlankLen;
+
+            bool canPreview = rigidTimberBridge.TryEvaluateAndPlacePlankCarpentry(
+                _plankCarpentryMode,
+                evalTarget,
+                evalYaw,
+                executePlace: false,
+                sharedVoxelMat,
+                worldChunks,
+                out Vector3 pPos,
+                out Quaternion pRot,
+                out Vector3 pSize,
+                out hudHint,
+                isThatchRoof: evalThatch,
+                manualTiltDeg: evalTilt,
+                availablePlankLengthM: evalLen,
+                rayOrigin: evalOrigin,
+                rayDir: evalDir,
+                directHitPieceIdx: evalHitIdx,
+                ctrlSnapHeld: ctrlHeld,
+                unfastenedOnly: true,
+                availFasteners: availFasteners,
+                availTools: availTools,
+                isCreativeMode: holsterCtrl.IsCreativeMode,
+                freezePhysics: FreezePhysicsMode,
+                preferredFastener: preferredFastener);
+
+            if (_isHoldingPlankAtTarget && !_isHoldingPlankFastenedAlready)
+            {
+                hudHint = "🔨 SABİTLEME TUTUŞU: [F] ile Çak/Bağla | [Sol Tıkı Bırak] Sabitlemeden Koy (Fizik Geçerli!)";
+            }
+
+            EnsurePlankGhostVisual(pSize);
+            Color ghostTint;
+            if (!canPreview || rigidTimberBridge.LastPlacementGhostBlockedBySat)
+                ghostTint = new Color(0.95f, 0.16f, 0.16f, 0.65f);
+            else if (hudHint.Contains("DÜŞER/KAYAR") || _isHoldingPlankAtTarget)
+                ghostTint = new Color(0.96f, 0.72f, 0.16f, 0.64f);
+            else
+                ghostTint = new Color(0.24f, 0.94f, 0.44f, 0.62f);
+            SetGhostTintColor(ghostTint);
+
+            if (_ghostGo != null)
+            {
+                _ghostGo.SetActive(true);
+                _ghostGo.transform.position = pPos;
+                _ghostGo.transform.rotation = pRot;
+            }
+
+            // 1) SOL TIK BASILI TUTULURKEN [F] BASILIRSA -> 3 KOSULLU GERCEK SABITLEME + 2-EL IK CEKIC/MALA!
+            if (_isHoldingPlankAtTarget && Input.GetKeyDown(KeyCode.F))
+            {
+                ConsumedKeyFThisFrame = true;
+                if (_isHoldingPlankFastenedAlready)
+                {
+                    return true;
+                }
+
+                bool hasPlankStock = holsterCtrl.IsCreativeMode ||
+                    (_heldPlankFromShoulder
+                        ? holsterCtrl.ShoulderPlankCount > 0
+                        : (evalThatch
+                            ? holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.ThatchBundle, 0, ignoreSubId: true) >= 1
+                            : holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true) >= 1));
+
+                if (!hasPlankStock)
+                {
+                    miningCtrl.LastFeedbackText = "❌ Çantada veya omuzda kalas/saz kalmadı!";
+                    _isHoldingPlankAtTarget = false;
+                    return true;
+                }
+
+                bool fastened = rigidTimberBridge.TryEvaluateAndPlacePlankCarpentry(
+                    _plankCarpentryMode,
+                    evalTarget,
+                    evalYaw,
+                    executePlace: true,
+                    sharedVoxelMat,
+                    worldChunks,
+                    out _,
+                    out _,
+                    out _,
+                    out string fastMsg,
+                    isThatchRoof: evalThatch,
+                    manualTiltDeg: evalTilt,
+                    availablePlankLengthM: evalLen,
+                    rayOrigin: evalOrigin,
+                    rayDir: evalDir,
+                    directHitPieceIdx: evalHitIdx,
+                    ctrlSnapHeld: ctrlHeld,
+                    unfastenedOnly: false,
+                    availFasteners: availFasteners,
+                    availTools: availTools,
+                    isCreativeMode: holsterCtrl.IsCreativeMode,
+                    freezePhysics: FreezePhysicsMode,
+                    preferredFastener: preferredFastener);
+
+                if (!fastened)
+                {
+                    miningCtrl.LastFeedbackText = fastMsg;
+                    return true;
+                }
+
+                // Gercek temas sayisinca civi/kavela + 1 kalas tuket
+                if (!holsterCtrl.IsCreativeMode)
+                {
+                    int reqPinCount = Math.Max(1, rigidTimberBridge.LastFasteningContactCount);
+                    FastenerKind usedF = rigidTimberBridge.LastFasteningUsedKind;
+                    if (usedF == FastenerKind.WroughtIronNail)
+                        holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.WroughtIronNail, 0, reqPinCount, miningCtrl, ignoreSubId: true);
+                    else if (usedF == FastenerKind.WoodenPeg)
+                        holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.WoodenDowelPeg, 0, reqPinCount, miningCtrl, ignoreSubId: true);
+                    else if (usedF == FastenerKind.PlantFiberLashing)
+                        holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, reqPinCount, miningCtrl, ignoreSubId: true);
+                    else if (usedF == FastenerKind.WetMortar)
+                    {
+                        if (holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.CobMudBall, 0, ignoreSubId: true) >= reqPinCount)
+                            holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.CobMudBall, 0, reqPinCount, miningCtrl, ignoreSubId: true);
+                        else
+                            holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SlakedLimePaste, 0, reqPinCount, miningCtrl, ignoreSubId: true);
+                    }
+
+                    if (_heldPlankFromShoulder)
+                        holsterCtrl.TryPopShoulderPlank(out _, out _);
+                    else if (evalThatch)
+                        holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.ThatchBundle, 0, 1, miningCtrl, ignoreSubId: true);
+                    else
+                        holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 1, miningCtrl, ignoreSubId: true);
+                    holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl);
+                }
+
+                if (DualHandIkSequencer != null)
+                {
+                    int targetCount = rigidTimberBridge.GetLastFasteningTargets(_ikTargetScratch);
+                    if (targetCount > 0)
+                    {
+                        DualHandIkSequencer.TryStartSequence(
+                            _ikTargetScratch.AsSpan(0, targetCount),
+                            rigidTimberBridge.LastFasteningLeftHandPos,
+                            rigidTimberBridge.LastFasteningLeftHandNormal,
+                            rigidTimberBridge.LastFasteningRequiredTool,
+                            activeSlot.Kind);
+                    }
+                }
+
+                _isHoldingPlankFastenedAlready = true;
+                miningCtrl.LastFeedbackText = fastMsg;
+                return true;
+            }
+
+            // 2) SOL TIK BIRAKILDIGINDA -> SABITLEMEDEN KOY (YERCEKIMI + COM + SURTUNME DEVREYE GIRER!)
+            if (_isHoldingPlankAtTarget && !Input.GetMouseButton(0))
+            {
+                _isHoldingPlankAtTarget = false;
+                if (_isHoldingPlankFastenedAlready)
+                {
+                    _isHoldingPlankFastenedAlready = false;
+                    return true;
+                }
+
+                if (!canPreview)
+                {
+                    miningCtrl.LastFeedbackText = hudHint;
+                    return true;
+                }
+
+                bool hasStock = holsterCtrl.IsCreativeMode ||
+                    (_heldPlankFromShoulder
+                        ? holsterCtrl.ShoulderPlankCount > 0
+                        : (evalThatch
+                            ? holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.ThatchBundle, 0, ignoreSubId: true) >= 1
+                            : holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true) >= 1));
+
+                if (!hasStock)
+                {
+                    miningCtrl.LastFeedbackText = "❌ Çantada/omuzda bırakılacak kalas yok!";
+                    return true;
+                }
+
+                bool placedFree = rigidTimberBridge.TryEvaluateAndPlacePlankCarpentry(
+                    _plankCarpentryMode,
+                    evalTarget,
+                    evalYaw,
+                    executePlace: true,
+                    sharedVoxelMat,
+                    worldChunks,
+                    out _,
+                    out _,
+                    out _,
+                    out string freeMsg,
+                    isThatchRoof: evalThatch,
+                    manualTiltDeg: evalTilt,
+                    availablePlankLengthM: evalLen,
+                    rayOrigin: evalOrigin,
+                    rayDir: evalDir,
+                    directHitPieceIdx: evalHitIdx,
+                    ctrlSnapHeld: ctrlHeld,
+                    unfastenedOnly: true,
+                    availFasteners: availFasteners,
+                    availTools: availTools,
+                    isCreativeMode: holsterCtrl.IsCreativeMode,
+                    freezePhysics: FreezePhysicsMode,
+                    preferredFastener: preferredFastener);
+
+                if (placedFree && !holsterCtrl.IsCreativeMode)
+                {
+                    if (_heldPlankFromShoulder)
+                        holsterCtrl.TryPopShoulderPlank(out _, out _);
+                    else if (evalThatch)
+                        holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.ThatchBundle, 0, 1, miningCtrl, ignoreSubId: true);
+                    else
+                        holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 1, miningCtrl, ignoreSubId: true);
+                    holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl);
+                }
+                miningCtrl.LastFeedbackText = freeMsg;
+                return true;
+            }
+
+            return false;
         }
 
         public void StartToolPreview(TimberBuildPreviewKind kind, float initialYawDeg, out string feedback)
@@ -1316,9 +1654,12 @@ namespace Stratocraft.Character
         {
             hudHint = string.Empty;
             ConsumedKeyQThisFrame = false;
+            ConsumedKeyFThisFrame = false;
             _isShowingRealLogOrPlankPreviewThisFrame = false;
             if (menuOpen || miningCtrl.IsCrystalActive)
             {
+                _isHoldingPlankAtTarget = false;
+                _isHoldingPlankFastenedAlready = false;
                 if (_ghostGo != null) _ghostGo.SetActive(false);
                 if (_axeCarpentryGhostGo != null) _axeCarpentryGhostGo.SetActive(false);
                 if (_guidedBeaconGo != null) _guidedBeaconGo.SetActive(false);
@@ -1487,22 +1828,26 @@ namespace Stratocraft.Character
                 return true;
             }
 
-            // [R]: Kalas modunda [Shift+R] 0/30/45/90 egim verir; [R] yuzeyde 90° veya serbestte 45° dondurur!
+            // [R]: Kalas modunda [Shift+R] egim verir; varsayilan [R] 15° ([Alt+R] 5°, [Ctrl+R] 90°) serbest dondurur!
             if (Input.GetKeyDown(KeyCode.R))
             {
                 if (effectiveKind == TimberBuildPreviewKind.PlankCarpentry && shiftHeld)
                 {
                     _plankTiltDeg = _plankTiltDeg switch
                     {
-                        < 15f => 30f,
+                        < 10f => 15f,
+                        < 25f => 30f,
                         < 40f => 45f,
-                        < 70f => 90f,
+                        < 55f => 60f,
+                        < 75f => 90f,
                         _ => 0f
                     };
                 }
                 else if (effectiveKind == TimberBuildPreviewKind.PlankCarpentry)
                 {
-                    float plankYawStep = _plankCarpentryMode == 3 ? 45f : 90f;
+                    bool ctrlNow = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+                    bool altNow = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+                    float plankYawStep = ctrlNow ? 90f : (altNow ? 5f : 15f);
                     _previewYawDeg = (_previewYawDeg + plankYawStep) % 360f;
                 }
                 else
@@ -1534,7 +1879,18 @@ namespace Stratocraft.Character
                 hitTimber = true;
                 hitTimberIdx = tIdx;
             }
-            _ = hitTimberIdx;
+            int usedHitTimberIdx = hitTimber ? hitTimberIdx : -1;
+            if (effectiveKind != TimberBuildPreviewKind.PlankCarpentry)
+            {
+                _isHoldingPlankAtTarget = false;
+                _isHoldingPlankFastenedAlready = false;
+            }
+            else if (_plankCarpentryMode != 1)
+            {
+                return StepUniversalPlankCarpentryPreviewAndFastening(
+                    cam, targetPos, usedHitTimberIdx, shiftHeld, miningCtrl, rigidTimberBridge, holsterCtrl,
+                    worldChunks, sharedVoxelMat, out hudHint);
+            }
 
             // A0) ILKEL ORGU DUVAR (WATTLE WALL PANEL — Oluksuz direkler arasi hafif duvar!)
             if (effectiveKind == TimberBuildPreviewKind.WattleWall)
@@ -1543,7 +1899,21 @@ namespace Stratocraft.Character
                     targetPos, executePlace: false, sharedVoxelMat, blueprintPlanner, worldChunks,
                     out Vector3 wPos, out Quaternion wRot, out Vector3 wSize, out hudHint);
 
+                if (canWattle && rigidTimberBridge.TryCheckUniversal3DSatCollision(
+                        wPos, wRot, new Vector3(wSize.x * 0.44f, wSize.y * 0.44f, Mathf.Max(0.25f, wSize.z * 0.40f)),
+                        -1, ignoreFlatDecksAndRoof: false, out _, out _, out string watHit))
+                {
+                    canWattle = false;
+                    hudHint = $"⛔ Dal Örgü Duvar mevcut parça ({watHit}) içine giremez!";
+                }
+
                 bool isGableWattle = hudHint.Contains("ÜÇGEN DAL ÖRGÜ");
+                if (canWattle && !isGableWattle && !holsterCtrl.IsCreativeMode &&
+                    holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true) < 1)
+                {
+                    canWattle = false;
+                    hudHint = "🌿 Dal örgü duvarı direklere bağlamak için çantada 1× Bitki Lifi gerekir!";
+                }
                 if (isGableWattle && !holsterCtrl.IsCreativeMode)
                 {
                     var watCost = Stratocraft.Physics.RigidTimber.GableRoofClosureMath.GetSurvivalCost(
@@ -1978,6 +2348,19 @@ namespace Stratocraft.Character
                     {
                         miningCtrl.LastFeedbackText = "⚠️ Merteği bağlamak için çantada 1x Bitki Lifi (halat sargısı) + 1x Dal (ahşap kavela pimi) gerekir! (Demir gerektirmez)";
                         return true;
+                    }
+                    if (!effectiveVertical && horizEval.Mode == Stage1RigidTimberBridge.HorizontalSnapMode.InclinedRafter &&
+                        (horizEval.EndPosB - horizEval.EndPosA).sqrMagnitude > 1e-4f)
+                    {
+                        Quaternion rRot = Quaternion.LookRotation(Vector3.forward, (horizEval.EndPosB - horizEval.EndPosA).normalized);
+                        Vector3 rHalf = new Vector3(availLogDiam * 0.42f, Mathf.Max(0.25f, horizEval.ClearBodyLengthM * 0.36f), availLogDiam * 0.42f);
+                        if (rigidTimberBridge.TryCheckUniversal3DSatCollision(
+                                horizEval.CenterPos, rRot, rHalf, horizEval.PostA, false,
+                                out _, out _, out string rafterHit, secondaryIgnoreIdx: horizEval.PostB))
+                        {
+                            miningCtrl.LastFeedbackText = $"⛔ Mertek ara açıklıkta başka parçanın ({rafterHit}) içinden geçemez!";
+                            return true;
+                        }
                     }
                     if (!effectiveVertical && !holsterCtrl.IsCreativeMode &&
                         horizEval.Mode == Stage1RigidTimberBridge.HorizontalSnapMode.GableBevelLog &&

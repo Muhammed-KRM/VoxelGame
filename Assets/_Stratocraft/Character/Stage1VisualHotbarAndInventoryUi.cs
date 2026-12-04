@@ -135,7 +135,9 @@ namespace Stratocraft.Character
         SteelGuyWireBrace = 112,
         SteelXBraceAndDeck = 113,
         ToolConcreteVibrator = 114,
-        ToolTorqueWrench = 115
+        ToolTorqueWrench = 115,
+        WroughtIronNail = 116,
+        BentIronNail = 117
     }
 
     /// <summary>
@@ -239,7 +241,9 @@ namespace Stratocraft.Character
             InventoryItemKind.ToolShovel => PhysicalItemArchetype.ToolPrimitivePickaxe,
             InventoryItemKind.ToolEarthTamper or InventoryItemKind.ToolPlumbAndLevel or InventoryItemKind.ToolConcreteVibrator or InventoryItemKind.ToolTorqueWrench => PhysicalItemArchetype.ToolPrimitiveHammer,
             InventoryItemKind.WoodenStake => PhysicalItemArchetype.WoodenWedgeStake,
-            InventoryItemKind.WoodenDowelPeg => PhysicalItemArchetype.NaturalStick,
+            InventoryItemKind.WoodenDowelPeg => PhysicalItemArchetype.WoodenDowelPegPin,
+            InventoryItemKind.WroughtIronNail => PhysicalItemArchetype.WroughtIronNailPin,
+            InventoryItemKind.BentIronNail => PhysicalItemArchetype.BentIronNailPin,
             InventoryItemKind.TemporaryWoodBrace or InventoryItemKind.GroovedTimberPost => PhysicalItemArchetype.SplitFirewood,
             InventoryItemKind.CobMudBall => PhysicalItemArchetype.CobPlasterBall,
             InventoryItemKind.RammedEarthMixBucket or InventoryItemKind.FreshConcreteBucket => PhysicalItemArchetype.ClayLump,
@@ -321,7 +325,7 @@ namespace Stratocraft.Character
                    Kind == InventoryItemKind.StairKit ||
                    Kind == InventoryItemKind.FireplaceChimneyKit ||
                    Kind == InventoryItemKind.InteriorFurnitureKit ||
-                   (Kind >= InventoryItemKind.WoodenStake && Kind <= InventoryItemKind.SteelXBraceAndDeck);
+                   (Kind >= InventoryItemKind.WoodenStake && Kind <= InventoryItemKind.BentIronNail);
         }
     }
 
@@ -593,7 +597,9 @@ namespace Stratocraft.Character
             InventoryItemKind.FireplaceChimneyKit => 1,
             InventoryItemKind.InteriorFurnitureKit => 1,
             InventoryItemKind.WoodenStake => 16,
-            InventoryItemKind.WoodenDowelPeg => 24,
+            InventoryItemKind.WoodenDowelPeg => 48,
+            InventoryItemKind.WroughtIronNail => 48,
+            InventoryItemKind.BentIronNail => 48,
             InventoryItemKind.TemporaryWoodBrace => 8,
             InventoryItemKind.CobMudBall => 16,
             InventoryItemKind.RammedEarthMixBucket => 8,
@@ -1993,6 +1999,8 @@ namespace Stratocraft.Character
                 ClothCenterCraftOutput.WoodenSplittingWedges => new VisualInventorySlot { Kind = InventoryItemKind.WoodenStake, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.PrimitiveMortarTroughKit => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 7, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.FrameHandSaw => new VisualInventorySlot { Kind = InventoryItemKind.ToolHandSaw, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WoodenDowelPegs => new VisualInventorySlot { Kind = InventoryItemKind.WoodenDowelPeg, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.WroughtIronNails => new VisualInventorySlot { Kind = InventoryItemKind.WroughtIronNail, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 _ => default
             };
             if (!slot.IsEmpty)
@@ -3410,6 +3418,8 @@ namespace Stratocraft.Character
             InventoryItemKind.ToolPlumbAndLevel => "Şakul",
             InventoryItemKind.WoodenStake => "Kazık",
             InventoryItemKind.WoodenDowelPeg => "Kavela",
+            InventoryItemKind.WroughtIronNail => "DmrÇivi",
+            InventoryItemKind.BentIronNail => "EğrÇivi",
             InventoryItemKind.TemporaryWoodBrace => "GçPaynd",
             InventoryItemKind.CobMudBall => "CobTopu",
             InventoryItemKind.RammedEarthMixBucket => "SkşTopr",
@@ -4253,7 +4263,9 @@ namespace Stratocraft.Character
             InventoryItemKind.ToolEarthTamper => "Toprak & Blokaj Tokmağı (%50 Rammed Earth Sıkıştırma -> 0 sn Kalıp Sökümü)",
             InventoryItemKind.ToolPlumbAndLevel => "Şakul & Su Terazisi (Duvar Diklik & Kot Göstergesi)",
             InventoryItemKind.WoodenStake => "Ahşap Temel Kazığı (Kireç İpi, Geçici Payanda & Kazıklı Temel Ankrajı)",
-            InventoryItemKind.WoodenDowelPeg => "Meşe Kavela / Ahşap Pim (Kertikli Kütük & Zıvana-Delik Kilidi)",
+            InventoryItemKind.WoodenDowelPeg => "Meşe Kavela / Ahşap Pim (Kertikli Kütük & Ahşap Çivi Sabitleyici — Sökünce Kırılır)",
+            InventoryItemKind.WroughtIronNail => "Dövme Demir Çivi (Ahşap İskelet Çivisi — Çekiç ile Çakılır, Sökümde Geri Alınır)",
+            InventoryItemKind.BentIronNail => "Eğilmiş Demir Çivi (Sökümden Çıkan Hurda — Örste/Kömürde Düzeltilir veya Eritilir)",
             InventoryItemKind.TemporaryWoodBrace => "Geçici 45° Kurulum Payandası ([Shift+E] ile %100 Geri Alınır)",
             InventoryItemKind.CobMudBall => "Samanlı Cob Çamur Topu (Kavisli Kalıpsız Duvar — Maks 45cm / 90sn Kür)",
             InventoryItemKind.RammedEarthMixBucket => "Sıkıştırılmış Toprak Karışımı (Kayar Kalıba 15cm Dök -> Tokmakla)",
@@ -4387,7 +4399,9 @@ namespace Stratocraft.Character
             InventoryItemKind.ToolEarthTamper => "[Sol Tık] Hendek Blokajını veya Kayar Kalıptaki Toprağı %50 Sıkıştır (-> 0sn Kalıp Sökümü!)",
             InventoryItemKind.ToolPlumbAndLevel => "Eldeyken Duvar/Dikme Diklik Açısını ve Kot Farkını Gösterir (+Hizalı İnşa Bonusu)",
             InventoryItemKind.WoodenStake => "[Sol Tık] Kireç İpi Kazığı Çak, Geçici Payanda Sabitle veya Kazıklı Temel Kur",
-            InventoryItemKind.WoodenDowelPeg => "[Sol Tık] Kertikli Kütük Duvarları ve Karkas Zıvanalarını Dikey Kilitle",
+            InventoryItemKind.WoodenDowelPeg => "[Sol Tık Basılı + F] Eldeki Ahşabı Çak (0 Demir) | Kütük Kertik Kilidi",
+            InventoryItemKind.WroughtIronNail => "[Sol Tık Basılı + F] Elde Çekiç Varken Ahşabı Demir Çiviyle Sağlam Çak",
+            InventoryItemKind.BentIronNail => "Sökümden Kalan Eğik Demir Çivi — Örste/Çanta İçi Düzeltme veya Döküm Hurdası",
             InventoryItemKind.TemporaryWoodBrace => "[Sol Tık] Dikme/Çerçeveyi 45° Geçici Sabitle | Üst Kuşak/OSB Sonrası [Shift+E] %100 İade",
             InventoryItemKind.CobMudBall => "[Sol Tık / Sürükle] Kavisli Kalıpsız Cob Duvar Ör (Katman <= 45cm, 90sn Kuruma)",
             InventoryItemKind.RammedEarthMixBucket => "[Sol Tık / Sürükle] Kayar Toprak Kalıbına Dök -> Tokmakla Sıkıştır",
@@ -4903,6 +4917,8 @@ namespace Stratocraft.Character
                 case InventoryItemKind.ToolPlumbAndLevel: DrawPlumbAndLevelIcon(tex); break;
                 case InventoryItemKind.WoodenStake: DrawWoodenStakeIcon(tex); break;
                 case InventoryItemKind.WoodenDowelPeg: DrawWoodenDowelPegIcon(tex); break;
+                case InventoryItemKind.WroughtIronNail: DrawWroughtIronNailIcon(tex); break;
+                case InventoryItemKind.BentIronNail: DrawBentIronNailIcon(tex); break;
                 case InventoryItemKind.TemporaryWoodBrace: DrawTemporaryWoodBraceIcon(tex); break;
                 case InventoryItemKind.GroovedTimberPost: DrawGroovedTimberPostIcon(tex); break;
                 case InventoryItemKind.CobMudBall: DrawCobMudBallIcon(tex); break;
@@ -6141,6 +6157,33 @@ namespace Stratocraft.Character
             DrawThickLine(tex, 24, 11, 37, 31, 3, tip);
         }
 
+        private static void DrawWroughtIronNailIcon(Texture2D tex)
+        {
+            Color darkIron = new Color(0.28f, 0.31f, 0.36f, 1f);
+            Color brightRim = new Color(0.72f, 0.76f, 0.82f, 1f);
+            // Iki adet capraz-paralel dovme demir civi (genis bas + ince govde)
+            FillRect(tex, 10, 32, 10, 4, darkIron);
+            FillRect(tex, 11, 35, 8, 2, brightRim);
+            DrawThickLine(tex, 15, 31, 19, 10, 2, darkIron);
+            DrawThickLine(tex, 14, 31, 18, 12, 1, brightRim);
+
+            FillRect(tex, 25, 35, 11, 4, darkIron);
+            FillRect(tex, 26, 38, 9, 2, brightRim);
+            DrawThickLine(tex, 30, 34, 34, 11, 2, darkIron);
+        }
+
+        private static void DrawBentIronNailIcon(Texture2D tex)
+        {
+            Color rustIron = new Color(0.46f, 0.34f, 0.28f, 1f);
+            Color glint = new Color(0.74f, 0.64f, 0.56f, 1f);
+            // Ortadan bukulmus sokulmus civi silueti
+            FillRect(tex, 12, 34, 11, 4, rustIron);
+            FillRect(tex, 13, 37, 9, 1, glint);
+            DrawThickLine(tex, 17, 33, 21, 22, 2, rustIron);
+            DrawThickLine(tex, 21, 22, 36, 13, 2, rustIron);
+            DrawThickLine(tex, 22, 22, 35, 14, 1, glint);
+        }
+
         private static void DrawTemporaryWoodBraceIcon(Texture2D tex)
         {
             Color pine = new Color(0.76f, 0.58f, 0.32f, 1f);
@@ -6910,7 +6953,9 @@ namespace Stratocraft.Character
             (InventoryItemKind.SteelGuyWireBrace, 0),
             (InventoryItemKind.SteelXBraceAndDeck, 0),
             (InventoryItemKind.ToolConcreteVibrator, 0),
-            (InventoryItemKind.ToolTorqueWrench, 0)
+            (InventoryItemKind.ToolTorqueWrench, 0),
+            (InventoryItemKind.WroughtIronNail, 0),
+            (InventoryItemKind.BentIronNail, 0)
         };
 
         private uint _creativeSeedCounter = 0x51A70C01u;

@@ -68,6 +68,7 @@ namespace Stratocraft.Character
         private bool _shoulderBasePosCaptured;
         private GameObject? _socketHeldItemGo;
         private int _lastSocketItemSignature = int.MinValue;
+        public WorldTargetDualHandIkSequencer? DualHandIkSequencer;
         private float _characterBodyYawDeg;
         private bool _bodyYawInitialized;
         private float _lastLookYawDeltaDeg;
@@ -769,6 +770,46 @@ namespace Stratocraft.Character
 
             Vector3 rightPole = (viewRight * 0.70f - viewUp * 0.72f - viewFwd * 0.35f).normalized;
             Vector3 leftPole = (-viewRight * 0.70f - viewUp * 0.72f - viewFwd * 0.35f).normalized;
+
+            // 0) DUNYA-HEDEFLI CIFT-EL SABITLEME IK SEKANSERI (Sol El Parcayi Bastirir + Sag El Cekic/Mala ile Cakma Yapar)
+            if (DualHandIkSequencer != null && DualHandIkSequencer.IsActive)
+            {
+                float baseArmLen = UpperArmLengthMeters + ForearmLengthMeters;
+                Vector3 shR = _rightArmShoulderPivot.position;
+                Vector3 shL = _leftArmShoulderPivot != null ? _leftArmShoulderPivot.position : shR - viewRight * 0.36f;
+                DualHandIkSequencer.EvaluateWorldHandTargets(
+                    playerRoot,
+                    playerCamera,
+                    shL,
+                    shR,
+                    baseArmLen,
+                    out Vector3 leftPalmWorld,
+                    out Vector3 leftAxisUp,
+                    out Vector3 rightPalmWorld,
+                    out Vector3 rightAxisUp);
+
+                if (!PlayerLeftArmSevered && _leftArmShoulderPivot != null && _leftElbowPivot != null && _leftWristPivot != null)
+                {
+                    ApplyTwoBoneArmChain(_leftArmShoulderPivot, _leftElbowPivot, _leftWristPivot, leftPalmWorld, leftPole, leftAxisUp, isRightHand: false);
+                }
+
+                ApplyTwoBoneArmChain(_rightArmShoulderPivot, _rightElbowPivot, _rightWristPivot, rightPalmWorld, rightPole, rightAxisUp, isRightHand: true);
+                var toolSlot = new VisualInventorySlot
+                {
+                    Kind = DualHandIkSequencer.ToolItemKind == InventoryItemKind.Empty
+                        ? InventoryItemKind.ToolStoneHammer
+                        : DualHandIkSequencer.ToolItemKind,
+                    SubId = 0,
+                    Count = 1,
+                    Durability01 = 1f
+                };
+                UpdateFallbackHeldItemInRightHandSocket(
+                    in toolSlot,
+                    sharedVoxelMat,
+                    new Vector3(0.01f, 0.02f, 0.04f),
+                    Quaternion.Euler(78f, 0f, 0f));
+                return;
+            }
 
             // 1) KILIC (Slot 1): Gercek Sag El + (2H veya Faz K.6 Halbschwert Yari-Kilic'ta) Gercek Sol El kabza/ricassoyu sarar!
             if (activeHolsterSlot == 1 &&

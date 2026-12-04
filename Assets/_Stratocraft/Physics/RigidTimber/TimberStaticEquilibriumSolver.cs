@@ -537,6 +537,29 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
 
+            // 5) RestingUnfastened parcalar asla Ground-Anchor BFS ile zemine baglanmaz;
+            //    altlarindaki tasiyici kiris/mertek kirilir veya uyanirsa onlar da DynamicActive uyanir!
+            for (int i = 0; i < n; i++)
+            {
+                ref RigidStructurePiece p = ref pieces[i];
+                if (p.IslandId != islandId || p.State != RigidTimberState.RestingUnfastened) continue;
+                if ((p.Flags & 2) != 0) continue;
+                if (HasActiveIntactBond(bonds, p.PieceId)) continue;
+
+                UniversalCollisionAndSupportSolver.CollectObbSupportContacts(
+                    in p, pieces, i, soilSampler: null, out ContactManifold4 manifold);
+                UnfastenedStabilityResult stab = UniversalCollisionAndSupportSolver.EvaluateUnfastenedStability(
+                    p.Position, p.MassKg, in manifold, p.EffectiveFrictionMu);
+                if (stab.Outcome != UnfastenedOutcome.RestingStable)
+                {
+                    Vector3 kickDir = stab.Outcome == UnfastenedOutcome.SlideDownSlope
+                        ? stab.DownhillDirectionWorld
+                        : Vector3.Zero;
+                    WakePieceDynamic(ref p, kickDir, currentTick, traceSink);
+                    totalWoken++;
+                }
+            }
+
             if (traceSink != null && traceSink.IsEnabled)
             {
                 var ev = new RigidPhysicsTraceEvent
@@ -603,6 +626,17 @@ namespace Stratocraft.Physics.RigidTimber
                     bonds[i].IsActive = 0;
                 }
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool HasActiveIntactBond(ReadOnlySpan<CornerBond4Interface> bonds, uint pieceId)
+        {
+            for (int i = 0; i < bonds.Length; i++)
+            {
+                if (bonds[i].IsActive == 0 || bonds[i].IntactCornerCount() == 0) continue;
+                if (bonds[i].PieceA == pieceId || bonds[i].PieceB == pieceId) return true;
+            }
+            return false;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

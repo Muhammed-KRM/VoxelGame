@@ -142,11 +142,12 @@ float3 ApplyProceduralSolidPattern(float3 baseAlbedo, float3 posOS, uint procMod
         bool isSawnPlank = (matId == 121u || matId == 136u || matId == 141u || matId == 142u || matId == 152u);
         if (isSawnPlank)
         {
-            // Bicilmis kalaslarda yerel uzun eksen (Z) boyunca paralel ahşap damari, kucuk ofsetle gercekci kavis
+            // Bicilmis kalaslarda (yerlesik/elde +Z ve yerdeki uzun kalasta +Y) uzun eksen boyunca paralel ahsap damari
             float3 wp = posOS;
-            float plankWave = (wp.x + 0.14) * 28.0 + sin(wp.z * 3.4 + wp.y * 19.0) * 1.15 + cos(wp.z * 1.3) * 0.45;
-            float grain = 0.5 + 0.5 * sin(plankWave * 2.4 + wp.y * 22.0);
-            float fineStreak = 0.5 + 0.5 * sin(wp.x * 95.0 + sin(wp.z * 6.0) * 2.2);
+            float longCoord = wp.z + wp.y;
+            float plankWave = (wp.x + 0.14) * 28.0 + sin(longCoord * 2.8) * 1.15 + cos(longCoord * 1.1) * 0.45;
+            float grain = 0.5 + 0.5 * sin(plankWave * 2.2);
+            float fineStreak = 0.5 + 0.5 * sin(wp.x * 95.0 + sin(longCoord * 4.5) * 2.2);
             return baseAlbedo * lerp(0.86, 1.12, grain * 0.72 + fineStreak * 0.28);
         }
         float3 wp = posOS * 12.0;

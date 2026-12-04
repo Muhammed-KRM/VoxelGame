@@ -5,12 +5,13 @@ using System.Runtime.CompilerServices;
 
 namespace Stratocraft.Physics.RigidTimber
 {
-    /// <summary>Tek-parca yapi elemaninin 3 durumlu yasam dongusu (DOK4 Bolum 2).</summary>
+    /// <summary>Tek-parca yapi elemaninin 4 durumlu yasam dongusu (DOK4 Bolum 2 + Faz F1).</summary>
     public enum RigidTimberState : byte
     {
         StaticAnchored = 0,
         DynamicActive = 1,
-        StaticLooseEntity = 2
+        StaticLooseEntity = 2,
+        RestingUnfastened = 3
     }
 
     /// <summary>Tek-parca yapi elemaninin yapisal rolu.</summary>
@@ -37,7 +38,7 @@ namespace Stratocraft.Physics.RigidTimber
         Ironwood = 4
     }
 
-    /// <summary>Iki tek-parca eleman arasindaki birlesim / kertik turu (DOK4 Bolum 4).</summary>
+    /// <summary>Iki tek-parca eleman arasindaki birlesim / kertik / baglanti turu (DOK4 Bolum 4 + Faz F2).</summary>
     public enum TimberJoineryKind : byte
     {
         FrictionOnly = 0,
@@ -46,7 +47,10 @@ namespace Stratocraft.Physics.RigidTimber
         Pegged = 3,
         JoistPocket = 4,
         GroovedChannel = 5,
-        SideMortisePegged = 6
+        SideMortisePegged = 6,
+        IronNailed = 7,
+        RopeLashed = 8,
+        MortarBonded = 9
     }
 
     /// <summary>
@@ -343,6 +347,11 @@ namespace Stratocraft.Physics.RigidTimber
         public float VisualSagMeters;
         public float Damage01;
         public float SleepTimerSec;
+        public float GravityDeltaFromOne; // 0f == 1.0f standart yercekimi
+        public float CustomFrictionMu;    // <= 0f ise varsayilan 0.42f kullanilir
+
+        public readonly float EffectiveGravityScale => 1.0f + GravityDeltaFromOne;
+        public readonly float EffectiveFrictionMu => CustomFrictionMu > 0.001f ? CustomFrictionMu : 0.42f;
 
         public static RigidStructurePiece Create(
             uint pieceId,

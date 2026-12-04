@@ -58,6 +58,18 @@ namespace Stratocraft.Inventory.Systems
         /// - Donusunu (yuzey normaline uyum veya Sons of the Forest konik cadir egimi),
         /// - Guncellenmis ShapeDna bayraklarini (FlagBrokenStick) hesaplar.
         /// </summary>
+        /// <summary>
+        /// Faz F6: Sabitlenmemis hafif yapi/aletlerin Coulomb surtunme konisi (tan(theta) <= mu) icinde kalip kalmadigini denetler.
+        /// </summary>
+        public static bool CanSupportUnfastenedOnSlope(SysVec3 surfaceNormal, float staticFrictionMu = 0.42f)
+        {
+            if (surfaceNormal.LengthSquared() < 1e-6f) return true;
+            SysVec3 n = SysVec3.Normalize(surfaceNormal);
+            float mu = Math.Clamp(staticFrictionMu, 0.05f, 1.50f);
+            float minCos = 1.0f / MathF.Sqrt(1.0f + mu * mu);
+            return n.Y >= minCos;
+        }
+
         public static void ComputePlacementPose(
             LooseBuildPartKind kind,
             in PhysicalItemShapeDna inputDna,
@@ -405,6 +417,14 @@ namespace Stratocraft.Inventory.Systems
             double initialGameSeconds = 0.0)
         {
             if (!WorldLoosePlacementMath.IsWeatherInstrumentOrLightningRod(outputKind))
+            {
+                instanceId = 0u;
+                return false;
+            }
+
+            SysQuat qNorm = rotation.LengthSquared() > 1e-6f ? SysQuat.Normalize(rotation) : SysQuat.Identity;
+            SysVec3 placedUp = SysVec3.Transform(SysVec3.UnitY, qNorm);
+            if (!WorldLoosePlacementMath.CanSupportUnfastenedOnSlope(placedUp, 0.50f))
             {
                 instanceId = 0u;
                 return false;

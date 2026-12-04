@@ -36,14 +36,20 @@ namespace Stratocraft.Physics.RigidTimber
         private static readonly JoineryStrengthSpec SaddleNotchSpec = new(1.2e5f, 3.8e5f, 1.65f, 24e6f, 3.5e-7f);
         // Kirlangic Kuyrugu (Dovetail): yuksek geometrik cekme kilidi -> duvar disa acilamaz!
         private static readonly JoineryStrengthSpec DovetailSpec = new(1.4e6f, 1.8e6f, 2.35f, 28e6f, 1.8e-7f);
-        // Ahsap Kavela / Pim (Pegged — kalkan duvar / payanda)
-        private static readonly JoineryStrengthSpec PeggedSpec = new(6.5e5f, 9.5e5f, 1.35f, 24e6f, 2.8e-7f);
+        // Ahsap Kavela / Pim (Pegged — dusuk kapasiteli ilkel ahsap kavela)
+        private static readonly JoineryStrengthSpec PeggedSpec = new(4.2e5f, 5.8e5f, 1.25f, 24e6f, 2.8e-7f);
         // Doseme Kiris Cebi (JoistPocket — kat diyaframi kilidi)
         private static readonly JoineryStrengthSpec JoistPocketSpec = new(1.1e6f, 1.5e6f, 2.05f, 26e6f, 2.0e-7f);
         // Pièce-sur-Pièce Dikey Oluk + Zivana Dili (GroovedChannel — sifir ic ice gecmeli yanal kilit!)
         private static readonly JoineryStrengthSpec GroovedChannelSpec = new(1.6e6f, 2.1e6f, 2.45f, 30e6f, 1.5e-7f);
         // Kesintisiz Ana Direk Yan Zivana + Kavela (SideMortisePegged — 2./3. kat ana tasiyici kiris kilidi!)
         private static readonly JoineryStrengthSpec SideMortisePeggedSpec = new(2.2e6f, 2.6e6f, 2.60f, 32e6f, 1.2e-7f);
+        // Dovme Demir Civi (IronNailed — yuksek kesme & cekme dayanimi)
+        private static readonly JoineryStrengthSpec IronNailedSpec = new(1.8e6f, 2.3e6f, 2.25f, 28e6f, 1.6e-7f);
+        // Bitki Lifi / Halat Baglama (RopeLashed — esnek, orta dayanim)
+        private static readonly JoineryStrengthSpec RopeLashedSpec = new(5.5e5f, 6.2e5f, 1.50f, 22e6f, 3.2e-7f);
+        // Islak Harc / Siva Bagi (MortarBonded — tas & tugla yapilar icin)
+        private static readonly JoineryStrengthSpec MortarBondedSpec = new(9.5e5f, 1.4e6f, 1.90f, 30e6f, 1.9e-7f);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static JoineryStrengthSpec GetJoinerySpec(TimberJoineryKind kind)
@@ -56,6 +62,9 @@ namespace Stratocraft.Physics.RigidTimber
                 TimberJoineryKind.JoistPocket => JoistPocketSpec,
                 TimberJoineryKind.GroovedChannel => GroovedChannelSpec,
                 TimberJoineryKind.SideMortisePegged => SideMortisePeggedSpec,
+                TimberJoineryKind.IronNailed => IronNailedSpec,
+                TimberJoineryKind.RopeLashed => RopeLashedSpec,
+                TimberJoineryKind.MortarBonded => MortarBondedSpec,
                 _ => FrictionOnlySpec
             };
         }

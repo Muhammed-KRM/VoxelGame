@@ -70,7 +70,7 @@ namespace Stratocraft.Physics.RigidTimber
                     prevPos[i] = p.Position;
                     prevRot[i] = p.Rotation;
 
-                    p.LinearVelocity += gravity * h;
+                    p.LinearVelocity += gravity * (p.EffectiveGravityScale * h);
                     p.Position += p.LinearVelocity * h;
 
                     // Gyroscopic + kuaterniyon entegrasyonu
@@ -101,10 +101,10 @@ namespace Stratocraft.Physics.RigidTimber
                     SolveCornerBond4(ref pieces[idxA], ref pieces[idxB], ref bond, h);
                 }
 
-                // 2b) Hafif Parca-Parca Carpismasi (Yikilan odunlarin birbirinin icinden gecmesini onler, 0 B GC)
+                // 2b) Evrensel Parca-Parca Carpismasi (OBB-OBB, OBB-Silindir, Silindir-Silindir + Coulomb Surtunme, 0 B GC)
                 if (n <= 180)
                 {
-                    SolvePieceToPieceContacts(pieces);
+                    SolvePieceToPieceContacts(pieces, bonds, prevPos, prevRot);
                 }
 
                 // 3) Voxel Zemin Carpismasi (Her aktif silindirin 2 ucu + orta noktasi)
@@ -265,50 +265,276 @@ namespace Stratocraft.Physics.RigidTimber
             }
         }
 
-        private static void SolvePieceToPieceContacts(Span<RigidStructurePiece> pieces)
+        /// <summary>
+        /// Desteksiz, devrilme sinirini asmis veya surtunme acisindan dik egimde duran
+        /// RestingUnfastened parcalari DynamicActive durumuna uyandirir (0 B GC).
+        /// </summary>
+        public static int WakeUnsupportedRestingPieces(
+            Span<RigidStructurePiece> pieces,
+            IVoxelSoilSampler soilSampler)
+        {
+            int woken = 0;
+            for (int i = 0; i < pieces.Length; i++)
+            {
+                ref RigidStructurePiece p = ref pieces[i];
+                if (p.State != RigidTimberState.RestingUnfastened) continue;
+
+                UniversalCollisionAndSupportSolver.CollectObbSupportContacts(
+                    in p, pieces, i, soilSampler, out ContactManifold4 manifold);
+                UnfastenedStabilityResult stab = UniversalCollisionAndSupportSolver.EvaluateUnfastenedStability(
+                    p.Position, p.MassKg, in manifold, p.EffectiveFrictionMu);
+
+                if (stab.Outcome != UnfastenedOutcome.RestingStable)
+                {
+                    p.State = RigidTimberState.DynamicActive;
+                    p.InvMass = 1.0f / MathF.Max(1.0f, p.MassKg);
+                    p.SleepTimerSec = 0f;
+                    woken++;
+                }
+            }
+            return woken;
+        }
+
+        private static void SolvePieceToPieceContacts(
+            Span<RigidStructurePiece> pieces,
+            ReadOnlySpan<CornerBond4Interface> bonds,
+            Vector3[] prevPos,
+            Quaternion[] prevRot)
         {
             int n = pieces.Length;
             for (int i = 0; i < n; i++)
             {
                 if (pieces[i].State != RigidTimberState.DynamicActive || pieces[i].InvMass <= 0f) continue;
                 int contactsForI = 0;
-                Vector3 pi = pieces[i].Position;
-                float ri = MathF.Max(0.14f, MathF.Min(pieces[i].DiameterM * 0.5f, 0.35f));
+                bool aIsBox = UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[i]);
 
-                for (int j = i + 1; j < n && contactsForI < 3; j++)
+                for (int j = 0; j < n && contactsForI < 6; j++)
                 {
-                    if (pieces[j].State == RigidTimberState.StaticAnchored) continue;
-                    Vector3 pj = pieces[j].Position;
-                    float rj = MathF.Max(0.14f, MathF.Min(pieces[j].DiameterM * 0.5f, 0.35f));
-                    float minDist = ri + rj;
+                    if (j == i) continue;
+                    bool bDynamic = pieces[j].State == RigidTimberState.DynamicActive && pieces[j].InvMass > 0f;
+                    if (bDynamic && j < i) continue;
+                    if (HasActiveBond(bonds, pieces[i].PieceId, pieces[j].PieceId)) continue;
 
-                    Vector3 diff = pi - pj;
-                    float distSq = diff.LengthSquared();
-                    if (distSq <= 1e-6f || distSq >= minDist * minDist) continue;
+                    bool bIsBox = UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[j]);
+                    bool hit;
+                    float pen;
+                    Vector3 nBtoA;
+                    Vector3 contactPt;
 
-                    float dist = MathF.Sqrt(distSq);
-                    float pen = MathF.Min(minDist - dist, 0.045f);
-                    Vector3 dir = diff / dist;
-                    // Ustteki parcayi yukari iterek dogal yigilma olustur
-                    if (dir.Y < 0.15f && MathF.Abs(pi.Y - pj.Y) < minDist * 0.6f)
+                    if (aIsBox && bIsBox)
                     {
-                        dir = Vector3.Normalize(new Vector3(dir.X, 0.35f, dir.Z));
+                        OrientedBox3D obbA = OrientedBox3D.FromPiece(in pieces[i]);
+                        OrientedBox3D obbB = OrientedBox3D.FromPiece(in pieces[j]);
+                        hit = UniversalCollisionAndSupportSolver.TryTestObbVsObb(
+                            in obbA, in obbB, out pen, out nBtoA, out contactPt);
+                    }
+                    else if (aIsBox && !bIsBox)
+                    {
+                        OrientedBox3D obbA = OrientedBox3D.FromPiece(in pieces[i]);
+                        FiniteCylinder3D cylB = FiniteCylinder3D.FromPiece(in pieces[j]);
+                        hit = UniversalCollisionAndSupportSolver.TryTestObbVsCylinder(
+                            in obbA, in cylB, out pen, out nBtoA, out contactPt);
+                    }
+                    else if (!aIsBox && bIsBox)
+                    {
+                        OrientedBox3D obbB = OrientedBox3D.FromPiece(in pieces[j]);
+                        FiniteCylinder3D cylA = FiniteCylinder3D.FromPiece(in pieces[i]);
+                        hit = UniversalCollisionAndSupportSolver.TryTestObbVsCylinder(
+                            in obbB, in cylA, out pen, out Vector3 nAtoB, out contactPt);
+                        nBtoA = -nAtoB;
+                    }
+                    else
+                    {
+                        hit = TryTestCylinderVsCylinder(
+                            FiniteCylinder3D.FromPiece(in pieces[i]),
+                            FiniteCylinder3D.FromPiece(in pieces[j]),
+                            out pen,
+                            out nBtoA,
+                            out contactPt);
                     }
 
-                    float wSum = pieces[i].InvMass + pieces[j].InvMass;
-                    if (wSum <= 1e-8f) continue;
+                    if (!hit || pen <= 1e-6f) continue;
 
-                    float shareI = pieces[i].InvMass / wSum;
-                    float shareJ = pieces[j].InvMass / wSum;
-                    pieces[i].Position += dir * (pen * shareI);
-                    if (pieces[j].State == RigidTimberState.DynamicActive && shareJ > 0f)
+                    float clampedPen = MathF.Min(pen, 0.08f);
+                    Vector3 rA = contactPt - pieces[i].Position;
+                    Vector3 rB = contactPt - pieces[j].Position;
+
+                    float wA = ComputeGeneralizedInvMass(in pieces[i], rA, nBtoA);
+                    float wB = bDynamic ? ComputeGeneralizedInvMass(in pieces[j], rB, nBtoA) : 0f;
+                    float wSum = wA + wB;
+                    if (wSum <= 1e-9f) continue;
+
+                    // Teget surtunme icin alt-adim basindaki temas noktasi konumunu kaydet
+                    Vector3 localPtA = Vector3.Transform(contactPt - pieces[i].Position, Quaternion.Conjugate(pieces[i].Rotation));
+                    Vector3 prevPtA = prevPos[i] + Vector3.Transform(localPtA, prevRot[i]);
+                    Vector3 localPtB = Vector3.Zero;
+                    Vector3 prevPtB = contactPt;
+                    if (bDynamic)
                     {
-                        pieces[j].Position -= dir * (pen * shareJ);
+                        localPtB = Vector3.Transform(contactPt - pieces[j].Position, Quaternion.Conjugate(pieces[j].Rotation));
+                        prevPtB = prevPos[j] + Vector3.Transform(localPtB, prevRot[j]);
                     }
-                    pi = pieces[i].Position;
+
+                    // Normal konum projeksiyonu
+                    float dLambdaN = clampedPen / wSum;
+                    Vector3 impN = nBtoA * dLambdaN;
+                    ApplyPositionalCorrection(ref pieces[i], rA, impN);
+                    if (bDynamic)
+                    {
+                        ApplyPositionalCorrection(ref pieces[j], rB, -impN);
+                    }
+
+                    // Coulomb teget surtunme projeksiyonu (tan(theta) > mu -> egrisinde kayma, <= mu -> durma)
+                    Vector3 currPtA = pieces[i].Position + Vector3.Transform(localPtA, pieces[i].Rotation);
+                    Vector3 currPtB = bDynamic
+                        ? (pieces[j].Position + Vector3.Transform(localPtB, pieces[j].Rotation))
+                        : contactPt;
+                    Vector3 deltaP = (currPtA - prevPtA) - (currPtB - prevPtB);
+                    Vector3 deltaT = deltaP - nBtoA * Vector3.Dot(deltaP, nBtoA);
+                    float deltaTLen = deltaT.Length();
+                    if (deltaTLen > 1e-6f)
+                    {
+                        Vector3 tDir = deltaT / deltaTLen;
+                        float wT = ComputeGeneralizedInvMass(in pieces[i], rA, tDir)
+                                 + (bDynamic ? ComputeGeneralizedInvMass(in pieces[j], rB, tDir) : 0f);
+                        if (wT > 1e-9f)
+                        {
+                            float mu = ResolvePairFrictionMu(in pieces[i], in pieces[j]);
+                            float dLambdaT = MathF.Min(deltaTLen / wT, mu * dLambdaN);
+                            Vector3 impT = -tDir * dLambdaT;
+                            ApplyPositionalCorrection(ref pieces[i], rA, impT);
+                            if (bDynamic)
+                            {
+                                ApplyPositionalCorrection(ref pieces[j], rB, -impT);
+                            }
+                        }
+                    }
+
                     contactsForI++;
                 }
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float ResolvePairFrictionMu(in RigidStructurePiece a, in RigidStructurePiece b)
+        {
+            bool hasA = a.CustomFrictionMu > 0.001f;
+            bool hasB = b.CustomFrictionMu > 0.001f;
+            if (hasA && hasB) return 0.5f * (a.CustomFrictionMu + b.CustomFrictionMu);
+            if (hasA) return a.CustomFrictionMu;
+            if (hasB) return b.CustomFrictionMu;
+            return 0.42f;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool HasActiveBond(ReadOnlySpan<CornerBond4Interface> bonds, uint idA, uint idB)
+        {
+            for (int k = 0; k < bonds.Length; k++)
+            {
+                if (bonds[k].IsActive == 0) continue;
+                if ((bonds[k].PieceA == idA && bonds[k].PieceB == idB) ||
+                    (bonds[k].PieceA == idB && bonds[k].PieceB == idA))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool TryTestCylinderVsCylinder(
+            in FiniteCylinder3D a,
+            in FiniteCylinder3D b,
+            out float penetrationDepth,
+            out Vector3 normalBtoA,
+            out Vector3 contactPointWorld)
+        {
+            Vector3 p1 = a.Center - a.UnitAxis * a.HalfLength;
+            Vector3 q1 = a.Center + a.UnitAxis * a.HalfLength;
+            Vector3 p2 = b.Center - b.UnitAxis * b.HalfLength;
+            Vector3 q2 = b.Center + b.UnitAxis * b.HalfLength;
+
+            ClosestPointsOnSegments(p1, q1, p2, q2, out Vector3 c1, out Vector3 c2);
+            Vector3 diff = c1 - c2;
+            float distSq = diff.LengthSquared();
+            float minDist = a.Radius + b.Radius;
+
+            if (distSq >= minDist * minDist)
+            {
+                penetrationDepth = 0f;
+                normalBtoA = Vector3.Zero;
+                contactPointWorld = Vector3.Zero;
+                return false;
+            }
+
+            if (distSq <= 1e-8f)
+            {
+                Vector3 fallback = a.Center - b.Center;
+                normalBtoA = fallback.LengthSquared() > 1e-6f ? Vector3.Normalize(fallback) : Vector3.UnitY;
+                penetrationDepth = minDist;
+                contactPointWorld = c1;
+                return true;
+            }
+
+            float dist = MathF.Sqrt(distSq);
+            penetrationDepth = minDist - dist;
+            normalBtoA = diff / dist;
+            contactPointWorld = 0.5f * (c1 + c2);
+            return true;
+        }
+
+        private static void ClosestPointsOnSegments(
+            Vector3 p1, Vector3 q1,
+            Vector3 p2, Vector3 q2,
+            out Vector3 c1, out Vector3 c2)
+        {
+            Vector3 d1 = q1 - p1;
+            Vector3 d2 = q2 - p2;
+            Vector3 r = p1 - p2;
+            float a = Vector3.Dot(d1, d1);
+            float e = Vector3.Dot(d2, d2);
+            float f = Vector3.Dot(d2, r);
+            float s, t;
+
+            if (a <= 1e-6f && e <= 1e-6f)
+            {
+                c1 = p1;
+                c2 = p2;
+                return;
+            }
+            if (a <= 1e-6f)
+            {
+                s = 0f;
+                t = Math.Clamp(f / e, 0f, 1f);
+            }
+            else
+            {
+                float c = Vector3.Dot(d1, r);
+                if (e <= 1e-6f)
+                {
+                    t = 0f;
+                    s = Math.Clamp(-c / a, 0f, 1f);
+                }
+                else
+                {
+                    float b = Vector3.Dot(d1, d2);
+                    float denom = a * e - b * b;
+                    s = denom != 0f ? Math.Clamp((b * f - c * e) / denom, 0f, 1f) : 0f;
+                    t = (b * s + f) / e;
+                    if (t < 0f)
+                    {
+                        t = 0f;
+                        s = Math.Clamp(-c / a, 0f, 1f);
+                    }
+                    else if (t > 1f)
+                    {
+                        t = 1f;
+                        s = Math.Clamp((b - c) / a, 0f, 1f);
+                    }
+                }
+            }
+
+            c1 = p1 + d1 * s;
+            c2 = p2 + d2 * t;
         }
 
         private static bool SolveGroundContactsForCylinder(

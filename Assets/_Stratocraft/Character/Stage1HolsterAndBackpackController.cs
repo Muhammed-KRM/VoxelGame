@@ -662,6 +662,9 @@ namespace Stratocraft.Character
                 case InventoryItemKind.LimestoneChunk:
                 case InventoryItemKind.ChinkingMossClay:
                 case InventoryItemKind.WoodenStake:
+                case InventoryItemKind.WoodenDowelPeg:
+                case InventoryItemKind.WroughtIronNail:
+                case InventoryItemKind.BentIronNail:
                 case InventoryItemKind.DoorKit:
                 case InventoryItemKind.WindowKit:
                 case InventoryItemKind.StairKit:

@@ -108,7 +108,7 @@ namespace Stratocraft.Character
     /// - Katı oyuncu carpismasi + 1./2./3. kat yurunebilir ahsap dosemeler ve merdivenler.
     /// - Her sutun, duvar kutugu, kiris, doseme ve cati paneli bagimsiz tek-parca RigidStructurePiece olarak yasar.
     /// </summary>
-    public sealed class Stage1RigidTimberBridge
+    public sealed partial class Stage1RigidTimberBridge
     {
         private readonly WorldChunkVoxelSoilSampler _soilSampler = new();
         private readonly TimberStaticEquilibriumSolver _staticSolver = new();
@@ -2048,10 +2048,46 @@ namespace Stratocraft.Character
             float availablePlankLengthM = 2.20f,
             Vector3 rayOrigin = default,
             Vector3 rayDir = default,
-            int directHitPieceIdx = -1)
+            int directHitPieceIdx = -1,
+            bool ctrlSnapHeld = false,
+            bool unfastenedOnly = true,
+            FastenerAvailabilityFlags availFasteners = FastenerAvailabilityFlags.All,
+            HandToolAvailabilityFlags availTools = HandToolAvailabilityFlags.Hammer | HandToolAvailabilityFlags.Trowel | HandToolAvailabilityFlags.Axe | HandToolAvailabilityFlags.Chisel,
+            bool isCreativeMode = false,
+            bool freezePhysics = false,
+            FastenerKind preferredFastener = FastenerKind.None)
         {
             _soilSampler.WorldChunks = worldChunks;
             LastConsumedPlankSpanLengthM = 0f;
+
+            if (mode != 1 && _useUniversalPlacementPipeline)
+            {
+                return EvaluateAndExecuteUniversalPlankCarpentry(
+                    mode,
+                    targetPos,
+                    manualYawDeg,
+                    executePlace,
+                    sharedVoxelMat,
+                    worldChunks,
+                    out previewPos,
+                    out previewRot,
+                    out previewSize,
+                    out statusHint,
+                    isThatchRoof,
+                    manualTiltDeg,
+                    availablePlankLengthM,
+                    rayOrigin,
+                    rayDir,
+                    directHitPieceIdx,
+                    ctrlSnapHeld,
+                    unfastenedOnly,
+                    availFasteners,
+                    availTools,
+                    isCreativeMode,
+                    freezePhysics,
+                    preferredFastener);
+            }
+
             float boardWidth = isThatchRoof ? 0.65f : 0.24f;
             float boardThick = isThatchRoof ? 0.09f : 0.045f;
             float boardLen = isThatchRoof
@@ -5207,6 +5243,8 @@ namespace Stratocraft.Character
                     _simTick,
                     RigidTimberPhysicsTraceRecorder.Shared);
             }
+
+            totalWoken += WakeUnsupportedRestingPieces(worldChunks);
 
             if (totalWoken > 0)
             {
