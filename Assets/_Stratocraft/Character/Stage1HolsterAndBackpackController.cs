@@ -334,7 +334,8 @@ namespace Stratocraft.Character
             Stage1StructuralCollapseBridge? collapseBridge = null,
             IReadOnlyDictionary<(int cx, int cz), uint[]>? worldChunks = null,
             WorldLooseBuildSystem? looseBuildSystem = null,
-            bool externalConsumedKeyQ = false)
+            bool externalConsumedKeyQ = false,
+            bool externalConsumedScrollWheel = false)
         {
             if (worldChunks != null) _lastWorldChunks = worldChunks;
             HolsterMachine.StepHolster(dt);
@@ -374,7 +375,7 @@ namespace Stratocraft.Character
             {
                 HoveredBackpackTooltip = string.Empty;
                 InventoryUi.HasHovered3DMatSlot = false;
-                HandleHotbarScrollWheel(miningCtrl, combatBridge, looseBuildSystem);
+                HandleHotbarScrollWheel(miningCtrl, combatBridge, looseBuildSystem, externalConsumedScrollWheel);
             }
 
             HandleHolsterSlotHotkeys(miningCtrl, combatBridge, swordVisual != null ? swordVisual.transform : null, looseBuildSystem);
@@ -390,9 +391,10 @@ namespace Stratocraft.Character
         private void HandleHotbarScrollWheel(
             Stage1MatterCrystalAndMiningController miningCtrl,
             Stage1DirectionalCombatBridge? combatBridge,
-            WorldLooseBuildSystem? looseBuildSystem = null)
+            WorldLooseBuildSystem? looseBuildSystem = null,
+            bool externalConsumedScrollWheel = false)
         {
-            if (IsCarryingShoulderLog) return;
+            if (IsCarryingShoulderLog || externalConsumedScrollWheel) return;
             if (miningCtrl.IsCrystalActive || (combatBridge != null && combatBridge.IsCombatConsumingScrollOrQ)) return;
             if (Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt) ||
                 Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ||

@@ -2055,7 +2055,11 @@ namespace Stratocraft.Character
             HandToolAvailabilityFlags availTools = HandToolAvailabilityFlags.Hammer | HandToolAvailabilityFlags.Trowel | HandToolAvailabilityFlags.Axe | HandToolAvailabilityFlags.Chisel,
             bool isCreativeMode = false,
             bool freezePhysics = false,
-            FastenerKind preferredFastener = FastenerKind.None)
+            FastenerKind preferredFastener = FastenerKind.None,
+            float axialOffsetFraction = 0f,
+            float lateralOffsetFraction = 0f,
+            SupportContactPoint[]? manualPins = null,
+            int manualPinCount = 0)
         {
             _soilSampler.WorldChunks = worldChunks;
             LastConsumedPlankSpanLengthM = 0f;
@@ -2085,7 +2089,11 @@ namespace Stratocraft.Character
                     availTools,
                     isCreativeMode,
                     freezePhysics,
-                    preferredFastener);
+                    preferredFastener,
+                    axialOffsetFraction,
+                    lateralOffsetFraction,
+                    manualPins,
+                    manualPinCount);
             }
 
             float boardWidth = isThatchRoof ? 0.65f : 0.24f;

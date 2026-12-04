@@ -90,6 +90,9 @@ namespace Stratocraft.Character
             _activeKind != TimberBuildPreviewKind.PlankCarpentry;
         public bool ConsumedKeyQThisFrame { get; private set; }
         public bool ConsumedKeyFThisFrame { get; private set; }
+        public bool IsHoldingPlankAtTarget => _isHoldingPlankAtTarget;
+        public bool IsLockingCameraForPlankNailMode { get; private set; }
+        public bool IsConsumingScrollWheelThisFrame { get; private set; }
         public bool FreezePhysicsMode { get; set; }
         public WorldTargetDualHandIkSequencer? DualHandIkSequencer { get; set; }
 
@@ -104,6 +107,22 @@ namespace Stratocraft.Character
         private bool _heldPlankIsThatch;
         private float _heldPlankAvailLenM;
         private bool _heldPlankFromShoulder;
+        private float _heldPlankAxialOffsetFrac;
+        private float _heldPlankLateralOffsetFrac;
+        private float _holdLmbDurationSec;
+        private int _plankGripPresetIndex;
+        private static readonly float[] s_GripPresetFractions = { 0f, -0.86f, 0.86f, -0.45f, 0.45f };
+        private static readonly string[] s_GripPresetLabels = { "Orta", "Ön Uç (%14)", "Arka Uç (%14)", "Ön Çeyrek", "Arka Çeyrek" };
+        private readonly SupportContactPoint[] _manualPins = new SupportContactPoint[WorldTargetDualHandIkSequencer.MaxQueuedContacts];
+        private int _manualPinCount;
+        private Vector3 _lastRmbSweepPinWorld = new(99999f, 99999f, 99999f);
+        private readonly SupportContactPoint[] _previewPinScratch = new SupportContactPoint[WorldTargetDualHandIkSequencer.MaxQueuedContacts];
+        private readonly GameObject?[] _previewPinMarkerGos = new GameObject?[WorldTargetDualHandIkSequencer.MaxQueuedContacts];
+        private readonly Material?[] _previewPinMarkerMats = new Material?[WorldTargetDualHandIkSequencer.MaxQueuedContacts];
+        private GameObject? _manualCursorNailGo;
+        private Material? _manualCursorNailMat;
+        private GameObject? _gripPivotDotGo;
+        private Material? _gripPivotDotMat;
         private readonly DualHandFasteningTarget[] _ikTargetScratch = new DualHandFasteningTarget[WorldTargetDualHandIkSequencer.MaxQueuedContacts];
         public bool IsConsumingKeyR =>
             HasActiveToolPreview ||
@@ -585,7 +604,24 @@ namespace Stratocraft.Character
                 UnityEngine.Object.Destroy(_ghostMat);
                 _ghostMat = null;
             }
+            for (int i = 0; i < _previewPinMarkerGos.Length; i++)
+            {
+                if (_previewPinMarkerGos[i] != null) UnityEngine.Object.Destroy(_previewPinMarkerGos[i]);
+                _previewPinMarkerGos[i] = null;
+                if (_previewPinMarkerMats[i] != null) UnityEngine.Object.Destroy(_previewPinMarkerMats[i]);
+                _previewPinMarkerMats[i] = null;
+            }
+            if (_manualCursorNailGo != null) UnityEngine.Object.Destroy(_manualCursorNailGo);
+            _manualCursorNailGo = null;
+            if (_manualCursorNailMat != null) UnityEngine.Object.Destroy(_manualCursorNailMat);
+            _manualCursorNailMat = null;
+            if (_gripPivotDotGo != null) UnityEngine.Object.Destroy(_gripPivotDotGo);
+            _gripPivotDotGo = null;
+            if (_gripPivotDotMat != null) UnityEngine.Object.Destroy(_gripPivotDotMat);
+            _gripPivotDotMat = null;
             _activeKind = TimberBuildPreviewKind.None;
+            IsLockingCameraForPlankNailMode = false;
+            IsConsumingScrollWheelThisFrame = false;
         }
 
         public bool TryFindAimedBlueprint(UnityEngine.Camera? cam, Transform playerTr, out int index, out string label)
@@ -1117,7 +1153,120 @@ namespace Stratocraft.Character
             _activeKind = TimberBuildPreviewKind.None;
             _isHoldingPlankAtTarget = false;
             _isHoldingPlankFastenedAlready = false;
+            _manualPinCount = 0;
+            _holdLmbDurationSec = 0f;
+            IsLockingCameraForPlankNailMode = false;
+            IsConsumingScrollWheelThisFrame = false;
+            HidePlankNailHelperVisuals();
             if (_ghostGo != null) _ghostGo.SetActive(false);
+        }
+
+        private static Vector3 ToU3(SysVec3 v) => new(v.X, v.Y, v.Z);
+
+        private Material CreateTranslucentHelperMaterial(Color col)
+        {
+            Shader? sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            Material mat = new Material(sh);
+            mat.color = col;
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", col);
+            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
+            if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            if (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 0);
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.renderQueue = 3260;
+            return mat;
+        }
+
+        private void EnsurePlankNailHelperVisuals()
+        {
+            for (int i = 0; i < _previewPinMarkerGos.Length; i++)
+            {
+                if (_previewPinMarkerGos[i] == null)
+                {
+                    GameObject pin = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                    pin.name = $"PlankPreviewPinDot_{i}";
+                    Collider col = pin.GetComponent<Collider>();
+                    if (col != null) UnityEngine.Object.Destroy(col);
+                    pin.transform.localScale = new Vector3(0.032f, 0.020f, 0.032f);
+                    Material mat = CreateTranslucentHelperMaterial(new Color(0.15f, 1.0f, 0.42f, 0.92f));
+                    MeshRenderer mr = pin.GetComponent<MeshRenderer>();
+                    mr.sharedMaterial = mat;
+                    mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    mr.receiveShadows = false;
+                    pin.SetActive(false);
+                    _previewPinMarkerGos[i] = pin;
+                    _previewPinMarkerMats[i] = mat;
+                }
+            }
+
+            if (_manualCursorNailGo == null)
+            {
+                GameObject cur = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                cur.name = "PlankManualNailCursor";
+                Collider col = cur.GetComponent<Collider>();
+                if (col != null) UnityEngine.Object.Destroy(col);
+                cur.transform.localScale = new Vector3(0.038f, 0.036f, 0.038f);
+                _manualCursorNailMat = CreateTranslucentHelperMaterial(new Color(0.18f, 1.0f, 0.46f, 0.95f));
+                MeshRenderer mr = cur.GetComponent<MeshRenderer>();
+                mr.sharedMaterial = _manualCursorNailMat;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                cur.SetActive(false);
+                _manualCursorNailGo = cur;
+            }
+
+            if (_gripPivotDotGo == null)
+            {
+                GameObject piv = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                piv.name = "PlankGripPivotMarker";
+                Collider col = piv.GetComponent<Collider>();
+                if (col != null) UnityEngine.Object.Destroy(col);
+                piv.transform.localScale = new Vector3(0.046f, 0.046f, 0.046f);
+                _gripPivotDotMat = CreateTranslucentHelperMaterial(new Color(1.0f, 0.84f, 0.22f, 0.92f));
+                MeshRenderer mr = piv.GetComponent<MeshRenderer>();
+                mr.sharedMaterial = _gripPivotDotMat;
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+                piv.SetActive(false);
+                _gripPivotDotGo = piv;
+            }
+        }
+
+        private void HidePlankNailHelperVisuals()
+        {
+            for (int i = 0; i < _previewPinMarkerGos.Length; i++)
+            {
+                if (_previewPinMarkerGos[i] != null) _previewPinMarkerGos[i]!.SetActive(false);
+            }
+            if (_manualCursorNailGo != null) _manualCursorNailGo.SetActive(false);
+            if (_gripPivotDotGo != null) _gripPivotDotGo.SetActive(false);
+        }
+
+        private static void SetHelperMarkerState(
+            GameObject? go,
+            Material? mat,
+            Vector3 worldPos,
+            Vector3 normal,
+            Color col,
+            bool active)
+        {
+            if (go == null) return;
+            if (!active)
+            {
+                if (go.activeSelf) go.SetActive(false);
+                return;
+            }
+            if (!go.activeSelf) go.SetActive(true);
+            Vector3 n = normal.sqrMagnitude > 1e-4f ? normal.normalized : Vector3.up;
+            go.transform.position = worldPos + n * 0.016f;
+            go.transform.rotation = Quaternion.FromToRotation(Vector3.up, n);
+            if (mat != null)
+            {
+                mat.color = col;
+                if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", col);
+            }
         }
 
         private static void QueryPlayerFastenerAndToolAvailability(
@@ -1181,6 +1330,7 @@ namespace Stratocraft.Character
             out string hudHint)
         {
             hudHint = string.Empty;
+            EnsurePlankNailHelperVisuals();
             var activeSlot = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
             bool carryingShoulderPlanks = holsterCtrl.IsCarryingLongPlanks && activeSlot.IsEmpty;
             bool isThatchRoof = !carryingShoulderPlanks && activeSlot.Kind == InventoryItemKind.ThatchBundle;
@@ -1197,6 +1347,23 @@ namespace Stratocraft.Character
             QueryPlayerFastenerAndToolAvailability(
                 holsterCtrl, out var availFasteners, out var availTools, out var preferredFastener);
 
+            // [Q]: Kalas tutus pivotunu degistir (Orta -> On Uc %14 -> Arka Uc %14 -> Ceyrekler) — esyayi yere atmaz!
+            if (Input.GetKeyDown(KeyCode.Q))
+            {
+                ConsumedKeyQThisFrame = true;
+                _plankGripPresetIndex = (_plankGripPresetIndex + 1) % s_GripPresetFractions.Length;
+                if (_isHoldingPlankAtTarget)
+                {
+                    _heldPlankAxialOffsetFrac = s_GripPresetFractions[_plankGripPresetIndex];
+                    _manualPinCount = 0;
+                }
+                else
+                {
+                    miningCtrl.LastFeedbackText =
+                        $"🤏 Kalas Tutuş Noktası: {s_GripPresetLabels[_plankGripPresetIndex]} ([Q] Değiştir | Basılı Sol Tık + Tekerlek: Uca Kaydır)";
+                }
+            }
+
             if (Time.frameCount >= _ignorePlaceUntilFrame && Input.GetMouseButtonDown(0) && !_isHoldingPlankAtTarget)
             {
                 _isHoldingPlankAtTarget = true;
@@ -1210,6 +1377,52 @@ namespace Stratocraft.Character
                 _heldPlankIsThatch = isThatchRoof;
                 _heldPlankAvailLenM = availPlankLen;
                 _heldPlankFromShoulder = carryingShoulderPlanks;
+                _heldPlankAxialOffsetFrac = s_GripPresetFractions[_plankGripPresetIndex];
+                _heldPlankLateralOffsetFrac = 0f;
+                _holdLmbDurationSec = 0f;
+                _manualPinCount = 0;
+                _lastRmbSweepPinWorld = new Vector3(99999f, 99999f, 99999f);
+            }
+
+            if (_isHoldingPlankAtTarget && !_isHoldingPlankFastenedAlready)
+            {
+                _holdLmbDurationSec += Time.unscaledDeltaTime;
+
+                if (Input.GetKeyDown(KeyCode.Escape))
+                {
+                    _isHoldingPlankAtTarget = false;
+                    _isHoldingPlankFastenedAlready = false;
+                    _manualPinCount = 0;
+                    _holdLmbDurationSec = 0f;
+                    _ignorePlaceUntilFrame = Time.frameCount + 5;
+                    IsLockingCameraForPlankNailMode = false;
+                    IsConsumingScrollWheelThisFrame = false;
+                    HidePlankNailHelperVisuals();
+                    miningCtrl.LastFeedbackText = "Kalas tutuşu iptal edildi.";
+                    return true;
+                }
+
+                // [R] ile tutarken bile dondurmeye/egime izin ver
+                if (!Mathf.Approximately(_heldPlankYawDeg, _previewYawDeg) ||
+                    !Mathf.Approximately(_heldPlankTiltDeg, _plankTiltDeg))
+                {
+                    _heldPlankYawDeg = _previewYawDeg;
+                    _heldPlankTiltDeg = _plankTiltDeg;
+                    _manualPinCount = 0;
+                }
+
+                // Basili Sol Tik sirasinda Mouse ScrollWheel -> Hotbar'i kilitle ve kalasi ucundan ucuna hassas kaydir!
+                IsConsumingScrollWheelThisFrame = true;
+                float wheel = Input.GetAxis("Mouse ScrollWheel");
+                if (Mathf.Abs(wheel) > 0.001f)
+                {
+                    float deltaFrac = wheel > 0f ? 0.06f : -0.06f;
+                    if (shiftHeld)
+                        _heldPlankLateralOffsetFrac = Mathf.Clamp(_heldPlankLateralOffsetFrac + deltaFrac, -0.82f, 0.82f);
+                    else
+                        _heldPlankAxialOffsetFrac = Mathf.Clamp(_heldPlankAxialOffsetFrac + deltaFrac, -0.92f, 0.92f);
+                    _manualPinCount = 0;
+                }
             }
 
             Vector3 evalTarget = _isHoldingPlankAtTarget ? _heldPlankTargetPos : liveTargetPos;
@@ -1220,6 +1433,8 @@ namespace Stratocraft.Character
             float evalTilt = _isHoldingPlankAtTarget ? _heldPlankTiltDeg : _plankTiltDeg;
             bool evalThatch = _isHoldingPlankAtTarget ? _heldPlankIsThatch : isThatchRoof;
             float evalLen = _isHoldingPlankAtTarget ? _heldPlankAvailLenM : availPlankLen;
+            float activeAxialFrac = _isHoldingPlankAtTarget ? _heldPlankAxialOffsetFrac : s_GripPresetFractions[_plankGripPresetIndex];
+            float activeLatFrac = _isHoldingPlankAtTarget ? _heldPlankLateralOffsetFrac : 0f;
 
             bool canPreview = rigidTimberBridge.TryEvaluateAndPlacePlankCarpentry(
                 _plankCarpentryMode,
@@ -1244,12 +1459,11 @@ namespace Stratocraft.Character
                 availTools: availTools,
                 isCreativeMode: holsterCtrl.IsCreativeMode,
                 freezePhysics: FreezePhysicsMode,
-                preferredFastener: preferredFastener);
-
-            if (_isHoldingPlankAtTarget && !_isHoldingPlankFastenedAlready)
-            {
-                hudHint = "🔨 SABİTLEME TUTUŞU: [F] ile Çak/Bağla | [Sol Tıkı Bırak] Sabitlemeden Koy (Fizik Geçerli!)";
-            }
+                preferredFastener: preferredFastener,
+                axialOffsetFraction: activeAxialFrac,
+                lateralOffsetFraction: activeLatFrac,
+                manualPins: _manualPinCount > 0 ? _manualPins : null,
+                manualPinCount: _manualPinCount);
 
             EnsurePlankGhostVisual(pSize);
             Color ghostTint;
@@ -1268,12 +1482,196 @@ namespace Stratocraft.Character
                 _ghostGo.transform.rotation = pRot;
             }
 
-            // 1) SOL TIK BASILI TUTULURKEN [F] BASILIRSA -> 3 KOSULLU GERCEK SABITLEME + 2-EL IK CEKIC/MALA!
-            if (_isHoldingPlankAtTarget && Input.GetKeyDown(KeyCode.F))
+            // Tutus pivot noktasi isaretcisi (Orta disindaysa altin kure)
+            if (Mathf.Abs(activeAxialFrac) > 0.02f || Mathf.Abs(activeLatFrac) > 0.02f)
             {
-                ConsumedKeyFThisFrame = true;
+                float maxAx = Mathf.Max(0f, pSize.z * 0.5f - 0.065f);
+                float maxLat = Mathf.Max(0f, pSize.x * 0.5f - 0.035f);
+                Vector3 gripWorld = pPos - (pRot * Vector3.forward) * (activeAxialFrac * maxAx) -
+                                    (pRot * Vector3.right) * (activeLatFrac * maxLat) +
+                                    (pRot * Vector3.up) * (pSize.y * 0.5f);
+                SetHelperMarkerState(_gripPivotDotGo, _gripPivotDotMat, gripWorld, pRot * Vector3.up, new Color(1.0f, 0.84f, 0.22f, 0.92f), true);
+            }
+            else
+            {
+                SetHelperMarkerState(_gripPivotDotGo, _gripPivotDotMat, Vector3.zero, Vector3.up, Color.white, false);
+            }
+
+            // Kamera Kilitli Hassas Manuel Civi Imleci (Hold LMB >= 0.22 sn iken acilir!)
+            bool manualCursorActive = _isHoldingPlankAtTarget && !_isHoldingPlankFastenedAlready && _holdLmbDurationSec >= 0.22f && cam != null;
+            if (manualCursorActive && cam != null)
+            {
+                IsLockingCameraForPlankNailMode = true;
+                Vector3 pUp = pRot * Vector3.up;
+                if (Vector3.Dot(cam.transform.position - pPos, pUp) < 0f) pUp = -pUp;
+                Plane facePlane = new Plane(pUp, pPos + pUp * (pSize.y * 0.5f));
+                Ray mouseRay = cam.ScreenPointToRay(Input.mousePosition);
+                bool cursorVisibleOnBoard = false;
+
+                if (facePlane.Raycast(mouseRay, out float hitDist) && hitDist > 0.1f && hitDist <= 10.0f)
+                {
+                    Vector3 mouseWorldPt = mouseRay.GetPoint(hitDist);
+                    bool rawValidBacking = rigidTimberBridge.TryValidateAndProjectNailPointOnPlank(
+                        mouseWorldPt, pPos, pRot, pSize * 0.5f, cam.transform.position,
+                        clampToPlankBounds: false, out SupportContactPoint candPin, out SubstrateMaterialClass spotSub);
+                    bool validBacking = canPreview && !rigidTimberBridge.LastPlacementGhostBlockedBySat && rawValidBacking;
+
+                    bool compatibleMat = false;
+                    if (validBacking)
+                    {
+                        SubstrateMaterialClass pieceMat = evalThatch ? SubstrateMaterialClass.ThatchOrWattle : SubstrateMaterialClass.Wood;
+                        FasteningEvalResult matCheck = FastenerCompatibilityMatrix.EvaluateFastening(
+                            pieceMat, spotSub, availFasteners, availTools, hasPreCutJoinery: false, holsterCtrl.IsCreativeMode);
+                        compatibleMat = matCheck.IsAllowed;
+                    }
+
+                    bool spotOk = validBacking && compatibleMat;
+                    Color cursorCol = spotOk
+                        ? new Color(0.16f, 1.0f, 0.45f, 0.96f)
+                        : new Color(1.0f, 0.20f, 0.20f, 0.95f);
+                    Vector3 pinShowPos = ToU3(candPin.WorldPos);
+                    Vector3 pinShowNrm = ToU3(candPin.Normal);
+                    if (pinShowNrm.sqrMagnitude < 1e-4f) pinShowNrm = pUp;
+
+                    SetHelperMarkerState(_manualCursorNailGo, _manualCursorNailMat, pinShowPos, pinShowNrm, cursorCol, true);
+                    cursorVisibleOnBoard = true;
+
+                    // [Sag Tik] Tek Tik: Mevcut civiye tiklanirsa sil; yoksa yeni manuel civi ekle! [Basili Sag Tik]: Surukleyerek civi diz!
+                    if (Input.GetMouseButtonDown(1))
+                    {
+                        int nearExisting = -1;
+                        for (int k = 0; k < _manualPinCount; k++)
+                        {
+                            if ((ToU3(_manualPins[k].WorldPos) - pinShowPos).sqrMagnitude <= 0.042f * 0.042f)
+                            {
+                                nearExisting = k;
+                                break;
+                            }
+                        }
+                        if (nearExisting >= 0)
+                        {
+                            for (int k = nearExisting; k < _manualPinCount - 1; k++)
+                                _manualPins[k] = _manualPins[k + 1];
+                            _manualPinCount--;
+                        }
+                        else if (spotOk && _manualPinCount < _manualPins.Length)
+                        {
+                            _manualPins[_manualPinCount++] = candPin;
+                            _lastRmbSweepPinWorld = pinShowPos;
+                        }
+                    }
+                    else if (Input.GetMouseButton(1) && spotOk && _manualPinCount < _manualPins.Length)
+                    {
+                        if ((pinShowPos - _lastRmbSweepPinWorld).sqrMagnitude >= 0.085f * 0.085f)
+                        {
+                            bool tooClose = false;
+                            for (int k = 0; k < _manualPinCount; k++)
+                            {
+                                if ((ToU3(_manualPins[k].WorldPos) - pinShowPos).sqrMagnitude < 0.055f * 0.055f)
+                                {
+                                    tooClose = true;
+                                    break;
+                                }
+                            }
+                            if (!tooClose)
+                            {
+                                _manualPins[_manualPinCount++] = candPin;
+                                _lastRmbSweepPinWorld = pinShowPos;
+                            }
+                        }
+                    }
+                }
+
+                if (!cursorVisibleOnBoard)
+                {
+                    SetHelperMarkerState(_manualCursorNailGo, _manualCursorNailMat, Vector3.zero, Vector3.up, Color.white, false);
+                }
+
+                hudHint = _manualPinCount > 0
+                    ? $"🎯 HASSAS ÇİVİ ({_manualPinCount}/4 Seçildi): [Sağ Tık] Çivi Ekle/Sil | [Tekerlek] Kaydır | [F veya Sol Tık Bırak] ÇAK! | [ESC] İptal"
+                    : "🔨 HASSAS MOD (Kamera Kilitli): [F] Hızlı Oto-Çak | [Fare + Sağ Tık] Çivi Yeri Seç | [Tekerlek] Uca Kaydır | [ESC] İptal";
+            }
+            else
+            {
+                SetHelperMarkerState(_manualCursorNailGo, _manualCursorNailMat, Vector3.zero, Vector3.up, Color.white, false);
+                if (_isHoldingPlankAtTarget && !_isHoldingPlankFastenedAlready)
+                {
+                    hudHint = "🔨 SABİTLEME TUTUŞU: [F] Otomatik Çak | [Basılı Tut 0.2s] Çivi Yeri Seç | [Tekerlek] Uca Kaydır | [Bırak] Çivisiz Koy";
+                }
+                else
+                {
+                    hudHint = $"{hudHint} | [Q] Tutuş: {s_GripPresetLabels[_plankGripPresetIndex]}";
+                }
+            }
+
+            // Canli 3B Yesil Onizleme Civi Noktalari (0 havada civi! Kullanici cakmadan once civilerin nereye gidecegini gorur)
+            if (_manualPinCount > 0)
+            {
+                for (int i = 0; i < _previewPinMarkerGos.Length; i++)
+                {
+                    if (i < _manualPinCount)
+                    {
+                        SupportContactPoint mp = _manualPins[i];
+                        SetHelperMarkerState(
+                            _previewPinMarkerGos[i],
+                            _previewPinMarkerMats[i],
+                            ToU3(mp.WorldPos),
+                            ToU3(mp.Normal),
+                            new Color(0.18f, 0.96f, 1.0f, 0.98f),
+                            true);
+                    }
+                    else
+                    {
+                        SetHelperMarkerState(_previewPinMarkerGos[i], _previewPinMarkerMats[i], Vector3.zero, Vector3.up, Color.white, false);
+                    }
+                }
+            }
+            else if (canPreview && !rigidTimberBridge.LastPlacementGhostBlockedBySat)
+            {
+                int autoPinCount = rigidTimberBridge.GetLastPreviewValidPins(_previewPinScratch);
+                for (int i = 0; i < _previewPinMarkerGos.Length; i++)
+                {
+                    if (i < autoPinCount)
+                    {
+                        SupportContactPoint ap = _previewPinScratch[i];
+                        SetHelperMarkerState(
+                            _previewPinMarkerGos[i],
+                            _previewPinMarkerMats[i],
+                            ToU3(ap.WorldPos),
+                            ToU3(ap.Normal),
+                            new Color(0.16f, 0.98f, 0.44f, 0.92f),
+                            true);
+                    }
+                    else
+                    {
+                        SetHelperMarkerState(_previewPinMarkerGos[i], _previewPinMarkerMats[i], Vector3.zero, Vector3.up, Color.white, false);
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < _previewPinMarkerGos.Length; i++)
+                {
+                    SetHelperMarkerState(_previewPinMarkerGos[i], _previewPinMarkerMats[i], Vector3.zero, Vector3.up, Color.white, false);
+                }
+            }
+
+            bool pressedF = _isHoldingPlankAtTarget && Input.GetKeyDown(KeyCode.F);
+            bool releasedWithManualPins = _isHoldingPlankAtTarget && !Input.GetMouseButton(0) && _manualPinCount > 0 && !_isHoldingPlankFastenedAlready;
+
+            // 1) [F] HIZLI OTOMATIK CAKMA veya [MANUEL SECIM SONRASI BIRAKMA / F] -> GERCEK SABITLEME + 2-EL IK CEKIC/MALA!
+            if (pressedF || releasedWithManualPins)
+            {
+                if (pressedF) ConsumedKeyFThisFrame = true;
                 if (_isHoldingPlankFastenedAlready)
                 {
+                    if (!Input.GetMouseButton(0))
+                    {
+                        _isHoldingPlankAtTarget = false;
+                        _isHoldingPlankFastenedAlready = false;
+                        IsLockingCameraForPlankNailMode = false;
+                        HidePlankNailHelperVisuals();
+                    }
                     return true;
                 }
 
@@ -1288,6 +1686,9 @@ namespace Stratocraft.Character
                 {
                     miningCtrl.LastFeedbackText = "❌ Çantada veya omuzda kalas/saz kalmadı!";
                     _isHoldingPlankAtTarget = false;
+                    _manualPinCount = 0;
+                    IsLockingCameraForPlankNailMode = false;
+                    HidePlankNailHelperVisuals();
                     return true;
                 }
 
@@ -1314,11 +1715,22 @@ namespace Stratocraft.Character
                     availTools: availTools,
                     isCreativeMode: holsterCtrl.IsCreativeMode,
                     freezePhysics: FreezePhysicsMode,
-                    preferredFastener: preferredFastener);
+                    preferredFastener: preferredFastener,
+                    axialOffsetFraction: activeAxialFrac,
+                    lateralOffsetFraction: activeLatFrac,
+                    manualPins: _manualPinCount > 0 ? _manualPins : null,
+                    manualPinCount: _manualPinCount);
 
                 if (!fastened)
                 {
                     miningCtrl.LastFeedbackText = fastMsg;
+                    if (releasedWithManualPins)
+                    {
+                        _isHoldingPlankAtTarget = false;
+                        _manualPinCount = 0;
+                        IsLockingCameraForPlankNailMode = false;
+                        HidePlankNailHelperVisuals();
+                    }
                     return true;
                 }
 
@@ -1364,7 +1776,18 @@ namespace Stratocraft.Character
                     }
                 }
 
-                _isHoldingPlankFastenedAlready = true;
+                _manualPinCount = 0;
+                IsLockingCameraForPlankNailMode = false;
+                HidePlankNailHelperVisuals();
+                if (releasedWithManualPins)
+                {
+                    _isHoldingPlankAtTarget = false;
+                    _isHoldingPlankFastenedAlready = false;
+                }
+                else
+                {
+                    _isHoldingPlankFastenedAlready = true;
+                }
                 miningCtrl.LastFeedbackText = fastMsg;
                 return true;
             }
@@ -1373,6 +1796,9 @@ namespace Stratocraft.Character
             if (_isHoldingPlankAtTarget && !Input.GetMouseButton(0))
             {
                 _isHoldingPlankAtTarget = false;
+                _manualPinCount = 0;
+                IsLockingCameraForPlankNailMode = false;
+                HidePlankNailHelperVisuals();
                 if (_isHoldingPlankFastenedAlready)
                 {
                     _isHoldingPlankFastenedAlready = false;
@@ -1421,7 +1847,9 @@ namespace Stratocraft.Character
                     availTools: availTools,
                     isCreativeMode: holsterCtrl.IsCreativeMode,
                     freezePhysics: FreezePhysicsMode,
-                    preferredFastener: preferredFastener);
+                    preferredFastener: preferredFastener,
+                    axialOffsetFraction: activeAxialFrac,
+                    lateralOffsetFraction: activeLatFrac);
 
                 if (placedFree && !holsterCtrl.IsCreativeMode)
                 {
@@ -1655,11 +2083,15 @@ namespace Stratocraft.Character
             hudHint = string.Empty;
             ConsumedKeyQThisFrame = false;
             ConsumedKeyFThisFrame = false;
+            IsLockingCameraForPlankNailMode = false;
+            IsConsumingScrollWheelThisFrame = false;
             _isShowingRealLogOrPlankPreviewThisFrame = false;
             if (menuOpen || miningCtrl.IsCrystalActive)
             {
                 _isHoldingPlankAtTarget = false;
                 _isHoldingPlankFastenedAlready = false;
+                _manualPinCount = 0;
+                HidePlankNailHelperVisuals();
                 if (_ghostGo != null) _ghostGo.SetActive(false);
                 if (_axeCarpentryGhostGo != null) _axeCarpentryGhostGo.SetActive(false);
                 if (_guidedBeaconGo != null) _guidedBeaconGo.SetActive(false);
@@ -1884,12 +2316,18 @@ namespace Stratocraft.Character
             {
                 _isHoldingPlankAtTarget = false;
                 _isHoldingPlankFastenedAlready = false;
+                _manualPinCount = 0;
+                HidePlankNailHelperVisuals();
             }
             else if (_plankCarpentryMode != 1)
             {
                 return StepUniversalPlankCarpentryPreviewAndFastening(
                     cam, targetPos, usedHitTimberIdx, shiftHeld, miningCtrl, rigidTimberBridge, holsterCtrl,
                     worldChunks, sharedVoxelMat, out hudHint);
+            }
+            else
+            {
+                HidePlankNailHelperVisuals();
             }
 
             // A0) ILKEL ORGU DUVAR (WATTLE WALL PANEL — Oluksuz direkler arasi hafif duvar!)

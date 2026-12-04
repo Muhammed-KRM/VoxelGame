@@ -14,6 +14,7 @@ namespace Stratocraft.Character
     public sealed partial class Stage1RigidTimberBridge
     {
         private readonly DualHandFasteningTarget[] _lastFasteningTargets = new DualHandFasteningTarget[WorldTargetDualHandIkSequencer.MaxQueuedContacts];
+        private ContactManifold4 _lastPreviewValidPins;
         private bool _useUniversalPlacementPipeline = true;
         public Stage1TimberInteriorController? InteriorControllerRef { get; set; }
 
@@ -35,6 +36,16 @@ namespace Stratocraft.Character
             for (int i = 0; i < c; i++)
             {
                 dst[i] = _lastFasteningTargets[i];
+            }
+            return c;
+        }
+
+        public int GetLastPreviewValidPins(Span<SupportContactPoint> dst)
+        {
+            int c = Math.Min(_lastPreviewValidPins.Count, dst.Length);
+            for (int i = 0; i < c; i++)
+            {
+                dst[i] = _lastPreviewValidPins.Get(i);
             }
             return c;
         }
@@ -620,10 +631,139 @@ namespace Stratocraft.Character
             return outPieceIdx >= 0;
         }
 
+        /// <summary>
+        /// Verilen dunya koordinatinin gercekten kalas yuzeyi icinde oldugunu ve hemen arkasinda
+        /// katı bir destek (kutuk/kalas/direk/voksel) bulundugunu dogrular (0 B GC).
+        /// Havaya veya kenar disina tasan noktaları reddeder.
+        /// </summary>
+        public bool TryValidateAndProjectNailPointOnPlank(
+            Vector3 candidateWorld,
+            Vector3 plankPos,
+            Quaternion plankRot,
+            Vector3 halfExtents,
+            Vector3 viewerWorldPos,
+            bool clampToPlankBounds,
+            out SupportContactPoint outPin,
+            out SubstrateMaterialClass outSubMat)
+        {
+            outPin = default;
+            outSubMat = SubstrateMaterialClass.Wood;
+
+            Vector3 plankUp = plankRot * Vector3.up;
+            Vector3 loc = Quaternion.Inverse(plankRot) * (candidateWorld - plankPos);
+            float viewerSign = Vector3.Dot(viewerWorldPos - plankPos, plankUp) >= -0.05f ? 1f : -1f;
+
+            if (!clampToPlankBounds &&
+                (Mathf.Abs(loc.x) > halfExtents.x + 0.006f || Mathf.Abs(loc.z) > halfExtents.z + 0.006f))
+            {
+                outPin = new SupportContactPoint
+                {
+                    WorldPos = ToSysVec3(plankPos + plankRot * new Vector3(loc.x, viewerSign * halfExtents.y, loc.z)),
+                    Normal = ToSysVec3(viewerSign * plankUp),
+                    SupportIndex = -1,
+                    PenetrationDepth = 0f
+                };
+                return false;
+            }
+
+            float maxLocX = Mathf.Max(0.012f, halfExtents.x - 0.018f);
+            float maxLocZ = Mathf.Max(0.020f, halfExtents.z - 0.022f);
+            float cx = Mathf.Clamp(loc.x, -maxLocX, maxLocX);
+            float cz = Mathf.Clamp(loc.z, -maxLocZ, maxLocZ);
+
+            // Once oyuncuya donuk yuzun arkasini, orada yoksa diger yuzun arkasini (or. tavan/mertek altindan) kontrol et
+            for (int sidePass = 0; sidePass < 2; sidePass++)
+            {
+                float faceSign = sidePass == 0 ? viewerSign : -viewerSign;
+                Vector3 outwardNormal = faceSign * plankUp;
+                Vector3 headWorld = plankPos + plankRot * new Vector3(cx, faceSign * halfExtents.y, cz);
+                Vector3 shankProbe = plankPos + plankRot * new Vector3(cx, -faceSign * (halfExtents.y + 0.024f), cz);
+
+                int bestPieceIdx = -1;
+                bool bestAnchored = false;
+                SubstrateMaterialClass bestSub = SubstrateMaterialClass.Wood;
+
+                for (int i = 0; i < _pieceCount; i++)
+                {
+                    if (_pieceRemoved[i] != 0) continue;
+                    ref readonly RigidStructurePiece other = ref _pieces[i];
+                    if (other.State == RigidTimberState.DynamicActive) continue;
+
+                    float maxR = Mathf.Max(other.LengthM * 0.5f, _pieceHalfExtents[i].magnitude) + 0.12f;
+                    if ((ToUnityVec3(other.Position) - shankProbe).sqrMagnitude > maxR * maxR) continue;
+
+                    if (UniversalCollisionAndSupportSolver.IsBoxShape(in other))
+                    {
+                        Vector3 oPos = ToUnityVec3(other.Position);
+                        Quaternion oRot = ToUnityQuat(other.Rotation);
+                        Vector3 oUp = oRot * Vector3.up;
+                        Vector3 oHe = _pieceHalfExtents[i];
+                        if (Mathf.Abs(Vector3.Dot(plankUp, oUp)) > 0.85f &&
+                            Mathf.Abs(Vector3.Dot(plankPos - oPos, plankUp)) < (halfExtents.y + oHe.y) * 0.50f)
+                        {
+                            continue;
+                        }
+                    }
+
+                    if (!IsWorldPointTouchingPiece(shankProbe, in other, i, toleranceM: 0.026f)) continue;
+
+                    bool isAnch = other.State == RigidTimberState.StaticAnchored;
+                    if (bestPieceIdx < 0 || (!bestAnchored && isAnch))
+                    {
+                        bestPieceIdx = i;
+                        bestAnchored = isAnch;
+                        bestSub = ClassifyVoxelOrPieceMaterial(_pieceMaterialIds[i], other.Kind);
+                    }
+                }
+
+                if (bestPieceIdx >= 0)
+                {
+                    outPin = new SupportContactPoint
+                    {
+                        WorldPos = ToSysVec3(headWorld),
+                        Normal = ToSysVec3(outwardNormal),
+                        SupportIndex = bestPieceIdx,
+                        PenetrationDepth = 0.010f
+                    };
+                    outSubMat = bestSub;
+                    return true;
+                }
+
+                if (_soilSampler.WorldChunks != null)
+                {
+                    Vector3 faceExit = plankPos + plankRot * new Vector3(cx, -faceSign * halfExtents.y, cz);
+                    if (_soilSampler.TrySampleSolidMaterialAt(shankProbe.x, shankProbe.y - 0.01f, shankProbe.z, out byte vMat) ||
+                        (_soilSampler.TrySampleGroundSurfaceY(faceExit.x, faceExit.z, faceExit.y + 0.15f, out float gy, out vMat) &&
+                         Mathf.Abs(faceExit.y - gy) <= 0.055f))
+                    {
+                        outPin = new SupportContactPoint
+                        {
+                            WorldPos = ToSysVec3(headWorld),
+                            Normal = ToSysVec3(outwardNormal),
+                            SupportIndex = -1,
+                            PenetrationDepth = 0.008f
+                        };
+                        outSubMat = ClassifyVoxelOrPieceMaterial(vMat);
+                        return true;
+                    }
+                }
+            }
+
+            outPin = new SupportContactPoint
+            {
+                WorldPos = ToSysVec3(plankPos + plankRot * new Vector3(cx, viewerSign * halfExtents.y, cz)),
+                Normal = ToSysVec3(viewerSign * plankUp),
+                SupportIndex = -1,
+                PenetrationDepth = 0f
+            };
+            return false;
+        }
+
         private int CollectPlankAllContactsAndSubstrates(
             Vector3 plankPos,
             Quaternion plankRot,
             Vector3 halfExtents,
+            Vector3 viewerWorldPos,
             out ContactManifold4 outTopSupports,
             out ContactManifold4 outAllTouchContacts,
             out SubstrateMaterialClass dominantSubstrateMat)
@@ -638,7 +778,7 @@ namespace Stratocraft.Character
             UniversalCollisionAndSupportSolver.CollectObbSupportContacts(
                 in pieceObb, _pieces.AsSpan(0, _pieceCount), -1, _soilSampler, out outTopSupports, contactSkinMeters: 0.055f);
 
-            // 2) Tum yuzey temaslari (duvar/direk yan yuzeyleri + cati mertekleri + doseme + tas voksel)
+            // 2) Yuzey temas siniflandirmasi + aday civi noktalarini topla (her biri katı arka-yuzey testinden gecer -> 0 havada civi!)
             var expandedObb = new OrientedBox3D(
                 pieceObb.Center, pieceObb.AxisX, pieceObb.AxisY, pieceObb.AxisZ,
                 pieceObb.HalfExtents + new SysVec3(0.055f, 0.055f, 0.055f));
@@ -647,6 +787,20 @@ namespace Stratocraft.Character
             bool sawMetal = false;
             bool sawThatch = false;
             bool sawEarth = false;
+
+            Span<SupportContactPoint> candPins = stackalloc SupportContactPoint[16];
+            int candCount = 0;
+
+            static void TryPushCandidatePin(Span<SupportContactPoint> dst, ref int cnt, in SupportContactPoint pin)
+            {
+                if (cnt >= dst.Length) return;
+                for (int k = 0; k < cnt; k++)
+                {
+                    if (SysVec3.DistanceSquared(dst[k].WorldPos, pin.WorldPos) < 0.052f * 0.052f)
+                        return;
+                }
+                dst[cnt++] = pin;
+            }
 
             float searchR = halfExtents.magnitude + 0.25f;
             for (int i = 0; i < _pieceCount; i++)
@@ -682,87 +836,93 @@ namespace Stratocraft.Character
                 else if (sMat == SubstrateMaterialClass.ThatchOrWattle) sawThatch = true;
                 else if (sMat == SubstrateMaterialClass.EarthOrClay) sawEarth = true;
 
-                // Temas noktasini kalasin ust/dis yuzeyine yansit ki civi basi gorunsun
-                Vector3 plankUp = plankRot * Vector3.up;
-                Vector3 plankFwd = plankRot * Vector3.forward;
-                Vector3 plankRight = plankRot * Vector3.right;
-                Vector3 hitU = ToUnityVec3(cpt);
-                float onNormal = Vector3.Dot(hitU - plankPos, plankUp);
-                Vector3 projectedPin = hitU + plankUp * (halfExtents.y - onNormal);
-
-                outAllTouchContacts.AddOrReplace(new SupportContactPoint
+                if (TryValidateAndProjectNailPointOnPlank(
+                        ToUnityVec3(cpt), plankPos, plankRot, halfExtents, viewerWorldPos,
+                        clampToPlankBounds: true, out SupportContactPoint validCpt, out SubstrateMaterialClass cptMat))
                 {
-                    WorldPos = ToSysVec3(projectedPin),
-                    Normal = ToSysVec3(plankUp),
-                    SupportIndex = i,
-                    PenetrationDepth = MathF.Max(0.002f, pen)
-                });
-
-                // Genis temas hatti orneklemesi (0 B GC): Kütük duvar, direk veya baska kalas boyunca
-                // birden fazla noktadan degiyorsa temas seridinin bas/orta/son noktalarini civi hedefi olarak topla!
-                for (int s = -2; s <= 2; s++)
-                {
-                    if (outAllTouchContacts.Count >= 4) break;
-                    float zOff = s * (halfExtents.z * 0.38f);
-                    Vector3 probeBack = plankPos + plankFwd * zOff - plankUp * (halfExtents.y + 0.032f);
-                    if (IsWorldPointTouchingPiece(probeBack, in other, i, toleranceM: 0.055f))
-                    {
-                        Vector3 pinPt = plankPos + plankFwd * zOff + plankUp * halfExtents.y;
-                        outAllTouchContacts.AddOrReplace(new SupportContactPoint
-                        {
-                            WorldPos = ToSysVec3(pinPt),
-                            Normal = ToSysVec3(plankUp),
-                            SupportIndex = i,
-                            PenetrationDepth = 0.008f
-                        });
-                    }
+                    TryPushCandidatePin(candPins, ref candCount, in validCpt);
+                    if (cptMat == SubstrateMaterialClass.StoneOrBrick) sawStone = true;
                 }
-                // Tek kenar bindirmelerinde enlemesine (X ekseninde) daginik civi cifti uret
-                if (outAllTouchContacts.Count < 4)
+            }
+
+            // 9x3 deterministik yerel izgaradan tum gercek arka destek noktalarini tara (uc bindirmeleri dahil!)
+            ReadOnlySpan<float> zFracs = stackalloc float[] { -0.91f, -0.78f, -0.55f, -0.28f, 0f, 0.28f, 0.55f, 0.78f, 0.91f };
+            ReadOnlySpan<float> xFracs = stackalloc float[] { -0.60f, 0f, 0.60f };
+            for (int zi = 0; zi < zFracs.Length && candCount < candPins.Length; zi++)
+            {
+                for (int xi = 0; xi < xFracs.Length && candCount < candPins.Length; xi++)
                 {
-                    for (int sx = -1; sx <= 1; sx += 2)
+                    Vector3 probeWorld = plankPos + plankRot * new Vector3(
+                        xFracs[xi] * halfExtents.x,
+                        0f,
+                        zFracs[zi] * halfExtents.z);
+                    if (TryValidateAndProjectNailPointOnPlank(
+                            probeWorld, plankPos, plankRot, halfExtents, viewerWorldPos,
+                            clampToPlankBounds: true, out SupportContactPoint gridPin, out SubstrateMaterialClass gMat))
                     {
-                        if (outAllTouchContacts.Count >= 4) break;
-                        Vector3 probeSide = hitU + plankRight * (sx * halfExtents.x * 0.65f) - plankUp * 0.025f;
-                        if (IsWorldPointTouchingPiece(probeSide, in other, i, toleranceM: 0.055f))
-                        {
-                            Vector3 pinPt = hitU + plankRight * (sx * halfExtents.x * 0.65f) + plankUp * (halfExtents.y - onNormal);
-                            outAllTouchContacts.AddOrReplace(new SupportContactPoint
-                            {
-                                WorldPos = ToSysVec3(pinPt),
-                                Normal = ToSysVec3(plankUp),
-                                SupportIndex = i,
-                                PenetrationDepth = 0.006f
-                            });
-                        }
+                        TryPushCandidatePin(candPins, ref candCount, in gridPin);
+                        if (gMat == SubstrateMaterialClass.StoneOrBrick) sawStone = true;
+                        else if (gMat == SubstrateMaterialClass.Metal) sawMetal = true;
+                        else if (gMat == SubstrateMaterialClass.ThatchOrWattle) sawThatch = true;
+                        else if (gMat == SubstrateMaterialClass.EarthOrClay) sawEarth = true;
                     }
                 }
             }
 
-            // Voksel/arazi temaslarini ekle (tas/toprak ayirimi dahil!)
-            if (_soilSampler.WorldChunks != null)
+            // En fazla 4 gecerli noktayi en yuksek yayilim (spread) verecek sekilde sec -> maksimum moment kararliligi + 0 havada civi!
+            if (candCount <= 4)
             {
-                Vector3[] testDirs = { Vector3.zero, plankRot * (Vector3.forward * halfExtents.z * 0.72f), plankRot * (-Vector3.forward * halfExtents.z * 0.72f) };
-                Vector3 plankUp = plankRot * Vector3.up;
-                for (int t = 0; t < testDirs.Length; t++)
+                for (int c = 0; c < candCount; c++)
                 {
-                    Vector3 pt = plankPos + testDirs[t];
-                    Vector3 bottomPt = pt - plankUp * halfExtents.y;
-                    if (_soilSampler.TrySampleSolidMaterialAt(bottomPt.x, bottomPt.y - 0.04f, bottomPt.z, out byte vMat) ||
-                        _soilSampler.TrySampleGroundSurfaceY(bottomPt.x, bottomPt.z, bottomPt.y + 0.15f, out float gy, out vMat) && Mathf.Abs(bottomPt.y - gy) <= 0.06f)
-                    {
-                        SubstrateMaterialClass vClass = ClassifyVoxelOrPieceMaterial(vMat);
-                        if (vClass == SubstrateMaterialClass.StoneOrBrick) sawStone = true;
-                        else if (vClass == SubstrateMaterialClass.EarthOrClay) sawEarth = true;
+                    outAllTouchContacts.AddOrReplace(candPins[c]);
+                }
+            }
+            else
+            {
+                Span<bool> picked = stackalloc bool[16];
+                Span<int> chosenIndices = stackalloc int[4];
+                int chosenCnt = 0;
 
-                        outAllTouchContacts.AddOrReplace(new SupportContactPoint
+                // 1. nokta: en dusuk Z (en uctan basla)
+                int firstIdx = 0;
+                Vector3 invPos0 = Quaternion.Inverse(plankRot) * (ToUnityVec3(candPins[0].WorldPos) - plankPos);
+                float bestZ = invPos0.z;
+                for (int c = 1; c < candCount; c++)
+                {
+                    Vector3 inv = Quaternion.Inverse(plankRot) * (ToUnityVec3(candPins[c].WorldPos) - plankPos);
+                    if (inv.z < bestZ) { bestZ = inv.z; firstIdx = c; }
+                }
+                picked[firstIdx] = true;
+                chosenIndices[chosenCnt++] = firstIdx;
+
+                // 2..4. noktalar: secili kume ile minimum mesafesi en buyuk olani sec (greedy farthest-point)
+                while (chosenCnt < 4)
+                {
+                    int nextBest = -1;
+                    float bestMinDistSq = -1f;
+                    for (int c = 0; c < candCount; c++)
+                    {
+                        if (picked[c]) continue;
+                        float minDistSq = float.MaxValue;
+                        for (int k = 0; k < chosenCnt; k++)
                         {
-                            WorldPos = ToSysVec3(pt + plankUp * halfExtents.y),
-                            Normal = ToSysVec3(plankUp),
-                            SupportIndex = -1,
-                            PenetrationDepth = 0.004f
-                        });
+                            float d2 = SysVec3.DistanceSquared(candPins[c].WorldPos, candPins[chosenIndices[k]].WorldPos);
+                            if (d2 < minDistSq) minDistSq = d2;
+                        }
+                        if (minDistSq > bestMinDistSq)
+                        {
+                            bestMinDistSq = minDistSq;
+                            nextBest = c;
+                        }
                     }
+                    if (nextBest < 0) break;
+                    picked[nextBest] = true;
+                    chosenIndices[chosenCnt++] = nextBest;
+                }
+
+                for (int k = 0; k < chosenCnt; k++)
+                {
+                    outAllTouchContacts.AddOrReplace(candPins[chosenIndices[k]]);
                 }
             }
 
@@ -931,13 +1091,13 @@ namespace Stratocraft.Character
 
             // Tek bir ucundan > 0.70m disari sarkan konsol ise:
             // - Ahsap kavela (pürüzsüz silindir) cekmeye dayanmaz -> en az 2x Demir Civi gerekir!
-            // - Tek bir noktaya cakilan tek civi donme eksenidir (menteşe) -> en az 2 aralikli nokta (spread >= 0.07m) gerekir!
+            // - Tek bir noktaya cakilan tek civi donme eksenidir (menteşe) -> en az 2 aralikli nokta (spread >= 0.055m) gerekir!
             if (maxCantilever > 0.70f && supportSpanZ < 0.40f)
             {
                 isCantileverMomentJoint = true;
-                if (validNailCount < 2 || spreadTotal < 0.07f)
+                if (validNailCount < 2 || spreadTotal < 0.055f)
                 {
-                    failReason = "⚠️ Tek noktadan konsol durmaz (menteşe gibi döner) — temas alanını genişletip 2+ çivi çak!";
+                    failReason = "⚠️ Tek noktadan konsol durmaz (menteşe gibi döner) — temas alanını genişletip 2+ aralıkli çivi çak!";
                     return false;
                 }
                 if (chosenFastener == FastenerKind.WoodenPeg)
@@ -973,10 +1133,15 @@ namespace Stratocraft.Character
             HandToolAvailabilityFlags availTools,
             bool isCreativeMode,
             bool freezePhysics,
-            FastenerKind preferredFastener)
+            FastenerKind preferredFastener,
+            float axialOffsetFraction = 0f,
+            float lateralOffsetFraction = 0f,
+            SupportContactPoint[]? manualPins = null,
+            int manualPinCount = 0)
         {
             LastPlacementSlidOrTipped = false;
             LastPlacementGhostBlockedBySat = false;
+            _lastPreviewValidPins = default;
             _soilSampler.WorldChunks = worldChunks;
             if (executePlace)
             {
@@ -1088,6 +1253,18 @@ namespace Stratocraft.Character
                 primarySupportIdx = hitSurfIdx;
             }
 
+            // Uctan tutus / tekerlek kaydirma ofseti (-0.94..+0.94 yarim-boy):
+            // Oyuncu tahtayi tam 10-15 cm ucundan tutarak baska kalasin/diregin uzerine uzatabilir!
+            if (Mathf.Abs(axialOffsetFraction) > 1e-4f || Mathf.Abs(lateralOffsetFraction) > 1e-4f)
+            {
+                float maxAxialShift = Mathf.Max(0f, boardLen * 0.5f - 0.065f);
+                float maxLatShift = Mathf.Max(0f, boardWidth * 0.5f - 0.035f);
+                Vector3 plankFwd = previewRot * Vector3.forward;
+                Vector3 plankRight = previewRot * Vector3.right;
+                previewPos += plankFwd * (Mathf.Clamp(axialOffsetFraction, -0.94f, 0.94f) * maxAxialShift) +
+                              plankRight * (Mathf.Clamp(lateralOffsetFraction, -0.85f, 0.85f) * maxLatShift);
+            }
+
             // Evrensel 3B SAT Zero-Clipping itme + red kontrolu (0°..360° her acida gecerli!)
             if (!TryResolveSatOverlapWithPushOut(ref previewPos, previewRot, previewSize * 0.5f, surfaceNormal, out string satFail))
             {
@@ -1098,10 +1275,53 @@ namespace Stratocraft.Character
 
             // Gerekli temas noktalarini + alt destek cokgenini topla
             int touchCount = CollectPlankAllContactsAndSubstrates(
-                previewPos, previewRot, previewSize * 0.5f,
+                previewPos, previewRot, previewSize * 0.5f, effRayOrigin,
                 out ContactManifold4 topSupports,
                 out ContactManifold4 touchContacts,
                 out SubstrateMaterialClass dominantSubMat);
+
+            // Oyuncu manuel civi noktalari sectiyse (fare imleci ile), otomatik noktalarin yerine gecer!
+            if (manualPins != null && manualPinCount > 0)
+            {
+                ContactManifold4 customContacts = default;
+                SubstrateMaterialClass manualSub = SubstrateMaterialClass.Wood;
+                bool mStone = false, mMetal = false, mThatch = false, mEarth = false;
+                int limit = Math.Min(manualPinCount, Math.Min(manualPins.Length, 4));
+                for (int m = 0; m < limit; m++)
+                {
+                    if (TryValidateAndProjectNailPointOnPlank(
+                            ToUnityVec3(manualPins[m].WorldPos),
+                            previewPos,
+                            previewRot,
+                            previewSize * 0.5f,
+                            effRayOrigin,
+                            clampToPlankBounds: true,
+                            out SupportContactPoint validManualPin,
+                            out SubstrateMaterialClass subCls))
+                    {
+                        customContacts.AddOrReplace(validManualPin);
+                        if (subCls == SubstrateMaterialClass.StoneOrBrick) mStone = true;
+                        else if (subCls == SubstrateMaterialClass.Metal) mMetal = true;
+                        else if (subCls == SubstrateMaterialClass.ThatchOrWattle) mThatch = true;
+                        else if (subCls == SubstrateMaterialClass.EarthOrClay) mEarth = true;
+                    }
+                }
+                if (customContacts.Count > 0)
+                {
+                    if (mStone) manualSub = SubstrateMaterialClass.StoneOrBrick;
+                    else if (mMetal) manualSub = SubstrateMaterialClass.Metal;
+                    else if (mEarth) manualSub = SubstrateMaterialClass.EarthOrClay;
+                    else if (mThatch) manualSub = SubstrateMaterialClass.ThatchOrWattle;
+                    dominantSubMat = manualSub;
+                    touchContacts = customContacts;
+                    touchCount = customContacts.Count;
+                }
+                else
+                {
+                    touchContacts = default;
+                    touchCount = 0;
+                }
+            }
 
             if (touchCount == 0 && topSupports.Count == 0)
             {
@@ -1141,6 +1361,11 @@ namespace Stratocraft.Character
 
             bool geomFastenValid = ValidateUniversalFasteningGeometry(
                 previewPos, previewRot, previewSize * 0.5f, in touchContacts, fastEval.ChosenFastener, out int validPinCount, out bool isCantilever, out string geomFastenFail);
+
+            if (geomFastenValid && fastEval.IsAllowed)
+            {
+                _lastPreviewValidPins = touchContacts;
+            }
 
             if (!executePlace)
             {

@@ -4079,7 +4079,8 @@ namespace Stratocraft.Character
                     swordGo, PickaxeVisualRoot, AxeVisualRoot, SharedVoxelMaterial,
                     ref _movementBridge.MovementState, ref _cameraPitch, ref _pitchBeforeBackpack, _miningCtrl, _combatBridge, _collapseBridge,
                     _worldChunks, _looseBuildSystem,
-                    externalConsumedKeyQ: _cartConsumedKeyQThisFrame || _timberPreviewCtrl.ConsumedKeyQThisFrame || _blueprintPlannerCtrl.ConsumedKeyQThisFrame);
+                    externalConsumedKeyQ: _cartConsumedKeyQThisFrame || _timberPreviewCtrl.ConsumedKeyQThisFrame || _blueprintPlannerCtrl.ConsumedKeyQThisFrame,
+                    externalConsumedScrollWheel: _timberPreviewCtrl.IsConsumingScrollWheelThisFrame);
             }
             _holsterCtrl.InventoryUi.UpdateSelectedToolDurability(_miningCtrl.ToolDurability01);
             _miningCtrl.HandleHotkeysAndAim(dt, PlayerCamera, uiBlocked, _holsterCtrl.ActiveHolsterSlot, _worldChunks, SharedVoxelMaterial, _holsterCtrl, _fluidChunks);
@@ -4189,7 +4190,7 @@ namespace Stratocraft.Character
                                              TryPlaceCrystalImmuneSoilVoxelFromHand();
 
             bool weatherInstConsumedClick = TryPlaceHeldWeatherInstrumentOnRightClick(uiBlocked);
-            bool stationConsumedClick = campfireConsumedClick || bloomeryConsumedClick || wheelbarrowConsumedClick || windmillConsumedClick || weatherInstConsumedClick || logisticsConsumedClick || shovelConsumedClick || postholeClickWedge || soilBackfillConsumedClick || _timberPreviewConsumedClickThisFrame;
+            bool stationConsumedClick = campfireConsumedClick || bloomeryConsumedClick || wheelbarrowConsumedClick || windmillConsumedClick || weatherInstConsumedClick || logisticsConsumedClick || shovelConsumedClick || postholeClickWedge || soilBackfillConsumedClick || _timberPreviewConsumedClickThisFrame || _timberPreviewCtrl.IsHoldingPlankAtTarget;
             bool suppressLooseBuild = stationConsumedClick ||
                                       _wheelbarrowCtrl.IsPushingWheelbarrow ||
                                       _wheelbarrowCtrl.HasAimedWheelbarrow(PlayerCamera, transform.position, out _, out _) ||
@@ -4317,7 +4318,8 @@ namespace Stratocraft.Character
                                 _escapeMenuCtrl.IsMenuOpen || _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
                                 _stoneKnappingCtrl.IsBusy || _mindBuildingCtrl.IsMindMenuOpen ||
                                 _recipeBookUi.IsOpen || _isBodyInspectMode || _timberPreviewCtrl.IsRadialWheelOpen || _unifiedRadialWheel.IsOpen;
-            if (crystalAltPaletteOpen && !anyModalOpen)
+            bool plankNailCursorOpen = _timberPreviewCtrl.IsLockingCameraForPlankNailMode && !anyModalOpen;
+            if ((crystalAltPaletteOpen || plankNailCursorOpen) && !anyModalOpen)
             {
                 _wasCrystalAltPaletteCursorOpen = true;
                 Cursor.lockState = CursorLockMode.None;
@@ -4332,7 +4334,7 @@ namespace Stratocraft.Character
                     Cursor.visible = false;
                 }
             }
-            bool lockCamForUi = anyModalOpen || crystalAltPaletteOpen;
+            bool lockCamForUi = anyModalOpen || crystalAltPaletteOpen || plankNailCursorOpen;
             if (!lockCamForUi && !radialBlockCombatOrAim && !_miningCtrl.IsCrystalActive && !_looseBuildSystem.IsModularBuildModeActive &&
                 !_holsterCtrl.IsCarryingShoulderLog && !_stationOrBuildConsumedClickThisFrame && !_timberPreviewConsumedClickThisFrame &&
                 _holsterCtrl.HolsterTransitionRemaining <= 0.01f && Input.GetMouseButtonDown(0))
