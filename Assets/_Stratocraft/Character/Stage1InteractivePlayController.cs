@@ -393,6 +393,7 @@ namespace Stratocraft.Character
         private readonly Stage1CombatFeedbackAndArenaBridge _feedbackArenaBridge = new();
         private readonly Stage1EscapeMenuAndSettingsController _escapeMenuCtrl = new();
         private readonly Stage1SurvivalRecipeBookUi _recipeBookUi = new Stage1SurvivalRecipeBookUi();
+        private readonly InGameModStudioController _modStudioCtrl = new InGameModStudioController();
         private readonly EnclosedOxygenFloodFillSystem _oxygenSystem = new();
         private readonly ThermalAndBiologySystem _thermalSystem = new();
         private readonly SeasonAndWeatherSystem _seasonWeatherSystem = new();
@@ -3088,7 +3089,7 @@ namespace Stratocraft.Character
 
         private void StepMovementAndOxygen(float dt)
         {
-            bool menuOpen = _escapeMenuCtrl.IsMenuOpen || _stoneKnappingCtrl.IsBusy || _mindBuildingCtrl.IsMindMenuOpen || _recipeBookUi.IsOpen;
+            bool menuOpen = _escapeMenuCtrl.IsMenuOpen || _stoneKnappingCtrl.IsBusy || _mindBuildingCtrl.IsMindMenuOpen || _recipeBookUi.IsOpen || _modStudioCtrl.IsOpen;
             Vector2 moveInput = menuOpen ? Vector2.zero : new Vector2(Input.GetAxisRaw("Horizontal"), Input.GetAxisRaw("Vertical"));
             bool wantSprint = !menuOpen && Input.GetKey(KeyCode.LeftShift);
             bool wantCrouch = _stoneKnappingCtrl.ForcePlayerCrouch ||
@@ -3850,7 +3851,8 @@ namespace Stratocraft.Character
                                      _escapeMenuCtrl.IsMenuOpen ||
                                      _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
                                      _stoneKnappingCtrl.IsBusy ||
-                                     _recipeBookUi.IsOpen;
+                                     _recipeBookUi.IsOpen ||
+                                     _modStudioCtrl.IsOpen;
 
             _siteLogisticsCtrl.BindToLooseBuildSystem(_looseBuildSystem);
             _mindBuildingCtrl.Step(
@@ -4317,7 +4319,7 @@ namespace Stratocraft.Character
             bool anyModalOpen = _holsterCtrl.IsBackpackOpen || _holsterCtrl.InventoryUi.IsChestWindowOpen ||
                                 _escapeMenuCtrl.IsMenuOpen || _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
                                 _stoneKnappingCtrl.IsBusy || _mindBuildingCtrl.IsMindMenuOpen ||
-                                _recipeBookUi.IsOpen || _isBodyInspectMode || _timberPreviewCtrl.IsRadialWheelOpen || _unifiedRadialWheel.IsOpen;
+                                _recipeBookUi.IsOpen || _modStudioCtrl.IsOpen || _isBodyInspectMode || _timberPreviewCtrl.IsRadialWheelOpen || _unifiedRadialWheel.IsOpen;
             bool plankNailCursorOpen = _timberPreviewCtrl.IsLockingCameraForPlankNailMode && !anyModalOpen;
             if ((crystalAltPaletteOpen || plankNailCursorOpen) && !anyModalOpen)
             {
@@ -4700,6 +4702,11 @@ namespace Stratocraft.Character
             // PT-03 & PT-04: Tekil [ESC] oncelik merdiveni (Acik modal pencereler ve aktif insa modu once kapanir; ESC menusune sizmaz!)
             if (Input.GetKeyDown(KeyCode.Escape))
             {
+                if (_modStudioCtrl.IsOpen)
+                {
+                    _modStudioCtrl.SetOpen(false);
+                    return;
+                }
                 if (_recipeBookUi.IsOpen)
                 {
                     _recipeBookUi.Close(restoreCursorLock: true);
@@ -4904,21 +4911,27 @@ namespace Stratocraft.Character
             }
             if (Input.GetKeyDown(KeyCode.F8))
             {
-                bool hasSwordReady = _holsterCtrl.ActiveHolsterSlot == 1 || _holsterCtrl.TryDrawOwnedSwordFromHotbar(_miningCtrl);
-                if (!hasSwordReady && _holsterCtrl.IsCreativeMode)
+                bool shiftF8 = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+                if (shiftF8 || _modStudioCtrl.IsOpen)
                 {
-                    _holsterCtrl.ForceDrawSwordSlot1(_miningCtrl);
-                    hasSwordReady = true;
-                }
-
-                if (hasSwordReady)
-                {
-                    _combatBridge.CycleWeaponArchetype(WeaponPivot);
-                    _miningCtrl.LastFeedbackText = _combatBridge.LastCombatActionText;
+                    _modStudioCtrl.ToggleStudio();
+                    _miningCtrl.LastFeedbackText = _modStudioCtrl.IsOpen
+                        ? "🛠️ Mod Stüdyosu açıldı ([Shift+F8] / [ESC] kapat)!"
+                        : "🛠️ Mod Stüdyosu kapatıldı.";
                 }
                 else
                 {
-                    _miningCtrl.LastFeedbackText = "Kılıç türü değiştirmek için elinizde Kılıç olmalı (veya [F4] Yaratıcı Mod açın).";
+                    bool hasSwordReady = _holsterCtrl.ActiveHolsterSlot == 1 || _holsterCtrl.TryDrawOwnedSwordFromHotbar(_miningCtrl);
+                    if (hasSwordReady)
+                    {
+                        _combatBridge.CycleWeaponArchetype(WeaponPivot);
+                        _miningCtrl.LastFeedbackText = _combatBridge.LastCombatActionText;
+                    }
+                    else
+                    {
+                        _modStudioCtrl.ToggleStudio();
+                        _miningCtrl.LastFeedbackText = "🛠️ Mod Stüdyosu açıldı (Kılıç eldeyken [F8] kılıç türünü değiştirir, [Shift+F8] her zaman Stüdyoyu açar).";
+                    }
                 }
             }
             if (Input.GetKeyDown(KeyCode.F10))
@@ -9778,6 +9791,7 @@ namespace Stratocraft.Character
 
             _unifiedRadialWheel.DrawOnGui(Screen.width, Screen.height);
             _recipeBookUi.DrawOnGui(Screen.width, Screen.height);
+            _modStudioCtrl.DrawOnGui(Screen.width, Screen.height);
             _escapeMenuCtrl.DrawEscapeMenuOnGui(_creatureBridge, _miningCtrl, _saveAllChunksCached, _loadAllChunksCached);
         }
 

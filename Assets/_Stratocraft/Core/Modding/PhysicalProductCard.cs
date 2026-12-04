@@ -120,7 +120,9 @@ namespace Stratocraft.Core.Modding
         public Vector3 BoundsMeters { get; set; } = Vector3.One;
         public float MassKg { get; set; } = 1.0f;
         public Vector3 CenterOfMassLocal { get; set; } = Vector3.Zero;
+        public Vector3 InertiaDiagonalLocal { get; set; } = Vector3.Zero;
         public float GravityScale { get; set; } = 1.0f;
+        public float BuoyancyRatio { get; set; }
 
         public float StaticFrictionMu { get; set; } = 0.65f;
         public float DynamicFrictionMu { get; set; } = 0.50f;
@@ -132,6 +134,7 @@ namespace Stratocraft.Core.Modding
         public float MeltingPointC { get; set; } = 1500f;
 
         public byte MaterialId { get; set; } = MaterialIdCatalog.Stone;
+        public byte VanillaArchetypeId { get; set; } = 255;
         public ushort MaxStackSize { get; set; } = 64;
         public int SortOrder { get; set; }
 
@@ -163,7 +166,9 @@ namespace Stratocraft.Core.Modding
         public Vector3 BoundsMeters;
         public float MassKg;
         public Vector3 CenterOfMassLocal;
+        public Vector3 InertiaDiagonalLocal;
         public float GravityScale;
+        public float BuoyancyRatio;
 
         public float StaticFrictionMu;
         public float DynamicFrictionMu;
@@ -180,11 +185,14 @@ namespace Stratocraft.Core.Modding
 
         public ushort MaxStackSize;
         public byte IsBuildableInBlueprint;
-        public byte ReservedPadding;
+        public byte VanillaArchetypeId;
 
         public int SocketStartIndex;
         public ushort SocketCount;
         public ushort FulfillRoleCount;
         public int FulfillRoleStartIndex;
+        public int PrimitiveStartIndex;
+        public ushort PrimitiveCount;
+        public ushort ReservedTail;
     }
 }

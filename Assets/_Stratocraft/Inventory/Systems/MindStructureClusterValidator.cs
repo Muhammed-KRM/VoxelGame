@@ -627,6 +627,7 @@ namespace Stratocraft.Inventory.Systems
             int stoneSectorMask = 0;
             float sumStoneRad = 0f;
             float maxStoneRadius = 0f;
+            int innerPlugStones = 0;
             for (int i = 0; i < allParts.Length; i++)
             {
                 ref readonly LoosePartPoint p = ref allParts[i];
@@ -638,13 +639,18 @@ namespace Stratocraft.Inventory.Systems
                 float r = MathF.Sqrt(dx * dx + dz * dz);
                 sumStoneRad += r;
                 if (r > maxStoneRadius) maxStoneRadius = r;
+                if (r < 0.14f) innerPlugStones++;
                 int sec = (dx >= 0f ? 1 : 0) | (dz >= 0f ? 2 : 0);
                 stoneSectorMask |= 1 << sec;
             }
             float meanStoneRadius = sumStoneRad / stoneCount;
             int stoneQuadrants = CountPopBits4(stoneSectorMask);
 
-            if (stoneQuadrants < 3 || meanStoneRadius < 0.15f || maxStoneRadius > 1.65f || clayStoneOffset > 0.45f)
+            if (stoneQuadrants < 3 ||
+                meanStoneRadius < 0.15f ||
+                maxStoneRadius > 1.65f ||
+                clayStoneOffset > 0.45f ||
+                innerPlugStones > 1)
             {
                 return new MindValidationResult
                 {
@@ -653,7 +659,8 @@ namespace Stratocraft.Inventory.Systems
                     FeedbackMessage =
                         $"İzabe Fırını geometri kuralları eksik: {(stoneQuadrants >= 3 ? "✅" : "❌")} Çevre Halka ({stoneQuadrants}/3 yön) | " +
                         $"{(meanStoneRadius >= 0.15f && maxStoneRadius <= 1.65f ? "✅" : "❌")} Ocak Yarıçapı ({meanStoneRadius:F2}m, maks {maxStoneRadius:F2}m) | " +
-                        $"{(clayStoneOffset <= 0.45f ? "✅" : "❌")} Kil Hizası ({clayStoneOffset:F2}m <= 0.45m) — Taşları halka yap, kili taşların içine/üstüne sıva!"
+                        $"{(innerPlugStones <= 1 ? "✅" : "❌")} İç Baca Boşluğu | " +
+                        $"{(clayStoneOffset <= 0.45f ? "✅" : "❌")} Kil Hizası ({clayStoneOffset:F2}m <= 0.45m) — Taşları içi boş halka yap, kili taşların içine/üstüne sıva!"
                 };
             }
 

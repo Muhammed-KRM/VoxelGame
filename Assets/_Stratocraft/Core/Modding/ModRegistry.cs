@@ -56,7 +56,9 @@ namespace Stratocraft.Core.Modding
         private CompiledProductRecord[] _compiledProducts = Array.Empty<CompiledProductRecord>();
         private CompoundColliderShape[] _compiledColliders = Array.Empty<CompoundColliderShape>();
         private StudioBoneSocket[] _compiledSockets = Array.Empty<StudioBoneSocket>();
+        private StudioPrimitivePart[] _compiledPrimitives = Array.Empty<StudioPrimitivePart>();
         private uint[] _compiledFulfillRoleHashes = Array.Empty<uint>();
+        private readonly ushort[] _runtimeIdByVanillaArchetype = new ushort[256];
 
         private CompiledRecipeRecord[] _compiledRecipes = Array.Empty<CompiledRecipeRecord>();
         private RecipeIngredientSpec[] _compiledRecipeIngredients = Array.Empty<RecipeIngredientSpec>();
@@ -161,6 +163,31 @@ namespace Stratocraft.Core.Modding
 
             record = default;
             return false;
+        }
+
+        public bool TryGetByVanillaArchetype(byte archetypeId, out CompiledProductRecord record)
+        {
+            ushort runtimeId = _runtimeIdByVanillaArchetype[archetypeId];
+            if (runtimeId != 0)
+                return TryGetByRuntimeId(runtimeId, out record);
+
+            record = default;
+            return false;
+        }
+
+        public bool TryGetPrimitives(ushort runtimeId, out ReadOnlySpan<StudioPrimitivePart> primitives)
+        {
+            if (runtimeId == 0 || runtimeId > _compiledProducts.Length)
+            {
+                primitives = ReadOnlySpan<StudioPrimitivePart>.Empty;
+                return false;
+            }
+
+            ref readonly CompiledProductRecord rec = ref _compiledProducts[runtimeId - 1];
+            primitives = rec.PrimitiveCount == 0
+                ? ReadOnlySpan<StudioPrimitivePart>.Empty
+                : new ReadOnlySpan<StudioPrimitivePart>(_compiledPrimitives, rec.PrimitiveStartIndex, rec.PrimitiveCount);
+            return true;
         }
 
         public bool TryGetColliders(ushort runtimeId, out ReadOnlySpan<CompoundColliderShape> colliders)
@@ -271,24 +298,29 @@ namespace Stratocraft.Core.Modding
             int totalColliders = 0;
             int totalSockets = 0;
             int totalRoles = 0;
+            int totalPrimitives = 0;
             for (int i = 0; i < sortedCards.Count; i++)
             {
                 PhysicalProductCard c = sortedCards[i];
                 totalColliders += c.Colliders != null ? c.Colliders.Length : 0;
                 totalSockets += c.Sockets != null ? c.Sockets.Length : 0;
                 totalRoles += c.FulfillsPlanSlotRoleHashes != null ? c.FulfillsPlanSlotRoleHashes.Length : 0;
+                totalPrimitives += c.Primitives != null ? c.Primitives.Length : 0;
             }
 
             _compiledProducts = new CompiledProductRecord[sortedCards.Count];
             _compiledColliders = totalColliders > 0 ? new CompoundColliderShape[totalColliders] : Array.Empty<CompoundColliderShape>();
             _compiledSockets = totalSockets > 0 ? new StudioBoneSocket[totalSockets] : Array.Empty<StudioBoneSocket>();
+            _compiledPrimitives = totalPrimitives > 0 ? new StudioPrimitivePart[totalPrimitives] : Array.Empty<StudioPrimitivePart>();
             _compiledFulfillRoleHashes = totalRoles > 0 ? new uint[totalRoles] : Array.Empty<uint>();
 
             _runtimeIdByHash.Clear();
             _runtimeIdByCanonical.Clear();
+            Array.Clear(_runtimeIdByVanillaArchetype, 0, _runtimeIdByVanillaArchetype.Length);
 
             int colliderCursor = 0;
             int socketCursor = 0;
+            int primitiveCursor = 0;
             int roleCursor = 0;
 
             for (int i = 0; i < sortedCards.Count; i++)
@@ -312,12 +344,37 @@ namespace Stratocraft.Core.Modding
                     socketCursor += sockCount;
                 }
 
+                int primCount = card.Primitives != null ? card.Primitives.Length : 0;
+                int primStart = primCount > 0 ? primitiveCursor : 0;
+                if (primCount > 0)
+                {
+                    Array.Copy(card.Primitives!, 0, _compiledPrimitives, primitiveCursor, primCount);
+                    primitiveCursor += primCount;
+                }
+
                 int roleCount = card.FulfillsPlanSlotRoleHashes != null ? card.FulfillsPlanSlotRoleHashes.Length : 0;
                 int roleStart = roleCount > 0 ? roleCursor : 0;
                 if (roleCount > 0)
                 {
                     Array.Copy(card.FulfillsPlanSlotRoleHashes!, 0, _compiledFulfillRoleHashes, roleCursor, roleCount);
                     roleCursor += roleCount;
+                }
+
+                Vector3 resolvedCoM = card.CenterOfMassLocal;
+                Vector3 resolvedInertia = card.InertiaDiagonalLocal;
+                if (colCount > 0)
+                {
+                    MassInertiaCalculator.ComputeCompoundMassProperties(
+                        new ReadOnlySpan<CompoundColliderShape>(_compiledColliders, colStart, colCount),
+                        card.MassKg,
+                        out Vector3 autoCoM,
+                        out Vector3 autoInertia);
+                    if (resolvedCoM == Vector3.Zero) resolvedCoM = autoCoM;
+                    if (resolvedInertia == Vector3.Zero) resolvedInertia = autoInertia;
+                }
+                else if (resolvedInertia == Vector3.Zero)
+                {
+                    resolvedInertia = MassInertiaCalculator.ComputeAnalyticalBoxInertia(card.BoundsMeters, card.MassKg);
                 }
 
                 _compiledProducts[i] = new CompiledProductRecord
@@ -330,8 +387,10 @@ namespace Stratocraft.Core.Modding
                     TagMask = card.TagMask,
                     BoundsMeters = card.BoundsMeters,
                     MassKg = card.MassKg,
-                    CenterOfMassLocal = card.CenterOfMassLocal,
+                    CenterOfMassLocal = resolvedCoM,
+                    InertiaDiagonalLocal = resolvedInertia,
                     GravityScale = card.GravityScale,
+                    BuoyancyRatio = card.BuoyancyRatio,
                     StaticFrictionMu = card.StaticFrictionMu,
                     DynamicFrictionMu = card.DynamicFrictionMu,
                     Restitution = card.Restitution,
@@ -345,15 +404,22 @@ namespace Stratocraft.Core.Modding
                     BlueprintDrawMode = card.BlueprintDrawMode,
                     MaxStackSize = card.MaxStackSize == 0 ? (ushort)64 : card.MaxStackSize,
                     IsBuildableInBlueprint = card.IsBuildableInBlueprint ? (byte)1 : (byte)0,
-                    ReservedPadding = 0,
+                    VanillaArchetypeId = card.VanillaArchetypeId,
                     SocketStartIndex = sockStart,
                     SocketCount = (ushort)sockCount,
                     FulfillRoleCount = (ushort)roleCount,
-                    FulfillRoleStartIndex = roleStart
+                    FulfillRoleStartIndex = roleStart,
+                    PrimitiveStartIndex = primStart,
+                    PrimitiveCount = (ushort)primCount,
+                    ReservedTail = 0
                 };
 
                 _runtimeIdByHash[card.ModContentId.ContentHash32] = runtimeId;
                 _runtimeIdByCanonical[card.ModContentId.CanonicalId] = runtimeId;
+                if (card.VanillaArchetypeId < 255)
+                {
+                    _runtimeIdByVanillaArchetype[card.VanillaArchetypeId] = runtimeId;
+                }
             }
         }
 
@@ -513,6 +579,7 @@ namespace Stratocraft.Core.Modding
                 Flammability = 0.75f,
                 MeltingPointC = 320f,
                 MaterialId = MaterialIdCatalog.WoodPlank,
+                VanillaArchetypeId = 59,
                 MaxStackSize = 32,
                 SortOrder = 0,
                 IsBuildableInBlueprint = true,
@@ -585,6 +652,7 @@ namespace Stratocraft.Core.Modding
                 Flammability = 0.95f,
                 MeltingPointC = 240f,
                 MaterialId = MaterialIdCatalog.ThatchTile,
+                VanillaArchetypeId = 61,
                 MaxStackSize = 32,
                 SortOrder = 0,
                 IsBuildableInBlueprint = true,
@@ -680,6 +748,7 @@ namespace Stratocraft.Core.Modding
                 Flammability = 0.80f,
                 MeltingPointC = 310f,
                 MaterialId = MaterialIdCatalog.OakWood,
+                VanillaArchetypeId = 63,
                 MaxStackSize = 128,
                 SortOrder = 0,
                 Colliders = new[]
@@ -717,6 +786,7 @@ namespace Stratocraft.Core.Modding
                 Flammability = 0f,
                 MeltingPointC = 1538f,
                 MaterialId = MaterialIdCatalog.Steel,
+                VanillaArchetypeId = 64,
                 MaxStackSize = 256,
                 SortOrder = 0,
                 Colliders = new[]
@@ -757,6 +827,7 @@ namespace Stratocraft.Core.Modding
                 Flammability = 0f,
                 MeltingPointC = 1250f,
                 MaterialId = MaterialIdCatalog.CobMudBrick,
+                VanillaArchetypeId = 57,
                 MaxStackSize = 64,
                 SortOrder = 0,
                 IsBuildableInBlueprint = true,
@@ -802,6 +873,7 @@ namespace Stratocraft.Core.Modding
                 Flammability = 0f,
                 MeltingPointC = 1350f,
                 MaterialId = MaterialIdCatalog.Stone,
+                VanillaArchetypeId = 5,
                 MaxStackSize = 64,
                 SortOrder = 0,
                 IsBuildableInBlueprint = true,
@@ -881,6 +953,129 @@ namespace Stratocraft.Core.Modding
                 DurationSec = 0.5f,
                 SortOrder = 0
             });
+
+            RegisterRemainingVanillaArchetypes(registry);
+        }
+
+        private static readonly (byte ArchetypeId, string Path, byte MaterialId, float MassKg, Vector3 BoundsM, float BuoyancyRatio, ulong TagMask)[] s_RemainingArchetypeSpecs =
+        {
+            (0,  "architectural_block",     MaterialIdCatalog.StoneBrick,       18.0f, new Vector3(0.50f, 0.50f, 0.50f), 0.25f, ModTagBits.Stone | ModTagBits.WallElement),
+            (1,  "natural_stick",           MaterialIdCatalog.OakWood,          0.35f, new Vector3(0.05f, 0.05f, 0.85f), 1.45f, ModTagBits.StructuralWood),
+            (2,  "split_firewood",          MaterialIdCatalog.OakWood,          1.20f, new Vector3(0.10f, 0.09f, 0.50f), 1.35f, ModTagBits.StructuralWood),
+            (3,  "leaf_pile",               MaterialIdCatalog.ThatchTile,       0.25f, new Vector3(0.45f, 0.14f, 0.45f), 1.60f, ModTagBits.Thatch),
+            (4,  "plant_fiber",             MaterialIdCatalog.ThatchTile,       0.15f, new Vector3(0.18f, 0.06f, 0.28f), 1.40f, ModTagBits.Fastener),
+            (6,  "flint_stone",             MaterialIdCatalog.Basalt,           0.45f, new Vector3(0.12f, 0.08f, 0.14f), 0.30f, ModTagBits.Stone),
+            (7,  "quartz_crystal_cluster",  MaterialIdCatalog.QuartzGem,        0.85f, new Vector3(0.16f, 0.22f, 0.16f), 0.32f, ModTagBits.Stone),
+            (8,  "ore_bearing_rock",        MaterialIdCatalog.IronOre,          2.40f, new Vector3(0.22f, 0.18f, 0.22f), 0.20f, ModTagBits.Stone),
+            (9,  "dirt_clod",               MaterialIdCatalog.Dirt,             1.10f, new Vector3(0.20f, 0.16f, 0.20f), 0.55f, ModTagBits.None),
+            (10, "sand_mound",              MaterialIdCatalog.Sand,             1.35f, new Vector3(0.26f, 0.12f, 0.26f), 0.45f, ModTagBits.None),
+            (11, "clay_lump",               MaterialIdCatalog.Clay,             1.25f, new Vector3(0.20f, 0.14f, 0.20f), 0.50f, ModTagBits.Mortar),
+            (12, "knapped_axe_head",        MaterialIdCatalog.Basalt,           0.95f, new Vector3(0.06f, 0.14f, 0.20f), 0.30f, ModTagBits.Stone),
+            (13, "knapped_pickaxe_head",    MaterialIdCatalog.Basalt,           1.05f, new Vector3(0.05f, 0.10f, 0.28f), 0.30f, ModTagBits.Stone),
+            (14, "knapped_knife_blade",     MaterialIdCatalog.Basalt,           0.35f, new Vector3(0.03f, 0.05f, 0.22f), 0.30f, ModTagBits.Stone),
+            (15, "knapped_hammer_head",     MaterialIdCatalog.Basalt,           1.25f, new Vector3(0.10f, 0.10f, 0.16f), 0.30f, ModTagBits.Stone),
+            (16, "raw_meat_cut",            MaterialIdCatalog.Clay,             0.65f, new Vector3(0.16f, 0.06f, 0.22f), 0.92f, ModTagBits.None),
+            (17, "cooked_meat_cut",         MaterialIdCatalog.OakWood,          0.55f, new Vector3(0.15f, 0.06f, 0.21f), 0.95f, ModTagBits.None),
+            (18, "burnt_charred_meat",      MaterialIdCatalog.Coal,             0.40f, new Vector3(0.14f, 0.05f, 0.19f), 1.05f, ModTagBits.None),
+            (19, "wild_berry_cluster",      MaterialIdCatalog.QuartzGem,        0.18f, new Vector3(0.12f, 0.09f, 0.12f), 1.02f, ModTagBits.None),
+            (20, "raw_hide_roll",           MaterialIdCatalog.LeatherPadding,   1.40f, new Vector3(0.16f, 0.16f, 0.42f), 1.15f, ModTagBits.None),
+            (21, "charcoal_chunk",          MaterialIdCatalog.Coal,             0.45f, new Vector3(0.14f, 0.10f, 0.16f), 1.25f, ModTagBits.None),
+            (22, "roasted_cracked_ore",     MaterialIdCatalog.CopperOre,        1.85f, new Vector3(0.18f, 0.14f, 0.18f), 0.22f, ModTagBits.Stone),
+            (23, "crushed_ore_gravel",      MaterialIdCatalog.IronOre,          1.60f, new Vector3(0.20f, 0.10f, 0.20f), 0.25f, ModTagBits.None),
+            (24, "clay_tuyere_pipe",        MaterialIdCatalog.FiredClayBrick,   2.60f, new Vector3(0.14f, 0.14f, 0.52f), 0.45f, ModTagBits.Mortar),
+            (25, "clay_crucible_pot",       MaterialIdCatalog.FiredClayBrick,   2.20f, new Vector3(0.22f, 0.24f, 0.22f), 0.55f, ModTagBits.Mortar),
+            (26, "leather_bellows",         MaterialIdCatalog.LeatherPadding,   3.40f, new Vector3(0.32f, 0.18f, 0.48f), 1.10f, ModTagBits.None),
+            (27, "iron_bloom_sponge",       MaterialIdCatalog.IronOre,          4.80f, new Vector3(0.24f, 0.18f, 0.24f), 0.14f, ModTagBits.None),
+            (28, "wrought_iron_bar",        MaterialIdCatalog.Steel,            3.20f, new Vector3(0.08f, 0.05f, 0.34f), 0.13f, ModTagBits.None),
+            (29, "slag_glass_shard",        MaterialIdCatalog.NaturalObsidian,  0.55f, new Vector3(0.12f, 0.08f, 0.14f), 0.38f, ModTagBits.Stone),
+            (30, "wooden_wheel",            MaterialIdCatalog.OakWood,          7.50f, new Vector3(0.76f, 0.14f, 0.76f), 1.38f, ModTagBits.StructuralWood),
+            (31, "metal_ingot_bar",         MaterialIdCatalog.Bronze,           2.90f, new Vector3(0.08f, 0.05f, 0.32f), 0.12f, ModTagBits.None),
+            (32, "wild_bush_foliage",       MaterialIdCatalog.Grass,            0.50f, new Vector3(0.42f, 0.42f, 0.42f), 1.45f, ModTagBits.Thatch),
+            (33, "wild_bush_bare_roots",    MaterialIdCatalog.OakWood,          0.35f, new Vector3(0.34f, 0.24f, 0.34f), 1.30f, ModTagBits.StructuralWood),
+            (34, "tool_primitive_axe",      MaterialIdCatalog.OakWood,          1.65f, new Vector3(0.12f, 0.72f, 0.24f), 0.85f, ModTagBits.StructuralWood),
+            (35, "tool_primitive_pickaxe",  MaterialIdCatalog.OakWood,          1.85f, new Vector3(0.12f, 0.76f, 0.34f), 0.80f, ModTagBits.StructuralWood),
+            (36, "tool_primitive_knife",    MaterialIdCatalog.OakWood,          0.48f, new Vector3(0.05f, 0.32f, 0.08f), 0.90f, ModTagBits.StructuralWood),
+            (37, "tool_primitive_hammer",   MaterialIdCatalog.OakWood,          1.95f, new Vector3(0.14f, 0.46f, 0.18f), 0.78f, ModTagBits.StructuralWood),
+            (38, "weather_barometer",       MaterialIdCatalog.Bronze,           1.10f, new Vector3(0.18f, 0.18f, 0.08f), 0.35f, ModTagBits.None),
+            (39, "weather_thermometer",     MaterialIdCatalog.Bronze,           0.60f, new Vector3(0.08f, 0.28f, 0.05f), 0.45f, ModTagBits.None),
+            (40, "weather_hygrometer",      MaterialIdCatalog.Bronze,           0.75f, new Vector3(0.16f, 0.16f, 0.07f), 0.45f, ModTagBits.None),
+            (41, "weather_anemometer",      MaterialIdCatalog.Steel,            1.45f, new Vector3(0.28f, 0.42f, 0.28f), 0.30f, ModTagBits.None),
+            (42, "weather_rain_gauge",      MaterialIdCatalog.CopperOre,        0.85f, new Vector3(0.16f, 0.32f, 0.16f), 0.65f, ModTagBits.None),
+            (43, "metal_lightning_rod",     MaterialIdCatalog.Steel,            4.50f, new Vector3(0.10f, 1.40f, 0.10f), 0.14f, ModTagBits.None),
+            (44, "windmill_sail_panel",     MaterialIdCatalog.TacticalCloth,    6.20f, new Vector3(0.80f, 0.08f, 2.10f), 1.45f, ModTagBits.StructuralWood),
+            (45, "wild_grain_bundle",       MaterialIdCatalog.ThatchTile,       0.75f, new Vector3(0.22f, 0.18f, 0.55f), 1.50f, ModTagBits.Thatch),
+            (46, "milled_flour",            MaterialIdCatalog.TacticalCloth,    1.00f, new Vector3(0.20f, 0.24f, 0.20f), 1.05f, ModTagBits.None),
+            (47, "crushed_ore_powder",      MaterialIdCatalog.IronOre,          1.20f, new Vector3(0.18f, 0.10f, 0.18f), 0.30f, ModTagBits.None),
+            (48, "crushed_flux_powder",     MaterialIdCatalog.Limestone,        1.00f, new Vector3(0.18f, 0.10f, 0.18f), 0.45f, ModTagBits.None),
+            (49, "woven_cloth_tunic",       MaterialIdCatalog.TacticalCloth,    1.30f, new Vector3(0.48f, 0.58f, 0.24f), 1.25f, ModTagBits.None),
+            (50, "oiled_leather_windbreaker", MaterialIdCatalog.LeatherPadding, 2.10f, new Vector3(0.50f, 0.62f, 0.26f), 1.15f, ModTagBits.None),
+            (51, "heavy_fur_winter_parka",  MaterialIdCatalog.CreatureFurAsh,   3.10f, new Vector3(0.54f, 0.68f, 0.30f), 1.20f, ModTagBits.None),
+            (52, "fur_lined_winter_boots",  MaterialIdCatalog.CreatureFurAsh,   1.40f, new Vector3(0.28f, 0.26f, 0.32f), 1.10f, ModTagBits.None),
+            (53, "tool_hand_saw",           MaterialIdCatalog.Steel,            1.25f, new Vector3(0.05f, 0.18f, 0.62f), 0.40f, ModTagBits.None),
+            (54, "tool_adze",               MaterialIdCatalog.Steel,            1.55f, new Vector3(0.14f, 0.64f, 0.22f), 0.65f, ModTagBits.None),
+            (55, "tool_trowel",             MaterialIdCatalog.Steel,            0.55f, new Vector3(0.11f, 0.08f, 0.28f), 0.35f, ModTagBits.None),
+            (56, "wooden_wedge_stake",      MaterialIdCatalog.OakWood,          1.10f, new Vector3(0.08f, 0.42f, 0.08f), 1.35f, ModTagBits.StructuralWood),
+            (58, "lime_paste_bucket",       MaterialIdCatalog.LimeWashPlaster,  6.50f, new Vector3(0.32f, 0.34f, 0.32f), 0.72f, ModTagBits.Mortar),
+            (60, "wattle_weave_panel",      MaterialIdCatalog.WattleDaubPanelBlock, 9.80f, new Vector3(0.12f, 1.40f, 1.80f), 1.28f, ModTagBits.WallElement | ModTagBits.StructuralWood),
+            (62, "carpentry_kit_crate",     MaterialIdCatalog.WoodPlank,        12.0f, new Vector3(0.60f, 0.45f, 0.60f), 1.30f, ModTagBits.StructuralWood),
+            (65, "bent_iron_nail_pin",      MaterialIdCatalog.Steel,            0.04f, new Vector3(0.02f, 0.02f, 0.09f), 0.12f, ModTagBits.Fastener)
+        };
+
+        private static void RegisterRemainingVanillaArchetypes(ModRegistry registry)
+        {
+            for (int i = 0; i < s_RemainingArchetypeSpecs.Length; i++)
+            {
+                var spec = s_RemainingArchetypeSpecs[i];
+                Vector3 half = spec.BoundsM * 0.5f;
+                registry.RegisterProduct(new PhysicalProductCard
+                {
+                    ModContentId = ModContentId.Create(ModContentId.DefaultNamespace, spec.Path),
+                    Kind = spec.ArchetypeId == 65 ? ModContentKind.Fastener : ModContentKind.ItemOrBlock,
+                    DisplayNameKey = $"item.stratocraft.{spec.Path}",
+                    Capabilities = ProductCapabilityFlags.Solid |
+                                   ProductCapabilityFlags.PlaceableInWorld |
+                                   ProductCapabilityFlags.Pickupable |
+                                   ProductCapabilityFlags.ObeysCoMTipping |
+                                   ProductCapabilityFlags.ObeysSlopeSliding |
+                                   ProductCapabilityFlags.AllowsFastening,
+                    TagMask = spec.TagMask,
+                    BoundsMeters = spec.BoundsM,
+                    MassKg = spec.MassKg,
+                    CenterOfMassLocal = Vector3.Zero,
+                    GravityScale = 1.0f,
+                    BuoyancyRatio = spec.BuoyancyRatio,
+                    StaticFrictionMu = 0.65f,
+                    DynamicFrictionMu = 0.50f,
+                    Restitution = 0.06f,
+                    MaterialId = spec.MaterialId,
+                    VanillaArchetypeId = spec.ArchetypeId,
+                    MaxStackSize = 64,
+                    SortOrder = 1 + spec.ArchetypeId,
+                    Colliders = new[]
+                    {
+                        new CompoundColliderShape
+                        {
+                            Kind = CompoundColliderKind.OrientedBox,
+                            PhysicsMaterialId = spec.MaterialId,
+                            LayerMaskFlags = 1,
+                            LocalCenter = Vector3.Zero,
+                            LocalRotation = Quaternion.Identity,
+                            HalfExtentsOrRadius = half
+                        }
+                    },
+                    Sockets = new[]
+                    {
+                        new StudioBoneSocket
+                        {
+                            Kind = StudioSocketKind.RightHandGrip,
+                            SocketNameHash32 = ModContentId.ComputeFnv1a32("grip_right"),
+                            LocalPosition = Vector3.Zero,
+                            LocalRotation = Quaternion.Identity,
+                            AxisDirection = Vector3.UnitZ
+                        }
+                    }
+                });
+            }
         }
     }
 }
