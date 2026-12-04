@@ -792,6 +792,79 @@ namespace Stratocraft.Character
             RecomputeThermalState(rigidTimberBridge);
         }
 
+        public bool TryCheckAnyFixtureSatCollision(
+            Vector3 center,
+            Quaternion rot,
+            Vector3 halfExtents,
+            out string hitFixtureLabel)
+        {
+            hitFixtureLabel = string.Empty;
+            if (_fixtures.Count == 0) return false;
+
+            var queryObb = OrientedBox3D.FromPositionRotationHalfExtents(
+                new SysVec3(center.x, center.y, center.z),
+                new System.Numerics.Quaternion(rot.x, rot.y, rot.z, rot.w),
+                new SysVec3(
+                    Mathf.Max(0.01f, halfExtents.x - 0.004f),
+                    Mathf.Max(0.01f, halfExtents.y - 0.004f),
+                    Mathf.Max(0.01f, halfExtents.z - 0.004f)));
+
+            for (int f = 0; f < _fixtures.Count; f++)
+            {
+                var fx = _fixtures[f];
+                if (fx.Kind == InteriorFixtureKind.WovenRugAndHideMat) continue;
+
+                Vector3 fxHalf = fx.Kind switch
+                {
+                    InteriorFixtureKind.StoneFireplaceWithChimney => new Vector3(0.58f, 0.90f, 0.52f),
+                    InteriorFixtureKind.WoodBed => new Vector3(0.48f, 0.30f, 0.88f),
+                    InteriorFixtureKind.TableAndBench => new Vector3(0.68f, 0.38f, 0.48f),
+                    InteriorFixtureKind.SawhorseBench => new Vector3(0.62f, 0.42f, 0.34f),
+                    InteriorFixtureKind.MechanicalSawmill => new Vector3(0.75f, 0.55f, 0.45f),
+                    InteriorFixtureKind.HingedDoor => new Vector3(Mathf.Max(0.35f, fx.DoorWidthM * 0.45f), 1.00f, 0.08f),
+                    InteriorFixtureKind.WindowShutter => new Vector3(Mathf.Max(0.35f, fx.DoorWidthM * 0.45f), 0.45f, 0.08f),
+                    _ => new Vector3(0.40f, 0.36f, 0.40f)
+                };
+
+                Vector3 fxCenter = fx.Position + Vector3.up * fxHalf.y;
+                if (fx.Kind == InteriorFixtureKind.HingedDoor)
+                {
+                    fxCenter = fx.Position + (Quaternion.Euler(0f, fx.BaseYawDeg, 0f) * Vector3.right) * (fx.DoorWidthM * 0.5f) + Vector3.up * 1.0f;
+                }
+                else if (fx.Kind == InteriorFixtureKind.WallTorchSconce)
+                {
+                    fxCenter = fx.Position;
+                    fxHalf = new Vector3(0.12f, 0.22f, 0.14f);
+                }
+
+                if ((fxCenter - center).sqrMagnitude > 6.5f) continue;
+
+                Quaternion fxRot = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
+                var fxObb = OrientedBox3D.FromPositionRotationHalfExtents(
+                    new SysVec3(fxCenter.x, fxCenter.y, fxCenter.z),
+                    new System.Numerics.Quaternion(fxRot.x, fxRot.y, fxRot.z, fxRot.w),
+                    new SysVec3(fxHalf.x, fxHalf.y, fxHalf.z));
+
+                if (UniversalCollisionAndSupportSolver.TryTestObbVsObb(in queryObb, in fxObb, out float pen, out _) && pen > 0.008f)
+                {
+                    hitFixtureLabel = fx.Kind switch
+                    {
+                        InteriorFixtureKind.SawhorseBench => "Bıçkı Sehpası",
+                        InteriorFixtureKind.WoodBed => "Ahşap Yatak",
+                        InteriorFixtureKind.StorageChest => "Sandık",
+                        InteriorFixtureKind.TableAndBench => "Masa & Bank",
+                        InteriorFixtureKind.StoneFireplaceWithChimney => "Taş Şömine",
+                        InteriorFixtureKind.HingedDoor => "Kapı",
+                        InteriorFixtureKind.WindowShutter => "Pencere Kepengi",
+                        InteriorFixtureKind.MortarMixingTrough => "Harç Teknesi",
+                        _ => "İç Mekân Eşyası"
+                    };
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private static bool TryValidateUniversalFixtureSupportAndSatClearance(
             InteriorFixtureKind kind,
             Vector3 worldPos,

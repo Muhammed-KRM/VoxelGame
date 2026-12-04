@@ -3134,6 +3134,7 @@ namespace Stratocraft.Character
             }
             else
             {
+                _rigidTimberBridge.InteriorControllerRef ??= _timberInteriorCtrl;
                 _timberPreviewCtrl.DualHandIkSequencer ??= _dualHandIkSequencer;
                 _rigAnimator.DualHandIkSequencer ??= _dualHandIkSequencer;
                 // Gercek 1:1 3B Hayalet Onizleme & Yerlestirme:
