@@ -178,7 +178,8 @@ namespace Stratocraft.Character
             blockedReason = string.Empty;
             Vector3 nrm = preferredNormal.sqrMagnitude > 1e-4f ? preferredNormal.normalized : Vector3.up;
 
-            // Yalnizca cok kucuk (<= 2.5 cm) yuzey oturtmasi yap; daha buyuk cakismada ASLA itip gizleme!
+            // Baktigimiz yuzeyin normali yonunde <= 6 cm ince yuzey oturtmasi yap; govde icine giren veya farkli eksenden
+            // carpan (> 2.5 cm yan/derin) cakismalarda ASLA itip gizleme!
             for (int iter = 0; iter < 2; iter++)
             {
                 if (!TryCheckUniversal3DSatCollision(center, rot, halfExtents, -1, false, out Vector3 mtv, out int hitIdx, out string label))
@@ -187,7 +188,8 @@ namespace Stratocraft.Character
                 }
 
                 float mtvMag = mtv.magnitude;
-                if (hitIdx < 9000 && mtvMag <= 0.025f)
+                bool isSurfaceFlushPush = mtvMag > 1e-5f && Vector3.Dot(mtv / mtvMag, nrm) > 0.45f;
+                if (hitIdx < 9000 && ((isSurfaceFlushPush && mtvMag <= 0.065f) || mtvMag <= 0.025f))
                 {
                     Vector3 pushDir = Vector3.Dot(mtv, nrm) > 0f ? mtv : nrm * mtvMag;
                     center += pushDir + mtv.normalized * 0.002f;
@@ -450,6 +452,8 @@ namespace Stratocraft.Character
 
                 // Temas noktasini kalasin ust/dis yuzeyine yansit ki civi basi gorunsun
                 Vector3 plankUp = plankRot * Vector3.up;
+                Vector3 plankFwd = plankRot * Vector3.forward;
+                Vector3 plankRight = plankRot * Vector3.right;
                 Vector3 hitU = ToUnityVec3(cpt);
                 float onNormal = Vector3.Dot(hitU - plankPos, plankUp);
                 Vector3 projectedPin = hitU + plankUp * (halfExtents.y - onNormal);
@@ -461,6 +465,46 @@ namespace Stratocraft.Character
                     SupportIndex = i,
                     PenetrationDepth = MathF.Max(0.002f, pen)
                 });
+
+                // Genis temas hatti orneklemesi (0 B GC): Kütük duvar, direk veya baska kalas boyunca
+                // birden fazla noktadan degiyorsa temas seridinin bas/orta/son noktalarini civi hedefi olarak topla!
+                for (int s = -2; s <= 2; s++)
+                {
+                    if (outAllTouchContacts.Count >= 4) break;
+                    float zOff = s * (halfExtents.z * 0.38f);
+                    Vector3 probeBack = plankPos + plankFwd * zOff - plankUp * (halfExtents.y + 0.032f);
+                    if (IsWorldPointTouchingPiece(probeBack, in other, i, toleranceM: 0.055f))
+                    {
+                        Vector3 pinPt = plankPos + plankFwd * zOff + plankUp * halfExtents.y;
+                        outAllTouchContacts.AddOrReplace(new SupportContactPoint
+                        {
+                            WorldPos = ToSysVec3(pinPt),
+                            Normal = ToSysVec3(plankUp),
+                            SupportIndex = i,
+                            PenetrationDepth = 0.008f
+                        });
+                    }
+                }
+                // Tek kenar bindirmelerinde enlemesine (X ekseninde) daginik civi cifti uret
+                if (outAllTouchContacts.Count < 4)
+                {
+                    for (int sx = -1; sx <= 1; sx += 2)
+                    {
+                        if (outAllTouchContacts.Count >= 4) break;
+                        Vector3 probeSide = hitU + plankRight * (sx * halfExtents.x * 0.65f) - plankUp * 0.025f;
+                        if (IsWorldPointTouchingPiece(probeSide, in other, i, toleranceM: 0.055f))
+                        {
+                            Vector3 pinPt = hitU + plankRight * (sx * halfExtents.x * 0.65f) + plankUp * (halfExtents.y - onNormal);
+                            outAllTouchContacts.AddOrReplace(new SupportContactPoint
+                            {
+                                WorldPos = ToSysVec3(pinPt),
+                                Normal = ToSysVec3(plankUp),
+                                SupportIndex = i,
+                                PenetrationDepth = 0.006f
+                            });
+                        }
+                    }
+                }
             }
 
             // Voksel/arazi temaslarini ekle (tas/toprak ayirimi dahil!)
@@ -498,6 +542,31 @@ namespace Stratocraft.Character
             else dominantSubstrateMat = SubstrateMaterialClass.Wood;
 
             return outAllTouchContacts.Count;
+        }
+
+        private bool IsWorldPointTouchingPiece(Vector3 worldPt, in RigidStructurePiece other, int otherIdx, float toleranceM)
+        {
+            if (UniversalCollisionAndSupportSolver.IsBoxShape(in other))
+            {
+                Vector3 oPos = ToUnityVec3(other.Position);
+                Quaternion oRot = ToUnityQuat(other.Rotation);
+                Vector3 oHe = _pieceHalfExtents[otherIdx];
+                Vector3 loc = Quaternion.Inverse(oRot) * (worldPt - oPos);
+                return Mathf.Abs(loc.x) <= oHe.x + toleranceM &&
+                       Mathf.Abs(loc.y) <= oHe.y + toleranceM &&
+                       Mathf.Abs(loc.z) <= oHe.z + toleranceM;
+            }
+            else
+            {
+                Vector3 cPos = ToUnityVec3(other.Position);
+                Vector3 cAx = (ToUnityQuat(other.Rotation) * Vector3.up).normalized;
+                float halfL = other.LengthM * 0.5f;
+                float proj = Vector3.Dot(worldPt - cPos, cAx);
+                if (Mathf.Abs(proj) > halfL + toleranceM) return false;
+                Vector3 closest = cPos + cAx * Mathf.Clamp(proj, -halfL, halfL);
+                float rad = Mathf.Max(0.04f, other.DiameterM * 0.5f) + toleranceM;
+                return (worldPt - closest).sqrMagnitude <= rad * rad;
+            }
         }
 
         private GameObject SpawnSingleFastenerPinVisual(
@@ -553,10 +622,13 @@ namespace Stratocraft.Character
             Quaternion plankRot,
             Vector3 halfExtents,
             in ContactManifold4 touchContacts,
+            FastenerKind chosenFastener,
             out int validNailCount,
+            out bool isCantileverMomentJoint,
             out string failReason)
         {
             validNailCount = 0;
+            isCantileverMomentJoint = false;
             failReason = string.Empty;
             if (touchContacts.Count <= 0)
             {
@@ -568,6 +640,8 @@ namespace Stratocraft.Character
             Vector3 plankUp = plankRot * Vector3.up;
             float minZ = float.MaxValue;
             float maxZ = float.MinValue;
+            float minX = float.MaxValue;
+            float maxX = float.MinValue;
             int endGrainRejected = 0;
 
             for (int i = 0; i < touchContacts.Count; i++)
@@ -585,7 +659,8 @@ namespace Stratocraft.Character
                         Quaternion oRot = ToUnityQuat(other.Rotation);
                         Vector3 oUp = oRot * Vector3.up;
                         Vector3 oHe = _pieceHalfExtents[pt.SupportIndex];
-                        // Ayni duzlemdeki kalaslarin alin-alina (uc uca) veya dar yanak temasi: ortusme yoksa reddet!
+                        // Yalnızca ayni duzlemdeki kalaslarin alin-alina (uc uca, sifir ust-bindirme) temasini reddet;
+                        // L / T dik birlesimlere ve ust uste bindirmeye izin ver!
                         if (Mathf.Abs(Vector3.Dot(plankUp, oUp)) > 0.85f)
                         {
                             float verticalCenterDiff = Mathf.Abs(Vector3.Dot(plankPos - oPos, plankUp));
@@ -601,33 +676,43 @@ namespace Stratocraft.Character
                 validNailCount++;
                 if (loc.z < minZ) minZ = loc.z;
                 if (loc.z > maxZ) maxZ = loc.z;
+                if (loc.x < minX) minX = loc.x;
+                if (loc.x > maxX) maxX = loc.x;
             }
 
             if (validNailCount == 0)
             {
                 failReason = endGrainRejected > 0
-                    ? "⛔ Alın-alına / dar yan kenardan çivi çakılamaz — geniş yüzeyi destek üzerine bindir!"
+                    ? "⛔ Havada alın-alına (uç uca) çivilenemez — altta kiriş/direk veya üstte ekleme tahtası gerekir!"
                     : "❌ Geçerli çivi yüzeyi bulunamadı!";
                 return false;
             }
 
-            // Konsol tasma & Agirlik Merkezi (CoM) kontrolu (tek uctan havaya sarkan tahta reddedilir!)
+            // Gercek fiziksel moment & kapasite hesabi (yapay mesafe yasagi YOK!):
             float halfL = halfExtents.z;
             float leftCantilever = Mathf.Max(0f, halfL + minZ);
             float rightCantilever = Mathf.Max(0f, halfL - maxZ);
             float maxCantilever = Mathf.Max(leftCantilever, rightCantilever);
-            float supportSpan = maxZ - minZ;
+            float supportSpanZ = maxZ - minZ;
+            float supportSpanX = maxX - minX;
+            float spreadTotal = Mathf.Sqrt(supportSpanZ * supportSpanZ + supportSpanX * supportSpanX);
 
-            if (supportSpan < 0.35f && maxCantilever > 0.58f)
+            // Tek bir ucundan > 0.70m disari sarkan konsol ise:
+            // - Ahsap kavela (pürüzsüz silindir) cekmeye dayanmaz -> en az 2x Demir Civi gerekir!
+            // - Tek bir noktaya cakilan tek civi donme eksenidir (menteşe) -> en az 2 aralikli nokta (spread >= 0.07m) gerekir!
+            if (maxCantilever > 0.70f && supportSpanZ < 0.40f)
             {
-                failReason = $"⛔ Tek uçtan/noktadan havaya çivilenemez (taşma: {maxCantilever:F2}m > 0.58m — 2. destek gerekir)!";
-                return false;
-            }
-
-            if (maxCantilever > 0.72f)
-            {
-                failReason = $"⛔ Aşırı konsol taşması ({maxCantilever:F2}m > 0.72m) — ucu desteklemeden çivilenemez!";
-                return false;
+                isCantileverMomentJoint = true;
+                if (validNailCount < 2 || spreadTotal < 0.07f)
+                {
+                    failReason = "⚠️ Tek noktadan konsol durmaz (menteşe gibi döner) — temas alanını genişletip 2+ çivi çak!";
+                    return false;
+                }
+                if (chosenFastener == FastenerKind.WoodenPeg)
+                {
+                    failReason = "⚠️ Tek uçtan konsolu Meşe Kavela tutmaz (çekmeden sıyrılır) — Dövme Demir Çivi gerekir!";
+                    return false;
+                }
             }
 
             return true;
@@ -823,7 +908,7 @@ namespace Stratocraft.Character
             }
 
             bool geomFastenValid = ValidateUniversalFasteningGeometry(
-                previewPos, previewRot, previewSize * 0.5f, in touchContacts, out int validPinCount, out string geomFastenFail);
+                previewPos, previewRot, previewSize * 0.5f, in touchContacts, fastEval.ChosenFastener, out int validPinCount, out bool isCantilever, out string geomFastenFail);
 
             if (!executePlace)
             {
@@ -834,7 +919,9 @@ namespace Stratocraft.Character
                 string fastNote = !geomFastenValid
                     ? geomFastenFail
                     : (fastEval.IsAllowed
-                        ? $"[Basılı+F] {validPinCount}× {GetFastenerDisplayNameTr(fastEval.ChosenFastener)}"
+                        ? (isCantilever
+                            ? $"[Basılı+F] {validPinCount}× {GetFastenerDisplayNameTr(fastEval.ChosenFastener)} (Konsol Ankastre)"
+                            : $"[Basılı+F] {validPinCount}× {GetFastenerDisplayNameTr(fastEval.ChosenFastener)}")
                         : fastEval.FeedbackReason);
                 statusHint = $"{ctrlTag} {physNote} | {fastNote}";
                 return true;
