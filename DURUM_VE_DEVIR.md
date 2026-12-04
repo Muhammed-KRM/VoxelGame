@@ -1605,7 +1605,9 @@ Kullanıcının talimatı üzerine `STRATOCRAFT_ EVRENSEL OYUN TASARIM VE MANTIK
 
 | Tuş / Eylem | Fonksiyon | Durum |
 | :--- | :--- | :--- |
-| **`[ESC]` / `[Q]` / `Sağ Tık` / `[0..9]`** | **Aktif İnşa / Taslak İptali (`CancelActiveBuildPlacement`):** Eldeki kütük/yapı parçası yerleştirme kipini güvenli bırakır; `[Q]` aktif marangozlukta eşya düşürmeden iptal eder | ✅ Devir #092 (Aktif) |
+| **`[Q]` (Kalas Tutarken) / `LMB Basılı + Tekerlek` / `LMB+[F]` / `LMB>=0.22s+RMB`** | **Hibrit 2-Modlu Kalas Çakma & Uç Tutuşu:** `[Q]` Uç/Orta tutuş arasında geçer; `LMB Basılı + Fare Tekerleği` uçtan uca kaydırır; `LMB+[F]` anında oto-çak (sıfır hava çivisi); `LMB>=0.22s` tutunca kamera kilitlenir, yeşil ön-gösterim noktalarına `RMB` ile tek tek manuel çivi çakılır | ✅ Devir #098 (Aktif) |
+| **`[Shift+F8]` / `[F8]` / `[ESC]`** | **Oyun-İçi Mod Stüdyosu (`InGameModStudioController`):** `[Shift+F8]` stüdyoyu açar/kapatır (imleç serbest); `1..66` arketip kartları, tarif editörü, `Color32` GLB LUT & ilkel geometri oluşturucu, 3B multiblok şablon ve canlı spawn; `[F8]` yalnızca pencereyi gizler/açar | ✅ Devir #099 (Aktif) |
+| **`[ESC]` / `[Q]` / `Sağ Tık` / `[0..9]`** | **Aktif İnşa / Taslak İptali (`CancelActiveBuildPlacement`):** Eldeki kütük/yapı parçası yerleştirme kipini güvenli bırakır; `[Q]` aktif marangozlukta (kalas uç-tutuşu dışında) eşya düşürmeden iptal eder | ✅ Devir #092 (Aktif) |
 | **`[B]` / `[T]` / `[N]` / `[F2]`** | **Birleşik 4-Sekmeli Yapı Merkezi & `[F2]` 10-Aşamalı Ev Çarkı:** `[B]` (`1: Ev Planı [N]` + `🏡 Oto Ev Planı`, `2: İlkel & Şantiye [T]`, `3: Kapı/Mobilya/Ocaklar`, `4: Tarifler`); **`[F2]` basılı tutunca** merkez iptalli `1..10` Aşamalı Ev Kurulum Test Çarkı açılır | ✅ Devir #094 (Aktif) |
 | **`[V]` (Basılı Tut `>= 0.16 sn` veya Tek Basım)** | **Evrensel 14-Kontekst Radyal Çark & Kip Geçişi:** Balta, Kürek, Çekiç, Kütük, Kristal, Planlayıcı (`🏡 Oto Ev Planı` dahil), Bıçkı (`3` Kategori / `20` Tarif) vb. tüm kiplerde dairesel çark açar | ✅ Devir #094 (Aktif) |
 | **`[M]` / `Orta Tık` / `[Shift+M]`** | **Ölçü Çubuğu (Story Pole):** İki dikili direk veya plan duvarına bakıp net boyu (`SavedCarpentryCutLengthM`) kopyalar, devrik kütükte fire bırakmayan tam `float` kesim sağlar (`[Shift+M]` temizler) | ✅ Devir #092 (Aktif) |
@@ -1634,12 +1636,10 @@ Kullanıcının talimatı üzerine `STRATOCRAFT_ EVRENSEL OYUN TASARIM VE MANTIK
 ## 5. Sıradaki İlk İş (Yeni Oturum / Diğer Bilgisayar İçin Başlangıç Kılavuzu)
 
 1. **Git ve Devir Teyidi (Zorunlu İlk Adım):**
-   - Yeni oturumda başlar başlamaz `git status -s` ve `git log -5 --oneline --date=iso` çalıştırıp reponun **`Devir #096`** commit'i ile eşleştiğini doğrula (`Devir #095` + `Devir #096` değişiklikleri `origin/main` üzerine işlenmiştir).
-2. **Şimdi Sıradaki İlk İş — Kullanıcı Canlı PlayTest Final Onayı (`Devir #096` + `#095`: yukarıda Bölüm 1.2):**
-   - Yukarıdaki **Bölüm 1.2 ("🧪 Baştan Sona Ev Yapma & Plan Çizme Test Rehberi (`Devir #096`)")** adımlarını izleyin:
-     1) **Tek Tip Kalas & Mertek Boşluğundan Çatı Çakma (`Devir #096`):** Eldeki kalasın ince uzun duruşu & damarları, zeminde `0.24×0.045×2.20 m` kenar-kenara dizim (`[R]` / `[Shift+R]`) ve mertekler arası boşluğa nişan alınca çatının düz oturması.
-     2) **Bıçkı/Harç İstasyonları & Su Sistemi:** `[Shift+E]` tarif değiştirme, `0 L` harç kilidi, su kovası/matara doldurma (`+2 L`/`+8 L`), `1..3` omuz kalası üretimi ve Biyom 2 Kireçtaşı -> Kireç Badana akışı. *(Not: Kullanıcı isterse `[F2]` şantiye kurulumuna kütüklerin hemen yanına hazır uzun kalas istifi eklenebilir — şu an kalaslar envanterdeki `48×` kalastan veya Bıçkı Sehpasından gelir.)*
-     3) **`🏡 Oto Ev Planı` + Şömine/Pencere/Kiler/Askı + `[F6]`/`[F9]` Kaydet-Yükle:** AutoHouse turkuaz pencere & şömine rehberlerini kullanıp **`[F6]`** ile kaydet, **`[F9]`** ile geri yükle.
+   - Yeni oturumda başlar başlamaz `git status -s` ve `git log -5 --oneline --date=iso` çalıştırıp reponun **`Devir #099`** (`feat/universal-physics-and-mod-core` dalı) ile eşleştiğini doğrula (`Devir #097..#099` değişiklikleri `origin/feat/universal-physics-and-mod-core` üzerine işlenmiştir).
+2. **Şimdi Sıradaki İlk İş — Kullanıcı Canlı PlayTest Final Onayı (`Devir #098` + `#099`):**
+   - **`Devir #098` Hibrit Kalas Çakma:** Kalas eldeyken **`[Q]`** ile uç tutuşa geç, `Sol Tık Basılı + Tekerlek` ile kaydır, **`LMB+[F]`** ile oto-çak ve **`LMB >= 0.22 sn + RMB`** ile manuel yeşil noktalara çivi çakmayı test et.
+   - **`Devir #099` Modüler Çekirdek & Stüdyo:** Oyunda **`[Shift+F8]`** ile Mod Stüdyosu penceresini aç, `1..66` arası arketipleri/kartları incele, özel ürün + tarif oluşturup dünyada test et (`ModTombstonePersistence` ile sahnede kalıcılığı gör).
 3. **Faz 3 Öncesi Kalan Opsiyonel 2 Teknik Borç (Kullanıcı İsterse):**
    - `ChunkSnappedFloatingOriginSystem` (`±4096 m` merkez kaydırma jitter korumasını yeniden aktifleştirme).
    - Kalan `13 / 21` organik canlı `.glb` modellerinin (`Tools/AutonomousAssetFactory`) tamamlanması.
