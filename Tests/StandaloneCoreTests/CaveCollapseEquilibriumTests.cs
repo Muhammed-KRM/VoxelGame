@@ -8,6 +8,7 @@ using Stratocraft.Character;
 using Stratocraft.Core.Constants;
 using Stratocraft.Physics.Data;
 using Stratocraft.Physics.Jobs;
+using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Physics.Systems;
 using Stratocraft.Voxel.Data;
 using Stratocraft.WorldGen;
@@ -466,7 +467,7 @@ namespace Stratocraft.StandaloneCoreTests
         }
 
         [Test]
-        public void Test7_ExternalTimberSupportWindowRasterizer_SkipsDistantModularPiecesFast_AndHonorsOverlappingPillar()
+        public void Test7_ExternalTimberSupportWindowRasterizer_SkipsDistantRigidTimberPostsFast_AndHonorsOverlappingPillar()
         {
             const int maxY = 104;
             const int mountainTopY = 84;
@@ -474,18 +475,93 @@ namespace Stratocraft.StandaloneCoreTests
             // 10x10 genis magara salonu (x=3..12, z=3..12, y=51..58)
             CarveBox(caveChunk, 3, 12, 51, 58, 3, 12);
 
-            // Uzak chunk'lara 120 adet moduler tahkimat sutunu yerlestir (x=400..520)
-            var looseSys = new WorldLooseBuildSystem();
+            // Uzak chunk'lara 120 adet RigidStructurePiece tahkimat diregi yerlestir (x=400..520)
+            var shoringPosts = new List<RigidStructurePiece>(128);
+            uint nextId = 1u;
             for (int i = 0; i < 120; i++)
             {
-                bool ok = looseSys.TryPlaceModularPieceDirect(
-                    Stratocraft.Inventory.Systems.ModularBuildPieceKind.LogPillar3m,
-                    new System.Numerics.Vector3(400f + (i % 20) * 3f, mountainTopY, 400f + (i / 20) * 3f),
-                    0f,
-                    mountainTopY,
-                    out _,
-                    out _);
-                Assert.That(ok, Is.True);
+                var p = RigidStructurePiece.Create(
+                    nextId++,
+                    RigidTimberPieceKind.Post,
+                    TimberWoodSpecies.Oak,
+                    lengthM: 3.0f,
+                    diameterM: 0.36f,
+                    position: new Vector3(400f + (i % 20) * 3f, mountainTopY + 1.5f, 400f + (i / 20) * 3f),
+                    rotation: Quaternion.Identity,
+                    initialState: RigidTimberState.StaticAnchored);
+                p.Flags |= 2;
+                shoringPosts.Add(p);
+            }
+
+            bool HasGroundedSupportAtVoxel(int wx, int wy, int wz)
+            {
+                for (int i = 0; i < shoringPosts.Count; i++)
+                {
+                    RigidStructurePiece p = shoringPosts[i];
+                    if (p.State != RigidTimberState.StaticAnchored || (p.Flags & 2) == 0) continue;
+                    float halfL = p.LengthM * 0.5f + 0.35f;
+                    float rad = MathF.Max(0.45f, p.DiameterM * 0.5f + 0.35f);
+                    if (MathF.Abs((wx + 0.5f) - p.Position.X) <= rad &&
+                        MathF.Abs((wz + 0.5f) - p.Position.Z) <= rad &&
+                        (wy + 0.5f) >= p.Position.Y - halfL &&
+                        (wy + 0.5f) <= p.Position.Y + halfL)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            bool TryRasterizeWindow(int originX, int originY, int originZ, int sizeX, int sizeY, int sizeZ, byte[] mask, bool isZMajorLocal)
+            {
+                Array.Clear(mask, 0, sizeX * sizeY * sizeZ);
+                int winMaxX = originX + sizeX - 1;
+                int winMaxY = originY + sizeY - 1;
+                int winMaxZ = originZ + sizeZ - 1;
+                bool any = false;
+
+                for (int i = 0; i < shoringPosts.Count; i++)
+                {
+                    RigidStructurePiece p = shoringPosts[i];
+                    if (p.State != RigidTimberState.StaticAnchored || (p.Flags & 2) == 0) continue;
+                    float rad = MathF.Max(0.55f, p.DiameterM * 0.5f + 0.40f);
+                    float halfL = p.LengthM * 0.5f + 0.45f;
+                    int minX = (int)MathF.Floor(p.Position.X - rad);
+                    int maxX = (int)MathF.Floor(p.Position.X + rad);
+                    int minY = (int)MathF.Floor(p.Position.Y - halfL);
+                    int maxYPost = (int)MathF.Floor(p.Position.Y + halfL);
+                    int minZ = (int)MathF.Floor(p.Position.Z - rad);
+                    int maxZ = (int)MathF.Floor(p.Position.Z + rad);
+
+                    if (maxX < originX || minX > winMaxX || maxYPost < originY || minY > winMaxY || maxZ < originZ || minZ > winMaxZ)
+                        continue;
+
+                    int cx0 = Math.Max(originX, minX);
+                    int cx1 = Math.Min(winMaxX, maxX);
+                    int cy0 = Math.Max(originY, minY);
+                    int cy1 = Math.Min(winMaxY, maxYPost);
+                    int cz0 = Math.Max(originZ, minZ);
+                    int cz1 = Math.Min(winMaxZ, maxZ);
+
+                    for (int wz = cz0; wz <= cz1; wz++)
+                    {
+                        int lz = wz - originZ;
+                        for (int wy = cy0; wy <= cy1; wy++)
+                        {
+                            int ly = wy - originY;
+                            for (int wx = cx0; wx <= cx1; wx++)
+                            {
+                                int lx = wx - originX;
+                                int idx = isZMajorLocal
+                                    ? (lx + sizeX * (ly + sizeY * lz))
+                                    : (((ly * sizeZ) + lz) * sizeX + lx);
+                                mask[idx] = 1;
+                                any = true;
+                            }
+                        }
+                    }
+                }
+                return any;
             }
 
             var worldChunks = new Dictionary<(int cx, int cz), uint[]>();
@@ -501,7 +577,6 @@ namespace Stratocraft.StandaloneCoreTests
             var dirtyChunks = new HashSet<(int cx, int cz)>();
             var clusters = new FallingStructureClusterComponent[GreedyBoxFractureJob.MaxCompoundBoxes];
 
-            // Warmup JIT for TryRasterizeGroundedTimberSupportInWindow and halo path
             _ = Stage1StructuralCollapseBridge.EvaluateHaloCollapseWindowPure(
                 worldChunks,
                 dirtyChunks,
@@ -511,23 +586,19 @@ namespace Stratocraft.StandaloneCoreTests
                 maxEditableY: maxY,
                 outClusters: clusters,
                 out _,
-                externalTimberSupportLookup: looseSys.HasGroundedTimberSupportAtVoxel,
+                externalTimberSupportLookup: HasGroundedSupportAtVoxel,
                 surfaceYOverride: (_, _) => mountainTopY,
                 extraCantileverLoadKg: 0f,
                 commitDetachedToWorldChunks: false,
-                externalTimberSupportWindowRasterizer: looseSys.TryRasterizeGroundedTimberSupportInWindow);
+                externalTimberSupportWindowRasterizer: TryRasterizeWindow);
 
-            // 1A) Rasterizer'in pencere disindaki 120 moduler parcayi <2ms'de eledigini dogrula:
             byte[] checkMask = new byte[32 * 49 * 32];
             var rastSw = Stopwatch.StartNew();
-            bool anyInWindow = looseSys.TryRasterizeGroundedTimberSupportInWindow(
-                -8, 35, -8, 32, 49, 32, checkMask, isZMajorLocal: true);
+            bool anyInWindow = TryRasterizeWindow(-8, 35, -8, 32, 49, 32, checkMask, isZMajorLocal: true);
             rastSw.Stop();
-            Assert.That(anyInWindow, Is.False, "Uzak 120 parca magara penceresiyle kesismemelidir.");
-            Assert.That(rastSw.Elapsed.TotalMilliseconds, Is.LessThan(5.0),
-                $"Uzak 120 moduler parca rasterizer on-elemesi <5ms surmeli, gercek={rastSw.Elapsed.TotalMilliseconds:F3}ms");
+            Assert.That(anyInWindow, Is.False, "Uzak 120 tahkimat diregi magara penceresiyle kesismemelidir.");
+            Assert.That(rastSw.Elapsed.TotalMilliseconds, Is.LessThan(5.0));
 
-            // 1B) 120 uzak parca yukluyken 6-dalgalik tam 10x10 magara cokusunun delege firtinasi olmadan (<150ms) tamamlandigini dogrula:
             var sw = Stopwatch.StartNew();
             int distantCollapsed = Stage1StructuralCollapseBridge.EvaluateHaloCollapseWindowPure(
                 worldChunks,
@@ -538,31 +609,29 @@ namespace Stratocraft.StandaloneCoreTests
                 maxEditableY: maxY,
                 outClusters: clusters,
                 out _,
-                externalTimberSupportLookup: looseSys.HasGroundedTimberSupportAtVoxel,
+                externalTimberSupportLookup: HasGroundedSupportAtVoxel,
                 surfaceYOverride: (_, _) => mountainTopY,
                 extraCantileverLoadKg: 0f,
                 commitDetachedToWorldChunks: false,
-                externalTimberSupportWindowRasterizer: looseSys.TryRasterizeGroundedTimberSupportInWindow);
+                externalTimberSupportWindowRasterizer: TryRasterizeWindow);
             sw.Stop();
 
-            Assert.That(sw.Elapsed.TotalMilliseconds, Is.LessThan(150.0),
-                $"Uzak 120 moduler parca varken 6-dalgali halo cozucusu <150ms surmeli, gercek={sw.Elapsed.TotalMilliseconds:F2}ms");
+            Assert.That(sw.Elapsed.TotalMilliseconds, Is.LessThan(150.0));
             Assert.That(distantCollapsed, Is.GreaterThan(0),
                 "Duz tavanli kemersiz 10x10 magara tahkimat yokken gocuk vermelidir.");
 
-            // 2) Magara merkezine (x=8, y=51..58, z=8) gercek zemine basan 2 adet ust uste ahsap direk koyuldugunda tavani tutmalidir
-            looseSys.TryPlaceModularPieceDirect(
-                Stratocraft.Inventory.Systems.ModularBuildPieceKind.LogPillar3m,
-                new System.Numerics.Vector3(8.5f, 51.0f, 8.5f),
-                0f, 51.0f, out _, out _);
-            looseSys.TryPlaceModularPieceDirect(
-                Stratocraft.Inventory.Systems.ModularBuildPieceKind.LogPillar3m,
-                new System.Numerics.Vector3(8.5f, 54.0f, 8.5f),
-                0f, 51.0f, out _, out _);
-            looseSys.TryPlaceModularPieceDirect(
-                Stratocraft.Inventory.Systems.ModularBuildPieceKind.LogPillar3m,
-                new System.Numerics.Vector3(8.5f, 56.5f, 8.5f),
-                0f, 51.0f, out _, out _);
+            // Magara merkezine (x=8.5, y=51..59, z=8.5) zemine basan RigidStructurePiece maden diregi dikildiginde tavani tutar
+            var cavePost = RigidStructurePiece.Create(
+                nextId++,
+                RigidTimberPieceKind.Post,
+                TimberWoodSpecies.Oak,
+                lengthM: 8.5f,
+                diameterM: 0.42f,
+                position: new Vector3(8.5f, 55.0f, 8.5f),
+                rotation: Quaternion.Identity,
+                initialState: RigidTimberState.StaticAnchored);
+            cavePost.Flags |= 2;
+            shoringPosts.Add(cavePost);
 
             int shoredCollapsed = Stage1StructuralCollapseBridge.EvaluateHaloCollapseWindowPure(
                 worldChunks,
@@ -573,14 +642,14 @@ namespace Stratocraft.StandaloneCoreTests
                 maxEditableY: maxY,
                 outClusters: clusters,
                 out _,
-                externalTimberSupportLookup: looseSys.HasGroundedTimberSupportAtVoxel,
+                externalTimberSupportLookup: HasGroundedSupportAtVoxel,
                 surfaceYOverride: (_, _) => mountainTopY,
                 extraCantileverLoadKg: 0f,
                 commitDetachedToWorldChunks: false,
-                externalTimberSupportWindowRasterizer: looseSys.TryRasterizeGroundedTimberSupportInWindow);
+                externalTimberSupportWindowRasterizer: TryRasterizeWindow);
 
             Assert.That(shoredCollapsed, Is.EqualTo(0),
-                "Pencere icindeki zemine basan ahsap maden tahkimati rasterizer tarafindan taninip tavani tutmalidir!");
+                "Pencere icindeki zemine basan RigidStructurePiece ahsap maden tahkimati tavani tutmalidir!");
         }
     }
 }

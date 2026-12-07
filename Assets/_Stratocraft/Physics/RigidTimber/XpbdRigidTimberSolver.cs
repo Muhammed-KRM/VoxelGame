@@ -23,6 +23,33 @@ namespace Stratocraft.Physics.RigidTimber
         public string SolverName => "XPBD-RigidTimber-Sub12";
         public int Substeps { get; set; } = DefaultSubsteps;
 
+        private struct ActiveBondTriplet
+        {
+            public int BondIdx;
+            public int IdxA;
+            public int IdxB;
+        }
+
+        private const int MaxDynCandsPerPiece = 12;
+        private const int MaxStatCandsPerPiece = 12;
+
+        private int[] _activeDynIndices = new int[256];
+        private Vector3[] _dynAabbMin = new Vector3[256];
+        private Vector3[] _dynAabbMax = new Vector3[256];
+        private byte[] _dynIsBox = new byte[256];
+        private byte[] _dynHadPieceSupport = new byte[256];
+        private int[] _dynToDynCandCounts = new int[256];
+        private int[] _dynToDynCandFlat = new int[256 * MaxDynCandsPerPiece];
+        private int[] _dynToStatCandCounts = new int[256];
+        private int[] _dynToStatCandFlat = new int[256 * MaxStatCandsPerPiece];
+        private ActiveBondTriplet[] _activeBondTriplets = new ActiveBondTriplet[256];
+        private uint[] _pieceIdHashKeys = new uint[1024];
+        private int[] _pieceIdHashVals = new int[1024];
+        private int[] _pieceIdHashStamps = new int[1024];
+        private int _pieceIdHashGen;
+        private Vector3[] _prevPosScratch = new Vector3[256];
+        private Quaternion[] _prevRotScratch = new Quaternion[256];
+
         public int StepActiveDynamics(
             Span<RigidStructurePiece> pieces,
             Span<CornerBond4Interface> bonds,
@@ -31,7 +58,25 @@ namespace Stratocraft.Physics.RigidTimber
             long currentTick,
             IRigidPhysicsTraceSink? traceSink = null)
         {
-            if (pieces.Length == 0 || deltaTimeSec <= 1e-6f)
+            int n = pieces.Length;
+            if (n == 0 || deltaTimeSec <= 1e-6f)
+            {
+                return 0;
+            }
+
+            int activeCount = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (pieces[i].State == RigidTimberState.DynamicActive)
+                {
+                    if (activeCount == _activeDynIndices.Length)
+                    {
+                        Array.Resize(ref _activeDynIndices, _activeDynIndices.Length * 2);
+                    }
+                    _activeDynIndices[activeCount++] = i;
+                }
+            }
+            if (activeCount == 0)
             {
                 return 0;
             }
@@ -41,29 +86,177 @@ namespace Stratocraft.Physics.RigidTimber
             float h = dt / substeps;
             Vector3 gravity = new Vector3(0f, -WoodSpeciesPhysicsLut.GravityMps2, 0f);
 
-            int activeCount = 0;
-            for (int i = 0; i < pieces.Length; i++)
+            if (_prevPosScratch.Length < n)
             {
-                if (pieces[i].State == RigidTimberState.DynamicActive)
+                int newCap = Math.Max(n, _prevPosScratch.Length * 2);
+                _prevPosScratch = new Vector3[newCap];
+                _prevRotScratch = new Quaternion[newCap];
+            }
+            Vector3[] prevPos = _prevPosScratch;
+            Quaternion[] prevRot = _prevRotScratch;
+
+            // O(N) tek geciste PieceId -> pieceIndex kusak-damgali acik adresleme tablosu + aktif bag ucluleri (0 B GC!)
+            int activeBondCount = 0;
+            if (bonds.Length > 0)
+            {
+                int reqHashCap = Math.Max(64, n * 2);
+                int hashCap = _pieceIdHashKeys.Length;
+                if (hashCap < reqHashCap)
                 {
-                    activeCount++;
+                    while (hashCap < reqHashCap) hashCap <<= 1;
+                    _pieceIdHashKeys = new uint[hashCap];
+                    _pieceIdHashVals = new int[hashCap];
+                    _pieceIdHashStamps = new int[hashCap];
+                    _pieceIdHashGen = 0;
                 }
-            }
-            if (activeCount == 0)
-            {
-                return 0;
-            }
 
-            // Stackalloc / yerel tampon (0 B GC — tipik aktif ada <= 256 parca)
-            int n = pieces.Length;
-            Vector3[] prevPos = GetScratchVec3(n, 0);
-            Quaternion[] prevRot = GetScratchQuat(n);
+                _pieceIdHashGen++;
+                if (_pieceIdHashGen <= 0)
+                {
+                    Array.Clear(_pieceIdHashStamps, 0, _pieceIdHashStamps.Length);
+                    _pieceIdHashGen = 1;
+                }
 
-            for (int step = 0; step < substeps; step++)
-            {
-                // 1) Explicit Prediction (Algorithm 1)
+                int hashGen = _pieceIdHashGen;
+                int hashMask = hashCap - 1;
                 for (int i = 0; i < n; i++)
                 {
+                    uint pid = pieces[i].PieceId;
+                    if (pid == 0u || pieces[i].Position.Y < -5000f) continue;
+                    int slot = (int)((pid * 2654435761u) ^ (pid >> 15)) & hashMask;
+                    while (_pieceIdHashStamps[slot] == hashGen)
+                    {
+                        if (_pieceIdHashKeys[slot] == pid) break;
+                        slot = (slot + 1) & hashMask;
+                    }
+                    _pieceIdHashStamps[slot] = hashGen;
+                    _pieceIdHashKeys[slot] = pid;
+                    _pieceIdHashVals[slot] = i;
+                }
+
+                for (int bIdx = 0; bIdx < bonds.Length; bIdx++)
+                {
+                    if (bonds[bIdx].IsActive == 0) continue;
+                    int idxA = LookupPieceIndexFast(bonds[bIdx].PieceA, hashMask, hashGen);
+                    int idxB = LookupPieceIndexFast(bonds[bIdx].PieceB, hashMask, hashGen);
+                    if (idxA < 0 || idxB < 0) continue;
+                    if (pieces[idxA].State != RigidTimberState.DynamicActive &&
+                        pieces[idxB].State != RigidTimberState.DynamicActive)
+                    {
+                        continue;
+                    }
+
+                    if (activeBondCount == _activeBondTriplets.Length)
+                    {
+                        Array.Resize(ref _activeBondTriplets, _activeBondTriplets.Length * 2);
+                    }
+                    _activeBondTriplets[activeBondCount++] = new ActiveBondTriplet
+                    {
+                        BondIdx = bIdx,
+                        IdxA = idxA,
+                        IdxB = idxB
+                    };
+                }
+            }
+
+            // Step 2b icin siki 3B Dunya AABB tabanli parca-basina aday listesi on-filtrelemesi (0 B GC!)
+            if (activeCount <= 128)
+            {
+                EnsureDynamicCandidateScratchCapacity(activeCount);
+                const float motionPad = 0.35f;
+                Vector3 uMin = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+                Vector3 uMax = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+
+                for (int a = 0; a < activeCount; a++)
+                {
+                    int idx = _activeDynIndices[a];
+                    bool isBox = UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[idx]);
+                    _dynIsBox[a] = isBox ? (byte)1 : (byte)0;
+                    _dynHadPieceSupport[a] = 0;
+                    _dynToDynCandCounts[a] = 0;
+                    _dynToStatCandCounts[a] = 0;
+                    ComputeTightPieceWorldAabb(in pieces[idx], isBox, motionPad, out Vector3 bMin, out Vector3 bMax);
+                    _dynAabbMin[a] = bMin;
+                    _dynAabbMax[a] = bMax;
+                    if (bMin.X < uMin.X) uMin.X = bMin.X;
+                    if (bMin.Y < uMin.Y) uMin.Y = bMin.Y;
+                    if (bMin.Z < uMin.Z) uMin.Z = bMin.Z;
+                    if (bMax.X > uMax.X) uMax.X = bMax.X;
+                    if (bMax.Y > uMax.Y) uMax.Y = bMax.Y;
+                    if (bMax.Z > uMax.Z) uMax.Z = bMax.Z;
+                }
+
+                for (int a = 0; a < activeCount; a++)
+                {
+                    Vector3 aMin = _dynAabbMin[a];
+                    Vector3 aMax = _dynAabbMax[a];
+                    int idxA = _activeDynIndices[a];
+                    int baseOff = a * MaxDynCandsPerPiece;
+                    for (int b = a + 1; b < activeCount; b++)
+                    {
+                        if (_dynToDynCandCounts[a] >= MaxDynCandsPerPiece) break;
+                        Vector3 bMin = _dynAabbMin[b];
+                        Vector3 bMax = _dynAabbMax[b];
+                        if (aMax.X < bMin.X || aMin.X > bMax.X ||
+                            aMax.Y < bMin.Y || aMin.Y > bMax.Y ||
+                            aMax.Z < bMin.Z || aMin.Z > bMax.Z)
+                        {
+                            continue;
+                        }
+                        if (HasActiveBondInTriplets(bonds, activeBondCount, idxA, _activeDynIndices[b])) continue;
+                        _dynToDynCandFlat[baseOff + _dynToDynCandCounts[a]++] = b;
+                    }
+                }
+
+                for (int j = 0; j < n; j++)
+                {
+                    if (pieces[j].State == RigidTimberState.DynamicActive) continue;
+                    Vector3 p = pieces[j].Position;
+                    if (p.Y < -5000f) continue;
+
+                    float rLoose = MathF.Max(
+                        pieces[j].LengthM * 0.5f + pieces[j].DiameterM * 0.5f,
+                        pieces[j].HalfExtents.X + pieces[j].HalfExtents.Y + pieces[j].HalfExtents.Z);
+                    if (p.X + rLoose < uMin.X || p.X - rLoose > uMax.X ||
+                        p.Y + rLoose < uMin.Y || p.Y - rLoose > uMax.Y ||
+                        p.Z + rLoose < uMin.Z || p.Z - rLoose > uMax.Z)
+                    {
+                        continue;
+                    }
+
+                    bool sIsBox = UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[j]);
+                    ComputeTightPieceWorldAabb(in pieces[j], sIsBox, 0.02f, out Vector3 sMin, out Vector3 sMax);
+                    if (sMax.X < uMin.X || sMin.X > uMax.X ||
+                        sMax.Y < uMin.Y || sMin.Y > uMax.Y ||
+                        sMax.Z < uMin.Z || sMin.Z > uMax.Z)
+                    {
+                        continue;
+                    }
+
+                    for (int a = 0; a < activeCount; a++)
+                    {
+                        if (_dynToStatCandCounts[a] >= MaxStatCandsPerPiece) continue;
+                        Vector3 aMin = _dynAabbMin[a];
+                        Vector3 aMax = _dynAabbMax[a];
+                        if (aMax.X < sMin.X || aMin.X > sMax.X ||
+                            aMax.Y < sMin.Y || aMin.Y > sMax.Y ||
+                            aMax.Z < sMin.Z || aMin.Z > sMax.Z)
+                        {
+                            continue;
+                        }
+                        if (HasActiveBondInTriplets(bonds, activeBondCount, _activeDynIndices[a], j)) continue;
+                        _dynToStatCandFlat[a * MaxStatCandsPerPiece + _dynToStatCandCounts[a]++] = j;
+                    }
+                }
+            }
+
+            float invH = 1.0f / h;
+            for (int step = 0; step < substeps; step++)
+            {
+                // 1) Explicit Prediction (Algorithm 1 — yalnizca aktif dinamik parcalar!)
+                for (int a = 0; a < activeCount; a++)
+                {
+                    int i = _activeDynIndices[a];
                     ref RigidStructurePiece p = ref pieces[i];
                     if (p.State != RigidTimberState.DynamicActive || p.InvMass <= 0f) continue;
 
@@ -83,62 +276,62 @@ namespace Stratocraft.Physics.RigidTimber
                         p.Rotation.W + 0.5f * h * dq.W));
                 }
 
-                // 2) 4-Kose Reduced-AEM Bag Kisitlari (N_iter = 1)
-                for (int bIdx = 0; bIdx < bonds.Length; bIdx++)
+                // 2) 4-Kose Reduced-AEM Bag Kisitlari (N_iter = 1 — yalnizca aktif bag ucluleri, 0 FindPieceIndex!)
+                for (int ab = 0; ab < activeBondCount; ab++)
                 {
-                    ref CornerBond4Interface bond = ref bonds[bIdx];
+                    ActiveBondTriplet tr = _activeBondTriplets[ab];
+                    ref CornerBond4Interface bond = ref bonds[tr.BondIdx];
                     if (bond.IsActive == 0) continue;
+                    SolveCornerBond4(ref pieces[tr.IdxA], ref pieces[tr.IdxB], ref bond, h);
+                }
 
-                    int idxA = FindPieceIndex(pieces, bond.PieceA);
-                    int idxB = FindPieceIndex(pieces, bond.PieceB);
-                    if (idxA < 0 || idxB < 0) continue;
-                    if (pieces[idxA].State != RigidTimberState.DynamicActive &&
-                        pieces[idxB].State != RigidTimberState.DynamicActive)
+                // 2b) Evrensel Parca-Parca Carpismasi (siki AABB on-filtreli adaylar, son substep dahil her 3 substep'te 1, 0 B GC)
+                if (activeCount <= 128)
+                {
+                    for (int a = 0; a < activeCount; a++) _dynHadPieceSupport[a] = 0;
+                    if (activeCount <= 8 || ((substeps - 1 - step) % 3) == 0)
                     {
-                        continue;
+                        SolvePieceToPieceContactsActive(pieces, activeCount, prevPos, prevRot);
                     }
-
-                    SolveCornerBond4(ref pieces[idxA], ref pieces[idxB], ref bond, h);
                 }
 
-                // 2b) Evrensel Parca-Parca Carpismasi (OBB-OBB, OBB-Silindir, Silindir-Silindir + Coulomb Surtunme, 0 B GC)
-                if (n <= 180)
+                // 3) Voxel Zemin Carpismasi ve 4) Velocity Derivation + Dusuk Hizda e=0 (yalnizca aktif dinamik parcalar!)
+                for (int a = 0; a < activeCount; a++)
                 {
-                    SolvePieceToPieceContacts(pieces, bonds, prevPos, prevRot);
-                }
-
-                // 3) Voxel Zemin Carpismasi (Her aktif silindirin 2 ucu + orta noktasi)
-                // ve 4) Velocity Derivation + Dusuk Hizda e=0 & Ziplama/Firlama Kalkanı (Algorithm 2)
-                float invH = 1.0f / h;
-                for (int i = 0; i < n; i++)
-                {
+                    int i = _activeDynIndices[a];
                     ref RigidStructurePiece p = ref pieces[i];
                     if (p.State != RigidTimberState.DynamicActive || p.InvMass <= 0f) continue;
 
                     bool hadGroundHit = SolveGroundContactsForCylinder(ref p, soilSampler, h);
+                    bool hadSupportHit = hadGroundHit || (_dynHadPieceSupport[a] != 0);
 
                     Vector3 linV = (p.Position - prevPos[i]) * invH;
                     Quaternion deltaQ = p.Rotation * Quaternion.Conjugate(prevRot[i]);
                     float sign = deltaQ.W < 0f ? -1f : 1f;
                     Vector3 angV = new Vector3(deltaQ.X, deltaQ.Y, deltaQ.Z) * (2.0f * sign * invH);
 
-                    // Zemin temasinda sifir mikro-ziplama (e = 0) + eksenel yuvarlanma & yatay surtunme direnci
-                    if (hadGroundHit)
+                    // Zemin veya alt parca temasinda sifir mikro-ziplama (e = 0) + eksenel yuvarlanma & yatay surtunme direnci
+                    if (hadSupportHit)
                     {
                         if (linV.Y > 0.0f) linV.Y = 0.0f;
                         bool isBoxPanel = p.HalfExtents.X > p.DiameterM * 0.65f || p.HalfExtents.Z > p.DiameterM * 0.65f;
                         if (isBoxPanel)
                         {
                             if (MathF.Abs(linV.Y) < 0.45f) linV.Y = 0.0f;
-                            if (linV.LengthSquared() < 0.25f) linV *= 0.75f;
-                            angV *= (angV.LengthSquared() < 1.0f) ? 0.72f : 0.90f;
+                            if (linV.LengthSquared() < 0.64f) linV *= 0.72f;
+                            angV *= (angV.LengthSquared() < 1.44f) ? 0.68f : 0.88f;
                         }
                         else
                         {
                             Vector3 axisWorld = Vector3.Transform(Vector3.UnitY, p.Rotation);
                             float wAxial = Vector3.Dot(angV, axisWorld);
-                            angV -= axisWorld * (wAxial * 0.06f);
-                            angV.Y *= 0.965f;
+                            angV -= axisWorld * (wAxial * 0.08f);
+                            angV.Y *= 0.95f;
+                            if (linV.LengthSquared() < 0.36f && angV.LengthSquared() < 0.64f)
+                            {
+                                linV *= 0.86f;
+                                angV *= 0.84f;
+                            }
                         }
                     }
 
@@ -153,17 +346,18 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
 
-            // 5) Substep Sonu 4-Kose Kirilma Kontrolu + 0.6s Uyuma Histerezisi -> StaticLooseEntity
-            for (int bIdx = 0; bIdx < bonds.Length; bIdx++)
+            // 5) Substep Sonu 4-Kose Kirilma Kontrolu (yalnizca aktif baglar!) + 0.6s Uyuma Histerezisi -> StaticLooseEntity
+            for (int ab = 0; ab < activeBondCount; ab++)
             {
-                ref CornerBond4Interface bond = ref bonds[bIdx];
+                ref CornerBond4Interface bond = ref bonds[_activeBondTriplets[ab].BondIdx];
                 if (bond.IsActive == 0) continue;
                 ReducedAemBondEvaluator.EvaluateAndFractureCorners(ref bond, h, islandId: 0, currentTick, traceSink);
             }
 
             int stillActive = 0;
-            for (int i = 0; i < n; i++)
+            for (int a = 0; a < activeCount; a++)
             {
+                int i = _activeDynIndices[a];
                 ref RigidStructurePiece p = ref pieces[i];
                 if (p.State != RigidTimberState.DynamicActive) continue;
 
@@ -180,8 +374,9 @@ namespace Stratocraft.Physics.RigidTimber
                 float wMag = p.AngularVelocity.Length();
                 float bottomClearance = MathF.Min(p.HalfExtents.Y, p.DiameterM * 0.55f);
                 if (bottomClearance < 0.05f) bottomClearance = p.DiameterM * 0.55f;
-                bool touchingGround = soilSampler.TrySampleGroundSurfaceY(p.Position.X, p.Position.Z, p.Position.Y + 1.0f, out float gy, out _)
-                                      && (p.Position.Y - bottomClearance <= gy + 0.45f);
+                bool touchingGround = (activeCount <= 128 && _dynHadPieceSupport[a] != 0)
+                                      || (soilSampler.TrySampleGroundSurfaceY(p.Position.X, p.Position.Z, p.Position.Y + 1.0f, out float gy, out _)
+                                          && (p.Position.Y - bottomClearance <= gy + 0.45f));
 
                 if (touchingGround && vMag < SleepLinearThresholdMps && wMag < SleepAngularThresholdRadPerSec)
                 {
@@ -295,124 +490,228 @@ namespace Stratocraft.Physics.RigidTimber
             return woken;
         }
 
-        private static void SolvePieceToPieceContacts(
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int LookupPieceIndexFast(uint pieceId, int hashMask, int hashGen)
+        {
+            if (pieceId == 0u) return -1;
+            int slot = (int)((pieceId * 2654435761u) ^ (pieceId >> 15)) & hashMask;
+            while (_pieceIdHashStamps[slot] == hashGen)
+            {
+                if (_pieceIdHashKeys[slot] == pieceId) return _pieceIdHashVals[slot];
+                slot = (slot + 1) & hashMask;
+            }
+            return -1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool HasActiveBondInTriplets(ReadOnlySpan<CornerBond4Interface> bonds, int activeBondCount, int idxA, int idxB)
+        {
+            for (int ab = 0; ab < activeBondCount; ab++)
+            {
+                ActiveBondTriplet tr = _activeBondTriplets[ab];
+                if ((tr.IdxA == idxA && tr.IdxB == idxB) || (tr.IdxA == idxB && tr.IdxB == idxA))
+                {
+                    if (bonds[tr.BondIdx].IsActive != 0) return true;
+                }
+            }
+            return false;
+        }
+
+        private void EnsureDynamicCandidateScratchCapacity(int activeCount)
+        {
+            if (_dynAabbMin.Length >= activeCount) return;
+            int cap = _dynAabbMin.Length;
+            while (cap < activeCount) cap <<= 1;
+            _dynAabbMin = new Vector3[cap];
+            _dynAabbMax = new Vector3[cap];
+            _dynIsBox = new byte[cap];
+            _dynHadPieceSupport = new byte[cap];
+            _dynToDynCandCounts = new int[cap];
+            _dynToDynCandFlat = new int[cap * MaxDynCandsPerPiece];
+            _dynToStatCandCounts = new int[cap];
+            _dynToStatCandFlat = new int[cap * MaxStatCandsPerPiece];
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ComputeTightPieceWorldAabb(
+            in RigidStructurePiece piece,
+            bool isBox,
+            float pad,
+            out Vector3 minW,
+            out Vector3 maxW)
+        {
+            if (isBox)
+            {
+                OrientedBox3D obb = OrientedBox3D.FromPiece(in piece);
+                Vector3 ext = new Vector3(
+                    MathF.Abs(obb.AxisX.X) * obb.HalfExtents.X + MathF.Abs(obb.AxisY.X) * obb.HalfExtents.Y + MathF.Abs(obb.AxisZ.X) * obb.HalfExtents.Z + pad,
+                    MathF.Abs(obb.AxisX.Y) * obb.HalfExtents.X + MathF.Abs(obb.AxisY.Y) * obb.HalfExtents.Y + MathF.Abs(obb.AxisZ.Y) * obb.HalfExtents.Z + pad,
+                    MathF.Abs(obb.AxisX.Z) * obb.HalfExtents.X + MathF.Abs(obb.AxisY.Z) * obb.HalfExtents.Y + MathF.Abs(obb.AxisZ.Z) * obb.HalfExtents.Z + pad);
+                minW = obb.Center - ext;
+                maxW = obb.Center + ext;
+            }
+            else
+            {
+                FiniteCylinder3D cyl = FiniteCylinder3D.FromPiece(in piece);
+                float rPad = cyl.Radius + pad;
+                Vector3 ext = new Vector3(
+                    MathF.Abs(cyl.UnitAxis.X) * cyl.HalfLength + rPad,
+                    MathF.Abs(cyl.UnitAxis.Y) * cyl.HalfLength + rPad,
+                    MathF.Abs(cyl.UnitAxis.Z) * cyl.HalfLength + rPad);
+                minW = cyl.Center - ext;
+                maxW = cyl.Center + ext;
+            }
+        }
+
+        private void SolvePieceToPieceContactsActive(
             Span<RigidStructurePiece> pieces,
-            ReadOnlySpan<CornerBond4Interface> bonds,
+            int activeCount,
             Vector3[] prevPos,
             Quaternion[] prevRot)
         {
-            int n = pieces.Length;
-            for (int i = 0; i < n; i++)
+            const int maxContactsPerPiece = 4;
+            for (int a = 0; a < activeCount; a++)
             {
+                int i = _activeDynIndices[a];
                 if (pieces[i].State != RigidTimberState.DynamicActive || pieces[i].InvMass <= 0f) continue;
                 int contactsForI = 0;
-                bool aIsBox = UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[i]);
+                bool aIsBox = _dynIsBox[a] != 0;
 
-                for (int j = 0; j < n && contactsForI < 6; j++)
+                int dynCnt = _dynToDynCandCounts[a];
+                int dynBase = a * MaxDynCandsPerPiece;
+                for (int k = 0; k < dynCnt && contactsForI < maxContactsPerPiece; k++)
                 {
-                    if (j == i) continue;
+                    int b = _dynToDynCandFlat[dynBase + k];
+                    int j = _activeDynIndices[b];
                     bool bDynamic = pieces[j].State == RigidTimberState.DynamicActive && pieces[j].InvMass > 0f;
-                    if (bDynamic && j < i) continue;
-                    if (HasActiveBond(bonds, pieces[i].PieceId, pieces[j].PieceId)) continue;
+                    if (TryResolvePieceContactPair(pieces, i, j, aIsBox, _dynIsBox[b] != 0, bDynamic, prevPos, prevRot, out float nY))
+                    {
+                        if (nY > 0.30f) _dynHadPieceSupport[a] = 1;
+                        else if (bDynamic && nY < -0.30f) _dynHadPieceSupport[b] = 1;
+                        contactsForI++;
+                    }
+                }
 
+                int statCnt = _dynToStatCandCounts[a];
+                int statBase = a * MaxStatCandsPerPiece;
+                for (int k = 0; k < statCnt && contactsForI < maxContactsPerPiece; k++)
+                {
+                    int j = _dynToStatCandFlat[statBase + k];
                     bool bIsBox = UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[j]);
-                    bool hit;
-                    float pen;
-                    Vector3 nBtoA;
-                    Vector3 contactPt;
-
-                    if (aIsBox && bIsBox)
+                    if (TryResolvePieceContactPair(pieces, i, j, aIsBox, bIsBox, bDynamic: false, prevPos, prevRot, out float nY))
                     {
-                        OrientedBox3D obbA = OrientedBox3D.FromPiece(in pieces[i]);
-                        OrientedBox3D obbB = OrientedBox3D.FromPiece(in pieces[j]);
-                        hit = UniversalCollisionAndSupportSolver.TryTestObbVsObb(
-                            in obbA, in obbB, out pen, out nBtoA, out contactPt);
+                        if (nY > 0.30f) _dynHadPieceSupport[a] = 1;
+                        contactsForI++;
                     }
-                    else if (aIsBox && !bIsBox)
-                    {
-                        OrientedBox3D obbA = OrientedBox3D.FromPiece(in pieces[i]);
-                        FiniteCylinder3D cylB = FiniteCylinder3D.FromPiece(in pieces[j]);
-                        hit = UniversalCollisionAndSupportSolver.TryTestObbVsCylinder(
-                            in obbA, in cylB, out pen, out nBtoA, out contactPt);
-                    }
-                    else if (!aIsBox && bIsBox)
-                    {
-                        OrientedBox3D obbB = OrientedBox3D.FromPiece(in pieces[j]);
-                        FiniteCylinder3D cylA = FiniteCylinder3D.FromPiece(in pieces[i]);
-                        hit = UniversalCollisionAndSupportSolver.TryTestObbVsCylinder(
-                            in obbB, in cylA, out pen, out Vector3 nAtoB, out contactPt);
-                        nBtoA = -nAtoB;
-                    }
-                    else
-                    {
-                        hit = TryTestCylinderVsCylinder(
-                            FiniteCylinder3D.FromPiece(in pieces[i]),
-                            FiniteCylinder3D.FromPiece(in pieces[j]),
-                            out pen,
-                            out nBtoA,
-                            out contactPt);
-                    }
-
-                    if (!hit || pen <= 1e-6f) continue;
-
-                    float clampedPen = MathF.Min(pen, 0.08f);
-                    Vector3 rA = contactPt - pieces[i].Position;
-                    Vector3 rB = contactPt - pieces[j].Position;
-
-                    float wA = ComputeGeneralizedInvMass(in pieces[i], rA, nBtoA);
-                    float wB = bDynamic ? ComputeGeneralizedInvMass(in pieces[j], rB, nBtoA) : 0f;
-                    float wSum = wA + wB;
-                    if (wSum <= 1e-9f) continue;
-
-                    // Teget surtunme icin alt-adim basindaki temas noktasi konumunu kaydet
-                    Vector3 localPtA = Vector3.Transform(contactPt - pieces[i].Position, Quaternion.Conjugate(pieces[i].Rotation));
-                    Vector3 prevPtA = prevPos[i] + Vector3.Transform(localPtA, prevRot[i]);
-                    Vector3 localPtB = Vector3.Zero;
-                    Vector3 prevPtB = contactPt;
-                    if (bDynamic)
-                    {
-                        localPtB = Vector3.Transform(contactPt - pieces[j].Position, Quaternion.Conjugate(pieces[j].Rotation));
-                        prevPtB = prevPos[j] + Vector3.Transform(localPtB, prevRot[j]);
-                    }
-
-                    // Normal konum projeksiyonu
-                    float dLambdaN = clampedPen / wSum;
-                    Vector3 impN = nBtoA * dLambdaN;
-                    ApplyPositionalCorrection(ref pieces[i], rA, impN);
-                    if (bDynamic)
-                    {
-                        ApplyPositionalCorrection(ref pieces[j], rB, -impN);
-                    }
-
-                    // Coulomb teget surtunme projeksiyonu (tan(theta) > mu -> egrisinde kayma, <= mu -> durma)
-                    Vector3 currPtA = pieces[i].Position + Vector3.Transform(localPtA, pieces[i].Rotation);
-                    Vector3 currPtB = bDynamic
-                        ? (pieces[j].Position + Vector3.Transform(localPtB, pieces[j].Rotation))
-                        : contactPt;
-                    Vector3 deltaP = (currPtA - prevPtA) - (currPtB - prevPtB);
-                    Vector3 deltaT = deltaP - nBtoA * Vector3.Dot(deltaP, nBtoA);
-                    float deltaTLen = deltaT.Length();
-                    if (deltaTLen > 1e-6f)
-                    {
-                        Vector3 tDir = deltaT / deltaTLen;
-                        float wT = ComputeGeneralizedInvMass(in pieces[i], rA, tDir)
-                                 + (bDynamic ? ComputeGeneralizedInvMass(in pieces[j], rB, tDir) : 0f);
-                        if (wT > 1e-9f)
-                        {
-                            float mu = ResolvePairFrictionMu(in pieces[i], in pieces[j]);
-                            float dLambdaT = MathF.Min(deltaTLen / wT, mu * dLambdaN);
-                            Vector3 impT = -tDir * dLambdaT;
-                            ApplyPositionalCorrection(ref pieces[i], rA, impT);
-                            if (bDynamic)
-                            {
-                                ApplyPositionalCorrection(ref pieces[j], rB, -impT);
-                            }
-                        }
-                    }
-
-                    contactsForI++;
                 }
             }
+        }
+
+        private bool TryResolvePieceContactPair(
+            Span<RigidStructurePiece> pieces,
+            int i,
+            int j,
+            bool aIsBox,
+            bool bIsBox,
+            bool bDynamic,
+            Vector3[] prevPos,
+            Quaternion[] prevRot,
+            out float resolvedNormalY)
+        {
+            resolvedNormalY = 0f;
+            bool hit;
+            float pen;
+            Vector3 nBtoA;
+            Vector3 contactPt;
+
+            if (aIsBox && bIsBox)
+            {
+                OrientedBox3D obbA = OrientedBox3D.FromPiece(in pieces[i]);
+                OrientedBox3D obbB = OrientedBox3D.FromPiece(in pieces[j]);
+                hit = UniversalCollisionAndSupportSolver.TryTestObbVsObb(
+                    in obbA, in obbB, out pen, out nBtoA, out contactPt);
+            }
+            else if (aIsBox && !bIsBox)
+            {
+                OrientedBox3D obbA = OrientedBox3D.FromPiece(in pieces[i]);
+                FiniteCylinder3D cylB = FiniteCylinder3D.FromPiece(in pieces[j]);
+                hit = UniversalCollisionAndSupportSolver.TryTestObbVsCylinder(
+                    in obbA, in cylB, out pen, out nBtoA, out contactPt);
+            }
+            else if (!aIsBox && bIsBox)
+            {
+                OrientedBox3D obbB = OrientedBox3D.FromPiece(in pieces[j]);
+                FiniteCylinder3D cylA = FiniteCylinder3D.FromPiece(in pieces[i]);
+                hit = UniversalCollisionAndSupportSolver.TryTestObbVsCylinder(
+                    in obbB, in cylA, out pen, out Vector3 nAtoB, out contactPt);
+                nBtoA = -nAtoB;
+            }
+            else
+            {
+                hit = TryTestCylinderVsCylinder(
+                    FiniteCylinder3D.FromPiece(in pieces[i]),
+                    FiniteCylinder3D.FromPiece(in pieces[j]),
+                    out pen,
+                    out nBtoA,
+                    out contactPt);
+            }
+
+            if (!hit || pen <= 1e-6f) return false;
+            resolvedNormalY = nBtoA.Y;
+
+            float clampedPen = MathF.Min(pen, 0.08f);
+            Vector3 rA = contactPt - pieces[i].Position;
+            Vector3 rB = contactPt - pieces[j].Position;
+
+            float wA = ComputeGeneralizedInvMass(in pieces[i], rA, nBtoA);
+            float wB = bDynamic ? ComputeGeneralizedInvMass(in pieces[j], rB, nBtoA) : 0f;
+            float wSum = wA + wB;
+            if (wSum <= 1e-9f) return false;
+
+            Vector3 localPtA = Vector3.Transform(contactPt - pieces[i].Position, Quaternion.Conjugate(pieces[i].Rotation));
+            Vector3 prevPtA = prevPos[i] + Vector3.Transform(localPtA, prevRot[i]);
+            Vector3 localPtB = Vector3.Zero;
+            Vector3 prevPtB = contactPt;
+            if (bDynamic)
+            {
+                localPtB = Vector3.Transform(contactPt - pieces[j].Position, Quaternion.Conjugate(pieces[j].Rotation));
+                prevPtB = prevPos[j] + Vector3.Transform(localPtB, prevRot[j]);
+            }
+
+            float dLambdaN = clampedPen / wSum;
+            Vector3 impN = nBtoA * dLambdaN;
+            ApplyPositionalCorrection(ref pieces[i], rA, impN);
+            if (bDynamic)
+            {
+                ApplyPositionalCorrection(ref pieces[j], rB, -impN);
+            }
+
+            Vector3 currPtA = pieces[i].Position + Vector3.Transform(localPtA, pieces[i].Rotation);
+            Vector3 currPtB = bDynamic
+                ? (pieces[j].Position + Vector3.Transform(localPtB, pieces[j].Rotation))
+                : contactPt;
+            Vector3 deltaP = (currPtA - prevPtA) - (currPtB - prevPtB);
+            Vector3 deltaT = deltaP - nBtoA * Vector3.Dot(deltaP, nBtoA);
+            float deltaTLen = deltaT.Length();
+            if (deltaTLen > 1e-6f)
+            {
+                Vector3 tDir = deltaT / deltaTLen;
+                float wT = ComputeGeneralizedInvMass(in pieces[i], rA, tDir)
+                         + (bDynamic ? ComputeGeneralizedInvMass(in pieces[j], rB, tDir) : 0f);
+                if (wT > 1e-9f)
+                {
+                    float mu = ResolvePairFrictionMu(in pieces[i], in pieces[j]);
+                    float dLambdaT = MathF.Min(deltaTLen / wT, mu * dLambdaN);
+                    Vector3 impT = -tDir * dLambdaT;
+                    ApplyPositionalCorrection(ref pieces[i], rA, impT);
+                    if (bDynamic)
+                    {
+                        ApplyPositionalCorrection(ref pieces[j], rB, -impT);
+                    }
+                }
+            }
+
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -424,21 +723,6 @@ namespace Stratocraft.Physics.RigidTimber
             if (hasA) return a.CustomFrictionMu;
             if (hasB) return b.CustomFrictionMu;
             return 0.42f;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool HasActiveBond(ReadOnlySpan<CornerBond4Interface> bonds, uint idA, uint idB)
-        {
-            for (int k = 0; k < bonds.Length; k++)
-            {
-                if (bonds[k].IsActive == 0) continue;
-                if ((bonds[k].PieceA == idA && bonds[k].PieceB == idB) ||
-                    (bonds[k].PieceA == idB && bonds[k].PieceB == idA))
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         private static bool TryTestCylinderVsCylinder(
@@ -695,16 +979,6 @@ namespace Stratocraft.Physics.RigidTimber
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int FindPieceIndex(Span<RigidStructurePiece> pieces, uint pieceId)
-        {
-            for (int i = 0; i < pieces.Length; i++)
-            {
-                if (pieces[i].PieceId == pieceId) return i;
-            }
-            return -1;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void SetLambdas(ref CornerBond4Interface b, int c, float lamN, float lamT)
         {
             switch (c)
@@ -714,21 +988,6 @@ namespace Stratocraft.Physics.RigidTimber
                 case 2: b.LambdaN2 = lamN; b.LambdaT2 = lamT; break;
                 default: b.LambdaN3 = lamN; b.LambdaT3 = lamT; break;
             }
-        }
-
-        [ThreadStatic] private static Vector3[]? _tlsPrevPos;
-        [ThreadStatic] private static Quaternion[]? _tlsPrevRot;
-
-        private static Vector3[] GetScratchVec3(int n, int _)
-        {
-            if (_tlsPrevPos == null || _tlsPrevPos.Length < n) _tlsPrevPos = new Vector3[Math.Max(n, 256)];
-            return _tlsPrevPos;
-        }
-
-        private static Quaternion[] GetScratchQuat(int n)
-        {
-            if (_tlsPrevRot == null || _tlsPrevRot.Length < n) _tlsPrevRot = new Quaternion[Math.Max(n, 256)];
-            return _tlsPrevRot;
         }
     }
 }

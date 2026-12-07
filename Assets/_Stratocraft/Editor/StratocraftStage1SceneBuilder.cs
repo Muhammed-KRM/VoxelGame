@@ -6,6 +6,7 @@ using Stratocraft.Character;
 using Stratocraft.Core.Constants;
 using Stratocraft.Editor;
 using Stratocraft.Physics.Data;
+using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Rendering;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Systems;
@@ -140,7 +141,7 @@ namespace Stratocraft.EditorTools
                     totalVoxelChunkObjects++;
                     if (filters[i].sharedMesh != null &&
                         filters[i].sharedMesh.vertexCount >= 3 &&
-                        filters[i].sharedMesh.name.StartsWith("Mesh_SeamlessIslandChunk_V5Underground_", StringComparison.Ordinal))
+                        filters[i].sharedMesh.name.StartsWith("Mesh_SeamlessIslandChunk_V6PhysicalSettlements_", StringComparison.Ordinal))
                     {
                         validVoxelChunkMeshes++;
                     }
@@ -185,6 +186,19 @@ namespace Stratocraft.EditorTools
                 try
                 {
                     PopulateInMemoryEditorMeshesForOuterChunks(filters);
+                }
+                finally
+                {
+                    _autoSyncInProgress = false;
+                }
+            }
+
+            if (!HasValidEditorVillagePreview())
+            {
+                _autoSyncInProgress = true;
+                try
+                {
+                    EnsureEditorVillageStaticPreview();
                 }
                 finally
                 {
@@ -268,7 +282,7 @@ namespace Stratocraft.EditorTools
                 }
                 else
                 {
-                    Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(sTris, $"Mesh_SeamlessIslandChunk_V5Underground_{cx}_{cz}");
+                    Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(sTris, $"Mesh_SeamlessIslandChunk_V6PhysicalSettlements_{cx}_{cz}");
                     m.hideFlags = HideFlags.DontSaveInEditor | HideFlags.DontSaveInBuild;
                     mf.sharedMesh = m;
                     if (mf.TryGetComponent<MeshCollider>(out var mc) && mc != null && sTris.Count >= 1)
@@ -421,7 +435,7 @@ namespace Stratocraft.EditorTools
                 bool isCoreAssetChunk = cx >= -2 && cx <= 1 && cz >= -2 && cz <= 1;
                 string meshName = isCoreAssetChunk
                     ? $"Mesh_SeamlessIslandChunk_{cx}_{cz}"
-                    : $"Mesh_SeamlessIslandChunk_V5Underground_{cx}_{cz}";
+                    : $"Mesh_SeamlessIslandChunk_V6PhysicalSettlements_{cx}_{cz}";
                 Mesh chunkMesh = isCoreAssetChunk
                     ? SaveZeroGcMeshAsset(meshName, sTris)
                     : HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(sTris, meshName);
@@ -642,9 +656,171 @@ namespace Stratocraft.EditorTools
                 EditorSceneManager.MarkSceneDirty(activeScene);
                 EditorSceneManager.SaveScene(activeScene, SceneAssetPath);
                 AddSceneToBuildSettings(SceneAssetPath);
+                EnsureEditorVillageStaticPreview(uberMat);
             }
 
             Debug.Log("[Stratocraft] URP 17 Forward+, 0.000m Dikissiz 3B Hacimsel Ada ve Blender 4.2 Low-Poly Varlik Sahnesi kuruldu: " + SceneAssetPath);
+        }
+
+        private sealed class EditorSettlementPreviewPhysicalSink : ISettlementPhysicalSink
+        {
+            private readonly Stage1RigidTimberBridge _bridge;
+            private readonly Material? _sharedMat;
+
+            public EditorSettlementPreviewPhysicalSink(Stage1RigidTimberBridge bridge, Material? sharedMat)
+            {
+                _bridge = bridge;
+                _sharedMat = sharedMat;
+            }
+
+            public int AllocateStructureIslandId() => _bridge.AllocateStructureIslandId();
+
+            public int SpawnAnchoredCylinderPiece(
+                RigidTimberPieceKind kind,
+                TimberWoodSpecies species,
+                float lengthM,
+                float diameterM,
+                System.Numerics.Vector3 worldPos,
+                System.Numerics.Quaternion worldRot,
+                int islandId,
+                byte materialId,
+                float postEmbedDepthM = 0f,
+                bool hasStoneCollar = false)
+            {
+                return _bridge.SpawnAnchoredCylinderPiece(
+                    kind,
+                    species,
+                    lengthM,
+                    diameterM,
+                    new Vector3(worldPos.X, worldPos.Y, worldPos.Z),
+                    new Quaternion(worldRot.X, worldRot.Y, worldRot.Z, worldRot.W),
+                    islandId,
+                    materialId,
+                    _sharedMat,
+                    postEmbedDepthM,
+                    hasStoneCollar);
+            }
+
+            public int SpawnAnchoredBoxPiece(
+                RigidTimberPieceKind kind,
+                TimberWoodSpecies species,
+                System.Numerics.Vector3 fullSize,
+                System.Numerics.Vector3 worldPos,
+                System.Numerics.Quaternion worldRot,
+                int islandId,
+                byte materialId,
+                int visibleNailPairs = 0)
+            {
+                return _bridge.SpawnAnchoredBoxPiece(
+                    kind,
+                    species,
+                    new Vector3(fullSize.X, fullSize.Y, fullSize.Z),
+                    new Vector3(worldPos.X, worldPos.Y, worldPos.Z),
+                    new Quaternion(worldRot.X, worldRot.Y, worldRot.Z, worldRot.W),
+                    islandId,
+                    materialId,
+                    _sharedMat,
+                    visibleNailPairs);
+            }
+
+            public void SpawnStructuralBond(
+                int pieceIdxA,
+                int pieceIdxB,
+                TimberJoineryKind joinery,
+                float contactDiameterM,
+                System.Numerics.Vector3 worldContactPos,
+                bool isLoadBearingVerticalOrSeat = true)
+            {
+                _bridge.SpawnStructuralBond(
+                    pieceIdxA,
+                    pieceIdxB,
+                    joinery,
+                    contactDiameterM,
+                    new Vector3(worldContactPos.X, worldContactPos.Y, worldContactPos.Z),
+                    isLoadBearingVerticalOrSeat
+                        ? StructuralBondLoadRole.LoadBearingVerticalOrSeat
+                        : StructuralBondLoadRole.LateralStitchOnly);
+            }
+
+            public void SpawnInteriorFixture(in SettlementFixtureSpawnSpec fixture)
+            {
+                _ = fixture;
+            }
+
+            public void RebuildIslandEquilibrium()
+            {
+                _bridge.RebuildIslandEquilibrium(worldChunks: null);
+            }
+        }
+
+        private static bool HasValidEditorVillagePreview()
+        {
+            GameObject? prevRoot = GameObject.Find("09_EditorVillagePreviewRoot");
+            if (prevRoot == null || prevRoot.transform.childCount == 0)
+                return false;
+            MeshFilter? firstMf = prevRoot.transform.GetChild(0).GetComponent<MeshFilter>();
+            return firstMf != null && firstMf.sharedMesh != null && firstMf.sharedMesh.vertexCount >= 3;
+        }
+
+        public static void EnsureEditorVillageStaticPreview(Material? explicitSharedVoxelMat = null)
+        {
+            if (Application.isPlaying || EditorApplication.isPlaying || EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                return;
+            }
+
+            Material? sharedVoxelMat = explicitSharedVoxelMat;
+            if (sharedVoxelMat == null)
+            {
+                MeshRenderer[] renderers = UnityEngine.Object.FindObjectsByType<MeshRenderer>(FindObjectsInactive.Include);
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    MeshRenderer mr = renderers[i];
+                    if (mr == null || mr.sharedMaterial == null) continue;
+                    if (mr.gameObject.name.StartsWith("VoxelChunk_", StringComparison.Ordinal))
+                    {
+                        sharedVoxelMat = mr.sharedMaterial;
+                        break;
+                    }
+                }
+            }
+            if (sharedVoxelMat == null)
+            {
+                return;
+            }
+
+            GameObject? previewRoot = GameObject.Find("09_EditorVillagePreviewRoot");
+            if (previewRoot != null)
+            {
+                for (int c = previewRoot.transform.childCount - 1; c >= 0; c--)
+                {
+                    GameObject childGo = previewRoot.transform.GetChild(c).gameObject;
+                    if (childGo.TryGetComponent<MeshCollider>(out var mc) && mc != null) mc.sharedMesh = null;
+                    if (childGo.TryGetComponent<MeshFilter>(out var mf) && mf != null && mf.sharedMesh != null)
+                    {
+                        Mesh? oldMesh = mf.sharedMesh;
+                        mf.sharedMesh = null;
+                        UnityEngine.Object.DestroyImmediate(oldMesh);
+                    }
+                    UnityEngine.Object.DestroyImmediate(childGo);
+                }
+            }
+            else
+            {
+                previewRoot = new GameObject("09_EditorVillagePreviewRoot");
+            }
+
+            var tempBridge = new Stage1RigidTimberBridge();
+            var spawner = new UnifiedSettlementStructureSpawner();
+            var sink = new EditorSettlementPreviewPhysicalSink(tempBridge, sharedVoxelMat);
+            spawner.SyncVisibleSettlements(
+                sink,
+                focusPos: new System.Numerics.Vector3(0f, 95f, -5f),
+                outDistantHorizonEntries: null,
+                lod0RadiusMeters: 192f);
+            tempBridge.FlushDirtyStaticTimberChunks(sharedVoxelMat);
+            tempBridge.DetachBakedChunkObjectsToParentAndReset(previewRoot.transform);
+            UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
         }
 
         private static float ComputeIslandCoastRadius(float worldX, float worldZ)
@@ -701,7 +877,7 @@ namespace Stratocraft.EditorTools
                 sharedMat,
                 addCollider: true);
 
-            // Acik duran 3B sandik kapagi (VisualChestCasSystem 110 derece yay ile kontrol edilir)
+            // Acik duran 3B sandik kapagi (110 derece yay ile kontrol edilir)
             GameObject lidGo = CreateMeshObject(
                 "CASChest_HingedOpenLid",
                 chestRoot.transform,

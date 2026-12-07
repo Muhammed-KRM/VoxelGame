@@ -136,14 +136,11 @@ namespace Stratocraft.Character
         public int ActiveAxeManualSectorOffset => _axeManualSectorOffset;
         public bool ActiveAxePairBothPosts => _axePairBothPosts;
         public float SavedCarpentryCutLengthM { get; private set; }
-        public int RadialSuppressCombatUntilFrame { get; set; }
         public int PlankCarpentryMode => _plankCarpentryMode;
         public bool LogVerticalMode => _logVerticalMode;
         public bool LogAutoOrientMode => _logAutoOrientMode;
         public int CurrentPlankMode => _plankCarpentryMode;
         public Stage1RigidTimberBridge.AxeCarpentryToolMode CurrentAxeMode => _axeCarpentryMode;
-        public bool UseExternalUnifiedWheel { get; set; } = true;
-        public bool IsRadialWheelOpen { get; private set; }
 
         public void SetAxeModeDirect(Stage1RigidTimberBridge.AxeCarpentryToolMode mode)
         {
@@ -163,41 +160,6 @@ namespace Stratocraft.Character
             _logVerticalMode = vertical;
         }
 
-        private enum RadialWheelContext : byte
-        {
-            None = 0,
-            BlueprintDraw = 1,
-            AxeCarpentry = 2,
-            PlankCarpentry = 3,
-            RealLogOrientation = 4,
-            SawhorseRecipes = 5
-        }
-
-        private bool _vKeyPressedTracking;
-        private float _vKeyPressTime;
-        private RadialWheelContext _radialContext;
-        private int _hoveredRadialIndex = -1;
-        private GUIStyle? _radialCenterStyle;
-        private GUIStyle? _radialBtnStyle;
-        private GUIStyle? _radialBtnActiveStyle;
-
-        private static readonly GUIContent[] s_BpRadialLabels =
-        {
-            new("1. Duvar Çizgisi"),
-            new("2. Dikdörtgen Oda"),
-            new("3. Beşik Çatı"),
-            new("4. Kapı Boşluğu"),
-            new("5. Pencere Boşluğu"),
-            new("6. Tekli Destek Direk")
-        };
-        private static readonly GUIContent[] s_AxeRadialLabels =
-        {
-            new("✨ Akıllı Otomatik Kip"),
-            new("1. Ağaç & Kütük Kesim"),
-            new("2. Dikey Duvar Oluğu"),
-            new("3. Yan Kiriş & Zıvana"),
-            new("4. Yapı & Direk Budama")
-        };
         private bool _axeAutoAssistEnabled = true;
         private bool _hasManualMeasuredCut;
         private Stage1RigidTimberBridge.AxeCarpentryToolMode _lastAutoSwitchedMode;
@@ -210,359 +172,9 @@ namespace Stratocraft.Character
 
         public bool AxeAutoAssistEnabled => _axeAutoAssistEnabled;
         public void SetAxeAutoAssist(bool enabled) => _axeAutoAssistEnabled = enabled;
-        private static readonly GUIContent[] s_PlankRadialLabels =
-        {
-            new("1. Yüzeye & Kenara Hizala"),
-            new("2. Yüzeyde 90° Çevir"),
-            new("3. Serbest Açı / Rampa")
-        };
-        private static readonly GUIContent[] s_LogRadialLabels =
-        {
-            new("1. Dikey Ana Direk"),
-            new("2. Yatay Duvar / Kiriş")
-        };
-        private static readonly GUIContent[] s_SawhorseRadialLabels =
-        {
-            new("1. 4× Kalas Biç"),
-            new("2. Ev Kapısı Kiti"),
-            new("3. Pencere Kepengi Kiti"),
-            new("4. Kat Merdiveni Kiti"),
-            new("5. Ahşap Yatak Kiti"),
-            new("6. Ahşap Sandık Kiti")
-        };
-        private static readonly int[] s_SawhorseRecipeMap = { 0, 1, 2, 9, 3, 4 };
 
         public void SetSavedCarpentryCutLength(float lenM) => SavedCarpentryCutLengthM = Mathf.Clamp(lenM, 0f, 18.0f);
         public void ClearSavedCarpentryCutLength() => SavedCarpentryCutLengthM = 0f;
-
-        /// <summary>
-        /// Paket 1A — Baglama Duyarli [V] Basili Tutma Radyal Kip Carki (0-GC) + Kisa Bas-Cek Tek Adim Gecisi.
-        /// Basili tutma >= 0.16s oldugunda ekran ortasinda secim carki acar; birakildiginda veya tiklandiginda
-        /// secimi uygular ve 3 kare LMB/RMB kazma/savas korumasini aktiflestirir.
-        /// </summary>
-        public void StepRadialWheelKeyV(
-            bool menuOpen,
-            Transform playerTr,
-            Stage1MatterCrystalAndMiningController miningCtrl,
-            Stage1LogArchCartController logCartCtrl,
-            Stage1TimberSiteRigController siteRigCtrl,
-            Stage1TimberInteriorController interiorCtrl,
-            Stage1HolsterAndBackpackController holsterCtrl,
-            Stage1TimberBlueprintPlannerController? blueprintPlanner)
-        {
-            if (UseExternalUnifiedWheel)
-            {
-                if (blueprintPlanner != null) blueprintPlanner.SuppressDirectKeyVTap = true;
-                IsRadialWheelOpen = false;
-                return;
-            }
-            if (blueprintPlanner != null)
-            {
-                blueprintPlanner.SuppressDirectKeyVTap = true;
-            }
-
-            if (menuOpen || miningCtrl.IsCrystalActive)
-            {
-                if (IsRadialWheelOpen) CloseRadialWheel(restoreLock: false);
-                _vKeyPressedTracking = false;
-                return;
-            }
-
-            RadialWheelContext liveCtx = ResolveRadialContext(playerTr, logCartCtrl, siteRigCtrl, interiorCtrl, holsterCtrl, blueprintPlanner);
-            bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-
-            if (Input.GetKeyDown(KeyCode.V) && liveCtx != RadialWheelContext.None)
-            {
-                _vKeyPressedTracking = true;
-                _vKeyPressTime = Time.unscaledTime;
-                _radialContext = liveCtx;
-                _hoveredRadialIndex = -1;
-            }
-
-            if (_vKeyPressedTracking)
-            {
-                if (_radialContext == RadialWheelContext.None)
-                {
-                    _vKeyPressedTracking = false;
-                    return;
-                }
-
-                if (IsRadialWheelOpen)
-                {
-                    if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
-                    {
-                        CloseRadialWheel(restoreLock: true);
-                        _vKeyPressedTracking = false;
-                        return;
-                    }
-                    if (Input.GetMouseButtonDown(0))
-                    {
-                        if (_hoveredRadialIndex >= 0)
-                        {
-                            ApplyRadialSelection(_radialContext, _hoveredRadialIndex, miningCtrl, interiorCtrl, playerTr, blueprintPlanner);
-                        }
-                        CloseRadialWheel(restoreLock: true);
-                        _vKeyPressedTracking = false;
-                        return;
-                    }
-                    if (Input.GetKeyUp(KeyCode.V) || !Input.GetKey(KeyCode.V))
-                    {
-                        if (_hoveredRadialIndex >= 0)
-                        {
-                            ApplyRadialSelection(_radialContext, _hoveredRadialIndex, miningCtrl, interiorCtrl, playerTr, blueprintPlanner);
-                        }
-                        CloseRadialWheel(restoreLock: true);
-                        _vKeyPressedTracking = false;
-                        return;
-                    }
-                    UpdateRadialHoverSelection();
-                    return;
-                }
-
-                if (Input.GetKey(KeyCode.V))
-                {
-                    if (Time.unscaledTime - _vKeyPressTime >= 0.16f)
-                    {
-                        IsRadialWheelOpen = true;
-                        _hoveredRadialIndex = -1;
-                        Cursor.lockState = CursorLockMode.None;
-                        Cursor.visible = true;
-                    }
-                    return;
-                }
-
-                // < 0.16s kisa bas-cek: tek adimli hizli kip gecisi!
-                _vKeyPressedTracking = false;
-                ApplyShortTapKeyV(_radialContext, shiftHeld, miningCtrl, interiorCtrl, playerTr, blueprintPlanner);
-            }
-        }
-
-        private RadialWheelContext ResolveRadialContext(
-            Transform playerTr,
-            Stage1LogArchCartController logCartCtrl,
-            Stage1TimberSiteRigController siteRigCtrl,
-            Stage1TimberInteriorController interiorCtrl,
-            Stage1HolsterAndBackpackController holsterCtrl,
-            Stage1TimberBlueprintPlannerController? blueprintPlanner)
-        {
-            if (blueprintPlanner != null && blueprintPlanner.IsDrawingModeActive)
-                return RadialWheelContext.BlueprintDraw;
-
-            VisualInventorySlot activeSlot = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
-            if (!activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ToolAxe)
-                return RadialWheelContext.AxeCarpentry;
-            if (!activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.TimberPlank)
-                return RadialWheelContext.PlankCarpentry;
-
-            bool hasRealLog = TryPeekAvailableRealLog(playerTr, logCartCtrl, holsterCtrl, siteRigCtrl, out int srcKind, out _, out _, out _, out _);
-            bool allowLog = activeSlot.IsEmpty || logCartCtrl.IsPullingCart || holsterCtrl.IsCarryingShoulderLog;
-            if (hasRealLog && allowLog && srcKind != 3)
-                return RadialWheelContext.RealLogOrientation;
-
-            if (interiorCtrl.HasNearbySawhorse(playerTr.position, 4.2f))
-                return RadialWheelContext.SawhorseRecipes;
-
-            return RadialWheelContext.None;
-        }
-
-        private GUIContent[] GetRadialContents(RadialWheelContext ctx) => ctx switch
-        {
-            RadialWheelContext.BlueprintDraw => s_BpRadialLabels,
-            RadialWheelContext.AxeCarpentry => s_AxeRadialLabels,
-            RadialWheelContext.PlankCarpentry => s_PlankRadialLabels,
-            RadialWheelContext.RealLogOrientation => s_LogRadialLabels,
-            RadialWheelContext.SawhorseRecipes => s_SawhorseRadialLabels,
-            _ => Array.Empty<GUIContent>()
-        };
-
-        private void UpdateRadialHoverSelection()
-        {
-            GUIContent[] items = GetRadialContents(_radialContext);
-            int n = items.Length;
-            if (n <= 0) { _hoveredRadialIndex = -1; return; }
-
-            float cx = Screen.width * 0.5f;
-            float cy = Screen.height * 0.5f;
-            Vector2 mGui = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
-            Vector2 delta = mGui - new Vector2(cx, cy);
-            if (delta.magnitude < 36f)
-            {
-                _hoveredRadialIndex = -1;
-                return;
-            }
-            float angle = Mathf.Atan2(delta.y, delta.x) + Mathf.PI * 0.5f;
-            if (angle < 0f) angle += Mathf.PI * 2f;
-            float sector = (Mathf.PI * 2f) / n;
-            _hoveredRadialIndex = Mathf.FloorToInt(((angle + sector * 0.5f) % (Mathf.PI * 2f)) / sector) % n;
-        }
-
-        private void ApplyShortTapKeyV(
-            RadialWheelContext ctx,
-            bool shiftHeld,
-            Stage1MatterCrystalAndMiningController miningCtrl,
-            Stage1TimberInteriorController interiorCtrl,
-            Transform playerTr,
-            Stage1TimberBlueprintPlannerController? blueprintPlanner)
-        {
-            switch (ctx)
-            {
-                case RadialWheelContext.BlueprintDraw:
-                    blueprintPlanner?.CycleActiveTool(shiftHeld, miningCtrl);
-                    break;
-                case RadialWheelContext.AxeCarpentry:
-                {
-                    _axeAutoAssistEnabled = false;
-                    int cur = (int)_axeCarpentryMode;
-                    int next = shiftHeld ? ((cur + 3) & 3) : ((cur + 1) & 3);
-                    _axeCarpentryMode = (Stage1RigidTimberBridge.AxeCarpentryToolMode)next;
-                    _axeManualSectorOffset = 0;
-                    miningCtrl.LastFeedbackText = $"{GetAxeModeTitle(_axeCarpentryMode)}  (Elle Kip | [V] Çarktan ✨ Otomatik Aç | [R] 45° Yön)";
-                    break;
-                }
-                case RadialWheelContext.PlankCarpentry:
-                    _plankCarpentryMode = _plankCarpentryMode switch
-                    {
-                        0 => 2,
-                        2 => 3,
-                        _ => 0
-                    };
-                    break;
-                case RadialWheelContext.RealLogOrientation:
-                    _logVerticalMode = !_logVerticalMode;
-                    break;
-                case RadialWheelContext.SawhorseRecipes:
-                {
-                    int curIdx = interiorCtrl.GetSawhorseSelectedRecipeNear(playerTr.position, 4.2f);
-                    interiorCtrl.SetSawhorseRecipeNear(playerTr.position, curIdx + (shiftHeld ? -1 : 1), out string msg, 4.2f);
-                    miningCtrl.LastFeedbackText = msg;
-                    break;
-                }
-            }
-        }
-
-        private void ApplyRadialSelection(
-            RadialWheelContext ctx,
-            int idx,
-            Stage1MatterCrystalAndMiningController miningCtrl,
-            Stage1TimberInteriorController interiorCtrl,
-            Transform playerTr,
-            Stage1TimberBlueprintPlannerController? blueprintPlanner)
-        {
-            switch (ctx)
-            {
-                case RadialWheelContext.BlueprintDraw:
-                    if (blueprintPlanner != null)
-                    {
-                        BlueprintDrawTool tool = idx switch
-                        {
-                            0 => BlueprintDrawTool.WallLine,
-                            1 => BlueprintDrawTool.RectangleRoom,
-                            2 => BlueprintDrawTool.GableRoofArea,
-                            3 => BlueprintDrawTool.DoorOrWindowCut,
-                            4 => BlueprintDrawTool.DoorOrWindowCut,
-                            _ => BlueprintDrawTool.SingleSupportPost
-                        };
-                        blueprintPlanner.OpenDrawingWithTool(tool, -1, windowCut: idx == 4, miningCtrl);
-                    }
-                    break;
-                case RadialWheelContext.AxeCarpentry:
-                    if (idx == 0)
-                    {
-                        _axeAutoAssistEnabled = true;
-                        miningCtrl.LastFeedbackText = "✨ AKILLI OTOMATİK BALTA AÇIK — Nişan aldığın yere göre kesim/oluk/zıvana/budama kendiliğinden seçilir!";
-                    }
-                    else
-                    {
-                        _axeAutoAssistEnabled = false;
-                        _axeCarpentryMode = (Stage1RigidTimberBridge.AxeCarpentryToolMode)Mathf.Clamp(idx - 1, 0, 3);
-                        _axeManualSectorOffset = 0;
-                        miningCtrl.LastFeedbackText = $"{GetAxeModeTitle(_axeCarpentryMode)} (Elle Kip)";
-                    }
-                    break;
-                case RadialWheelContext.PlankCarpentry:
-                    _plankCarpentryMode = idx switch
-                    {
-                        1 => 2,
-                        2 => 3,
-                        _ => 0
-                    };
-                    break;
-                case RadialWheelContext.RealLogOrientation:
-                    _logVerticalMode = idx == 0;
-                    break;
-                case RadialWheelContext.SawhorseRecipes:
-                    if (idx >= 0 && idx < s_SawhorseRecipeMap.Length)
-                    {
-                        interiorCtrl.SetSawhorseRecipeNear(playerTr.position, s_SawhorseRecipeMap[idx], out string msg, 4.2f);
-                        miningCtrl.LastFeedbackText = msg;
-                    }
-                    break;
-            }
-        }
-
-        private void CloseRadialWheel(bool restoreLock)
-        {
-            IsRadialWheelOpen = false;
-            _ignorePlaceUntilFrame = Time.frameCount + 3;
-            RadialSuppressCombatUntilFrame = Time.frameCount + 3;
-            if (restoreLock)
-            {
-                Cursor.lockState = CursorLockMode.Locked;
-                Cursor.visible = false;
-            }
-        }
-
-        public void DrawRadialWheelOnGui(float screenW, float screenH)
-        {
-            if (!IsRadialWheelOpen || _radialContext == RadialWheelContext.None) return;
-
-            GUIContent[] items = GetRadialContents(_radialContext);
-            int n = items.Length;
-            if (n <= 0) return;
-
-            if (_radialCenterStyle == null)
-            {
-                _radialCenterStyle = new GUIStyle(GUI.skin.box)
-                {
-                    alignment = TextAnchor.MiddleCenter,
-                    fontSize = 12,
-                    fontStyle = FontStyle.Bold,
-                    normal = { textColor = new Color(0.98f, 0.90f, 0.68f, 1f) }
-                };
-                _radialBtnStyle = new GUIStyle(GUI.skin.box)
-                {
-                    alignment = TextAnchor.MiddleCenter,
-                    fontSize = 12,
-                    fontStyle = FontStyle.Bold,
-                    wordWrap = true,
-                    normal = { textColor = Color.white }
-                };
-                _radialBtnActiveStyle = new GUIStyle(_radialBtnStyle)
-                {
-                    normal = { textColor = new Color(0.24f, 1.0f, 0.52f, 1f) }
-                };
-            }
-
-            float cx = screenW * 0.5f;
-            float cy = screenH * 0.5f;
-            float radius = n >= 5 ? 168f : 142f;
-            const float cardW = 148f;
-            const float cardH = 44f;
-
-            GUI.Box(new Rect(cx - 72f, cy - 22f, 144f, 44f), "⭕ KİP ÇARKI [V]\nBırak = Seç", _radialCenterStyle);
-
-            for (int i = 0; i < n; i++)
-            {
-                float theta = -Mathf.PI * 0.5f + (i * (Mathf.PI * 2f) / n);
-                float bx = cx + Mathf.Cos(theta) * radius - cardW * 0.5f;
-                float by = cy + Mathf.Sin(theta) * radius - cardH * 0.5f;
-                bool isSel = i == _hoveredRadialIndex;
-                Color prevBg = GUI.backgroundColor;
-                GUI.backgroundColor = isSel ? new Color(0.16f, 0.52f, 0.28f, 0.96f) : new Color(0.12f, 0.10f, 0.08f, 0.88f);
-                GUI.Box(new Rect(bx, by, cardW, cardH), items[i], isSel ? _radialBtnActiveStyle! : _radialBtnStyle!);
-                GUI.backgroundColor = prevBg;
-            }
-        }
 
         public void Dispose()
         {
@@ -930,7 +542,6 @@ namespace Stratocraft.Character
             UnityEngine.Camera? cam,
             Transform playerTr,
             WorldLooseBuildSystem looseBuildSystem,
-            Stage1MindBuildingController mindCtrl,
             out string feedback)
         {
             feedback = string.Empty;
@@ -991,7 +602,6 @@ namespace Stratocraft.Character
                 MatchedCount = slots.Length
             };
 
-            mindCtrl.TriggerFinishingTouchAnimation(1.6f);
             feedback = $"🛠️ Tüm yuvalar doğru dizildi ({slots.Length}/{slots.Length})! Elleriyle {GetKindLabel(kind)} monte ediliyor...";
             return true;
         }
@@ -1036,11 +646,14 @@ namespace Stratocraft.Character
             int matchCnt = _assembly.MatchedCount;
             _assembly = default;
 
-            // Yerdeki fiziksel parcalari (dal/teker/lif/tas/kil) GERCEKTEN tuketip yok et!
-            if (matched != null && matchCnt > 0)
+            if (matched == null || matchCnt <= 0)
             {
-                looseBuildSystem.ConsumeAndDestroyLooseParts(new ReadOnlySpan<int>(matched, 0, matchCnt));
+                completedFeedback = "⚠️ Fiziksel malzeme kümesi doğrulanamadı; montaj iptal edildi!";
+                return false;
             }
+
+            // Yerdeki fiziksel parcalari (dal/teker/lif/tas/kil) GERCEKTEN tuketip yok et!
+            looseBuildSystem.ConsumeAndDestroyLooseParts(new ReadOnlySpan<int>(matched, 0, matchCnt));
 
             // Varsa gorsel kilavuz planini kaldir
             if (bpIdx >= 0 && bpIdx < _pinnedBlueprints.Count)
@@ -1049,49 +662,28 @@ namespace Stratocraft.Character
                 _pinnedBlueprints.RemoveAt(bpIdx);
             }
 
-            // Gercek fiziksel nesneyi kur (malzemeler zaten yerden dogrulanip tuketildigi icin isCreative: true ile kurar)
+            bool allowPlacement = holsterCtrl.IsCreativeMode;
             switch (kind)
             {
                 case TimberBuildPreviewKind.LogArchCart:
                     logCartCtrl.SpawnLogArchCart(pos, yaw, sharedVoxelMat, worldChunks, out completedFeedback);
                     break;
                 case TimberBuildPreviewKind.WoodScaffolding:
-                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.WoodScaffolding, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback);
+                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.WoodScaffolding, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback);
                     break;
                 case TimberBuildPreviewKind.ParbuckleRamp2To1:
-                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.ParbuckleRamp2To1, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback);
+                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.ParbuckleRamp2To1, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback);
                     break;
                 case TimberBuildPreviewKind.GinPoleHoist:
-                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.GinPoleHoist, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback);
+                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.GinPoleHoist, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback);
                     break;
                 case TimberBuildPreviewKind.SawhorseBench:
-                    interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.SawhorseBench, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
-                    break;
-                case TimberBuildPreviewKind.StoneFireplace:
-                    interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.StoneFireplaceWithChimney, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
-                    break;
-                case TimberBuildPreviewKind.WoodBed:
-                    interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.WoodBed, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
-                    break;
-                case TimberBuildPreviewKind.HingedDoor:
-                    interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.HingedDoor, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
-                    break;
-                case TimberBuildPreviewKind.WindowShutter:
-                    interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.WindowShutter, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
-                    break;
-                case TimberBuildPreviewKind.StorageChest:
-                    interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.StorageChest, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
-                    break;
-                case TimberBuildPreviewKind.TableAndBench:
-                    interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.TableAndBench, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
-                    break;
-                case TimberBuildPreviewKind.WallTorchSconce:
-                    interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.WallTorchSconce, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
+                    interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.SawhorseBench, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
                     break;
                 default:
                     if (TryMapPreviewToFixtureKind(kind, out InteriorFixtureKind extraFx))
                     {
-                        interiorCtrl.TryPlaceInteriorFixture(extraFx, pos, yaw, isCreativeMode: true, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
+                        interiorCtrl.TryPlaceInteriorFixture(extraFx, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
                     }
                     break;
             }
@@ -3378,7 +2970,6 @@ namespace Stratocraft.Character
                     collapseBridge.TryCutFallenTreeLogAtExactLength(cam.transform.position, cam.transform.forward, 4.25f, SavedCarpentryCutLengthM, out string exactCutMsg))
                 {
                     _ignorePlaceUntilFrame = Time.frameCount + 3;
-                    RadialSuppressCombatUntilFrame = Time.frameCount + 3;
                     miningCtrl.LastFeedbackText = exactCutMsg;
                     return true;
                 }

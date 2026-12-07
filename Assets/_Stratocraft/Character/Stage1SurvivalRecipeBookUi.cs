@@ -1,6 +1,8 @@
 #nullable enable
 using System;
+using Stratocraft.Core.Modding;
 using Stratocraft.Inventory.Systems;
+using Stratocraft.Physics.RigidTimber;
 
 #if UNITY_5_3_OR_NEWER
 using UnityEngine;
@@ -25,6 +27,12 @@ namespace Stratocraft.Character
         public int SelectedTabIndex { get; private set; }
         public int ActiveTabIndex => SelectedTabIndex;
         public int CurrentSpreadIndex { get; private set; }
+        public ModRegistry? ActiveModRegistry { get; set; }
+
+        public int GetRegisteredModRecipeCount()
+        {
+            return (ActiveModRegistry ?? ModRegistry.Shared).RecipeCount;
+        }
 
         public void SelectHubTab(int hubTabIndex)
         {
@@ -873,14 +881,14 @@ namespace Stratocraft.Character
                 }
             }
 
-            SRecipeBtn(0, 0, "🪵 Kalas Biç/Yar (3 Kademeli)", "İlkel Kama(2×) | El Testeresi(4×) | Yel Değirmenli Hızar(6×)");
-            SRecipeBtn(1, 1, "🚪 Kapı & 🪟 Pencere & 🪜 Merdiven", "Tarif seç veya Bıçkıda [Shift+E] ile 20 tarif arası gez");
-            SRecipeBtn(2, 10, "🥣 Harç Teknesi Kiti (İç Sıva İçin)", "1 Odun + 3 Kalas + 2 Dal + 1 Lif -> [E] Duvara Kil Sıva vur");
-            SRecipeBtn(3, 11, "🪵 Odun Rafı & 🍲 Ocak Kazanı Kiti", "Şömine yanı odunu kurutur, taze eti dumansız tütsüler");
-            SRecipeBtn(4, 13, "🛢️ Yağmur Fıçısı & 🕳️ Kiler Kapağı", "Çatı oluğundan su biriktirir ve serin yeraltı kileri açar");
-            SRecipeBtn(5, 14, "🏺 Kiler Rafı & 🪝 Alet Askısı Kiti", "Duvara alet/silah asma ve toprak küp depolama rafı");
+            SRecipeBtn(0, 0, "🪵 Kalas Biç/Yar (3 Kademeli)", "ModRegistry: İlkel Kama(2×) | El Testeresi(4×) | Yel Değirmenli Hızar(6×)");
+            SRecipeBtn(1, 1, "🚪 Kapı & 🪟 Pencere & 🪜 Merdiven", "Çivi/Kavela + Çekiç/Balta gerekir (Bıçkıda [Shift+E] 20 tarif)");
+            SRecipeBtn(2, 10, "🥣 Harç Teknesi Kiti (İç Sıva İçin)", "1 Odun + 3 Kalas + 2 Dal + 1 Lif + 4 Çivi/Kavela -> Kil Sıva");
+            SRecipeBtn(3, 11, "🪵 Odun Rafı & 🍲 Ocak Kazanı Kiti", "Çivi/Kavela ile sabitle: odun kurutur, eti dumansız tütsüler");
+            SRecipeBtn(4, 13, "🛢️ Yağmur Fıçısı & 🕳️ Kiler Kapağı", "4 Çivi/Kavela ile çemberle; yağmur biriktirir & kiler açar");
+            SRecipeBtn(5, 14, "🏺 Kiler Rafı & 🪝 Alet Askısı Kiti", "Duvara çivili alet/silah askısı ve toprak küp depolama rafı");
             SRecipeBtn(6, 15, "🧶 Hasır Halı & 🪔 Yağ Kandili Kiti", "Isı konforu artırıcı post halı + temiz iç mekan kandili");
-            SRecipeBtn(7, 19, "⚙️ Yel Değirmenli Mekanik Hızar Kiti", "2 Odun + 6 Kalas + 4 Dal + 4 Lif (20 tarif [Shift+E])");
+            SRecipeBtn(7, 19, "⚙️ Yel Değirmenli Mekanik Hızar Kiti", "2 Odun + 6 Kalas + 4 Dal + 4 Lif + 8 Çivi/Kavela ([Shift+E])");
         }
 
         private void DrawPageCards(

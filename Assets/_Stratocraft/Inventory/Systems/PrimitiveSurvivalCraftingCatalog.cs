@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Modding;
 using Stratocraft.Core.Structures;
 
 namespace Stratocraft.Inventory.Systems
@@ -269,38 +270,6 @@ namespace Stratocraft.Inventory.Systems
             DisplayName = displayName;
             IngredientsSummary = ingredientsSummary;
             ProcessNotes = processNotes;
-        }
-    }
-
-    /// <summary>
-    /// DOK5 §3.6 — Zanaat atolyesi / firinin bina ici kurulum ve 1.20 m yangin mesafesi kurali.
-    /// </summary>
-    public readonly struct WorkshopIndoorPlacementRule
-    {
-        public readonly CraftStationKind Station;
-        public readonly bool AllowedIndoors;
-        public readonly bool RequiresNonCombustibleFloor;
-        public readonly bool RequiresChimneyOrVentWhenEnclosed;
-        public readonly float MinCombustibleWallClearanceMeters;
-        public readonly bool ZeroClearanceWithStoneFireback;
-        public readonly string Summary;
-
-        public WorkshopIndoorPlacementRule(
-            CraftStationKind station,
-            bool allowedIndoors,
-            bool requiresNonCombustibleFloor,
-            bool requiresChimneyOrVentWhenEnclosed,
-            float minCombustibleWallClearanceMeters,
-            bool zeroClearanceWithStoneFireback,
-            string summary)
-        {
-            Station = station;
-            AllowedIndoors = allowedIndoors;
-            RequiresNonCombustibleFloor = requiresNonCombustibleFloor;
-            RequiresChimneyOrVentWhenEnclosed = requiresChimneyOrVentWhenEnclosed;
-            MinCombustibleWallClearanceMeters = minCombustibleWallClearanceMeters;
-            ZeroClearanceWithStoneFireback = zeroClearanceWithStoneFireback;
-            Summary = summary;
         }
     }
 
@@ -1316,101 +1285,6 @@ namespace Stratocraft.Inventory.Systems
                 processNotes: "Çelik kolon ve kiriş bulonlarını Snug-Tight ön montajdan Tam Tork rijit kilide geçirir.")
         };
 
-        /// <summary>
-        /// DOK5 §3.6: Mevcut ve yeni tüm zanaat atölyelerinin bina içi yerleşim &amp; 1.20 m yangın güvenliği kuralları.
-        /// </summary>
-        private static readonly WorkshopIndoorPlacementRule[] CachedWorkshopIndoorRules =
-        {
-            new(
-                CraftStationKind.Campfire,
-                allowedIndoors: true,
-                requiresNonCombustibleFloor: true,
-                requiresChimneyOrVentWhenEnclosed: true,
-                minCombustibleWallClearanceMeters: CombustibleFireClearanceMeters,
-                zeroClearanceWithStoneFireback: true,
-                summary: "Bina içinde yalnızca taş/toprak altlıkta ve üstte baca/menfez varken yakılabilir (ahşap duvara >= 1.20 m veya taş şömine)."),
-            new(
-                CraftStationKind.CharcoalPit,
-                allowedIndoors: false,
-                requiresNonCombustibleFloor: true,
-                requiresChimneyOrVentWhenEnclosed: true,
-                minCombustibleWallClearanceMeters: 2.00f,
-                zeroClearanceWithStoneFireback: false,
-                summary: "Kapalı odada kesinlikle kurulamaz — 28 sn yoğun piroliz dumanı nedeniyle açık alan veya yanları açık sundurma şarttır."),
-            new(
-                CraftStationKind.BloomeryFurnace,
-                allowedIndoors: true,
-                requiresNonCombustibleFloor: true,
-                requiresChimneyOrVentWhenEnclosed: true,
-                minCombustibleWallClearanceMeters: CombustibleFireClearanceMeters,
-                zeroClearanceWithStoneFireback: true,
-                summary: "1250 °C demirci atölyesi: taş/kaya zemin + taş/tuğla baca + ahşap duvardan >= 1.20 m (taş yangın duvarı varsa 0 m)."),
-            new(
-                CraftStationKind.LimeAndBrickKiln,
-                allowedIndoors: true,
-                requiresNonCombustibleFloor: true,
-                requiresChimneyOrVentWhenEnclosed: true,
-                minCombustibleWallClearanceMeters: CombustibleFireClearanceMeters,
-                zeroClearanceWithStoneFireback: true,
-                summary: "900-950 °C Kireç/Tuğla Fırını: taş/kaya zemin + baca + ahşaptan >= 1.20 m (taş yangın duvarıyla 0 m); sönmemiş kireci yağmurdan korur."),
-            new(
-                CraftStationKind.GlassPotFurnace,
-                allowedIndoors: true,
-                requiresNonCombustibleFloor: true,
-                requiresChimneyOrVentWhenEnclosed: true,
-                minCombustibleWallClearanceMeters: CombustibleFireClearanceMeters,
-                zeroClearanceWithStoneFireback: true,
-                summary: "1150 °C Cam Ergitme Ocağı: taş/kaya zemin + baca + ahşaptan >= 1.20 m (taş yangın duvarıyla 0 m) + hava girişi."),
-            new(
-                CraftStationKind.AnvilForge,
-                allowedIndoors: true,
-                requiresNonCombustibleFloor: false,
-                requiresChimneyOrVentWhenEnclosed: false,
-                minCombustibleWallClearanceMeters: 0.0f,
-                zeroClearanceWithStoneFireback: true,
-                summary: "Kapalı atölyede taş zemin veya destekli kalın döşemede kurulur; sıcak sünger demir %25 yavaş soğur."),
-            new(
-                CraftStationKind.SawhorseBench,
-                allowedIndoors: true,
-                requiresNonCombustibleFloor: false,
-                requiresChimneyOrVentWhenEnclosed: false,
-                minCombustibleWallClearanceMeters: 0.0f,
-                zeroClearanceWithStoneFireback: true,
-                summary: "Duman/yangın riski yok; kapalı atölyede yağmur/soğuk cezası olmadan kereste biçimi sağlar."),
-            new(
-                CraftStationKind.MasonsChiselTable,
-                allowedIndoors: true,
-                requiresNonCombustibleFloor: false,
-                requiresChimneyOrVentWhenEnclosed: false,
-                minCombustibleWallClearanceMeters: 0.0f,
-                zeroClearanceWithStoneFireback: true,
-                summary: "Duman/yangın riski yok; kapalı atölyede kesme taş ve mermer yontma için idealdir."),
-            new(
-                CraftStationKind.MortarSlakingTrough,
-                allowedIndoors: true,
-                requiresNonCombustibleFloor: false,
-                requiresChimneyOrVentWhenEnclosed: false,
-                minCombustibleWallClearanceMeters: 0.0f,
-                zeroClearanceWithStoneFireback: true,
-                summary: "Yalnızca 6 sn su buharı çıkarır (CO riski yok); sundurma altında harç kurumadan korunur."),
-            new(
-                CraftStationKind.Windmill,
-                allowedIndoors: false,
-                requiresNonCombustibleFloor: false,
-                requiresChimneyOrVentWhenEnclosed: false,
-                minCombustibleWallClearanceMeters: 0.0f,
-                zeroClearanceWithStoneFireback: false,
-                summary: "Kapalı bina içine kurulamaz; açık sırt veya Ekol 3 taş değirmen kulesi tepesine (14 m iz mesafesiyle) kurulur."),
-            new(
-                CraftStationKind.SteelRebarBench,
-                allowedIndoors: true,
-                requiresNonCombustibleFloor: true,
-                requiresChimneyOrVentWhenEnclosed: false,
-                minCombustibleWallClearanceMeters: 0.0f,
-                zeroClearanceWithStoneFireback: true,
-                summary: "Çelik Hadde & Donatı Tezgâhı: Taş/beton zemin üzerinde ağır çelik kolon, rebar ve trapez sac işler.")
-        };
-
         public static ReadOnlySpan<ClothMatCraftMatch> WeatherInstrumentAndRodRecipes => CachedWeatherAndRodRecipes;
 
         public static ReadOnlySpan<ClothMatCraftMatch> WinterGarmentAndWindmillRecipes => CachedWinterAndWindmillRecipes;
@@ -1424,8 +1298,19 @@ namespace Stratocraft.Inventory.Systems
         /// <summary>DOK5 Kireç zinciri (240s/600s) ve fırın/tezgâh tabanlı işleme tarifleri.</summary>
         public static ReadOnlySpan<BuildingProcessRecipe> BuildingProcessRecipes => CachedBuildingProcessRecipes;
 
-        /// <summary>DOK5 §3.6 atölye bina içi kurulum &amp; 1.20 m yangın güvenliği kural tablosu.</summary>
-        public static ReadOnlySpan<WorkshopIndoorPlacementRule> WorkshopIndoorRules => CachedWorkshopIndoorRules;
+        /// <summary>
+        /// ModRegistry uzerindeki istasyon tariflerini (cloth_mat, sawhorse, mortar_trough, bloomery, campfire)
+        /// 0-GC olarak sorgular.
+        /// </summary>
+        public static int CopyModRegistryStationRecipes(
+            string stationTag,
+            Span<CompiledRecipeRecord> destination,
+            ModRegistry? registry = null)
+        {
+            ModRegistry reg = registry ?? ModRegistry.Shared;
+            uint tagHash = ModContentId.ComputeFnv1a32(string.IsNullOrWhiteSpace(stationTag) ? "cloth_mat" : stationTag.Trim().ToLowerInvariant());
+            return reg.CopyRecipesByStation(tagHash, destination);
+        }
 
         public static bool IsWeatherInstrumentOrLightningRod(PrimitiveCraftOutputId outputId) =>
             outputId >= PrimitiveCraftOutputId.WeatherBarometer && outputId <= PrimitiveCraftOutputId.MetalLightningRod;
@@ -1529,72 +1414,6 @@ namespace Stratocraft.Inventory.Systems
             }
             recipe = default;
             return false;
-        }
-
-        public static bool TryGetWorkshopIndoorRule(CraftStationKind station, out WorkshopIndoorPlacementRule rule)
-        {
-            for (int i = 0; i < CachedWorkshopIndoorRules.Length; i++)
-            {
-                if (CachedWorkshopIndoorRules[i].Station == station)
-                {
-                    rule = CachedWorkshopIndoorRules[i];
-                    return true;
-                }
-            }
-            rule = default;
-            return false;
-        }
-
-        /// <summary>
-        /// DOK5 §3.6 &amp; DOK4 §4.4: Bir zanaat istasyonunun kapalı oda / bina içi yerleşim uygunluğunu
-        /// zemin tipi, baca/havalandırma ve 1.20 m yanıcı duvar mesafesi üzerinden denetler (0 B GC).
-        /// </summary>
-        public static bool EvaluateWorkshopIndoorPlacement(
-            CraftStationKind station,
-            bool isEnclosedInterior,
-            bool isOnNonCombustibleFloor,
-            bool hasChimneyOrVent,
-            float distanceToCombustibleWallMeters,
-            bool hasStoneFirebackOrCollar,
-            out string denialReason)
-        {
-            denialReason = string.Empty;
-            if (!TryGetWorkshopIndoorRule(station, out WorkshopIndoorPlacementRule rule))
-            {
-                return true;
-            }
-
-            if (isEnclosedInterior && !rule.AllowedIndoors)
-            {
-                denialReason = station == CraftStationKind.CharcoalPit
-                    ? "Kömür Ocağı kapalı odada yakılamaz — açık hava veya yanları açık sundurma gerekir."
-                    : "Yel Değirmeni kapalı bina içine kurulamaz — açık sırt veya değirmen kulesi tepesi gerekir.";
-                return false;
-            }
-
-            if (rule.RequiresNonCombustibleFloor && !isOnNonCombustibleFloor)
-            {
-                denialReason = "Yüksek ısılı ocak/fırın doğrudan ahşap döşemeye kurulamaz — taş veya toprak altlık şarttır.";
-                return false;
-            }
-
-            if (isEnclosedInterior && rule.RequiresChimneyOrVentWhenEnclosed && !hasChimneyOrVent)
-            {
-                denialReason = "Kapalı odada duman ve CO riski: Üstte taş/tuğla baca veya açık çatı menfezi zorunludur.";
-                return false;
-            }
-
-            if (rule.MinCombustibleWallClearanceMeters > 0.0f)
-            {
-                bool exemptByFireback = rule.ZeroClearanceWithStoneFireback && hasStoneFirebackOrCollar;
-                if (!exemptByFireback && distanceToCombustibleWallMeters < rule.MinCombustibleWallClearanceMeters)
-                {
-                    denialReason = "Yangın güvenliği: Yanıcı ahşap duvardan en az 1.20 m mesafe bırakın veya taş yangın duvarı/yaka ekleyin.";
-                    return false;
-                }
-            }
-
-            return true;
         }
 
         public static bool TryResolveBuildingMaterialId(PrimitiveCraftOutputId outputId, out byte materialId)

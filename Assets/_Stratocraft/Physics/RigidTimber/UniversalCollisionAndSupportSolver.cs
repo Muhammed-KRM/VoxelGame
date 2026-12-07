@@ -787,12 +787,19 @@ namespace Stratocraft.Physics.RigidTimber
                 targetObb.HalfExtents + new Vector3(skin, skin, skin));
 
             // 1) Mevcut yapi parcalari uzerindeki destekler (StaticAnchored / RestingUnfastened / StaticLooseEntity)
+            float targetLooseR = expandedTarget.HalfExtents.X + expandedTarget.HalfExtents.Y + expandedTarget.HalfExtents.Z;
             for (int j = 0; j < existingPieces.Length; j++)
             {
                 if (j == ignorePieceIndex) continue;
                 ref readonly RigidStructurePiece other = ref existingPieces[j];
                 if (targetPieceId != 0u && other.PieceId == targetPieceId) continue;
                 if (other.State == RigidTimberState.DynamicActive) continue;
+
+                float otherLooseR = MathF.Max(
+                    other.LengthM * 0.5f + other.DiameterM * 0.5f,
+                    other.HalfExtents.X + other.HalfExtents.Y + other.HalfExtents.Z);
+                float maxDist = targetLooseR + otherLooseR;
+                if ((other.Position - expandedTarget.Center).LengthSquared() > maxDist * maxDist) continue;
 
                 if (IsBoxShape(in other))
                 {

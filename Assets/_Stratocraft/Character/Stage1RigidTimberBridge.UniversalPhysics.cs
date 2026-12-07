@@ -13,10 +13,152 @@ namespace Stratocraft.Character
 {
     public sealed partial class Stage1RigidTimberBridge
     {
+        private struct PendingFasteningSession
+        {
+            public bool Active;
+            public int PieceIdx;
+            public int PinCount;
+            public int LockedPinCount;
+            public float ElapsedSec;
+            public bool TouchesAnchored;
+            public bool TouchesVoxel;
+            public Vector3 LeftHandAnchorWorld;
+            public int BondIdx0, BondIdx1, BondIdx2, BondIdx3;
+            public Transform? PinTr0, PinTr1, PinTr2, PinTr3;
+            public Vector3 PinHead0, PinHead1, PinHead2, PinHead3;
+            public Vector3 PinNormal0, PinNormal1, PinNormal2, PinNormal3;
+
+            public int GetBondIdx(int i) => i switch { 0 => BondIdx0, 1 => BondIdx1, 2 => BondIdx2, _ => BondIdx3 };
+            public void SetBondIdx(int i, int v)
+            {
+                switch (i) { case 0: BondIdx0 = v; break; case 1: BondIdx1 = v; break; case 2: BondIdx2 = v; break; default: BondIdx3 = v; break; }
+            }
+            public Transform? GetPinTr(int i) => i switch { 0 => PinTr0, 1 => PinTr1, 2 => PinTr2, _ => PinTr3 };
+            public void SetPinTr(int i, Transform? v)
+            {
+                switch (i) { case 0: PinTr0 = v; break; case 1: PinTr1 = v; break; case 2: PinTr2 = v; break; default: PinTr3 = v; break; }
+            }
+            public Vector3 GetPinHead(int i) => i switch { 0 => PinHead0, 1 => PinHead1, 2 => PinHead2, _ => PinHead3 };
+            public void SetPinHead(int i, Vector3 v)
+            {
+                switch (i) { case 0: PinHead0 = v; break; case 1: PinHead1 = v; break; case 2: PinHead2 = v; break; default: PinHead3 = v; break; }
+            }
+            public Vector3 GetPinNormal(int i) => i switch { 0 => PinNormal0, 1 => PinNormal1, 2 => PinNormal2, _ => PinNormal3 };
+            public void SetPinNormal(int i, Vector3 v)
+            {
+                switch (i) { case 0: PinNormal0 = v; break; case 1: PinNormal1 = v; break; case 2: PinNormal2 = v; break; default: PinNormal3 = v; break; }
+            }
+        }
+
+        private PendingFasteningSession _pendingFastening;
         private readonly DualHandFasteningTarget[] _lastFasteningTargets = new DualHandFasteningTarget[WorldTargetDualHandIkSequencer.MaxQueuedContacts];
         private ContactManifold4 _lastPreviewValidPins;
-        private bool _useUniversalPlacementPipeline = true;
         public Stage1TimberInteriorController? InteriorControllerRef { get; set; }
+        public WorldTargetDualHandIkSequencer? ActiveIkSequencerRef { get; set; }
+        public Transform? PlayerTransformRef { get; set; }
+
+        public bool HasPendingFastening => _pendingFastening.Active;
+        public int PendingFasteningPieceIdx => _pendingFastening.Active ? _pendingFastening.PieceIdx : -1;
+        public int PendingFasteningLockedPins => _pendingFastening.LockedPinCount;
+
+        public int StructureDirtyGeneration { get; private set; }
+        public RigidStructurePiece[] RawPiecesBuffer => _pieces;
+        public byte[] RawPieceRemovedFlags => _pieceRemoved;
+        public CornerBond4Interface[] RawBondsBuffer => _bonds;
+        public int ActiveBondCount => _bondCount;
+
+        private void MarkStructureDirty()
+        {
+            unchecked { StructureDirtyGeneration++; }
+        }
+
+        public bool IsPieceStaticSupportAlive(int pieceIdx)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0) return false;
+            RigidTimberState st = _pieces[pieceIdx].State;
+            return st == RigidTimberState.StaticAnchored || st == RigidTimberState.PendingFastening;
+        }
+
+        public StructuralBondLoadRole ClassifyStructuralBondLoadRole(
+            int idxA,
+            int idxB,
+            SysVec3 contactWorldPos,
+            SysVec3 contactNormalWorld)
+        {
+            if ((uint)idxA >= (uint)_pieceCount || (uint)idxB >= (uint)_pieceCount)
+                return StructuralBondLoadRole.LoadBearingVerticalOrSeat;
+
+            ref readonly RigidStructurePiece pA = ref _pieces[idxA];
+            ref readonly RigidStructurePiece pB = ref _pieces[idxB];
+            bool aIsPlank = pA.Kind == RigidTimberPieceKind.Plank || pA.Kind == RigidTimberPieceKind.RoofSheathing;
+            bool bIsPlank = pB.Kind == RigidTimberPieceKind.Plank || pB.Kind == RigidTimberPieceKind.RoofSheathing;
+
+            // Direk/Kiris/Mertek/Mahya/Duvar kutugu eklemleri varsayilan yuk tasiyicidir
+            if (!aIsPlank && !bIsPlank)
+                return StructuralBondLoadRole.LoadBearingVerticalOrSeat;
+
+            // Kalas <-> Kalas yanal/ust uste dikis civileri ASLA zeminden destek tasiyamaz!
+            if (aIsPlank && bIsPlank)
+                return StructuralBondLoadRole.LateralStitchOnly;
+
+            int plankIdx = aIsPlank ? idxA : idxB;
+            int supportIdx = aIsPlank ? idxB : idxA;
+            ref readonly RigidStructurePiece plank = ref _pieces[plankIdx];
+            ref readonly RigidStructurePiece support = ref _pieces[supportIdx];
+
+            Quaternion plankRot = ToUnityQuat(plank.Rotation);
+            Vector3 plankPos = ToUnityVec3(plank.Position);
+            Vector3 plankBroadUp = plankRot * Vector3.up;
+            Vector3 cw = ToUnityVec3(contactWorldPos);
+            Vector3 cn = ToUnityVec3(contactNormalWorld);
+
+            // Yatay veya egimli doseme/cati kaplama kalasi (|plankBroadUp.y| >= 0.45f)
+            if (Mathf.Abs(plankBroadUp.y) >= 0.45f)
+            {
+                bool normalIsVerticalOrSlopeSeat = cn.sqrMagnitude > 1e-4f
+                    ? Mathf.Abs(cn.y) >= 0.45f
+                    : true;
+                if (!normalIsVerticalOrSlopeSeat)
+                    return StructuralBondLoadRole.LateralStitchOnly;
+
+                // Yandaki duvar kutugu (ayni kotta kalas kenarina degen Log) alt oturma destegi degildir!
+                if (support.Kind == RigidTimberPieceKind.Log && support.Position.Y > plank.Position.Y - 0.08f)
+                    return StructuralBondLoadRole.LateralStitchOnly;
+
+                bool isStructuralFrameSupport =
+                    support.Kind == RigidTimberPieceKind.Beam ||
+                    support.Kind == RigidTimberPieceKind.TieBeam ||
+                    support.Kind == RigidTimberPieceKind.RidgeBeam ||
+                    support.Kind == RigidTimberPieceKind.Rafter ||
+                    support.Kind == RigidTimberPieceKind.Post ||
+                    (support.Kind == RigidTimberPieceKind.Log && support.Position.Y <= plank.Position.Y - 0.08f);
+
+                if (!isStructuralFrameSupport)
+                    return StructuralBondLoadRole.LateralStitchOnly;
+
+                Vector3 loc = Quaternion.Inverse(plankRot) * (cw - plankPos);
+                Vector3 he = _pieceHalfExtents[plankIdx];
+                // Yan kenar disina (> halfExtent + 0.05m) atilan yanal dikis degil, genis alt oturma yuzeyi olmali
+                if (Mathf.Abs(loc.x) <= he.x + 0.08f && Mathf.Abs(loc.z) <= he.z + 0.08f)
+                    return StructuralBondLoadRole.LoadBearingVerticalOrSeat;
+
+                return StructuralBondLoadRole.LateralStitchOnly;
+            }
+
+            // Dik (duvar bolmesi / alin tahtasi) kalas: genis yuzeyiyle Post/Beam/Rafter/RidgeBeam dikmesine oturuyorsa tasiyici
+            bool frameTarget =
+                support.Kind == RigidTimberPieceKind.Post ||
+                support.Kind == RigidTimberPieceKind.Beam ||
+                support.Kind == RigidTimberPieceKind.Rafter ||
+                support.Kind == RigidTimberPieceKind.RidgeBeam ||
+                support.Kind == RigidTimberPieceKind.TieBeam;
+            if (frameTarget)
+            {
+                if (cn.sqrMagnitude <= 1e-4f || Mathf.Abs(Vector3.Dot(cn.normalized, plankBroadUp)) >= 0.45f)
+                    return StructuralBondLoadRole.LoadBearingVerticalOrSeat;
+            }
+            return StructuralBondLoadRole.LateralStitchOnly;
+        }
 
         public int LastFasteningContactCount { get; private set; }
         public FastenerKind LastFasteningUsedKind { get; private set; }
@@ -81,9 +223,29 @@ namespace Stratocraft.Character
             float maxPen = 0f;
             float queryRadius = innerHalf.magnitude + 0.15f;
 
-            for (int i = 0; i < _pieceCount; i++)
+            int satCandCount = -1;
+            if (SpatialIndex.IndexedPieceCount > 0)
             {
-                if (i == ignorePieceIdx || i == secondaryIgnoreIdx || _pieceRemoved[i] != 0) continue;
+                Vector3 tAx = rot * Vector3.right;
+                Vector3 tAy = rot * Vector3.up;
+                Vector3 tAz = rot * Vector3.forward;
+                float qEx = Mathf.Abs(tAx.x) * innerHalf.x + Mathf.Abs(tAy.x) * innerHalf.y + Mathf.Abs(tAz.x) * innerHalf.z + 0.25f;
+                float qEz = Mathf.Abs(tAx.z) * innerHalf.x + Mathf.Abs(tAy.z) * innerHalf.y + Mathf.Abs(tAz.z) * innerHalf.z + 0.25f;
+                satCandCount = SpatialIndex.QueryAabbXZ(
+                    center.x - qEx,
+                    center.z - qEz,
+                    center.x + qEx,
+                    center.z + qEz,
+                    _spatialQueryIndicesScratch,
+                    _spatialVisitStampScratch,
+                    ref _spatialVisitStampCounter);
+            }
+
+            int satLimit = satCandCount >= 0 ? satCandCount : _pieceCount;
+            for (int q = 0; q < satLimit; q++)
+            {
+                int i = satCandCount >= 0 ? _spatialQueryIndicesScratch[q] : q;
+                if ((uint)i >= (uint)_pieceCount || i == ignorePieceIdx || i == secondaryIgnoreIdx || _pieceRemoved[i] != 0) continue;
                 ref readonly RigidStructurePiece other = ref _pieces[i];
                 if (ignoreDynamicPieces && other.State == RigidTimberState.DynamicActive) continue;
                 if (ignoreFlatDecksAndRoof &&
@@ -961,6 +1123,35 @@ namespace Stratocraft.Character
             }
         }
 
+        private static byte ResolveFastenerPrimaryMaterialId(FastenerKind fastener) => fastener switch
+        {
+            FastenerKind.WroughtIronNail => MaterialIdCatalog.Steel,
+            FastenerKind.PlantFiberLashing => MaterialIdCatalog.StrawChinkingBundle,
+            FastenerKind.WetMortar => MaterialIdCatalog.LimeWashPlaster,
+            _ => MaterialIdCatalog.OakWood
+        };
+
+        private void RecordFastenerPinOnPiece(
+            int pieceIdx,
+            Vector3 worldHeadPos,
+            Vector3 worldNormal,
+            FastenerKind fastener,
+            bool sunk)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0) return;
+            Vector3 pPos = ToUnityVec3(_pieces[pieceIdx].Position);
+            Quaternion invRot = Quaternion.Inverse(ToUnityQuat(_pieces[pieceIdx].Rotation));
+            Vector3 nrm = worldNormal.sqrMagnitude > 1e-4f ? worldNormal.normalized : Vector3.up;
+            _pieceFastenerPins[pieceIdx].Add(new PieceFastenerPinRecord
+            {
+                LocalHeadPos = invRot * (worldHeadPos - pPos),
+                LocalNormal = invRot * nrm,
+                FastenerKindByte = (byte)fastener,
+                MaterialId = ResolveFastenerPrimaryMaterialId(fastener),
+                SunkFlag = (byte)(sunk ? 1 : 0)
+            });
+        }
+
         private GameObject SpawnSingleFastenerPinVisual(
             GameObject parentGo,
             Vector3 worldPos,
@@ -974,33 +1165,7 @@ namespace Stratocraft.Character
             pinGo.transform.SetParent(parentGo.transform, worldPositionStays: true);
 
             _joineryHardwareScratch.Clear();
-            byte mat = fastener switch
-            {
-                FastenerKind.WroughtIronNail => MaterialIdCatalog.Steel,
-                FastenerKind.PlantFiberLashing => MaterialIdCatalog.StrawChinkingBundle,
-                FastenerKind.WetMortar => MaterialIdCatalog.LimeWashPlaster,
-                _ => MaterialIdCatalog.OakWood
-            };
-
-            if (fastener == FastenerKind.WetMortar)
-            {
-                EmitBox(_joineryHardwareScratch, new Vector3(-0.045f, -0.012f, -0.045f), new Vector3(0.045f, 0.010f, 0.045f), mat);
-            }
-            else if (fastener == FastenerKind.PlantFiberLashing)
-            {
-                EmitBox(_joineryHardwareScratch, new Vector3(-0.055f, -0.014f, -0.018f), new Vector3(0.055f, 0.014f, 0.018f), mat);
-                EmitBox(_joineryHardwareScratch, new Vector3(-0.018f, -0.014f, -0.055f), new Vector3(0.018f, 0.014f, 0.055f), mat);
-            }
-            else if (fastener == FastenerKind.WroughtIronNail)
-            {
-                EmitBox(_joineryHardwareScratch, new Vector3(-0.005f, -0.040f, -0.005f), new Vector3(0.005f, 0.004f, 0.005f), mat);
-                EmitBox(_joineryHardwareScratch, new Vector3(-0.014f, 0.004f, -0.014f), new Vector3(0.014f, 0.011f, 0.014f), MaterialIdCatalog.IronOre);
-            }
-            else
-            {
-                // Mese Kavela / Tas Dubel
-                EmitBox(_joineryHardwareScratch, new Vector3(-0.009f, -0.040f, -0.009f), new Vector3(0.009f, 0.012f, 0.009f), mat);
-            }
+            EmitFastenerPinPinLocalTriangles(fastener, ResolveFastenerPrimaryMaterialId(fastener), _joineryHardwareScratch);
 
             Mesh mesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_joineryHardwareScratch, $"FastenerPin_{fastener}");
             pinGo.AddComponent<MeshFilter>().sharedMesh = mesh;
@@ -1413,6 +1578,7 @@ namespace Stratocraft.Character
                     _pieces[pIdx].LinearVelocity = ToSysVec3(Vector3.down * 0.45f + ToUnityVec3(stab.DownhillDirectionWorld) * 0.65f);
                     _pieces[pIdx].AngularVelocity = ToSysVec3(ToUnityVec3(stab.TorqueDirectionWorld) * 1.15f);
                     _hasDynamicPieces = true;
+                    SyncPieceVisualLifecycle(pIdx, sharedVoxelMat);
                     LastPlacementSlidOrTipped = true;
                     statusHint = "⚠️ Sabitlemeden bırakıldı -> Fizik gereği kayıp/devrilip düştü! (Sabitlemek için [Sol Tık Basılı + F])";
                 }
@@ -1420,6 +1586,7 @@ namespace Stratocraft.Character
                 {
                     _pieces[pIdx].State = RigidTimberState.RestingUnfastened;
                     _pieces[pIdx].InvMass = 0f;
+                    SyncPieceVisualLifecycle(pIdx, sharedVoxelMat);
                     statusHint = freezePhysics
                         ? "❄️ [Shift+F4] Fizik Donduruldu — Sabitsiz yerleştirildi (çivisiz)."
                         : "🪵 Çivisiz yerleştirildi (Dengedeki serbest parça — altı boşalırsa düşer | [Sol Tık Basılı + F] Sabitle).";
@@ -1444,28 +1611,29 @@ namespace Stratocraft.Character
                 return false;
             }
 
+            // Onceki tamamlanmamis olmayan (sirali devam eden) PendingFastening varsa temizce kilitle
+            if (_pendingFastening.Active)
+            {
+                CompleteActivePendingFasteningImmediate(worldChunks);
+            }
+
             int reqPins = Mathf.Clamp(validPinCount, 1, WorldTargetDualHandIkSequencer.MaxQueuedContacts);
             int placedIdx = AddBoxPieceInternal(targetKind, TimberWoodSpecies.Pine, previewSize, ToSysVec3(previewPos), ToSysQuat(previewRot), islandId, matId, sharedVoxelMat);
             _pieces[placedIdx].MassKg = pieceMassKg;
             LastConsumedPlankSpanLengthM = boardLen;
 
-            // Sadece havada yuzmeyen gercek toprak/voksel veya StaticAnchored destege civi cakildiginda ankrajli olur!
             bool touchesVoxel = false;
             for (int c = 0; c < reqPins; c++)
             {
                 if (touchContacts.Get(c).SupportIndex < 0) touchesVoxel = true;
             }
-            if (touchesAnchoredPiece || touchesVoxel)
-            {
-                _pieces[placedIdx].State = RigidTimberState.StaticAnchored;
-                _pieces[placedIdx].InvMass = 0f;
-            }
-            else
-            {
-                _pieces[placedIdx].State = RigidTimberState.DynamicActive;
-                _pieces[placedIdx].InvMass = 1.0f / Mathf.Max(1.0f, pieceMassKg);
-                _hasDynamicPieces = true;
-            }
+
+            // Wave 3B / SPEC 2.3: [F] sirali IK cakim basladiginda parca gecici olarak sol el destegiyle
+            // PendingFastening (InvMass = 0, gecici yercekimi muafiyeti) durumunda tutulur; her cekic darbesinde
+            // civi pini gomulup ilgili bond kilitlenir. Erken iptalde eksik civili parca duser!
+            _pieces[placedIdx].State = RigidTimberState.PendingFastening;
+            _pieces[placedIdx].InvMass = 0f;
+            SyncPieceVisualLifecycle(placedIdx, sharedVoxelMat);
 
             GameObject? plankVisual = _pieceVisuals[placedIdx];
             LastFasteningContactCount = reqPins;
@@ -1474,12 +1642,33 @@ namespace Stratocraft.Character
             LastFasteningLeftHandPos = previewPos + (previewRot * Vector3.right) * 0.02f;
             LastFasteningLeftHandNormal = surfaceNormal;
 
+            _pendingFastening = new PendingFasteningSession
+            {
+                Active = true,
+                PieceIdx = placedIdx,
+                PinCount = reqPins,
+                LockedPinCount = 0,
+                ElapsedSec = 0f,
+                TouchesAnchored = touchesAnchoredPiece,
+                TouchesVoxel = touchesVoxel,
+                LeftHandAnchorWorld = LastFasteningLeftHandPos,
+                BondIdx0 = -1,
+                BondIdx1 = -1,
+                BondIdx2 = -1,
+                BondIdx3 = -1
+            };
+
             for (int c = 0; c < reqPins; c++)
             {
                 SupportContactPoint pt = touchContacts.Get(c);
+                int createdBondIdx = -1;
                 if (pt.SupportIndex >= 0 && pt.SupportIndex < _pieceCount && _pieceRemoved[pt.SupportIndex] == 0)
                 {
-                    AddBondInternal(pt.SupportIndex, placedIdx, fastEval.ResultJoineryKind, 0.20f, pt.WorldPos);
+                    StructuralBondLoadRole role = ClassifyStructuralBondLoadRole(pt.SupportIndex, placedIdx, pt.WorldPos, pt.Normal);
+                    createdBondIdx = AddBondInternalWithRole(pt.SupportIndex, placedIdx, fastEval.ResultJoineryKind, 0.20f, pt.WorldPos, pt.Normal, role);
+                    // Cekic darbesi inene kadar bond kilitlenmemistir!
+                    _bonds[createdBondIdx].IsActive = 0;
+                    _bonds[createdBondIdx].CornerBrokenMask = 0x0F;
                 }
 
                 Vector3 wPos = ToUnityVec3(pt.WorldPos);
@@ -1487,9 +1676,18 @@ namespace Stratocraft.Character
                 if (wNrm.sqrMagnitude < 1e-4f) wNrm = Vector3.up;
                 wNrm.Normalize();
 
+                if (fastEval.NeedsVisibleHardware)
+                {
+                    RecordFastenerPinOnPiece(placedIdx, wPos, wNrm, fastEval.ChosenFastener, sunk: false);
+                }
                 GameObject? pinGo = plankVisual != null && fastEval.NeedsVisibleHardware
                     ? SpawnSingleFastenerPinVisual(plankVisual, wPos, wNrm, fastEval.ChosenFastener, sharedVoxelMat)
                     : null;
+
+                _pendingFastening.SetBondIdx(c, createdBondIdx);
+                _pendingFastening.SetPinTr(c, pinGo != null ? pinGo.transform : null);
+                _pendingFastening.SetPinHead(c, wPos);
+                _pendingFastening.SetPinNormal(c, wNrm);
 
                 _lastFasteningTargets[c] = new DualHandFasteningTarget
                 {
@@ -1501,10 +1699,430 @@ namespace Stratocraft.Character
                 };
             }
 
+            MarkStructureDirty();
+            statusHint = $"🔨 Sıralı Çakım Başladı ({reqPins}× {GetFastenerDisplayNameTr(fastEval.ChosenFastener)}) — Sol el tutuyor ([ESC]/[Q] Erken İptal)!";
+            return true;
+        }
+
+        public void StepPendingFastening(float dt, Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            if (!_pendingFastening.Active) return;
+
+            int pIdx = _pendingFastening.PieceIdx;
+            if ((uint)pIdx >= (uint)_pieceCount || _pieceRemoved[pIdx] != 0 || _pieces[pIdx].State != RigidTimberState.PendingFastening)
+            {
+                _pendingFastening.Active = false;
+                return;
+            }
+
+            bool cancelByKey = Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.Q);
+            bool cancelByDistance = PlayerTransformRef != null &&
+                (PlayerTransformRef.position + Vector3.up * 1.25f - _pendingFastening.LeftHandAnchorWorld).sqrMagnitude > (3.10f * 3.10f);
+            bool cancelByExternalSequencer = ActiveIkSequencerRef != null &&
+                !ActiveIkSequencerRef.IsActive &&
+                _pendingFastening.ElapsedSec > 0.08f &&
+                _pendingFastening.LockedPinCount < _pendingFastening.PinCount;
+
+            if (cancelByKey || cancelByDistance || cancelByExternalSequencer)
+            {
+                if (ActiveIkSequencerRef != null && ActiveIkSequencerRef.IsActive)
+                {
+                    ActiveIkSequencerRef.Cancel();
+                }
+                CancelActivePendingFastening(worldChunks);
+                return;
+            }
+
+            _pendingFastening.ElapsedSec += Mathf.Clamp(dt, 0f, 0.10f);
+            const float drawLeadSec = 0.08f;
+            const float perPinCycleSec = 0.18f;
+            bool externalIkActive = ActiveIkSequencerRef != null && ActiveIkSequencerRef.IsActive;
+
+            for (int c = _pendingFastening.LockedPinCount; c < _pendingFastening.PinCount; c++)
+            {
+                Transform? pinTr = _pendingFastening.GetPinTr(c);
+                Vector3 headPos = _pendingFastening.GetPinHead(c);
+                Vector3 nrm = _pendingFastening.GetPinNormal(c);
+                int bIdx = _pendingFastening.GetBondIdx(c);
+
+                float pinStartT = drawLeadSec + c * perPinCycleSec;
+                float pinProgress01 = Mathf.Clamp01((_pendingFastening.ElapsedSec - pinStartT) / perPinCycleSec);
+
+                if (!externalIkActive && pinTr != null)
+                {
+                    float remain = (1f - pinProgress01) * WorldTargetDualHandIkSequencer.DefaultInitialProtrusionMeters;
+                    pinTr.position = headPos + nrm * Mathf.Max(0f, remain);
+                }
+
+                bool sunkByIk = externalIkActive && pinTr != null &&
+                    (pinTr.position - headPos).sqrMagnitude <= (0.0035f * 0.0035f);
+                bool finishedByTimer = !externalIkActive && pinProgress01 >= 1.0f;
+                bool ikMovedPastTarget = externalIkActive && ActiveIkSequencerRef!.CurrentTargetIndex > c;
+
+                if (bIdx >= 0 && bIdx < _bondCount && pinProgress01 >= 0.34f && !(sunkByIk || finishedByTimer || ikMovedPastTarget))
+                {
+                    // Kismi darbe: ilk 1-2 kose pimi tutunmaya baslar
+                    _bonds[bIdx].IsActive = 1;
+                    _bonds[bIdx].CornerBrokenMask = pinProgress01 >= 0.67f ? (byte)0x0C : (byte)0x0E;
+                }
+
+                if (sunkByIk || finishedByTimer || ikMovedPastTarget)
+                {
+                    if (pinTr != null) pinTr.position = headPos;
+                    _pieceFastenerPins[pIdx].SetSunk(c, 1);
+                    if (bIdx >= 0 && bIdx < _bondCount)
+                    {
+                        _bonds[bIdx].IsActive = 1;
+                        _bonds[bIdx].CornerBrokenMask = 0;
+                    }
+                    _pendingFastening.LockedPinCount = c + 1;
+                    MarkStructureDirty();
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (_pendingFastening.LockedPinCount >= _pendingFastening.PinCount)
+            {
+                FinalizeCompletedPendingFastening(worldChunks);
+            }
+        }
+
+        public void CancelActivePendingFastening(Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            if (!_pendingFastening.Active) return;
+            int pIdx = _pendingFastening.PieceIdx;
+            int locked = _pendingFastening.LockedPinCount;
+            int total = _pendingFastening.PinCount;
+            _pendingFastening.Active = false;
+
+            // Henuz cakilmamis civilerin gorsellerini kaldir ve bond'larini kapali birak
+            for (int c = locked; c < total; c++)
+            {
+                Transform? pinTr = _pendingFastening.GetPinTr(c);
+                if (pinTr != null)
+                {
+                    pinTr.gameObject.SetActive(false);
+                    DestroyUnityObjectSafe(pinTr.gameObject);
+                }
+                int bIdx = _pendingFastening.GetBondIdx(c);
+                if (bIdx >= 0 && bIdx < _bondCount)
+                {
+                    _bonds[bIdx].IsActive = 0;
+                    _bonds[bIdx].CornerBrokenMask = 0x0F;
+                }
+            }
+
+            if ((uint)pIdx < (uint)_pieceCount && _pieceRemoved[pIdx] == 0)
+            {
+                _pieceFastenerPins[pIdx].Truncate(locked);
+                if (locked <= 0)
+                {
+                    TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), _pieces[pIdx].PieceId);
+                    _pieces[pIdx].State = RigidTimberState.DynamicActive;
+                    _pieces[pIdx].InvMass = 1.0f / Mathf.Max(1.0f, _pieces[pIdx].MassKg);
+                    _hasDynamicPieces = true;
+                }
+                else
+                {
+                    // Kismi civi cakildiysa StaticAnchored adayina cevirip derhal denge testine sok:
+                    // Tek uca cakilmis veya konsol acikligi < 0.35m olan eksik civili kalas aninda DynamicActive duser!
+                    _pieces[pIdx].State = RigidTimberState.StaticAnchored;
+                    _pieces[pIdx].InvMass = 0f;
+                }
+                MarkIslandDirty(_pieces[pIdx].IslandId);
+            }
+            else
+            {
+                _needsStaticReeval = true;
+            }
+
+            MarkStructureDirty();
+            ReevaluateStaticEquilibrium(worldChunks);
+            if ((uint)pIdx < (uint)_pieceCount && _pieceRemoved[pIdx] == 0)
+            {
+                SyncPieceVisualLifecycle(pIdx);
+            }
+        }
+
+        public void CompleteActivePendingFasteningImmediate(Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            if (!_pendingFastening.Active) return;
+            int pIdx = _pendingFastening.PieceIdx;
+            for (int c = 0; c < _pendingFastening.PinCount; c++)
+            {
+                Transform? pinTr = _pendingFastening.GetPinTr(c);
+                if (pinTr != null) pinTr.position = _pendingFastening.GetPinHead(c);
+                if ((uint)pIdx < (uint)_pieceCount && _pieceRemoved[pIdx] == 0)
+                {
+                    _pieceFastenerPins[pIdx].SetSunk(c, 1);
+                }
+                int bIdx = _pendingFastening.GetBondIdx(c);
+                if (bIdx >= 0 && bIdx < _bondCount)
+                {
+                    _bonds[bIdx].IsActive = 1;
+                    _bonds[bIdx].CornerBrokenMask = 0;
+                }
+            }
+            _pendingFastening.LockedPinCount = _pendingFastening.PinCount;
+            FinalizeCompletedPendingFastening(worldChunks);
+        }
+
+        private void FinalizeCompletedPendingFastening(Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            int pIdx = _pendingFastening.PieceIdx;
+            bool anchored = _pendingFastening.TouchesAnchored || _pendingFastening.TouchesVoxel;
+            _pendingFastening.Active = false;
+
+            if ((uint)pIdx < (uint)_pieceCount && _pieceRemoved[pIdx] == 0)
+            {
+                if (anchored)
+                {
+                    _pieces[pIdx].State = RigidTimberState.StaticAnchored;
+                    _pieces[pIdx].InvMass = 0f;
+                }
+                else
+                {
+                    _pieces[pIdx].State = RigidTimberState.DynamicActive;
+                    _pieces[pIdx].InvMass = 1.0f / Mathf.Max(1.0f, _pieces[pIdx].MassKg);
+                    _hasDynamicPieces = true;
+                }
+                MarkIslandDirty(_pieces[pIdx].IslandId);
+            }
+            else
+            {
+                _needsStaticReeval = true;
+            }
+
+            MarkStructureDirty();
+            ReevaluateStaticEquilibrium(worldChunks);
+            if ((uint)pIdx < (uint)_pieceCount && _pieceRemoved[pIdx] == 0)
+            {
+                SyncPieceVisualLifecycle(pIdx);
+            }
+        }
+
+        private void AttachFlushIronNailVisualOnPiece(int pieceIdx, Vector3 nailHeadWorld, Vector3 surfaceNormalWorld, Material? sharedVoxelMat)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0) return;
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            Vector3 nrm = surfaceNormalWorld.sqrMagnitude > 1e-4f ? surfaceNormalWorld.normalized : Vector3.up;
+            RecordFastenerPinOnPiece(pieceIdx, nailHeadWorld, nrm, FastenerKind.WroughtIronNail, sunk: true);
+            GameObject? parentGo = _pieceVisuals[pieceIdx];
+            if (parentGo == null)
+            {
+                MarkBakedPieceMutatedInPlace(pieceIdx);
+                return;
+            }
+            GameObject pinGo = SpawnSingleFastenerPinVisual(parentGo, nailHeadWorld, nrm, FastenerKind.WroughtIronNail, sharedVoxelMat);
+            pinGo.transform.position = nailHeadWorld;
+        }
+
+        // === PUBLIC BUILDER & OPTIONAL PLANK PREVIEW CONFIRM HELPERS (Wave 3B / 4A / 4B) ===
+
+        public int AllocateStructureIslandId() => _nextIslandId++;
+
+        public int SpawnAnchoredCylinderPiece(
+            RigidTimberPieceKind kind,
+            TimberWoodSpecies species,
+            float lengthM,
+            float diameterM,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            int islandId,
+            byte materialId,
+            Material? sharedVoxelMat,
+            float postEmbedDepthM = 0f,
+            bool hasStoneCollar = false)
+        {
+            int isl = islandId > 0 ? islandId : _nextIslandId++;
+            int idx = AddCylinderPieceInternal(kind, species, lengthM, diameterM, ToSysVec3(worldPos), ToSysQuat(worldRot), isl, materialId, sharedVoxelMat);
+            if (kind == RigidTimberPieceKind.Post && postEmbedDepthM > 0.05f)
+            {
+                SoilEmbedProfile prof = SoilEmbedmentEvaluator.SampleAndBuildProfile(
+                    in _pieces[idx], _soilSampler, compactionFactor: 0.92f, hasStoneCollar: hasStoneCollar);
+                if (prof.EmbedDepthM < postEmbedDepthM)
+                {
+                    prof.PieceId = _pieces[idx].PieceId;
+                    prof.EmbedDepthM = postEmbedDepthM;
+                    prof.DirDepthPosX = postEmbedDepthM;
+                    prof.DirDepthNegX = postEmbedDepthM;
+                    prof.DirDepthPosZ = postEmbedDepthM;
+                    prof.DirDepthNegZ = postEmbedDepthM;
+                    prof.DirSoilMatPosX = MaterialIdCatalog.Cobblestone;
+                    prof.DirSoilMatNegX = MaterialIdCatalog.Cobblestone;
+                    prof.DirSoilMatPosZ = MaterialIdCatalog.Cobblestone;
+                    prof.DirSoilMatNegZ = MaterialIdCatalog.Cobblestone;
+                    prof.CompactionFactor = 0.92f;
+                    prof.HasStoneCollar = (byte)(hasStoneCollar ? 1 : 0);
+                    SoilEmbedmentEvaluator.EvaluatePostStability(
+                        ref _pieces[idx], ref prof, topLoadKg: 0f, lateralForceWorldN: SysVec3.Zero,
+                        lateralHeightAboveGroundM: MathF.Max(1.0f, lengthM - postEmbedDepthM),
+                        topLoadEccentricityXZ: System.Numerics.Vector2.Zero, currentTick: _simTick);
+                }
+                _soilProfiles[idx] = prof;
+            }
+            return idx;
+        }
+
+        public int SpawnAnchoredBoxPiece(
+            RigidTimberPieceKind kind,
+            TimberWoodSpecies species,
+            Vector3 fullSize,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            int islandId,
+            byte materialId,
+            Material? sharedVoxelMat,
+            int visibleNailPairs = 0)
+        {
+            int isl = islandId > 0 ? islandId : _nextIslandId++;
+            int idx = AddBoxPieceInternal(kind, species, fullSize, ToSysVec3(worldPos), ToSysQuat(worldRot), isl, materialId, sharedVoxelMat);
+            if (visibleNailPairs > 0)
+            {
+                Vector3 upN = worldRot * Vector3.up;
+                Vector3 rAx = worldRot * Vector3.right;
+                Vector3 fAx = worldRot * Vector3.forward;
+                float hx = fullSize.x * 0.32f;
+                float hy = fullSize.y * 0.5f;
+                float hz = Mathf.Max(0.08f, fullSize.z * 0.5f - 0.14f);
+                int pairs = System.Math.Clamp(visibleNailPairs, 1, 2);
+                for (int p = 0; p < pairs; p++)
+                {
+                    float zSign = p == 0 ? -1f : 1f;
+                    Vector3 baseHead = worldPos + upN * hy + fAx * (zSign * hz);
+                    AttachFlushIronNailVisualOnPiece(idx, baseHead - rAx * hx, upN, sharedVoxelMat);
+                    AttachFlushIronNailVisualOnPiece(idx, baseHead + rAx * hx, upN, sharedVoxelMat);
+                }
+            }
+            return idx;
+        }
+
+        public void SpawnStructuralBond(
+            int pieceIdxA,
+            int pieceIdxB,
+            TimberJoineryKind joinery,
+            float contactDiameterM,
+            Vector3 worldContactPos,
+            StructuralBondLoadRole loadRole = StructuralBondLoadRole.LoadBearingVerticalOrSeat)
+        {
+            if ((uint)pieceIdxA >= (uint)_pieceCount || (uint)pieceIdxB >= (uint)_pieceCount) return;
+            if (_pieceRemoved[pieceIdxA] != 0 || _pieceRemoved[pieceIdxB] != 0) return;
+            AddBondInternalWithRole(pieceIdxA, pieceIdxB, joinery, contactDiameterM, ToSysVec3(worldContactPos), SysVec3.UnitY, loadRole);
+        }
+
+        public void RebuildIslandEquilibrium(Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            if (_dirtyIslandIds.Count == 0)
+            {
+                _reevalAllIslands = true;
+            }
             _needsStaticReeval = true;
             ReevaluateStaticEquilibrium(worldChunks);
-            statusHint = $"🔨 Sabitlendi: {reqPins}× {GetFastenerDisplayNameTr(fastEval.ChosenFastener)} çakıldı!";
-            return true;
+            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat);
+        }
+
+        /// <summary>
+        /// OptionalPlankGridPreviewSession [Enter] onayi sonrasi tekil 0.24x0.045x2.20m kalas/cati/saz yuvalarini
+        /// gercek LoadBearingVerticalOrSeat + LateralStitchOnly baglari ve 3B civi gorselleriyle kurar (0 B GC).
+        /// </summary>
+        public int ApplyConfirmedPlankGridSlots(
+            OptionalPlankPreviewKind kind,
+            ReadOnlySpan<OptionalPlankGhostSlot> slots,
+            Material? sharedVoxelMat,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            if (slots.Length == 0) return 0;
+            _soilSampler.WorldChunks = worldChunks;
+
+            RigidTimberPieceKind pieceKind = kind == OptionalPlankPreviewKind.RoofSheathing
+                ? RigidTimberPieceKind.RoofSheathing
+                : RigidTimberPieceKind.Plank;
+            byte matId = kind switch
+            {
+                OptionalPlankPreviewKind.RoofSheathing => MaterialIdCatalog.TimberShingleRoof,
+                OptionalPlankPreviewKind.ThatchBundle => MaterialIdCatalog.ThatchTile,
+                _ => MaterialIdCatalog.WoodPlank
+            };
+            TimberJoineryKind joinery = kind == OptionalPlankPreviewKind.ThatchBundle
+                ? TimberJoineryKind.RopeLashed
+                : TimberJoineryKind.IronNailed;
+            FastenerKind pinFastener = kind == OptionalPlankPreviewKind.ThatchBundle
+                ? FastenerKind.PlantFiberLashing
+                : FastenerKind.WroughtIronNail;
+
+            int spawned = 0;
+            int defaultIsland = _nextIslandId++;
+
+            for (int s = 0; s < slots.Length; s++)
+            {
+                ref readonly OptionalPlankGhostSlot slot = ref slots[s];
+                Vector3 pos = ToUnityVec3(slot.CenterWorld);
+                Quaternion rot = ToUnityQuat(slot.RotationWorld);
+                Vector3 size = ToUnityVec3(slot.SizeMeters);
+
+                int contactsCount = CollectPlankAllContactsAndSubstrates(
+                    pos, rot, size * 0.5f, pos + (rot * Vector3.up) * 0.5f,
+                    out _, out ContactManifold4 contacts, out _);
+
+                int isl = defaultIsland;
+                for (int c = 0; c < contactsCount; c++)
+                {
+                    int sup = contacts.Get(c).SupportIndex;
+                    if (sup >= 0 && sup < _pieceCount && _pieceRemoved[sup] == 0 && _pieces[sup].IslandId > 0)
+                    {
+                        isl = _pieces[sup].IslandId;
+                        break;
+                    }
+                }
+
+                int pIdx = AddBoxPieceInternal(pieceKind, TimberWoodSpecies.Pine, size, slot.CenterWorld, slot.RotationWorld, isl, matId, sharedVoxelMat);
+                if (kind == OptionalPlankPreviewKind.ThatchBundle) _interiorRoleFlags[pIdx] |= 1;
+
+                int bondedSupports = 0;
+                GameObject? vis = _pieceVisuals[pIdx];
+                for (int c = 0; c < contactsCount; c++)
+                {
+                    SupportContactPoint pt = contacts.Get(c);
+                    if (pt.SupportIndex >= 0 && pt.SupportIndex < _pieceCount && _pieceRemoved[pt.SupportIndex] == 0)
+                    {
+                        StructuralBondLoadRole role = ClassifyStructuralBondLoadRole(pt.SupportIndex, pIdx, pt.WorldPos, pt.Normal);
+                        AddBondInternalWithRole(pt.SupportIndex, pIdx, joinery, 0.20f, pt.WorldPos, pt.Normal, role);
+                        if (role == StructuralBondLoadRole.LoadBearingVerticalOrSeat) bondedSupports++;
+                    }
+
+                    Vector3 wPos = ToUnityVec3(pt.WorldPos);
+                    Vector3 wNrm = ToUnityVec3(pt.Normal);
+                    if (wNrm.sqrMagnitude < 1e-4f) wNrm = rot * Vector3.up;
+                    else wNrm.Normalize();
+                    RecordFastenerPinOnPiece(pIdx, wPos, wNrm, pinFastener, sunk: true);
+                    if (vis != null)
+                    {
+                        GameObject pinGo = SpawnSingleFastenerPinVisual(vis, wPos, wNrm, pinFastener, sharedVoxelMat);
+                        pinGo.transform.position = wPos;
+                    }
+                    else
+                    {
+                        MarkBakedPieceMutatedInPlace(pIdx);
+                    }
+                }
+
+                if (bondedSupports == 0 && contactsCount == 0)
+                {
+                    _pieces[pIdx].State = RigidTimberState.RestingUnfastened;
+                    SyncPieceVisualLifecycle(pIdx, sharedVoxelMat);
+                }
+
+                MarkIslandDirty(isl);
+                spawned++;
+            }
+
+            MarkStructureDirty();
+            ReevaluateStaticEquilibrium(worldChunks);
+            FlushDirtyStaticTimberChunks(sharedVoxelMat);
+            return spawned;
         }
 
         private static string GetFastenerDisplayNameTr(FastenerKind k) => k switch
@@ -1561,6 +2179,8 @@ namespace Stratocraft.Character
             if (woken > 0)
             {
                 _hasDynamicPieces = true;
+                SyncAllPieceVisualLifecycles();
+                MarkStructureDirty();
             }
             return woken;
         }

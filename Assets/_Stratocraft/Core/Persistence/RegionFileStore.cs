@@ -241,7 +241,7 @@ namespace Stratocraft.Core.Persistence
         /// <inheritdoc />
         public int PruneAbandonedWildernessChunks(
             uint currentGameDay,
-            uint decayThresholdDays = StratocraftConstants.PristineChunkDecayGameDays)
+            uint decayThresholdDays = 14u)
         {
             int prunedCount = 0;
             var touchedRegions = new HashSet<(int Rx, int Rz)>();

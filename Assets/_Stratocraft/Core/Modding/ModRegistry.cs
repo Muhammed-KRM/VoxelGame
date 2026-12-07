@@ -72,6 +72,55 @@ namespace Stratocraft.Core.Modding
 
         private bool _isCompiled;
 
+        private static readonly object s_SharedLock = new object();
+        private static ModRegistry? s_Shared;
+
+        /// <summary>
+        /// Tekil varsayilan cekirdek ModRegistry ornegi (VanillaCoreCardsBootstrap yuklu ve derlenmis).
+        /// Sahne baslatilmadan once bile 0-GC katalog sorgulari icin guvenle kullanilabilir.
+        /// </summary>
+        public static ModRegistry Shared
+        {
+            get
+            {
+                ModRegistry? inst = s_Shared;
+                if (inst != null && inst._isCompiled)
+                    return inst;
+
+                lock (s_SharedLock)
+                {
+                    if (s_Shared == null)
+                    {
+                        var created = new ModRegistry();
+                        VanillaCoreCardsBootstrap.RegisterCoreCards(created);
+                        created.Compile();
+                        s_Shared = created;
+                    }
+                    else if (!s_Shared._isCompiled)
+                    {
+                        s_Shared.Compile();
+                    }
+                    return s_Shared;
+                }
+            }
+        }
+
+        public static void SetShared(ModRegistry registry)
+        {
+            if (registry == null)
+                throw new ArgumentNullException(nameof(registry));
+            if (!registry._isCompiled)
+                registry.Compile();
+            lock (s_SharedLock)
+            {
+                s_Shared = registry;
+            }
+        }
+
+        private string[] _compiledCanonicalIds = Array.Empty<string>();
+        private string[] _compiledDisplayNameKeys = Array.Empty<string>();
+        private string[] _compiledRecipeCanonicalIds = Array.Empty<string>();
+
         public bool IsCompiled => _isCompiled;
         public int ProductCount => _compiledProducts.Length;
         public int RecipeCount => _compiledRecipes.Length;
@@ -173,6 +222,55 @@ namespace Stratocraft.Core.Modding
 
             record = default;
             return false;
+        }
+
+        public bool TryGetProductByVanillaArchetype(byte archetypeId, out CompiledProductRecord record)
+        {
+            return TryGetByVanillaArchetype(archetypeId, out record);
+        }
+
+        public bool TryGetCanonicalId(ushort runtimeId, out string canonicalId)
+        {
+            if (runtimeId == 0 || runtimeId > _compiledCanonicalIds.Length)
+            {
+                canonicalId = string.Empty;
+                return false;
+            }
+            canonicalId = _compiledCanonicalIds[runtimeId - 1];
+            return true;
+        }
+
+        public bool TryGetDisplayNameKey(ushort runtimeId, out string displayNameKey)
+        {
+            if (runtimeId == 0 || runtimeId > _compiledDisplayNameKeys.Length)
+            {
+                displayNameKey = string.Empty;
+                return false;
+            }
+            displayNameKey = _compiledDisplayNameKeys[runtimeId - 1];
+            return true;
+        }
+
+        public bool TryGetRecipeCanonicalId(ushort recipeRuntimeId, out string canonicalId)
+        {
+            if (recipeRuntimeId == 0 || recipeRuntimeId > _compiledRecipeCanonicalIds.Length)
+            {
+                canonicalId = string.Empty;
+                return false;
+            }
+            canonicalId = _compiledRecipeCanonicalIds[recipeRuntimeId - 1];
+            return true;
+        }
+
+        public int CopyRecipesByStation(uint stationTagHash32, Span<CompiledRecipeRecord> destination)
+        {
+            int written = 0;
+            for (int i = 0; i < _compiledRecipes.Length && written < destination.Length; i++)
+            {
+                if (_compiledRecipes[i].StationTagHash32 == stationTagHash32)
+                    destination[written++] = _compiledRecipes[i];
+            }
+            return written;
         }
 
         public bool TryGetPrimitives(ushort runtimeId, out ReadOnlySpan<StudioPrimitivePart> primitives)
@@ -309,6 +407,8 @@ namespace Stratocraft.Core.Modding
             }
 
             _compiledProducts = new CompiledProductRecord[sortedCards.Count];
+            _compiledCanonicalIds = new string[sortedCards.Count];
+            _compiledDisplayNameKeys = new string[sortedCards.Count];
             _compiledColliders = totalColliders > 0 ? new CompoundColliderShape[totalColliders] : Array.Empty<CompoundColliderShape>();
             _compiledSockets = totalSockets > 0 ? new StudioBoneSocket[totalSockets] : Array.Empty<StudioBoneSocket>();
             _compiledPrimitives = totalPrimitives > 0 ? new StudioPrimitivePart[totalPrimitives] : Array.Empty<StudioPrimitivePart>();
@@ -416,6 +516,8 @@ namespace Stratocraft.Core.Modding
 
                 _runtimeIdByHash[card.ModContentId.ContentHash32] = runtimeId;
                 _runtimeIdByCanonical[card.ModContentId.CanonicalId] = runtimeId;
+                _compiledCanonicalIds[i] = card.ModContentId.CanonicalId;
+                _compiledDisplayNameKeys[i] = card.DisplayNameKey ?? string.Empty;
                 if (card.VanillaArchetypeId < 255)
                 {
                     _runtimeIdByVanillaArchetype[card.VanillaArchetypeId] = runtimeId;
@@ -443,6 +545,7 @@ namespace Stratocraft.Core.Modding
             }
 
             _compiledRecipes = new CompiledRecipeRecord[sortedRecipes.Count];
+            _compiledRecipeCanonicalIds = new string[sortedRecipes.Count];
             _compiledRecipeIngredients = totalInputs > 0 ? new RecipeIngredientSpec[totalInputs] : Array.Empty<RecipeIngredientSpec>();
             _recipeRuntimeIdByHash.Clear();
 
@@ -496,6 +599,7 @@ namespace Stratocraft.Core.Modding
                 };
 
                 _recipeRuntimeIdByHash[r.RecipeId.ContentHash32] = recipeRuntimeId;
+                _compiledRecipeCanonicalIds[i] = r.RecipeId.CanonicalId;
             }
         }
 
@@ -615,9 +719,25 @@ namespace Stratocraft.Core.Modding
                     },
                     new StudioBoneSocket
                     {
+                        Kind = StudioSocketKind.LeftHandGrip,
+                        SocketNameHash32 = ModContentId.ComputeFnv1a32("support_left"),
+                        LocalPosition = new Vector3(0f, 0f, 0.35f),
+                        LocalRotation = Quaternion.Identity,
+                        AxisDirection = Vector3.UnitZ
+                    },
+                    new StudioBoneSocket
+                    {
                         Kind = StudioSocketKind.NailOrPinAnchor,
                         SocketNameHash32 = ModContentId.ComputeFnv1a32("pin_end_a"),
                         LocalPosition = new Vector3(0f, 0.0225f, -0.95f),
+                        LocalRotation = Quaternion.Identity,
+                        AxisDirection = -Vector3.UnitY
+                    },
+                    new StudioBoneSocket
+                    {
+                        Kind = StudioSocketKind.NailOrPinAnchor,
+                        SocketNameHash32 = ModContentId.ComputeFnv1a32("pin_end_b"),
+                        LocalPosition = new Vector3(0f, 0.0225f, 0.95f),
                         LocalRotation = Quaternion.Identity,
                         AxisDirection = -Vector3.UnitY
                     }
@@ -670,7 +790,8 @@ namespace Stratocraft.Core.Modding
                         LocalRotation = Quaternion.Identity,
                         HalfExtentsOrRadius = new Vector3(0.275f, 0.09f, 0.425f)
                     }
-                }
+                },
+                Sockets = BuildStandardSockets(twoHanded: true, hasNailAnchors: true, isToolOrWeapon: false, new Vector3(0.55f, 0.18f, 0.85f))
             });
 
             // 3. stratocraft:oak_log
@@ -911,50 +1032,576 @@ namespace Stratocraft.Core.Modding
 
             registry.RegisterBlueprintRule(new BlueprintFulfillmentRule
             {
-                SlotRoleHash32 = ModPlanSlotRoles.RoofSheathing,
-                AcceptedTagMask = ModTagBits.RoofCovering,
+                SlotRoleHash32 = ModPlanSlotRoles.FloorPlank,
+                AcceptedTagMask = ModTagBits.FloorElement | ModTagBits.TimberPlank,
                 SpecificItemRuntimeId = 0u,
-                PositionToleranceM = 0.65f,
-                AngleToleranceDeg = 18.0f,
+                PositionToleranceM = 0.18f,
+                AngleToleranceDeg = 15.0f,
                 RequiresFastenedBond = 1
             });
 
-            // Cekirdek zanaat tarifleri
+            registry.RegisterBlueprintRule(new BlueprintFulfillmentRule
+            {
+                SlotRoleHash32 = ModPlanSlotRoles.RoofSheathing,
+                AcceptedTagMask = ModTagBits.RoofCovering,
+                SpecificItemRuntimeId = 0u,
+                PositionToleranceM = 0.18f,
+                AngleToleranceDeg = 15.0f,
+                RequiresFastenedBond = 1
+            });
+
+            RegisterStructuralPlankAndStationCards(registry);
+            RegisterInteriorFixtureCards(registry);
+            RegisterRemainingVanillaArchetypes(registry);
+            RegisterCoreRecipes(registry);
+        }
+
+        private static StudioBoneSocket[] BuildStandardSockets(
+            bool twoHanded,
+            bool hasNailAnchors,
+            bool isToolOrWeapon,
+            Vector3 boundsM)
+        {
+            float hz = System.Math.Max(0.05f, boundsM.Z * 0.42f);
+            float hy = boundsM.Y * 0.5f;
+            var list = new List<StudioBoneSocket>(4)
+            {
+                new StudioBoneSocket
+                {
+                    Kind = StudioSocketKind.RightHandGrip,
+                    SocketNameHash32 = ModContentId.ComputeFnv1a32("grip_right"),
+                    LocalPosition = new Vector3(0f, 0f, twoHanded ? -hz * 0.35f : 0f),
+                    LocalRotation = Quaternion.Identity,
+                    AxisDirection = Vector3.UnitZ
+                }
+            };
+
+            if (twoHanded)
+            {
+                list.Add(new StudioBoneSocket
+                {
+                    Kind = StudioSocketKind.LeftHandGrip,
+                    SocketNameHash32 = ModContentId.ComputeFnv1a32("support_left"),
+                    LocalPosition = new Vector3(0f, 0f, hz * 0.35f),
+                    LocalRotation = Quaternion.Identity,
+                    AxisDirection = Vector3.UnitZ
+                });
+            }
+
+            if (hasNailAnchors)
+            {
+                list.Add(new StudioBoneSocket
+                {
+                    Kind = StudioSocketKind.NailOrPinAnchor,
+                    SocketNameHash32 = ModContentId.ComputeFnv1a32("pin_end_a"),
+                    LocalPosition = new Vector3(0f, hy, -hz),
+                    LocalRotation = Quaternion.Identity,
+                    AxisDirection = -Vector3.UnitY
+                });
+                list.Add(new StudioBoneSocket
+                {
+                    Kind = StudioSocketKind.NailOrPinAnchor,
+                    SocketNameHash32 = ModContentId.ComputeFnv1a32("pin_end_b"),
+                    LocalPosition = new Vector3(0f, hy, hz),
+                    LocalRotation = Quaternion.Identity,
+                    AxisDirection = -Vector3.UnitY
+                });
+            }
+
+            if (isToolOrWeapon)
+            {
+                list.Add(new StudioBoneSocket
+                {
+                    Kind = boundsM.Y >= 0.55f ? StudioSocketKind.HolsterBack : StudioSocketKind.HolsterWaist,
+                    SocketNameHash32 = ModContentId.ComputeFnv1a32("holster_anchor"),
+                    LocalPosition = Vector3.Zero,
+                    LocalRotation = Quaternion.Identity,
+                    AxisDirection = Vector3.UnitY
+                });
+            }
+
+            return list.ToArray();
+        }
+
+        private static void RegisterStructuralPlankAndStationCards(ModRegistry registry)
+        {
+            Vector3 plankSize = new Vector3(0.24f, 0.045f, 2.20f);
+            registry.RegisterProduct(new PhysicalProductCard
+            {
+                ModContentId = ModContentId.Create("stratocraft", "floor_plank"),
+                Kind = ModContentKind.ItemOrBlock,
+                DisplayNameKey = "item.stratocraft.floor_plank",
+                Capabilities = ProductCapabilityFlags.Solid |
+                               ProductCapabilityFlags.PlaceableInWorld |
+                               ProductCapabilityFlags.Pickupable |
+                               ProductCapabilityFlags.Burnable |
+                               ProductCapabilityFlags.ObeysCoMTipping |
+                               ProductCapabilityFlags.ObeysSlopeSliding |
+                               ProductCapabilityFlags.BuildableInBlueprint |
+                               ProductCapabilityFlags.AllowsFastening,
+                TagMask = ModTagBits.TimberPlank | ModTagBits.StructuralWood | ModTagBits.FloorElement,
+                BoundsMeters = plankSize,
+                MassKg = 11.5f,
+                GravityScale = 1.0f,
+                BuoyancyRatio = 1.35f,
+                StaticFrictionMu = 0.65f,
+                DynamicFrictionMu = 0.50f,
+                Restitution = 0.08f,
+                Flammability = 0.75f,
+                MeltingPointC = 320f,
+                MaterialId = MaterialIdCatalog.WoodPlank,
+                MaxStackSize = 32,
+                SortOrder = 2,
+                IsBuildableInBlueprint = true,
+                BlueprintTargetTab = BlueprintTabTarget.PlanTab1,
+                BlueprintDrawMode = BlueprintDrawMode.ChainLine,
+                FulfillsPlanSlotRoleHashes = new[] { ModPlanSlotRoles.FloorPlank },
+                Colliders = new[]
+                {
+                    new CompoundColliderShape
+                    {
+                        Kind = CompoundColliderKind.OrientedBox,
+                        PhysicsMaterialId = MaterialIdCatalog.WoodPlank,
+                        LayerMaskFlags = 1,
+                        LocalCenter = Vector3.Zero,
+                        LocalRotation = Quaternion.Identity,
+                        HalfExtentsOrRadius = plankSize * 0.5f
+                    }
+                },
+                Sockets = BuildStandardSockets(twoHanded: true, hasNailAnchors: true, isToolOrWeapon: false, plankSize)
+            });
+
+            registry.RegisterProduct(new PhysicalProductCard
+            {
+                ModContentId = ModContentId.Create("stratocraft", "roof_sheathing"),
+                Kind = ModContentKind.ItemOrBlock,
+                DisplayNameKey = "item.stratocraft.roof_sheathing",
+                Capabilities = ProductCapabilityFlags.Solid |
+                               ProductCapabilityFlags.PlaceableInWorld |
+                               ProductCapabilityFlags.Pickupable |
+                               ProductCapabilityFlags.Burnable |
+                               ProductCapabilityFlags.ObeysCoMTipping |
+                               ProductCapabilityFlags.ObeysSlopeSliding |
+                               ProductCapabilityFlags.BuildableInBlueprint |
+                               ProductCapabilityFlags.AllowsFastening,
+                TagMask = ModTagBits.TimberPlank | ModTagBits.StructuralWood | ModTagBits.RoofCovering,
+                BoundsMeters = plankSize,
+                MassKg = 10.8f,
+                GravityScale = 1.0f,
+                BuoyancyRatio = 1.35f,
+                StaticFrictionMu = 0.65f,
+                DynamicFrictionMu = 0.50f,
+                Restitution = 0.08f,
+                Flammability = 0.75f,
+                MeltingPointC = 320f,
+                MaterialId = MaterialIdCatalog.WoodPlank,
+                MaxStackSize = 32,
+                SortOrder = 3,
+                IsBuildableInBlueprint = true,
+                BlueprintTargetTab = BlueprintTabTarget.PlanTab1,
+                BlueprintDrawMode = BlueprintDrawMode.ChainLine,
+                FulfillsPlanSlotRoleHashes = new[] { ModPlanSlotRoles.RoofSheathing },
+                Colliders = new[]
+                {
+                    new CompoundColliderShape
+                    {
+                        Kind = CompoundColliderKind.OrientedBox,
+                        PhysicsMaterialId = MaterialIdCatalog.WoodPlank,
+                        LayerMaskFlags = 1,
+                        LocalCenter = Vector3.Zero,
+                        LocalRotation = Quaternion.Identity,
+                        HalfExtentsOrRadius = plankSize * 0.5f
+                    }
+                },
+                Sockets = BuildStandardSockets(twoHanded: true, hasNailAnchors: true, isToolOrWeapon: false, plankSize)
+            });
+
+            // Cekirdek zanaat istasyon kartlari
+            (string path, byte matId, float massKg, Vector3 size)[] stations =
+            {
+                ("station_sawhorse_bench",   MaterialIdCatalog.OakWood,        28.0f, new Vector3(1.40f, 0.85f, 0.65f)),
+                ("station_mortar_trough",    MaterialIdCatalog.OakWood,        22.0f, new Vector3(1.10f, 0.52f, 0.65f)),
+                ("station_bloomery_furnace", MaterialIdCatalog.Stone,         240.0f, new Vector3(1.20f, 1.85f, 1.20f)),
+                ("station_campfire",         MaterialIdCatalog.Stone,          45.0f, new Vector3(1.10f, 0.35f, 1.10f)),
+                ("station_lime_brick_kiln",  MaterialIdCatalog.FiredClayBrick, 320.0f, new Vector3(1.60f, 1.90f, 1.60f))
+            };
+
+            for (int i = 0; i < stations.Length; i++)
+            {
+                var st = stations[i];
+                registry.RegisterProduct(new PhysicalProductCard
+                {
+                    ModContentId = ModContentId.Create("stratocraft", st.path),
+                    Kind = ModContentKind.StructureElement,
+                    DisplayNameKey = $"station.stratocraft.{st.path}",
+                    Capabilities = ProductCapabilityFlags.Solid |
+                                   ProductCapabilityFlags.PlaceableInWorld |
+                                   ProductCapabilityFlags.BuildableInBlueprint |
+                                   ProductCapabilityFlags.AllowsFastening,
+                    TagMask = st.matId == MaterialIdCatalog.OakWood ? ModTagBits.StructuralWood : ModTagBits.Stone,
+                    BoundsMeters = st.size,
+                    MassKg = st.massKg,
+                    GravityScale = 1.0f,
+                    StaticFrictionMu = 0.80f,
+                    DynamicFrictionMu = 0.65f,
+                    Restitution = 0.04f,
+                    MaterialId = st.matId,
+                    MaxStackSize = 1,
+                    SortOrder = 200 + i,
+                    IsBuildableInBlueprint = true,
+                    BlueprintTargetTab = BlueprintTabTarget.SiteTab2,
+                    BlueprintDrawMode = BlueprintDrawMode.SinglePoint,
+                    Colliders = new[]
+                    {
+                        new CompoundColliderShape
+                        {
+                            Kind = CompoundColliderKind.OrientedBox,
+                            PhysicsMaterialId = st.matId,
+                            LayerMaskFlags = 1,
+                            LocalCenter = Vector3.Zero,
+                            LocalRotation = Quaternion.Identity,
+                            HalfExtentsOrRadius = st.size * 0.5f
+                        }
+                    },
+                    Sockets = BuildStandardSockets(twoHanded: true, hasNailAnchors: true, isToolOrWeapon: false, st.size)
+                });
+            }
+        }
+
+        private static void RegisterInteriorFixtureCards(ModRegistry registry)
+        {
+            // 19 Ic Mekan Mobilya ve Tesisat Karti (TimberInteriorCraftKind 1..19 ile birebir)
+            (string path, byte matId, float massKg, Vector3 size, bool wallFastened)[] fixtures =
+            {
+                ("fixture_hinged_wood_door",       MaterialIdCatalog.WoodPlank,      26.0f, new Vector3(0.95f, 2.05f, 0.08f), true),
+                ("fixture_window_shutter",         MaterialIdCatalog.WoodPlank,       9.5f, new Vector3(0.92f, 0.92f, 0.06f), true),
+                ("fixture_bed_frame",              MaterialIdCatalog.WoodPlank,      42.0f, new Vector3(1.10f, 0.62f, 2.10f), false),
+                ("fixture_storage_chest",          MaterialIdCatalog.WoodPlank,      34.0f, new Vector3(1.05f, 0.65f, 0.60f), false),
+                ("fixture_table_and_bench",        MaterialIdCatalog.WoodPlank,      38.0f, new Vector3(1.60f, 0.78f, 0.85f), false),
+                ("fixture_wall_torch_sconce",      MaterialIdCatalog.OakWood,         2.4f, new Vector3(0.18f, 0.52f, 0.24f), true),
+                ("fixture_weapon_rack",            MaterialIdCatalog.WoodPlank,      14.0f, new Vector3(1.20f, 0.90f, 0.16f), true),
+                ("fixture_wooden_pulley_wheel",    MaterialIdCatalog.OakWood,        16.0f, new Vector3(0.55f, 0.55f, 0.22f), true),
+                ("fixture_stair_flight_kit",       MaterialIdCatalog.WoodPlank,      95.0f, new Vector3(1.15f, 2.80f, 3.20f), true),
+                ("fixture_mortar_mixing_trough",   MaterialIdCatalog.OakWood,        24.0f, new Vector3(1.10f, 0.52f, 0.65f), false),
+                ("fixture_firewood_drying_rack",   MaterialIdCatalog.WoodPlank,      18.0f, new Vector3(1.30f, 1.15f, 0.50f), false),
+                ("fixture_hearth_pot_and_drying_pole", MaterialIdCatalog.Steel,      11.0f, new Vector3(1.10f, 1.25f, 0.45f), true),
+                ("fixture_rain_water_barrel",      MaterialIdCatalog.OakWood,        26.0f, new Vector3(0.72f, 0.95f, 0.72f), false),
+                ("fixture_pantry_shelf_and_jars",  MaterialIdCatalog.WoodPlank,      28.0f, new Vector3(1.25f, 1.65f, 0.42f), true),
+                ("fixture_woven_rug_and_hide_mat", MaterialIdCatalog.TacticalCloth,   4.5f, new Vector3(1.80f, 0.03f, 1.20f), false),
+                ("fixture_root_cellar_trapdoor",   MaterialIdCatalog.WoodPlank,      20.0f, new Vector3(1.10f, 0.08f, 1.10f), true),
+                ("fixture_oil_tallow_lamp",        MaterialIdCatalog.Bronze,          1.8f, new Vector3(0.22f, 0.34f, 0.22f), false),
+                ("fixture_stair_railing_segment",  MaterialIdCatalog.WoodPlank,      15.0f, new Vector3(1.60f, 0.95f, 0.12f), true),
+                ("fixture_mechanical_sawmill",     MaterialIdCatalog.OakWood,       115.0f, new Vector3(2.20f, 1.45f, 1.20f), true)
+            };
+
+            for (int i = 0; i < fixtures.Length; i++)
+            {
+                var fx = fixtures[i];
+                registry.RegisterProduct(new PhysicalProductCard
+                {
+                    ModContentId = ModContentId.Create("stratocraft", fx.path),
+                    Kind = ModContentKind.StructureElement,
+                    DisplayNameKey = $"fixture.stratocraft.{fx.path}",
+                    Capabilities = ProductCapabilityFlags.Solid |
+                                   ProductCapabilityFlags.PlaceableInWorld |
+                                   ProductCapabilityFlags.Pickupable |
+                                   ProductCapabilityFlags.ObeysCoMTipping |
+                                   ProductCapabilityFlags.ObeysSlopeSliding |
+                                   ProductCapabilityFlags.BuildableInBlueprint |
+                                   ProductCapabilityFlags.AllowsFastening,
+                    TagMask = ModTagBits.StructuralWood,
+                    BoundsMeters = fx.size,
+                    MassKg = fx.massKg,
+                    GravityScale = 1.0f,
+                    BuoyancyRatio = fx.matId == MaterialIdCatalog.Steel || fx.matId == MaterialIdCatalog.Bronze ? 0.25f : 1.20f,
+                    StaticFrictionMu = 0.72f,
+                    DynamicFrictionMu = 0.56f,
+                    Restitution = 0.05f,
+                    Flammability = fx.matId == MaterialIdCatalog.Steel || fx.matId == MaterialIdCatalog.Bronze ? 0.0f : 0.70f,
+                    MaterialId = fx.matId,
+                    MaxStackSize = 1,
+                    SortOrder = 300 + i,
+                    IsBuildableInBlueprint = true,
+                    BlueprintTargetTab = BlueprintTabTarget.InteriorTab3,
+                    BlueprintDrawMode = BlueprintDrawMode.SinglePoint,
+                    Colliders = new[]
+                    {
+                        new CompoundColliderShape
+                        {
+                            Kind = CompoundColliderKind.OrientedBox,
+                            PhysicsMaterialId = fx.matId,
+                            LayerMaskFlags = 1,
+                            LocalCenter = Vector3.Zero,
+                            LocalRotation = Quaternion.Identity,
+                            HalfExtentsOrRadius = fx.size * 0.5f
+                        }
+                    },
+                    Sockets = BuildStandardSockets(twoHanded: fx.massKg >= 8f, hasNailAnchors: fx.wallFastened, isToolOrWeapon: false, fx.size)
+                });
+            }
+        }
+
+        private static void RegisterCoreRecipes(ModRegistry registry)
+        {
+            ModContentId oakLog = ModContentId.Create("stratocraft", "oak_log");
+            ModContentId plank = ModContentId.Create("stratocraft", "wood_plank");
+            ModContentId stick = ModContentId.Create("stratocraft", "natural_stick");
+            ModContentId firewood = ModContentId.Create("stratocraft", "split_firewood");
+            ModContentId fiber = ModContentId.Create("stratocraft", "plant_fiber");
+            ModContentId leaf = ModContentId.Create("stratocraft", "leaf_pile");
+            ModContentId clay = ModContentId.Create("stratocraft", "clay_lump");
+            ModContentId sand = ModContentId.Create("stratocraft", "sand_mound");
+            ModContentId stone = ModContentId.Create("stratocraft", "rough_stone_chunk");
+            ModContentId flint = ModContentId.Create("stratocraft", "flint_stone");
+            ModContentId hide = ModContentId.Create("stratocraft", "raw_hide_roll");
+            ModContentId ironBar = ModContentId.Create("stratocraft", "wrought_iron_bar");
+            ModContentId peg = ModContentId.Create("stratocraft", "wooden_peg");
+            ModContentId nail = ModContentId.Create("stratocraft", "wrought_iron_nail");
+            ModContentId charcoal = ModContentId.Create("stratocraft", "charcoal_chunk");
+            ModContentId crushedOre = ModContentId.Create("stratocraft", "crushed_ore_gravel");
+            ModContentId rawMeat = ModContentId.Create("stratocraft", "raw_meat_cut");
+
+            // --- Sawhorse: 3-tier Plank Milling ---
+            registry.RegisterRecipe(new RecipeDefinitionCard
+            {
+                RecipeId = ModContentId.Create("stratocraft", "recipe_wood_plank_riving"),
+                StationTag = "sawhorse",
+                ProcessMode = RecipeProcessMode.ToolStrikes,
+                Ingredients = new[] { new RecipeIngredientAuthoring(oakLog, 1, ModTagBits.Log) },
+                OutputItemId = plank,
+                OutputCount = 2,
+                RequiredToolTagMask = 1, // Adze / Wedge
+                OptimalTempC = 20f,
+                DurationSec = 2.0f,
+                SortOrder = 1
+            });
             registry.RegisterRecipe(new RecipeDefinitionCard
             {
                 RecipeId = ModContentId.Create("stratocraft", "recipe_wood_plank_from_oak_log"),
                 StationTag = "sawhorse",
                 ProcessMode = RecipeProcessMode.ToolStrikes,
-                Ingredients = new[]
-                {
-                    new RecipeIngredientAuthoring(ModContentId.Create("stratocraft", "oak_log"), 1, ModTagBits.Log)
-                },
-                OutputItemId = ModContentId.Create("stratocraft", "wood_plank"),
+                Ingredients = new[] { new RecipeIngredientAuthoring(oakLog, 1, ModTagBits.Log) },
+                OutputItemId = plank,
                 OutputCount = 4,
-                RequiredToolTagMask = 1,
+                RequiredToolTagMask = 2, // Frame Hand Saw
                 OptimalTempC = 20f,
                 DurationSec = 1.5f,
-                SortOrder = 0
+                SortOrder = 2
             });
-
             registry.RegisterRecipe(new RecipeDefinitionCard
             {
-                RecipeId = ModContentId.Create("stratocraft", "recipe_wooden_peg_from_wood_plank"),
-                StationTag = "cloth_mat",
+                RecipeId = ModContentId.Create("stratocraft", "recipe_wood_plank_windmill_sawmill"),
+                StationTag = "sawhorse",
+                ProcessMode = RecipeProcessMode.ToolStrikes,
+                Ingredients = new[] { new RecipeIngredientAuthoring(oakLog, 1, ModTagBits.Log) },
+                OutputItemId = plank,
+                OutputCount = 6,
+                RequiredToolTagMask = 4, // Windmill Mechanical Sawmill
+                OptimalTempC = 20f,
+                DurationSec = 0.8f,
+                SortOrder = 3
+            });
+
+            // --- Cloth Mat Core Recipes ---
+            void RegCloth(string id, ModContentId output, ushort outCount, params RecipeIngredientAuthoring[] ings)
+            {
+                registry.RegisterRecipe(new RecipeDefinitionCard
+                {
+                    RecipeId = ModContentId.Create("stratocraft", id),
+                    StationTag = "cloth_mat",
+                    ProcessMode = RecipeProcessMode.InstantBind,
+                    Ingredients = ings,
+                    OutputItemId = output,
+                    OutputCount = outCount,
+                    DurationSec = 0.8f,
+                    SortOrder = 20
+                });
+            }
+
+            RegCloth("recipe_wooden_peg_from_wood_plank", peg, 8, new RecipeIngredientAuthoring(plank, 1, ModTagBits.TimberPlank));
+            RegCloth("recipe_wooden_peg_from_flint_stick", peg, 4, new RecipeIngredientAuthoring(flint, 1), new RecipeIngredientAuthoring(stick, 1));
+            RegCloth("recipe_stone_pickaxe", ModContentId.Create("stratocraft", "tool_primitive_pickaxe"), 1,
+                new RecipeIngredientAuthoring(ModContentId.Create("stratocraft", "knapped_pickaxe_head"), 1),
+                new RecipeIngredientAuthoring(stick, 1),
+                new RecipeIngredientAuthoring(fiber, 1));
+            RegCloth("recipe_stone_axe", ModContentId.Create("stratocraft", "tool_primitive_axe"), 1,
+                new RecipeIngredientAuthoring(ModContentId.Create("stratocraft", "knapped_axe_head"), 1),
+                new RecipeIngredientAuthoring(stick, 1),
+                new RecipeIngredientAuthoring(fiber, 1));
+            RegCloth("recipe_stone_hammer", ModContentId.Create("stratocraft", "tool_primitive_hammer"), 1,
+                new RecipeIngredientAuthoring(ModContentId.Create("stratocraft", "knapped_hammer_head"), 1),
+                new RecipeIngredientAuthoring(stick, 1),
+                new RecipeIngredientAuthoring(fiber, 2));
+            RegCloth("recipe_stone_knife", ModContentId.Create("stratocraft", "tool_primitive_knife"), 1,
+                new RecipeIngredientAuthoring(ModContentId.Create("stratocraft", "knapped_knife_blade"), 1),
+                new RecipeIngredientAuthoring(stick, 1),
+                new RecipeIngredientAuthoring(fiber, 1));
+            RegCloth("recipe_stone_adze", ModContentId.Create("stratocraft", "tool_adze"), 1,
+                new RecipeIngredientAuthoring(flint, 1),
+                new RecipeIngredientAuthoring(stick, 1),
+                new RecipeIngredientAuthoring(fiber, 1));
+            RegCloth("recipe_clay_tuyere", ModContentId.Create("stratocraft", "clay_tuyere_pipe"), 1,
+                new RecipeIngredientAuthoring(clay, 2),
+                new RecipeIngredientAuthoring(sand, 1));
+            RegCloth("recipe_clay_crucible", ModContentId.Create("stratocraft", "clay_crucible_pot"), 1,
+                new RecipeIngredientAuthoring(clay, 3),
+                new RecipeIngredientAuthoring(sand, 1));
+            RegCloth("recipe_leather_bellows", ModContentId.Create("stratocraft", "leather_bellows"), 1,
+                new RecipeIngredientAuthoring(hide, 2),
+                new RecipeIngredientAuthoring(stick, 2),
+                new RecipeIngredientAuthoring(fiber, 2));
+            RegCloth("recipe_wooden_wheel", ModContentId.Create("stratocraft", "wooden_wheel"), 1,
+                new RecipeIngredientAuthoring(firewood, 3),
+                new RecipeIngredientAuthoring(fiber, 2));
+            RegCloth("recipe_thatch_bundle", ModContentId.Create("stratocraft", "thatch_bundle"), 2,
+                new RecipeIngredientAuthoring(leaf, 4),
+                new RecipeIngredientAuthoring(stick, 1),
+                new RecipeIngredientAuthoring(fiber, 2));
+            RegCloth("recipe_wattle_panel", ModContentId.Create("stratocraft", "wattle_weave_panel"), 1,
+                new RecipeIngredientAuthoring(stick, 4),
+                new RecipeIngredientAuthoring(clay, 2),
+                new RecipeIngredientAuthoring(fiber, 1));
+            RegCloth("recipe_wrought_iron_nails", nail, 16,
+                new RecipeIngredientAuthoring(ironBar, 1));
+            RegCloth("recipe_frame_hand_saw", ModContentId.Create("stratocraft", "tool_hand_saw"), 1,
+                new RecipeIngredientAuthoring(ironBar, 1),
+                new RecipeIngredientAuthoring(stick, 2),
+                new RecipeIngredientAuthoring(fiber, 1));
+            RegCloth("recipe_mortar_trough_kit", ModContentId.Create("stratocraft", "station_mortar_trough"), 1,
+                new RecipeIngredientAuthoring(firewood, 2),
+                new RecipeIngredientAuthoring(clay, 1),
+                new RecipeIngredientAuthoring(fiber, 2));
+            RegCloth("recipe_sawhorse_kit", ModContentId.Create("stratocraft", "station_sawhorse_bench"), 1,
+                new RecipeIngredientAuthoring(firewood, 3),
+                new RecipeIngredientAuthoring(stick, 2),
+                new RecipeIngredientAuthoring(fiber, 2));
+
+            // --- Sawhorse: 19 Interior Fixture Recipes (with real fasteners: Nails / Dowels + Hammer/Axe) ---
+            void RegFixture(string id, string fixturePath, ushort logs, ushort planks, ushort sticks, ushort fibers, ushort fasteners, int sortOrder)
+            {
+                var ings = new List<RecipeIngredientAuthoring>(5);
+                if (logs > 0) ings.Add(new RecipeIngredientAuthoring(oakLog, logs, ModTagBits.Log));
+                if (planks > 0) ings.Add(new RecipeIngredientAuthoring(plank, planks, ModTagBits.TimberPlank));
+                if (sticks > 0) ings.Add(new RecipeIngredientAuthoring(stick, sticks));
+                if (fibers > 0) ings.Add(new RecipeIngredientAuthoring(fiber, fibers));
+                if (fasteners > 0) ings.Add(new RecipeIngredientAuthoring(peg, fasteners, ModTagBits.Fastener));
+                registry.RegisterRecipe(new RecipeDefinitionCard
+                {
+                    RecipeId = ModContentId.Create("stratocraft", id),
+                    StationTag = "sawhorse",
+                    ProcessMode = RecipeProcessMode.ToolStrikes,
+                    Ingredients = ings.ToArray(),
+                    OutputItemId = ModContentId.Create("stratocraft", fixturePath),
+                    OutputCount = 1,
+                    RequiredToolTagMask = 1, // Hammer / Axe
+                    OptimalTempC = 20f,
+                    DurationSec = 1.5f,
+                    SortOrder = sortOrder
+                });
+            }
+
+            RegFixture("recipe_fixture_hinged_wood_door", "fixture_hinged_wood_door", 0, 4, 2, 2, 4, 101);
+            RegFixture("recipe_fixture_window_shutter", "fixture_window_shutter", 0, 2, 1, 1, 2, 102);
+            RegFixture("recipe_fixture_bed_frame", "fixture_bed_frame", 0, 4, 2, 4, 4, 103);
+            RegFixture("recipe_fixture_storage_chest", "fixture_storage_chest", 0, 6, 0, 2, 6, 104);
+            RegFixture("recipe_fixture_table_and_bench", "fixture_table_and_bench", 1, 3, 2, 0, 4, 105);
+            RegFixture("recipe_fixture_wall_torch_sconce", "fixture_wall_torch_sconce", 0, 0, 3, 1, 1, 106);
+            RegFixture("recipe_fixture_weapon_rack", "fixture_weapon_rack", 0, 2, 2, 0, 2, 107);
+            RegFixture("recipe_fixture_wooden_pulley_wheel", "fixture_wooden_pulley_wheel", 1, 0, 2, 2, 2, 108);
+            RegFixture("recipe_fixture_stair_flight_kit", "fixture_stair_flight_kit", 0, 6, 2, 2, 8, 109);
+            RegFixture("recipe_fixture_mortar_mixing_trough", "fixture_mortar_mixing_trough", 1, 3, 2, 1, 4, 110);
+            RegFixture("recipe_fixture_firewood_drying_rack", "fixture_firewood_drying_rack", 0, 2, 4, 1, 2, 111);
+            RegFixture("recipe_fixture_hearth_pot_and_drying_pole", "fixture_hearth_pot_and_drying_pole", 0, 0, 3, 2, 2, 112);
+            RegFixture("recipe_fixture_rain_water_barrel", "fixture_rain_water_barrel", 0, 5, 2, 2, 4, 113);
+            RegFixture("recipe_fixture_pantry_shelf_and_jars", "fixture_pantry_shelf_and_jars", 0, 3, 2, 1, 4, 114);
+            RegFixture("recipe_fixture_woven_rug_and_hide_mat", "fixture_woven_rug_and_hide_mat", 0, 0, 0, 6, 0, 115);
+            RegFixture("recipe_fixture_root_cellar_trapdoor", "fixture_root_cellar_trapdoor", 0, 4, 2, 2, 4, 116);
+            RegFixture("recipe_fixture_oil_tallow_lamp", "fixture_oil_tallow_lamp", 0, 0, 1, 2, 0, 117);
+            RegFixture("recipe_fixture_stair_railing_segment", "fixture_stair_railing_segment", 0, 2, 4, 0, 4, 118);
+            RegFixture("recipe_fixture_mechanical_sawmill", "fixture_mechanical_sawmill", 2, 6, 4, 4, 8, 119);
+
+            // --- Mortar Trough, Bloomery, Campfire ---
+            registry.RegisterRecipe(new RecipeDefinitionCard
+            {
+                RecipeId = ModContentId.Create("stratocraft", "recipe_cob_mortar_mix"),
+                StationTag = "mortar_trough",
+                ProcessMode = RecipeProcessMode.TimeDry,
+                Ingredients = new[]
+                {
+                    new RecipeIngredientAuthoring(clay, 2),
+                    new RecipeIngredientAuthoring(sand, 1),
+                    new RecipeIngredientAuthoring(fiber, 1)
+                },
+                OutputItemId = ModContentId.Create("stratocraft", "cob_mortar"),
+                OutputCount = 4,
+                DurationSec = 4.0f,
+                SortOrder = 200
+            });
+            registry.RegisterRecipe(new RecipeDefinitionCard
+            {
+                RecipeId = ModContentId.Create("stratocraft", "recipe_bloomery_iron_bloom"),
+                StationTag = "bloomery",
+                ProcessMode = RecipeProcessMode.ThermalCurve,
+                Ingredients = new[]
+                {
+                    new RecipeIngredientAuthoring(crushedOre, 4),
+                    new RecipeIngredientAuthoring(charcoal, 6)
+                },
+                OutputItemId = ModContentId.Create("stratocraft", "iron_bloom_sponge"),
+                OutputCount = 1,
+                OptimalTempC = 1250f,
+                DurationSec = 45.0f,
+                SortOrder = 210
+            });
+            registry.RegisterRecipe(new RecipeDefinitionCard
+            {
+                RecipeId = ModContentId.Create("stratocraft", "recipe_campfire_cooked_meat"),
+                StationTag = "campfire",
+                ProcessMode = RecipeProcessMode.ThermalCurve,
+                Ingredients = new[]
+                {
+                    new RecipeIngredientAuthoring(rawMeat, 1)
+                },
+                OutputItemId = ModContentId.Create("stratocraft", "cooked_meat_cut"),
+                OutputCount = 1,
+                OptimalTempC = 220f,
+                DurationSec = 12.0f,
+                SortOrder = 220
+            });
+            registry.RegisterRecipe(new RecipeDefinitionCard
+            {
+                RecipeId = ModContentId.Create("stratocraft", "recipe_stone_campfire_ring"),
+                StationTag = "campfire",
                 ProcessMode = RecipeProcessMode.InstantBind,
                 Ingredients = new[]
                 {
-                    new RecipeIngredientAuthoring(ModContentId.Create("stratocraft", "wood_plank"), 1, ModTagBits.TimberPlank)
+                    new RecipeIngredientAuthoring(stone, 4, ModTagBits.Stone),
+                    new RecipeIngredientAuthoring(stick, 3)
                 },
-                OutputItemId = ModContentId.Create("stratocraft", "wooden_peg"),
-                OutputCount = 8,
-                RequiredToolTagMask = 1,
-                OptimalTempC = 20f,
-                DurationSec = 0.5f,
-                SortOrder = 0
+                OutputItemId = ModContentId.Create("stratocraft", "station_campfire"),
+                OutputCount = 1,
+                DurationSec = 1.0f,
+                SortOrder = 221
             });
+        }
 
-            RegisterRemainingVanillaArchetypes(registry);
+        private static ushort ResolveVanillaMaxStackSize(byte archetypeId)
+        {
+            // Aletler, giysiler, sandik/istasyon kitleri = 1; civiler/kavelalar = 128..256; kalas/saz = 32
+            if ((archetypeId >= 34 && archetypeId <= 37) ||
+                (archetypeId >= 49 && archetypeId <= 55) ||
+                archetypeId == 26 || archetypeId == 44 || archetypeId == 62)
+                return 1;
+            if (archetypeId == 64 || archetypeId == 65) return 256;
+            if (archetypeId == 63) return 128;
+            if (archetypeId == 59 || archetypeId == 61) return 32;
+            if (archetypeId == 30 || archetypeId == 58 || archetypeId == 60) return 8;
+            return 64;
+        }
+
+        private static bool IsToolOrWeaponArchetype(byte archetypeId)
+        {
+            return (archetypeId >= 34 && archetypeId <= 37) || (archetypeId >= 53 && archetypeId <= 55);
         }
 
         private static readonly (byte ArchetypeId, string Path, byte MaterialId, float MassKg, Vector3 BoundsM, float BuoyancyRatio, ulong TagMask)[] s_RemainingArchetypeSpecs =
@@ -1027,6 +1674,9 @@ namespace Stratocraft.Core.Modding
             {
                 var spec = s_RemainingArchetypeSpecs[i];
                 Vector3 half = spec.BoundsM * 0.5f;
+                bool isTool = IsToolOrWeaponArchetype(spec.ArchetypeId);
+                bool twoHanded = spec.MassKg >= 3.0f || spec.BoundsM.Z >= 0.70f || spec.BoundsM.Y >= 0.65f;
+                bool hasNailAnchors = (spec.TagMask & (ModTagBits.WallElement | ModTagBits.FloorElement | ModTagBits.RoofCovering)) != 0UL;
                 registry.RegisterProduct(new PhysicalProductCard
                 {
                     ModContentId = ModContentId.Create(ModContentId.DefaultNamespace, spec.Path),
@@ -1037,7 +1687,8 @@ namespace Stratocraft.Core.Modding
                                    ProductCapabilityFlags.Pickupable |
                                    ProductCapabilityFlags.ObeysCoMTipping |
                                    ProductCapabilityFlags.ObeysSlopeSliding |
-                                   ProductCapabilityFlags.AllowsFastening,
+                                   ProductCapabilityFlags.AllowsFastening |
+                                   (isTool ? ProductCapabilityFlags.Swingable : ProductCapabilityFlags.None),
                     TagMask = spec.TagMask,
                     BoundsMeters = spec.BoundsM,
                     MassKg = spec.MassKg,
@@ -1049,7 +1700,7 @@ namespace Stratocraft.Core.Modding
                     Restitution = 0.06f,
                     MaterialId = spec.MaterialId,
                     VanillaArchetypeId = spec.ArchetypeId,
-                    MaxStackSize = 64,
+                    MaxStackSize = ResolveVanillaMaxStackSize(spec.ArchetypeId),
                     SortOrder = 1 + spec.ArchetypeId,
                     Colliders = new[]
                     {
@@ -1063,17 +1714,7 @@ namespace Stratocraft.Core.Modding
                             HalfExtentsOrRadius = half
                         }
                     },
-                    Sockets = new[]
-                    {
-                        new StudioBoneSocket
-                        {
-                            Kind = StudioSocketKind.RightHandGrip,
-                            SocketNameHash32 = ModContentId.ComputeFnv1a32("grip_right"),
-                            LocalPosition = Vector3.Zero,
-                            LocalRotation = Quaternion.Identity,
-                            AxisDirection = Vector3.UnitZ
-                        }
-                    }
+                    Sockets = BuildStandardSockets(twoHanded, hasNailAnchors, isTool, spec.BoundsM)
                 });
             }
         }

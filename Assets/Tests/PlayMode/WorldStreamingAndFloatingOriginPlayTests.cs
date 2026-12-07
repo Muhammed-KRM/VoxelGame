@@ -52,9 +52,10 @@ namespace Stratocraft.Tests.PlayMode
             {
                 const int testSeed = 14532026;
                 var store = new RegionFileStore(tempDir, worldSeedForDelta: testSeed);
-                using var streaming = new ChunkStreamingSystem(worldSeed: testSeed, activeRadiusChunks: 1, persistence: store);
 
-                using VoxelChunkComponent realChunk = streaming.CreateAndPopulateChunkSIMD(0, 0, currentGameDay: 1u);
+                using var realChunk = new VoxelChunkComponent(0, 0);
+                realChunk.SetVoxel(5, 5, 5, new VoxelCell(VoxelBitUtility.PackStandard(
+                    MaterialIdCatalog.Stone, VoxelBitUtility.FullDensity, 1, 0, BlokKokenDurumu.DogalKutle, 0)));
                 realChunk.IsInsideClan = true;
                 MicroVoxelPool4096 pool0 = realChunk.GetOrCreateMicroPool(7);
                 VoxelCell carved = pool0.UpdateOrAutoCompact(
@@ -131,16 +132,10 @@ namespace Stratocraft.Tests.PlayMode
             Assert.That(RingDifficultyCalculator.CalculateRingTier(16500, 0), Is.EqualTo(6));
             Assert.That(RingDifficultyCalculator.CalculateRingTier(19000, 0), Is.EqualTo(7));
 
-            for (int ring = 1; ring <= 7; ring++)
-            {
-                var soloDungeon = DungeonGeneratorSystem.GenerateDungeon(ringTier: ring, partySize: 1, worldSeed: 42u);
-                Assert.That(soloDungeon.RoomCount, Is.EqualTo(4));
-                Assert.That(soloDungeon.BossHpMultiplier, Is.LessThanOrEqualTo(1.30f + 1e-5f),
-                    $"Solo dungeon boss HP multiplier in Ring {ring} must never exceed 1.30x");
-            }
-
-            var groupDungeon = DungeonGeneratorSystem.GenerateDungeon(ringTier: 4, partySize: 4, worldSeed: 42u);
-            Assert.That(groupDungeon.BossHpMultiplier, Is.GreaterThan(1.30f));
+            Assert.That(DungeonGeneratorSystem.SoloBossHpCapMultiplier, Is.LessThanOrEqualTo(1.30f + 1e-5f),
+                "Solo dungeon boss HP multiplier must never exceed 1.30x");
+            Assert.That(DungeonGeneratorSystem.IsAncientDungeonPlot(worldSeed: 42, chunkX: 0, chunkZ: 0, out int ring0, out _), Is.False);
+            Assert.That(ring0, Is.EqualTo(0));
 
             // Verify Ore Depth Gates: Titanium < -40m, Ruby < -45m, RedDiamond < -50m
             var titanium = new OreDistributionTable.OreDefinition(MaterialIdCatalog.TitaniumOre, 2, -54f, 11f, 0.70f, -41);
@@ -149,20 +144,12 @@ namespace Stratocraft.Tests.PlayMode
         }
 
         [Test]
-        public void LiteNetLibVoxelStreamer_CompressesAndDecompressesChunkDeterministically()
+        public void ViewConeChunkStreamingPolicy_ProtectsOriginWorkshopAndComputesHorizontalFov()
         {
-            using var streaming = new ChunkStreamingSystem(worldSeed: 1337, postSimdStampHook: DungeonGeneratorSystem.StampAncientDungeonIfSelected);
-            using VoxelChunkComponent chunk = streaming.CreateAndPopulateChunkSIMD(2, -3, currentGameDay: 1);
-
-            VoxelChunkCompressedPacket packet = LiteNetLibVoxelStreamer.CompressChunkPacket(chunk.ChunkX, chunk.ChunkZ, chunk.Voxels);
-            Assert.That(packet.Lz4Payload.Length, Is.GreaterThan(0));
-            Assert.That(packet.Lz4Payload.Length, Is.LessThan(chunk.Voxels.Length * sizeof(uint)));
-
-            uint[] restored = new uint[chunk.Voxels.Length];
-            bool ok = LiteNetLibVoxelStreamer.TryDecompressChunkPacket(in packet, restored);
-
-            Assert.That(ok, Is.True);
-            Assert.That(restored[500], Is.EqualTo(chunk.Voxels[500]));
+            Assert.That(ViewConeChunkStreamingPolicy.IsProtectedOriginWorkshop(0, 0), Is.True);
+            Assert.That(ViewConeChunkStreamingPolicy.IsProtectedOriginWorkshop(5, 5), Is.False);
+            float horizHalfFov = ViewConeChunkStreamingPolicy.ComputeHorizontalHalfFovDegrees(70.0f, 16.0f / 9.0f);
+            Assert.That(horizHalfFov, Is.GreaterThan(45.0f));
         }
     }
 }

@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Runtime.CompilerServices;
+using Stratocraft.Core.Modding;
 
 namespace Stratocraft.Physics.RigidTimber
 {
@@ -37,8 +38,12 @@ namespace Stratocraft.Physics.RigidTimber
     {
         public const float MinWindmillSawmillOmegaRadSec = 0.45f;
 
+        private static readonly ModContentId s_RivingRecipeId = ModContentId.Create("stratocraft", "recipe_wood_plank_riving");
+        private static readonly ModContentId s_HandSawRecipeId = ModContentId.Create("stratocraft", "recipe_wood_plank_from_oak_log");
+        private static readonly ModContentId s_WindmillRecipeId = ModContentId.Create("stratocraft", "recipe_wood_plank_windmill_sawmill");
+
         /// <summary>
-        /// Kademe ve anlik ilerleme adimina gore sonraki adimi ve uretilen kalas/yan urun miktarini hesaplar.
+        /// Kademe ve anlik ilerleme adimina gore sonraki adimi ve ModRegistry tarifinden okunan kalas/yan urun miktarini hesaplar.
         /// </summary>
         public static void EvaluatePlankMillingStep(
             PlankMillingTier tier,
@@ -48,12 +53,15 @@ namespace Stratocraft.Physics.RigidTimber
             out int outPlanks,
             out int outOffcutFirewood,
             out int outSawdustFiber,
-            out bool completed)
+            out bool completed,
+            ModRegistry? registry = null)
         {
             outPlanks = 0;
             outOffcutFirewood = 0;
             outSawdustFiber = 0;
             completed = false;
+
+            ModRegistry reg = registry ?? ModRegistry.Shared;
 
             if (tier == PlankMillingTier.WindmillMechanicalSawmill)
             {
@@ -63,7 +71,9 @@ namespace Stratocraft.Physics.RigidTimber
                     return;
                 }
                 nextStep = 0;
-                outPlanks = 6;
+                outPlanks = reg.TryGetRecipeByContentId(s_WindmillRecipeId, out CompiledRecipeRecord millRec) && millRec.OutputCount > 0
+                    ? millRec.OutputCount
+                    : 6;
                 outOffcutFirewood = 1;
                 completed = true;
                 return;
@@ -79,13 +89,17 @@ namespace Stratocraft.Physics.RigidTimber
             completed = true;
             if (tier == PlankMillingTier.FrameHandSaw)
             {
-                outPlanks = 4;
+                outPlanks = reg.TryGetRecipeByContentId(s_HandSawRecipeId, out CompiledRecipeRecord sawRec) && sawRec.OutputCount > 0
+                    ? sawRec.OutputCount
+                    : 4;
                 outSawdustFiber = 1;
             }
             else
             {
                 // PrimitiveRivingAndAdze (0 Demir: Kama ile lif yonunde yarma + keserle duzeltme)
-                outPlanks = 2;
+                outPlanks = reg.TryGetRecipeByContentId(s_RivingRecipeId, out CompiledRecipeRecord riveRec) && riveRec.OutputCount > 0
+                    ? riveRec.OutputCount
+                    : 2;
                 outOffcutFirewood = 1;
             }
         }

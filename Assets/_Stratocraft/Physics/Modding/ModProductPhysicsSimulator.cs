@@ -237,6 +237,130 @@ namespace Stratocraft.Physics.Modding
         }
 
         /// <summary>
+        /// Wave 3A: Evrensel yuzey sorgusu (IWorldSupportSurfaceQuery) uzerinden ozel/vanilya mod urunlerini
+        /// 1./2. kat binalar, ic mekan mobilyalari ve voksel arazi uzerinde 0 B/kare GC ile simule eder.
+        /// </summary>
+        public static WorldSurfaceHit StepBodyWithSurfaceQuery(
+            ref ModProductPhysicsBody body,
+            float dt,
+            IWorldSupportSurfaceQuery? surfaceQuery,
+            float fallbackGroundY = 0f,
+            float waterSurfaceY = -10000f,
+            Vector3 externalForceNewtons = default,
+            float ambientGravity = DefaultAmbientGravityMps2)
+        {
+            if (dt <= 0f) return default;
+
+            float halfH = body.BoundsMeters.Y * 0.5f;
+            float itemRadius = MathF.Max(0.04f, MathF.Min(body.BoundsMeters.X, body.BoundsMeters.Z) * 0.5f);
+            Vector3 prevPos = body.Position;
+
+            float bottomY = prevPos.Y - halfH;
+            float submergedRatio = 0f;
+            if (waterSurfaceY > bottomY)
+            {
+                submergedRatio = System.Math.Clamp((waterSurfaceY - bottomY) / MathF.Max(0.04f, body.BoundsMeters.Y), 0f, 1f);
+            }
+
+            if (submergedRatio > 0.05f && body.Porosity01 > 0.001f && body.WaterAbsorptionRate > 0f)
+            {
+                body.AbsorbedWater01 = MathF.Min(1f, body.AbsorbedWater01 + body.Porosity01 * body.WaterAbsorptionRate * dt);
+            }
+            body.EffectiveMassKg = body.BaseMassKg * (1.0f + body.AbsorbedWater01 * 0.45f);
+
+            Vector3 gravityForce = new Vector3(0f, -ambientGravity * body.GravityScale * body.EffectiveMassKg, 0f);
+            Vector3 buoyancyForce = submergedRatio > 0f && body.BuoyancyRatio > 0f
+                ? new Vector3(0f, body.EffectiveMassKg * ambientGravity * body.BuoyancyRatio * submergedRatio, 0f)
+                : Vector3.Zero;
+
+            Vector3 netForce = gravityForce + buoyancyForce + externalForceNewtons;
+
+            if (body.IsFastened != 0)
+            {
+                float loadMag = netForce.Length();
+                if (loadMag <= body.FastenedMaxHoldForceN)
+                {
+                    body.LinearVelocity = Vector3.Zero;
+                    body.AngularVelocity = Vector3.Zero;
+                    return default;
+                }
+                UnfastenBody(ref body);
+            }
+
+            float invMass = 1.0f / MathF.Max(0.01f, body.EffectiveMassKg);
+            body.LinearVelocity += (netForce * invMass) * dt;
+
+            if (submergedRatio > 0f)
+            {
+                float drag = MathF.Max(0f, 1.0f - (3.8f * submergedRatio * dt));
+                body.LinearVelocity *= drag;
+                body.AngularVelocity *= drag;
+            }
+
+            Vector3 nextPos = prevPos + body.LinearVelocity * dt;
+
+            if (surfaceQuery != null)
+            {
+                surfaceQuery.TryResolveHorizontalItemCollision(prevPos, ref nextPos, ref body.LinearVelocity, itemRadius);
+            }
+
+            WorldSurfaceHit hit = default;
+            float resolvedGroundY = fallbackGroundY;
+            if (surfaceQuery != null)
+            {
+                float searchCeilingY = prevPos.Y - halfH + MathF.Max(0.28f, halfH + 0.12f);
+                if (surfaceQuery.TrySampleHighestSupportBelow(nextPos, searchCeilingY, itemRadius, out hit) && hit.HasHit)
+                {
+                    resolvedGroundY = hit.SurfaceY;
+                }
+            }
+
+            float newBottomY = nextPos.Y - halfH;
+            if (newBottomY < resolvedGroundY)
+            {
+                nextPos.Y = resolvedGroundY + halfH;
+                if (body.LinearVelocity.Y < 0f)
+                {
+                    float vn = -body.LinearVelocity.Y;
+                    body.LinearVelocity.Y = vn > 0.35f ? vn * body.Restitution : 0f;
+
+                    float horizSpeedSq = body.LinearVelocity.X * body.LinearVelocity.X + body.LinearVelocity.Z * body.LinearVelocity.Z;
+                    if (horizSpeedSq > 1e-8f)
+                    {
+                        float horizSpeed = MathF.Sqrt(horizSpeedSq);
+                        float frictionImpulse = body.DynamicFrictionMu * vn;
+                        float drop = MathF.Min(horizSpeed, frictionImpulse + body.DynamicFrictionMu * ambientGravity * dt);
+                        float scale = (horizSpeed - drop) / horizSpeed;
+                        body.LinearVelocity.X *= scale;
+                        body.LinearVelocity.Z *= scale;
+                    }
+                }
+            }
+
+            body.Position = nextPos;
+            return hit;
+        }
+
+        /// <summary>
+        /// Bir ModProductPhysicsBody'nin altindaki yapi/mobilya/arazi desteginin hala saglam olup olmadigini 0 B GC ile denetler.
+        /// </summary>
+        public static bool IsBodySupported(
+            in ModProductPhysicsBody body,
+            IWorldSupportSurfaceQuery? surfaceQuery,
+            float maxGapMeters,
+            out WorldSurfaceHit supportHit)
+        {
+            supportHit = default;
+            if (surfaceQuery == null) return true;
+            float halfH = body.BoundsMeters.Y * 0.5f;
+            float bottomY = body.Position.Y - halfH;
+            float itemRadius = MathF.Max(0.04f, MathF.Min(body.BoundsMeters.X, body.BoundsMeters.Z) * 0.5f);
+            if (!surfaceQuery.TrySampleHighestSupportBelow(body.Position, bottomY + 0.25f, itemRadius, out supportHit) || !supportHit.HasHit)
+                return false;
+            return (bottomY - supportHit.SurfaceY) <= MathF.Max(0.02f, maxGapMeters);
+        }
+
+        /// <summary>
         /// INV-01 garantisi: Urun kartindaki tum CompoundColliderShape bilesenlerini dunya yapi parcalariyla
         /// 3B SAT uzerinden test eder (0 B GC).
         /// </summary>

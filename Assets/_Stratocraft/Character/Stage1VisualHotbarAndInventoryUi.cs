@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Modding;
 using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Systems;
@@ -163,95 +164,144 @@ namespace Stratocraft.Character
             return copy;
         }
 
+        private static readonly PhysicalItemArchetype[] s_KindToArchetypeLut = BuildKindToArchetypeLut();
+
+        private static PhysicalItemArchetype[] BuildKindToArchetypeLut()
+        {
+            var lut = new PhysicalItemArchetype[128];
+            for (int i = 0; i < lut.Length; i++) lut[i] = PhysicalItemArchetype.None;
+
+            lut[(byte)InventoryItemKind.Stick] = PhysicalItemArchetype.NaturalStick;
+            lut[(byte)InventoryItemKind.SplitFirewood] = PhysicalItemArchetype.SplitFirewood;
+            lut[(byte)InventoryItemKind.LeafPile] = PhysicalItemArchetype.LeafPile;
+            lut[(byte)InventoryItemKind.PlantFiber] = PhysicalItemArchetype.PlantFiber;
+            lut[(byte)InventoryItemKind.RoughStoneChunk] = PhysicalItemArchetype.RoughStone;
+            lut[(byte)InventoryItemKind.FlintStone] = PhysicalItemArchetype.FlintStone;
+            lut[(byte)InventoryItemKind.LooseDirtClod] = PhysicalItemArchetype.DirtClod;
+            lut[(byte)InventoryItemKind.SandPile] = PhysicalItemArchetype.SandMound;
+            lut[(byte)InventoryItemKind.ClayLump] = PhysicalItemArchetype.ClayLump;
+            lut[(byte)InventoryItemKind.KnappedAxeHead] = PhysicalItemArchetype.KnappedAxeHead;
+            lut[(byte)InventoryItemKind.KnappedPickaxeHead] = PhysicalItemArchetype.KnappedPickaxeHead;
+            lut[(byte)InventoryItemKind.KnappedKnifeBlade] = PhysicalItemArchetype.KnappedKnifeBlade;
+            lut[(byte)InventoryItemKind.KnappedHammerHead] = PhysicalItemArchetype.KnappedHammerHead;
+            lut[(byte)InventoryItemKind.ToolStoneHammer] = PhysicalItemArchetype.ToolPrimitiveHammer;
+            lut[(byte)InventoryItemKind.FoodRawMeat] = PhysicalItemArchetype.RawMeatCut;
+            lut[(byte)InventoryItemKind.FoodCookedMeat] = PhysicalItemArchetype.CookedMeatCut;
+            lut[(byte)InventoryItemKind.FoodBurntMeat] = PhysicalItemArchetype.BurntCharredMeat;
+            lut[(byte)InventoryItemKind.RawHide] = PhysicalItemArchetype.RawHideRoll;
+            lut[(byte)InventoryItemKind.CharcoalChunk] = PhysicalItemArchetype.CharcoalChunk;
+            lut[(byte)InventoryItemKind.RoastedOreChunk] = PhysicalItemArchetype.RoastedCrackedOre;
+            lut[(byte)InventoryItemKind.ClayTuyerePipe] = PhysicalItemArchetype.ClayTuyerePipe;
+            lut[(byte)InventoryItemKind.ClayCruciblePot] = PhysicalItemArchetype.ClayCruciblePot;
+            lut[(byte)InventoryItemKind.LeatherBellows] = PhysicalItemArchetype.LeatherBellows;
+            lut[(byte)InventoryItemKind.IronBloomSponge] = PhysicalItemArchetype.IronBloomSponge;
+            lut[(byte)InventoryItemKind.WroughtIronBar] = PhysicalItemArchetype.WroughtIronBar;
+            lut[(byte)InventoryItemKind.SlagShard] = PhysicalItemArchetype.SlagGlassShard;
+            lut[(byte)InventoryItemKind.WoodenWheel] = PhysicalItemArchetype.WoodenWheel;
+            lut[(byte)InventoryItemKind.ResonanceCrystal] = PhysicalItemArchetype.QuartzCrystalCluster;
+            lut[(byte)InventoryItemKind.MetalIngot] = PhysicalItemArchetype.MetalIngotBar;
+            lut[(byte)InventoryItemKind.WindmillSailPanel] = PhysicalItemArchetype.WindmillSailPanel;
+            lut[(byte)InventoryItemKind.WildGrainBundle] = PhysicalItemArchetype.WildGrainBundle;
+            lut[(byte)InventoryItemKind.MilledFlour] = PhysicalItemArchetype.MilledFlour;
+            lut[(byte)InventoryItemKind.CrushedFluxPowder] = PhysicalItemArchetype.CrushedFluxPowder;
+            lut[(byte)InventoryItemKind.WovenClothTunic] = PhysicalItemArchetype.WovenClothTunic;
+            lut[(byte)InventoryItemKind.OiledLeatherWindbreaker] = PhysicalItemArchetype.OiledLeatherWindbreaker;
+            lut[(byte)InventoryItemKind.HeavyFurWinterParka] = PhysicalItemArchetype.HeavyFurWinterParka;
+            lut[(byte)InventoryItemKind.FurLinedWinterBoots] = PhysicalItemArchetype.FurLinedWinterBoots;
+            lut[(byte)InventoryItemKind.LogDebarked] = PhysicalItemArchetype.SplitFirewood;
+            lut[(byte)InventoryItemKind.TimberBeam] = PhysicalItemArchetype.SplitFirewood;
+            lut[(byte)InventoryItemKind.WoodShingle] = PhysicalItemArchetype.SplitFirewood;
+            lut[(byte)InventoryItemKind.TimberPlank] = PhysicalItemArchetype.TimberPlankBoard;
+            lut[(byte)InventoryItemKind.WattlePanel] = PhysicalItemArchetype.WattleWeavePanel;
+            lut[(byte)InventoryItemKind.ThatchBundle] = PhysicalItemArchetype.ThatchRoofBundle;
+            lut[(byte)InventoryItemKind.AdobeBrick] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.AshlarBlock] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.FiredBrick] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.RoofTile] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.GlassPane] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.ChinkingMossClay] = PhysicalItemArchetype.ClayLump;
+            lut[(byte)InventoryItemKind.MortarBucket] = PhysicalItemArchetype.ClayLump;
+            lut[(byte)InventoryItemKind.SlakedLimePaste] = PhysicalItemArchetype.LimePasteBucket;
+            lut[(byte)InventoryItemKind.QuicklimePowder] = PhysicalItemArchetype.LimePasteBucket;
+            lut[(byte)InventoryItemKind.LimestoneChunk] = PhysicalItemArchetype.RoughStone;
+            lut[(byte)InventoryItemKind.IronHardware] = PhysicalItemArchetype.WroughtIronBar;
+            lut[(byte)InventoryItemKind.ToolHandSaw] = PhysicalItemArchetype.ToolHandSaw;
+            lut[(byte)InventoryItemKind.ToolAdze] = PhysicalItemArchetype.ToolAdze;
+            lut[(byte)InventoryItemKind.ToolTrowel] = PhysicalItemArchetype.ToolTrowel;
+            lut[(byte)InventoryItemKind.ToolChalkLine] = PhysicalItemArchetype.ToolPrimitiveHammer;
+            lut[(byte)InventoryItemKind.ToolMasonChisel] = PhysicalItemArchetype.ToolPrimitiveHammer;
+            lut[(byte)InventoryItemKind.RopeAndPulley] = PhysicalItemArchetype.WoodenWheel;
+            lut[(byte)InventoryItemKind.ModularScaffoldingKit] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.PulleyCraneKit] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.DoorKit] = PhysicalItemArchetype.CarpentryKitCrate;
+            lut[(byte)InventoryItemKind.WindowKit] = PhysicalItemArchetype.CarpentryKitCrate;
+            lut[(byte)InventoryItemKind.StairKit] = PhysicalItemArchetype.CarpentryKitCrate;
+            lut[(byte)InventoryItemKind.FireplaceChimneyKit] = PhysicalItemArchetype.CarpentryKitCrate;
+            lut[(byte)InventoryItemKind.InteriorFurnitureKit] = PhysicalItemArchetype.CarpentryKitCrate;
+            lut[(byte)InventoryItemKind.ToolShovel] = PhysicalItemArchetype.ToolPrimitivePickaxe;
+            lut[(byte)InventoryItemKind.ToolEarthTamper] = PhysicalItemArchetype.ToolPrimitiveHammer;
+            lut[(byte)InventoryItemKind.ToolPlumbAndLevel] = PhysicalItemArchetype.ToolPrimitiveHammer;
+            lut[(byte)InventoryItemKind.ToolConcreteVibrator] = PhysicalItemArchetype.ToolPrimitiveHammer;
+            lut[(byte)InventoryItemKind.ToolTorqueWrench] = PhysicalItemArchetype.ToolPrimitiveHammer;
+            lut[(byte)InventoryItemKind.WoodenStake] = PhysicalItemArchetype.WoodenWedgeStake;
+            lut[(byte)InventoryItemKind.WoodenDowelPeg] = PhysicalItemArchetype.WoodenDowelPegPin;
+            lut[(byte)InventoryItemKind.WroughtIronNail] = PhysicalItemArchetype.WroughtIronNailPin;
+            lut[(byte)InventoryItemKind.BentIronNail] = PhysicalItemArchetype.BentIronNailPin;
+            lut[(byte)InventoryItemKind.TemporaryWoodBrace] = PhysicalItemArchetype.SplitFirewood;
+            lut[(byte)InventoryItemKind.GroovedTimberPost] = PhysicalItemArchetype.SplitFirewood;
+            lut[(byte)InventoryItemKind.CobMudBall] = PhysicalItemArchetype.CobPlasterBall;
+            lut[(byte)InventoryItemKind.RammedEarthMixBucket] = PhysicalItemArchetype.ClayLump;
+            lut[(byte)InventoryItemKind.FreshConcreteBucket] = PhysicalItemArchetype.ClayLump;
+            lut[(byte)InventoryItemKind.PortlandCementBag] = PhysicalItemArchetype.CrushedFluxPowder;
+            lut[(byte)InventoryItemKind.FloorJoistIronStrap] = PhysicalItemArchetype.WroughtIronBar;
+            lut[(byte)InventoryItemKind.SteelRebarBundle] = PhysicalItemArchetype.WroughtIronBar;
+            lut[(byte)InventoryItemKind.SteelAnchorBoltSet] = PhysicalItemArchetype.WroughtIronBar;
+            lut[(byte)InventoryItemKind.SteelGuyWireBrace] = PhysicalItemArchetype.WroughtIronBar;
+            lut[(byte)InventoryItemKind.PlywoodSheathingPanel] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.WoodenArchCentering] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.SlidingEarthFormwork] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.TelescopicShoringProp] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.SteelHBeamColumn] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.SteelXBraceAndDeck] = PhysicalItemArchetype.ArchitecturalBlock;
+            return lut;
+        }
+
         public PhysicalItemArchetype MapToPhysicalArchetype() => MapToPhysicalArchetype(Kind, SubId);
 
-        public static PhysicalItemArchetype MapToPhysicalArchetype(InventoryItemKind kind, byte subId) => kind switch
+        public bool TryGetCompiledProduct(out CompiledProductRecord product, ModRegistry? registry = null)
         {
-            InventoryItemKind.Stick => PhysicalItemArchetype.NaturalStick,
-            InventoryItemKind.SplitFirewood => PhysicalItemArchetype.SplitFirewood,
-            InventoryItemKind.LeafPile => PhysicalItemArchetype.LeafPile,
-            InventoryItemKind.PlantFiber => PhysicalItemArchetype.PlantFiber,
-            InventoryItemKind.RoughStoneChunk => PhysicalItemArchetype.RoughStone,
-            InventoryItemKind.FlintStone => PhysicalItemArchetype.FlintStone,
-            InventoryItemKind.LooseDirtClod => PhysicalItemArchetype.DirtClod,
-            InventoryItemKind.SandPile => PhysicalItemArchetype.SandMound,
-            InventoryItemKind.ClayLump => PhysicalItemArchetype.ClayLump,
-            InventoryItemKind.OreChunk => subId == MaterialIdCatalog.QuartzGem
-                ? PhysicalItemArchetype.QuartzCrystalCluster
-                : PhysicalItemArchetype.OreBearingRock,
-            InventoryItemKind.VoxelBlock => subId == MaterialIdCatalog.QuartzGem
-                ? PhysicalItemArchetype.QuartzCrystalCluster
-                : ((subId == MaterialIdCatalog.OakWood || subId == MaterialIdCatalog.Ironwood || subId == MaterialIdCatalog.SpiritWood ||
-                    subId == MaterialIdCatalog.WoodPlank || subId == MaterialIdCatalog.TreatedTimberBeam)
+            PhysicalItemArchetype arch = MapToPhysicalArchetype(Kind, SubId);
+            if (arch == PhysicalItemArchetype.None)
+            {
+                product = default;
+                return false;
+            }
+            return (registry ?? ModRegistry.Shared).TryGetProductByVanillaArchetype((byte)arch, out product);
+        }
+
+        public static PhysicalItemArchetype MapToPhysicalArchetype(InventoryItemKind kind, byte subId)
+        {
+            if (kind == InventoryItemKind.OreChunk)
+                return subId == MaterialIdCatalog.QuartzGem ? PhysicalItemArchetype.QuartzCrystalCluster : PhysicalItemArchetype.OreBearingRock;
+            if (kind == InventoryItemKind.VoxelBlock)
+            {
+                if (subId == MaterialIdCatalog.QuartzGem) return PhysicalItemArchetype.QuartzCrystalCluster;
+                return (subId == MaterialIdCatalog.OakWood || subId == MaterialIdCatalog.Ironwood || subId == MaterialIdCatalog.SpiritWood ||
+                        subId == MaterialIdCatalog.WoodPlank || subId == MaterialIdCatalog.TreatedTimberBeam)
                     ? PhysicalItemArchetype.SplitFirewood
-                    : PhysicalItemArchetype.ArchitecturalBlock),
-            InventoryItemKind.KnappedAxeHead => PhysicalItemArchetype.KnappedAxeHead,
-            InventoryItemKind.KnappedPickaxeHead => PhysicalItemArchetype.KnappedPickaxeHead,
-            InventoryItemKind.KnappedKnifeBlade => PhysicalItemArchetype.KnappedKnifeBlade,
-            InventoryItemKind.KnappedHammerHead => PhysicalItemArchetype.KnappedHammerHead,
-            InventoryItemKind.ToolStoneHammer => PhysicalItemArchetype.ToolPrimitiveHammer,
-            InventoryItemKind.ToolAxe when subId == 1 => PhysicalItemArchetype.ToolPrimitiveAxe,
-            InventoryItemKind.ToolPickaxe when subId == 1 => PhysicalItemArchetype.ToolPrimitivePickaxe,
-            InventoryItemKind.WeaponSword when subId == 1 => PhysicalItemArchetype.ToolPrimitiveKnife,
-            InventoryItemKind.FoodRawMeat => PhysicalItemArchetype.RawMeatCut,
-            InventoryItemKind.FoodCookedMeat => PhysicalItemArchetype.CookedMeatCut,
-            InventoryItemKind.FoodBurntMeat => PhysicalItemArchetype.BurntCharredMeat,
-            InventoryItemKind.FoodWildBerries => subId == MaterialIdCatalog.Marble
-                ? PhysicalItemArchetype.MilledFlour
-                : PhysicalItemArchetype.WildBerryCluster,
-            InventoryItemKind.RawHide => PhysicalItemArchetype.RawHideRoll,
-            InventoryItemKind.CharcoalChunk => PhysicalItemArchetype.CharcoalChunk,
-            InventoryItemKind.RoastedOreChunk => PhysicalItemArchetype.RoastedCrackedOre,
-            InventoryItemKind.CrushedOrePowder => subId == MaterialIdCatalog.Marble
-                ? PhysicalItemArchetype.CrushedFluxPowder
-                : PhysicalItemArchetype.CrushedOreGravel,
-            InventoryItemKind.ClayTuyerePipe => PhysicalItemArchetype.ClayTuyerePipe,
-            InventoryItemKind.ClayCruciblePot => PhysicalItemArchetype.ClayCruciblePot,
-            InventoryItemKind.LeatherBellows => PhysicalItemArchetype.LeatherBellows,
-            InventoryItemKind.IronBloomSponge => PhysicalItemArchetype.IronBloomSponge,
-            InventoryItemKind.WroughtIronBar => PhysicalItemArchetype.WroughtIronBar,
-            InventoryItemKind.SlagShard => PhysicalItemArchetype.SlagGlassShard,
-            InventoryItemKind.WoodenWheel => PhysicalItemArchetype.WoodenWheel,
-            InventoryItemKind.ResonanceCrystal => PhysicalItemArchetype.QuartzCrystalCluster,
-            InventoryItemKind.MetalIngot => PhysicalItemArchetype.MetalIngotBar,
-            InventoryItemKind.WindmillSailPanel => PhysicalItemArchetype.WindmillSailPanel,
-            InventoryItemKind.WildGrainBundle => PhysicalItemArchetype.WildGrainBundle,
-            InventoryItemKind.MilledFlour => PhysicalItemArchetype.MilledFlour,
-            InventoryItemKind.CrushedFluxPowder => PhysicalItemArchetype.CrushedFluxPowder,
-            InventoryItemKind.WovenClothTunic => PhysicalItemArchetype.WovenClothTunic,
-            InventoryItemKind.OiledLeatherWindbreaker => PhysicalItemArchetype.OiledLeatherWindbreaker,
-            InventoryItemKind.HeavyFurWinterParka => PhysicalItemArchetype.HeavyFurWinterParka,
-            InventoryItemKind.FurLinedWinterBoots => PhysicalItemArchetype.FurLinedWinterBoots,
-            InventoryItemKind.LogDebarked or InventoryItemKind.TimberBeam or InventoryItemKind.WoodShingle => PhysicalItemArchetype.SplitFirewood,
-            InventoryItemKind.TimberPlank => PhysicalItemArchetype.TimberPlankBoard,
-            InventoryItemKind.WattlePanel => PhysicalItemArchetype.WattleWeavePanel,
-            InventoryItemKind.ThatchBundle => PhysicalItemArchetype.ThatchRoofBundle,
-            InventoryItemKind.AdobeBrick or InventoryItemKind.AshlarBlock or InventoryItemKind.FiredBrick or InventoryItemKind.RoofTile or InventoryItemKind.GlassPane => PhysicalItemArchetype.ArchitecturalBlock,
-            InventoryItemKind.ChinkingMossClay or InventoryItemKind.MortarBucket => PhysicalItemArchetype.ClayLump,
-            InventoryItemKind.SlakedLimePaste or InventoryItemKind.QuicklimePowder => PhysicalItemArchetype.LimePasteBucket,
-            InventoryItemKind.LimestoneChunk => PhysicalItemArchetype.RoughStone,
-            InventoryItemKind.IronHardware => PhysicalItemArchetype.WroughtIronBar,
-            InventoryItemKind.ToolHandSaw => PhysicalItemArchetype.ToolHandSaw,
-            InventoryItemKind.ToolAdze => PhysicalItemArchetype.ToolAdze,
-            InventoryItemKind.ToolTrowel => PhysicalItemArchetype.ToolTrowel,
-            InventoryItemKind.ToolChalkLine or InventoryItemKind.ToolMasonChisel => PhysicalItemArchetype.ToolPrimitiveHammer,
-            InventoryItemKind.RopeAndPulley => PhysicalItemArchetype.WoodenWheel,
-            InventoryItemKind.ModularScaffoldingKit or InventoryItemKind.PulleyCraneKit => PhysicalItemArchetype.ArchitecturalBlock,
-            InventoryItemKind.DoorKit or InventoryItemKind.WindowKit or InventoryItemKind.StairKit or InventoryItemKind.FireplaceChimneyKit or InventoryItemKind.InteriorFurnitureKit => PhysicalItemArchetype.CarpentryKitCrate,
-            InventoryItemKind.ToolShovel => PhysicalItemArchetype.ToolPrimitivePickaxe,
-            InventoryItemKind.ToolEarthTamper or InventoryItemKind.ToolPlumbAndLevel or InventoryItemKind.ToolConcreteVibrator or InventoryItemKind.ToolTorqueWrench => PhysicalItemArchetype.ToolPrimitiveHammer,
-            InventoryItemKind.WoodenStake => PhysicalItemArchetype.WoodenWedgeStake,
-            InventoryItemKind.WoodenDowelPeg => PhysicalItemArchetype.WoodenDowelPegPin,
-            InventoryItemKind.WroughtIronNail => PhysicalItemArchetype.WroughtIronNailPin,
-            InventoryItemKind.BentIronNail => PhysicalItemArchetype.BentIronNailPin,
-            InventoryItemKind.TemporaryWoodBrace or InventoryItemKind.GroovedTimberPost => PhysicalItemArchetype.SplitFirewood,
-            InventoryItemKind.CobMudBall => PhysicalItemArchetype.CobPlasterBall,
-            InventoryItemKind.RammedEarthMixBucket or InventoryItemKind.FreshConcreteBucket => PhysicalItemArchetype.ClayLump,
-            InventoryItemKind.PortlandCementBag => PhysicalItemArchetype.CrushedFluxPowder,
-            InventoryItemKind.FloorJoistIronStrap or InventoryItemKind.SteelRebarBundle or InventoryItemKind.SteelAnchorBoltSet or InventoryItemKind.SteelGuyWireBrace => PhysicalItemArchetype.WroughtIronBar,
-            InventoryItemKind.PlywoodSheathingPanel or InventoryItemKind.WoodenArchCentering or InventoryItemKind.SlidingEarthFormwork or InventoryItemKind.TelescopicShoringProp or InventoryItemKind.SteelHBeamColumn or InventoryItemKind.SteelXBraceAndDeck => PhysicalItemArchetype.ArchitecturalBlock,
-            _ => PhysicalItemArchetype.None
-        };
+                    : PhysicalItemArchetype.ArchitecturalBlock;
+            }
+            if (kind == InventoryItemKind.FoodWildBerries)
+                return subId == MaterialIdCatalog.Marble ? PhysicalItemArchetype.MilledFlour : PhysicalItemArchetype.WildBerryCluster;
+            if (kind == InventoryItemKind.CrushedOrePowder)
+                return subId == MaterialIdCatalog.Marble ? PhysicalItemArchetype.CrushedFluxPowder : PhysicalItemArchetype.CrushedOreGravel;
+            if (kind == InventoryItemKind.ToolAxe && subId == 1) return PhysicalItemArchetype.ToolPrimitiveAxe;
+            if (kind == InventoryItemKind.ToolPickaxe && subId == 1) return PhysicalItemArchetype.ToolPrimitivePickaxe;
+            if (kind == InventoryItemKind.WeaponSword && subId == 1) return PhysicalItemArchetype.ToolPrimitiveKnife;
+
+            byte idx = (byte)kind;
+            return idx < s_KindToArchetypeLut.Length ? s_KindToArchetypeLut[idx] : PhysicalItemArchetype.None;
+        }
 
         public bool CanStackWith(in VisualInventorySlot other)
         {
@@ -526,98 +576,30 @@ namespace Stratocraft.Character
             InitializeDefaultSlots();
         }
 
-        public static int GetMaxStackCount(InventoryItemKind kind, byte subId = 0) => kind switch
+        /// <summary>
+        /// ModRegistry.Shared uzerinden PhysicalProductCard.MaxStackSize bilgisini 0-GC olarak okur.
+        /// Sabit 90 satirlik switch-case tablosu yerine Vanilla == Ilk Mod ilkesini uygular.
+        /// </summary>
+        public static int GetMaxStackCount(InventoryItemKind kind, byte subId = 0)
         {
-            InventoryItemKind.RoughStoneChunk => 8,
-            InventoryItemKind.LooseDirtClod => 8,
-            InventoryItemKind.SandPile => 8,
-            InventoryItemKind.ClayLump => 8,
-            InventoryItemKind.LeafPile => 16,
-            InventoryItemKind.SplitFirewood => 6,
-            InventoryItemKind.Stick => 12,
-            InventoryItemKind.FlintStone => 10,
-            InventoryItemKind.PlantFiber => 14,
-            InventoryItemKind.KnappedAxeHead => 4,
-            InventoryItemKind.KnappedPickaxeHead => 4,
-            InventoryItemKind.KnappedKnifeBlade => 4,
-            InventoryItemKind.KnappedHammerHead => 4,
-            InventoryItemKind.OreChunk => 8,
-            InventoryItemKind.RoastedOreChunk => 8,
-            InventoryItemKind.CrushedOrePowder => 12,
-            InventoryItemKind.CharcoalChunk => 10,
-            InventoryItemKind.ClayTuyerePipe => 4,
-            InventoryItemKind.ClayCruciblePot => 2,
-            InventoryItemKind.WroughtIronBar => 8,
-            InventoryItemKind.SlagShard => 12,
-            InventoryItemKind.ResonanceCrystal => 8,
-            InventoryItemKind.RawHide => 6,
-            InventoryItemKind.MetalIngot => 12,
-            InventoryItemKind.VoxelBlock => 8,
-            InventoryItemKind.ToolFluidFlask => subId == 0 ? 4 : 1,
-            InventoryItemKind.ToolFluidBucket => subId == 0 ? 2 : 1,
-            InventoryItemKind.ToolFluidCauldron => 1,
-            InventoryItemKind.PotionHealth => 8,
-            InventoryItemKind.PotionStamina => 8,
-            InventoryItemKind.MedicalBandage => 12,
-            InventoryItemKind.FoodRawMeat => 6,
-            InventoryItemKind.FoodCookedMeat => 6,
-            InventoryItemKind.FoodBurntMeat => 6,
-            InventoryItemKind.FoodWildBerries => 12,
-            InventoryItemKind.FoodCleanWater => 8,
-            InventoryItemKind.PlaceableCampfire => 4,
-            InventoryItemKind.PlaceableStoneKiln => 2,
-            InventoryItemKind.WindmillSailPanel => 4,
-            InventoryItemKind.WildGrainBundle => 12,
-            InventoryItemKind.MilledFlour => 12,
-            InventoryItemKind.CrushedFluxPowder => 12,
-            InventoryItemKind.ScrollMartialStance => 4,
-            InventoryItemKind.LogDebarked => 6,
-            InventoryItemKind.TimberPlank => 16,
-            InventoryItemKind.TimberBeam => 8,
-            InventoryItemKind.WattlePanel => 12,
-            InventoryItemKind.AdobeBrick => 16,
-            InventoryItemKind.ChinkingMossClay => 16,
-            InventoryItemKind.LimestoneChunk => 12,
-            InventoryItemKind.QuicklimePowder => 16,
-            InventoryItemKind.SlakedLimePaste => 12,
-            InventoryItemKind.MortarBucket => 8,
-            InventoryItemKind.AshlarBlock => 12,
-            InventoryItemKind.FiredBrick => 16,
-            InventoryItemKind.RoofTile => 16,
-            InventoryItemKind.IronHardware => 16,
-            InventoryItemKind.GlassPane => 12,
-            InventoryItemKind.ThatchBundle => 16,
-            InventoryItemKind.WoodShingle => 16,
-            InventoryItemKind.RopeAndPulley => 4,
-            InventoryItemKind.ModularScaffoldingKit => 8,
-            InventoryItemKind.PulleyCraneKit => 2,
-            InventoryItemKind.DoorKit => 2,
-            InventoryItemKind.WindowKit => 2,
-            InventoryItemKind.StairKit => 1,
-            InventoryItemKind.FireplaceChimneyKit => 1,
-            InventoryItemKind.InteriorFurnitureKit => 1,
-            InventoryItemKind.WoodenStake => 16,
-            InventoryItemKind.WoodenDowelPeg => 48,
-            InventoryItemKind.WroughtIronNail => 48,
-            InventoryItemKind.BentIronNail => 48,
-            InventoryItemKind.TemporaryWoodBrace => 8,
-            InventoryItemKind.CobMudBall => 16,
-            InventoryItemKind.RammedEarthMixBucket => 8,
-            InventoryItemKind.GroovedTimberPost => 8,
-            InventoryItemKind.PlywoodSheathingPanel => 12,
-            InventoryItemKind.WoodenArchCentering => 4,
-            InventoryItemKind.SlidingEarthFormwork => 4,
-            InventoryItemKind.FloorJoistIronStrap => 16,
-            InventoryItemKind.PortlandCementBag => 12,
-            InventoryItemKind.FreshConcreteBucket => 8,
-            InventoryItemKind.SteelRebarBundle => 12,
-            InventoryItemKind.TelescopicShoringProp => 8,
-            InventoryItemKind.SteelAnchorBoltSet => 16,
-            InventoryItemKind.SteelHBeamColumn => 8,
-            InventoryItemKind.SteelGuyWireBrace => 8,
-            InventoryItemKind.SteelXBraceAndDeck => 8,
-            _ => 1
-        };
+            if (kind == InventoryItemKind.Empty) return 0;
+            if (kind == InventoryItemKind.ToolFluidFlask) return subId == 0 ? 4 : 1;
+            if (kind == InventoryItemKind.ToolFluidBucket) return subId == 0 ? 2 : 1;
+            if (kind == InventoryItemKind.PotionHealth || kind == InventoryItemKind.PotionStamina || kind == InventoryItemKind.FoodCleanWater)
+                return 8;
+            if (kind == InventoryItemKind.MedicalBandage) return 12;
+            if (kind == InventoryItemKind.PlaceableCampfire || kind == InventoryItemKind.ScrollMartialStance) return 4;
+            if (kind == InventoryItemKind.PlaceableStoneKiln) return 2;
+
+            PhysicalItemArchetype arch = VisualInventorySlot.MapToPhysicalArchetype(kind, subId);
+            if (arch != PhysicalItemArchetype.None &&
+                ModRegistry.Shared.TryGetProductByVanillaArchetype((byte)arch, out CompiledProductRecord product) &&
+                product.MaxStackSize > 0)
+            {
+                return product.MaxStackSize;
+            }
+            return 1;
+        }
 
         private void InitializeDefaultSlots()
         {
@@ -2160,21 +2142,11 @@ namespace Stratocraft.Character
                 return false;
             }
 
-            ConsumeCenterKindCount(InventoryItemKind.KnappedPickaxeHead, ActiveCenterCraftEval.ConsumePickaxeHead);
-            ConsumeCenterKindCount(InventoryItemKind.KnappedAxeHead, ActiveCenterCraftEval.ConsumeAxeHead);
-            ConsumeCenterKindCount(InventoryItemKind.KnappedHammerHead, ActiveCenterCraftEval.ConsumeHammerHead);
-            ConsumeCenterKindCount(InventoryItemKind.KnappedKnifeBlade, ActiveCenterCraftEval.ConsumeKnifeBlade);
-            ConsumeCenterKindCount(InventoryItemKind.Stick, ActiveCenterCraftEval.ConsumeStick);
-            ConsumeCenterKindCount(InventoryItemKind.SplitFirewood, ActiveCenterCraftEval.ConsumeFirewood);
-            ConsumeCenterKindCount(InventoryItemKind.PlantFiber, ActiveCenterCraftEval.ConsumePlantFiber);
-            ConsumeCenterKindCount(InventoryItemKind.LeafPile, ActiveCenterCraftEval.ConsumeLeafPile);
-            ConsumeCenterKindCount(InventoryItemKind.RawHide, ActiveCenterCraftEval.ConsumeRawHide);
-            ConsumeCenterKindCount(InventoryItemKind.ClayLump, ActiveCenterCraftEval.ConsumeClayLump);
-            ConsumeCenterKindCount(InventoryItemKind.SandPile, ActiveCenterCraftEval.ConsumeSandPile);
-            ConsumeCenterKindCount(InventoryItemKind.WroughtIronBar, ActiveCenterCraftEval.ConsumeWroughtIronBar);
-            ConsumeCenterKindCount(InventoryItemKind.RoughStoneChunk, ActiveCenterCraftEval.ConsumeRoughStone);
-            ConsumeCenterKindCount(InventoryItemKind.FlintStone, ActiveCenterCraftEval.ConsumeFlintStone);
-            ConsumeCenterKindCount(InventoryItemKind.TimberPlank, ActiveCenterCraftEval.ConsumeWoodPlank);
+            for (int c = 0; c < ActiveCenterCraftEval.ConsumeSlotCount; c++)
+            {
+                if (ActiveCenterCraftEval.TryGetConsumeSlot(c, out PhysicalItemArchetype arch, out int cnt))
+                    ConsumeCenterArchetypeCount(arch, cnt);
+            }
 
             RefreshCenterCraftEvaluation();
             PushUiCountsToCrystalStorage(miningCtrl);
@@ -2182,17 +2154,15 @@ namespace Stratocraft.Character
             return true;
         }
 
-        private void ConsumeCenterKindCount(InventoryItemKind kind, int requiredCount)
+        private void ConsumeCenterArchetypeCount(PhysicalItemArchetype archetype, int requiredCount)
         {
-            if (kind == InventoryItemKind.Empty || requiredCount <= 0) return;
+            if (archetype == PhysicalItemArchetype.None || requiredCount <= 0) return;
             int rem = requiredCount;
-            bool acceptWoodEquiv = kind == InventoryItemKind.SplitFirewood;
             for (int i = 0; i < CenterCraftSlotCount && rem > 0; i++)
             {
                 ref VisualInventorySlot s = ref CenterCraftSlots[i];
                 if (s.IsEmpty) continue;
-                bool match = s.Kind == kind || (acceptWoodEquiv && s.MapToPhysicalArchetype() == PhysicalItemArchetype.SplitFirewood);
-                if (!match) continue;
+                if (s.MapToPhysicalArchetype() != archetype) continue;
                 int take = Mathf.Min(rem, s.Count);
                 s.Count -= take;
                 rem -= take;
@@ -2409,7 +2379,6 @@ namespace Stratocraft.Character
             int mouseButton,
             bool isShift,
             Stage1MatterCrystalAndMiningController miningCtrl,
-            VisualChestCasSystem chestCasSystem,
             Action onActiveSlotChanged)
         {
             VisualInventorySlot[] arr = isHotbar ? HotbarSlots : BackpackSlots;
@@ -2422,8 +2391,7 @@ namespace Stratocraft.Character
                 isChest: false,
                 mouseButton: mouseButton,
                 isShift: isShift,
-                miningCtrl: miningCtrl,
-                chestCasSystem: chestCasSystem);
+                miningCtrl: miningCtrl);
             onActiveSlotChanged();
         }
 
@@ -2542,7 +2510,6 @@ namespace Stratocraft.Character
             bool isBackpackOpen,
             Stage1MatterCrystalAndMiningController miningCtrl,
             Stage1DirectionalCombatBridge combatBridge,
-            VisualChestCasSystem chestCasSystem,
             Action onActiveSlotChanged,
             float currentHp = 100f,
             float maxHp = 100f,
@@ -2610,7 +2577,7 @@ namespace Stratocraft.Character
                         }
                         else if (ev.type == EventType.MouseDown)
                         {
-                            HandleSlotMouseClick(ref HotbarSlots[i], i, isHotbar: true, isChest: false, ev.button, ev.shift, miningCtrl, chestCasSystem);
+                            HandleSlotMouseClick(ref HotbarSlots[i], i, isHotbar: true, isChest: false, ev.button, ev.shift, miningCtrl);
                             onActiveSlotChanged();
                         }
                     }
@@ -3539,8 +3506,7 @@ namespace Stratocraft.Character
             bool isChest,
             int mouseButton,
             bool isShift,
-            Stage1MatterCrystalAndMiningController miningCtrl,
-            VisualChestCasSystem chestCasSystem)
+            Stage1MatterCrystalAndMiningController miningCtrl)
         {
             if (isShift && !clickedSlot.IsEmpty)
             {
@@ -3549,11 +3515,6 @@ namespace Stratocraft.Character
                 if (isChest)
                 {
                     moved = TryMergeOrPlaceIntoArray(moving, BackpackSlots) || TryMergeOrPlaceIntoArray(moving, HotbarSlots);
-                    if (moved)
-                    {
-                        chestCasSystem.TryWithdrawAtomic(slotIndex, (ushort)Mathf.Max(1, moving.Count), out _, out uint casVer);
-                        miningCtrl.LastFeedbackText = $"CAS Sandiktan cekildi (Slot {slotIndex} | CAS Ver={casVer})";
-                    }
                 }
                 else if (isHotbar)
                 {
@@ -3586,11 +3547,6 @@ namespace Stratocraft.Character
                             EquippedArmorSlots[targetSlot] = clickedSlot;
                             EquippedArmorSlots[targetSlot].Count = 1;
                             clickedSlot = old;
-                            if (isChest)
-                            {
-                                if (!old.IsEmpty) chestCasSystem.InitializeSlot(slotIndex, old.SubId, (ushort)old.Count);
-                                else chestCasSystem.TryWithdrawAtomic(slotIndex, 1, out _, out _);
-                            }
                             miningCtrl.LastFeedbackText = $"🛡️ Kuşanıldı: {GetArmorSlotName(targetSlot)} ({GetArmorTierName(EquippedArmorSlots[targetSlot].SubId)})";
                             PushUiCountsToCrystalStorage(miningCtrl);
                             return;
@@ -3603,7 +3559,6 @@ namespace Stratocraft.Character
                     DragOriginIsHotbar = isHotbar;
                     DragOriginSlotIndex = slotIndex;
                     clickedSlot.Count -= takeHalf;
-                    if (isChest) chestCasSystem.TryWithdrawAtomic(slotIndex, (ushort)takeHalf, out _, out _);
                     if (clickedSlot.Count <= 0) clickedSlot = default;
                 }
                 else if (!CursorHeldSlot.IsEmpty)
@@ -3621,7 +3576,6 @@ namespace Stratocraft.Character
                         CursorHeldSlot.Count--;
                         if (CursorHeldSlot.Count <= 0) CursorHeldSlot = default;
                     }
-                    if (isChest) chestCasSystem.InitializeSlot(slotIndex, clickedSlot.SubId, (ushort)clickedSlot.Count);
                     TriggerChannelForSlotItem(in clickedSlot, miningCtrl);
                 }
                 PushUiCountsToCrystalStorage(miningCtrl);
@@ -3635,7 +3589,6 @@ namespace Stratocraft.Character
                     CursorHeldSlot = clickedSlot;
                     DragOriginIsHotbar = isHotbar;
                     DragOriginSlotIndex = slotIndex;
-                    if (isChest) chestCasSystem.TryWithdrawAtomic(slotIndex, (ushort)Mathf.Max(1, clickedSlot.Count), out _, out _);
                     clickedSlot = default;
                 }
             }
@@ -3658,7 +3611,6 @@ namespace Stratocraft.Character
                     clickedSlot = CursorHeldSlot;
                     CursorHeldSlot = temp;
                 }
-                if (isChest) chestCasSystem.InitializeSlot(slotIndex, clickedSlot.SubId, (ushort)clickedSlot.Count);
                 TriggerChannelForSlotItem(in placed, miningCtrl);
             }
 

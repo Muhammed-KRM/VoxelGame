@@ -16,18 +16,6 @@ namespace Stratocraft.CreaturesAI.HybridLod
     /// </summary>
     public static class OffScreenNavSpanStepJob
     {
-        public struct OffScreenAgentState
-        {
-            public float LocalX;
-            public float WorldY;
-            public float LocalZ;
-            public float GoalLocalX;
-            public float GoalLocalZ;
-            public float MoveSpeedMetersPerSec;
-            public byte RequiredHeadroomBlocks;
-            public byte ReachedSupportPillar;
-        }
-
         public struct OffScreenMultiLayerAgentState
         {
             public float WorldX;
@@ -43,71 +31,6 @@ namespace Stratocraft.CreaturesAI.HybridLod
 
             public FixedQ20_12 QPosX => FixedQ20_12.FromFloat(WorldX);
             public FixedQ20_12 QPosZ => FixedQ20_12.FromFloat(WorldZ);
-        }
-
-        /// <summary>
-        /// Geriye donuk uyumlu tek katmanli NavSpanColumnSummary adimlama isi.
-        /// </summary>
-        public static void ExecuteStep(
-            ReadOnlySpan<NavSpanColumnSummary> navGrid256,
-            Span<OffScreenAgentState> agents,
-            float deltaTime = 0.1f)
-        {
-            for (int i = 0; i < agents.Length; i++)
-            {
-                ref OffScreenAgentState agent = ref agents[i];
-                float dx = agent.GoalLocalX - agent.LocalX;
-                float dz = agent.GoalLocalZ - agent.LocalZ;
-                float distSq = dx * dx + dz * dz;
-                if (distSq < 0.01f)
-                {
-                    continue;
-                }
-
-                float dist = MathF.Sqrt(distSq);
-                float step = MathF.Min(dist, agent.MoveSpeedMetersPerSec * deltaTime);
-                float nextX = Math.Clamp(agent.LocalX + (dx / dist) * step, 0.0f, StratocraftConstants.ChunkSizeX - 0.01f);
-                float nextZ = Math.Clamp(agent.LocalZ + (dz / dist) * step, 0.0f, StratocraftConstants.ChunkSizeZ - 0.01f);
-
-                int cellX = (int)nextX;
-                int cellZ = (int)nextZ;
-                NavSpanColumnSummary targetSpan = navGrid256[cellZ * StratocraftConstants.ChunkSizeX + cellX];
-
-                // Lav veya yetersiz tavan yuksekligi varsa ilerleme
-                if (!targetSpan.IsWalkableForHeight(Math.Max((byte)1, agent.RequiredHeadroomBlocks)))
-                {
-                    continue;
-                }
-
-                // 2 bloktan yuksek dikey basamaklara dogrudan cikamaz
-                float deltaY = MathF.Abs(targetSpan.SurfaceY - agent.WorldY);
-                if (deltaY > 2.5f)
-                {
-                    continue;
-                }
-
-                // Mayin/Tuzak kesisim kontrolu
-                if ((targetSpan.HazardFlags & NavSpanHazardFlags.StaticTrapMine) != 0)
-                {
-                    if (HyperbolicLanchesterCombat.TryIntersectSweptSegmentWithCircle(
-                        agent.LocalX, agent.LocalZ, nextX, nextZ,
-                        cellX + 0.5f, cellZ + 0.5f, 0.6f, out _))
-                    {
-                        agent.ReachedSupportPillar = 2; // Mayin tetiklendi
-                        agent.LocalX = nextX;
-                        agent.LocalZ = nextZ;
-                        agent.WorldY = targetSpan.SurfaceY;
-                        continue;
-                    }
-                }
-
-                agent.LocalX = nextX;
-                agent.LocalZ = nextZ;
-                agent.WorldY = targetSpan.SurfaceY;
-                agent.ReachedSupportPillar = (targetSpan.HazardFlags & NavSpanHazardFlags.SupportPillarTarget) != 0
-                    ? (byte)1
-                    : (byte)0;
-            }
         }
 
         /// <summary>

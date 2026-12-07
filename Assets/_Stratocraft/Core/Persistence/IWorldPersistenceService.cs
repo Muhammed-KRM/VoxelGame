@@ -877,7 +877,7 @@ namespace Stratocraft.Core.Persistence
         /// Klan siniri disinda kalan (IsInsideClan == false), icinde aktif oyuncu yapisi olmayan ve
         /// 14 gun boyunca ziyaret edilmeyen sahipsiz kazilmis chunk'lari silerek orijinal Seed'e dondurur.
         /// </summary>
-        int PruneAbandonedWildernessChunks(uint currentGameDay, uint decayThresholdDays = StratocraftConstants.PristineChunkDecayGameDays);
+        int PruneAbandonedWildernessChunks(uint currentGameDay, uint decayThresholdDays = 14u);
 
         /// <summary>
         /// Anayasa Bolum 2.6.B: Gercek UTC zamanina gore 14 gercek gun (20.160 dakika) ziyaret edilmeyen

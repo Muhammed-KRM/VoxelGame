@@ -2074,38 +2074,6 @@ namespace Stratocraft.Voxel.Jobs
             var job = new BakeMeshColliderBurstJob { MeshEntityId = mesh.GetEntityId() };
             return job.Schedule();
         }
-
-        public struct PaddedSurfaceNetsDualBurstJob : IJob
-        {
-            [ReadOnly] public NativeArray<uint> PaddedVoxels;
-            public int MaxY, ChunkWorldOffsetX, ChunkWorldOffsetZ;
-            [WriteOnly] public NativeArray<float3> OutDualPositions;
-            [WriteOnly] public NativeArray<byte> OutDualValid;
-
-            public void Execute()
-            {
-                const int padX = 18, padZ = 18, dualSizeX = 17, dualSizeZ = 17;
-                int dualSizeY = MaxY + 1;
-                for (int dy = 0; dy < dualSizeY; dy++)
-                    for (int dz = 0; dz < dualSizeZ; dz++)
-                        for (int dx = 0; dx < dualSizeX; dx++)
-                        {
-                            int dualIdx = (dy * dualSizeZ + dz) * dualSizeX + dx, insideMask = 0, count = 0;
-                            float3 accum = float3.zero;
-                            for (int c = 0; c < 8; c++)
-                            {
-                                int ox = c & 1, oz = (c >> 1) & 1, oy = (c >> 2) & 1;
-                                uint raw = PaddedVoxels[((dy + oy) * padZ + (dz + oz)) * padX + (dx + ox)];
-                                uint mat = raw & 0xFFu, shape = (raw >> 15) & 0x3Fu, dens = (mat != 0u && shape == 0u) ? ((raw >> 8) & 0x7Fu) : 0u;
-                                if (dens >= IsoLevel) { insideMask |= (1 << c); accum += new float3(ox, oy, oz); count++; }
-                            }
-                            if (insideMask == 0 || insideMask == 0xFF || count == 0) { OutDualValid[dualIdx] = 0; OutDualPositions[dualIdx] = float3.zero; continue; }
-                            float3 center = math.clamp(accum / count, 0.08f, 0.92f);
-                            OutDualPositions[dualIdx] = new float3(dx - 1, dy - 1, dz - 1) + math.round(center * 256f) * (1f / 256f);
-                            OutDualValid[dualIdx] = 1;
-                        }
-            }
-        }
 #endif
     }
 }

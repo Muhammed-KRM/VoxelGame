@@ -326,7 +326,7 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(prunedUtc, Is.EqualTo(1));
 
                 int prunedDays = store.PruneAbandonedWildernessChunks(
-                    currentGameDay: 1u + StratocraftConstants.PristineChunkDecayGameDays + 30u);
+                    currentGameDay: 1u + 14u + 30u);
                 Assert.That(prunedDays, Is.EqualTo(0));
 
                 var coldStore = new RegionFileStore(tempDir);

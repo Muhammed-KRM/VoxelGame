@@ -93,43 +93,6 @@ namespace Stratocraft.Tests.EditMode
         }
 
         [Test]
-        public void BinaryGreedyMeshingJob_6Axis2DMerging_CompressesFull16x16x16SubChunkIntoExactly6Quads()
-        {
-            uint[] chunk = new uint[StratocraftConstants.VoxelsPerChunk];
-            uint solidBlock = VoxelBitUtility.PackStandard(
-                MaterialIdCatalog.StoneBrick,
-                VoxelBitUtility.FullDensity,
-                ArchitecturalShapeCatalog.FullMasonryCube,
-                0,
-                BlokKokenDurumu.OyuncuItemBlogu,
-                dmg4: 3);
-
-            // SubChunk 1 (y = 16..31) tamamen dolu, alti ve ustu hava -> tam 6 dis yuz (6 Quad)!
-            for (int y = 16; y < 32; y++)
-            {
-                for (int z = 0; z < 16; z++)
-                {
-                    for (int x = 0; x < 16; x++)
-                    {
-                        chunk[(y << 8) | (z << 4) | x] = solidBlock;
-                    }
-                }
-            }
-
-            GreedyVoxelQuad[] quads = new GreedyVoxelQuad[256];
-            int count = BinaryGreedyMeshingJob.ExecuteSubChunk(chunk, subChunkY: 1, quads);
-
-            Assert.That(count, Is.EqualTo(6), "16x16x16 homojen katı sub-chunk 1.536 yuz yerine tam 6 Greedy Quad uretmelidir!");
-            for (int i = 0; i < count; i++)
-            {
-                Assert.That(quads[i].Width, Is.EqualTo(16));
-                Assert.That(quads[i].Height, Is.EqualTo(16));
-                Assert.That(quads[i].ColorR_MaterialId, Is.EqualTo(MaterialIdCatalog.StoneBrick));
-                Assert.That(quads[i].ColorA_AmbientOcclusion & 0x0F, Is.EqualTo(3));
-            }
-        }
-
-        [Test]
         public void HybridMesher_FaceSolidarityAndMicroPool64BitMask_ProducesWatertightTerrainSeamAndChiseledQuads()
         {
             uint[] chunk = new uint[StratocraftConstants.VoxelsPerChunk];
@@ -154,7 +117,7 @@ namespace Stratocraft.Tests.EditMode
             // (x=8, y=7, z=8) uzerinde gercek MicroVoxelPool4096 yontulmus L-kolonu
             using var subPool0 = new MicroVoxelPool4096();
             ulong halfPillarMask = 0x0000FFFF0000FFFFUL;
-            ushort ptr = subPool0.AllocateSlot(Morton3D.EncodeSubChunkLocal12(8, 7, 8), halfPillarMask);
+            ushort ptr = subPool0.AllocateSlot((ushort)((7 << 8) | (8 << 4) | 8), halfPillarMask);
             chunk[(7 << 8) | (8 << 4) | 8] = VoxelBitUtility.PackChiseled(
                 MaterialIdCatalog.Marble, ptr, BlokKokenDurumu.BataryaUretimi, 0);
 
@@ -208,25 +171,6 @@ namespace Stratocraft.Tests.EditMode
 
             // Normalde x=5..6 hucresinin siniri 6.00m'dir; +0.35m kiyi etegi ile +X kiyisina > 6.20m uzanmalidir!
             Assert.That(maxX, Is.GreaterThan(6.20f), "Sivi yuzeyi +grad_xz(rho) yonunde SDF kiyi altina +0.35m uzanmalidir.");
-        }
-
-        [Test]
-        public void Morton3D_EncodeDecode_RoundTripsSubChunkCoordinates()
-        {
-            for (int lz = 0; lz < 16; lz += 3)
-            {
-                for (int ly = 0; ly < 16; ly += 5)
-            {
-                    for (int lx = 0; lx < 16; lx += 4)
-                    {
-                        ushort code = Morton3D.EncodeSubChunkLocal12(lx, ly, lz);
-                        Morton3D.DecodeSubChunkLocal12(code, out int dx, out int dy, out int dz);
-                        Assert.That(dx, Is.EqualTo(lx));
-                        Assert.That(dy, Is.EqualTo(ly));
-                        Assert.That(dz, Is.EqualTo(lz));
-                    }
-                }
-            }
         }
     }
 }

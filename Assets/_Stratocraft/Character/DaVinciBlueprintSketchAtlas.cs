@@ -20,7 +20,10 @@ namespace Stratocraft.Character
         DoorWindow = 10,
         RoofTruss = 11,
         StoneArch = 12,
-        KilnFurnace = 13
+        KilnFurnace = 13,
+        PlankFloor = 14,
+        RoofSheathing = 15,
+        InteriorFurniture = 16
     }
 
     /// <summary>
@@ -68,7 +71,11 @@ namespace Stratocraft.Character
             if (t.Contains("rampa") || t.Contains("parbuckle")) return DaVinciSketchKind.ParbuckleRamp;
             if (t.Contains("vinç") || t.Contains("gin pole") || t.Contains("palanga")) return DaVinciSketchKind.GinPoleCrane;
             if (t.Contains("sehpa") || t.Contains("bıçkı") || t.Contains("tezgâh") || t.Contains("tezgah")) return DaVinciSketchKind.SawhorseBench;
-            if (t.Contains("şömine") || t.Contains("baca") || t.Contains("fırın") || t.Contains("oca")) return DaVinciSketchKind.StoneFireplace;
+            if (t.Contains("fırın") || t.Contains("kireç") || t.Contains("tuğla oca") || t.Contains("izabe") || t.Contains("bloomery")) return DaVinciSketchKind.KilnFurnace;
+            if (t.Contains("şömine") || t.Contains("baca") || t.Contains("oca")) return DaVinciSketchKind.StoneFireplace;
+            if (t.Contains("döşeme") || t.Contains("zemin kalas") || t.Contains("kalas")) return DaVinciSketchKind.PlankFloor;
+            if (t.Contains("çatı kapla") || t.Contains("saz") || t.Contains("kiremit") || t.Contains("zona")) return DaVinciSketchKind.RoofSheathing;
+            if (t.Contains("yatak") || t.Contains("sandık") || t.Contains("masa") || t.Contains("raf") || t.Contains("fıçı") || t.Contains("halı") || t.Contains("mobilya")) return DaVinciSketchKind.InteriorFurniture;
             if (t.Contains("merdiven")) return DaVinciSketchKind.Stairs;
             if (t.Contains("kapı") || t.Contains("pencere") || t.Contains("kepenk")) return DaVinciSketchKind.DoorWindow;
             if (t.Contains("çatı") || t.Contains("beşik") || t.Contains("kubbe")) return DaVinciSketchKind.RoofTruss;
@@ -178,6 +185,38 @@ namespace Stratocraft.Character
                     DrawRect(pixels, 40, 8, 48, 30, InkDark);
                     DrawCircle(pixels, 28, 28, 16, InkDark);
                     DrawRect(pixels, 25, 41, 31, 49, InkRed); // Keystone
+                    break;
+                case DaVinciSketchKind.KilnFurnace:
+                    DrawRect(pixels, 10, 8, 46, 32, InkDark);
+                    DrawCircle(pixels, 28, 32, 14, InkDark); // Kubbe firin
+                    DrawRect(pixels, 22, 8, 34, 22, InkRed); // Ates agzi
+                    DrawRect(pixels, 24, 44, 32, 52, InkMid); // Baca cikisi
+                    break;
+                case DaVinciSketchKind.PlankFloor:
+                    for (int row = 10; row <= 42; row += 8)
+                    {
+                        DrawRect(pixels, 8, row, 48, row + 6, InkDark);
+                        DrawCircle(pixels, 12, row + 3, 1, InkRed); // Civi A
+                        DrawCircle(pixels, 44, row + 3, 1, InkRed); // Civi B
+                    }
+                    DrawLine(pixels, 12, 8, 12, 48, InkMid); // Alt kiris A
+                    DrawLine(pixels, 44, 8, 44, 48, InkMid); // Alt kiris B
+                    break;
+                case DaVinciSketchKind.RoofSheathing:
+                    DrawLine(pixels, 6, 16, 28, 46, InkDark);
+                    DrawLine(pixels, 50, 16, 28, 46, InkDark);
+                    for (int s = 0; s < 4; s++)
+                    {
+                        int y = 20 + s * 6;
+                        DrawLine(pixels, 10 + s * 4, y, 46 - s * 4, y, InkRed); // Kaplama tahtalari
+                    }
+                    break;
+                case DaVinciSketchKind.InteriorFurniture:
+                    DrawRect(pixels, 10, 26, 46, 32, InkDark); // Masa/sandik ustu
+                    DrawLine(pixels, 12, 10, 12, 26, InkDark);
+                    DrawLine(pixels, 44, 10, 44, 26, InkDark);
+                    DrawRect(pixels, 16, 14, 40, 24, InkMid); // Bank / raf
+                    DrawCircle(pixels, 28, 29, 2, InkRed);
                     break;
                 default:
                     DrawRect(pixels, 10, 10, 46, 46, InkDark);

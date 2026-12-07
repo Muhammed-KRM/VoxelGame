@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using Stratocraft.Core.Modding;
 using Stratocraft.Inventory.Data;
 
 namespace Stratocraft.Inventory.Systems
@@ -44,9 +45,22 @@ namespace Stratocraft.Inventory.Systems
         public PhysicalItemShapeDna ShapeDna;
     }
 
+    public readonly struct ClothCenterConsumeEntry
+    {
+        public readonly PhysicalItemArchetype Archetype;
+        public readonly int Count;
+
+        public ClothCenterConsumeEntry(PhysicalItemArchetype archetype, int count)
+        {
+            Archetype = archetype;
+            Count = count;
+        }
+    }
+
     public struct ClothCenterCraftEvaluation
     {
         public ClothCenterCraftOutput Output;
+        public ushort MatchedRecipeRuntimeId;
         public PhysicalItemShapeDna InheritedOutputDna;
         public string OutputDisplayName;
         public string HintOrActionMessage;
@@ -55,22 +69,139 @@ namespace Stratocraft.Inventory.Systems
         public bool IsCraftable => IsReadyToBind;
         public string ThoughtHint => HintOrActionMessage ?? string.Empty;
 
-        public int ConsumePickaxeHead;
-        public int ConsumeAxeHead;
-        public int ConsumeHammerHead;
-        public int ConsumeKnifeBlade;
-        public int ConsumeStick;
-        public int ConsumeFirewood;
-        public int ConsumePlantFiber;
-        public int ConsumeLeafPile;
-        public int ConsumeRawHide;
-        public int ConsumeClayLump;
-        public int ConsumeSandPile;
-        public int ConsumeWroughtIronBar;
-        public int ConsumeRoughStone;
-        public int ConsumeFlintStone;
-        public int ConsumeWoodPlank;
+        // ModRegistry / veri odakli genel tuketim yuvalari (0 B GC)
+        public ClothCenterConsumeEntry ConsumeSlot0;
+        public ClothCenterConsumeEntry ConsumeSlot1;
+        public ClothCenterConsumeEntry ConsumeSlot2;
+        public ClothCenterConsumeEntry ConsumeSlot3;
+        public int ConsumeSlotCount;
         public int OutputCount;
+
+        // Geriye donuk test uyumlulugu icin hesaplanan ozellikler (sabit 15 alan yerine genel yuvalardan okur)
+        public int ConsumePickaxeHead
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.KnappedPickaxeHead);
+            set => SetConsumeCount(PhysicalItemArchetype.KnappedPickaxeHead, value);
+        }
+        public int ConsumeAxeHead
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.KnappedAxeHead);
+            set => SetConsumeCount(PhysicalItemArchetype.KnappedAxeHead, value);
+        }
+        public int ConsumeHammerHead
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.KnappedHammerHead);
+            set => SetConsumeCount(PhysicalItemArchetype.KnappedHammerHead, value);
+        }
+        public int ConsumeKnifeBlade
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.KnappedKnifeBlade);
+            set => SetConsumeCount(PhysicalItemArchetype.KnappedKnifeBlade, value);
+        }
+        public int ConsumeStick
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.NaturalStick);
+            set => SetConsumeCount(PhysicalItemArchetype.NaturalStick, value);
+        }
+        public int ConsumeFirewood
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.SplitFirewood);
+            set => SetConsumeCount(PhysicalItemArchetype.SplitFirewood, value);
+        }
+        public int ConsumePlantFiber
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.PlantFiber);
+            set => SetConsumeCount(PhysicalItemArchetype.PlantFiber, value);
+        }
+        public int ConsumeLeafPile
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.LeafPile);
+            set => SetConsumeCount(PhysicalItemArchetype.LeafPile, value);
+        }
+        public int ConsumeRawHide
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.RawHideRoll);
+            set => SetConsumeCount(PhysicalItemArchetype.RawHideRoll, value);
+        }
+        public int ConsumeClayLump
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.ClayLump);
+            set => SetConsumeCount(PhysicalItemArchetype.ClayLump, value);
+        }
+        public int ConsumeSandPile
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.SandMound);
+            set => SetConsumeCount(PhysicalItemArchetype.SandMound, value);
+        }
+        public int ConsumeWroughtIronBar
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.WroughtIronBar);
+            set => SetConsumeCount(PhysicalItemArchetype.WroughtIronBar, value);
+        }
+        public int ConsumeRoughStone
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.RoughStone);
+            set => SetConsumeCount(PhysicalItemArchetype.RoughStone, value);
+        }
+        public int ConsumeFlintStone
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.FlintStone);
+            set => SetConsumeCount(PhysicalItemArchetype.FlintStone, value);
+        }
+        public int ConsumeWoodPlank
+        {
+            readonly get => GetConsumeCount(PhysicalItemArchetype.TimberPlankBoard);
+            set => SetConsumeCount(PhysicalItemArchetype.TimberPlankBoard, value);
+        }
+
+        public readonly int GetConsumeCount(PhysicalItemArchetype archetype)
+        {
+            int total = 0;
+            if (ConsumeSlotCount > 0 && ConsumeSlot0.Archetype == archetype) total += ConsumeSlot0.Count;
+            if (ConsumeSlotCount > 1 && ConsumeSlot1.Archetype == archetype) total += ConsumeSlot1.Count;
+            if (ConsumeSlotCount > 2 && ConsumeSlot2.Archetype == archetype) total += ConsumeSlot2.Count;
+            if (ConsumeSlotCount > 3 && ConsumeSlot3.Archetype == archetype) total += ConsumeSlot3.Count;
+            return total;
+        }
+
+        public readonly bool TryGetConsumeSlot(int index, out PhysicalItemArchetype archetype, out int count)
+        {
+            if ((uint)index >= (uint)ConsumeSlotCount)
+            {
+                archetype = PhysicalItemArchetype.None;
+                count = 0;
+                return false;
+            }
+
+            ClothCenterConsumeEntry e = index switch
+            {
+                0 => ConsumeSlot0,
+                1 => ConsumeSlot1,
+                2 => ConsumeSlot2,
+                _ => ConsumeSlot3
+            };
+            archetype = e.Archetype;
+            count = e.Count;
+            return count > 0 && archetype != PhysicalItemArchetype.None;
+        }
+
+        public void SetConsumeCount(PhysicalItemArchetype archetype, int count)
+        {
+            if (count <= 0 || archetype == PhysicalItemArchetype.None) return;
+            if (ConsumeSlotCount > 0 && ConsumeSlot0.Archetype == archetype) { ConsumeSlot0 = new ClothCenterConsumeEntry(archetype, count); return; }
+            if (ConsumeSlotCount > 1 && ConsumeSlot1.Archetype == archetype) { ConsumeSlot1 = new ClothCenterConsumeEntry(archetype, count); return; }
+            if (ConsumeSlotCount > 2 && ConsumeSlot2.Archetype == archetype) { ConsumeSlot2 = new ClothCenterConsumeEntry(archetype, count); return; }
+            if (ConsumeSlotCount > 3 && ConsumeSlot3.Archetype == archetype) { ConsumeSlot3 = new ClothCenterConsumeEntry(archetype, count); return; }
+
+            var entry = new ClothCenterConsumeEntry(archetype, count);
+            switch (ConsumeSlotCount)
+            {
+                case 0: ConsumeSlot0 = entry; ConsumeSlotCount = 1; break;
+                case 1: ConsumeSlot1 = entry; ConsumeSlotCount = 2; break;
+                case 2: ConsumeSlot2 = entry; ConsumeSlotCount = 3; break;
+                case 3: ConsumeSlot3 = entry; ConsumeSlotCount = 4; break;
+            }
+        }
     }
 
     /// <summary>
@@ -80,7 +211,95 @@ namespace Stratocraft.Inventory.Systems
     /// </summary>
     public static class ClothMatCraftingSystem
     {
+        /// <summary>
+        /// ModRegistry uzerindeki "cloth_mat" tariflerini 0-GC ile eslestirerek genel RecipeIngredientSpec bazli
+        /// degerlendirme yapar (modlu ve vanilya tarifleri tek boru hattindan akar).
+        /// </summary>
+        public static bool TryMatchModRegistryClothRecipe(
+            ReadOnlySpan<ClothCenterInputItem> centerItems,
+            out CompiledRecipeRecord matchedRecipe,
+            ModRegistry? registry = null)
+        {
+            ModRegistry reg = registry ?? ModRegistry.Shared;
+            uint clothStationHash = ModContentId.ComputeFnv1a32("cloth_mat");
+            ReadOnlySpan<CompiledRecipeRecord> recipes = reg.Recipes;
+
+            Span<int> archetypeCounts = stackalloc int[256];
+            int distinctCount = 0;
+            for (int i = 0; i < centerItems.Length; i++)
+            {
+                ClothCenterInputItem it = centerItems[i];
+                if (it.Count <= 0 || it.Archetype == PhysicalItemArchetype.None) continue;
+                byte aid = (byte)it.Archetype;
+                if (archetypeCounts[aid] == 0) distinctCount++;
+                archetypeCounts[aid] += it.Count;
+            }
+
+            if (distinctCount == 0)
+            {
+                matchedRecipe = default;
+                return false;
+            }
+
+            for (int r = 0; r < recipes.Length; r++)
+            {
+                ref readonly CompiledRecipeRecord rec = ref recipes[r];
+                if (rec.StationTagHash32 != clothStationHash || rec.InputCount == 0) continue;
+                if (!reg.TryGetRecipeIngredients(rec.RecipeRuntimeId, out ReadOnlySpan<RecipeIngredientSpec> ings)) continue;
+                if (ings.Length != distinctCount) continue;
+
+                bool allMatched = true;
+                for (int k = 0; k < ings.Length; k++)
+                {
+                    ref readonly RecipeIngredientSpec ing = ref ings[k];
+                    int available = 0;
+                    if (ing.ItemRuntimeId != 0 && reg.TryGetByRuntimeId(ing.ItemRuntimeId, out CompiledProductRecord prod) && prod.VanillaArchetypeId < 255)
+                    {
+                        available = archetypeCounts[prod.VanillaArchetypeId];
+                    }
+                    else if (ing.AcceptedTagMask != 0UL)
+                    {
+                        for (int a = 0; a < 255; a++)
+                        {
+                            if (archetypeCounts[a] > 0 &&
+                                reg.TryGetProductByVanillaArchetype((byte)a, out CompiledProductRecord cand) &&
+                                (cand.TagMask & ing.AcceptedTagMask) != 0UL)
+                            {
+                                available += archetypeCounts[a];
+                            }
+                        }
+                    }
+
+                    if (available < ing.Count)
+                    {
+                        allMatched = false;
+                        break;
+                    }
+                }
+
+                if (allMatched)
+                {
+                    matchedRecipe = rec;
+                    return true;
+                }
+            }
+
+            matchedRecipe = default;
+            return false;
+        }
+
         public static ClothCenterCraftEvaluation EvaluateCenterPile(ReadOnlySpan<ClothCenterInputItem> centerItems)
+        {
+            ClothCenterCraftEvaluation eval = EvaluateCenterPileCore(centerItems);
+            if (eval.IsReadyToBind && eval.MatchedRecipeRuntimeId == 0 &&
+                TryMatchModRegistryClothRecipe(centerItems, out CompiledRecipeRecord regRec))
+            {
+                eval.MatchedRecipeRuntimeId = regRec.RecipeRuntimeId;
+            }
+            return eval;
+        }
+
+        private static ClothCenterCraftEvaluation EvaluateCenterPileCore(ReadOnlySpan<ClothCenterInputItem> centerItems)
         {
             int pickHead = 0, axeHead = 0, hamHead = 0, knifeHead = 0;
             int sticks = 0, firewood = 0, fibers = 0, leaves = 0, hides = 0, clay = 0, sand = 0, wroughtBars = 0, roughStones = 0, flints = 0, planks = 0, otherCount = 0;

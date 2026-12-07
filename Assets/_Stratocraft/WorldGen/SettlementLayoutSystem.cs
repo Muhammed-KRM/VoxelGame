@@ -20,11 +20,20 @@ namespace Stratocraft.WorldGen.Generators
     }
 
     /// <summary>
-    /// Bolum 5.2..5.4: Geriye donuk uyumlu + genisletilmis birlesik yerlesim bina parsel turleri.
-    /// Mevcut 0..16 degerleri UnifiedSettlementArchetype ile birebir ayni siradadir; yeni cok katli
-    /// apartman, kasaba konagi, anitsal tapinak ve sur/burc turleri sona eklenmistir.
+    /// 14 biyom kimligini 4 iklim/malzeme mimari ailesine gruplar.
     /// </summary>
-    public enum UnifiedSettlementSiteKind : byte
+    public enum SettlementBiomeStyleFamily : byte
+    {
+        TemperateForest = 0,       // 0, 1 (ve fallback)
+        KarstHighlandPlateau = 1,  // 2, 7, 12
+        ColdMountain = 2,          // 4, 5, 10
+        WarmAridCoast = 3          // 6, 9, 13
+    }
+
+    /// <summary>
+    /// Tekil birlesik yerlesim yapi arketipleri.
+    /// </summary>
+    public enum UnifiedSettlementArchetype : byte
     {
         VillageHouse = 0,
         MeadHallWatchtower = 1,
@@ -40,7 +49,7 @@ namespace Stratocraft.WorldGen.Generators
         WarehouseHall = 11,
         CityFountain = 12,
         CityWallSegment = 13,
-        CityArchetypeGatehouse = 14,
+        CityGatehouse = 14,
         CityPalace = 15,
         ArcadedInn = 16,
         CityApartment3Story = 17,
@@ -48,10 +57,358 @@ namespace Stratocraft.WorldGen.Generators
         TownMansion2Story = 19,
         TownMansion3Story = 20,
         GrandDomedTemple = 21,
-        CityGatehouse = 22,
-        CityCurtainWallSegment = 23,
-        CityBastionTower = 24,
-        GrandCityPalace = 25
+        GrandCityPalace = 22,
+        GrandCityPalaceSlice = 23,
+        CityCurtainWallSegment = 24,
+        CityBastionTower = 25,
+        VillageHouseLogForest = 26,
+        VillageHouseStoneHighland = 27,
+        VillageHouseMixedTimber = 28,
+        VillageHouseAdobeEarth = 29
+    }
+
+    /// <summary>
+    /// Deterministik 4 Koy Karakteri (Kultur Uslubu 0..3).
+    /// </summary>
+    public enum VillageCulturalStyle : byte
+    {
+        LogForest = 0,         // 0: Kutuk / Orman Koyu
+        StoneHighland = 1,     // 1: Tas Yayla Koyu
+        MixedTimberFrame = 2,  // 2: Karma Karkas / Himis Koyu
+        AdobeAndEarth = 3      // 3: Kerpic / Toprak Koyu
+    }
+
+    /// <summary>
+    /// Biyom ve yerlesim kademesine gore cozulmus tam mimari malzeme &amp; ekol profili (0-GC).
+    /// </summary>
+    public readonly struct SettlementBiomeStyleProfile
+    {
+        public readonly SettlementBiomeStyleFamily Family;
+        public readonly ArchitecturalSchool PrimarySchool;
+        public readonly ArchitecturalSchool SecondarySchool;
+        public readonly byte WallMaterialId;
+        public readonly byte PlinthMaterialId;
+        public readonly byte TimberMaterialId;
+        public readonly byte RoofMaterialId;
+        public readonly byte InfillMaterialId;
+        public readonly byte MonumentalMaterialId;
+        public readonly MortarType PrimaryMortar;
+        public readonly ChinkingFlags DefaultChinking;
+        public readonly StructureThicknessProfile WallThickness;
+        public readonly float RoofPitchDegrees;
+        public readonly float RafterSpacingMeters;
+        public readonly bool UseTimberStiltsOnCoast;
+
+        public SettlementBiomeStyleProfile(
+            SettlementBiomeStyleFamily family,
+            ArchitecturalSchool primarySchool,
+            ArchitecturalSchool secondarySchool,
+            byte wallMaterialId,
+            byte plinthMaterialId,
+            byte timberMaterialId,
+            byte roofMaterialId,
+            byte infillMaterialId,
+            byte monumentalMaterialId,
+            MortarType primaryMortar,
+            ChinkingFlags defaultChinking,
+            StructureThicknessProfile wallThickness,
+            float roofPitchDegrees,
+            float rafterSpacingMeters,
+            bool useTimberStiltsOnCoast)
+        {
+            Family = family;
+            PrimarySchool = primarySchool;
+            SecondarySchool = secondarySchool;
+            WallMaterialId = wallMaterialId;
+            PlinthMaterialId = plinthMaterialId;
+            TimberMaterialId = timberMaterialId;
+            RoofMaterialId = roofMaterialId;
+            InfillMaterialId = infillMaterialId;
+            MonumentalMaterialId = monumentalMaterialId;
+            PrimaryMortar = primaryMortar;
+            DefaultChinking = defaultChinking;
+            WallThickness = wallThickness;
+            RoofPitchDegrees = roofPitchDegrees;
+            RafterSpacingMeters = rafterSpacingMeters;
+            UseTimberStiltsOnCoast = useTimberStiltsOnCoast;
+        }
+    }
+
+    /// <summary>
+    /// Egimli arazi temel kaidesi modu.
+    /// </summary>
+    public enum TerrainPlinthMode : byte
+    {
+        StandardFooting = 0,
+        SteppedMasonryPlinth = 1,
+        TimberStiltFoundation = 2,
+        RejectedTooSteep = 3
+    }
+
+    /// <summary>
+    /// 8-noktali parsel egim taramasi sonucu (0-GC).
+    /// </summary>
+    public readonly struct TerrainPlinthSolution
+    {
+        public readonly TerrainPlinthMode Mode;
+        public readonly float MinGroundY;
+        public readonly float MaxGroundY;
+        public readonly float DeltaHeightMeters;
+        public readonly float FloorElevationY;
+        public readonly float CornerGroundY00;
+        public readonly float CornerGroundY10;
+        public readonly float CornerGroundY01;
+        public readonly float CornerGroundY11;
+        public readonly float FrontDoorGroundY;
+
+        public TerrainPlinthSolution(
+            TerrainPlinthMode mode,
+            float minGroundY,
+            float maxGroundY,
+            float deltaHeightMeters,
+            float floorElevationY,
+            float cornerGroundY00,
+            float cornerGroundY10,
+            float cornerGroundY01,
+            float cornerGroundY11,
+            float frontDoorGroundY)
+        {
+            Mode = mode;
+            MinGroundY = minGroundY;
+            MaxGroundY = maxGroundY;
+            DeltaHeightMeters = deltaHeightMeters;
+            FloorElevationY = floorElevationY;
+            CornerGroundY00 = cornerGroundY00;
+            CornerGroundY10 = cornerGroundY10;
+            CornerGroundY01 = cornerGroundY01;
+            CornerGroundY11 = cornerGroundY11;
+            FrontDoorGroundY = frontDoorGroundY;
+        }
+    }
+
+    public static class TerrainPlinthSolver
+    {
+        public const float FlatThresholdMeters = 0.50f;
+        public const float MaxSteppedPlinthDeltaMeters = 3.50f;
+        public const float ThresholdOffsetAboveHighGroundMeters = 0.32f;
+        public const float StandardFootingHeightMeters = 0.45f;
+        public const float StepCourseHeightMeters = 0.60f;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static TerrainPlinthSolution SolveFrom8Samples(
+            float hNegXNegZ,
+            float hPosXNegZ,
+            float hNegXPosZ,
+            float hPosXPosZ,
+            float hMidNegZ,
+            float hMidPosZ,
+            float hMidNegX,
+            float hMidPosX,
+            bool allowTimberStilts = false)
+        {
+            float minH = MathF.Min(
+                MathF.Min(MathF.Min(hNegXNegZ, hPosXNegZ), MathF.Min(hNegXPosZ, hPosXPosZ)),
+                MathF.Min(MathF.Min(hMidNegZ, hMidPosZ), MathF.Min(hMidNegX, hMidPosX)));
+            float maxH = MathF.Max(
+                MathF.Max(MathF.Max(hNegXNegZ, hPosXNegZ), MathF.Max(hNegXPosZ, hPosXPosZ)),
+                MathF.Max(MathF.Max(hMidNegZ, hMidPosZ), MathF.Max(hMidNegX, hMidPosX)));
+
+            float delta = MathF.Max(0f, maxH - minH);
+            TerrainPlinthMode mode;
+            float floorY;
+
+            if (delta <= FlatThresholdMeters)
+            {
+                mode = TerrainPlinthMode.StandardFooting;
+                floorY = maxH + StandardFootingHeightMeters;
+            }
+            else if (delta <= MaxSteppedPlinthDeltaMeters)
+            {
+                mode = TerrainPlinthMode.SteppedMasonryPlinth;
+                floorY = maxH + ThresholdOffsetAboveHighGroundMeters;
+            }
+            else
+            {
+                mode = allowTimberStilts ? TerrainPlinthMode.TimberStiltFoundation : TerrainPlinthMode.RejectedTooSteep;
+                floorY = maxH + ThresholdOffsetAboveHighGroundMeters;
+            }
+
+            return new TerrainPlinthSolution(
+                mode,
+                minH,
+                maxH,
+                delta,
+                floorY,
+                hNegXNegZ,
+                hPosXNegZ,
+                hNegXPosZ,
+                hPosXPosZ,
+                hMidNegZ);
+        }
+
+        public static TerrainPlinthSolution SampleAndSolve(
+            float centerX,
+            float centerZ,
+            float halfExtentX,
+            float halfExtentZ,
+            float yawDegrees,
+            Func<float, float, float> heightSampler,
+            bool allowTimberStilts = false)
+        {
+            float rad = yawDegrees * (MathF.PI / 180.0f);
+            float cos = MathF.Cos(rad);
+            float sin = MathF.Sin(rad);
+
+            float SampleLocal(float lx, float lz)
+            {
+                float wx = centerX + (lx * cos + lz * sin);
+                float wz = centerZ + (-lx * sin + lz * cos);
+                return heightSampler(wx, wz);
+            }
+
+            return SolveFrom8Samples(
+                SampleLocal(-halfExtentX, -halfExtentZ),
+                SampleLocal(halfExtentX, -halfExtentZ),
+                SampleLocal(-halfExtentX, halfExtentZ),
+                SampleLocal(halfExtentX, halfExtentZ),
+                SampleLocal(0f, -halfExtentZ),
+                SampleLocal(0f, halfExtentZ),
+                SampleLocal(-halfExtentX, 0f),
+                SampleLocal(halfExtentX, 0f),
+                allowTimberStilts);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float BilinearCornerGroundY(in TerrainPlinthSolution sol, float normX, float normZ)
+        {
+            float tx = Math.Clamp((normX + 1f) * 0.5f, 0f, 1f);
+            float tz = Math.Clamp((normZ + 1f) * 0.5f, 0f, 1f);
+            float bottom = sol.CornerGroundY00 + (sol.CornerGroundY10 - sol.CornerGroundY00) * tx;
+            float top = sol.CornerGroundY01 + (sol.CornerGroundY11 - sol.CornerGroundY01) * tx;
+            return bottom + (top - bottom) * tz;
+        }
+    }
+
+    /// <summary>
+    /// Bir yerlesim bina parselinin tekil uretim istegi (0-GC).
+    /// </summary>
+    public readonly struct UnifiedSettlementSiteSpec
+    {
+        public readonly int ChunkX;
+        public readonly int ChunkZ;
+        public readonly UnifiedSettlementArchetype Archetype;
+        public readonly SettlementTier Tier;
+        public readonly int BiomeId;
+        public readonly float WorldCenterX;
+        public readonly float WorldBaseY;
+        public readonly float WorldCenterZ;
+        public readonly float YawDegrees;
+        public readonly float FootprintHalfExtentX;
+        public readonly float FootprintHalfExtentZ;
+        public readonly uint DeterministicSeed;
+        public readonly bool IsRuin;
+        public readonly byte StoryCount;
+        public readonly sbyte PalaceSliceX;
+        public readonly sbyte PalaceSliceZ;
+        public readonly byte CulturalStyleOverride;
+
+        public bool HasPalaceSlice => PalaceSliceX >= 0 && PalaceSliceZ >= 0;
+
+        public UnifiedSettlementSiteSpec(
+            int chunkX,
+            int chunkZ,
+            UnifiedSettlementArchetype archetype,
+            SettlementTier tier,
+            int biomeId,
+            float worldCenterX,
+            float worldBaseY,
+            float worldCenterZ,
+            float yawDegrees,
+            float footprintHalfExtentX,
+            float footprintHalfExtentZ,
+            uint deterministicSeed,
+            bool isRuin = false)
+        {
+            ChunkX = chunkX;
+            ChunkZ = chunkZ;
+            Archetype = archetype;
+            Tier = tier;
+            BiomeId = biomeId;
+            WorldCenterX = worldCenterX;
+            WorldBaseY = worldBaseY;
+            WorldCenterZ = worldCenterZ;
+            YawDegrees = yawDegrees;
+            FootprintHalfExtentX = footprintHalfExtentX;
+            FootprintHalfExtentZ = footprintHalfExtentZ;
+            DeterministicSeed = deterministicSeed;
+            IsRuin = isRuin;
+            StoryCount = 0;
+            PalaceSliceX = -1;
+            PalaceSliceZ = -1;
+            CulturalStyleOverride = 0;
+        }
+
+        public UnifiedSettlementSiteSpec(
+            int chunkX,
+            int chunkZ,
+            UnifiedSettlementArchetype archetype,
+            SettlementTier tier,
+            int biomeId,
+            float worldCenterX,
+            float worldBaseY,
+            float worldCenterZ,
+            float yawDegrees,
+            float footprintHalfExtentX,
+            float footprintHalfExtentZ,
+            uint deterministicSeed,
+            bool isRuin,
+            byte storyCount,
+            sbyte palaceSliceX = -1,
+            sbyte palaceSliceZ = -1,
+            byte culturalStyleOverride = 0)
+        {
+            ChunkX = chunkX;
+            ChunkZ = chunkZ;
+            Archetype = archetype;
+            Tier = tier;
+            BiomeId = biomeId;
+            WorldCenterX = worldCenterX;
+            WorldBaseY = worldBaseY;
+            WorldCenterZ = worldCenterZ;
+            YawDegrees = yawDegrees;
+            FootprintHalfExtentX = footprintHalfExtentX;
+            FootprintHalfExtentZ = footprintHalfExtentZ;
+            DeterministicSeed = deterministicSeed;
+            IsRuin = isRuin;
+            StoryCount = storyCount;
+            PalaceSliceX = palaceSliceX;
+            PalaceSliceZ = palaceSliceZ;
+            CulturalStyleOverride = culturalStyleOverride;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public UnifiedSettlementSiteSpec WithStories(int stories) =>
+            new UnifiedSettlementSiteSpec(
+                ChunkX, ChunkZ, Archetype, Tier, BiomeId,
+                WorldCenterX, WorldBaseY, WorldCenterZ, YawDegrees,
+                FootprintHalfExtentX, FootprintHalfExtentZ, DeterministicSeed,
+                IsRuin, (byte)Math.Clamp(stories, 1, 6), PalaceSliceX, PalaceSliceZ, CulturalStyleOverride);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public UnifiedSettlementSiteSpec WithPalaceSlice(int sliceX, int sliceZ) =>
+            new UnifiedSettlementSiteSpec(
+                ChunkX, ChunkZ, Archetype, Tier, BiomeId,
+                WorldCenterX, WorldBaseY, WorldCenterZ, YawDegrees,
+                FootprintHalfExtentX, FootprintHalfExtentZ, DeterministicSeed,
+                IsRuin, StoryCount, (sbyte)Math.Clamp(sliceX, 0, 2), (sbyte)Math.Clamp(sliceZ, 0, 1), CulturalStyleOverride);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public UnifiedSettlementSiteSpec WithCulture(VillageCulturalStyle culture) =>
+            new UnifiedSettlementSiteSpec(
+                ChunkX, ChunkZ, Archetype, Tier, BiomeId,
+                WorldCenterX, WorldBaseY, WorldCenterZ, YawDegrees,
+                FootprintHalfExtentX, FootprintHalfExtentZ, DeterministicSeed,
+                IsRuin, StoryCount, PalaceSliceX, PalaceSliceZ, (byte)((byte)culture + 1));
     }
 
     /// <summary>
@@ -448,37 +805,133 @@ namespace Stratocraft.WorldGen.Generators
         }
 
         /// <summary>
-        /// Verilen birlesik parselin detayli <see cref="UnifiedSettlementSiteKind"/> turunu cozer.
+        /// Biyom ve yerlesim seed'ine gore 4 deterministik Koy Kultur Uslubunu (0..3) cozer.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static UnifiedSettlementSiteKind ResolveDetailedSiteKind(in UnifiedSettlementSiteSpec site)
+        public static VillageCulturalStyle ResolveVillageCulturalStyle(int biomeId, uint deterministicSeed = 0u)
         {
-            switch (site.Archetype)
+            _ = deterministicSeed;
+            return biomeId switch
             {
-                case UnifiedSettlementArchetype.CityPalace:
-                    return UnifiedSettlementSiteKind.GrandCityPalace;
-                case UnifiedSettlementArchetype.DomedMosqueTemple:
-                    return UnifiedSettlementSiteKind.GrandDomedTemple;
-                case UnifiedSettlementArchetype.CityGatehouse:
-                    return UnifiedSettlementSiteKind.CityGatehouse;
-                case UnifiedSettlementArchetype.CityWallSegment:
-                    return UnifiedSettlementSiteKind.CityCurtainWallSegment;
-                case UnifiedSettlementArchetype.MeadHallWatchtower:
-                    return site.Tier == SettlementTier.City
-                        ? UnifiedSettlementSiteKind.CityBastionTower
-                        : UnifiedSettlementSiteKind.MeadHallWatchtower;
-                case UnifiedSettlementArchetype.TownHouseTwoStory:
-                    if (site.Tier == SettlementTier.City)
-                    {
-                        return GetSiteStoryCount(in site) >= 4
-                            ? UnifiedSettlementSiteKind.CityApartment4Story
-                            : UnifiedSettlementSiteKind.CityApartment3Story;
-                    }
-                    return GetSiteStoryCount(in site) >= 3
-                        ? UnifiedSettlementSiteKind.TownMansion3Story
-                        : UnifiedSettlementSiteKind.TownMansion2Story;
+                2 or 7 or 12 => VillageCulturalStyle.StoneHighland,
+                6 or 9 or 13 => VillageCulturalStyle.AdobeAndEarth,
+                1 or 5 or 10 => VillageCulturalStyle.MixedTimberFrame,
+                _ => VillageCulturalStyle.LogForest
+            };
+        }
+
+        /// <summary>
+        /// Biyom ID (0..13) ve yerlesim kademesine gore kanonik mimari uslubu cozer.
+        /// </summary>
+        public static SettlementBiomeStyleProfile ResolveBiomeStyle(int biomeId, SettlementTier tier)
+        {
+            SettlementBiomeStyleFamily family = biomeId switch
+            {
+                2 or 7 or 12 => SettlementBiomeStyleFamily.KarstHighlandPlateau,
+                4 or 5 or 10 => SettlementBiomeStyleFamily.ColdMountain,
+                6 or 9 or 13 => SettlementBiomeStyleFamily.WarmAridCoast,
+                _ => SettlementBiomeStyleFamily.TemperateForest
+            };
+
+            switch (family)
+            {
+                case SettlementBiomeStyleFamily.KarstHighlandPlateau:
+                {
+                    bool basalt = biomeId == 7;
+                    byte wallMat = basalt ? MaterialIdCatalog.CutAshlarStone : MaterialIdCatalog.LimeMortarStoneWall;
+                    byte plinthMat = basalt ? MaterialIdCatalog.Basalt : MaterialIdCatalog.Limestone;
+                    byte monoMat = biomeId == 12 || biomeId == 2 ? MaterialIdCatalog.DressedMarbleBlock : MaterialIdCatalog.CutAshlarStone;
+                    ArchitecturalSchool secondary = tier == SettlementTier.City
+                        ? ArchitecturalSchool.MonumentalArchDome
+                        : ArchitecturalSchool.TimberFrame;
+
+                    return new SettlementBiomeStyleProfile(
+                        family,
+                        primarySchool: ArchitecturalSchool.StoneMasonry,
+                        secondarySchool: secondary,
+                        wallMaterialId: wallMat,
+                        plinthMaterialId: plinthMat,
+                        timberMaterialId: MaterialIdCatalog.OakWood,
+                        roofMaterialId: MaterialIdCatalog.RoofClayTile,
+                        infillMaterialId: MaterialIdCatalog.CutAshlarStone,
+                        monumentalMaterialId: monoMat,
+                        primaryMortar: MortarType.Lime,
+                        defaultChinking: ChinkingFlags.LimePlastered | ChinkingFlags.WeatherSealed,
+                        wallThickness: StructureThicknessProfile.HeavyBearing,
+                        roofPitchDegrees: 32f,
+                        rafterSpacingMeters: 1.0f,
+                        useTimberStiltsOnCoast: false);
+                }
+
+                case SettlementBiomeStyleFamily.ColdMountain:
+                {
+                    bool isVillage = tier == SettlementTier.Village;
+                    return new SettlementBiomeStyleProfile(
+                        family,
+                        primarySchool: isVillage ? ArchitecturalSchool.LogCabin : ArchitecturalSchool.StoneMasonry,
+                        secondarySchool: tier == SettlementTier.City ? ArchitecturalSchool.MonumentalArchDome : ArchitecturalSchool.TimberFrame,
+                        wallMaterialId: isVillage ? MaterialIdCatalog.ChinkedLogBlock : MaterialIdCatalog.CutAshlarStone,
+                        plinthMaterialId: MaterialIdCatalog.Basalt,
+                        timberMaterialId: MaterialIdCatalog.Ironwood,
+                        roofMaterialId: MaterialIdCatalog.TimberShingleRoof,
+                        infillMaterialId: MaterialIdCatalog.ChinkedLogBlock,
+                        monumentalMaterialId: MaterialIdCatalog.DressedMarbleBlock,
+                        primaryMortar: MortarType.Lime,
+                        defaultChinking: ChinkingFlags.MossStuffed | ChinkingFlags.ClayDaubed | ChinkingFlags.WeatherSealed,
+                        wallThickness: StructureThicknessProfile.HeavyBearing,
+                        roofPitchDegrees: 48f,
+                        rafterSpacingMeters: 0.75f,
+                        useTimberStiltsOnCoast: biomeId == 10);
+                }
+
+                case SettlementBiomeStyleFamily.WarmAridCoast:
+                {
+                    bool isCity = tier == SettlementTier.City;
+                    return new SettlementBiomeStyleProfile(
+                        family,
+                        primarySchool: isCity ? ArchitecturalSchool.StoneMasonry : ArchitecturalSchool.TimberFrame,
+                        secondarySchool: isCity ? ArchitecturalSchool.MonumentalArchDome : ArchitecturalSchool.StoneMasonry,
+                        wallMaterialId: isCity ? MaterialIdCatalog.FiredClayBrick : MaterialIdCatalog.AdobeBrickBlock,
+                        plinthMaterialId: MaterialIdCatalog.StoneBrick,
+                        timberMaterialId: MaterialIdCatalog.OakWood,
+                        roofMaterialId: MaterialIdCatalog.RoofClayTile,
+                        infillMaterialId: MaterialIdCatalog.WattleDaubPanelBlock,
+                        monumentalMaterialId: MaterialIdCatalog.DressedMarbleBlock,
+                        primaryMortar: MortarType.Clay,
+                        defaultChinking: ChinkingFlags.LimePlastered | ChinkingFlags.WeatherSealed,
+                        wallThickness: StructureThicknessProfile.Standard,
+                        roofPitchDegrees: 28f,
+                        rafterSpacingMeters: 1.0f,
+                        useTimberStiltsOnCoast: biomeId == 13);
+                }
+
                 default:
-                    return (UnifiedSettlementSiteKind)(byte)site.Archetype;
+                {
+                    byte logMat = biomeId == 1 ? MaterialIdCatalog.Ironwood : MaterialIdCatalog.OakWood;
+                    ArchitecturalSchool primary = tier == SettlementTier.Village
+                        ? ArchitecturalSchool.LogCabin
+                        : ArchitecturalSchool.TimberFrame;
+                    ArchitecturalSchool secondary = tier == SettlementTier.City
+                        ? ArchitecturalSchool.MonumentalArchDome
+                        : ArchitecturalSchool.StoneMasonry;
+
+                    return new SettlementBiomeStyleProfile(
+                        family,
+                        primarySchool: primary,
+                        secondarySchool: secondary,
+                        wallMaterialId: tier == SettlementTier.Village ? MaterialIdCatalog.ChinkedLogBlock : MaterialIdCatalog.WoodPlank,
+                        plinthMaterialId: MaterialIdCatalog.StoneBrick,
+                        timberMaterialId: logMat,
+                        roofMaterialId: MaterialIdCatalog.TimberShingleRoof,
+                        infillMaterialId: MaterialIdCatalog.WattleDaubPanelBlock,
+                        monumentalMaterialId: MaterialIdCatalog.DressedMarbleBlock,
+                        primaryMortar: tier == SettlementTier.Village ? MortarType.Clay : MortarType.Lime,
+                        defaultChinking: ChinkingFlags.MossStuffed | ChinkingFlags.ClayDaubed | ChinkingFlags.WeatherSealed,
+                        wallThickness: StructureThicknessProfile.Standard,
+                        roofPitchDegrees: 42f,
+                        rafterSpacingMeters: 1.0f,
+                        useTimberStiltsOnCoast: false);
+                }
             }
         }
 
@@ -1086,8 +1539,8 @@ namespace Stratocraft.WorldGen.Generators
             }
 
             // 2) 5x5 Koy, 11x11 Kasaba ve 9x9 Sehir:
-            Span<ProceduralModularSiteSpec> legacySites = stackalloc ProceduralModularSiteSpec[MaxSitesPerChunk];
-            int legacyCount = PopulateChunkSettlementSites(chunkX, chunkZ, legacySites);
+            Span<ProceduralModularSiteSpec> basePlots = stackalloc ProceduralModularSiteSpec[MaxSitesPerChunk];
+            int plotCount = PopulateChunkSettlementSites(chunkX, chunkZ, basePlots);
             int writeCount = 0;
 
             int villageCulture = s.Tier == SettlementTier.Village ? GetVillageCulturalStyle(in s) : 0;
@@ -1095,21 +1548,38 @@ namespace Stratocraft.WorldGen.Generators
                 ? ResolveCanonicalBiomeForVillageCulture(villageCulture, s.BiomeId)
                 : s.BiomeId;
 
-            for (int i = 0; i < legacyCount && writeCount < outSites.Length; i++)
+            for (int i = 0; i < plotCount && writeCount < outSites.Length; i++)
             {
-                ref readonly ProceduralModularSiteSpec ls = ref legacySites[i];
-                UnifiedSettlementArchetype arch = UnifiedSettlementBuilder.MapLegacySiteKindToArchetype(ls.Kind);
+                ref readonly ProceduralModularSiteSpec ls = ref basePlots[i];
+                UnifiedSettlementArchetype arch = ls.Kind switch
+                {
+                    ProceduralModularSiteKind.NordicTimberCabin => UnifiedSettlementArchetype.VillageHouse,
+                    ProceduralModularSiteKind.MeadHallWatchtower => UnifiedSettlementArchetype.MeadHallWatchtower,
+                    ProceduralModularSiteKind.CarvedMarbleShrine => UnifiedSettlementArchetype.DomedMosqueTemple,
+                    ProceduralModularSiteKind.CollapsedTimberStoneRuin => UnifiedSettlementArchetype.ProceduralRuin,
+                    ProceduralModularSiteKind.VillageWell => UnifiedSettlementArchetype.VillageWell,
+                    ProceduralModularSiteKind.WindmillTower => UnifiedSettlementArchetype.WindmillTower,
+                    ProceduralModularSiteKind.TownHouseTwoStory => UnifiedSettlementArchetype.TownHouseTwoStory,
+                    ProceduralModularSiteKind.BlacksmithForge => UnifiedSettlementArchetype.BlacksmithForge,
+                    ProceduralModularSiteKind.MarketStall => UnifiedSettlementArchetype.MarketStall,
+                    ProceduralModularSiteKind.BarnStable => UnifiedSettlementArchetype.BarnStable,
+                    ProceduralModularSiteKind.CarpenterWorkshop => UnifiedSettlementArchetype.CarpenterWorkshop,
+                    ProceduralModularSiteKind.WarehouseHall => UnifiedSettlementArchetype.WarehouseHall,
+                    ProceduralModularSiteKind.CityFountain => UnifiedSettlementArchetype.CityFountain,
+                    ProceduralModularSiteKind.CityWallSegment => UnifiedSettlementArchetype.CityWallSegment,
+                    ProceduralModularSiteKind.CityGatehouse => UnifiedSettlementArchetype.CityGatehouse,
+                    _ => UnifiedSettlementArchetype.VillageHouse
+                };
                 bool isRuin = ls.Kind == ProceduralModularSiteKind.CollapsedTimberStoneRuin;
                 int siteBiomeId = ls.BiomeId;
 
                 if (s.Tier == SettlementTier.Village)
                 {
                     siteBiomeId = effectiveVillageBiome;
-                    // 5x5 Koy dis halkasindaki (|dx|==2 || |dz|==2) konut parsellerini VillageHouse olarak birlestir:
                     if ((Math.Abs(dx) == 2 || Math.Abs(dz) == 2) &&
-                        (ls.Kind == ProceduralModularSiteKind.CarpenterWorkshop ||
-                         ls.Kind == ProceduralModularSiteKind.WarehouseHall ||
-                         ls.Kind == ProceduralModularSiteKind.MarketStall))
+                        (arch == UnifiedSettlementArchetype.CarpenterWorkshop ||
+                         arch == UnifiedSettlementArchetype.WarehouseHall ||
+                         arch == UnifiedSettlementArchetype.MarketStall))
                     {
                         arch = UnifiedSettlementArchetype.VillageHouse;
                     }
@@ -1294,75 +1764,6 @@ namespace Stratocraft.WorldGen.Generators
             }
 
             return writeCount;
-        }
-
-        /// <summary>
-        /// Verilen chunk icindeki tum yerlesim binalarini dogrudan %100 oyuncu insaatiyla ortak
-        /// <see cref="StructuralNode64"/> + <see cref="StructuralJointEdge32"/> grafina donusturur (0-GC).
-        /// </summary>
-        public static bool BuildChunkUnifiedStructureGraph(
-            int chunkX,
-            int chunkZ,
-            Span<StructuralNode64> outNodes,
-            Span<StructuralJointEdge32> outEdges,
-            out int totalNodes,
-            out int totalEdges,
-            uint startingNodeId = 1u,
-            Func<float, float, float>? terrainHeightSampler = null)
-        {
-            totalNodes = 0;
-            totalEdges = 0;
-
-            Span<UnifiedSettlementSiteSpec> sites = stackalloc UnifiedSettlementSiteSpec[MaxSitesPerChunk];
-            int count = PopulateUnifiedChunkSites(chunkX, chunkZ, sites);
-            if (count <= 0) return false;
-
-            uint nextId = startingNodeId;
-            for (int i = 0; i < count; i++)
-            {
-                Span<StructuralNode64> remNodes = outNodes.Slice(totalNodes);
-                Span<StructuralJointEdge32> remEdges = outEdges.Slice(totalEdges);
-                if (remNodes.Length == 0) break;
-
-                if (UnifiedSettlementBuilder.BuildSiteGraph(
-                        in sites[i],
-                        remNodes,
-                        remEdges,
-                        out int nCount,
-                        out int eCount,
-                        nextId,
-                        terrainHeightSampler ?? DefaultWorldTerrainSampler))
-                {
-                    totalNodes += nCount;
-                    totalEdges += eCount;
-                    nextId += (uint)nCount;
-                }
-            }
-
-            return totalNodes > 0;
-        }
-
-        private static readonly Func<float, float, float> DefaultWorldTerrainSampler = SampleDefaultWorldSurfaceY;
-
-        private static float SampleDefaultWorldSurfaceY(float wx, float wz)
-        {
-            int ix = (int)MathF.Floor(wx);
-            int iz = (int)MathF.Floor(wz);
-            int cx = FloorDiv(ix, 16);
-            int cz = FloorDiv(iz, 16);
-            if (TryGetSettlementCoveringChunk(cx, cz, out SettlementDescriptor s))
-            {
-                int dx = cx - s.CenterChunkX;
-                int dz = cz - s.CenterChunkZ;
-                if ((s.Tier == SettlementTier.City && s.FootprintRadiusChunks >= 16 &&
-                     MacroCityDistrictPlanner.IsInsideMonumentalTerracePad(dx, dz)) ||
-                    (s.CenterChunkX == StarterSouthVillageCenterChunkX &&
-                     s.CenterChunkZ == StarterSouthVillageCenterChunkZ))
-                {
-                    return s.AnchorBaseY;
-                }
-            }
-            return StratocraftFloatingIslandWorldGen.SampleIslandTopSurfaceY(wx, wz);
         }
 
         private static void EmitPlot(
@@ -2043,7 +2444,7 @@ namespace Stratocraft.WorldGen.Generators
                     bool onNorth = dz == MacroCityDistrictPlanner.CurtainWallMaxOffset;
 
                     // Guney sur hattinda (dz == -23, cz == +13) ve guney yan surlarda (dz < -12) [-24..23] site-sayaci seyreltmesi
-                    // (Gercek 3B voksel perde sur VoxelSettlementArchitectureStamp icinde %100 kesintisiz basilir!)
+                    // (Gercek 3B voksel perde sur StampSettlementNonBuildingPropsForChunk icinde %100 kesintisiz basilir!)
                     if (onSouth && !onWest && !onEast && dx != 0 && (dx & 3) != 0)
                     {
                         return 0;
@@ -2761,7 +3162,7 @@ namespace Stratocraft.WorldGen.Generators
                     }
                     else
                     {
-                        // Koyu, nemli surulmus karik topragi (ustune VoxelSettlementArchitectureStamp 3B altin bugday/sebze diker!)
+                        // Koyu, nemli surulmus karik topragi (ustune StampFarmPlotMicroFence 3B altin bugday/sebze diker!)
                         StampLeveledSurfaceColumn(
                             voxels, lx, centerBaseY, lz, MaterialIdCatalog.Dirt, s.BiomeId, clearHeight: 6,
                             shapeId: ArchitecturalShapeCatalog.FullMasonryCube);
@@ -2810,6 +3211,286 @@ namespace Stratocraft.WorldGen.Generators
                 for (int lx = minLx; lx <= maxLx; lx++)
                 {
                     StampLeveledSurfaceColumn(voxels, lx, baseY, lz, topMat, site.BiomeId, clearHeight: 12);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Wave 4B: Bina disi yerlesim unsurlarini (dis perde surlar, dokme demir sokak fenerleri,
+        /// tarla ahsap citleri ve 3B altin bugday/sebze ekinleri) chunk voksellerine 0-GC damgalar.
+        /// Statik voksel ev kupleri ASLA basmaz (binalar UnifiedSettlementStructureSpawner uzerinden fiziksel uretilir).
+        /// </summary>
+        public static int StampSettlementNonBuildingPropsForChunk(
+            int chunkX,
+            int chunkZ,
+            uint[] voxels,
+            ushort[]? fluids = null)
+        {
+            if (voxels == null || voxels.Length < 16 * 16 * 16)
+            {
+                return 0;
+            }
+
+            if (!TryGetSettlementCoveringChunk(chunkX, chunkZ, out SettlementDescriptor s))
+            {
+                return 0;
+            }
+
+            int baseWx = chunkX * 16;
+            int baseWz = chunkZ * 16;
+            int maxY = System.Math.Min(StratocraftFloatingIslandWorldGen.MaxEditableVoxelY - 2, (voxels.Length >> 8) - 1);
+            int dxCenter = chunkX - s.CenterChunkX;
+            int dzCenter = chunkZ - s.CenterChunkZ;
+            int stampedCount = 0;
+
+            // 1) Kasaba ve Sehir Cadde Kavsaklarinda Sicak Isikli 3B Dokme Demir Sokak Fenerleri
+            if (s.Tier is SettlementTier.Town or SettlementTier.City &&
+                !IsFarmPlotChunk(in s, dxCenter, dzCenter) &&
+                ((dxCenter + dzCenter) & 1) == 0 &&
+                System.Math.Abs(dxCenter) <= (s.Tier == SettlementTier.Town ? 3 : 18) &&
+                System.Math.Abs(dzCenter) <= (s.Tier == SettlementTier.Town ? 3 : 18) &&
+                !(s.Tier == SettlementTier.City && MacroCityDistrictPlanner.IsInsidePalaceFootprint(dxCenter, dzCenter)))
+            {
+                int lampWx = baseWx + 1;
+                int lampWz = baseWz + 1;
+                int lampY = ResolveSettlementColumnSurfaceY(in s, lampWx, lampWz);
+                ExtendPropFoundationToGround(voxels, fluids, baseWx, baseWz, maxY, lampWx, lampY, lampWz, MaterialIdCatalog.CutAshlarStone);
+                SetPropVoxel(voxels, fluids, baseWx, baseWz, maxY, lampWx, lampY, lampWz, MaterialIdCatalog.CutAshlarStone, ArchitecturalShapeCatalog.FullMasonryCube, 0, BlokKokenDurumu.DogalKutle);
+                SetPropVoxel(voxels, fluids, baseWx, baseWz, maxY, lampWx, lampY + 1, lampWz, MaterialIdCatalog.CutAshlarStone, ArchitecturalShapeCatalog.KitClassicalColumnBase);
+                SetPropVoxel(voxels, fluids, baseWx, baseWz, maxY, lampWx, lampY + 2, lampWz, MaterialIdCatalog.IronTieBeamBlock, ArchitecturalShapeCatalog.KitTimberPostCorner);
+                SetPropVoxel(voxels, fluids, baseWx, baseWz, maxY, lampWx, lampY + 3, lampWz, MaterialIdCatalog.IronTieBeamBlock, ArchitecturalShapeCatalog.KitTimberPostCorner);
+                SetPropVoxel(
+                    voxels, fluids, baseWx, baseWz, maxY,
+                    lampWx, lampY + 4, lampWz,
+                    MaterialIdCatalog.CampfireBlock,
+                    ArchitecturalShapeCatalog.KitWellAndFence,
+                    ArchitecturalShapeCatalog.PackKitYawAndVariant(0, ArchitecturalShapeCatalog.UtilVarStreetLantern));
+                stampedCount++;
+            }
+
+            // 2) 48x48 Metropol Dis Perde Sur Halkasi (0..15 kesintisiz tas perde sur)
+            if (s.Tier == SettlementTier.City &&
+                s.FootprintRadiusChunks >= 16 &&
+                MacroCityDistrictPlanner.ClassifyChunkDistrict(dxCenter, dzCenter) == MetropolisDistrictKind.OuterCurtainWallPerimeter)
+            {
+                bool onW = dxCenter == MacroCityDistrictPlanner.CurtainWallMinOffset;
+                bool onE = dxCenter == MacroCityDistrictPlanner.CurtainWallMaxOffset;
+                bool onS = dzCenter == MacroCityDistrictPlanner.CurtainWallMinOffset;
+                bool onN = dzCenter == MacroCityDistrictPlanner.CurtainWallMaxOffset;
+                bool isGate = (onS && dxCenter == 0) || (onN && dxCenter == 0) || (onW && dzCenter == 0) || (onE && dzCenter == 0);
+                bool isCorner = (onW || onE) && (onS || onN);
+                if (!isGate && !isCorner)
+                {
+                    int qTurns = (onS || onN) ? (onS ? 0 : 2) : (onW ? 1 : 3);
+                    int wBaseY = ResolveSettlementColumnSurfaceY(in s, baseWx + 8, baseWz + 8);
+                    StampCurtainWallSegment(voxels, fluids, baseWx, baseWz, maxY, baseWx + 8, wBaseY, baseWz + 8, halfX: 8, halfZ: 1, quarterTurns: qTurns);
+                    stampedCount++;
+                }
+            }
+
+            // 3) Tarla / Ciftlik parsellerinde 3B ahsap cit ve ekin siralari
+            if (IsFarmPlotChunk(in s, dxCenter, dzCenter))
+            {
+                StampFarmPlotMicroFence(in s, chunkX, chunkZ, voxels, fluids, baseWx, baseWz, maxY);
+                stampedCount++;
+            }
+
+            return stampedCount;
+        }
+
+        private static void StampCurtainWallSegment(
+            uint[] voxels,
+            ushort[]? fluids,
+            int baseWx,
+            int baseWz,
+            int maxY,
+            int centerWx,
+            int baseY,
+            int centerWz,
+            int halfX,
+            int halfZ,
+            int quarterTurns)
+        {
+            int hx = System.Math.Max(5, halfX);
+            int hz = System.Math.Max(1, halfZ);
+            int qTurns = quarterTurns & 3;
+            const int wallHeight = 6;
+
+            for (int bz = -hz; bz <= hz; bz++)
+            {
+                for (int bx = -hx; bx <= hx; bx++)
+                {
+                    int wx;
+                    int wz;
+                    switch (qTurns)
+                    {
+                        case 1: wx = centerWx + bz; wz = centerWz - bx; break;
+                        case 2: wx = centerWx - bx; wz = centerWz - bz; break;
+                        case 3: wx = centerWx - bz; wz = centerWz + bx; break;
+                        default: wx = centerWx + bx; wz = centerWz + bz; break;
+                    }
+
+                    ExtendPropFoundationToGround(voxels, fluids, baseWx, baseWz, maxY, wx, baseY, wz, MaterialIdCatalog.CutAshlarStone);
+                    for (int dy = 0; dy <= wallHeight; dy++)
+                    {
+                        byte mat = (dy == wallHeight || System.Math.Abs(bz) == hz)
+                            ? MaterialIdCatalog.CutAshlarStone
+                            : MaterialIdCatalog.StoneBrick;
+                        byte shp = (System.Math.Abs(bz) == hz && dy >= 1 && dy < wallHeight)
+                            ? ArchitecturalShapeCatalog.KitRusticatedStoneWall
+                            : ArchitecturalShapeCatalog.FullMasonryCube;
+                        byte rot = (byte)(((bz < 0 ? 0 : 2) + qTurns) & 3);
+                        SetPropVoxel(voxels, fluids, baseWx, baseWz, maxY, wx, baseY + dy, wz, mat, shp, rot);
+                    }
+
+                    if (System.Math.Abs(bz) == hz && ((bx & 1) == 0))
+                    {
+                        SetPropVoxel(voxels, fluids, baseWx, baseWz, maxY, wx, baseY + wallHeight + 1, wz, MaterialIdCatalog.CutAshlarStone, ArchitecturalShapeCatalog.BattlementMerlon);
+                    }
+                }
+            }
+        }
+
+        private static void StampFarmPlotMicroFence(
+            in SettlementDescriptor s,
+            int chunkX,
+            int chunkZ,
+            uint[] voxels,
+            ushort[]? fluids,
+            int baseWx,
+            int baseWz,
+            int maxY)
+        {
+            int centerBaseY = ResolveSettlementColumnSurfaceY(in s, baseWx + 8, baseWz + 8);
+            int fenceY = centerBaseY + 1;
+            bool isWheatPlot = ((chunkX + chunkZ) & 1) == 0;
+
+            for (int lz = 2; lz <= 13; lz++)
+            {
+                for (int lx = 2; lx <= 13; lx++)
+                {
+                    bool isBorder = lx == 2 || lx == 13 || lz == 2 || lz == 13;
+                    bool isGate = (lx == 7 || lx == 8) && (lz == 2 || lz == 13);
+                    bool isWaterTrench = !isBorder && lx == 8;
+                    if (isGate || isWaterTrench)
+                    {
+                        continue;
+                    }
+
+                    if (isBorder)
+                    {
+                        byte rot = (lz == 2 || lz == 13) ? (byte)0 : (byte)1;
+                        SetPropVoxel(
+                            voxels, fluids, baseWx, baseWz, maxY,
+                            baseWx + lx, fenceY, baseWz + lz,
+                            MaterialIdCatalog.OakWood,
+                            ArchitecturalShapeCatalog.KitWellAndFence,
+                            rot);
+                    }
+                    else if ((lz & 1) == 1 || isWheatPlot)
+                    {
+                        int cropVar = (isWheatPlot || lx < 8)
+                            ? ArchitecturalShapeCatalog.UtilVarGoldenWheat
+                            : ArchitecturalShapeCatalog.UtilVarGreenCrops;
+                        byte cropMat = cropVar == ArchitecturalShapeCatalog.UtilVarGoldenWheat
+                            ? MaterialIdCatalog.StrawChinkingBundle
+                            : MaterialIdCatalog.Grass;
+                        byte cropRot = ArchitecturalShapeCatalog.PackKitYawAndVariant((lx * 3 + lz * 5) & 3, cropVar);
+                        SetPropVoxel(
+                            voxels, fluids, baseWx, baseWz, maxY,
+                            baseWx + lx, fenceY, baseWz + lz,
+                            cropMat,
+                            ArchitecturalShapeCatalog.KitWellAndFence,
+                            cropRot);
+                    }
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SetPropVoxel(
+            uint[] voxels,
+            ushort[]? fluids,
+            int baseWx,
+            int baseWz,
+            int maxY,
+            int wx,
+            int wy,
+            int wz,
+            byte matId,
+            byte shapeId,
+            byte rot = 0,
+            BlokKokenDurumu origin = BlokKokenDurumu.OyuncuItemBlogu)
+        {
+            int lx = wx - baseWx;
+            int lz = wz - baseWz;
+            if ((uint)lx >= 16u || (uint)lz >= 16u || wy < 1 || wy > maxY)
+            {
+                return;
+            }
+
+            int flatIdx = (wy << 8) | (lz << 4) | lx;
+            voxels[flatIdx] = VoxelBitUtility.PackStandard(
+                matId,
+                VoxelBitUtility.FullDensity,
+                shapeId,
+                rot,
+                origin,
+                dmg4: 0);
+            if (fluids != null && (uint)flatIdx < (uint)fluids.Length)
+            {
+                fluids[flatIdx] = 0;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ExtendPropFoundationToGround(
+            uint[] voxels,
+            ushort[]? fluids,
+            int baseWx,
+            int baseWz,
+            int maxY,
+            int wx,
+            int floorY,
+            int wz,
+            byte foundationMat)
+        {
+            int lx = wx - baseWx;
+            int lz = wz - baseWz;
+            if ((uint)lx >= 16u || (uint)lz >= 16u)
+            {
+                return;
+            }
+
+            int minY = System.Math.Max(4, floorY - 12);
+            int startY = System.Math.Min(maxY, floorY - 1);
+            int col = (lz << 4) | lx;
+
+            for (int y = startY; y >= minY; y--)
+            {
+                int flatIdx = (y << 8) | col;
+                uint cur = voxels[flatIdx];
+                bool isSolidNatural = cur != 0u &&
+                                      VoxelBitUtility.GetShapeId(cur) == 0 &&
+                                      VoxelBitUtility.GetDensityOrLiquid(cur) >= VoxelBitUtility.FullDensity;
+
+                if (y >= floorY - 2 || !isSolidNatural)
+                {
+                    voxels[flatIdx] = VoxelBitUtility.PackStandard(
+                        foundationMat,
+                        VoxelBitUtility.FullDensity,
+                        ArchitecturalShapeCatalog.FullMasonryCube,
+                        0,
+                        BlokKokenDurumu.OyuncuItemBlogu,
+                        dmg4: 0);
+                    if (fluids != null && (uint)flatIdx < (uint)fluids.Length)
+                    {
+                        fluids[flatIdx] = 0;
+                    }
+                }
+                else
+                {
+                    break;
                 }
             }
         }

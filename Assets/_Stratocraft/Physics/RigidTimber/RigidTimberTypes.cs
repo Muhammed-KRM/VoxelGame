@@ -5,13 +5,25 @@ using System.Runtime.CompilerServices;
 
 namespace Stratocraft.Physics.RigidTimber
 {
-    /// <summary>Tek-parca yapi elemaninin 4 durumlu yasam dongusu (DOK4 Bolum 2 + Faz F1).</summary>
+    /// <summary>Tek-parca yapi elemaninin yasam dongusu (DOK4 Bolum 2 + Faz F1 + Wave 3B PendingFastening).</summary>
     public enum RigidTimberState : byte
     {
         StaticAnchored = 0,
         DynamicActive = 1,
         StaticLooseEntity = 2,
-        RestingUnfastened = 3
+        RestingUnfastened = 3,
+        PendingFastening = 4
+    }
+
+    /// <summary>
+    /// Yapisal bagin yuk tasima rolu (Wave 3B / SPEC 3.2):
+    /// - LoadBearingVerticalOrSeat: Direk-&gt;Kiris, Kiris-&gt;Doseme Kalasi, Mertek-&gt;Cati Kaplamasi (alt destek &amp; Ground-Anchor BFS aktarir).
+    /// - LateralStitchOnly: Kalas&lt;-&gt;Kalas veya yan yuzey dikis civisi (dikey yuk tasimaz, Ground-Anchor BFS AKTARMAZ!).
+    /// </summary>
+    public enum StructuralBondLoadRole : byte
+    {
+        LoadBearingVerticalOrSeat = 0,
+        LateralStitchOnly = 1
     }
 
     /// <summary>Tek-parca yapi elemaninin yapisal rolu.</summary>
@@ -382,7 +394,9 @@ namespace Stratocraft.Physics.RigidTimber
                 LengthM = clampedL,
                 DiameterM = clampedD,
                 MassKg = mass,
-                InvMass = initialState == RigidTimberState.StaticAnchored ? 0.0f : (1.0f / MathF.Max(1.0f, mass)),
+                InvMass = (initialState == RigidTimberState.StaticAnchored || initialState == RigidTimberState.PendingFastening)
+                    ? 0.0f
+                    : (1.0f / MathF.Max(1.0f, mass)),
                 Position = position,
                 Rotation = Quaternion.Normalize(rotation),
                 LinearVelocity = Vector3.Zero,
@@ -447,6 +461,7 @@ namespace Stratocraft.Physics.RigidTimber
         public uint PieceA;
         public uint PieceB;
         public TimberJoineryKind Joinery;
+        public StructuralBondLoadRole LoadRole;
         public byte CornerBrokenMask; // 4 bit: bit 0..3 kopan koseler
         public byte IsActive;
 

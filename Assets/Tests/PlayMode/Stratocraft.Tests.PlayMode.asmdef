@@ -11,7 +11,6 @@
     "Stratocraft.Character",
     "Stratocraft.Inventory",
     "Stratocraft.CreaturesAI",
-    "Stratocraft.UI",
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner"
   ],

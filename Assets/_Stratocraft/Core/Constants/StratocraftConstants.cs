@@ -191,9 +191,6 @@ namespace Stratocraft.Core.Constants
         /// <summary>Sahipsiz dogal chunk budama suresi (14 gercek gun = 20.160 UTC dakika).</summary>
         public const uint PristineChunkDecayRealMinutes = 14u * 24u * 60u;
 
-        /// <summary>Geriye donuk test uyumlulugu icin 14 gunluk esik sabiti.</summary>
-        public const uint PristineChunkDecayGameDays = 14u;
-
         // ---------- Donanim, Bellek ve Kare Butcesi Sinirlari ----------
         /// <summary>8 GB Sistem RAM hedefi icin maksimum toplam oyun RAM butcesi (MB).</summary>
         public const int MaxGameRamBudgetMb = 2500;

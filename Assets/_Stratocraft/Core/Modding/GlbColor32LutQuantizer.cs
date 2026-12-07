@@ -38,55 +38,84 @@ namespace Stratocraft.Core.Modding
         private const uint ChunkJson = 0x4E4F534Au; // "JSON"
         private const uint ChunkBin = 0x004E4942u; // "BIN\0"
 
-        private static readonly (byte MaterialId, byte R, byte G, byte B)[] s_MaterialLutRgb =
+        private static readonly byte[] s_QuantizableMaterialIds =
         {
-            (MaterialIdCatalog.Stone,                132, 134, 138),
-            (MaterialIdCatalog.Dirt,                 116,  84,  58),
-            (MaterialIdCatalog.Grass,                 78, 146,  62),
-            (MaterialIdCatalog.Sand,                 216, 198, 144),
-            (MaterialIdCatalog.NaturalObsidian,       28,  20,  42),
-            (MaterialIdCatalog.Basalt,                58,  60,  66),
-            (MaterialIdCatalog.PackedIce,            168, 224, 248),
-            (MaterialIdCatalog.Marble,               234, 232, 226),
-            (MaterialIdCatalog.Clay,                 172, 114,  86),
-            (MaterialIdCatalog.Floatstone,           112, 186, 214),
-            (MaterialIdCatalog.Limestone,            204, 196, 174),
-            (MaterialIdCatalog.CopperOre,            184,  98,  52),
-            (MaterialIdCatalog.IronOre,              144,  96,  84),
-            (MaterialIdCatalog.SilverOre,            196, 206, 218),
-            (MaterialIdCatalog.GoldOre,              232, 190,  58),
-            (MaterialIdCatalog.MithrilOre,            88, 216, 232),
-            (MaterialIdCatalog.Coal,                  26,  26,  30),
-            (MaterialIdCatalog.Bronze,               178, 128,  64),
-            (MaterialIdCatalog.Steel,                166, 174, 184),
-            (MaterialIdCatalog.OakWood,              124,  86,  48),
-            (MaterialIdCatalog.WoodPlank,            176, 128,  76),
-            (MaterialIdCatalog.TreatedTimberBeam,     98,  68,  42),
-            (MaterialIdCatalog.ThatchTile,           194, 168,  84),
-            (MaterialIdCatalog.CobMudBrick,          148, 118,  88),
-            (MaterialIdCatalog.FiredClayBrick,       168,  78,  58),
-            (MaterialIdCatalog.LimeWashPlaster,      238, 234, 224)
+            MaterialIdCatalog.Stone,
+            MaterialIdCatalog.Dirt,
+            MaterialIdCatalog.Grass,
+            MaterialIdCatalog.Sand,
+            MaterialIdCatalog.NaturalObsidian,
+            MaterialIdCatalog.Basalt,
+            MaterialIdCatalog.Cobblestone,
+            MaterialIdCatalog.Gravel,
+            MaterialIdCatalog.Marble,
+            MaterialIdCatalog.Clay,
+            MaterialIdCatalog.Limestone,
+            MaterialIdCatalog.Bronze,
+            MaterialIdCatalog.Steel,
+            MaterialIdCatalog.DamascusSteel,
+            MaterialIdCatalog.OakWood,
+            MaterialIdCatalog.Ironwood,
+            MaterialIdCatalog.SpiritWood,
+            MaterialIdCatalog.YggdrasilBranch,
+            MaterialIdCatalog.StoneBrick,
+            MaterialIdCatalog.WoodPlank,
+            MaterialIdCatalog.ReinforcedSteelBlock,
+            MaterialIdCatalog.ObsidianBrick,
+            MaterialIdCatalog.ThatchTile,
+            MaterialIdCatalog.IronGrating,
+            MaterialIdCatalog.CutAshlarStone,
+            MaterialIdCatalog.DressedMarbleBlock,
+            MaterialIdCatalog.FiredClayBrick,
+            MaterialIdCatalog.RoofClayTile,
+            MaterialIdCatalog.AdobeBrickBlock,
+            MaterialIdCatalog.WattleDaubPanelBlock,
+            MaterialIdCatalog.LimeMortarStoneWall,
+            MaterialIdCatalog.ChinkedLogBlock,
+            MaterialIdCatalog.IronTieBeamBlock,
+            MaterialIdCatalog.LeadedGlassPane,
+            MaterialIdCatalog.TimberShingleRoof,
+            MaterialIdCatalog.EnglishBondBrickMasonry,
+            MaterialIdCatalog.CobMudBrick,
+            MaterialIdCatalog.RammedEarthCompacted,
+            MaterialIdCatalog.DriedRammedEarth,
+            MaterialIdCatalog.PlywoodOsbPanel,
+            MaterialIdCatalog.TreatedTimberBeam,
+            MaterialIdCatalog.GroovedLogTimber,
+            MaterialIdCatalog.LimeWashPlaster,
+            MaterialIdCatalog.SteelRebarMesh,
+            MaterialIdCatalog.WetPortlandConcrete,
+            MaterialIdCatalog.CuredReinforcedConcrete,
+            MaterialIdCatalog.StructuralSteelHBeam,
+            MaterialIdCatalog.CorrugatedSteelDeck,
+            MaterialIdCatalog.StrawChinkingBundle,
+            MaterialIdCatalog.CrushedLimeAggregate,
+            MaterialIdCatalog.FormworkTimberBoard
         };
 
         /// <summary>
-        /// Verilen sRGB (R, G, B) rengini 256-girdili MaterialID paletindeki en yakin materyale cevirir (0 B GC).
+        /// Verilen sRGB (R, G, B) rengini MaterialIdCatalog.GetBaseColorRgb24 tekil paletindeki en yakin materyale cevirir (0 B GC).
         /// </summary>
         public static byte QuantizeRgbToMaterialId(byte r, byte g, byte b)
         {
             byte bestId = MaterialIdCatalog.Stone;
             int bestDistSq = int.MaxValue;
-            for (int i = 0; i < s_MaterialLutRgb.Length; i++)
+            for (int i = 0; i < s_QuantizableMaterialIds.Length; i++)
             {
-                var entry = s_MaterialLutRgb[i];
-                int dr = r - entry.R;
-                int dg = g - entry.G;
-                int db = b - entry.B;
+                byte matId = s_QuantizableMaterialIds[i];
+                uint rgb = MaterialIdCatalog.GetBaseColorRgb24(matId);
+                int er = (int)((rgb >> 16) & 0xFFu);
+                int eg = (int)((rgb >> 8) & 0xFFu);
+                int eb = (int)(rgb & 0xFFu);
+                int dr = r - er;
+                int dg = g - eg;
+                int db = b - eb;
                 // Algisal yesil agirlikli Oklid mesafesi
                 int distSq = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
                 if (distSq < bestDistSq)
                 {
                     bestDistSq = distSq;
-                    bestId = entry.MaterialId;
+                    bestId = matId;
                 }
             }
             return bestId;

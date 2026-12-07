@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using Stratocraft.Core.Modding;
 
 namespace Stratocraft.Inventory.Systems
 {
@@ -836,6 +837,21 @@ namespace Stratocraft.Inventory.Systems
         /// </summary>
         public static SurvivalRecipeBookEntry[] GetEntriesArrayForTab(int tabIndex) => CachedTabs[ClampTabIndex(tabIndex)].Entries;
         public static SurvivalRecipeBookEntry[] GetEntriesArrayForTab(SurvivalRecipeBookTab tab) => GetEntriesArrayForTab((int)tab);
+
+        public static ReadOnlySpan<CompiledRecipeRecord> GetModRegistryRecipes(ModRegistry? registry = null)
+        {
+            return (registry ?? ModRegistry.Shared).Recipes;
+        }
+
+        public static int CopyModRegistryRecipesForStation(
+            string stationTag,
+            Span<CompiledRecipeRecord> destination,
+            ModRegistry? registry = null)
+        {
+            ModRegistry reg = registry ?? ModRegistry.Shared;
+            uint hash = ModContentId.ComputeFnv1a32(string.IsNullOrWhiteSpace(stationTag) ? "cloth_mat" : stationTag.Trim().ToLowerInvariant());
+            return reg.CopyRecipesByStation(hash, destination);
+        }
 
         public static bool TryFindEntryById(string id, out SurvivalRecipeBookEntry entry)
         {

@@ -16,6 +16,7 @@ using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
 using Stratocraft.WorldGen.Generators;
 using UnityEngine;
+using SysVec3 = System.Numerics.Vector3;
 
 namespace Stratocraft.Character
 {
@@ -107,6 +108,10 @@ namespace Stratocraft.Character
         public bool IsCrystalActive { get; set; }
         public bool IsFlattenModeActive { get; private set; }
         public Action<int, int, int>? OnTerrainVoxelModified;
+        public IWorldSupportSurfaceQuery? WorldSurfaceQuery { get; set; }
+        public Stage1RigidTimberBridge? BoundRigidTimberBridge { get; set; }
+        private float _settledSupportCheckAccum;
+        private int _lastCheckedStructureGen = -1;
         private bool _flattenPlaneLocked;
         private int _flattenTargetVoxelY;
         public byte SelectedMaterialId => _customSelectedMaterialId != 0 ? _customSelectedMaterialId : BuildableMaterials[_materialIdx];
@@ -410,6 +415,11 @@ namespace Stratocraft.Character
         {
             CrystalStorage.CrystalTier = (byte)Mathf.Clamp(CurrentCrystalTier, 0, 5);
             return MatterCrystalDecisionA3Policy.CanCrystalVacuumNode(in node, CurrentCrystalTier, out requiredTier, out feedback);
+        }
+
+        public bool CanCrystalVacuumTimberPiece(in RigidStructurePiece piece, out string feedback)
+        {
+            return MatterCrystalDecisionA3Policy.CanCrystalVacuumPiece(in piece, out feedback);
         }
 
         public static byte GetRequiredToolTierForMaterial(byte mat)
@@ -2075,9 +2085,24 @@ namespace Stratocraft.Character
 
         public void StepDroppedWorldItems(
             float dt, Vector3 playerPos, Dictionary<(int cx, int cz), uint[]> worldChunks,
-            Stage1HolsterAndBackpackController? holsterCtrl = null)
+            Stage1HolsterAndBackpackController? holsterCtrl = null,
+            IWorldSupportSurfaceQuery? surfaceQueryOverride = null)
         {
             if (_droppedWorldItems.Count == 0) return;
+            IWorldSupportSurfaceQuery? activeQuery = surfaceQueryOverride ?? WorldSurfaceQuery;
+
+            _settledSupportCheckAccum += dt;
+            int curStructGen = activeQuery is UniversalWorldSurfaceResolver resolver
+                ? resolver.StructureDirtyGeneration
+                : -1;
+            bool structureChanged = curStructGen >= 0 && curStructGen != _lastCheckedStructureGen;
+            bool shouldRecheckSettled = structureChanged || _settledSupportCheckAccum >= 0.15f;
+            if (shouldRecheckSettled)
+            {
+                _settledSupportCheckAccum = 0f;
+                _lastCheckedStructureGen = curStructGen;
+            }
+
             Vector3 magnetTarget = playerPos + new Vector3(0f, 0.92f, 0f);
             bool vacuumActive = IsCrystalActive && CurrentCrystalTier >= 1 && Input.GetMouseButton(0);
             VacuumSystem.CrystalTier = (byte)Mathf.Clamp(CurrentCrystalTier, 1, 5);
@@ -2131,15 +2156,60 @@ namespace Stratocraft.Character
                     continue;
                 }
 
+                float clearance = item.BottomClearanceY > 0.01f ? item.BottomClearanceY : 0.06f;
+                const float itemRadius = 0.09f;
+
+                if (item.IsSettled && shouldRecheckSettled && activeQuery != null)
+                {
+                    float bottomY = item.Position.y - clearance;
+                    bool hasSup = activeQuery.TrySampleHighestSupportBelow(
+                        new SysVec3(item.Position.x, bottomY + 0.04f, item.Position.z),
+                        bottomY + 0.25f,
+                        itemRadius,
+                        out WorldSurfaceHit supHit) && supHit.HasHit;
+                    if (!hasSup || supHit.SurfaceY < bottomY - 0.08f)
+                    {
+                        item.IsSettled = false;
+                        item.Velocity = new Vector3(0f, -0.15f, 0f);
+                    }
+                }
+
                 if (!item.IsSettled)
                 {
                     item.Velocity.y -= 9.81f * dt;
-                    Vector3 nextPos = item.Position + item.Velocity * dt;
-                    float clearance = item.BottomClearanceY > 0.01f ? item.BottomClearanceY : 0.06f;
+                    Vector3 curPos = item.Position;
+                    Vector3 nextPos = curPos + item.Velocity * dt;
                     Vector3 surfNormal = Vector3.up;
                     bool hitFloor = false;
 
-                    if (VoxelSurfaceNetsGroundSampler.TrySampleSurfaceHeightAndNormal(
+                    if (activeQuery != null)
+                    {
+                        SysVec3 sPrev = new SysVec3(curPos.x, curPos.y, curPos.z);
+                        SysVec3 sNext = new SysVec3(nextPos.x, nextPos.y, nextPos.z);
+                        SysVec3 sVel = new SysVec3(item.Velocity.x, item.Velocity.y, item.Velocity.z);
+                        if (activeQuery.TryResolveHorizontalItemCollision(sPrev, ref sNext, ref sVel, itemRadius))
+                        {
+                            nextPos = new Vector3(sNext.X, sNext.Y, sNext.Z);
+                            item.Velocity = new Vector3(sVel.X, sVel.Y, sVel.Z);
+                        }
+
+                        float searchCeilY = Mathf.Max(curPos.y, nextPos.y) - clearance + 0.35f;
+                        if (activeQuery.TrySampleHighestSupportBelow(
+                                new SysVec3(nextPos.x, curPos.y, nextPos.z),
+                                searchCeilY,
+                                itemRadius,
+                                out WorldSurfaceHit hit) && hit.HasHit)
+                        {
+                            float floorY = hit.SurfaceY + clearance;
+                            if (nextPos.y <= floorY)
+                            {
+                                nextPos.y = floorY;
+                                surfNormal = new Vector3(hit.Normal.X, hit.Normal.Y, hit.Normal.Z);
+                                hitFloor = true;
+                            }
+                        }
+                    }
+                    else if (VoxelSurfaceNetsGroundSampler.TrySampleSurfaceHeightAndNormal(
                             nextPos.x, nextPos.z, nextPos.y + 0.35f, 2.25f, worldChunks, out float exactSurfY, out Vector3 exactNormal))
                     {
                         float floorY = exactSurfY + clearance;
@@ -2336,6 +2406,15 @@ namespace Stratocraft.Character
             Dictionary<(int cx, int cz), ushort[]>? fluidChunks, HashSet<(int cx, int cz)>? dirtyFluidChunks,
             Stage1HolsterAndBackpackController? holsterCtrl = null)
         {
+            if (BoundRigidTimberBridge != null && HasAimHit &&
+                BoundRigidTimberBridge.IsPointBlockedBySolidTimber(AimHit.point, 0.20f, AimHit.point.y - 0.50f))
+            {
+                MatterCrystalDecisionA3Policy.CanCrystalVacuumPiece(
+                    Stratocraft.Physics.RigidTimber.RigidTimberPieceKind.Log, 0u, out string a3TimberReject);
+                LastFeedbackText = a3TimberReject;
+                return;
+            }
+
             Vector3Int targetVc = AimVoxelCoord;
             if (!TryReadNonAirVoxel(new Vector3(targetVc.x + 0.5f, targetVc.y + 0.5f, targetVc.z + 0.5f), worldChunks, out _, out _) &&
                 targetVc.y > 1 &&
@@ -3864,6 +3943,23 @@ namespace Stratocraft.Character
             }
 
             return CanCrystalVacuumVoxel(node.MaterialId, crystalTier, node.School, out requiredTier, out turkishRejectionMessage);
+        }
+
+        public static bool CanCrystalVacuumPiece(
+            in Stratocraft.Physics.RigidTimber.RigidStructurePiece piece,
+            out string turkishRejectionMessage)
+        {
+            return CanCrystalVacuumPiece(piece.Kind, piece.PieceId, out turkishRejectionMessage);
+        }
+
+        public static bool CanCrystalVacuumPiece(
+            Stratocraft.Physics.RigidTimber.RigidTimberPieceKind pieceKind,
+            uint pieceId,
+            out string turkishRejectionMessage)
+        {
+            turkishRejectionMessage =
+                $"⛔ MADDE KRİSTALİ BAĞIŞIKLIĞI (Karar A3): İşlenmiş/yapısal ahşap eleman ({pieceKind} #{pieceId}) [C] Kristal vakumuna %100 bağışıktır! Gerçek balta, testere veya kuşatma aracı kullanın.";
+            return false;
         }
 
         public static bool CanCrystalAbsorbDroppedItem(byte materialId, out string turkishRejectionMessage)

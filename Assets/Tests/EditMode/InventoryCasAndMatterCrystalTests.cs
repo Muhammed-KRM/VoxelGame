@@ -32,116 +32,11 @@ namespace Stratocraft.Tests.EditMode
         }
 
         [Test]
-        public void VisualChestCasSystem_EightThreadsConcurrentWithdraw_ExactlyOneSucceedsZeroDuplication()
-        {
-            var chest = new VisualChestCasSystem(slotCount: 4);
-            const int targetSlot = 0;
-            const ushort legendarySwordItemId = 777;
-            const uint initialVersion = 10u;
-
-            chest.InitializeSlot(targetSlot, legendarySwordItemId, count: 1, initialVersion: initialVersion);
-
-            const int threadCount = 8;
-            using var startBarrier = new ManualResetEventSlim(false);
-            int successCount = 0;
-            int failCount = 0;
-
-            var tasks = new Task[threadCount];
-            for (int t = 0; t < threadCount; t++)
-            {
-                tasks[t] = Task.Run(() =>
-                {
-                    startBarrier.Wait();
-                    bool won = chest.TryWithdrawExactVersion(
-                        targetSlot,
-                        initialVersion,
-                        requestedAmount: 1,
-                        out ushort withdrawnId,
-                        out uint _);
-
-                    if (won && withdrawnId == legendarySwordItemId)
-                    {
-                        Interlocked.Increment(ref successCount);
-                    }
-                    else
-                    {
-                        Interlocked.Increment(ref failCount);
-                    }
-                });
-            }
-
-            startBarrier.Set();
-            Task.WaitAll(tasks);
-
-            Assert.That(successCount, Is.EqualTo(1), "8 eszamanli is parcacigindan yalnizca 1 tanesi son esyayi cekebilmelidir (%0 Duplication).");
-            Assert.That(failCount, Is.EqualTo(7), "Diger 7 is parcacigi CAS versiyon yarisi nedeniyle reddedilmelidir.");
-
-            var (finalVer, finalItem, finalCount) = chest.ReadSlotAtomic(targetSlot);
-            Assert.That(finalVer, Is.EqualTo(initialVersion + 1u));
-            Assert.That(finalItem, Is.EqualTo(0));
-            Assert.That(finalCount, Is.EqualTo(0));
-        }
-
-        [Test]
-        public void VisualChestCasSystem_128ByteUniqueEquipmentAnd110DegLidSpring_PreservesRunesLosslesslyUnderRace()
-        {
-            var chest = new VisualChestCasSystem(slotCount: 4);
-            var forgedBlade = new UniqueEquipmentInstance
-            {
-                InstanceGuid = 0xCAFE_BABE_1234_5678UL,
-                ArchetypeItemId = 901,
-                PrimaryAlloyMaterialId = MaterialIdCatalog.DamascusSteel,
-                MassKg = 2.4f,
-                SharpnessOrHardness01 = 0.98f,
-                CurrentDurability = 380f,
-                MaxDurability = 400f,
-                AnvilVoxelSignatureLow64 = 0xAA55_AA55_FF00_FF00UL,
-                RuneSlot0 = 11,
-                RuneSlot1 = 22,
-                RuneSlot2 = 33,
-                RuneSlot3 = 44
-            };
-
-            Assert.That(chest.TryDepositUniqueEquipmentAtomic(1, forgedBlade, out _), Is.True);
-
-            using var barrier = new ManualResetEventSlim(false);
-            int winners = 0;
-            UniqueEquipmentInstance captured = default;
-            var tasks = new Task[8];
-
-            for (int t = 0; t < 8; t++)
-            {
-                tasks[t] = Task.Run(() =>
-                {
-                    barrier.Wait();
-                    if (chest.TryWithdrawUniqueEquipmentAtomic(1, out UniqueEquipmentInstance got, out _))
-                    {
-                        captured = got;
-                        Interlocked.Increment(ref winners);
-                    }
-                });
-            }
-
-            barrier.Set();
-            Task.WaitAll(tasks);
-
-            Assert.That(winners, Is.EqualTo(1));
-            Assert.That(captured.InstanceGuid, Is.EqualTo(forgedBlade.InstanceGuid));
-            Assert.That(captured.RuneSlot3, Is.EqualTo(44));
-            Assert.That(captured.AnvilVoxelSignatureLow64, Is.EqualTo(forgedBlade.AnvilVoxelSignatureLow64));
-
-            chest.SetLidOpen(true);
-            for (int i = 0; i < 60; i++) chest.StepLidSpring(0.016f);
-            Assert.That(chest.LidOpenAngleDegrees, Is.EqualTo(110.0f).Within(1.0f));
-        }
-
-        [Test]
         public void MatterCrystalVacuum_Enforces5Gates_Tier4Obsidian_CoalImmunity_LosslessQ24_8AndMicroChisel()
         {
             using var chunk = new VoxelChunkComponent(0, 0);
             var storage = new CrystalMassStorage(maxTotalBlocksCapacity: 1024, crystalTier: 1);
             var vacuumSystem = new MatterCrystalVacuumSystem();
-            var interactionSystem = new VoxelInteractionSystem();
 
             // 1. 14 Yeralti Cevheri (30..43) + Komur (Coal=44) rezonans bagisikligi -> ERR_ORE_RESONANCE_IMMUNE
             for (byte oreId = MaterialIdCatalog.CopperOre; oreId <= MaterialIdCatalog.Coal; oreId++)
@@ -156,7 +51,8 @@ namespace Stratocraft.Tests.EditMode
             }
 
             // 2. Oyuncu yapimi gercek blok (OriginState == OyuncuItemBlogu = 1) -> ERR_CRYSTAL_CRAFTED_BLOCK_FORBIDDEN
-            Assert.That(interactionSystem.PlacePlayerItemBlock(chunk, 5, 30, 5, MaterialIdCatalog.Stone), Is.True);
+            chunk.SetVoxel(5, 30, 5, new VoxelCell(VoxelBitUtility.PackStandard(
+                MaterialIdCatalog.Stone, VoxelBitUtility.FullDensity, 1, 0, BlokKokenDurumu.OyuncuItemBlogu, 0)));
             VacuumAttemptResult playerBlockResult = vacuumSystem.TryVacuumVoxel(chunk, 5, 30, 5, storage);
             Assert.That(playerBlockResult.Success, Is.False);
             Assert.That(playerBlockResult.ErrorCode, Is.EqualTo(ErrorCodes.CrystalCraftedBlockForbidden));
@@ -195,7 +91,7 @@ namespace Stratocraft.Tests.EditMode
         }
 
         [Test]
-        public void BackpackDamageInterrupt_HolsterBatteryLock_And_ZeroColliderSlabPicker_OperateCorrectly()
+        public void BackpackDamageInterrupt_And_HolsterBatteryLock_OperateCorrectly()
         {
             var movement = CharacterMovementState.CreateDefault();
             var backpack = new TacticalClothBackpackSystem();
@@ -213,15 +109,6 @@ namespace Stratocraft.Tests.EditMode
             holsters.AssignHolsterSlot(HolsterSlotIndex.BackLeft_Slot3, new UniqueEquipmentInstance { InstanceGuid = 3UL });
             Assert.That(holsters.RequestDrawSlot(HolsterSlotIndex.BackLeft_Slot3), Is.LessThan(0f));
             Assert.That(holsters.RequestDrawSlot(HolsterSlotIndex.WaistLeft_Slot1), Is.EqualTo(BodyHolsterStateMachine.WaistDrawSeconds).Within(0.001f));
-
-            // Sifir-Collider Kay-Kajiya Slab Ray-AABB Esya Secici
-            backpack.TryAddStackable(new StackableItemSlot(MaterialIdCatalog.IronOre, 50));
-            int hitSlot = BackpackInstancedRenderer.RaycastPickSlotZeroCollider(
-                new Vector3(0.0f, 0.5f, 0.0f),
-                new Vector3(0.0f, -1.0f, 0.0f),
-                backpack.SlotsSpan,
-                out _);
-            Assert.That(hitSlot, Is.EqualTo(0));
         }
 
         [Test]

@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Modding;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
@@ -37,6 +38,7 @@ namespace Stratocraft.Character
         {
             public BlueprintNodeSpec Spec;
             public int WallBayId;
+            public uint SlotRoleHash32;
         }
 
         private sealed class PlacedBlueprintNode
@@ -44,6 +46,7 @@ namespace Stratocraft.Character
             public BlueprintNodeSpec Spec;
             public BlueprintNodeEvaluation Eval;
             public int WallBayId;
+            public uint SlotRoleHash32;
             public GameObject? RootGo;
             public Material? InstanceMat;
         }
@@ -71,6 +74,10 @@ namespace Stratocraft.Character
         private const float GroundPostHeightM = 3.25f; // 0.65m gomulu + 2.60m 1. kat yuksekligi!
         private const float DefaultPostEmbedM = 0.65f;
         private const float MaxAutoBaySpanM = 3.20f;
+        private const float StandardPlankWidthM = 0.24f;
+        private const float StandardPlankPitchM = 0.242f;
+        private const float StandardPlankThicknessM = 0.045f;
+        private const float StandardPlankLengthM = 2.20f;
 
         private readonly List<PlacedBlueprintNode> _nodes = new(160);
         private readonly List<OpeningMarkerVisual> _openingMarkers = new(16);
@@ -105,6 +112,17 @@ namespace Stratocraft.Character
         private Vector3 _anchorGroundPos;
         private float _lastDragLengthM;
         private float _lastDragWidthM;
+
+        // Ilke 6: AutoHouseShell ve Oto Cati icin canli hayalet onizleme -> acik kullanici onayi ([Enter] / Sol Tik) gecidi
+        private bool _awaitingAutoShellConfirm;
+        private Vector3 _pendingAutoShellEndPt;
+        private bool _awaitingAutoRoofConfirm;
+        private bool _pendingAutoRoofIsHip;
+        private int _pendingAutoRoofPostCount;
+        private float _pendingAutoRoofEaveDeltaY;
+        private readonly List<PreviewNodeItem> _pendingAutoRoofItems = new(96);
+
+        public bool IsAwaitingAutoConfirm => _awaitingAutoShellConfirm || _awaitingAutoRoofConfirm;
 
         private int _lastSyncedRealPieceCount = -1;
         private float _nextSyncTime;
@@ -361,6 +379,32 @@ namespace Stratocraft.Character
 
             if (!IsDrawingModeActive)
             {
+                if (_awaitingAutoRoofConfirm && _pendingAutoRoofItems.Count > 0)
+                {
+                    BlueprintStabilityTier roofTier = EvaluatePreviewBatch(_pendingAutoRoofItems, out BlueprintFailureReason roofFail, out int roofPct);
+                    RenderPreviewBatch(_pendingAutoRoofItems, roofTier);
+                    string roofKindTxt = _pendingAutoRoofIsHip ? "KIRMA ÇATI" : "BEŞİK ÇATI";
+                    LastHudHint = $"⛺ [OTO {roofKindTxt} ÖNİZLEME: {_pendingAutoRoofItems.Count} parça] {FormatTierShort(roofTier, roofPct, roofFail)} | [Enter / Sol Tık] Onayla | [ESC / Sağ Tık] İptal";
+
+                    if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
+                    {
+                        ConsumedClickThisFrame = Input.GetMouseButtonDown(1);
+                        _awaitingAutoRoofConfirm = false;
+                        _pendingAutoRoofItems.Clear();
+                        if (_previewGo != null) _previewGo.SetActive(false);
+                        miningCtrl.LastFeedbackText = "⛺ Oto Çatı önizlemesi iptal edildi — mevcut plan düğümlerine dokunulmadı.";
+                        return;
+                    }
+                    if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetMouseButtonDown(0))
+                    {
+                        ConsumedClickThisFrame = Input.GetMouseButtonDown(0);
+                        ConfirmPendingAutoRoof(rigidTimberBridge, out string roofFeedback);
+                        miningCtrl.LastFeedbackText = roofFeedback;
+                        return;
+                    }
+                    return;
+                }
+
                 if (_previewGo != null) _previewGo.SetActive(false);
                 if (_nodes.Count > 0)
                 {
@@ -374,9 +418,19 @@ namespace Stratocraft.Character
                 return;
             }
 
-            // 3) [Q] veya [ESC]: Cizim modundan cik
+            // 3) [Q] veya [ESC]: Onay bekleyen hayalet onizleme varsa once onu iptal et, yoksa cizim modundan cik
             if (Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.Escape))
             {
+                if (_awaitingAutoShellConfirm || _awaitingAutoRoofConfirm)
+                {
+                    _awaitingAutoShellConfirm = false;
+                    _awaitingAutoRoofConfirm = false;
+                    _pendingAutoRoofItems.Clear();
+                    _hasAnchor = false;
+                    if (_previewGo != null) _previewGo.SetActive(false);
+                    miningCtrl.LastFeedbackText = "📐 Hayalet plan önizlemesi iptal edildi — mevcut plan korunuyor.";
+                    return;
+                }
                 if (Input.GetKeyDown(KeyCode.Q)) ConsumedKeyQThisFrame = true;
                 _hasAnchor = false;
                 IsDrawingModeActive = false;
@@ -388,12 +442,18 @@ namespace Stratocraft.Character
             bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
 
-            // [Sag Tik]: Aktif surukleme zincirini bitir
-            if (_hasAnchor && Input.GetMouseButtonDown(1))
+            // [Sag Tik]: Onay bekleyen hayaleti veya aktif surukleme zincirini iptal et
+            if ((_hasAnchor || _awaitingAutoShellConfirm || _awaitingAutoRoofConfirm) && Input.GetMouseButtonDown(1))
             {
                 ConsumedClickThisFrame = true;
+                bool wasPending = _awaitingAutoShellConfirm || _awaitingAutoRoofConfirm;
+                _awaitingAutoShellConfirm = false;
+                _awaitingAutoRoofConfirm = false;
+                _pendingAutoRoofItems.Clear();
                 _hasAnchor = false;
-                miningCtrl.LastFeedbackText = "✏️ Çizim zinciri tamamlandı — [H] ile 2. kata çıkabilir veya [V] ile araç değiştirebilirsin.";
+                miningCtrl.LastFeedbackText = wasPending
+                    ? "📐 Hayalet önizleme iptal edildi — mevcut plan düğümlerine dokunulmadı."
+                    : "✏️ Çizim zinciri tamamlandı — [H] ile 2. kata çıkabilir veya [V] ile araç değiştirebilirsin.";
                 return;
             }
 
@@ -404,7 +464,7 @@ namespace Stratocraft.Character
                     _activeStoryIndex = (_activeStoryIndex + 2) % 3;
                 else
                     _activeStoryIndex = (_activeStoryIndex + 1) % 3;
-                _hasAnchor = false;
+                if (!_awaitingAutoShellConfirm) _hasAnchor = false;
                 miningCtrl.LastFeedbackText = $"🏗️ ÇİZİM KATI DEĞİŞTİ [H]: {_activeStoryIndex + 1}. KAT (+{_activeStoryIndex * StoryHeightM:F1}m yükseklik)";
             }
 
@@ -576,7 +636,15 @@ namespace Stratocraft.Character
                 return;
             }
 
-            Vector3 endPt = ComputeSnappedEndPoint(_anchorGroundPos, rawAimPt, ctrlHeld, out bool closedLoopCorner, out bool alignedWithOtherCorner);
+            Vector3 endPt = _awaitingAutoShellConfirm
+                ? _pendingAutoShellEndPt
+                : ComputeSnappedEndPoint(_anchorGroundPos, rawAimPt, ctrlHeld, out _, out _);
+            bool closedLoopCorner = false;
+            bool alignedWithOtherCorner = false;
+            if (!_awaitingAutoShellConfirm)
+            {
+                endPt = ComputeSnappedEndPoint(_anchorGroundPos, rawAimPt, ctrlHeld, out closedLoopCorner, out alignedWithOtherCorner);
+            }
             endPt.y = SampleGroundY(endPt.x, endPt.z, _anchorGroundPos.y, worldChunks);
 
             BuildDragPreviewItems(_tool, _anchorGroundPos, endPt, _activeStoryIndex, worldChunks, _previewItems);
@@ -591,11 +659,34 @@ namespace Stratocraft.Character
                 : $"{_lastDragLengthM:F2}m × {_lastDragWidthM:F2}m";
             string loopBadge = closedLoopCorner ? " [🔗 MEVCUT KÖŞE/DUVARA KİLİTLİ]" : "";
 
-            LastHudHint = $"📐 [{_activeStoryIndex + 1}. KAT {GetToolLabel(_tool)}: {sizeBadge}]{orthoBadge}{loopBadge} {FormatTierShort(worstTier, estPct, failReason)} | [Sol Tık] Onayla | [Sağ Tık] Bitir";
-
-            if (Input.GetMouseButtonDown(0))
+            if (_tool == BlueprintDrawTool.AutoHouseShell && _awaitingAutoShellConfirm)
             {
-                ConsumedClickThisFrame = true;
+                LastHudHint = $"🏡 [OTO EV ÖNİZLEME — {_activeStoryIndex + 1} KAT: {sizeBadge} | {_previewItems.Count} parça] {FormatTierShort(worstTier, estPct, failReason)} | [Enter / Sol Tık] ONAYLA | [R] Döndür | [H] Kat | [ESC/Sağ Tık] İptal";
+            }
+            else
+            {
+                LastHudHint = $"📐 [{_activeStoryIndex + 1}. KAT {GetToolLabel(_tool)}: {sizeBadge}]{orthoBadge}{loopBadge} {FormatTierShort(worstTier, estPct, failReason)} | [Sol Tık] {(_tool == BlueprintDrawTool.AutoHouseShell ? "Önizlemeyi Kilitle" : "Onayla")} | [Sağ Tık] Bitir";
+            }
+
+            bool explicitConfirm = (_tool == BlueprintDrawTool.AutoHouseShell && _awaitingAutoShellConfirm &&
+                                    (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))) ||
+                                   Input.GetMouseButtonDown(0);
+
+            if (explicitConfirm)
+            {
+                ConsumedClickThisFrame = Input.GetMouseButtonDown(0);
+                if (_tool == BlueprintDrawTool.AutoHouseShell && !_awaitingAutoShellConfirm)
+                {
+                    if (_previewItems.Count > 0 && Vector2.Distance(new Vector2(_anchorGroundPos.x, _anchorGroundPos.z), new Vector2(endPt.x, endPt.z)) >= 0.85f)
+                    {
+                        _pendingAutoShellEndPt = endPt;
+                        _awaitingAutoShellConfirm = true;
+                        miningCtrl.LastFeedbackText =
+                            $"🏡 Oto Ev Önizlemesi hazır ({_activeStoryIndex + 1} Kat, {_previewItems.Count} parça) — [Enter / Sol Tık] Onayla | [R] Döndür | [H] Kat | [ESC / Sağ Tık] İptal";
+                    }
+                    return;
+                }
+
                 if (_previewItems.Count > 0 && Vector2.Distance(new Vector2(_anchorGroundPos.x, _anchorGroundPos.z), new Vector2(endPt.x, endPt.z)) >= 0.85f)
                 {
                     if (!_hasRefAxis)
@@ -621,6 +712,7 @@ namespace Stratocraft.Character
 
                     if (_tool == BlueprintDrawTool.AutoHouseShell)
                     {
+                        _awaitingAutoShellConfirm = false;
                         if (_hasPendingAutoDoor)
                         {
                             SpawnPermanentOpeningMarker(_pendingAutoDoorBayId, _pendingAutoDoorBase, _pendingAutoDoorRot, _pendingAutoDoorSpanM, isWindow: false);
@@ -766,6 +858,39 @@ namespace Stratocraft.Character
             Vector2 c11 = ridgeAlongZ ? new Vector2(maxC.x, maxC.z) : new Vector2(maxC.x, minC.z);
             Vector2 c01 = ridgeAlongZ ? new Vector2(maxC.x, minC.z) : new Vector2(minC.x, minC.z);
 
+            // Ilke 6: Mevcut cati dugumlerine dokunmadan once canli hayalet onizleme olustur,
+            // kullanici [Enter] / [Sol Tik] ile onaylarsa ConfirmPendingAutoRoof commit eder!
+            _pendingAutoRoofItems.Clear();
+            if (isHipRoof)
+                EmitHipRoofItems(c00, c10, c11, c01, eaveY, groundY, yawDeg, worldChunks, _pendingAutoRoofItems);
+            else
+                EmitGableRoofItems(c00, c10, c11, c01, eaveY, groundY, yawDeg, worldChunks, _pendingAutoRoofItems);
+
+            _awaitingAutoRoofConfirm = true;
+            _pendingAutoRoofIsHip = isHipRoof;
+            _pendingAutoRoofPostCount = postCnt;
+            _pendingAutoRoofEaveDeltaY = eaveY - groundY;
+
+            BlueprintStabilityTier previewTier = EvaluatePreviewBatch(_pendingAutoRoofItems, out _, out _);
+            RenderPreviewBatch(_pendingAutoRoofItems, previewTier);
+
+            feedback = isHipRoof
+                ? $"⛺ {_activeStoryIndex + 1}. Kat (+{(eaveY - groundY):0.0}m) KIRMA ÇATI ÖNİZLEMESİ hazır ({_pendingAutoRoofItems.Count} parça, {postCnt} direk) — [Enter / Sol Tık] Onayla | [ESC / Sağ Tık] İptal"
+                : $"✨ {_activeStoryIndex + 1}. Kat (+{(eaveY - groundY):0.0}m) BEŞİK ÇATI ÖNİZLEMESİ hazır ({_pendingAutoRoofItems.Count} parça, {postCnt} direk) — [Enter / Sol Tık] Onayla | [ESC / Sağ Tık] İptal";
+            return true;
+        }
+
+        /// <summary>
+        /// Ilke 6 onay gecidi: Bekleyen Oto Cati hayalet onizlemesini acik kullanici onayiyla plana isler.
+        /// </summary>
+        public bool ConfirmPendingAutoRoof(Stage1RigidTimberBridge bridge, out string feedback)
+        {
+            if (!_awaitingAutoRoofConfirm || _pendingAutoRoofItems.Count == 0)
+            {
+                feedback = string.Empty;
+                return false;
+            }
+
             PushUndoSnapshot();
             for (int i = _nodes.Count - 1; i >= 0; i--)
             {
@@ -776,19 +901,21 @@ namespace Stratocraft.Character
                 _nodes.RemoveAt(i);
             }
 
-            _previewItems.Clear();
-            if (isHipRoof)
-                EmitHipRoofItems(c00, c10, c11, c01, eaveY, groundY, yawDeg, worldChunks, _previewItems);
-            else
-                EmitGableRoofItems(c00, c10, c11, c01, eaveY, groundY, yawDeg, worldChunks, _previewItems);
-
-            CommitPreviewBatch(_previewItems);
+            CommitPreviewBatch(_pendingAutoRoofItems);
             SyncBuiltNodesFromWorld(bridge);
             _lastSyncedRealPieceCount = bridge.ActivePieceCount;
 
-            feedback = isHipRoof
-                ? $"⛺ {_activeStoryIndex + 1}. Kat (+{(eaveY - groundY):0.0}m) üstüne 4 EĞİMLİ KIRMA ÇATI PLANI kuruldu (Kalkan üçgeni sıfır, {postCnt} direk)!"
-                : $"✨ {_activeStoryIndex + 1}. Kat (+{(eaveY - groundY):0.0}m) üstüne OTOMATİK BEŞİK ÇATI PLANI kuruldu ({postCnt} direk)! Parlayan hedefleri sırayla tamamla.";
+            bool wasHip = _pendingAutoRoofIsHip;
+            int postCnt = _pendingAutoRoofPostCount;
+            float eaveDelta = _pendingAutoRoofEaveDeltaY;
+
+            _awaitingAutoRoofConfirm = false;
+            _pendingAutoRoofItems.Clear();
+            if (_previewGo != null) _previewGo.SetActive(false);
+
+            feedback = wasHip
+                ? $"⛺ {_activeStoryIndex + 1}. Kat (+{eaveDelta:0.0}m) üstüne 4 EĞİMLİ KIRMA ÇATI PLANI onaylandı ({postCnt} direk)!"
+                : $"✨ {_activeStoryIndex + 1}. Kat (+{eaveDelta:0.0}m) üstüne BEŞİK ÇATI PLANI onaylandı ({postCnt} direk)! Parlayan hedefleri sırayla tamamla.";
             return true;
         }
 
@@ -1778,32 +1905,39 @@ namespace Stratocraft.Character
         {
             float lenF = Vector2.Distance(c00, c10);
             float lenR = Vector2.Distance(c00, c01);
-            Vector2 dirF = lenF > 0.05f ? (c10 - c00) / lenF : Vector2.up;
-            Vector2 dirR = lenR > 0.05f ? (c01 - c00) / lenR : Vector2.right;
-            FloorDeckGridUtility.ComputeSubdivisionCounts(lenF, lenR, 2.0f, out int tilesF, out int tilesR);
-            float stepF = lenF / tilesF;
-            float stepR = lenR / tilesR;
-            Quaternion qDeck = Quaternion.Euler(0f, yawDeg, 0f);
+            if (lenF < 0.15f || lenR < 0.15f) return;
 
-            for (int tf = 0; tf < tilesF; tf++)
+            Vector2 dirF = (c10 - c00) / lenF;
+            Vector2 dirR = (c01 - c00) / lenR;
+
+            // R3.3: 2x2m dev kutular yerine gercek 0.24 x 0.045 x 2.20m bireysel FloorPlank yuvalari
+            int rowsAlongR = Mathf.Max(1, Mathf.FloorToInt((lenR + 0.01f) / StandardPlankPitchM));
+            int segsAlongF = Mathf.Max(1, Mathf.CeilToInt(lenF / StandardPlankLengthM));
+            float segLenF = Mathf.Min(StandardPlankLengthM, lenF / segsAlongF);
+            float usedWidthR = rowsAlongR * StandardPlankPitchM;
+            float startOffsetR = Mathf.Max(0f, (lenR - usedWidthR) * 0.5f);
+            Quaternion qPlank = Quaternion.Euler(0f, yawDeg, 0f);
+
+            for (int r = 0; r < rowsAlongR; r++)
             {
-                for (int tr = 0; tr < tilesR; tr++)
+                float rDist = startOffsetR + (r + 0.5f) * StandardPlankPitchM;
+                for (int s = 0; s < segsAlongF; s++)
                 {
-                    Vector2 tileCenter = c00
-                        + dirF * ((tf + 0.5f) * stepF)
-                        + dirR * ((tr + 0.5f) * stepR);
+                    float fDist = (s + 0.5f) * segLenF;
+                    Vector2 plankCenter = c00 + dirF * fDist + dirR * rDist;
                     dst.Add(new PreviewNodeItem
                     {
                         WallBayId = 0,
+                        SlotRoleHash32 = ModPlanSlotRoles.FloorPlank,
                         Spec = new BlueprintNodeSpec
                         {
                             Id = _nextNodeId,
                             Kind = BlueprintPieceKind.FloorDeck,
-                            Position = ToSys(new Vector3(tileCenter.x, deckY + 0.10f, tileCenter.y)),
-                            Rotation = ToSys(qDeck),
-                            LengthM = Mathf.Max(stepF, stepR),
-                            DiameterM = 0.24f,
-                            HalfExtents = new SysVec3(stepR * 0.5f, 0.09f, stepF * 0.5f),
+                            Position = ToSys(new Vector3(plankCenter.x, deckY + StandardPlankThicknessM * 0.5f, plankCenter.y)),
+                            Rotation = ToSys(qPlank),
+                            LengthM = segLenF,
+                            DiameterM = StandardPlankWidthM,
+                            HalfExtents = new SysVec3(StandardPlankWidthM * 0.5f, StandardPlankThicknessM * 0.5f, segLenF * 0.5f),
                             Species = TimberWoodSpecies.Oak,
                             IsGrounded = isGroundedDeck
                         }
@@ -1932,11 +2066,7 @@ namespace Stratocraft.Character
                 });
             }
 
-            // 4) Sol ve Sag Cati Yamaclari (RoofSlope) — Euler yaw yerine 3B normallerle ters donmeyen tam A-cati!
-            Vector2 leftC = center - dirR * (halfW * 0.5f);
-            Vector2 rightC = center + dirR * (halfW * 0.5f);
-            float midY = eaveY + ridgeRise * 0.5f + 0.34f;
-
+            // 4) Sol ve Sag Cati Yamaclari — 0.24 x 0.045 x 2.20m bireysel RoofSheathing kalas dizileri (ModPlanSlotRoles.RoofSheathing)
             Vector3 leftUpSlope = new Vector3(dirR.x * halfW, ridgeRise, dirR.y * halfW).normalized;
             Vector3 leftNormal = Vector3.Cross(fWorld, leftUpSlope).normalized;
             if (leftNormal.y < 0f) leftNormal = -leftNormal;
@@ -1947,38 +2077,47 @@ namespace Stratocraft.Character
             if (rightNormal.y < 0f) rightNormal = -rightNormal;
             Quaternion qRight = Quaternion.LookRotation(fWorld, rightNormal);
 
-            dst.Add(new PreviewNodeItem
+            int slopeRows = Mathf.Max(1, Mathf.FloorToInt(slopeLen / StandardPlankPitchM));
+            float totalRidgeLen = lenF + 0.40f;
+            int ridgeSegs = Mathf.Max(1, Mathf.CeilToInt(totalRidgeLen / StandardPlankLengthM));
+            float ridgeSegPlankLen = Mathf.Min(StandardPlankLengthM, totalRidgeLen / ridgeSegs);
+
+            Vector3 leftEaveMid = new Vector3(center.x - dirR.x * halfW, eaveY + 0.22f, center.y - dirR.y * halfW);
+            Vector3 rightEaveMid = new Vector3(center.x + dirR.x * halfW, eaveY + 0.22f, center.y + dirR.y * halfW);
+
+            void EmitSlopePlankRows(Vector3 eaveOrigin, Vector3 upSlopeDir, Quaternion rot)
             {
-                WallBayId = 0,
-                Spec = new BlueprintNodeSpec
+                for (int r = 0; r < slopeRows; r++)
                 {
-                    Id = _nextNodeId,
-                    Kind = BlueprintPieceKind.RoofSlope,
-                    Position = ToSys(new Vector3(leftC.x, midY, leftC.y)),
-                    Rotation = ToSys(qLeft),
-                    LengthM = slopeLen,
-                    DiameterM = 0.22f,
-                    HalfExtents = new SysVec3(slopeLen * 0.5f, 0.08f, (lenF + 0.4f) * 0.5f),
-                    Species = TimberWoodSpecies.Oak,
-                    IsGrounded = false
+                    float slopeOffset = (r + 0.5f) * StandardPlankPitchM;
+                    Vector3 rowCenter = eaveOrigin + upSlopeDir * slopeOffset;
+                    for (int s = 0; s < ridgeSegs; s++)
+                    {
+                        float fOff = ((s + 0.5f) - ridgeSegs * 0.5f) * ridgeSegPlankLen;
+                        Vector3 pos = rowCenter + fWorld * fOff;
+                        dst.Add(new PreviewNodeItem
+                        {
+                            WallBayId = 0,
+                            SlotRoleHash32 = ModPlanSlotRoles.RoofSheathing,
+                            Spec = new BlueprintNodeSpec
+                            {
+                                Id = _nextNodeId,
+                                Kind = BlueprintPieceKind.RoofSlope,
+                                Position = ToSys(pos),
+                                Rotation = ToSys(rot),
+                                LengthM = ridgeSegPlankLen,
+                                DiameterM = StandardPlankWidthM,
+                                HalfExtents = new SysVec3(StandardPlankWidthM * 0.5f, StandardPlankThicknessM * 0.5f, ridgeSegPlankLen * 0.5f),
+                                Species = TimberWoodSpecies.Oak,
+                                IsGrounded = false
+                            }
+                        });
+                    }
                 }
-            });
-            dst.Add(new PreviewNodeItem
-            {
-                WallBayId = 0,
-                Spec = new BlueprintNodeSpec
-                {
-                    Id = _nextNodeId,
-                    Kind = BlueprintPieceKind.RoofSlope,
-                    Position = ToSys(new Vector3(rightC.x, midY, rightC.y)),
-                    Rotation = ToSys(qRight),
-                    LengthM = slopeLen,
-                    DiameterM = 0.22f,
-                    HalfExtents = new SysVec3(slopeLen * 0.5f, 0.08f, (lenF + 0.4f) * 0.5f),
-                    Species = TimberWoodSpecies.Oak,
-                    IsGrounded = false
-                }
-            });
+            }
+
+            EmitSlopePlankRows(leftEaveMid, leftUpSlope, qLeft);
+            EmitSlopePlankRows(rightEaveMid, rightUpSlope, qRight);
         }
 
         private void EmitHipRoofItems(
@@ -2363,7 +2502,7 @@ namespace Stratocraft.Character
                 spec.Id = _nextNodeId++;
                 int bayId = batch[i].WallBayId;
                 if (bayId > maxBayUsed) maxBayUsed = bayId;
-                var node = new PlacedBlueprintNode { Spec = spec, WallBayId = bayId };
+                var node = new PlacedBlueprintNode { Spec = spec, WallBayId = bayId, SlotRoleHash32 = batch[i].SlotRoleHash32 };
                 BuildPlacedNodeVisual(node);
                 _nodes.Add(node);
             }

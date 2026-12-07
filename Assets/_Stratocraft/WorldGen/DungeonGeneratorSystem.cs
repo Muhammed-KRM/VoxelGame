@@ -15,51 +15,6 @@ namespace Stratocraft.WorldGen
         public const float SoloBossHpCapMultiplier = StratocraftConstants.SoloDungeonMaxHpMultiplier;
         public const int DungeonPlotSizeChunks = 4; // 4x4 chunk = 64x64m
 
-        public readonly struct DungeonBlueprint
-        {
-            public readonly int RingTier;
-            public readonly int PartySize;
-            public readonly int RoomCount;
-            public readonly float BossHpMultiplier;
-            public readonly uint DeterministicSeed;
-
-            public DungeonBlueprint(int ringTier, int partySize, int roomCount, float bossHpMultiplier, uint deterministicSeed)
-            {
-                RingTier = ringTier;
-                PartySize = partySize;
-                RoomCount = roomCount;
-                BossHpMultiplier = bossHpMultiplier;
-                DeterministicSeed = deterministicSeed;
-            }
-        }
-
-        public static float CalculateBossHpMultiplier(int partySize, int ringTier)
-        {
-            int n = Math.Max(1, partySize);
-            int r = Math.Clamp(ringTier, 1, RingDifficultyCalculator.MaxRingTier);
-
-            if (n == 1)
-            {
-                float soloRaw = 1.0f + 0.075f * (r - 1);
-                return Math.Min(SoloBossHpCapMultiplier, soloRaw);
-            }
-
-            return (1.0f + 0.65f * (n - 1)) * (1.0f + 0.15f * (r - 1));
-        }
-
-        public static DungeonBlueprint GenerateDungeon(int ringTier, int partySize, uint worldSeed)
-        {
-            int clampedRing = Math.Clamp(ringTier, 1, RingDifficultyCalculator.MaxRingTier);
-            float hpMult = CalculateBossHpMultiplier(partySize, clampedRing);
-            uint seed = worldSeed ^ (uint)(clampedRing * 73856093) ^ (uint)(partySize * 19349663);
-            return new DungeonBlueprint(
-                ringTier: clampedRing,
-                partySize: Math.Max(1, partySize),
-                roomCount: StandardRoomCount,
-                bossHpMultiplier: hpMult,
-                deterministicSeed: seed);
-        }
-
         /// <summary>
         /// SplitMix64 tabanli %5 olasilikli 64x64m Kadim Zindan parsel secimi (Halka 0 Guvenli Merkez haric).
         /// </summary>

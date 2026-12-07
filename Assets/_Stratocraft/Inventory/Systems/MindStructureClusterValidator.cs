@@ -4,6 +4,7 @@ using System.IO;
 using System.Numerics;
 using System.Text;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Modding;
 using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Data;
 
@@ -88,6 +89,11 @@ namespace Stratocraft.Inventory.Systems
         public float BonusEfficiency01;
         public int MatchedPartCount;
         public bool HasStoneRing;
+        public int CavityCellCount;
+        public float SmeltingCapacityMultiplier;
+        public float MaxTempC;
+        public bool LeakDetected;
+        public Vector3 LeakPointWorld;
         public string FeedbackMessage;
     }
 
@@ -535,6 +541,27 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
+            // 3B topolojik kapali hacim dogrulamasi (TopologicalMultiblockSolver — komur kumbeti kabugu)
+            TopologicalValidationResult pitTopo = EvaluateCharcoalPitTopology(
+                aimOrigin,
+                radSq,
+                woodCenter,
+                minY,
+                allParts,
+                out Vector3 pitLeakWorld);
+            if (!pitTopo.IsValid)
+            {
+                return new MindValidationResult
+                {
+                    IsValid = false,
+                    Blueprint = MindStructureBlueprintId.CharcoalPit,
+                    LeakDetected = pitTopo.LeakDetected,
+                    LeakPointWorld = pitLeakWorld,
+                    CavityCellCount = pitTopo.CavityCellCount,
+                    FeedbackMessage = $"Odun Kömürü Kümbeti topoloji hatası: {pitTopo.Feedback}"
+                };
+            }
+
             Vector3 center = centerSum / Math.Max(1, writeCount);
             return new MindValidationResult
             {
@@ -542,9 +569,122 @@ namespace Stratocraft.Inventory.Systems
                 Blueprint = MindStructureBlueprintId.CharcoalPit,
                 ClusterCenter = new Vector3(center.X, minY, center.Z),
                 ClusterBaseY = minY,
+                BonusEfficiency01 = System.Math.Clamp((pitTopo.CapacityMultiplier - 1.0f) * 0.5f, 0f, 1f),
                 MatchedPartCount = writeCount,
-                FeedbackMessage = $"🪵 Odun Kömürü Kümbeti mühürlendi (Üst Örtü: {upperCoverCount} parça, Hiza: {horizCenterOffset:F2}m)! Çakmaktaşı ile alttan tutuştur."
+                CavityCellCount = pitTopo.CavityCellCount,
+                SmeltingCapacityMultiplier = pitTopo.CapacityMultiplier,
+                MaxTempC = pitTopo.ComputedMaxTempC,
+                FeedbackMessage = $"🪵 Odun Kömürü Kümbeti mühürlendi (İç Hacim: {pitTopo.CavityCellCount} hücre, Kapasite: {pitTopo.CapacityMultiplier:F2}x, Üst Örtü: {upperCoverCount} parça)! Çakmaktaşı ile alttan tutuştur."
             };
+        }
+
+        /// <summary>
+        /// Dogrudan 3B topoloji izgarasi uzerinde Izabe Firini / Kirec Ocagi kapali ic hacim dogrulamasi.
+        /// Dolu tas yiginlarini reddeder, sizinti koordinatini bildirir ve ic hacme gore eritme kapasitesini olcekler.
+        /// </summary>
+        public static TopologicalValidationResult ValidateBloomeryTopologyGrid(
+            ITopologicalCellGrid grid,
+            int seedX,
+            int seedY,
+            int seedZ,
+            bool requireTuyerePort = true,
+            bool requireExhaustPort = true,
+            int minHeightSpanCells = 2)
+        {
+            TopologicalMultiblockRule rule = TopologicalMultiblockRule.CreateSmelterDefault();
+            rule.RequireTuyereSidePort = requireTuyerePort;
+            rule.RequireExhaustTopPort = requireExhaustPort;
+            rule.MinHeightSpanCells = System.Math.Max(1, minHeightSpanCells);
+            return TopologicalMultiblockSolver.Validate(in rule, grid, seedX, seedY, seedZ);
+        }
+
+        private static TopologicalValidationResult EvaluateCharcoalPitTopology(
+            Vector3 aimOrigin,
+            float radSq,
+            Vector3 woodCenter,
+            float minY,
+            ReadOnlySpan<LoosePartPoint> allParts,
+            out Vector3 leakWorld)
+        {
+            const int gridXZ = 15;
+            const int gridY = 10;
+            const int halfXZ = gridXZ / 2;
+            const float cellSize = 0.25f;
+
+            var grid = new DenseTopologicalCellGrid(gridXZ, gridY, gridXZ);
+            for (int z = 0; z < gridXZ; z++)
+            {
+                for (int x = 0; x < gridXZ; x++)
+                {
+                    grid.SetCell(x, 0, z, TopologicalCellKind.ValidShell);
+                }
+            }
+
+            float originX = woodCenter.X - halfXZ * cellSize;
+            float originY = minY - cellSize;
+            float originZ = woodCenter.Z - halfXZ * cellSize;
+
+            int coverShellCells = 0;
+            int maxCoverGy = 2;
+            for (int i = 0; i < allParts.Length; i++)
+            {
+                ref readonly LoosePartPoint p = ref allParts[i];
+                if (p.BoundStationId != 0u || Vector3.DistanceSquared(p.Position, aimOrigin) > radSq) continue;
+                if (p.Kind != LooseBuildPartKind.LooseDirtClod && p.Kind != LooseBuildPartKind.ClayLump) continue;
+
+                int gx = halfXZ + (int)MathF.Round((p.Position.X - woodCenter.X) / cellSize);
+                int gz = halfXZ + (int)MathF.Round((p.Position.Z - woodCenter.Z) / cellSize);
+                int gy = System.Math.Clamp(1 + (int)MathF.Floor((p.Position.Y - minY) / cellSize), 1, gridY - 2);
+                if (gy + 1 > maxCoverGy) maxCoverGy = System.Math.Min(gridY - 2, gy + 1);
+
+                // Toprak/kil kumbet kabugu: odun cekirdeginin cevresini ve ust kubbesini orter
+                for (int dz = -1; dz <= 1; dz++)
+                {
+                    for (int dx = -1; dx <= 1; dx++)
+                    {
+                        int tx = gx + dx;
+                        int tz = gz + dz;
+                        if (tx == halfXZ && tz == halfXZ)
+                        {
+                            // Cekirdek ustu kubbe kapagi
+                            grid.SetCell(tx, maxCoverGy, tz, TopologicalCellKind.ValidShell);
+                            coverShellCells++;
+                            continue;
+                        }
+                        if (Math.Abs(tx - halfXZ) <= 1 && Math.Abs(tz - halfXZ) <= 1)
+                        {
+                            for (int cy = 1; cy <= maxCoverGy; cy++)
+                            {
+                                grid.SetCell(tx, cy, tz, TopologicalCellKind.ValidShell);
+                            }
+                            coverShellCells++;
+                        }
+                    }
+                }
+            }
+
+            if (coverShellCells > 0)
+            {
+                grid.SetCell(halfXZ, maxCoverGy, halfXZ, TopologicalCellKind.PortExhaustChimney);
+            }
+
+            TopologicalMultiblockRule rule = TopologicalMultiblockRule.CreateSmelterDefault();
+            rule.RuleId = ModContentId.Create(ModContentId.DefaultNamespace, "rule_topological_charcoal_kiln");
+            rule.MinCavityCells = 1;
+            rule.MinHeightSpanCells = 1;
+            rule.RequireExhaustTopPort = true;
+            rule.RequireTuyereSidePort = false;
+            rule.BaseMaxTempC = 480f;
+            rule.TempPerHeightCellC = 35f;
+
+            TopologicalValidationResult topo = TopologicalMultiblockSolver.Validate(in rule, grid, halfXZ, 1, halfXZ);
+            leakWorld = topo.LeakDetected
+                ? new Vector3(
+                    originX + topo.LeakPointCell.X * cellSize,
+                    originY + topo.LeakPointCell.Y * cellSize,
+                    originZ + topo.LeakPointCell.Z * cellSize)
+                : Vector3.Zero;
+            return topo;
         }
 
         private static MindValidationResult ValidateBloomeryFurnace(
@@ -555,6 +695,7 @@ namespace Stratocraft.Inventory.Systems
         {
             float radSq = scanRadius * scanRadius;
             float minY = float.MaxValue;
+            float maxY = float.MinValue;
             int stoneCount = 0;
             int clayCount = 0;
             int tuyereCount = 0;
@@ -594,6 +735,7 @@ namespace Stratocraft.Inventory.Systems
                 if (relevant)
                 {
                     if (p.Position.Y < minY) minY = p.Position.Y;
+                    if (p.Position.Y > maxY) maxY = p.Position.Y;
                     centerSum += p.Position;
                     if (writeCount < matchedIndicesOut.Length) matchedIndicesOut[writeCount++] = i;
                 }
@@ -664,9 +806,110 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
+            // 3B Topolojik Sinirli BFS (TopologicalMultiblockSolver):
+            // Gercek kapali ic yanma haznesi boslugunu, sizinti koordinatini, baca/uflec portlarini ve hacme bagli eritme kapasitesini dogrular.
+            const int gridXZ = 15;
+            const int gridY = 12;
+            const int halfXZ = gridXZ / 2;
+            const float cellSize = 0.25f;
+
+            var grid = new DenseTopologicalCellGrid(gridXZ, gridY, gridXZ);
+            for (int z = 0; z < gridXZ; z++)
+            {
+                for (int x = 0; x < gridXZ; x++)
+                {
+                    grid.SetCell(x, 0, z, TopologicalCellKind.ValidShell);
+                }
+            }
+
+            int wallHeightCells = System.Math.Clamp(1 + (int)MathF.Ceiling(MathF.Max(0.25f, maxY - minY) / cellSize), 2, gridY - 3);
+            float originX = stoneCenter.X - halfXZ * cellSize;
+            float originY = minY - cellSize;
+            float originZ = stoneCenter.Z - halfXZ * cellSize;
+
+            for (int i = 0; i < allParts.Length; i++)
+            {
+                ref readonly LoosePartPoint p = ref allParts[i];
+                if (p.BoundStationId != 0u || Vector3.DistanceSquared(p.Position, aimOrigin) > radSq) continue;
+
+                float dx = p.Position.X - stoneCenter.X;
+                float dz = p.Position.Z - stoneCenter.Z;
+                float r = MathF.Sqrt(dx * dx + dz * dz);
+                int gx = halfXZ + (int)MathF.Round(dx / cellSize);
+                int gz = halfXZ + (int)MathF.Round(dz / cellSize);
+
+                if (p.Kind == LooseBuildPartKind.RoughStoneChunk || p.Kind == LooseBuildPartKind.ClayLump)
+                {
+                    // Merkezi tikanmis dolu tas yigini tohum hucresini (halfXZ, 1, halfXZ) kapatir -> TopologicalMultiblockSolver reddeder!
+                    if (r < 0.14f)
+                    {
+                        grid.SetCell(halfXZ, 1, halfXZ, TopologicalCellKind.ValidShell);
+                        continue;
+                    }
+
+                    for (int cy = 1; cy <= wallHeightCells; cy++)
+                    {
+                        grid.SetCell(gx, cy, gz, TopologicalCellKind.ValidShell);
+                    }
+                }
+                else if (p.Kind == LooseBuildPartKind.ClayTuyerePipe)
+                {
+                    grid.SetCell(gx, 1, gz, TopologicalCellKind.PortAirIntakeTuyere);
+                }
+            }
+
+            // Ust baca cemberini ve baca cikis portunu yerlestir (yalnizca kapali halka ustunu ort)
+            int roofY = wallHeightCells + 1;
+            int roofRadCells = System.Math.Clamp((int)MathF.Ceiling(maxStoneRadius / cellSize), 1, halfXZ - 1);
+            for (int dz = -roofRadCells; dz <= roofRadCells; dz++)
+            {
+                for (int dx = -roofRadCells; dx <= roofRadCells; dx++)
+                {
+                    if ((dx * dx + dz * dz) <= (roofRadCells * roofRadCells + 1))
+                    {
+                        grid.SetCell(halfXZ + dx, roofY, halfXZ + dz, TopologicalCellKind.ValidShell);
+                    }
+                }
+            }
+            grid.SetCell(halfXZ, roofY, halfXZ, TopologicalCellKind.PortExhaustChimney);
+
+            TopologicalValidationResult topo = ValidateBloomeryTopologyGrid(
+                grid,
+                halfXZ,
+                1,
+                halfXZ,
+                requireTuyerePort: tuyereCount > 0,
+                requireExhaustPort: true,
+                minHeightSpanCells: 2);
+
+            if (!topo.IsValid)
+            {
+                Vector3 leakWorld = topo.LeakDetected
+                    ? new Vector3(
+                        originX + topo.LeakPointCell.X * cellSize,
+                        originY + topo.LeakPointCell.Y * cellSize,
+                        originZ + topo.LeakPointCell.Z * cellSize)
+                    : Vector3.Zero;
+
+                string leakDetail = topo.LeakDetected
+                    ? $" Sızıntı koordinatı: ({leakWorld.X:F2}, {leakWorld.Y:F2}, {leakWorld.Z:F2})."
+                    : string.Empty;
+                return new MindValidationResult
+                {
+                    IsValid = false,
+                    Blueprint = MindStructureBlueprintId.BloomeryFurnace,
+                    CavityCellCount = topo.CavityCellCount,
+                    LeakDetected = topo.LeakDetected,
+                    LeakPointWorld = leakWorld,
+                    FeedbackMessage = $"İlkel İzabe Fırını 3B topoloji doğrulaması başarısız: {topo.Feedback}{leakDetail}"
+                };
+            }
+
             Vector3 center = centerSum / Math.Max(1, writeCount);
+            float tuyereBonus = tuyereCount > 0 ? 0.15f : 0f;
+            float volumeEfficiency = System.Math.Clamp((topo.CapacityMultiplier - 1.0f) * 0.35f + tuyereBonus, 0f, 1.0f);
             string tuyereNote = tuyereCount > 0
-                ? "Kil Hava Borusu takılı!"
+                ? "Kil Hava Borusu (Tuyere) bağlı!"
                 : "Şimdi yan alt deliğe [Sağ Tık] ile Kil Hava Borusu ve Deri Körük takabilirsin.";
             return new MindValidationResult
             {
@@ -674,8 +917,13 @@ namespace Stratocraft.Inventory.Systems
                 Blueprint = MindStructureBlueprintId.BloomeryFurnace,
                 ClusterCenter = new Vector3(center.X, minY, center.Z),
                 ClusterBaseY = minY,
+                BonusEfficiency01 = volumeEfficiency,
                 MatchedPartCount = writeCount,
-                FeedbackMessage = $"🏺 İlkel İzabe Fırını ({stoneQuadrants}/4 kapalı taş duvar, Yarıçap: {meanStoneRadius:F2}m) doğrulandı! {tuyereNote}"
+                HasStoneRing = stoneQuadrants >= 3,
+                CavityCellCount = topo.CavityCellCount,
+                SmeltingCapacityMultiplier = topo.CapacityMultiplier,
+                MaxTempC = topo.ComputedMaxTempC,
+                FeedbackMessage = $"🏺 İlkel İzabe Fırını ({stoneQuadrants}/4 kapalı taş duvar, İç Hacim: {topo.CavityCellCount} hücre, Kapasite: {topo.CapacityMultiplier:F2}x, Maks: {topo.ComputedMaxTempC:F0}°C) doğrulandı! {tuyereNote}"
             };
         }
 
@@ -1237,21 +1485,6 @@ namespace Stratocraft.Inventory.Systems
     }
 
     /// <summary>
-    /// Mevcut moduler parca uzerindeki yerel miknatis kenetlenme (snap) soketi.
-    /// </summary>
-    public readonly struct ModularSnapSocket
-    {
-        public readonly Vector3 LocalOffset;
-        public readonly float RelativeYawDeg;
-
-        public ModularSnapSocket(Vector3 localOffset, float relativeYawDeg = 0f)
-        {
-            LocalOffset = localOffset;
-            RelativeYawDeg = relativeYawDeg;
-        }
-    }
-
-    /// <summary>
     /// Moduler .glb dosyasinin baslik, COLOR_0 niteligi ve sifir-kaplama (0 texture) denetim raporu.
     /// </summary>
     public readonly struct ModularGlbAuditReport
@@ -1645,298 +1878,6 @@ namespace Stratocraft.Inventory.Systems
         }
 
         /// <summary>
-        /// Mevcut bir moduler parca uzerinde aday parcanin miknatisli kenetlenebilecegi yerel soketleri listeler (0 B GC).
-        /// </summary>
-        private static void AddSock(Span<ModularSnapSocket> outSockets, ref int n, float x, float y, float z, float relYaw = 0f)
-        {
-            if (n < outSockets.Length)
-            {
-                outSockets[n++] = new ModularSnapSocket(new Vector3(x, y, z), relYaw);
-            }
-        }
-
-        public static int PopulateCompatibleSnapSockets(
-            ModularBuildPieceKind hostKind,
-            ModularBuildPieceKind candidateKind,
-            Span<ModularSnapSocket> outSockets)
-        {
-            int n = 0;
-
-            bool candIsWall = candidateKind == ModularBuildPieceKind.PlankWall2x2m ||
-                              candidateKind == ModularBuildPieceKind.PlankDoorway2x2m ||
-                              candidateKind == ModularBuildPieceKind.PlankWindow2x2m;
-            bool candIsPillar = candidateKind == ModularBuildPieceKind.LogPillar3m ||
-                                candidateKind == ModularBuildPieceKind.StoneArchPillar3m;
-            bool candIsRoof = candidateKind == ModularBuildPieceKind.RoofRafter26Deg2x2m ||
-                              candidateKind == ModularBuildPieceKind.RoofRafter45Deg2x2m;
-
-            switch (hostKind)
-            {
-                case ModularBuildPieceKind.StoneFoundation2x2m:
-                    if (candidateKind == ModularBuildPieceKind.StoneFoundation2x2m)
-                    {
-                        AddSock(outSockets, ref n, -2.0f, 0.0f, 0.0f); AddSock(outSockets, ref n, 2.0f, 0.0f, 0.0f);
-                        AddSock(outSockets, ref n, 0.0f, 0.0f, -2.0f); AddSock(outSockets, ref n, 0.0f, 0.0f, 2.0f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.PlankFloor2x2m)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 0.32f, 0.0f);
-                        AddSock(outSockets, ref n, -2.0f, 0.32f, 0.0f); AddSock(outSockets, ref n, 2.0f, 0.32f, 0.0f);
-                        AddSock(outSockets, ref n, 0.0f, 0.32f, -2.0f); AddSock(outSockets, ref n, 0.0f, 0.32f, 2.0f);
-                    }
-                    else if (candIsWall || candidateKind == ModularBuildPieceKind.LogBeam2m)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 0.32f, -0.94f, 0f);
-                        AddSock(outSockets, ref n, 0.0f, 0.32f, 0.94f, 180f);
-                        AddSock(outSockets, ref n, -0.94f, 0.32f, 0.0f, 90f);
-                        AddSock(outSockets, ref n, 0.94f, 0.32f, 0.0f, 270f);
-                    }
-                    else if (candIsPillar)
-                    {
-                        AddSock(outSockets, ref n, -0.90f, 0.32f, -0.90f); AddSock(outSockets, ref n, 0.90f, 0.32f, -0.90f);
-                        AddSock(outSockets, ref n, -0.90f, 0.32f, 0.90f); AddSock(outSockets, ref n, 0.90f, 0.32f, 0.90f);
-                    }
-                    break;
-
-                case ModularBuildPieceKind.PlankFloor2x2m:
-                    if (candidateKind == ModularBuildPieceKind.PlankFloor2x2m)
-                    {
-                        AddSock(outSockets, ref n, -2.0f, 0.0f, 0.0f); AddSock(outSockets, ref n, 2.0f, 0.0f, 0.0f);
-                        AddSock(outSockets, ref n, 0.0f, 0.0f, -2.0f); AddSock(outSockets, ref n, 0.0f, 0.0f, 2.0f);
-                    }
-                    else if (candIsWall || candidateKind == ModularBuildPieceKind.LogBeam2m)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 0.10f, -0.94f, 0f);
-                        AddSock(outSockets, ref n, 0.0f, 0.10f, 0.94f, 180f);
-                        AddSock(outSockets, ref n, -0.94f, 0.10f, 0.0f, 90f);
-                        AddSock(outSockets, ref n, 0.94f, 0.10f, 0.0f, 270f);
-                    }
-                    else if (candIsPillar)
-                    {
-                        AddSock(outSockets, ref n, -0.90f, 0.10f, -0.90f); AddSock(outSockets, ref n, 0.90f, 0.10f, -0.90f);
-                        AddSock(outSockets, ref n, -0.90f, 0.10f, 0.90f); AddSock(outSockets, ref n, 0.90f, 0.10f, 0.90f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.DiagonalBrace2m)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, -1.40f, 0.0f);
-                    }
-                    break;
-
-                case ModularBuildPieceKind.PlankWall2x2m:
-                case ModularBuildPieceKind.PlankDoorway2x2m:
-                case ModularBuildPieceKind.PlankWindow2x2m:
-                    if (candIsWall)
-                    {
-                        AddSock(outSockets, ref n, -2.0f, 0.0f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, 2.0f, 0.0f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, 0.0f, 2.0f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, -1.0f, 0.0f, 1.0f, 90f);
-                        AddSock(outSockets, ref n, 1.0f, 0.0f, 1.0f, 270f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.GableWall45Deg2m)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 2.00f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, 0.0f, 2.00f, 0.0f, 180f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.PlankFloor2x2m)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 1.95f, 1.00f);
-                        AddSock(outSockets, ref n, 0.0f, 1.95f, -1.00f);
-                        AddSock(outSockets, ref n, 0.0f, 0.0f, 1.00f);
-                        AddSock(outSockets, ref n, 0.0f, 0.0f, -1.00f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.LogBeam2m)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 2.00f, 0.0f);
-                    }
-                    else if (candIsRoof)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 2.00f, 1.00f, 0f);
-                        AddSock(outSockets, ref n, 0.0f, 2.00f, -1.00f, 180f);
-                    }
-                    else if (candIsPillar)
-                    {
-                        AddSock(outSockets, ref n, -0.95f, 0.0f, 0.0f);
-                        AddSock(outSockets, ref n, 0.95f, 0.0f, 0.0f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.DiagonalBrace2m)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 0.56f, 0.72f, 90f);
-                        AddSock(outSockets, ref n, 0.0f, 0.56f, -0.72f, 270f);
-                    }
-                    break;
-
-                case ModularBuildPieceKind.LogPillar3m:
-                case ModularBuildPieceKind.StoneArchPillar3m:
-                    if (candIsPillar)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 3.00f, 0.0f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.LogBeam2m)
-                    {
-                        AddSock(outSockets, ref n, 1.00f, 2.74f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, -1.00f, 2.74f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, 0.0f, 2.74f, 1.00f, 90f);
-                        AddSock(outSockets, ref n, 0.0f, 2.74f, -1.00f, 90f);
-                    }
-                    else if (candIsWall)
-                    {
-                        AddSock(outSockets, ref n, 1.00f, 0.0f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, -1.00f, 0.0f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, 0.0f, 0.0f, 1.00f, 90f);
-                        AddSock(outSockets, ref n, 0.0f, 0.0f, -1.00f, 90f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.PlankFloor2x2m)
-                    {
-                        AddSock(outSockets, ref n, 1.00f, 2.90f, 1.00f);
-                        AddSock(outSockets, ref n, -1.00f, 2.90f, 1.00f);
-                        AddSock(outSockets, ref n, 1.00f, 2.90f, -1.00f);
-                        AddSock(outSockets, ref n, -1.00f, 2.90f, -1.00f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.DiagonalBrace2m)
-                    {
-                        AddSock(outSockets, ref n, 0.70f, 1.56f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, -0.70f, 1.56f, 0.0f, 180f);
-                        AddSock(outSockets, ref n, 0.0f, 1.56f, 0.70f, 270f);
-                        AddSock(outSockets, ref n, 0.0f, 1.56f, -0.70f, 90f);
-                    }
-                    else if (candIsRoof)
-                    {
-                        AddSock(outSockets, ref n, 1.00f, 3.00f, 1.00f, 0f);
-                        AddSock(outSockets, ref n, -1.00f, 3.00f, 1.00f, 0f);
-                    }
-                    break;
-
-                case ModularBuildPieceKind.LogBeam2m:
-                    if (candidateKind == ModularBuildPieceKind.LogBeam2m)
-                    {
-                        AddSock(outSockets, ref n, -2.0f, 0.0f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, 2.0f, 0.0f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, -1.0f, 0.0f, 1.0f, 90f);
-                        AddSock(outSockets, ref n, 1.0f, 0.0f, 1.0f, 90f);
-                    }
-                    else if (candIsRoof)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 0.24f, 1.00f, 0f);
-                        AddSock(outSockets, ref n, 0.0f, 0.24f, -1.00f, 180f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.PlankFloor2x2m)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 0.22f, 1.00f);
-                        AddSock(outSockets, ref n, 0.0f, 0.22f, -1.00f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.DiagonalBrace2m)
-                    {
-                        AddSock(outSockets, ref n, -0.35f, -1.38f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, 0.35f, -1.38f, 0.0f, 180f);
-                    }
-                    break;
-
-                case ModularBuildPieceKind.RoofRafter26Deg2x2m:
-                case ModularBuildPieceKind.RoofRafter45Deg2x2m:
-                {
-                    float rise = hostKind == ModularBuildPieceKind.RoofRafter45Deg2x2m ? 2.0f : 1.0f;
-                    if (candIsRoof)
-                    {
-                        AddSock(outSockets, ref n, -2.0f, 0.0f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, 2.0f, 0.0f, 0.0f, 0f);
-                        AddSock(outSockets, ref n, 0.0f, rise, 2.0f, 0f);
-                        AddSock(outSockets, ref n, 0.0f, 0.0f, 2.0f, 180f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.RoofRidge2m)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, rise - 0.02f, 1.00f, 0f);
-                    }
-                    break;
-                }
-
-                case ModularBuildPieceKind.GableWall45Deg2m:
-                    if (candidateKind == ModularBuildPieceKind.GableWall45Deg2m)
-                    {
-                        AddSock(outSockets, ref n, 2.0f, 0.0f, 0.0f, 180f);
-                        AddSock(outSockets, ref n, -2.0f, 0.0f, 0.0f, 0f);
-                    }
-                    else if (candIsRoof)
-                    {
-                        AddSock(outSockets, ref n, 0.0f, 0.02f, 1.00f, 90f);
-                        AddSock(outSockets, ref n, 0.0f, 0.02f, -1.00f, 90f);
-                    }
-                    else if (candidateKind == ModularBuildPieceKind.RoofRidge2m)
-                    {
-                        AddSock(outSockets, ref n, 1.00f, 1.98f, 1.00f, 90f);
-                        AddSock(outSockets, ref n, 1.00f, 1.98f, -1.00f, 90f);
-                    }
-                    break;
-            }
-
-            return n;
-        }
-
-        /// <summary>
-        /// Oyuncunun nisan noktasina ve mevcut moduler parcalara gore miknatisli kenetlenme (magnetic snap) konumunu,
-        /// [R] donusunu ve aday parcanin canli Valheim cizge stabilitesini (Stability01 + Band) hesaplar (0 B GC).
-        /// </summary>
-        public static void ComputeMagneticPlacementPose(
-            ModularBuildPieceKind candidateKind,
-            Vector3 aimPoint,
-            float userYawDeg,
-            float groundSurfaceY,
-            ReadOnlySpan<ModularPlacedPieceNode> existingNodes,
-            out Vector3 finalPosition,
-            out Quaternion finalRotation,
-            out bool snappedToPiece,
-            out bool isGrounded,
-            out float previewStability01,
-            out ValheimStabilityBand previewBand,
-            BuildStructuralMaterialKind candidateMaterial = BuildStructuralMaterialKind.PineTimber,
-            BuildSectionThickness candidateThickness = BuildSectionThickness.Standard,
-            bool explicitMaterial = false)
-        {
-            snappedToPiece = false;
-            float snappedYawDeg = MathF.Round(userYawDeg / 45.0f) * 45.0f;
-            finalRotation = CreateYawQuaternion(snappedYawDeg);
-            finalPosition = new Vector3(aimPoint.X, MathF.Max(aimPoint.Y, groundSurfaceY), aimPoint.Z);
-
-            float bestDistSq = SnapCaptureRadiusMeters * SnapCaptureRadiusMeters;
-            Span<ModularSnapSocket> sockets = stackalloc ModularSnapSocket[12];
-
-            for (int i = 0; i < existingNodes.Length; i++)
-            {
-                ref readonly ModularPlacedPieceNode host = ref existingNodes[i];
-                if (host.IsBroken || host.IsFalling) continue;
-                if (Vector3.DistanceSquared(host.Position, aimPoint) > 5.2f * 5.2f) continue;
-
-                float hostYaw = ExtractYawDegrees(host.Rotation);
-                int sCount = PopulateCompatibleSnapSockets(host.Kind, candidateKind, sockets);
-                for (int s = 0; s < sCount; s++)
-                {
-                    // Tamamlanmamis yarim duvarlarin ust soketlerini erken acma (once duvar katmanlari dizilmeli!)
-                    if (!SotfStructuralBuildMechanics.IsPieceFullyConstructed(in host) && sockets[s].LocalOffset.Y > 0.55f)
-                    {
-                        continue;
-                    }
-
-                    Vector3 worldSock = host.Position + Vector3.Transform(sockets[s].LocalOffset, host.Rotation);
-                    float dSq = Vector3.DistanceSquared(worldSock, aimPoint);
-                    if (dSq < bestDistSq)
-                    {
-                        bestDistSq = dSq;
-                        finalPosition = worldSock;
-                        finalRotation = CreateYawQuaternion(hostYaw + sockets[s].RelativeYawDeg + snappedYawDeg);
-                        snappedToPiece = true;
-                    }
-                }
-            }
-
-            ComputeWorldAabb(candidateKind, finalPosition, finalRotation, out Vector3 candMin, out Vector3 candMax);
-            isGrounded = candMin.Y <= groundSurfaceY + 0.22f;
-            previewStability01 = EvaluateCandidateStability(
-                candidateKind, finalPosition, finalRotation, candMin, candMax, isGrounded, existingNodes,
-                candidateMaterial, candidateThickness, explicitMaterial);
-            previewBand = ClassifyStabilityBand(previewStability01);
-        }
-
-        /// <summary>
         /// Nisan noktasinin yakininda henuz tum kutuk/tas katmanlari dizilmemis (CompletedCourses &lt; RequiredCourses)
         /// bir moduler yapi elemani varsa indeksini doner (-1 = yok).
         /// </summary>
@@ -1994,1044 +1935,6 @@ namespace Stratocraft.Inventory.Systems
             return MathF.Max(30.0f, baseHp * MathF.Max(0.55f, matRatio) * thickMult);
         }
 
-        public static float EvaluateCandidateStability(
-            ModularBuildPieceKind candidateKind,
-            Vector3 candPos,
-            Quaternion candRot,
-            Vector3 candMin,
-            Vector3 candMax,
-            bool isGrounded,
-            ReadOnlySpan<ModularPlacedPieceNode> existingNodes,
-            BuildStructuralMaterialKind candidateMaterial = BuildStructuralMaterialKind.PineTimber,
-            BuildSectionThickness candidateThickness = BuildSectionThickness.Standard,
-            bool explicitMaterial = false)
-        {
-            _ = candPos;
-            _ = candRot;
-            BuildStructuralMaterialKind effCandMat = (!explicitMaterial && candidateMaterial == BuildStructuralMaterialKind.PineTimber &&
-                (candidateKind == ModularBuildPieceKind.StoneFoundation2x2m || candidateKind == ModularBuildPieceKind.StoneArchPillar3m))
-                ? BuildStructuralMaterialKind.RubbleStone
-                : candidateMaterial;
-
-            if (isGrounded)
-            {
-                return 1.0f;
-            }
-
-            Vector3 candCenter = 0.5f * (candMin + candMax);
-            float bestStability = 0.0f;
-            bool bracedByActiveStrut = false;
-            float bestBraceSupport = 0.0f;
-            float candWeightKn = SotfStructuralBuildMechanics.ComputePieceSelfWeightKn(candidateKind, effCandMat, candidateThickness);
-
-            for (int i = 0; i < existingNodes.Length; i++)
-            {
-                ref readonly ModularPlacedPieceNode sup = ref existingNodes[i];
-                if (sup.IsBroken || sup.IsFalling || sup.Stability01 <= 0.01f) continue;
-
-                // Tamamlanmamis yarim duvarlarin (< %100 katman) ustune tavan/cati/ust duvar oturtulamaz (once duvar kutukleri tamamlanmali!)
-                if (!SotfStructuralBuildMechanics.IsPieceFullyConstructed(in sup) &&
-                    candMin.Y >= sup.Position.Y + 0.50f)
-                {
-                    continue;
-                }
-
-                ComputeWorldAabb(sup.Kind, sup.Position, sup.Rotation, out Vector3 supMin, out Vector3 supMax);
-                if (!DoAabbsTouch(supMin, supMax, candMin, candMax, JointOverlapToleranceMeters))
-                {
-                    continue;
-                }
-
-                BuildStructuralMaterialKind supMat = ResolveEffectiveNodeMaterial(in sup);
-                Vector3 supCenter = 0.5f * (supMin + supMax);
-                float edgeLoss = ComputeDirectionalStabilityLoss(
-                    sup.Kind, candidateKind, supCenter, candCenter, sup.IsGrounded,
-                    supMat, sup.ThicknessKind, effCandMat, candidateThickness);
-
-                // Ince/zayif destege cok agir tas/mermer ust katman koyulursa basinc asimi uyarisi:
-                float supCapKn = SotfStructuralBuildMechanics.ComputePieceCompressionCapacityKn(sup.Kind, supMat, sup.ThicknessKind);
-                float projectedLoadKn = sup.AccumulatedAxialLoadKn + candWeightKn;
-                if (projectedLoadKn > supCapKn)
-                {
-                    edgeLoss += 0.95f;
-                }
-                else if (projectedLoadKn > supCapKn * 0.75f)
-                {
-                    edgeLoss += ((projectedLoadKn / supCapKn) - 0.75f) * 1.25f;
-                }
-
-                float candidateVal = Math.Clamp(sup.Stability01 - edgeLoss, 0.0f, 1.0f);
-                if (candidateVal > bestStability)
-                {
-                    bestStability = candidateVal;
-                }
-
-                if (sup.Kind == ModularBuildPieceKind.DiagonalBrace2m && sup.Stability01 >= 0.20f)
-                {
-                    bracedByActiveStrut = true;
-                    if (sup.Stability01 > bestBraceSupport) bestBraceSupport = sup.Stability01;
-                }
-            }
-
-            if (bracedByActiveStrut)
-            {
-                bestStability = Math.Clamp(MathF.Max(bestStability + 0.22f, bestBraceSupport - 0.06f), 0.0f, 0.96f);
-            }
-
-            return bestStability;
-        }
-
-        private static float ComputeDirectionalStabilityLoss(
-            ModularBuildPieceKind supportKind,
-            ModularBuildPieceKind targetKind,
-            Vector3 supportCenter,
-            Vector3 targetCenter,
-            bool supportIsGrounded,
-            BuildStructuralMaterialKind supportMat = BuildStructuralMaterialKind.PineTimber,
-            BuildSectionThickness supportThickness = BuildSectionThickness.Standard,
-            BuildStructuralMaterialKind targetMat = BuildStructuralMaterialKind.PineTimber,
-            BuildSectionThickness targetThickness = BuildSectionThickness.Standard)
-        {
-            float dy = targetCenter.Y - supportCenter.Y;
-            float dx = targetCenter.X - supportCenter.X;
-            float dz = targetCenter.Z - supportCenter.Z;
-            float horizDist = MathF.Sqrt(dx * dx + dz * dz);
-
-            float verticalLoss = targetKind switch
-            {
-                ModularBuildPieceKind.StoneFoundation2x2m => 0.06f,
-                ModularBuildPieceKind.StoneArchPillar3m => 0.08f,
-                ModularBuildPieceKind.LogPillar3m => 0.12f,
-                ModularBuildPieceKind.LogBeam2m => 0.13f,
-                ModularBuildPieceKind.DiagonalBrace2m => 0.10f,
-                ModularBuildPieceKind.GableWall45Deg2m => 0.14f,
-                _ => 0.17f
-            };
-
-            float horizontalLoss = targetKind switch
-            {
-                ModularBuildPieceKind.StoneFoundation2x2m => 0.12f,
-                ModularBuildPieceKind.StoneArchPillar3m => 0.18f,
-                ModularBuildPieceKind.DiagonalBrace2m => 0.10f,
-                ModularBuildPieceKind.LogBeam2m => 0.20f,
-                ModularBuildPieceKind.GableWall45Deg2m => 0.19f,
-                ModularBuildPieceKind.RoofRafter26Deg2x2m => 0.21f,
-                ModularBuildPieceKind.RoofRafter45Deg2x2m => 0.21f,
-                ModularBuildPieceKind.RoofRidge2m => 0.18f,
-                _ => 0.24f // PlankFloor2x2m / PlankWall2x2m: Standart Cam Ahsapta 1.00 -> 0.76 -> 0.52 -> 0.28 -> 0.04 (<0.12 coker!)
-            };
-
-            // Malzeme ve kesit kalinligi gercekci mukavemet olceklemesi:
-            float vertMatScale = targetMat switch
-            {
-                BuildStructuralMaterialKind.IronwoodHeavy => 0.68f,
-                BuildStructuralMaterialKind.RubbleStone => 0.52f,
-                BuildStructuralMaterialKind.CutBasalt => 0.42f,
-                BuildStructuralMaterialKind.CarvedMarble => 0.36f,
-                BuildStructuralMaterialKind.ReinforcedSteelObsidian => 0.24f,
-                _ => 1.00f
-            };
-
-            float horizMatScale = targetMat switch
-            {
-                BuildStructuralMaterialKind.IronwoodHeavy => 0.68f,
-                // Tas/kagir basinca cok dayaniklidir ama kolonsuz/kirissiz boslukta yatay konsol aciklik gecemez (cekmeye zayif):
-                BuildStructuralMaterialKind.RubbleStone => targetKind == ModularBuildPieceKind.StoneFoundation2x2m ? 1.00f : 1.48f,
-                BuildStructuralMaterialKind.CutBasalt => targetKind == ModularBuildPieceKind.StoneFoundation2x2m ? 0.90f : 1.22f,
-                BuildStructuralMaterialKind.CarvedMarble => 0.96f,
-                BuildStructuralMaterialKind.ReinforcedSteelObsidian => 0.44f,
-                _ => 1.00f
-            };
-
-            float targetThickScale = targetThickness switch
-            {
-                BuildSectionThickness.Slender => 1.46f,      // Ince kesit cabuk egilir / burkulur!
-                BuildSectionThickness.HeavyBearing => 0.62f, // Kalin kiris/kolon cok daha genis aciklik gecer!
-                _ => 1.00f
-            };
-
-            float supportThickBoost = supportThickness == BuildSectionThickness.HeavyBearing ? 0.88f :
-                                      (supportThickness == BuildSectionThickness.Slender ? 1.16f : 1.00f);
-
-            verticalLoss *= vertMatScale * targetThickScale * supportThickBoost;
-            horizontalLoss *= horizMatScale * targetThickScale * supportThickBoost;
-
-            // Ana Tasiyici Kiris (LogBeam2m) uzerine oturan doseme ve catilar yuku kirise aktararak daha genis aciklik gecer!
-            if (supportKind == ModularBuildPieceKind.LogBeam2m &&
-                (targetKind == ModularBuildPieceKind.PlankFloor2x2m ||
-                 targetKind == ModularBuildPieceKind.RoofRafter26Deg2x2m ||
-                 targetKind == ModularBuildPieceKind.RoofRafter45Deg2x2m))
-            {
-                horizontalLoss *= 0.72f;
-            }
-
-            float loss;
-            if (dy >= 0.28f && horizDist <= 1.35f)
-            {
-                loss = verticalLoss;
-            }
-            else if (dy < -0.55f)
-            {
-                loss = horizontalLoss + 0.28f;
-            }
-            else
-            {
-                loss = horizontalLoss;
-            }
-
-            // Kagir temel / kolon / celik-demir agaci kaide takviyesi:
-            bool strongMasonryOrColumnSupport =
-                supportKind == ModularBuildPieceKind.StoneFoundation2x2m ||
-                supportKind == ModularBuildPieceKind.StoneArchPillar3m ||
-                supportMat == BuildStructuralMaterialKind.CarvedMarble ||
-                supportMat == BuildStructuralMaterialKind.CutBasalt ||
-                supportMat == BuildStructuralMaterialKind.ReinforcedSteelObsidian;
-            if (strongMasonryOrColumnSupport)
-            {
-                float stoneBoost = supportIsGrounded ? 0.11f : 0.07f;
-                loss = MathF.Max(0.03f, loss - stoneBoost);
-            }
-
-            return loss;
-        }
-
-        /// <summary>
-        /// Tum aktif moduler parca cizgesinin Valheim stabilitesini (Stability01 in [0..1]) sifirdan hesaplar;
-        /// zeminden kopan (0.0) veya esik altina (&lt; 0.12f) dusen tum parcalari SOTF 3B yercekimi + acisal tork
-        /// devrilme moduna (IsFalling = true) gecirir ve kaskad dengeye ulasana kadar yineler (0 B GC).
-        /// </summary>
-        public static int EvaluateGraphAndTriggerCollapse(
-            Span<ModularPlacedPieceNode> nodes,
-            Vector3 fractureEpicenter,
-            out int newlyCollapsedCount)
-        {
-            newlyCollapsedCount = 0;
-            int count = nodes.Length;
-            if (count == 0) return 0;
-
-            Span<Vector3> minBuf = count <= 192 ? stackalloc Vector3[count] : new Vector3[count];
-            Span<Vector3> maxBuf = count <= 192 ? stackalloc Vector3[count] : new Vector3[count];
-            Span<Vector3> centerBuf = count <= 192 ? stackalloc Vector3[count] : new Vector3[count];
-            Span<float> stabBuf = count <= 192 ? stackalloc float[count] : new float[count];
-            Span<float> axialLoadBuf = count <= 192 ? stackalloc float[count] : new float[count];
-            Span<float> compCapBuf = count <= 192 ? stackalloc float[count] : new float[count];
-            Span<int> heightOrder = count <= 192 ? stackalloc int[count] : new int[count];
-
-            for (int i = 0; i < count; i++)
-            {
-                if (nodes[i].IsBroken || nodes[i].IsFalling) continue;
-                ComputeWorldAabb(nodes[i].Kind, nodes[i].Position, nodes[i].Rotation, out minBuf[i], out maxBuf[i]);
-                centerBuf[i] = 0.5f * (minBuf[i] + maxBuf[i]);
-            }
-
-            bool detachedAnyInPass = true;
-            int safetyCascadeGuard = 0;
-
-            while (detachedAnyInPass && safetyCascadeGuard++ < count + 2)
-            {
-                detachedAnyInPass = false;
-
-                for (int i = 0; i < count; i++)
-                {
-                    heightOrder[i] = i;
-                    if (nodes[i].IsBroken || nodes[i].IsFalling)
-                    {
-                        stabBuf[i] = 0.0f;
-                        axialLoadBuf[i] = 0.0f;
-                        compCapBuf[i] = 1.0f;
-                        continue;
-                    }
-                    bool grounded = nodes[i].IsGrounded || minBuf[i].Y <= nodes[i].GroundFloorY + 0.22f;
-                    nodes[i].IsGrounded = grounded;
-                    stabBuf[i] = grounded ? 1.0f : 0.0f;
-
-                    BuildStructuralMaterialKind effMat = ResolveEffectiveNodeMaterial(in nodes[i]);
-                    float compRatio = SotfStructuralBuildMechanics.GetCompletionRatio01(in nodes[i]);
-                    axialLoadBuf[i] = SotfStructuralBuildMechanics.ComputePieceSelfWeightKn(
-                        nodes[i].Kind, effMat, nodes[i].ThicknessKind, compRatio);
-                    compCapBuf[i] = SotfStructuralBuildMechanics.ComputePieceCompressionCapacityKn(
-                        nodes[i].Kind, effMat, nodes[i].ThicknessKind);
-                }
-
-                // 1) Zemin temasindan yukariya/yana Bellman-Ford yapisal yuk/aciklik gevsetmesi (malzeme + kalinlik duyarli)
-                for (int pass = 0; pass < count; pass++)
-                {
-                    bool anyImproved = false;
-                    for (int u = 0; u < count; u++)
-                    {
-                        float sU = stabBuf[u];
-                        if (sU <= CollapseStabilityThreshold) continue;
-                        if (nodes[u].IsBroken || nodes[u].IsFalling) continue;
-                        BuildStructuralMaterialKind matU = ResolveEffectiveNodeMaterial(in nodes[u]);
-
-                        for (int v = 0; v < count; v++)
-                        {
-                            if (u == v || nodes[v].IsBroken || nodes[v].IsFalling || nodes[v].IsGrounded) continue;
-                            if (!DoAabbsTouch(minBuf[u], maxBuf[u], minBuf[v], maxBuf[v], JointOverlapToleranceMeters)) continue;
-
-                            BuildStructuralMaterialKind matV = ResolveEffectiveNodeMaterial(in nodes[v]);
-                            float loss = ComputeDirectionalStabilityLoss(
-                                nodes[u].Kind, nodes[v].Kind, centerBuf[u], centerBuf[v], nodes[u].IsGrounded,
-                                matU, nodes[u].ThicknessKind, matV, nodes[v].ThicknessKind);
-                            float cand = sU - loss;
-                            if (cand > stabBuf[v] + 1e-4f)
-                            {
-                                stabBuf[v] = Math.Clamp(cand, 0.0f, 1.0f);
-                                anyImproved = true;
-                            }
-                        }
-                    }
-
-                    if (!anyImproved) break;
-                }
-
-                // 2) DiagonalBrace2m (45° Gogusleme Payandasi) ucgenleme rijitlik takviyesi + komsu yayilimi
-                bool anyStrutBoost = false;
-                for (int b = 0; b < count; b++)
-                {
-                    if (nodes[b].IsBroken || nodes[b].IsFalling) continue;
-                    if (nodes[b].Kind != ModularBuildPieceKind.DiagonalBrace2m) continue;
-                    if (stabBuf[b] < 0.20f) continue;
-
-                    float bestAnchorStab = 0.0f;
-                    int bestAnchorIdx = -1;
-                    for (int a = 0; a < count; a++)
-                    {
-                        if (a == b || nodes[a].IsBroken || nodes[a].IsFalling) continue;
-                        if (nodes[a].Kind == ModularBuildPieceKind.DiagonalBrace2m) continue;
-                        if (!DoAabbsTouch(minBuf[b], maxBuf[b], minBuf[a], maxBuf[a], JointOverlapToleranceMeters)) continue;
-                        if (stabBuf[a] > bestAnchorStab)
-                        {
-                            bestAnchorStab = stabBuf[a];
-                            bestAnchorIdx = a;
-                        }
-                    }
-
-                    if (bestAnchorIdx < 0 || bestAnchorStab < 0.30f) continue;
-
-                    for (int t = 0; t < count; t++)
-                    {
-                        if (t == b || t == bestAnchorIdx || nodes[t].IsBroken || nodes[t].IsFalling || nodes[t].IsGrounded) continue;
-                        if (!DoAabbsTouch(minBuf[b], maxBuf[b], minBuf[t], maxBuf[t], JointOverlapToleranceMeters)) continue;
-
-                        float boosted = Math.Clamp(MathF.Max(stabBuf[t] + 0.24f, bestAnchorStab - 0.14f), 0.0f, 0.96f);
-                        if (boosted > stabBuf[t] + 1e-4f)
-                        {
-                            stabBuf[t] = boosted;
-                            anyStrutBoost = true;
-                        }
-                    }
-                }
-
-                if (anyStrutBoost)
-                {
-                    for (int extraPass = 0; extraPass < 4; extraPass++)
-                    {
-                        bool changed = false;
-                        for (int u = 0; u < count; u++)
-                        {
-                            float sU = stabBuf[u];
-                            if (sU <= CollapseStabilityThreshold || nodes[u].IsBroken || nodes[u].IsFalling) continue;
-                            BuildStructuralMaterialKind matU = ResolveEffectiveNodeMaterial(in nodes[u]);
-                            for (int v = 0; v < count; v++)
-                            {
-                                if (u == v || nodes[v].IsBroken || nodes[v].IsFalling || nodes[v].IsGrounded) continue;
-                                if (!DoAabbsTouch(minBuf[u], maxBuf[u], minBuf[v], maxBuf[v], JointOverlapToleranceMeters)) continue;
-
-                                BuildStructuralMaterialKind matV = ResolveEffectiveNodeMaterial(in nodes[v]);
-                                float loss = ComputeDirectionalStabilityLoss(
-                                    nodes[u].Kind, nodes[v].Kind, centerBuf[u], centerBuf[v], nodes[u].IsGrounded,
-                                    matU, nodes[u].ThicknessKind, matV, nodes[v].ThicknessKind);
-                                float cand = sU - loss;
-                                if (cand > stabBuf[v] + 1e-4f)
-                                {
-                                    stabBuf[v] = Math.Clamp(cand, 0.0f, 1.0f);
-                                    changed = true;
-                                }
-                            }
-                        }
-                        if (!changed) break;
-                    }
-                }
-
-                // 2.5) Gercekci Yukaridan-Asagiya Tributary Yuk Aktarimi (ust kat/cati/tas agirliginin alt kolon ve duvarlara binmesi):
-                //      Ince/zayif malzeme uzerine cok katli veya agir kagir yuk bindiginde alt tasiyici ezilip kirilir!
-                for (int i = 1; i < count; i++)
-                {
-                    int key = heightOrder[i];
-                    float keyY = centerBuf[key].Y;
-                    int j = i - 1;
-                    while (j >= 0 && centerBuf[heightOrder[j]].Y < keyY)
-                    {
-                        heightOrder[j + 1] = heightOrder[j];
-                        j--;
-                    }
-                    heightOrder[j + 1] = key;
-                }
-
-                for (int ord = 0; ord < count; ord++)
-                {
-                    int u = heightOrder[ord];
-                    if (nodes[u].IsBroken || nodes[u].IsFalling || nodes[u].IsGrounded) continue;
-                    if (stabBuf[u] < CollapseStabilityThreshold) continue;
-
-                    float weightToTransfer = axialLoadBuf[u];
-                    float totalShare = 0.0f;
-
-                    for (int s = 0; s < count; s++)
-                    {
-                        if (s == u || nodes[s].IsBroken || nodes[s].IsFalling || stabBuf[s] <= 0.01f) continue;
-                        if (centerBuf[s].Y > centerBuf[u].Y + 0.12f) continue;
-                        if (!DoAabbsTouch(minBuf[u], maxBuf[u], minBuf[s], maxBuf[s], JointOverlapToleranceMeters)) continue;
-
-                        bool isBelow = centerBuf[s].Y < centerBuf[u].Y - 0.15f;
-                        bool isColumn = SotfStructuralBuildMechanics.IsDedicatedColumnOrFoundation(nodes[s].Kind);
-                        float share = isBelow ? (isColumn ? 3.2f : 2.0f) : (stabBuf[s] > stabBuf[u] ? 0.85f : 0.0f);
-                        totalShare += share;
-                    }
-
-                    if (totalShare > 1e-4f)
-                    {
-                        for (int s = 0; s < count; s++)
-                        {
-                            if (s == u || nodes[s].IsBroken || nodes[s].IsFalling || stabBuf[s] <= 0.01f) continue;
-                            if (centerBuf[s].Y > centerBuf[u].Y + 0.12f) continue;
-                            if (!DoAabbsTouch(minBuf[u], maxBuf[u], minBuf[s], maxBuf[s], JointOverlapToleranceMeters)) continue;
-
-                            bool isBelow = centerBuf[s].Y < centerBuf[u].Y - 0.15f;
-                            bool isColumn = SotfStructuralBuildMechanics.IsDedicatedColumnOrFoundation(nodes[s].Kind);
-                            float share = isBelow ? (isColumn ? 3.2f : 2.0f) : (stabBuf[s] > stabBuf[u] ? 0.85f : 0.0f);
-                            if (share > 0.0f)
-                            {
-                                axialLoadBuf[s] += weightToTransfer * (share / totalShare);
-                            }
-                        }
-                    }
-                }
-
-                // Basinc kapasitesi asilan (AccumulatedAxialLoadKn > CompressionCapacityKn) alt kolon/duvarlar ezilerek coker!
-                for (int i = 0; i < count; i++)
-                {
-                    if (nodes[i].IsBroken || nodes[i].IsFalling) continue;
-                    nodes[i].AccumulatedAxialLoadKn = axialLoadBuf[i];
-                    nodes[i].CompressionCapacityKn = compCapBuf[i];
-
-                    float util = axialLoadBuf[i] / MathF.Max(1.0f, compCapBuf[i]);
-                    if (util > 1.00f)
-                    {
-                        stabBuf[i] = 0.0f;
-                    }
-                    else if (util > 0.72f)
-                    {
-                        float overloadPenalty = ((util - 0.72f) / 0.28f) * 0.65f;
-                        stabBuf[i] = MathF.Max(0.0f, stabBuf[i] - overloadPenalty);
-                    }
-                }
-
-                // 3) Stabilitesi < 0.12f (veya kopuk/ezilmis = 0.0f) olan parcalari koparip SOTF 3B tork ile dusur!
-                for (int i = 0; i < count; i++)
-                {
-                    if (nodes[i].IsBroken || nodes[i].IsFalling) continue;
-
-                    float s = stabBuf[i];
-                    nodes[i].Stability01 = s;
-                    nodes[i].StabilityBand = ClassifyStabilityBand(s);
-
-                    if (s < CollapseStabilityThreshold)
-                    {
-                        TriggerPiecePhysicalCollapse(ref nodes[i], centerBuf[i], fractureEpicenter);
-                        newlyCollapsedCount++;
-                        detachedAnyInPass = true;
-                    }
-                }
-            }
-
-            int standingCount = 0;
-            for (int i = 0; i < count; i++)
-            {
-                if (!nodes[i].IsBroken && !nodes[i].IsFalling)
-                {
-                    standingCount++;
-                }
-            }
-            return standingCount;
-        }
-
-        private static void TriggerPiecePhysicalCollapse(
-            ref ModularPlacedPieceNode node,
-            Vector3 worldCenter,
-            Vector3 fractureEpicenter)
-        {
-            node.IsFalling = true;
-            node.IsGrounded = false;
-            node.FallenElapsedSec = 0.0f;
-
-            Vector3 fromFracture = worldCenter - fractureEpicenter;
-            Vector3 horizOffset = new Vector3(fromFracture.X, 0.0f, fromFracture.Z);
-            float hLen = horizOffset.Length();
-            uint h = (uint)(node.InstanceId * 747796405 + 2891336453u);
-            float jitterAngle = ((h & 1023u) / 1024.0f) * MathF.PI * 2.0f;
-
-            Vector3 outwardDir = hLen > 0.05f
-                ? (horizOffset / hLen)
-                : new Vector3(MathF.Cos(jitterAngle), 0.0f, MathF.Sin(jitterAngle));
-
-            // 3B dogrusal devrilme itkisi + anlik asagi yercekimi baslangici
-            float lateralKick = 0.85f + ((h >> 10) & 255u) / 255.0f * 0.95f;
-            node.LinearVelocity = outwardDir * lateralKick + new Vector3(0.0f, -0.45f, 0.0f);
-
-            // Gercek fiziksel devrilme torku: r x F_gravity = Cross(outwardDir, -UnitY) -> disariya dogru devrilme ekseni!
-            Vector3 gravityTorqueAxis = Vector3.Cross(outwardDir, -Vector3.UnitY);
-            if (gravityTorqueAxis.LengthSquared() < 1e-4f)
-            {
-                gravityTorqueAxis = Vector3.UnitX;
-            }
-            else
-            {
-                gravityTorqueAxis = Vector3.Normalize(gravityTorqueAxis);
-            }
-
-            float spinRate = 1.65f + ((h >> 18) & 255u) / 255.0f * 1.85f;
-            float twistYaw = (((int)((h >> 24) & 63u) - 32) / 32.0f) * 0.95f;
-            node.AngularVelocityRadPerSec = gravityTorqueAxis * spinRate + new Vector3(0.0f, twistYaw, 0.0f);
-        }
-
-        /// <summary>
-        /// Belirtilen dunya noktasindaki moduler destek parcalarina kazma/balta/kusatma hasari uygular;
-        /// kirilan parcalar (Health &lt;= 0) silinir ve cizge yeniden hesaplanarak ustteki parcalar SOTF fizigiyle coker!
-        /// </summary>
-        public static int ApplyDamageAtPoint(
-            Span<ModularPlacedPieceNode> nodes,
-            Vector3 hitWorldPoint,
-            float hitRadius,
-            float damage,
-            out int brokenSupportCount,
-            out int collapsedPieceCount)
-        {
-            brokenSupportCount = 0;
-            collapsedPieceCount = 0;
-            if (nodes.Length == 0 || damage <= 0.0f || hitRadius <= 0.0f) return 0;
-
-            float minHitDist = float.MaxValue;
-            for (int i = 0; i < nodes.Length; i++)
-            {
-                if (nodes[i].IsBroken || nodes[i].IsFalling) continue;
-                ComputeWorldAabb(nodes[i].Kind, nodes[i].Position, nodes[i].Rotation, out Vector3 bMin, out Vector3 bMax);
-                float d = DistancePointToAabb(hitWorldPoint, bMin, bMax);
-                if (d <= hitRadius && d < minHitDist)
-                {
-                    minHitDist = d;
-                }
-            }
-
-            if (minHitDist == float.MaxValue)
-            {
-                return 0;
-            }
-
-            bool focusedToolSwing = hitRadius <= 1.65f;
-            int hitCount = 0;
-            for (int i = 0; i < nodes.Length; i++)
-            {
-                if (nodes[i].IsBroken || nodes[i].IsFalling) continue;
-                ComputeWorldAabb(nodes[i].Kind, nodes[i].Position, nodes[i].Rotation, out Vector3 bMin, out Vector3 bMax);
-                float d = DistancePointToAabb(hitWorldPoint, bMin, bMax);
-                if (d > hitRadius) continue;
-                if (focusedToolSwing && d > minHitDist + 0.30f) continue;
-
-                float effectiveDamage = focusedToolSwing
-                    ? damage
-                    : damage * Math.Clamp(1.0f - 0.72f * (d / hitRadius), 0.20f, 1.0f);
-
-                hitCount++;
-                nodes[i].Health -= effectiveDamage;
-                if (nodes[i].Health <= 0.0f)
-                {
-                    nodes[i].Health = 0.0f;
-                    nodes[i].IsBroken = true;
-                    nodes[i].Stability01 = 0.0f;
-                    nodes[i].StabilityBand = ValheimStabilityBand.Red;
-                    brokenSupportCount++;
-                }
-            }
-
-            if (brokenSupportCount > 0)
-            {
-                EvaluateGraphAndTriggerCollapse(nodes, hitWorldPoint, out collapsedPieceCount);
-            }
-
-            return hitCount;
-        }
-
-        /// <summary>
-        /// SOTF fiziksel yikim modundaki (IsFalling == true) tum parcalarin 3B yercekimi ivmesini,
-        /// acisal tork donusunu ve zemin carpma sonumlenmesini ilerletir (0 B GC).
-        /// </summary>
-        public static int StepFallingPieces(Span<ModularPlacedPieceNode> nodes, float dt)
-        {
-            if (dt <= 0.0f || nodes.Length == 0) return 0;
-            float clampedDt = MathF.Min(dt, 0.05f);
-            int activeFalling = 0;
-
-            for (int i = 0; i < nodes.Length; i++)
-            {
-                if (nodes[i].IsBroken || !nodes[i].IsFalling) continue;
-                activeFalling++;
-                ref ModularPlacedPieceNode p = ref nodes[i];
-                p.FallenElapsedSec += clampedDt;
-
-                p.LinearVelocity.Y -= GravityAccelMps2 * clampedDt;
-                p.Position += p.LinearVelocity * clampedDt;
-
-                float omegaMag = p.AngularVelocityRadPerSec.Length();
-                if (omegaMag > 1e-4f)
-                {
-                    Quaternion deltaRot = Quaternion.CreateFromAxisAngle(
-                        p.AngularVelocityRadPerSec / omegaMag, omegaMag * clampedDt);
-                    p.Rotation = Quaternion.Normalize(Quaternion.Concatenate(p.Rotation, deltaRot));
-                }
-
-                float floorLimitY = p.GroundFloorY + 0.08f;
-                if (p.Position.Y < floorLimitY)
-                {
-                    p.Position.Y = floorLimitY;
-                    if (p.LinearVelocity.Y < -0.6f)
-                    {
-                        p.LinearVelocity.Y = -p.LinearVelocity.Y * 0.18f;
-                    }
-                    else
-                    {
-                        p.LinearVelocity.Y = 0.0f;
-                    }
-                    p.LinearVelocity.X *= MathF.Max(0.0f, 1.0f - 5.5f * clampedDt);
-                    p.LinearVelocity.Z *= MathF.Max(0.0f, 1.0f - 5.5f * clampedDt);
-                    p.AngularVelocityRadPerSec *= MathF.Max(0.0f, 1.0f - 4.8f * clampedDt);
-                }
-            }
-
-            return activeFalling;
-        }
-
-        private ref struct SitePieceEmitter
-        {
-            public Span<ModularPlacedPieceNode> OutPieces;
-            public Vector3 WorldOrigin;
-            public Quaternion SiteRot;
-            public int ChunkOwnerKey;
-            public int WriteCount;
-            public int NextId;
-
-            public void Emit(ModularBuildPieceKind kind, float lx, float ly, float lz, float localYawDeg, bool grounded = false)
-            {
-                if (WriteCount >= OutPieces.Length) return;
-                Vector3 wPos = WorldOrigin + Vector3.Transform(new Vector3(lx, ly, lz), SiteRot);
-                Quaternion wRot = Quaternion.Normalize(Quaternion.Concatenate(CreateYawQuaternion(localYawDeg), SiteRot));
-                float maxHp = GetPieceDefaultMaxHealth(kind);
-                OutPieces[WriteCount++] = new ModularPlacedPieceNode
-                {
-                    InstanceId = NextId++,
-                    Kind = kind,
-                    Position = wPos,
-                    Rotation = wRot,
-                    GroundFloorY = WorldOrigin.Y,
-                    Health = maxHp,
-                    MaxHealth = maxHp,
-                    Stability01 = grounded ? 1.0f : 0.8f,
-                    StabilityBand = grounded ? ValheimStabilityBand.Blue : ValheimStabilityBand.Green,
-                    IsGrounded = grounded,
-                    IsFalling = false,
-                    IsBroken = false,
-                    LinearVelocity = Vector3.Zero,
-                    AngularVelocityRadPerSec = Vector3.Zero,
-                    FallenElapsedSec = 0.0f,
-                    ChunkOwnerKey = ChunkOwnerKey
-                };
-            }
-        }
-
-        /// <summary>
-        /// Maden tahkimati sorgusu (0 B GC): Belirtilen dunya vokselinin (wx, wy, wz) altinda/etrafinda
-        /// zemine bagli, yikilmamis tasiyici ahsap/tas moduler destek (LogPillar3m, LogBeam2m, DiagonalBrace2m vb.)
-        /// bulunup bulunmadigini denetler.
-        /// </summary>
-        public static bool HasGroundedTimberSupportAtVoxel(
-            ReadOnlySpan<ModularPlacedPieceNode> nodes,
-            int wx,
-            int wy,
-            int wz)
-        {
-            if (nodes.Length == 0) return false;
-
-            float vx = wx + 0.5f;
-            float vy = wy + 0.5f;
-            float vz = wz + 0.5f;
-            const float horizShoringReach = 1.65f;
-
-            for (int i = 0; i < nodes.Length; i++)
-            {
-                ref readonly ModularPlacedPieceNode n = ref nodes[i];
-                if (n.IsBroken || n.IsFalling || n.Stability01 < CollapseStabilityThreshold) continue;
-
-                bool isShoringSupport =
-                    n.Kind == ModularBuildPieceKind.LogPillar3m ||
-                    n.Kind == ModularBuildPieceKind.LogBeam2m ||
-                    n.Kind == ModularBuildPieceKind.DiagonalBrace2m ||
-                    n.Kind == ModularBuildPieceKind.StoneArchPillar3m ||
-                    n.Kind == ModularBuildPieceKind.StoneFoundation2x2m;
-                if (!isShoringSupport) continue;
-
-                ComputeWorldAabb(n.Kind, n.Position, n.Rotation, out Vector3 bMin, out Vector3 bMax);
-                float dx = MathF.Max(0.0f, MathF.Max(bMin.X - vx, vx - bMax.X));
-                float dz = MathF.Max(0.0f, MathF.Max(bMin.Z - vz, vz - bMax.Z));
-                if ((dx * dx + dz * dz) > horizShoringReach * horizShoringReach) continue;
-
-                if (vy >= bMin.Y - 0.65f && wy <= bMax.Y + 2.50f)
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        /// <summary>
-        /// Pencere-tabanli maden tahkimati on-elemesi ve tek seferlik yerel maske rasterizasyonu (0 B GC):
-        /// Solve penceresiyle kesisen hicbir tasiyici moduler parca yoksa outMask'a dokunmadan hemen false doner;
-        /// kesisen parcalar varsa yalnizca o parcalarin 1.65m tahkimat etki hacmini outMask'a yazar ve true doner.
-        /// </summary>
-        public static bool TryRasterizeGroundedTimberSupportInWindow(
-            ReadOnlySpan<ModularPlacedPieceNode> nodes,
-            int originX,
-            int originY,
-            int originZ,
-            int sizeX,
-            int sizeY,
-            int sizeZ,
-            Span<byte> outMask,
-            bool isZMajorLocal)
-        {
-            if (nodes.Length == 0 || sizeX <= 0 || sizeY <= 0 || sizeZ <= 0) return false;
-            int requiredLen = sizeX * sizeY * sizeZ;
-            if (outMask.Length < requiredLen) return false;
-
-            const float horizShoringReach = 1.65f;
-            const float reachSq = horizShoringReach * horizShoringReach;
-            float winMinX = originX;
-            float winMaxX = originX + sizeX;
-            float winMinY = originY;
-            float winMaxY = originY + sizeY;
-            float winMinZ = originZ;
-            float winMaxZ = originZ + sizeZ;
-
-            bool anyWritten = false;
-            for (int i = 0; i < nodes.Length; i++)
-            {
-                ref readonly ModularPlacedPieceNode n = ref nodes[i];
-                if (n.IsBroken || n.IsFalling || n.Stability01 < CollapseStabilityThreshold) continue;
-
-                bool isShoringSupport =
-                    n.Kind == ModularBuildPieceKind.LogPillar3m ||
-                    n.Kind == ModularBuildPieceKind.LogBeam2m ||
-                    n.Kind == ModularBuildPieceKind.DiagonalBrace2m ||
-                    n.Kind == ModularBuildPieceKind.StoneArchPillar3m ||
-                    n.Kind == ModularBuildPieceKind.StoneFoundation2x2m;
-                if (!isShoringSupport) continue;
-
-                // Hizli merkez kaba elemesi (tum parcalar <= 3.5m yaricaptadir; pencereden uzaktaki yuzlerce parcada ComputeWorldAabb atlanir)
-                if (n.Position.X + 4.5f < winMinX || n.Position.X - 4.5f > winMaxX ||
-                    n.Position.Z + 4.5f < winMinZ || n.Position.Z - 4.5f > winMaxZ ||
-                    n.Position.Y + 6.0f < winMinY || n.Position.Y - 4.0f > winMaxY)
-                {
-                    continue;
-                }
-
-                ComputeWorldAabb(n.Kind, n.Position, n.Rotation, out Vector3 bMin, out Vector3 bMax);
-                if (bMax.X + horizShoringReach < winMinX || bMin.X - horizShoringReach > winMaxX ||
-                    bMax.Z + horizShoringReach < winMinZ || bMin.Z - horizShoringReach > winMaxZ ||
-                    bMax.Y + 2.50f < winMinY || bMin.Y - 0.65f > winMaxY)
-                {
-                    continue;
-                }
-
-                int minLx = Math.Max(0, (int)MathF.Floor(bMin.X - horizShoringReach - 0.5f) - originX);
-                int maxLx = Math.Min(sizeX - 1, (int)MathF.Ceiling(bMax.X + horizShoringReach - 0.5f) - originX);
-                int minLy = Math.Max(0, (int)MathF.Floor(bMin.Y - 0.65f - 0.5f) - originY);
-                int maxLy = Math.Min(sizeY - 1, (int)MathF.Ceiling(bMax.Y + 2.50f) - originY);
-                int minLz = Math.Max(0, (int)MathF.Floor(bMin.Z - horizShoringReach - 0.5f) - originZ);
-                int maxLz = Math.Min(sizeZ - 1, (int)MathF.Ceiling(bMax.Z + horizShoringReach - 0.5f) - originZ);
-
-                if (minLx > maxLx || minLy > maxLy || minLz > maxLz) continue;
-
-                for (int lz = minLz; lz <= maxLz; lz++)
-                {
-                    float vz = originZ + lz + 0.5f;
-                    float dz = MathF.Max(0.0f, MathF.Max(bMin.Z - vz, vz - bMax.Z));
-                    float dzSq = dz * dz;
-                    if (dzSq > reachSq) continue;
-
-                    for (int lx = minLx; lx <= maxLx; lx++)
-                    {
-                        float vx = originX + lx + 0.5f;
-                        float dx = MathF.Max(0.0f, MathF.Max(bMin.X - vx, vx - bMax.X));
-                        if ((dx * dx + dzSq) > reachSq) continue;
-
-                        for (int ly = minLy; ly <= maxLy; ly++)
-                        {
-                            int wy = originY + ly;
-                            float vy = wy + 0.5f;
-                            if (vy < bMin.Y - 0.65f || wy > bMax.Y + 2.50f) continue;
-
-                            if (!anyWritten)
-                            {
-                                outMask.Slice(0, requiredLen).Clear();
-                                anyWritten = true;
-                            }
-
-                            int idx = isZMajorLocal
-                                ? (lx + sizeX * (ly + sizeY * lz))
-                                : (((ly * sizeZ) + lz) * sizeX + lx);
-                            outMask[idx] = 1;
-                        }
-                    }
-                }
-            }
-
-            return anyWritten;
-        }
-
-        /// <summary>
-        /// Prosedurel moduler yerleske (0=NordicTimberCabin, 1=MeadHallWatchtower, 2=CarvedMarbleShrine, 3=CollapsedTimberStoneRuin)
-        /// parcalarini %100 kapali, sizdirmaz, on/arka GableWall45Deg2m alinlikli ve derin tas subasmanli olarak kurar (0 B GC).
-        /// </summary>
-        public static int BuildProceduralSitePieces(
-            byte siteKindIndex,
-            Vector3 worldOrigin,
-            float siteYawDegrees,
-            int chunkOwnerKey,
-            Span<ModularPlacedPieceNode> outPieces,
-            int startingInstanceId = 1)
-        {
-            if (siteKindIndex >= SettlementBuildingBlueprints.KindVillageWell &&
-                siteKindIndex < SettlementBuildingBlueprints.TotalSiteKindCount)
-            {
-                return SettlementBuildingBlueprints.BuildExtendedSitePieces(
-                    siteKindIndex, worldOrigin, siteYawDegrees, chunkOwnerKey, outPieces, startingInstanceId);
-            }
-
-            var em = new SitePieceEmitter
-            {
-                OutPieces = outPieces,
-                WorldOrigin = worldOrigin,
-                SiteRot = CreateYawQuaternion(siteYawDegrees),
-                ChunkOwnerKey = chunkOwnerKey,
-                WriteCount = 0,
-                NextId = startingInstanceId
-            };
-
-            switch (siteKindIndex)
-            {
-                case 0: // NordicTimberCabin (%100 Kapali 4x4m Nordik Kutuk Kulube + On/Arka 45° GableWall + Dik Zona Cati)
-                {
-                    // Derin egim etekli harcli tas subasman (4x StoneFoundation2x2m) + ahsap doseme
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, -1.0f, 0.0f, -1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, 1.0f, 0.0f, -1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, -1.0f, 0.0f, 1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, 1.0f, 0.0f, 1.0f, 0f, grounded: true);
-
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, -1.0f, 0.32f, -1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, 1.0f, 0.32f, -1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, -1.0f, 0.32f, 1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, 1.0f, 0.32f, 1.0f, 0f);
-
-                    // 4 Tam Cephe Duvari (kapi + kepenkli pencereler + gecmeli kutuk duvarlar)
-                    em.Emit(ModularBuildPieceKind.PlankDoorway2x2m, -1.0f, 0.32f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.0f, 0.32f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, -1.0f, 0.32f, 1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.0f, 0.32f, 1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, -1.94f, 0.32f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, -1.94f, 0.32f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.94f, 0.32f, -1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, 1.94f, 0.32f, 1.0f, 270f);
-
-                    // Yan sacak asik kutukleri + on/arka alinlik merkez kral dikmeleri + gogusleme payandalari
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, -1.94f, 2.28f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, -1.94f, 2.28f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, 1.94f, 2.28f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, 1.94f, 2.28f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.LogPillar3m, 0.0f, 1.28f, -1.88f, 0f);
-                    em.Emit(ModularBuildPieceKind.LogPillar3m, 0.0f, 1.28f, 1.88f, 0f);
-                    em.Emit(ModularBuildPieceKind.DiagonalBrace2m, -1.18f, 1.86f, -1.90f, 0f);
-                    em.Emit(ModularBuildPieceKind.DiagonalBrace2m, 1.18f, 1.86f, -1.90f, 180f);
-
-                    // On ve Arka 45° Ucgen Cati Alinlik Duvarlari (Λ tam sızdırmaz kapanis!)
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, -1.0f, 2.32f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, 1.0f, 2.32f, -1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, -1.0f, 2.32f, 1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, 1.0f, 2.32f, 1.94f, 180f);
-
-                    // Tam Iki Yan 45° Dik Zona Cati Egimi + Ust Mahya Kirisi
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, -1.0f, 2.34f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, -1.0f, 2.34f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, 1.0f, 2.34f, -1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, 1.0f, 2.34f, 1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.RoofRidge2m, 0.0f, 4.32f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRidge2m, 0.0f, 4.32f, 1.0f, 90f);
-                    break;
-                }
-
-                case 1: // MeadHallWatchtower (2 Tam Katli %100 Kapali Nordik Gozetleme Kulesi + On/Arka 45° GableWall + Dik Cati)
-                {
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, -1.0f, 0.0f, -1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, 1.0f, 0.0f, -1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, -1.0f, 0.0f, 1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, 1.0f, 0.0f, 1.0f, 0f, grounded: true);
-
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, -1.0f, 0.32f, -1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, 1.0f, 0.32f, -1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, -1.0f, 0.32f, 1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, 1.0f, 0.32f, 1.0f, 0f);
-
-                    // 1. Kat Tam Cevre Duvarlari + Kose Tasiyici Kutuk Dikmeler
-                    em.Emit(ModularBuildPieceKind.PlankDoorway2x2m, -1.0f, 0.32f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.0f, 0.32f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, -1.0f, 0.32f, 1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.0f, 0.32f, 1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, -1.94f, 0.32f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, -1.94f, 0.32f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, 1.94f, 0.32f, -1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.94f, 0.32f, 1.0f, 270f);
-
-                    em.Emit(ModularBuildPieceKind.LogPillar3m, -1.90f, 0.32f, -1.90f, 0f);
-                    em.Emit(ModularBuildPieceKind.LogPillar3m, 1.90f, 0.32f, -1.90f, 0f);
-                    em.Emit(ModularBuildPieceKind.LogPillar3m, -1.90f, 0.32f, 1.90f, 0f);
-                    em.Emit(ModularBuildPieceKind.LogPillar3m, 1.90f, 0.32f, 1.90f, 0f);
-
-                    // 2. Kat Doseme + 2. Kat Tam Kepenkli Gozetleme Duvarlari + Payandalar
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, -1.0f, 2.32f, -1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, 1.0f, 2.32f, -1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, -1.0f, 2.32f, 1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, 1.0f, 2.32f, 1.0f, 0f);
-
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, -1.0f, 2.34f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.0f, 2.34f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, -1.0f, 2.34f, 1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, 1.0f, 2.34f, 1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, -1.94f, 2.34f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, -1.94f, 2.34f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.94f, 2.34f, -1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, 1.94f, 2.34f, 1.0f, 270f);
-
-                    em.Emit(ModularBuildPieceKind.DiagonalBrace2m, -1.18f, 2.88f, -1.90f, 0f);
-                    em.Emit(ModularBuildPieceKind.DiagonalBrace2m, 1.18f, 2.88f, -1.90f, 180f);
-
-                    // On ve Arka 45° Ucgen Cati Alinliklari + Iki Yan 45° Cati + Mahya
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, -1.0f, 4.34f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, 1.0f, 4.34f, -1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, -1.0f, 4.34f, 1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, 1.0f, 4.34f, 1.94f, 180f);
-
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, -1.0f, 4.36f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, -1.0f, 4.36f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, 1.0f, 4.36f, -1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, 1.0f, 4.36f, 1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.RoofRidge2m, 0.0f, 6.34f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRidge2m, 0.0f, 6.34f, 1.0f, 90f);
-                    break;
-                }
-
-                case 2: // CarvedMarbleShrine (%100 Kapali Tas Kemer Portalli & 45° GableWall Alinlikli Kadim Tapinak)
-                {
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, -1.0f, 0.0f, -1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, 1.0f, 0.0f, -1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, -1.0f, 0.0f, 1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, 1.0f, 0.0f, 1.0f, 0f, grounded: true);
-
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, -1.0f, 0.32f, -1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, 1.0f, 0.32f, -1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, -1.0f, 0.32f, 1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, 1.0f, 0.32f, 1.0f, 0f);
-
-                    // 4 Tam Kutsal Salon Duvari (cift giris portali + kepenkli pencereler)
-                    em.Emit(ModularBuildPieceKind.PlankDoorway2x2m, -1.0f, 0.32f, -1.92f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankDoorway2x2m, 1.0f, 0.32f, -1.92f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, -1.0f, 0.32f, 1.92f, 180f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.0f, 0.32f, 1.92f, 180f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, -1.92f, 0.32f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, -1.92f, 0.32f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.92f, 0.32f, -1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.92f, 0.32f, 1.0f, 270f);
-
-                    // On ve arka portallarda cati egimi altina (3.32m < 3.48m) temiz oturan tas kemer sutunlari:
-                    // Yan sacak LogBeam2m (X=±1.94m) ile X ekseninde >1.0m ayriktir; icinden ASLA kiris gecmez!
-                    em.Emit(ModularBuildPieceKind.StoneArchPillar3m, -0.84f, 0.32f, -2.02f, 0f);
-                    em.Emit(ModularBuildPieceKind.StoneArchPillar3m, 0.84f, 0.32f, -2.02f, 0f);
-                    em.Emit(ModularBuildPieceKind.StoneArchPillar3m, -0.84f, 0.32f, 2.02f, 0f);
-                    em.Emit(ModularBuildPieceKind.StoneArchPillar3m, 0.84f, 0.32f, 2.02f, 0f);
-
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, -1.94f, 2.28f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, -1.94f, 2.28f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, 1.94f, 2.28f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, 1.94f, 2.28f, 1.0f, 90f);
-
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, -1.0f, 2.32f, -1.92f, 0f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, 1.0f, 2.32f, -1.92f, 180f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, -1.0f, 2.32f, 1.92f, 0f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, 1.0f, 2.32f, 1.92f, 180f);
-
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, -1.0f, 2.34f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, -1.0f, 2.34f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, 1.0f, 2.34f, -1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, 1.0f, 2.34f, 1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.RoofRidge2m, 0.0f, 4.32f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRidge2m, 0.0f, 4.32f, 1.0f, 90f);
-                    break;
-                }
-
-                default: // 3 = Tahkimli Sınır Karakol Evi (%100 Kapali, 0 Kopuk Direk, 0 Ucan Yarim Cati!)
-                {
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, -1.0f, 0.0f, -1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, 1.0f, 0.0f, -1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, -1.0f, 0.0f, 1.0f, 0f, grounded: true);
-                    em.Emit(ModularBuildPieceKind.StoneFoundation2x2m, 1.0f, 0.0f, 1.0f, 0f, grounded: true);
-
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, -1.0f, 0.32f, -1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, 1.0f, 0.32f, -1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, -1.0f, 0.32f, 1.0f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankFloor2x2m, 1.0f, 0.32f, 1.0f, 0f);
-
-                    em.Emit(ModularBuildPieceKind.PlankDoorway2x2m, -1.0f, 0.32f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, 1.0f, 0.32f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, -1.0f, 0.32f, 1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.0f, 0.32f, 1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, -1.94f, 0.32f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, -1.94f, 0.32f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.PlankWall2x2m, 1.94f, 0.32f, -1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.PlankWindow2x2m, 1.94f, 0.32f, 1.0f, 270f);
-
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, -1.94f, 2.28f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, -1.94f, 2.28f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, 1.94f, 2.28f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.LogBeam2m, 1.94f, 2.28f, 1.0f, 90f);
-
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, -1.0f, 2.32f, -1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, 1.0f, 2.32f, -1.94f, 180f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, -1.0f, 2.32f, 1.94f, 0f);
-                    em.Emit(ModularBuildPieceKind.GableWall45Deg2m, 1.0f, 2.32f, 1.94f, 180f);
-
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, -1.0f, 2.34f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, -1.0f, 2.34f, 1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, 1.0f, 2.34f, -1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.RoofRafter45Deg2x2m, 1.0f, 2.34f, 1.0f, 270f);
-                    em.Emit(ModularBuildPieceKind.RoofRidge2m, 0.0f, 4.32f, -1.0f, 90f);
-                    em.Emit(ModularBuildPieceKind.RoofRidge2m, 0.0f, 4.32f, 1.0f, 90f);
-                    break;
-                }
-            }
-
-            Span<ModularPlacedPieceNode> slice = outPieces.Slice(0, em.WriteCount);
-            EvaluateGraphAndTriggerCollapse(slice, worldOrigin, out _);
-            return em.WriteCount;
-        }
 
         public static Quaternion CreateYawQuaternion(float yawDegrees)
         {
@@ -3046,216 +1949,6 @@ namespace Stratocraft.Inventory.Systems
             float deg = MathF.Atan2(fwd.X, fwd.Z) * (180.0f / MathF.PI);
             if (deg < 0.0f) deg += 360.0f;
             return deg;
-        }
-
-        /// <summary>
-        /// <see cref="ModularPlacedPieceNode"/> dugumunu 0-GC ile birlesik <see cref="StructuralNode64"/> graf dugumune donusturur.
-        /// </summary>
-        public static StructuralNode64 ConvertModularPieceToStructuralNode64(
-            in ModularPlacedPieceNode piece,
-            uint overrideNodeId = 0u,
-            MortarType mortar = MortarType.None,
-            bool instantCure = true,
-            uint ownerClanOrPlayerId = 0u)
-        {
-            BuildStructuralMaterialKind effMat = ResolveEffectiveNodeMaterial(in piece);
-            byte materialId = SotfStructuralBuildMechanics.GetMaterialProfile(effMat).VoxelMaterialId;
-            if (materialId == 0) materialId = MaterialIdCatalog.OakWood;
-
-            ArchitecturalSchool school = effMat switch
-            {
-                BuildStructuralMaterialKind.CarvedMarble or
-                BuildStructuralMaterialKind.ReinforcedSteelObsidian => ArchitecturalSchool.MonumentalArchDome,
-                BuildStructuralMaterialKind.RubbleStone or
-                BuildStructuralMaterialKind.CutBasalt => ArchitecturalSchool.StoneMasonry,
-                _ => ArchitecturalSchool.LogCabin
-            };
-
-            StructuralElementRole role = piece.Kind switch
-            {
-                ModularBuildPieceKind.StoneFoundation2x2m => StructuralElementRole.StonePlinthFoundation,
-                ModularBuildPieceKind.LogPillar3m => StructuralElementRole.TimberPost,
-                ModularBuildPieceKind.StoneArchPillar3m => StructuralElementRole.MonolithicColumnShaft,
-                ModularBuildPieceKind.LogBeam2m => StructuralElementRole.TimberMainGirder,
-                ModularBuildPieceKind.PlankFloor2x2m => StructuralElementRole.FloorJoistDeck,
-                ModularBuildPieceKind.PlankDoorway2x2m => StructuralElementRole.DoorFrameOpening,
-                ModularBuildPieceKind.PlankWindow2x2m => StructuralElementRole.WindowFrameOpening,
-                ModularBuildPieceKind.RoofRafter26Deg2x2m or ModularBuildPieceKind.RoofRafter45Deg2x2m => StructuralElementRole.InclinedRoofRafter,
-                ModularBuildPieceKind.RoofRidge2m => StructuralElementRole.RoofRidgeBeam,
-                ModularBuildPieceKind.DiagonalBrace2m => StructuralElementRole.DiagonalWindBrace,
-                ModularBuildPieceKind.GableWall45Deg2m => StructuralElementRole.InfillPanelWattleAdobe,
-                _ => school == ArchitecturalSchool.StoneMasonry
-                    ? StructuralElementRole.AshlarMasonryWall
-                    : StructuralElementRole.NotchedWallLog
-            };
-
-            MortarType resolvedMortar = mortar != MortarType.None
-                ? mortar
-                : (school == ArchitecturalSchool.StoneMasonry && role != StructuralElementRole.StonePlinthFoundation
-                    ? MortarType.Lime
-                    : MortarType.None);
-
-            AnchorType anchor = piece.IsGrounded
-                ? (role == StructuralElementRole.StonePlinthFoundation || school == ArchitecturalSchool.StoneMasonry
-                    ? AnchorType.CompactedGravelOrTrench
-                    : AnchorType.FirmDrySoilOrClay)
-                : AnchorType.NoneFloating;
-
-            StructureThicknessProfile thickness = piece.ThicknessKind switch
-            {
-                BuildSectionThickness.Slender => StructureThicknessProfile.Slender,
-                BuildSectionThickness.HeavyBearing => StructureThicknessProfile.HeavyBearing,
-                _ => StructureThicknessProfile.Standard
-            };
-
-            float yawDeg = ExtractYawDegrees(piece.Rotation);
-            byte yawQuarter = (byte)(((int)MathF.Round(yawDeg / 90f) % 4 + 4) & 0x03);
-            uint id = overrideNodeId != 0u ? overrideNodeId : (uint)Math.Max(1, piece.InstanceId);
-
-            StructuralNode64 node = StructuralNode64.Create(
-                nodeId: id,
-                posX: piece.Position.X,
-                posY: piece.Position.Y,
-                posZ: piece.Position.Z,
-                school: school,
-                role: role,
-                materialId: materialId,
-                anchor: anchor,
-                mortar: resolvedMortar,
-                yawQuarterTurns: yawQuarter,
-                thickness: thickness,
-                ownerClanOrPlayerId: ownerClanOrPlayerId,
-                instantCure: instantCure);
-
-            float maxHp = piece.MaxHealth > 0.01f ? piece.MaxHealth : ComputePieceMaxHealth(piece.Kind, effMat, piece.ThicknessKind);
-            node.Integrity01 = piece.IsBroken ? 0f : Math.Clamp(piece.Health / maxHp, 0f, 1f);
-            node.GeoSupportDist = piece.IsGrounded
-                ? (ushort)0
-                : (piece.IsFalling || piece.IsBroken ? MortarConstants.DetachedGeodesicDistance : (ushort)1);
-            node.CollapseState = piece.IsBroken
-                ? StructureCollapseState.Collapsed
-                : (piece.IsFalling ? StructureCollapseState.DetachedInstantFall : StructureCollapseState.Stable);
-            node.CompletedCourses = SotfStructuralBuildMechanics.GetEffectiveCompletedCourses(in piece);
-            node.Chinking = school == ArchitecturalSchool.LogCabin || school == ArchitecturalSchool.TimberFrame
-                ? ChinkingFlags.ClayDaubed | ChinkingFlags.WeatherSealed
-                : ChinkingFlags.LimePlastered | ChinkingFlags.WeatherSealed;
-            return node;
-        }
-
-        /// <summary>
-        /// <see cref="StructuralNode64"/> dugumunu moduler yerlestirme eslenigine donusturur (0-GC).
-        /// </summary>
-        public static ModularPlacedPieceNode ConvertStructuralNode64ToModularPiece(
-            in StructuralNode64 node,
-            int chunkOwnerKey = 0)
-        {
-            ModularBuildPieceKind kind = node.Role switch
-            {
-                StructuralElementRole.StonePlinthFoundation or StructuralElementRole.TrenchRubbleFooting => ModularBuildPieceKind.StoneFoundation2x2m,
-                StructuralElementRole.TimberPost => ModularBuildPieceKind.LogPillar3m,
-                StructuralElementRole.MonolithicColumnShaft => ModularBuildPieceKind.StoneArchPillar3m,
-                StructuralElementRole.TimberMainGirder => ModularBuildPieceKind.LogBeam2m,
-                StructuralElementRole.FloorJoistDeck => ModularBuildPieceKind.PlankFloor2x2m,
-                StructuralElementRole.DoorFrameOpening => ModularBuildPieceKind.PlankDoorway2x2m,
-                StructuralElementRole.WindowFrameOpening => ModularBuildPieceKind.PlankWindow2x2m,
-                StructuralElementRole.InclinedRoofRafter or StructuralElementRole.RoofCoveringCourse => ModularBuildPieceKind.RoofRafter45Deg2x2m,
-                StructuralElementRole.RoofRidgeBeam => ModularBuildPieceKind.RoofRidge2m,
-                StructuralElementRole.DiagonalWindBrace => ModularBuildPieceKind.DiagonalBrace2m,
-                _ => ModularBuildPieceKind.PlankWall2x2m
-            };
-
-            BuildStructuralMaterialKind mat = node.School == ArchitecturalSchool.MonumentalArchDome
-                ? BuildStructuralMaterialKind.CarvedMarble
-                : (node.School == ArchitecturalSchool.StoneMasonry
-                    ? BuildStructuralMaterialKind.RubbleStone
-                    : BuildStructuralMaterialKind.PineTimber);
-
-            BuildSectionThickness thick = (StructureThicknessProfile)node.ThicknessProfile switch
-            {
-                StructureThicknessProfile.Slender => BuildSectionThickness.Slender,
-                StructureThicknessProfile.HeavyBearing => BuildSectionThickness.HeavyBearing,
-                _ => BuildSectionThickness.Standard
-            };
-
-            bool isCollapsedOrDetached = node.CollapseState == StructureCollapseState.Collapsed ||
-                                         node.CollapseState == StructureCollapseState.DetachedInstantFall;
-            float maxHp = GetPieceDefaultMaxHealth(kind);
-            return new ModularPlacedPieceNode
-            {
-                InstanceId = (int)node.NodeId,
-                Kind = kind,
-                MaterialKind = mat,
-                ThicknessKind = thick,
-                ExplicitMaterialAssigned = true,
-                CompletedCourses = node.CompletedCourses == 0 ? (byte)1 : node.CompletedCourses,
-                RequiredCourses = 1,
-                Position = new Vector3(node.PosX, node.PosY, node.PosZ),
-                Rotation = CreateYawQuaternion((node.YawQuarterTurns & 3) * 90f),
-                GroundFloorY = node.PosY,
-                Health = maxHp * Math.Clamp(node.Integrity01, 0f, 1f),
-                MaxHealth = maxHp,
-                Stability01 = isCollapsedOrDetached ? 0f : Math.Clamp(1.0f - node.StressRatio * 0.5f, 0.15f, 1.0f),
-                StabilityBand = isCollapsedOrDetached ? ValheimStabilityBand.Red : ValheimStabilityBand.Green,
-                IsGrounded = node.Anchor != AnchorType.NoneFloating || node.GeoSupportDist == 0,
-                IsFalling = node.CollapseState == StructureCollapseState.DetachedInstantFall,
-                IsBroken = node.CollapseState == StructureCollapseState.Collapsed,
-                ChunkOwnerKey = chunkOwnerKey
-            };
-        }
-
-        /// <summary>
-        /// Aktif <see cref="ModularPlacedPieceNode"/> dugumlerini komsu baglantilariyla birlikte
-        /// <see cref="UnifiedStructureGraphSolver"/> icine esitler (0-GC).
-        /// </summary>
-        public static int SyncModularNodesToUnifiedSolver(
-            ReadOnlySpan<ModularPlacedPieceNode> pieces,
-            UnifiedStructureGraphSolver solver,
-            uint nodeIdBaseOffset = 2000000u,
-            float connectRadiusMeters = 2.65f,
-            MortarType defaultMasonryMortar = MortarType.Lime,
-            bool instantCure = true)
-        {
-            if (solver == null || pieces.IsEmpty) return 0;
-
-            float maxDistSq = connectRadiusMeters * connectRadiusMeters;
-            int synced = 0;
-
-            for (int i = 0; i < pieces.Length; i++)
-            {
-                ref readonly ModularPlacedPieceNode p = ref pieces[i];
-                if (p.IsBroken || p.InstanceId <= 0) continue;
-
-                uint nid = nodeIdBaseOffset + (uint)p.InstanceId;
-                StructuralNode64 node = ConvertModularPieceToStructuralNode64(
-                    in p,
-                    overrideNodeId: nid,
-                    mortar: defaultMasonryMortar,
-                    instantCure: instantCure);
-                solver.AddOrUpdateNode(in node);
-                synced++;
-
-                for (int j = 0; j < i; j++)
-                {
-                    ref readonly ModularPlacedPieceNode other = ref pieces[j];
-                    if (other.IsBroken || other.InstanceId <= 0) continue;
-
-                    float dx = p.Position.X - other.Position.X;
-                    float dy = p.Position.Y - other.Position.Y;
-                    float dz = p.Position.Z - other.Position.Z;
-                    float distSq = dx * dx + dy * dy + dz * dz;
-                    if (distSq > maxDistSq || distSq < 0.01f) continue;
-
-                    JointConnectionKind jKind = node.School == ArchitecturalSchool.StoneMasonry
-                        ? (defaultMasonryMortar == MortarType.None ? JointConnectionKind.DryStoneInterlock : JointConnectionKind.LimeMortar)
-                        : (node.School == ArchitecturalSchool.TimberFrame ? JointConnectionKind.MortiseTenonPeg : JointConnectionKind.SaddleNotch);
-
-                    uint otherNid = nodeIdBaseOffset + (uint)other.InstanceId;
-                    float cure01 = instantCure || node.Mortar == MortarType.None ? 1.0f : node.CureRatio01;
-                    solver.ConnectNodes(nid, otherNid, jKind, cureRatio01: cure01);
-                }
-            }
-
-            return synced;
         }
     }
 }

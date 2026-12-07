@@ -2,6 +2,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Modding;
 
 namespace Stratocraft.Physics.RigidTimber
 {
@@ -32,11 +33,15 @@ namespace Stratocraft.Physics.RigidTimber
     public readonly struct TimberInteriorRecipe
     {
         public readonly TimberInteriorCraftKind Kind;
+        public readonly ModContentId ProductContentId;
+        public readonly ModContentId RecipeContentId;
         public readonly string DisplayName;
         public readonly int RequiredOakLogs;
         public readonly int RequiredPlanks;
         public readonly int RequiredSticks;
         public readonly int RequiredFiber;
+        public readonly int RequiredFasteners;
+        public readonly bool RequiresHammerOrAxe;
         public readonly int RequiredAxeStrikes;
 
         public TimberInteriorRecipe(
@@ -46,14 +51,26 @@ namespace Stratocraft.Physics.RigidTimber
             int planks,
             int sticks,
             int fiber,
-            int strikes)
+            int strikes,
+            int fasteners = 0,
+            bool requiresHammerOrAxe = true,
+            string canonicalProductPath = "",
+            string canonicalRecipePath = "")
         {
             Kind = kind;
+            ProductContentId = string.IsNullOrEmpty(canonicalProductPath)
+                ? default
+                : ModContentId.Create(ModContentId.DefaultNamespace, canonicalProductPath);
+            RecipeContentId = string.IsNullOrEmpty(canonicalRecipePath)
+                ? default
+                : ModContentId.Create(ModContentId.DefaultNamespace, canonicalRecipePath);
             DisplayName = displayName;
             RequiredOakLogs = oakLogs;
             RequiredPlanks = planks;
             RequiredSticks = sticks;
             RequiredFiber = fiber;
+            RequiredFasteners = fasteners;
+            RequiresHammerOrAxe = requiresHammerOrAxe;
             RequiredAxeStrikes = strikes;
         }
     }
@@ -95,27 +112,60 @@ namespace Stratocraft.Physics.RigidTimber
     {
         public static readonly TimberInteriorRecipe[] SawhorseRecipes =
         {
-            new(TimberInteriorCraftKind.WoodPlanks4,       "Kalas Biç/Yar (İlkel:2 | Testere:4 | Hızar:6)", oakLogs: 1, planks: 0, sticks: 0, fiber: 0, strikes: 2),
-            new(TimberInteriorCraftKind.HingedWoodDoor,    "Menteşeli Ahşap Kapı",        oakLogs: 0, planks: 4, sticks: 2, fiber: 2, strikes: 2),
-            new(TimberInteriorCraftKind.WindowShutter,     "Ahşap Pencere Kepengi",       oakLogs: 0, planks: 2, sticks: 1, fiber: 1, strikes: 1),
-            new(TimberInteriorCraftKind.BedFrame,          "Ahşap Yatak (SpawnPoint)",    oakLogs: 0, planks: 4, sticks: 2, fiber: 4, strikes: 2),
-            new(TimberInteriorCraftKind.StorageChest,      "Ahşap Sandık (16 Yuva)",      oakLogs: 0, planks: 6, sticks: 0, fiber: 2, strikes: 2),
-            new(TimberInteriorCraftKind.TableAndBench,     "Ahşap Masa & Bank",           oakLogs: 1, planks: 3, sticks: 2, fiber: 0, strikes: 2),
-            new(TimberInteriorCraftKind.WallTorchSconce,   "Duvar Meşale Askısı",         oakLogs: 0, planks: 0, sticks: 3, fiber: 1, strikes: 1),
-            new(TimberInteriorCraftKind.WeaponRack,        "Duvar Alet / Silah Rafı",     oakLogs: 0, planks: 2, sticks: 2, fiber: 0, strikes: 1),
-            new(TimberInteriorCraftKind.WoodenPulleyWheel, "Ahşap Makara Çarkı (Vinç)",   oakLogs: 1, planks: 0, sticks: 2, fiber: 2, strikes: 2),
-            new(TimberInteriorCraftKind.StairFlightKit,    "Kat Merdiveni Kiti (13 Basamak)", oakLogs: 0, planks: 6, sticks: 2, fiber: 2, strikes: 2),
-            new(TimberInteriorCraftKind.MortarMixingTrough,"Ahşap Harç Teknesi (Kil Sıva)", oakLogs: 1, planks: 3, sticks: 2, fiber: 1, strikes: 2),
-            new(TimberInteriorCraftKind.FirewoodDryingRack,"Şömine Yanı Odun Kurutma Rafı", oakLogs: 0, planks: 2, sticks: 4, fiber: 1, strikes: 1),
-            new(TimberInteriorCraftKind.HearthPotAndDryingPole,"Ocak Kazanı & Kurutma Sırığı", oakLogs: 0, planks: 0, sticks: 3, fiber: 2, strikes: 1),
-            new(TimberInteriorCraftKind.RainWaterBarrel,   "Çemberli Yağmur Suyu Fıçısı",  oakLogs: 0, planks: 5, sticks: 2, fiber: 2, strikes: 2),
-            new(TimberInteriorCraftKind.PantryShelfAndJars,"Kiler Rafı & Toprak Küpler",   oakLogs: 0, planks: 3, sticks: 2, fiber: 1, strikes: 1),
-            new(TimberInteriorCraftKind.WovenRugAndHideMat,"Hasır / Post Zemin Halısı",    oakLogs: 0, planks: 0, sticks: 0, fiber: 6, strikes: 1),
-            new(TimberInteriorCraftKind.RootCellarTrapdoor,"Zemin Altı Kiler Kapağı",      oakLogs: 0, planks: 4, sticks: 2, fiber: 2, strikes: 2),
-            new(TimberInteriorCraftKind.OilTallowLamp,     "Dumansız İç Mekan Yağ Kandili",oakLogs: 0, planks: 0, sticks: 1, fiber: 2, strikes: 1),
-            new(TimberInteriorCraftKind.StairRailingSegment,"Merdiven & Galeri Korkuluğu", oakLogs: 0, planks: 2, sticks: 4, fiber: 0, strikes: 1),
-            new(TimberInteriorCraftKind.MechanicalSawmill, "Yel Değirmenli Mekanik Hızar", oakLogs: 2, planks: 6, sticks: 4, fiber: 4, strikes: 3)
+            new(TimberInteriorCraftKind.WoodPlanks4,          "Kalas Biç/Yar (İlkel:2 | Testere:4 | Hızar:6)", oakLogs: 1, planks: 0, sticks: 0, fiber: 0, strikes: 2, fasteners: 0, requiresHammerOrAxe: true,  canonicalProductPath: "wood_plank",                          canonicalRecipePath: "recipe_wood_plank_from_oak_log"),
+            new(TimberInteriorCraftKind.HingedWoodDoor,       "Menteşeli Ahşap Kapı",                         oakLogs: 0, planks: 4, sticks: 2, fiber: 2, strikes: 2, fasteners: 4, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_hinged_wood_door",            canonicalRecipePath: "recipe_fixture_hinged_wood_door"),
+            new(TimberInteriorCraftKind.WindowShutter,        "Ahşap Pencere Kepengi",                        oakLogs: 0, planks: 2, sticks: 1, fiber: 1, strikes: 1, fasteners: 2, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_window_shutter",              canonicalRecipePath: "recipe_fixture_window_shutter"),
+            new(TimberInteriorCraftKind.BedFrame,             "Ahşap Yatak (SpawnPoint)",                     oakLogs: 0, planks: 4, sticks: 2, fiber: 4, strikes: 2, fasteners: 4, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_bed_frame",                   canonicalRecipePath: "recipe_fixture_bed_frame"),
+            new(TimberInteriorCraftKind.StorageChest,         "Ahşap Sandık (16 Yuva)",                       oakLogs: 0, planks: 6, sticks: 0, fiber: 2, strikes: 2, fasteners: 6, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_storage_chest",               canonicalRecipePath: "recipe_fixture_storage_chest"),
+            new(TimberInteriorCraftKind.TableAndBench,        "Ahşap Masa & Bank",                            oakLogs: 1, planks: 3, sticks: 2, fiber: 0, strikes: 2, fasteners: 4, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_table_and_bench",             canonicalRecipePath: "recipe_fixture_table_and_bench"),
+            new(TimberInteriorCraftKind.WallTorchSconce,      "Duvar Meşale Askısı",                          oakLogs: 0, planks: 0, sticks: 3, fiber: 1, strikes: 1, fasteners: 1, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_wall_torch_sconce",           canonicalRecipePath: "recipe_fixture_wall_torch_sconce"),
+            new(TimberInteriorCraftKind.WeaponRack,           "Duvar Alet / Silah Rafı",                      oakLogs: 0, planks: 2, sticks: 2, fiber: 0, strikes: 1, fasteners: 2, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_weapon_rack",                 canonicalRecipePath: "recipe_fixture_weapon_rack"),
+            new(TimberInteriorCraftKind.WoodenPulleyWheel,    "Ahşap Makara Çarkı (Vinç)",                    oakLogs: 1, planks: 0, sticks: 2, fiber: 2, strikes: 2, fasteners: 2, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_wooden_pulley_wheel",         canonicalRecipePath: "recipe_fixture_wooden_pulley_wheel"),
+            new(TimberInteriorCraftKind.StairFlightKit,       "Kat Merdiveni Kiti (13 Basamak)",              oakLogs: 0, planks: 6, sticks: 2, fiber: 2, strikes: 2, fasteners: 8, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_stair_flight_kit",            canonicalRecipePath: "recipe_fixture_stair_flight_kit"),
+            new(TimberInteriorCraftKind.MortarMixingTrough,   "Ahşap Harç Teknesi (Kil Sıva)",                oakLogs: 1, planks: 3, sticks: 2, fiber: 1, strikes: 2, fasteners: 4, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_mortar_mixing_trough",        canonicalRecipePath: "recipe_fixture_mortar_mixing_trough"),
+            new(TimberInteriorCraftKind.FirewoodDryingRack,   "Şömine Yanı Odun Kurutma Rafı",                oakLogs: 0, planks: 2, sticks: 4, fiber: 1, strikes: 1, fasteners: 2, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_firewood_drying_rack",        canonicalRecipePath: "recipe_fixture_firewood_drying_rack"),
+            new(TimberInteriorCraftKind.HearthPotAndDryingPole,"Ocak Kazanı & Kurutma Sırığı",                oakLogs: 0, planks: 0, sticks: 3, fiber: 2, strikes: 1, fasteners: 2, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_hearth_pot_and_drying_pole",  canonicalRecipePath: "recipe_fixture_hearth_pot_and_drying_pole"),
+            new(TimberInteriorCraftKind.RainWaterBarrel,      "Çemberli Yağmur Suyu Fıçısı",                  oakLogs: 0, planks: 5, sticks: 2, fiber: 2, strikes: 2, fasteners: 4, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_rain_water_barrel",           canonicalRecipePath: "recipe_fixture_rain_water_barrel"),
+            new(TimberInteriorCraftKind.PantryShelfAndJars,   "Kiler Rafı & Toprak Küpler",                   oakLogs: 0, planks: 3, sticks: 2, fiber: 1, strikes: 1, fasteners: 4, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_pantry_shelf_and_jars",       canonicalRecipePath: "recipe_fixture_pantry_shelf_and_jars"),
+            new(TimberInteriorCraftKind.WovenRugAndHideMat,   "Hasır / Post Zemin Halısı",                    oakLogs: 0, planks: 0, sticks: 0, fiber: 6, strikes: 1, fasteners: 0, requiresHammerOrAxe: false, canonicalProductPath: "fixture_woven_rug_and_hide_mat",      canonicalRecipePath: "recipe_fixture_woven_rug_and_hide_mat"),
+            new(TimberInteriorCraftKind.RootCellarTrapdoor,   "Zemin Altı Kiler Kapağı",                      oakLogs: 0, planks: 4, sticks: 2, fiber: 2, strikes: 2, fasteners: 4, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_root_cellar_trapdoor",        canonicalRecipePath: "recipe_fixture_root_cellar_trapdoor"),
+            new(TimberInteriorCraftKind.OilTallowLamp,        "Dumansız İç Mekan Yağ Kandili",                oakLogs: 0, planks: 0, sticks: 1, fiber: 2, strikes: 1, fasteners: 0, requiresHammerOrAxe: false, canonicalProductPath: "fixture_oil_tallow_lamp",             canonicalRecipePath: "recipe_fixture_oil_tallow_lamp"),
+            new(TimberInteriorCraftKind.StairRailingSegment,  "Merdiven & Galeri Korkuluğu",                  oakLogs: 0, planks: 2, sticks: 4, fiber: 0, strikes: 1, fasteners: 4, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_stair_railing_segment",       canonicalRecipePath: "recipe_fixture_stair_railing_segment"),
+            new(TimberInteriorCraftKind.MechanicalSawmill,    "Yel Değirmenli Mekanik Hızar",                 oakLogs: 2, planks: 6, sticks: 4, fiber: 4, strikes: 3, fasteners: 8, requiresHammerOrAxe: true,  canonicalProductPath: "fixture_mechanical_sawmill",          canonicalRecipePath: "recipe_fixture_mechanical_sawmill")
         };
+
+        /// <summary>
+        /// Magic SubId (1..16) yerine kanonik ModRegistry PhysicalProductCard kaydini 0-GC cozer.
+        /// </summary>
+        public static bool TryGetFixtureProductRecord(
+            TimberInteriorCraftKind kind,
+            out CompiledProductRecord product,
+            ModRegistry? registry = null)
+        {
+            int idx = (int)kind;
+            if ((uint)idx >= (uint)SawhorseRecipes.Length)
+            {
+                product = default;
+                return false;
+            }
+            ModContentId cid = SawhorseRecipes[idx].ProductContentId;
+            return (registry ?? ModRegistry.Shared).TryGetByContentId(cid, out product);
+        }
+
+        public static bool TryGetFixtureModRecipe(
+            TimberInteriorCraftKind kind,
+            out CompiledRecipeRecord recipe,
+            ModRegistry? registry = null)
+        {
+            int idx = (int)kind;
+            if ((uint)idx >= (uint)SawhorseRecipes.Length)
+            {
+                recipe = default;
+                return false;
+            }
+            ModContentId rid = SawhorseRecipes[idx].RecipeContentId;
+            return (registry ?? ModRegistry.Shared).TryGetRecipeByContentId(rid, out recipe);
+        }
 
         /// <summary>
         /// DOK1 AK-05 & DOK5 Bolum 3.4:

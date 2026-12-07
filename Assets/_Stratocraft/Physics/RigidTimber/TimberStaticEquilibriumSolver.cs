@@ -2,9 +2,21 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using Stratocraft.Core.Structures;
 
 namespace Stratocraft.Physics.RigidTimber
 {
+    /// <summary>
+    /// Tas/Kagir aciklik, kemer kilit tasi ve islak harc kurali dogrulama nedeni.
+    /// </summary>
+    public enum MasonrySpanRuleOutcome : byte
+    {
+        Valid = 0,
+        SpanExceedsFlatLimitRequiresLintelOrArch = 1,
+        ArchVoussoirRequiresCenteringOrKeystone = 2,
+        WetMortarStackOverload = 3,
+        UncuredConcreteOrEarthRequiresFormwork = 4
+    }
     /// <summary>
     /// KM-5 / DOK4 Bolum 2, 3 &amp; 4: Olay-Tabanli Statik Denge, Kiris Sehimi ve Cati Disa Itmesi Cozucusu (0 B GC).
     /// - Uyuyan yapi: 0.00 ms/kare.
@@ -41,6 +53,239 @@ namespace Stratocraft.Physics.RigidTimber
         {
             double tanTheta = Math.Max(0.25, Math.Tan(Math.Clamp(roofPitchRad, 0.25f, 1.30f)));
             return roofWeightN / (2.0 * tanTheta);
+        }
+
+        /// <summary>
+        /// Kagir / tas / tugla aciklik (> 2.50m lento veya kemer zorunlulugu), kemer tasi (voussoir) kalip + kilit tasi
+        /// ve islak harc (>= 3 sira veya taze beton/sikistirilmamis toprak kalip) kuralini tekil fizik cozucusunde dogrular (0 B GC).
+        /// </summary>
+        public const float MaxUnreinforcedFlatMasonrySpanMeters = 2.50f;
+
+        public static MasonrySpanRuleOutcome EvaluateMasonrySpanAndArchRule(
+            StructuralElementRole role,
+            byte materialId,
+            MortarType mortar,
+            float cureRatio01,
+            bool isGrounded,
+            float clearSpanMeters,
+            bool hasLintelOrArchSupport,
+            bool hasCenteringOrFormwork,
+            bool hasKeystoneLocked,
+            int stackedUncuredCourses = 1,
+            bool isCompactedOrTamped = false)
+        {
+            if (role == StructuralElementRole.ArchVoussoir &&
+                !isGrounded &&
+                !hasCenteringOrFormwork &&
+                !hasKeystoneLocked)
+            {
+                return MasonrySpanRuleOutcome.ArchVoussoirRequiresCenteringOrKeystone;
+            }
+
+            if (role == StructuralElementRole.RammedEarthWall &&
+                !isCompactedOrTamped &&
+                cureRatio01 < 1.0f &&
+                !hasCenteringOrFormwork)
+            {
+                return MasonrySpanRuleOutcome.UncuredConcreteOrEarthRequiresFormwork;
+            }
+
+            if (!isGrounded &&
+                mortar == MortarType.PortlandConcrete &&
+                cureRatio01 < MortarConstants.ConcreteSlabShoringCureThreshold &&
+                !isCompactedOrTamped &&
+                !hasCenteringOrFormwork)
+            {
+                return MasonrySpanRuleOutcome.UncuredConcreteOrEarthRequiresFormwork;
+            }
+
+            if (clearSpanMeters > 0.1f &&
+                !isGrounded &&
+                !hasLintelOrArchSupport &&
+                role is StructuralElementRole.RubbleMasonryCourse
+                    or StructuralElementRole.AshlarMasonryWall
+                    or StructuralElementRole.EnglishBondBrickWall
+                    or StructuralElementRole.RammedEarthWall
+                    or StructuralElementRole.CobCurvedWall
+                    or StructuralElementRole.RawCrystalMassSegment)
+            {
+                StructureMaterialMechanicsProfile prof = StructureMaterialCatalog.GetProfile(materialId);
+                float profLimit = prof.MaxUnreinforcedSpanMeters > 0.1f
+                    ? prof.MaxUnreinforcedSpanMeters
+                    : MaxUnreinforcedFlatMasonrySpanMeters;
+                float maxFlatSpan = mortar == MortarType.None
+                    ? MathF.Min(MaxUnreinforcedFlatMasonrySpanMeters, profLimit * 0.90f)
+                    : MathF.Min(MaxUnreinforcedFlatMasonrySpanMeters, profLimit);
+
+                if (clearSpanMeters > maxFlatSpan)
+                {
+                    return MasonrySpanRuleOutcome.SpanExceedsFlatLimitRequiresLintelOrArch;
+                }
+            }
+
+            if (mortar != MortarType.None &&
+                mortar != MortarType.RammedEarthCompact &&
+                cureRatio01 < MortarConstants.WetCureThreshold &&
+                !isCompactedOrTamped)
+            {
+                if (mortar == MortarType.CobMud && stackedUncuredCourses >= 2)
+                {
+                    return MasonrySpanRuleOutcome.WetMortarStackOverload;
+                }
+                if (stackedUncuredCourses >= 3)
+                {
+                    return MasonrySpanRuleOutcome.WetMortarStackOverload;
+                }
+            }
+
+            return MasonrySpanRuleOutcome.Valid;
+        }
+
+        /// <summary>
+        /// Kemer kalibi (WoodenArchCentering) veya beton dikmesi sokulurken kilit tasi ve harc kur esigi kontrolu.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool CanStripArchOrFormworkSafely(
+            MortarType mortar,
+            float cureRatio01,
+            bool isArchCentering,
+            bool hasKeystoneLocked,
+            bool isSideFormworkOnly = false,
+            bool isTampedEarth = false)
+        {
+            if (isArchCentering && !hasKeystoneLocked)
+            {
+                return false;
+            }
+            return MortarConstants.CanStripFormwork(mortar, cureRatio01, isSideFormworkOnly, isTampedEarth);
+        }
+
+        /// <summary>
+        /// Yagmur yikanmasi, don (-3 °C alti) ve puzolanik/hidrolik su direnci (Horasan &amp; PortlandConcrete) dahil
+        /// tekil harc/beton/toprak kurlenme adimi (0 B GC).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float StepMortarCuring(
+            MortarType mortar,
+            float currentCureRatio01,
+            float deltaTimeSeconds,
+            float rainIntensity01 = 0f,
+            bool isRainSheltered = true,
+            float ambientTempCelsius = 20f,
+            bool isCreativeMode = false)
+        {
+            return StepMortarCuringDetailed(
+                mortar,
+                currentCureRatio01,
+                deltaTimeSeconds,
+                rainIntensity01,
+                isRainSheltered,
+                ambientTempCelsius,
+                isCreativeMode,
+                out _,
+                out _);
+        }
+
+        public static float StepMortarCuringDetailed(
+            MortarType mortar,
+            float currentCureRatio01,
+            float deltaTimeSeconds,
+            float rainIntensity01,
+            bool isRainSheltered,
+            float ambientTempCelsius,
+            bool isCreativeMode,
+            out bool rainWashedDegraded,
+            out bool frostCracked)
+        {
+            rainWashedDegraded = false;
+            frostCracked = false;
+
+            if (mortar == MortarType.None || isCreativeMode)
+            {
+                return 1.0f;
+            }
+
+            float clampedCure = Math.Clamp(currentCureRatio01, 0f, 1f);
+            if (deltaTimeSeconds <= 0f)
+            {
+                return clampedCure;
+            }
+
+            float rain = isRainSheltered ? 0f : Math.Clamp(rainIntensity01, 0f, 1f);
+            float frostThreshold = mortar == MortarType.PortlandConcrete
+                ? MortarConstants.WetCureThreshold
+                : MathF.Max(MortarConstants.WetCureThreshold, MortarConstants.GetLoadBearingCureThreshold(mortar));
+
+            float tempMultiplier = 1.0f;
+            if (ambientTempCelsius < -3.0f && clampedCure < frostThreshold)
+            {
+                frostCracked = mortar != MortarType.Horasan;
+                tempMultiplier = mortar == MortarType.Horasan ? 0.40f : 0.05f;
+            }
+            else if (ambientTempCelsius < 5.0f)
+            {
+                tempMultiplier = Math.Clamp((ambientTempCelsius + 3.0f) / 8.0f, 0.15f, 1.0f);
+            }
+
+            float rainMultiplier = 1.0f;
+            float washoutLoss = 0f;
+            if (rain > 0f)
+            {
+                switch (mortar)
+                {
+                    case MortarType.Clay:
+                        rainMultiplier = Math.Clamp(1.0f - (0.90f * rain), 0.05f, 1.0f);
+                        if (rain >= 0.35f && clampedCure < 0.85f)
+                        {
+                            washoutLoss = 0.0015f * rain * deltaTimeSeconds;
+                            rainWashedDegraded = true;
+                        }
+                        break;
+                    case MortarType.CobMud:
+                        rainMultiplier = Math.Clamp(1.0f - (0.92f * rain), 0.05f, 1.0f);
+                        if (rain >= 0.30f && clampedCure < 0.90f)
+                        {
+                            washoutLoss = 0.0020f * rain * deltaTimeSeconds;
+                            rainWashedDegraded = true;
+                        }
+                        break;
+                    case MortarType.Lime:
+                        if (clampedCure < MortarConstants.WetCureThreshold)
+                        {
+                            rainMultiplier = Math.Clamp(1.0f - (0.82f * rain), 0.10f, 1.0f);
+                            if (rain >= 0.55f)
+                            {
+                                washoutLoss = rain >= 0.70f ? (0.0008f * rain * deltaTimeSeconds) : 0f;
+                                rainWashedDegraded = true;
+                            }
+                        }
+                        else if (clampedCure < 1.0f)
+                        {
+                            rainMultiplier = Math.Clamp(1.0f - (0.35f * rain), 0.50f, 1.0f);
+                        }
+                        break;
+                    case MortarType.RammedEarthCompact:
+                        rainMultiplier = Math.Clamp(1.0f - (0.70f * rain), 0.15f, 1.0f);
+                        if (rain >= 0.65f && clampedCure < 0.50f)
+                        {
+                            washoutLoss = 0.0006f * rain * deltaTimeSeconds;
+                            rainWashedDegraded = true;
+                        }
+                        break;
+                    case MortarType.Horasan:
+                    case MortarType.PortlandConcrete:
+                        rainMultiplier = 1.0f;
+                        break;
+                }
+            }
+
+            float effectiveDt = deltaTimeSeconds * tempMultiplier * rainMultiplier;
+            float stepped = MortarConstants.StepCureRatio(mortar, clampedCure, effectiveDt, isCreativeMode: false);
+            if (washoutLoss > 0f)
+            {
+                stepped = MathF.Max(0f, stepped - washoutLoss);
+            }
+            return Math.Clamp(stepped, 0f, 1f);
         }
 
         public int EvaluateDirtyIsland(
@@ -155,12 +400,18 @@ namespace Stratocraft.Physics.RigidTimber
                 }
                 bool hasRoofTieOrRidge = hasTieBeam || hasSupportedRidgeBeam;
 
-                // 2) Ground-Anchor BFS: Saglam gomulu kok sutunlardan basla
+                // 2) Ground-Anchor BFS: Saglam gomulu kok sutunlardan basla (Plank ve RoofSheathing ASLA Flags |= 2 ile yer ankraji alamaz!)
                 int qHead = 0, qTail = 0;
                 for (int i = 0; i < n; i++)
                 {
                     ref readonly RigidStructurePiece p = ref pieces[i];
                     if (p.IslandId != islandId || p.State != RigidTimberState.StaticAnchored) continue;
+
+                    bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.RoofSheathing;
+                    if (isPlankOrSheathing)
+                    {
+                        continue;
+                    }
 
                     bool isGroundAnchored = (p.Flags & 2) != 0;
                     int soilIdx = FindSoilProfileIndex(soilProfiles, p.PieceId);
@@ -182,12 +433,15 @@ namespace Stratocraft.Physics.RigidTimber
                 while (qHead < qTail)
                 {
                     int curIdx = queue[qHead++];
-                    uint curId = pieces[curIdx].PieceId;
+                    ref readonly RigidStructurePiece curPiece = ref pieces[curIdx];
+                    uint curId = curPiece.PieceId;
+                    bool curIsDeckLeaf = curPiece.Kind == RigidTimberPieceKind.Plank || curPiece.Kind == RigidTimberPieceKind.RoofSheathing;
 
                     for (int b = 0; b < bonds.Length; b++)
                     {
                         ref readonly CornerBond4Interface bond = ref bonds[b];
                         if (bond.IsActive == 0 || bond.IntactCornerCount() == 0) continue;
+                        if (bond.LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
 
                         uint otherId = 0;
                         if (bond.PieceA == curId) otherId = bond.PieceB;
@@ -200,6 +454,12 @@ namespace Stratocraft.Physics.RigidTimber
                             pieces[otherIdx].IslandId == islandId &&
                             pieces[otherIdx].State == RigidTimberState.StaticAnchored)
                         {
+                            // Doseme/cati kaplama kalasi kendisinden ALTTAKI kirisi/mertegi yukaridan asili tutamaz!
+                            if (curIsDeckLeaf && pieces[otherIdx].Position.Y < curPiece.Position.Y - 0.08f)
+                            {
+                                continue;
+                            }
+
                             visited[otherIdx] = 1;
                             queue[qTail++] = otherIdx;
                         }
@@ -345,57 +605,113 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                 }
 
-                // 3.5) Tek ucu desteksiz kalan yatay duvar kutukleri & kirisler (ornegin ucundaki direk sokuldu/kesildi -> havada kalamaz, coker!)
+                // 3.5) Tek ucu desteksiz kalan yatay duvar kutukleri, kirisler, doseme kalaslari & egimli cati kaplamalari
                 for (int i = 0; i < n; i++)
                 {
                     if (visited[i] == 0) continue;
                     ref RigidStructurePiece p = ref pieces[i];
-                    if (p.State != RigidTimberState.StaticAnchored || (p.Flags & 2) != 0) continue;
-                    if (p.Kind != RigidTimberPieceKind.Log &&
+                    if (p.State != RigidTimberState.StaticAnchored) continue;
+
+                    bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.RoofSheathing;
+                    if (!isPlankOrSheathing && (p.Flags & 2) != 0) continue;
+                    if (!isPlankOrSheathing &&
+                        p.Kind != RigidTimberPieceKind.Log &&
                         p.Kind != RigidTimberPieceKind.Beam &&
                         p.Kind != RigidTimberPieceKind.RidgeBeam)
                     {
                         continue;
                     }
-                    if (p.LengthM < 2.0f) continue;
 
-                    Vector3 axisW = Vector3.Transform(Vector3.UnitY, p.Rotation);
-                    if (MathF.Abs(axisW.Y) > 0.35f) continue; // Yalnizca yatay elemanlar
+                    bool isBoxShape = UniversalCollisionAndSupportSolver.IsBoxShape(in p);
+                    float longAxisLenM = isBoxShape
+                        ? MathF.Max(p.HalfExtents.X, p.HalfExtents.Z) * 2.0f
+                        : p.LengthM;
+                    float minTestableLenM = isPlankOrSheathing ? 0.95f : 2.0f;
+                    if (longAxisLenM < minTestableLenM) continue;
 
-                    float minSupportY = float.MaxValue;
-                    float maxSupportY = float.MinValue;
+                    Vector3 localLongAxis = isBoxShape
+                        ? (p.HalfExtents.X >= p.HalfExtents.Z ? Vector3.UnitX : Vector3.UnitZ)
+                        : Vector3.UnitY;
+                    Vector3 axisW = Vector3.Transform(localLongAxis, p.Rotation);
+                    float maxVerticalAxisY = isPlankOrSheathing ? 0.85f : 0.35f;
+                    if (MathF.Abs(axisW.Y) > maxVerticalAxisY) continue;
+
+                    float minSupportProj = float.MaxValue;
+                    float maxSupportProj = float.MinValue;
+                    float minIronNailProj = float.MaxValue;
+                    float maxIronNailProj = float.MinValue;
                     int supportBondCount = 0;
+                    int ironNailSupportCount = 0;
                     uint pid = p.PieceId;
 
                     for (int b = 0; b < bonds.Length; b++)
                     {
-                        if (bonds[b].IsActive == 0) continue;
+                        if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                        if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+
                         int otherIdx = -1;
-                        float localYProj = 0f;
+                        Vector3 localCentroid = Vector3.Zero;
                         if (bonds[b].PieceA == pid)
                         {
                             otherIdx = FindPieceIndex(pieces, bonds[b].PieceB);
-                            localYProj = 0.25f * (bonds[b].LocalA0.Y + bonds[b].LocalA1.Y + bonds[b].LocalA2.Y + bonds[b].LocalA3.Y);
+                            localCentroid = 0.25f * (bonds[b].LocalA0 + bonds[b].LocalA1 + bonds[b].LocalA2 + bonds[b].LocalA3);
                         }
                         else if (bonds[b].PieceB == pid)
                         {
                             otherIdx = FindPieceIndex(pieces, bonds[b].PieceA);
-                            localYProj = 0.25f * (bonds[b].LocalB0.Y + bonds[b].LocalB1.Y + bonds[b].LocalB2.Y + bonds[b].LocalB3.Y);
+                            localCentroid = 0.25f * (bonds[b].LocalB0 + bonds[b].LocalB1 + bonds[b].LocalB2 + bonds[b].LocalB3);
                         }
 
                         if (otherIdx < 0 || pieces[otherIdx].State != RigidTimberState.StaticAnchored) continue;
                         ref readonly RigidStructurePiece other = ref pieces[otherIdx];
-                        if (other.Kind != RigidTimberPieceKind.Post && other.Position.Y > p.Position.Y + 0.25f) continue;
+                        if (isPlankOrSheathing)
+                        {
+                            bool otherIsFrame = other.Kind == RigidTimberPieceKind.Post ||
+                                                other.Kind == RigidTimberPieceKind.Beam ||
+                                                other.Kind == RigidTimberPieceKind.Rafter ||
+                                                other.Kind == RigidTimberPieceKind.TieBeam ||
+                                                other.Kind == RigidTimberPieceKind.RidgeBeam ||
+                                                other.Kind == RigidTimberPieceKind.Log;
+                            if (!otherIsFrame && other.Position.Y > p.Position.Y + 0.04f) continue;
+                        }
+                        else
+                        {
+                            if (other.Kind != RigidTimberPieceKind.Post && other.Position.Y > p.Position.Y + 0.25f) continue;
+                        }
 
-                        if (localYProj < minSupportY) minSupportY = localYProj;
-                        if (localYProj > maxSupportY) maxSupportY = localYProj;
+                        float longProj = Vector3.Dot(localCentroid, localLongAxis);
+                        if (longProj < minSupportProj) minSupportProj = longProj;
+                        if (longProj > maxSupportProj) maxSupportProj = longProj;
                         supportBondCount++;
+
+                        if (bonds[b].Joinery == TimberJoineryKind.IronNailed)
+                        {
+                            if (longProj < minIronNailProj) minIronNailProj = longProj;
+                            if (longProj > maxIronNailProj) maxIronNailProj = longProj;
+                            ironNailSupportCount++;
+                        }
                     }
 
-                    // Tum yuk tasiyan baglantilar kirisin/duvarin yalnizca tek bir yarisinda toplanmissa (> %65 tek uclu konsol) -> bosta kalan uc asagi kirilir!
-                    if (supportBondCount > 0 && (minSupportY > 0.15f * p.LengthM || maxSupportY < -0.15f * p.LengthM))
+                    if (isPlankOrSheathing)
                     {
-                        Vector3 unsupportedDir = minSupportY > 0.15f * p.LengthM ? -axisW : axisW;
+                        bool singleHalfOnly = supportBondCount == 0 ||
+                                              minSupportProj > 0.10f * longAxisLenM ||
+                                              maxSupportProj < -0.10f * longAxisLenM;
+                        bool hasCantileverNailSpan = ironNailSupportCount >= 2 &&
+                                                     (maxIronNailProj - minIronNailProj) >= 0.35f;
+                        if (singleHalfOnly && !hasCantileverNailSpan)
+                        {
+                            Vector3 unsupportedDir = supportBondCount == 0
+                                ? Vector3.Zero
+                                : (minSupportProj > 0.10f * longAxisLenM ? -axisW : axisW);
+                            BreakAllBondsForPiece(bonds, pid);
+                            WakePieceDynamic(ref p, unsupportedDir * 0.45f, currentTick, traceSink);
+                            wokenThisRound++;
+                        }
+                    }
+                    else if (supportBondCount > 0 && (minSupportProj > 0.15f * longAxisLenM || maxSupportProj < -0.15f * longAxisLenM))
+                    {
+                        Vector3 unsupportedDir = minSupportProj > 0.15f * longAxisLenM ? -axisW : axisW;
                         BreakAllBondsForPiece(bonds, pid);
                         WakePieceDynamic(ref p, unsupportedDir * 0.45f, currentTick, traceSink);
                         wokenThisRound++;
@@ -435,15 +751,38 @@ namespace Stratocraft.Physics.RigidTimber
                 for (int b = 0; b < bonds.Length; b++)
                 {
                     ref CornerBond4Interface bond = ref bonds[b];
-                    if (bond.IsActive == 0) continue;
+                    if (bond.IsActive == 0 || bond.IntactCornerCount() == 0) continue;
+                    if (bond.LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
                     int idxA = FindPieceIndex(pieces, bond.PieceA);
                     int idxB = FindPieceIndex(pieces, bond.PieceB);
                     if (idxA < 0 || idxB < 0 || visited[idxA] == 0 || visited[idxB] == 0) continue;
 
+                    bool postRootA = IsGroundAnchoredFoundationPost(in pieces[idxA], soilProfiles);
+                    bool postRootB = IsGroundAnchoredFoundationPost(in pieces[idxB], soilProfiles);
                     float dy = pieces[idxA].Position.Y - pieces[idxB].Position.Y;
-                    int upper = dy >= 0f ? idxA : idxB;
-                    int lower = upper == idxA ? idxB : idxA;
-                    if (MathF.Abs(dy) > 0.12f)
+                    int upper;
+                    int lower;
+                    bool shouldTransferLoad;
+                    if (postRootA && !postRootB)
+                    {
+                        lower = idxA;
+                        upper = idxB;
+                        shouldTransferLoad = true;
+                    }
+                    else if (postRootB && !postRootA)
+                    {
+                        lower = idxB;
+                        upper = idxA;
+                        shouldTransferLoad = true;
+                    }
+                    else
+                    {
+                        upper = dy >= 0f ? idxA : idxB;
+                        lower = upper == idxA ? idxB : idxA;
+                        shouldTransferLoad = MathF.Abs(dy) > 0.12f;
+                    }
+
+                    if (shouldTransferLoad)
                     {
                         accumLoadKg[lower] += accumLoadKg[upper] * 0.55;
                         accumLatN[lower] += accumLatN[upper] * 0.55f;
@@ -537,13 +876,48 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
 
+            // 4.5) Son Dogrulama: StaticAnchored kalan her Plank / RoofSheathing en az bir aktif StaticAnchored
+            //      LoadBearingVerticalOrSeat alt destek hedefine bagli olmalidir; aksi halde aninda DynamicActive uyanir!
+            for (int i = 0; i < n; i++)
+            {
+                ref RigidStructurePiece p = ref pieces[i];
+                if (p.IslandId != islandId || p.State != RigidTimberState.StaticAnchored) continue;
+                if (p.Kind != RigidTimberPieceKind.Plank && p.Kind != RigidTimberPieceKind.RoofSheathing) continue;
+
+                bool hasValidSupportTarget = false;
+                uint pid = p.PieceId;
+                for (int b = 0; b < bonds.Length; b++)
+                {
+                    ref readonly CornerBond4Interface bond = ref bonds[b];
+                    if (bond.IsActive == 0 || bond.IntactCornerCount() == 0) continue;
+                    if (bond.LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+
+                    uint otherId = bond.PieceA == pid ? bond.PieceB : (bond.PieceB == pid ? bond.PieceA : 0u);
+                    if (otherId == 0u) continue;
+                    int otherIdx = FindPieceIndex(pieces, otherId);
+                    if (otherIdx >= 0 && pieces[otherIdx].State == RigidTimberState.StaticAnchored)
+                    {
+                        hasValidSupportTarget = true;
+                        break;
+                    }
+                }
+
+                if (!hasValidSupportTarget)
+                {
+                    BreakAllBondsForPiece(bonds, pid);
+                    WakePieceDynamic(ref p, Vector3.Zero, currentTick, traceSink);
+                    totalWoken++;
+                }
+            }
+
             // 5) RestingUnfastened parcalar asla Ground-Anchor BFS ile zemine baglanmaz;
             //    altlarindaki tasiyici kiris/mertek kirilir veya uyanirsa onlar da DynamicActive uyanir!
             for (int i = 0; i < n; i++)
             {
                 ref RigidStructurePiece p = ref pieces[i];
                 if (p.IslandId != islandId || p.State != RigidTimberState.RestingUnfastened) continue;
-                if ((p.Flags & 2) != 0) continue;
+                bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.RoofSheathing;
+                if (!isPlankOrSheathing && (p.Flags & 2) != 0) continue;
                 if (HasActiveIntactBond(bonds, p.PieceId)) continue;
 
                 UniversalCollisionAndSupportSolver.CollectObbSupportContacts(
@@ -616,7 +990,7 @@ namespace Stratocraft.Physics.RigidTimber
             }
         }
 
-        private static void BreakAllBondsForPiece(Span<CornerBond4Interface> bonds, uint pieceId)
+        public static void BreakAllBondsForPiece(Span<CornerBond4Interface> bonds, uint pieceId)
         {
             for (int i = 0; i < bonds.Length; i++)
             {
@@ -647,6 +1021,19 @@ namespace Stratocraft.Physics.RigidTimber
                 if (pieces[i].PieceId == pieceId) return i;
             }
             return -1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsGroundAnchoredFoundationPost(in RigidStructurePiece p, Span<SoilEmbedProfile> soilProfiles)
+        {
+            if (p.Kind != RigidTimberPieceKind.Post) return false;
+            if ((p.Flags & 2) != 0) return true;
+            int soilIdx = FindSoilProfileIndex(soilProfiles, p.PieceId);
+            if (soilIdx < 0) return false;
+            SoilEmbedDecision dec = soilProfiles[soilIdx].LastDecision;
+            return soilProfiles[soilIdx].EmbedDepthM > 0.08f &&
+                   dec != SoilEmbedDecision.GeotechnicalOverturn &&
+                   dec != SoilEmbedDecision.WoodShaftFracture;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

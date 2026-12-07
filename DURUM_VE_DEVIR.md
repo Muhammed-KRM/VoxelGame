@@ -5,7 +5,7 @@
 > 1. Bu döküman projenin tek ve güncel **Devir Teslim Raporudur**.
 > 2. Yeni sohbete başlar başlamaz `git status -s` ve `git log -5 --oneline --date=iso` komutlarını çalıştırıp reponun bu dökümanla birebir eşleştiğini doğrula.
 > 3. Kullanıcıya uzun uzun bekleterek işlem yapma; önce aşağıdaki **"Bölüm 3: Yarım Kalan / Kullanıcı Tarafından Henüz Test Edilmemiş Noktalar"** ve **"Bölüm 5: Sıradaki İlk İş"** adımlarını oku ve kullanıcıyla kaldığı yerden devam et.
-> 4. Hiçbir dosyada `D:\oyun` gibi mutlak (hardcoded) yol kullanma, daima göreceli yol kullan.
+> 4. Hiçbir dosyada sürücü harfli veya kullanıcı dizinli mutlak (hardcoded) yol kullanma, daima depo köküne göreceli yol kullan.
 
 ---
 
@@ -13,11 +13,11 @@
 
 | Alan | Değer |
 | :--- | :--- |
-| **Devir Numarası** | `#099` (**Devir #099 — `feat/universal-physics-and-mod-core`: Modlanabilir Çekirdek Mimari `Faz M1..M6` Tamamı (`TM01..TM20` — `502` Test / `0` Unity Hatası / Canlı Stüdyo & `0 B` VRAM):** (1) **Faz M2 (Vanilla == İlk Mod & Evrensel Fizik/Soket Köprüsü):** `MassInertiaCalculator` (Paralel Eksen Teoremi ile `CoM` + asal eylemsizlik), `VanillaCoreCardsBootstrap` tüm `66` (`0..65`) `PhysicalItemArchetype` çekirdek kartı + `Primitives` havuzu + `VanillaArchetypeId` 0-GC dizisi, `ModProductPhysicsSimulator` (`GravityScale`, Arşimet kaldırma kuvveti, gözenek ıslanması, `NailOrPinAnchor` soketli duvara çivileme ve 3B SAT); (2) **Faz M3 (`[Shift+F8]`/`[F8]` Stüdyo, `.glb` Color32 Baker & Test Tezgâhı):** `GlbColor32LutQuantizer` (`0` yeni `Texture2D`, `0 B` ek VRAM, `InvariantCulture` GLB JSON), `StudioPrimitiveMeshBuilder` (Yerde == Elde == Çanta tekil `Color32` mesh önbelleği), `InGameModStudioController` + `StudioLivePhysicsTestBench` (`3.27 ms < 15 ms`); (3) **Faz M4 (3B Topoloji & Bloomery):** `TopologicalMultiblockSolver` (sınırlı 3B BFS, sızıntı koordinatı, hacme göre fırın kapasite ölçekleme, `MaxBfsVisitBudget`) ve `MindStructureClusterValidator` içi dolu taş yığını reddi; (4) **Faz M5 (Canlı/Binek & Sandbox Betik/Alan):** `ModularCreatureBlueprint` (`MountSeatRider` soketli binek), `SandboxedScriptHost` (`2048` komut / `150 us` kota, `3` hatada karantina, `System.IO`/`Reflection` güvenlik kapısı), `EffectPhysicsOverrideBridge`; (5) **Faz M6 (Senkron & Tombstone):** `ModPackageAndSyncSystem` SHA-256 Listen-Server el sıkışması ve `ModTombstonePersistence` mod kaldırıldığında yer tutucu koruyup mod geri yüklenince %100 diriltme.) |
-| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-04T15:50:00+03:00` |
+| **Devir Numarası** | `#101` (**Devir #101 — KISMİ DEVİR (`feat/universal-physics-and-mod-core`: Chunk-Baked Statik Ağaç/Kalas + `O(1)` `TimberChunkSpatialIndex` + EditMode Güney Köyü Önizlemesi Eklendi; Kota Kesintisi Nedeniyle 3 XPBD Testi Kaldı):** (1) **Tamamlananlar (`#44`, `#45`, `#48`):** `TimberChunkSpatialIndex.cs` (`16×16 m` `O(1)` uzamsal kova, `0 B` GC `50.100` parça testi PASS), `UniversalWorldSurfaceResolver` uzamsal hızlandırma, `Stage1RigidTimberBridge` **Chunk-Baked Statik <-> Dinamik ("Kum Mantığı")** yaşam döngüsü (`4.330` köy parçası = `0` bireysel `GameObject` / `14` `ChunkStaticTimber_*` mesh, `0.01 ms/tick` uyku durumu) ve `StratocraftStage1SceneBuilder` EditMode Güney Köyü önizlemesi (`09_EditorVillagePreviewRoot`, `14` chunk mesh, `819.680` köşe noktası, `0` hata). (2) **Kota Kesintisiyle Yarım Kalan Son Parça:** `chunk-baker-carbon` işçisi `XpbdRigidTimberSolver.cs` Step 2b hızlandırması + `[F2]` `72` desteksiz parça bağları üzerinde çalışırken üçüncü taraf kota (`429`) nedeniyle durdu. Bu yüzden şu an `.NET 10` testleri `456 / 459` geçmekte, `3` XPBD testi (`T_F08_XpbdSolver_UnfastenedPlankSlidesDown30DegStaticRaftersWithoutTunneling` + `XpbdStep2b_72DynamicPlanksIn4800PieceVillage_Under5MsPerTick_ZeroGc_AndSettlesFast` vb.) kalmaktadır. (3) **Sıradaki İlk İş:** `XpbdRigidTimberSolver.cs` Step 2b + `Stage1RigidTimberBridge.SpawnStagedTwoStoryHouse` eksik bağlarını tamamlayıp `459/459` `.NET 10` + Unity `script_recompile` + canlı PlayMode geçirmek.) |
+| **Son Güncelleme Tarihi (ISO-8601)** | `2026-12-07T17:46:00+03:00` |
 | **Ortam / Donanım** | `Windows 11`, `NVIDIA GeForce RTX 3050 Ti Laptop GPU 4GB`, `16 GB RAM`, Unity 6 `6000.6.7f1` |
-| **Mevcut Çalışma Aşaması** | `feat/universal-physics-and-mod-core Branch — Hibrit Çivileme + Uçtan Tutuş + Modlanabilir Çekirdek Mimari Faz M1..M6 Tamamlandı & Doğrulandı.` |
-| **Aktif Test Durumu** | `.NET 10 Release: 502 Toplam Test (0 Başarısız, 0 Atlanan — 0 Uyarı)` \| `Unity 6 Recompile: 0 Error / 0 Warning` \| `Canlı Unity PlayMode (script_eval): Studio opened=True, rid=68, prods=68, recipes=3, benchPass=True (3.27 ms), sameMeshRef=True, glbTex=0, glbMat=121 (consoleErrors=0, consoleWarnings=0)` \| `4 Dondurulmuş Sıvı Dosyası: 0 diff` |
+| **Mevcut Çalışma Aşaması** | `feat/universal-physics-and-mod-core Branch — Devir #101 Kısmi Devir (Chunk-Baked & SpatialIndex kurulu; 3 XPBD/F2 testi sonraki oturumda düzeltilecek).` |
+| **Aktif Test Durumu** | `.NET 10 Release (TreatWarningsAsErrors): 456/459 Geçti (3 Başarısız — XpbdStep2b & T_F08)` \| `4 Dondurulmuş Sıvı Dosyası: 0 diff` |
 | **Kaplama VRAM Bütçesi** | `3.133 MB / 16.000 MB` (`0` yeni gömülü doku, tüm 3B oyuklu kütük, oluk, zıvana, çatı ve mobilya üçgenleri `SharedVoxelMaterial` LUT üzerinden çizilir, Hedef: `< 16.0 MB`) |
 | **Çalışma Belleği (RAM)** | `< 2.5 GB` (`0 B/kare` kararlı-durum GC Alloc, `0` worldgen `.glb` instance, tekil chunk mesh mimarisi) |
 
@@ -203,7 +203,18 @@
 
 ---
 
-## 2. Tamamlanan İşler Geçmişi (Devir `#096` .. `#042`)
+## 2. Tamamlanan İşler Geçmişi (Devir `#100` .. `#042`)
+
+### 2.0.0000000000000000000e. Devir #100 — TAMAMLANDI (Evrensel Fizik, Modlanabilir Çekirdek `ModRegistry.Shared`, Gerçek Kiriş Taşıyıcılığı, `[F2]` Tekil Kalas Ev & Fiziksel `LOD0` Dünya Yerleşimleri — `454/454 PASS`)
+
+1. **Wave 1A, 1B & Wave 2 — Tekil Yapısal Hakem ve Modüler Çekirdek (`Stratocraft.Core.Modding`):**
+   - Ölü sistemler ve paralel yapı/yerleşim çözücüleri tasfiye edilerek tüm yapısal statik/dinamik fizik `Stage1RigidTimberBridge` + `TimberStaticEquilibriumSolver` hakeminde birleştirildi; `ModRegistry.Shared` üzerinde `93` aktif ürün kartı (`66` vanilya arketipi, `19` mobilya, `5` istasyon, `FloorPlank`/`RoofSheathing` `0.18m / 15°` plan kuralları) devreye alındı.
+2. **Wave 3A & 3B — `WorldItem` Çok Katlı Yüzey Çarpışması, `StructuralBondLoadRole` & Gerçek Zemin Çökmesi:**
+   - `UniversalWorldSurfaceResolver` (`IWorldSupportSurfaceQuery`) ile düşen/fırlatılan eşyalar 1./2. kat kalasları, kirişler, mobilyalar ve `VoxelTerrain` (`NearPhysicsColliderRadius >= 2`) üzerinde durur; alt destek kalası kırıldığında `StructureDirtyGeneration` üzerinden uyanıp alt kata düşer (`97.344m -> 94.827m`).
+   - `Plank` ve `RoofSheathing` parçalarında `Flags |= 2` yer ankrajı yasaklandı; Ground-Anchor BFS yalnızca `LoadBearingVerticalOrSeat` bağları üzerinden yayılır. 2. kat `floorJoist` kirişi kesildiğinde üstündeki `63` zemin kalası anında `DynamicActive` olarak çöker; `OptionalPlankGridPreviewSession` hayalet önizlemede `0` parça harcar (`PreviewZero=True`) ve onayda gerçek kalasları çakar (`Applied=3`).
+3. **Wave 4A & 4B — `[F2]` 10 Aşamalı Tekil Kalas Ev, Bloomery 3B Topoloji & Fiziksel `LOD0` Yerleşimler:**
+   - `[F2]` / `[Shift+F2]` *10 Aşamalı Ev Çarkı* monolitik döşeme/çatılardan arındırılıp `129` kanonik `0.24×0.045×2.20m` zemin kalası, `91` tekil `RoofSheathing` çatı kalası, `9` `0.55×0.18×0.85m` `ThatchBundle`, `5` kiriş/mertek çifti (`<= 1.85m`), `4` korunan cam pencere ve `19` fiziksel mobilya kartıyla yenilendi.
+   - `MindStructureClusterValidator` içine `TopologicalMultiblockSolver` 3B kapalı hacim doğrulaması bağlandı; `UnifiedSettlementStructureSpawner` (`Lod0PhysicalRadiusMeters = 192m`) başlangıçta Güney Köyü'nü (`21` bina, `4.711` fiziksel parça; 1 köy kirişi kesiminde `111` parça çöküş) `V6PhysicalSettlements` sahne önbelleğiyle tam fiziksel üretti (`Wave3And4PhysicsAndModStandardTests` dahil `454/454` `.NET 10` PASS, Unity `0 Error / 0 Warning`, `4` sıvı dosyası `0 diff`).
 
 ### 2.0.0000000000000000000d. Devir #096 (Tek Tip Fiziksel Kalas `0.24×0.045×2.20m`, Uzunlamasına Ahşap Damar Shader, İnce Elde Kalas & Mertek Boşluğu Işın-Düzlem Kilitleme — `466/466 PASS`)
 
@@ -1513,7 +1524,8 @@ Kullanıcının talimatı üzerine `STRATOCRAFT_ EVRENSEL OYUN TASARIM VE MANTIK
 - ✅ **Devir #086 — "Kit-Stamp Voxel Meshing" (`ShapeID 21..62` 3B `.glb` & Çok-Malzemeli Şekillerin Tekil Voksel Chunk Mesh'ine Gömülmesi) + İnsan Ölçekli Ferah Evler (`9×9..11×9m`, `4.0m` Tavan, `2×3m` Geçilebilir 3B Kapılar, `2m` Merdivenler):** Küp görünümü ve dar kapı/oda sorunu tamamen çözüldü (`402/402` `.NET 10` PASS, `6/6` `ctest`, `9/9` `pytest`, `4.141 MB` VRAM, Unity `0 Error / 0 Warning`).
 - ✅ **Devir #087 – #091 — 9-Ekol Şehir LOD Optimizasyonu, Tek-Parça Kütük Fiziği, 3 Katlı Gerçekçi Marangozluk, `[N]` 3B Ev Planlayıcı & Canlı Statik Analizörü, 8 Tuş/Mekanik Çakışması Sıfırlama, Plan Direğine `0.000m` Kilitlenme & Negatif Chunk Zemin Teması (`432/432 PASS`).**
 - ✅ **Devir #092 — Birleşik `[B]` 4-Sekmeli Yapı & Zanaat Merkezi (`[T]`->Sekme 2, `[N]`->Sekme 1), Hold-`[V]` Radyal Kip Çarkı (`✨ Akıllı Otomatik Balta Kipi`), `[M]` Ölçü Çubuğu & Sıfır-Fire Kütük Kesimi, Gün-1 İlkel Barınak Seti (`[I]`), Survival Kit Kilidi (`SawhorseBench` üretimi), Sınırlı Kömür/Bloomery Geometri Doğrulayıcısı, `[R]` 8-Yön Atlamasız Oluk & Tek Tık Parlayan Otomatik Beşik Çatı Rehberi (`437/437 PASS`, Unity 6 `0 Error / 0 Warning`, Canlı PlayMode doğrulandı).**
-- 🚀 **ŞİMDİ SIRADA:** Kullanıcının **Devir #092** canlı PlayTest onayı → ardından **Dalga C (`Anayasa Faz 3 -> Faz 9`)**.
+- ✅ **Devir #093 – #100 — TAMAMLANDI (`feat/universal-physics-and-mod-core`: Özgür Fiziksel İnşa, Tek Tip `0.24×0.045×2.20m` Kalas, `[Shift+F8]` Mod Stüdyosu, `ModRegistry.Shared` 93 Ürün Kartı, `UniversalWorldSurfaceResolver` `WorldItem` Kat/Mobilya Çarpışması, `StructuralBondLoadRole` Kiriş Kesimi Zemin Çökmesi, `[Tab]`/`[V]` Hayalet Sıra Önizleme, `[F2]`/`[Shift+F2]` Tekil Kalas Yaşayan Ev & `UnifiedSettlementStructureSpawner` `192m` Fiziksel `LOD0` Köyler — `454/454` `.NET 10` PASS, Canlı PlayMode `0 Error / 0 Warning`, `4` Sıvı Dosyası `0 diff`).**
+- 🚀 **ŞİMDİ SIRADA:** **Anayasa Faz 3 / Dalga C** (Klanlar `3B Çit BFS`, `KGP`, Klan Kristali HP, 3 Yönlü `IsSiegeable` & 6 Klan Ritüeli -> `Anayasa Faz 4..9`).
 
 ---
 
@@ -1605,10 +1617,11 @@ Kullanıcının talimatı üzerine `STRATOCRAFT_ EVRENSEL OYUN TASARIM VE MANTIK
 
 | Tuş / Eylem | Fonksiyon | Durum |
 | :--- | :--- | :--- |
-| **`[Q]` (Kalas Tutarken) / `LMB Basılı + Tekerlek` / `LMB+[F]` / `LMB>=0.22s+RMB`** | **Hibrit 2-Modlu Kalas Çakma & Uç Tutuşu:** `[Q]` Uç/Orta tutuş arasında geçer; `LMB Basılı + Fare Tekerleği` uçtan uca kaydırır; `LMB+[F]` anında oto-çak (sıfır hava çivisi); `LMB>=0.22s` tutunca kamera kilitlenir, yeşil ön-gösterim noktalarına `RMB` ile tek tek manuel çivi çakılır | ✅ Devir #098 (Aktif) |
-| **`[Shift+F8]` / `[F8]` / `[ESC]`** | **Oyun-İçi Mod Stüdyosu (`InGameModStudioController`):** `[Shift+F8]` stüdyoyu açar/kapatır (imleç serbest); `1..66` arketip kartları, tarif editörü, `Color32` GLB LUT & ilkel geometri oluşturucu, 3B multiblok şablon ve canlı spawn; `[F8]` yalnızca pencereyi gizler/açar | ✅ Devir #099 (Aktif) |
-| **`[ESC]` / `[Q]` / `Sağ Tık` / `[0..9]`** | **Aktif İnşa / Taslak İptali (`CancelActiveBuildPlacement`):** Eldeki kütük/yapı parçası yerleştirme kipini güvenli bırakır; `[Q]` aktif marangozlukta (kalas uç-tutuşu dışında) eşya düşürmeden iptal eder | ✅ Devir #092 (Aktif) |
-| **`[B]` / `[T]` / `[N]` / `[F2]`** | **Birleşik 4-Sekmeli Yapı Merkezi & `[F2]` 10-Aşamalı Ev Çarkı:** `[B]` (`1: Ev Planı [N]` + `🏡 Oto Ev Planı`, `2: İlkel & Şantiye [T]`, `3: Kapı/Mobilya/Ocaklar`, `4: Tarifler`); **`[F2]` basılı tutunca** merkez iptalli `1..10` Aşamalı Ev Kurulum Test Çarkı açılır | ✅ Devir #094 (Aktif) |
+| **`[Q]` (Kalas Tutarken) / `LMB Basılı + Tekerlek` / `LMB+[F]` / `LMB>=0.22s+RMB`** | **Hibrit 2-Modlu Kalas Çakma, Sıralı IK (`PendingFastening`) & Uç Tutuşu:** `[Q]` Uç/Orta tutuş arasında geçer; `LMB Basılı + Fare Tekerleği` uçtan uca kaydırır; `[F]` sıralı IK çekiçlemesinde sol el geçici tutar (erken iptalde eksik çivili kalas düşer); `LMB>=0.22s` kamera kilitli manuel `RMB` çivileme | ✅ Devir #100 (Aktif) |
+| **`[Tab]` / `[V]` (Kalas veya Saz Eldeyken) -> `[Enter]` / `Sol Tık`** | **Opsiyonel Kalas Sıra Hayalet Önizleme (`OptionalPlankGridPreviewSession`):** Elde `TimberPlank`/`ThatchBundle` varken çoklu sıra hayalet önizlemesi açar (`0` parça tüketimi); yalnızca `[Enter]`/`Sol Tık` onayında gerçek kalas+çivi yerleştirir (`[ESC]`/`Sağ Tık` iptal, tekil serbest yerleştirme varsayılandır) | ✅ Devir #100 (Aktif) |
+| **`[Shift+F8]` / `[F8]` / `[ESC]`** | **Oyun-İçi Mod Stüdyosu (`InGameModStudioController`):** `[Shift+F8]` stüdyoyu açar/kapatır (imleç serbest); `93` aktif `ModRegistry.Shared` kartı, tarif editörü, `Color32` GLB LUT & ilkel geometri oluşturucu, 3B multiblok şablon ve canlı spawn; `[F8]` yalnızca pencereyi gizler/açar | ✅ Devir #100 (Aktif) |
+| **`[ESC]` / `[Q]` / `Sağ Tık` / `[0..9]`** | **Aktif İnşa / Taslak İptali (`CancelActiveBuildPlacement`):** Eldeki kütük/yapı parçası veya hayalet önizleme kipini güvenli bırakır; `[Q]` aktif marangozlukta (kalas uç-tutuşu dışında) eşya düşürmeden iptal eder | ✅ Devir #100 (Aktif) |
+| **`[B]` / `[T]` / `[N]` / `[F2]` / `[Shift+F2]`** | **Birleşik 4-Sekmeli Yapı Merkezi & `[F2]` 10-Aşamalı Ev Çarkı:** `[B]` (`1: Ev Planı [N]` + `🏡 Oto Ev Planı` hayalet->`[Enter]` onaylı, `2: İlkel & Şantiye [T]`, `3: Kapı/Mobilya/Ocaklar`, `4: Tarifler`); **`[F2]` basılı tutunca** `1..10` Aşamalı Ev Çarkı (hayalet önizleme -> `[Enter]` onay), **`[Shift+F2]`** hızlı doğrudan test kurulumu | ✅ Devir #100 (Aktif) |
 | **`[V]` (Basılı Tut `>= 0.16 sn` veya Tek Basım)** | **Evrensel 14-Kontekst Radyal Çark & Kip Geçişi:** Balta, Kürek, Çekiç, Kütük, Kristal, Planlayıcı (`🏡 Oto Ev Planı` dahil), Bıçkı (`3` Kategori / `20` Tarif) vb. tüm kiplerde dairesel çark açar | ✅ Devir #094 (Aktif) |
 | **`[M]` / `Orta Tık` / `[Shift+M]`** | **Ölçü Çubuğu (Story Pole):** İki dikili direk veya plan duvarına bakıp net boyu (`SavedCarpentryCutLengthM`) kopyalar, devrik kütükte fire bırakmayan tam `float` kesim sağlar (`[Shift+M]` temizler) | ✅ Devir #092 (Aktif) |
 | **`[R]` / `[J]` / `[K]` (Marangozluk & Taş)** | **`8`-Yön Oluk, Eşleme & Geri Alma:** `[R]` atlamasız `8` sektör (`45°`) hiza oku veya yerdeki taşı yontma; `[J]` karşı direkle tek/çift oluk eşleme; `[K]` birleşik oluk kapatma & parça/kütük geri alma (plan düğümü iadeli) | ✅ Devir #092 (Aktif) |
@@ -1636,18 +1649,20 @@ Kullanıcının talimatı üzerine `STRATOCRAFT_ EVRENSEL OYUN TASARIM VE MANTIK
 ## 5. Sıradaki İlk İş (Yeni Oturum / Diğer Bilgisayar İçin Başlangıç Kılavuzu)
 
 1. **Git ve Devir Teyidi (Zorunlu İlk Adım):**
-   - Yeni oturumda başlar başlamaz `git status -s` ve `git log -5 --oneline --date=iso` çalıştırıp reponun **`Devir #099`** (`feat/universal-physics-and-mod-core` dalı) ile eşleştiğini doğrula (`Devir #097..#099` değişiklikleri `origin/feat/universal-physics-and-mod-core` üzerine işlenmiştir).
-2. **Şimdi Sıradaki İlk İş — Kullanıcı Canlı PlayTest Final Onayı (`Devir #098` + `#099`):**
-   - **`Devir #098` Hibrit Kalas Çakma:** Kalas eldeyken **`[Q]`** ile uç tutuşa geç, `Sol Tık Basılı + Tekerlek` ile kaydır, **`LMB+[F]`** ile oto-çak ve **`LMB >= 0.22 sn + RMB`** ile manuel yeşil noktalara çivi çakmayı test et.
-   - **`Devir #099` Modüler Çekirdek & Stüdyo:** Oyunda **`[Shift+F8]`** ile Mod Stüdyosu penceresini aç, `1..66` arası arketipleri/kartları incele, özel ürün + tarif oluşturup dünyada test et (`ModTombstonePersistence` ile sahnede kalıcılığı gör).
-3. **Faz 3 Öncesi Kalan Opsiyonel 2 Teknik Borç (Kullanıcı İsterse):**
-   - `ChunkSnappedFloatingOriginSystem` (`±4096 m` merkez kaydırma jitter korumasını yeniden aktifleştirme).
-   - Kalan `13 / 21` organik canlı `.glb` modellerinin (`Tools/AutonomousAssetFactory`) tamamlanması.
-4. **Dondurulmuş Sıvı Sistemi (Paket 4B.4 — Dokunulmayacak):**
-   - Paket 4B.4 (`FluidSurfaceSkirtMesher.cs`, `FluidCellularAutomataJob.cs`, `StratocraftFluidSurface.shader`, `FluidSimulationSystem.cs`) kullanıcı kararıyla donduruldu; kullanıcı özellikle istemedikçe bu 4 dosyaya dokunma.
-5. **İnşaat PlayTest Onayı Sonrası Büyük Aşama — Dalga C (`Anayasa Büyük Fazları Faz 3 -> Faz 9`):**
-   - `Devir #083` ve canlı PlayTest onayı alındıktan sonra [`docs/STRATOCRAFT_EKSIKLER_VE_DENETIM_DOKUMANI.md`](docs/STRATOCRAFT_EKSIKLER_VE_DENETIM_DOKUMANI.md) sırasıyla büyük fazlar açılacaktır (`UnifiedStructureGraphSolver` ve `ApplySiegeBreachDamageAt` / `3D BFS` kancaları şimdiden hazırdır):
+   - Yeni oturumda başlar başlamaz `git status -s` ve `git log -5 --oneline --date=iso` çalıştırıp reponun **`Devir #100 — TAMAMLANDI`** (`feat/universal-physics-and-mod-core` dalı, `454/454` `.NET 10` test, Unity `0 Error / 0 Warning`, `4` dondurulmuş sıvı dosyası `0 diff`) ile eşleştiğini doğrula.
+2. **Devir #100 Canlı PlayMode Doğrulanmış Mekanikler & Hızlı Test Rehberi:**
+   - **Kalas Sıra Hayalet Önizleme (`[Tab]` / `[V]` -> `[Enter]`):** Elinize `TimberPlank` veya `ThatchBundle` alın; tekil serbest yerleştirme varsayılandır, `[Tab]` / `[V]` ile sıra önizlemesi açıldığında onaylayana kadar `0` parça harcanır (`PreviewZero=True`), `[Enter]` / `Sol Tık` onayında gerçek `0.24×0.045×2.20m` kalaslar ve çiviler yerleşir (`Applied=3`).
+   - **`[F2]` 10 Aşamalı Ev Çarkı & `[Shift+F2]` Hızlı Test:** `[F2]` basılı tutup Aşama 10 seçin (hayalet önizleme -> `[Enter]` onay veya `[Shift+F2]` doğrudan hızlı test): `0` monolitik döşeme/çatı levhası, `129` kanonik `0.24×0.045×2.20m` zemin kalası (`0` adet `Flags |= 2`), `91` tekil `RoofSheathing` çatı kalası, `9` tekil `0.55×0.18×0.85m` `ThatchBundle` tavan yalıtımı, `4` korunan camlı pencere ve `19` fiziksel `ModRegistry` mobilyası doğrulandı.
+   - **`WorldItem` Yüzey Çarpışması & Kiriş Kesimi Zemin Çökmesi:** 2. katta `[Q]` ile yere bırakılan eşya (`FlintStone` vb.) kalasların ve mobilyaların üstünde durur (`97.344m`), duvarlardan sekerek içinden geçmez; alttaki 2. kat taşıyıcı `floorJoist` kirişini baltayla kestiğinizde üstündeki `63` döşeme kalası gerçekten çöker ve üstündeki eşyalar uyanarak alt kata düşer (`94.827m`).
+   - **`UnifiedSettlementStructureSpawner` Fiziksel `LOD0` Köy Testi (`r <= 192m`):** Başlangıç noktasından Güney Köyü'ne (`X ≈ +8m, Z ≈ -160m`) gidin; `21` köy binası (`4.711` fiziksel `RigidStructurePiece` + gerçek mobilyalar, `V6PhysicalSettlements` temiz arazi önbelleği) doğrudan sahnede hazırdır. Herhangi bir köy evinin ana taşıyıcı kirişini/direğini kestiğinizde oyuncu eviyle birebir aynı fizikle (`111` parça `DynamicActive`) yıkılır.
+3. **Şimdi Sıradaki İlk Büyük Faz — Dalga C (`Anayasa Büyük Fazları Faz 3 -> Faz 9`):**
+   - `feat/universal-physics-and-mod-core` (`Devir #100`) tamamlandığına göre kullanıcı onayıyla [`docs/STRATOCRAFT_EKSIKLER_VE_DENETIM_DOKUMANI.md`](docs/STRATOCRAFT_EKSIKLER_VE_DENETIM_DOKUMANI.md) üzerindeki **Anayasa Faz 3 (Dalga C)** geliştirme aşamasına geçilecektir (`UnifiedStructureTypes.cs`, `Stage1StructuralCollapseBridge.cs` ve `MatterCrystalDecisionA3Policy` kancaları korunmuştur):
      - **Anayasa Faz 3:** Klanlar (`3B Çit BFS` kapalı alan, `KGP`, Klan Kristali HP, 3 yönlü `IsSiegeable`, 6 Klan Ritüeli, Hayalet Hologram)
      - **Anayasa Faz 4:** Menzilli Balistik (Yay / Arbalet / Pilum), 15 Parça Zırh tam entegrasyon, 3 Ölüm Modu, Offline Sleeper
      - **Anayasa Faz 5:** 5 Antik Zindan dünya üretimi bağlantısı, 75 Fiziksel Batarya, 25 Mayın, 6 Tuzak Çekirdeği
      - **Anayasa Faz 6–9:** Kalan 12 Boss & 12 Küresel Felaket, `16×32×4` Örs + Harmonizer + 29 Atölye, Liebig NPK Tarım / Genetik / 2B Simya / GOAP, 5 Aşamalı DFA Kuşatma / Ekonomi / `JSON+MoonSharp Lua` Mod SDK / Listen-Server Co-op.
+4. **Faz 3 Öncesi Kalan Opsiyonel 2 Teknik Borç (Kullanıcı İsterse):**
+   - `ChunkSnappedFloatingOriginSystem` (`±4096 m` merkez kaydırma jitter korumasını yeniden aktifleştirme).
+   - Kalan `13 / 21` organik canlı `.glb` modellerinin (`Tools/AutonomousAssetFactory`) tamamlanması.
+5. **Dondurulmuş Sıvı Sistemi (Paket 4B.4 — Dokunulmayacak):**
+   - Paket 4B.4 (`FluidSurfaceSkirtMesher.cs`, `FluidCellularAutomataJob.cs`, `StratocraftFluidSurface.shader`, `FluidSimulationSystem.cs`) kullanıcı kararıyla donduruldu; kullanıcı özellikle istemedikçe bu 4 dosyaya dokunma.

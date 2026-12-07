@@ -3399,8 +3399,9 @@ namespace Stratocraft.WorldGen.Generators
             // 1) Yerlesim yollarini, meydanlarini, sulamali tarlalarini, kuyu/cesme havuzlarini ve bina teraslarini damgala
             SettlementLayoutSystem.StampSettlementTerrainFeaturesForChunk(chunkX, chunkZ, voxels, fluids);
 
-            // 2) %100 kapali voksel + 4x4x4 mikro-voksel (ShapeID = 63) yerlesim binalarini ve ic mekan mobilyalarini damgala
-            VoxelSettlementArchitectureStamp.StampChunkBuildings(chunkX, chunkZ, voxels, microPools, fluids);
+            // 2) Bina disi yerlesim unsurlarini (dis perde surlar, sokak fenerleri, tarla citleri ve 3B ekinler) damgala;
+            //    binalar artik statik voksel kup olarak basılmaz, UnifiedSettlementStructureSpawner tarafindan fiziksel uretilir!
+            SettlementLayoutSystem.StampSettlementNonBuildingPropsForChunk(chunkX, chunkZ, voxels, fluids);
         }
 
         /// <summary>

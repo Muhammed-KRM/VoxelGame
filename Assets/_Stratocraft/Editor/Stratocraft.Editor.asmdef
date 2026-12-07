@@ -10,7 +10,6 @@
     "Stratocraft.Character",
     "Stratocraft.Inventory",
     "Stratocraft.CreaturesAI",
-    "Stratocraft.UI",
     "Unity.Burst",
     "Unity.Collections",
     "Unity.Mathematics",

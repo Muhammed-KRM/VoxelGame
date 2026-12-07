@@ -10,7 +10,6 @@ using Stratocraft.CreaturesAI.CreaturesAndBosses;
 using Stratocraft.CreaturesAI.HybridLod;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Systems;
-using Stratocraft.UI;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
 
@@ -239,12 +238,6 @@ namespace Stratocraft.Tests.PlayMode
             float dryDrop = 37.0f - dryVitals.CoreBodyTempCelsius;
             float wetDrop = 37.0f - wetVitals.CoreBodyTempCelsius;
             Assert.That(wetDrop, Is.GreaterThan(dryDrop * 2.5f), "Islak karakter sogukta kuru karaktere gore ~3x daha hizli isi kaybetmelidir.");
-
-            var hud = new HudAndCrosshairController();
-            var calmVitals = CharacterVitalsComponent.CreateDefault();
-            var calmMove = CharacterMovementState.CreateDefault();
-            Assert.That(hud.BuildHudSnapshot(in calmVitals, in calmMove, HolsterSlotIndex.None, deltaTime: 2.0f).HudOpacity01, Is.EqualTo(1.0f).Within(0.01f));
-            Assert.That(hud.BuildHudSnapshot(in calmVitals, in calmMove, HolsterSlotIndex.None, deltaTime: 2.0f).HudOpacity01, Is.LessThan(0.1f), "3.0s tam dolu sakinlikten sonra HUD gizlenmelidir.");
         }
     }
 }

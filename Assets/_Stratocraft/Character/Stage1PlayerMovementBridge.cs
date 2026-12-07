@@ -643,60 +643,7 @@ namespace Stratocraft.Character
                 movedAny = true;
             }
 
-            if (SpatialHashedStructureCollisionSolver.Shared.UnifiedNodeCount > 0 &&
-                SpatialHashedStructureCollisionSolver.Shared.ResolveHorizontalDepenetrationFromStructures(
-                    ref posX, posY, ref posZ, capsuleHeightMeters, r, 1.08f))
-            {
-                movedAny = true;
-            }
-
             return movedAny;
-        }
-
-        /// <summary>
-        /// PT-05: Voksel + 3B Moduler Yapi parcalari icin birlesik saf C# yatay kapsul depenetrasyonu (0 B GC).
-        /// </summary>
-        public static bool ResolveHorizontalSolidCapsuleDepenetrationPure(
-            Dictionary<(int cx, int cz), uint[]> worldChunks,
-            ReadOnlySpan<ModularPlacedPieceNode> modularPieces,
-            ref float posX,
-            float posY,
-            ref float posZ,
-            float capsuleHeightMeters = 1.8f,
-            float capsuleRadiusMeters = 0.34f)
-        {
-            bool movedVoxel = ResolveHorizontalSolidCapsuleDepenetrationPure(
-                worldChunks, ref posX, posY, ref posZ, capsuleHeightMeters, capsuleRadiusMeters);
-            bool movedModular = modularPieces.Length > 0 &&
-                ModularStructureCollisionSolver.ResolveHorizontalCapsuleDepenetration(
-                    modularPieces, ref posX, posY, ref posZ, capsuleHeightMeters, capsuleRadiusMeters, 1.08f);
-            return movedVoxel || movedModular;
-        }
-
-        /// <summary>
-        /// PT-05: Voksel + 3B Moduler Yapi tabanlari icin birlesik kirilmaz kati taban kilidi (0 B GC).
-        /// </summary>
-        public static float ComputeUnbreakableSolidFloorStopY(
-            Dictionary<(int cx, int cz), uint[]> worldChunks,
-            ReadOnlySpan<ModularPlacedPieceNode> modularPieces,
-            float posX,
-            float posZ,
-            float prevFeetY,
-            float candidateFeetY,
-            float footRadiusMeters = 0.20f)
-        {
-            float stopY = ComputeUnbreakableSolidFloorStopY(
-                worldChunks, posX, posZ, prevFeetY, candidateFeetY, footRadiusMeters);
-            if (modularPieces.Length > 0 && candidateFeetY <= prevFeetY + 0.001f)
-            {
-                float modTopY = ModularStructureCollisionSolver.SampleSupportGroundY(
-                    modularPieces, posX, posZ, prevFeetY, maxStepUpMeters: 0.32f, footRadiusMeters: MathF.Max(0.20f, footRadiusMeters));
-                if (modTopY > -20f && prevFeetY >= modTopY - 0.32f && modTopY > stopY)
-                {
-                    stopY = modTopY;
-                }
-            }
-            return stopY;
         }
 
         /// <summary>
@@ -724,15 +671,6 @@ namespace Stratocraft.Character
             if (structStopY > -900f && prevFeetY >= structStopY - 0.30f && structStopY > minAllowedY)
             {
                 minAllowedY = structStopY;
-            }
-
-            if (SpatialHashedStructureCollisionSolver.Shared.UnifiedNodeCount > 0)
-            {
-                float spatialStopY = SpatialHashedStructureCollisionSolver.Shared.SampleWalkableStructureTopY(posX, prevFeetY, posZ, r, 1.08f);
-                if (spatialStopY > -900f && prevFeetY >= spatialStopY - 0.30f && spatialStopY > minAllowedY)
-                {
-                    minAllowedY = spatialStopY;
-                }
             }
 
             if (worldChunks == null || worldChunks.Count == 0)
@@ -1249,11 +1187,9 @@ namespace Stratocraft.Character
         private float _creativeFlightClockSec;
         private float _lastCreativeSpaceTapTime = -10f;
         private float _creativeFlyTakeoffGraceSec;
-        /// <summary>PT-05: 3B Moduler yapilarla kati duvar/zemin/cati carpismasi icin bagli WorldLooseBuildSystem referansi.</summary>
-        public WorldLooseBuildSystem? BoundLooseBuildSystem { get; set; }
-
-        private ReadOnlySpan<ModularPlacedPieceNode> GetActiveModularPiecesSpan() =>
-            BoundLooseBuildSystem != null ? BoundLooseBuildSystem.ActiveModularPiecesSpan : ReadOnlySpan<ModularPlacedPieceNode>.Empty;
+        /// <summary>Tekil yapisal fizik otoritesi (Stage1RigidTimberBridge) ve ic mekan/kapi kontrolcusu referanslari.</summary>
+        public Stage1RigidTimberBridge? BoundRigidTimberBridge { get; set; }
+        public Stage1TimberInteriorController? BoundInteriorController { get; set; }
 
         /// <summary>Bosluga dusme durumunda geri isinlanilacak guvenli ada koordinatini ayarlar.</summary>
         public void SetSafeSpawnPosition(Vector3 safeWorldPosition) => _safeSpawnPosition = safeWorldPosition;
@@ -1773,7 +1709,7 @@ namespace Stratocraft.Character
             }
 
             float hx = pos.x, hz = pos.z;
-            if (ResolveHorizontalSolidCapsuleDepenetrationPure(worldChunks, GetActiveModularPiecesSpan(), ref hx, pos.y, ref hz, capHeight, capRadius))
+            if (ResolveHorizontalSolidCapsuleDepenetrationPure(worldChunks, ref hx, pos.y, ref hz, capHeight, capRadius))
             {
                 pos.x = hx;
                 pos.z = hz;
@@ -1788,7 +1724,7 @@ namespace Stratocraft.Character
             if (_verticalVelocity <= 0f)
             {
                 float nextGroundY = SampleSupportGroundHeightWithModular(worldChunks, pos);
-                float unbreakableFloorY = ComputeUnbreakableSolidFloorStopY(worldChunks, GetActiveModularPiecesSpan(), pos.x, pos.z, prevFeetY, pos.y, capRadius * 0.62f);
+                float unbreakableFloorY = ComputeUnbreakableSolidFloorStopY(worldChunks, pos.x, pos.z, prevFeetY, pos.y, capRadius * 0.62f);
                 bool hitUnbreakableFloor = unbreakableFloorY > pos.y + 0.0001f;
                 bool hitSurfaceGround = nextGroundY > -20f && pos.y <= nextGroundY + 0.05f;
 
@@ -2277,7 +2213,7 @@ namespace Stratocraft.Character
                 // NOT: ComputeUnbreakableSolidFloorStopY havada zemin bulamadiginda candidateFeetY (pos.y) doner;
                 // yalnizca gercek temas (unbreakableFloorY > pos.y + 0.0001f || hitSurfaceGround) aninda zemine oturt!
                 float unbreakableFloorY = ComputeUnbreakableSolidFloorStopY(
-                    worldChunks, GetActiveModularPiecesSpan(), pos.x, pos.z, prevFeetY, pos.y, capRadius * 0.62f);
+                    worldChunks, pos.x, pos.z, prevFeetY, pos.y, capRadius * 0.62f);
                 bool hitUnbreakableFloor = unbreakableFloorY > pos.y + 0.0001f;
                 bool hitSurfaceGround = nextGroundY > -20f && pos.y <= nextGroundY;
 
@@ -2449,7 +2385,7 @@ namespace Stratocraft.Character
             // 1) Gercek 3B Yatay Kati Kapsul Depenetrasyonu (voksel + 3B moduler yapi duvarlari; Y'ye ASLA dokunmaz!)
             float hx = pos.x, hz = pos.z;
             if (ResolveHorizontalSolidCapsuleDepenetrationPure(
-                    worldChunks, GetActiveModularPiecesSpan(), ref hx, pos.y, ref hz, _movementState.CapsuleHeightMeters, _movementState.CapsuleRadiusMeters))
+                    worldChunks, ref hx, pos.y, ref hz, _movementState.CapsuleHeightMeters, _movementState.CapsuleRadiusMeters))
             {
                 pos.x = hx;
                 pos.z = hz;
@@ -2869,8 +2805,7 @@ namespace Stratocraft.Character
                 return true;
             }
 
-            if (SpatialHashedStructureCollisionSolver.Shared.UnifiedNodeCount > 0 &&
-                SpatialHashedStructureCollisionSolver.Shared.IsCapsuleStepBlockedByStructures(
+            if (SotfStructureCollisionRegistry.IsCapsuleStepBlocked(
                     new System.Numerics.Vector3(cur.x, cur.y, cur.z),
                     new System.Numerics.Vector3(next.x, next.y, next.z),
                     capsuleHeightMeters,
@@ -2880,33 +2815,29 @@ namespace Stratocraft.Character
                 return true;
             }
 
-            ReadOnlySpan<ModularPlacedPieceNode> pieces = GetActiveModularPiecesSpan();
-            if (pieces.Length == 0) return false;
+            if (BoundInteriorController != null)
+            {
+                Vector3 testDoorPos = next;
+                BoundInteriorController.ResolvePlayerDoorCollision(ref testDoorPos, capsuleRadiusMeters, capsuleHeightMeters);
+                if ((testDoorPos - next).sqrMagnitude > 0.0004f)
+                {
+                    return true;
+                }
+            }
 
-            return ModularStructureCollisionSolver.IsHorizontalCapsuleStepBlocked(
-                pieces,
-                new System.Numerics.Vector3(cur.x, cur.y, cur.z),
-                new System.Numerics.Vector3(next.x, next.y, next.z),
-                capsuleHeightMeters,
-                capsuleRadiusMeters,
-                MaxKneeStepUpMeters);
+            return false;
         }
 
         private float SampleSupportGroundHeightWithModular(Dictionary<(int cx, int cz), uint[]> worldChunks, Vector3 pos)
         {
             float voxelY = SampleSupportGroundHeight(worldChunks, pos);
-            if (SpatialHashedStructureCollisionSolver.Shared.UnifiedNodeCount > 0)
+            if (BoundRigidTimberBridge != null &&
+                BoundRigidTimberBridge.TrySampleSupportingFloorTopY(pos.x, pos.z, pos.y + MaxKneeStepUpMeters, out float timberFloorY) &&
+                timberFloorY > voxelY)
             {
-                float spatialY = SpatialHashedStructureCollisionSolver.Shared.SampleWalkableStructureTopY(
-                    pos.x, pos.y, pos.z, footRadius: 0.24f, MaxKneeStepUpMeters);
-                if (spatialY > voxelY) voxelY = spatialY;
+                voxelY = timberFloorY;
             }
-            ReadOnlySpan<ModularPlacedPieceNode> pieces = GetActiveModularPiecesSpan();
-            if (pieces.Length == 0) return voxelY;
-
-            float modY = ModularStructureCollisionSolver.SampleSupportGroundY(
-                pieces, pos.x, pos.z, pos.y, MaxKneeStepUpMeters, footRadiusMeters: 0.24f);
-            return modY > voxelY ? modY : voxelY;
+            return voxelY;
         }
 
         private bool TryResolveCeilingHeadBonkWithModular(
@@ -2916,25 +2847,17 @@ namespace Stratocraft.Character
             float capsuleRadiusMeters)
         {
             bool voxelBonk = TryResolveCeilingHeadBonk(worldChunks, ref pos, capsuleHeightMeters, capsuleRadiusMeters);
-            bool spatialBonk = false;
-            if (SpatialHashedStructureCollisionSolver.Shared.UnifiedNodeCount > 0)
+            if (BoundRigidTimberBridge != null &&
+                BoundRigidTimberBridge.TrySampleSupportingFloorTopY(pos.x, pos.z, pos.y + capsuleHeightMeters + 0.45f, out float overheadTopY))
             {
-                System.Numerics.Vector3 spNum = new System.Numerics.Vector3(pos.x, pos.y, pos.z);
-                spatialBonk = SpatialHashedStructureCollisionSolver.Shared.TryResolveCeilingHeadBonk(
-                    ref spNum, capsuleHeightMeters, capsuleRadiusMeters);
-                if (spatialBonk) pos.y = spNum.Y;
+                float undersideY = overheadTopY - 0.06f;
+                if (undersideY > pos.y + 0.60f && pos.y + capsuleHeightMeters > undersideY)
+                {
+                    pos.y = Mathf.Min(pos.y, undersideY - capsuleHeightMeters);
+                    return true;
+                }
             }
-            ReadOnlySpan<ModularPlacedPieceNode> pieces = GetActiveModularPiecesSpan();
-            if (pieces.Length == 0) return voxelBonk || spatialBonk;
-
-            System.Numerics.Vector3 pNum = new System.Numerics.Vector3(pos.x, pos.y, pos.z);
-            bool modBonk = ModularStructureCollisionSolver.TryResolveCeilingHeadBonk(
-                pieces, ref pNum, capsuleHeightMeters, capsuleRadiusMeters);
-            if (modBonk)
-            {
-                pos.y = pNum.Y;
-            }
-            return voxelBonk || spatialBonk || modBonk;
+            return voxelBonk;
         }
 
         private void MeasureHeadroomClearanceWithModular(
@@ -2946,34 +2869,23 @@ namespace Stratocraft.Character
         {
             MeasureHeadroomClearance(worldChunks, feetPos, supportGroundY, out canCrouch115, out canStand180);
             float refY = supportGroundY > -20f ? Mathf.Max(feetPos.y, supportGroundY) : feetPos.y;
-            if (SpatialHashedStructureCollisionSolver.Shared.UnifiedNodeCount > 0)
+            if (BoundRigidTimberBridge != null &&
+                BoundRigidTimberBridge.TrySampleSupportingFloorTopY(feetPos.x, feetPos.z, refY + 2.05f, out float overheadTopY))
             {
-                System.Numerics.Vector3 probe115 = new System.Numerics.Vector3(feetPos.x, refY, feetPos.z);
-                if (SpatialHashedStructureCollisionSolver.Shared.TryResolveCeilingHeadBonk(ref probe115, 1.15f, 0.30f))
+                float clearance = (overheadTopY - 0.06f) - refY;
+                if (clearance > 0.15f)
                 {
-                    canCrouch115 = false;
-                    canStand180 = false;
-                }
-                else
-                {
-                    System.Numerics.Vector3 probe180 = new System.Numerics.Vector3(feetPos.x, refY, feetPos.z);
-                    if (SpatialHashedStructureCollisionSolver.Shared.TryResolveCeilingHeadBonk(ref probe180, 1.80f, 0.30f))
+                    if (clearance < 1.15f)
+                    {
+                        canCrouch115 = false;
+                        canStand180 = false;
+                    }
+                    else if (clearance < 1.80f)
                     {
                         canStand180 = false;
                     }
                 }
             }
-            ReadOnlySpan<ModularPlacedPieceNode> pieces = GetActiveModularPiecesSpan();
-            if (pieces.Length == 0) return;
-
-            ModularStructureCollisionSolver.EvaluateHeadroomClearance(
-                pieces,
-                new System.Numerics.Vector3(feetPos.x, refY, feetPos.z),
-                out bool modCrouch,
-                out bool modStand);
-            canCrouch115 &= modCrouch;
-            canStand180 &= modStand;
-            if (!canCrouch115) canStand180 = false;
         }
 
         private static float SampleSupportGroundHeight(Dictionary<(int cx, int cz), uint[]> worldChunks, Vector3 pos)

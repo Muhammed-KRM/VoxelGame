@@ -7,12 +7,14 @@ using Stratocraft.Core.Constants;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Rendering;
 using Stratocraft.Inventory.Systems;
+using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Rendering;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
 using Stratocraft.WorldGen.Generators;
 using UnityEngine;
 using UnityEngine.Rendering;
+using SysVec3 = System.Numerics.Vector3;
 
 namespace Stratocraft.Character
 {
@@ -35,6 +37,7 @@ namespace Stratocraft.Character
             public float RestGroundY;
             public Quaternion BaseFlatRotation;
             public float BottomClearanceY;
+            public float ItemRadiusM;
             public bool IsSettled;
             public string DisplayName;
         }
@@ -61,13 +64,15 @@ namespace Stratocraft.Character
 
         public readonly BodyHolsterStateMachine HolsterMachine = new();
         public readonly TacticalClothBackpackSystem BackpackSystem = new();
-        public readonly VisualChestCasSystem ChestCasSystem = new(slotCount: 16);
         public readonly Stage1VisualHotbarAndInventoryUi InventoryUi = new();
 
         private readonly List<FacetedVoxelTriangle> _heldBlockTris = new(64);
         private readonly List<FacetedVoxelTriangle> _matMeshTris = new(160);
         private readonly List<DroppedWorldItemRecord> _droppedWorldItems = new(16);
         private IReadOnlyDictionary<(int cx, int cz), uint[]>? _lastWorldChunks;
+        public IWorldSupportSurfaceQuery? WorldSurfaceQuery { get; set; }
+        private float _settledSupportCheckAccum;
+        private int _lastCheckedStructureGen = -1;
         private readonly Dictionary<int, Mesh> _matItemMeshCache = new(32);
 
         private GameObject? _heldMaterialBlockGo;
@@ -122,7 +127,6 @@ namespace Stratocraft.Character
         private Vector2 _dragStartMousePos;
         private float _dragStartTime;
         private bool _isClickCarryMode;
-        private int _nextChestWithdrawCycleIndex;
 
         private float _backpackTransferRemainingSec;
         private int _pendingBackpackSlotTarget;
@@ -171,7 +175,6 @@ namespace Stratocraft.Character
             return consumed;
         }
         public bool IsBackpackOpen => BackpackSystem.IsBackpackOpen;
-        public bool IsChestOpen => ChestCasSystem.IsLidOpen;
         public float HolsterTransitionRemaining => HolsterMachine.RemainingTransitionSeconds;
         public float BackpackTransferRemainingSec => Mathf.Max(_backpackTransferRemainingSec, InventoryUi.ChannelRemainingSec);
         public int DroppedWorldItemCount => _droppedWorldItems.Count;
@@ -312,15 +315,6 @@ namespace Stratocraft.Character
             ActiveHolsterSlot = 0;
             InventoryUi.SelectHotbarSlot(-1);
             InventoryUi.OnCenterCraftGuiTriggerRequested = () => _centerCraftRequestedFromGui = true;
-
-            ChestCasSystem.InitializeSlot(0, itemId: 201, count: 8);
-            ChestCasSystem.InitializeSlot(1, itemId: 202, count: 6);
-            ChestCasSystem.InitializeSlot(2, itemId: 203, count: 4);
-            ChestCasSystem.InitializeSlot(3, itemId: MaterialIdCatalog.StoneBrick, count: 24);
-            ChestCasSystem.InitializeSlot(4, itemId: MaterialIdCatalog.Marble, count: 16);
-            ChestCasSystem.InitializeSlot(5, itemId: MaterialIdCatalog.Ironwood, count: 12);
-            ChestCasSystem.InitializeSlot(6, itemId: MaterialIdCatalog.GoldOre, count: 6);
-            ChestCasSystem.InitializeSlot(7, itemId: MaterialIdCatalog.MithrilOre, count: 4);
         }
 
         /// <summary>0-9 kare slot gecisi, G 0.0s Kalici Quick-Drop, [I] 3B Kumas Canta Ortusu ve [E] dunya etkilesimini yurutur.</summary>
@@ -338,10 +332,8 @@ namespace Stratocraft.Character
             bool externalConsumedScrollWheel = false)
         {
             if (worldChunks != null) _lastWorldChunks = worldChunks;
+            _ = chestLidTransform;
             HolsterMachine.StepHolster(dt);
-
-            float lidAngle = ChestCasSystem.StepLidSpring(dt);
-            if (chestLidTransform != null) chestLidTransform.localRotation = Quaternion.Euler(-lidAngle, 0f, 0f);
 
             bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
@@ -412,8 +404,7 @@ namespace Stratocraft.Character
                 Stage1VisualHotbarAndInventoryUi.HotbarSlotCount);
             InventoryUi.SelectHotbarSlot(nextHotbarIdx);
             ApplySelectedInventoryHotbarSlot(miningCtrl, combatBridge);
-            VisualInventorySlot chosenSlot = InventoryUi.GetActiveHotbarSlot();
-            looseBuildSystem?.NotifyHotbarSlotChanged(!chosenSlot.IsEmpty && chosenSlot.Kind == InventoryItemKind.ToolStoneHammer);
+            _ = looseBuildSystem;
         }
 
         /// <summary>Secilen Kilif/Hotbar slotuna (0..8) gore eldeki aktif alet/silah/blok durumunu gunceller.</summary>
@@ -2783,8 +2774,6 @@ namespace Stratocraft.Character
 
             InventoryUi.SelectHotbarSlot(pressedSlotIdx);
             ApplySelectedInventoryHotbarSlot(miningCtrl, combatBridge);
-            VisualInventorySlot chosenSlot = InventoryUi.GetActiveHotbarSlot();
-            looseBuildSystem?.NotifyHotbarSlotChanged(!chosenSlot.IsEmpty && chosenSlot.Kind == InventoryItemKind.ToolStoneHammer);
         }
 
         /// <summary>
@@ -2866,21 +2855,7 @@ namespace Stratocraft.Character
             bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
             bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-
-            // PT-03: Aktif insa yerlestirme modundayken [Q] veya [X] esyayi yere atmaz, aninda insa modundan cikar ve eli bosaltir!
-            if (!BackpackSystem.IsBackpackOpen &&
-                looseBuildSystem != null &&
-                looseBuildSystem.IsModularBuildModeActive &&
-                !externalConsumedKeyQ &&
-                (Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.X)))
-            {
-                looseBuildSystem.CancelActiveBuildPlacement(
-                    this,
-                    miningCtrl,
-                    emptyHotbarSelectionIfHammer: true,
-                    customFeedback: "🔨 İnşa yerleştirme iptal edildi — el boşaltıldı.");
-                return;
-            }
+            _ = looseBuildSystem;
 
             bool combatConsumingQ = combatBridge != null && combatBridge.IsCombatConsumingScrollOrQ;
             bool qDropPressed = !externalConsumedKeyQ && !BackpackSystem.IsBackpackOpen && !combatConsumingQ && Input.GetKeyDown(KeyCode.Q);
@@ -3022,12 +2997,6 @@ namespace Stratocraft.Character
                 return;
             }
 
-            // [E] ONCELIK 1.5: Dunyaya Yerlestirilmis Ilkel Tas Izabe Firini (167) & Kamp Atesi (166) Etkilesimi (<= 3.6m)
-            if (TryInteractWithNearbyPlacedKilnOrCampfire(playerTransform.position, sharedVoxelMat, miningCtrl))
-            {
-                return;
-            }
-
             // [E] ONCELIK 2: Ors Bakim, Katalizorlu Madde Kristali Rezonans Evrimi (T1..T5) ve Kulce ile Alet Dovme (<= 3.8m)
             bool nearAnvil = anvilTransform != null && Vector3.Distance(playerTransform.position, anvilTransform.position) <= 3.8f;
             if (nearAnvil)
@@ -3066,239 +3035,8 @@ namespace Stratocraft.Character
                 return;
             }
 
-            // [E] ONCELIK 3: Fiziksel 3B CAS Sandigi Etkilesimi (YALNIZCA <= 3.5m Mesafedeyken! ASLA gorunmez harabe sandigi uretmez!)
-            bool nearChest = chestLidTransform != null && Vector3.Distance(playerTransform.position, chestLidTransform.position) <= 3.5f;
-            if (!nearChest)
-            {
-                miningCtrl.LastFeedbackText =
-                    "Etkileşim [E]: Yerdeki bir eşyaya doğrudan bakıp [E]'ye basın (<=2.85m) veya Çömelip [Ctrl+E Basılı Tut] ile avuçla toprak/kum/kil kazın.";
-                return;
-            }
-
-            InventoryUi.IsChestWindowOpen = false;
-            bool isShift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-
-            if (!ChestCasSystem.IsLidOpen)
-            {
-                ChestCasSystem.SetLidOpen(true);
-                miningCtrl.LastFeedbackText =
-                    "3B CAS Sandik Kapagi Acildi (110° Harmonik Yay)! [E] Sandiktan 3B Esya Al | [Shift+E] Eldeki Esyayi Sandiga Koy";
-                return;
-            }
-
-            if (isShift)
-            {
-                // [Shift + E]: Eldeki secili Hotbar esyasini dogrudan 3B CAS Sandigina koy
-                int selIdx = InventoryUi.SelectedHotbarIndex;
-                if (selIdx >= 0 && selIdx < Stage1VisualHotbarAndInventoryUi.HotbarSlotCount && !InventoryUi.HotbarSlots[selIdx].IsEmpty)
-                {
-                    VisualInventorySlot activeItem = InventoryUi.HotbarSlots[selIdx];
-                    for (int c = 0; c < Stage1VisualHotbarAndInventoryUi.ChestSlotCount; c++)
-                    {
-                        if (InventoryUi.ChestSlots[c].IsEmpty || InventoryUi.ChestSlots[c].CanStackWith(in activeItem))
-                        {
-                            if (InventoryUi.ChestSlots[c].IsEmpty) InventoryUi.ChestSlots[c] = activeItem;
-                            else InventoryUi.ChestSlots[c].Count += activeItem.Count;
-
-                            ChestCasSystem.InitializeSlot(c, activeItem.SubId != 0 ? activeItem.SubId : (ushort)activeItem.Kind, (ushort)InventoryUi.ChestSlots[c].Count);
-                            string itemName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in activeItem, combatBridge);
-                            InventoryUi.HotbarSlots[selIdx] = default;
-                            InventoryUi.PushUiCountsToCrystalStorage(miningCtrl);
-                            ApplySelectedInventoryHotbarSlot(miningCtrl, combatBridge);
-                            miningCtrl.LastFeedbackText = $"3B CAS Sandiga Konuldu (Bolme #{c + 1}): {itemName} x{activeItem.Count}!";
-                            return;
-                        }
-                    }
-                }
-                miningCtrl.LastFeedbackText = "3B CAS Sandiga koymak icin [1..9] ile elinize bir esya alin ve [Shift+E] basin.";
-                return;
-            }
-
-            // Sandik acikken normal [E]: Siradaki dolu 3B sandik bolmesinden atomik CAS ile esya cek; bossa kapagi kapat
-            for (int attempt = 0; attempt < Stage1VisualHotbarAndInventoryUi.ChestSlotCount; attempt++)
-            {
-                int slotIdx = (_nextChestWithdrawCycleIndex + attempt) % Stage1VisualHotbarAndInventoryUi.ChestSlotCount;
-                if (InventoryUi.ChestSlots[slotIdx].IsEmpty) continue;
-
-                VisualInventorySlot item = InventoryUi.ChestSlots[slotIdx];
-                ChestCasSystem.TryWithdrawAtomic(slotIdx, (ushort)Mathf.Max(1, item.Count), out _, out uint newVer);
-                InventoryUi.ChestSlots[slotIdx] = default;
-                _nextChestWithdrawCycleIndex = (slotIdx + 1) % Stage1VisualHotbarAndInventoryUi.ChestSlotCount;
-
-                bool placedInBag = false;
-                for (int b = 0; b < Stage1VisualHotbarAndInventoryUi.BackpackSlotCount; b++)
-                {
-                    if (InventoryUi.BackpackSlots[b].CanStackWith(in item))
-                    {
-                        InventoryUi.BackpackSlots[b].Count += item.Count;
-                        placedInBag = true;
-                        break;
-                    }
-                }
-                if (!placedInBag)
-                {
-                    for (int b = 0; b < Stage1VisualHotbarAndInventoryUi.BackpackSlotCount; b++)
-                    {
-                        if (InventoryUi.BackpackSlots[b].IsEmpty)
-                        {
-                            InventoryUi.BackpackSlots[b] = item;
-                            placedInBag = true;
-                            break;
-                        }
-                    }
-                }
-                if (!placedInBag)
-                {
-                    for (int h = 0; h < Stage1VisualHotbarAndInventoryUi.HotbarSlotCount; h++)
-                    {
-                        if (InventoryUi.HotbarSlots[h].IsEmpty)
-                        {
-                            InventoryUi.HotbarSlots[h] = item;
-                            break;
-                        }
-                    }
-                }
-
-                if (item.Kind == InventoryItemKind.MetalIngot)
-                {
-                    if (item.SubId == 1) CopperIngotCount += item.Count;
-                    else if (item.SubId == 2) IronIngotCount += item.Count;
-                    else if (item.SubId == 3) MithrilIngotCount += item.Count;
-                }
-
-                InventoryUi.PushUiCountsToCrystalStorage(miningCtrl);
-                string withdrawnName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in item, combatBridge);
-                miningCtrl.LastFeedbackText =
-                    $"3B CAS Sandiktan Alindi (Bolme #{slotIdx + 1} | CAS Ver={newVer}): +{item.Count}x {withdrawnName} -> [I] 3B Kumas Cantaya eklendi!";
-                return;
-            }
-
-            ChestCasSystem.SetLidOpen(false);
-            miningCtrl.LastFeedbackText = "3B CAS Sandik Kapagi Kapatildi.";
-        }
-
-        private bool TryInteractWithNearbyPlacedKilnOrCampfire(
-            Vector3 playerPos,
-            Material? sharedVoxelMat,
-            Stage1MatterCrystalAndMiningController miningCtrl)
-        {
-            if (_lastWorldChunks == null) return false;
-
-            int baseWx = Mathf.FloorToInt(playerPos.x);
-            int baseWy = Mathf.FloorToInt(playerPos.y + 0.7f);
-            int baseWz = Mathf.FloorToInt(playerPos.z);
-
-            float bestKilnDistSq = 3.6f * 3.6f;
-            bool foundKiln = false;
-            Vector3 bestKilnCenter = Vector3.zero;
-
-            float bestFireDistSq = 3.6f * 3.6f;
-            bool foundFire = false;
-
-            for (int dy = -2; dy <= 2; dy++)
-            {
-                int wy = baseWy + dy;
-                if ((uint)wy >= 255u) continue;
-                for (int dz = -3; dz <= 3; dz++)
-                {
-                    int wz = baseWz + dz;
-                    int cz = wz >= 0 ? (wz >> 4) : -(((-wz) + 15) >> 4);
-                    int lz = wz - cz * 16;
-                    for (int dx = -3; dx <= 3; dx++)
-                    {
-                        int wx = baseWx + dx;
-                        int cx = wx >= 0 ? (wx >> 4) : -(((-wx) + 15) >> 4);
-                        int lx = wx - cx * 16;
-                        if (!_lastWorldChunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null) continue;
-
-                        byte mat = VoxelBitUtility.GetMaterialId(vox[(wy << 8) | (lz << 4) | lx]);
-                        if (mat != MaterialIdCatalog.PrimitiveStoneKilnBlock && mat != MaterialIdCatalog.CampfireBlock) continue;
-
-                        Vector3 c = new Vector3(wx + 0.5f, wy + 0.5f, wz + 0.5f);
-                        float dSq = (c - playerPos).sqrMagnitude;
-                        if (mat == MaterialIdCatalog.PrimitiveStoneKilnBlock && dSq < bestKilnDistSq)
-                        {
-                            bestKilnDistSq = dSq;
-                            foundKiln = true;
-                            bestKilnCenter = c;
-                        }
-                        else if (mat == MaterialIdCatalog.CampfireBlock && dSq < bestFireDistSq)
-                        {
-                            bestFireDistSq = dSq;
-                            foundFire = true;
-                        }
-                    }
-                }
-            }
-
-            if (foundKiln)
-            {
-                byte ingotSubId = 0;
-                byte oreMatId = 0;
-                if (InventoryUi.CountItemInInventory(InventoryItemKind.OreChunk, MaterialIdCatalog.CopperOre) >= 2)
-                {
-                    ingotSubId = 1;
-                    oreMatId = MaterialIdCatalog.CopperOre;
-                }
-                else if (InventoryUi.CountItemInInventory(InventoryItemKind.OreChunk, MaterialIdCatalog.IronOre) >= 2)
-                {
-                    ingotSubId = 2;
-                    oreMatId = MaterialIdCatalog.IronOre;
-                }
-
-                int fuelMode = 0; // 1=Coal, 2=SplitFirewood, 3=2xStick
-                if (InventoryUi.CountItemInInventory(InventoryItemKind.OreChunk, MaterialIdCatalog.Coal) >= 1) fuelMode = 1;
-                else if (InventoryUi.CountItemInInventory(InventoryItemKind.SplitFirewood, 0, ignoreSubId: true) >= 1) fuelMode = 2;
-                else if (InventoryUi.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true) >= 2) fuelMode = 3;
-
-                if (ingotSubId != 0 && fuelMode != 0)
-                {
-                    InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.OreChunk, oreMatId, 2, miningCtrl);
-                    if (fuelMode == 1) InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.OreChunk, MaterialIdCatalog.Coal, 1, miningCtrl);
-                    else if (fuelMode == 2) InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SplitFirewood, 0, 1, miningCtrl, ignoreSubId: true);
-                    else InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 2, miningCtrl, ignoreSubId: true);
-
-                    VisualInventorySlot ingotSlot = new VisualInventorySlot
-                    {
-                        Kind = InventoryItemKind.MetalIngot,
-                        SubId = ingotSubId,
-                        Count = 1,
-                        Durability01 = 0f
-                    };
-
-                    if (ingotSubId == 1) CopperIngotCount++;
-                    else IronIngotCount++;
-
-                    string metalName = ingotSubId == 1 ? "Bakır" : "Demir";
-                    if (!InventoryUi.TryInsertPickedUpSlot(in ingotSlot, miningCtrl, out _, out _))
-                    {
-                        miningCtrl.SpawnDroppedWorldItem(
-                            bestKilnCenter + Vector3.up * 0.85f,
-                            oreMatId,
-                            shape: 63,
-                            count: 1,
-                            sharedVoxelMat,
-                            $"Saf {metalName} Külçesi");
-                    }
-
-                    miningCtrl.LastFeedbackText =
-                        $"🔥 TAŞ İZABE FIRINI: 2x {metalName} Cevheri + Yakıt eritildi -> +1x Saf {metalName} Külçesi üretildi!";
-                    return true;
-                }
-
-                miningCtrl.LastFeedbackText =
-                    "🔥 TAŞ İZABE FIRINI (+24°C Isı): Eritmek için [2x Bakır/Demir Cevheri] + [1x Kömür / 1x Yarma Odun / 2x Kuru Dal] ile [E] basın!";
-                return true;
-            }
-
-            if (foundFire)
-            {
-                miningCtrl.LastFeedbackText =
-                    "🔥 KAMP ATEŞİ AKTİF (+18°C Termal Koruma): Vücut ısınız korunuyor ve ıslaklığınız hızla kuruyor!";
-                return true;
-            }
-
-            return false;
+            miningCtrl.LastFeedbackText =
+                "Etkileşim [E]: Yerdeki bir eşyaya doğrudan bakıp [E]'ye basın (<=2.85m) veya Çömelip [Ctrl+E Basılı Tut] ile avuçla toprak/kum/kil kazın.";
         }
 
         private bool TryUpgradeSelectedToolAtAnvil(
@@ -4146,7 +3884,7 @@ namespace Stratocraft.Character
                 : sharedVoxelMat;
             if (dropMat != null) mr.sharedMaterial = dropMat;
 
-            // Olceklenmis ve dondurulmus mesh'in gercek alt sinir yuksekligini (BottomClearanceY) hesapla
+            // Olceklenmis ve dondurulmus mesh'in gercek alt sinir yuksekligini (BottomClearanceY) ve yatay yaricapini hesapla
             Bounds localB = itemMesh != null ? itemMesh.bounds : new Bounds(Vector3.zero, Vector3.one);
             Vector3 scaledExt = Vector3.Scale(localB.extents, droppedGo.transform.localScale);
             Vector3 rUp = flatYawRot * Vector3.up;
@@ -4155,8 +3893,37 @@ namespace Stratocraft.Character
             float rotHalfY = Mathf.Abs(rRt.y) * scaledExt.x + Mathf.Abs(rUp.y) * scaledExt.y + Mathf.Abs(rFw.y) * scaledExt.z;
             Vector3 rotCenterOffset = flatYawRot * Vector3.Scale(localB.center, droppedGo.transform.localScale);
             float bottomClearance = Mathf.Max(0.08f, rotHalfY - rotCenterOffset.y + 0.03f);
+            float itemRadius = Mathf.Clamp(Mathf.Max(scaledExt.x, scaledExt.z) * 0.65f, 0.06f, 0.30f);
 
-            if (_lastWorldChunks != null &&
+            // Firlatma baslangic noktasi duvarin arkasinda dogmasin diye hemen yatay carpisma kontrolu yap
+            if (WorldSurfaceQuery != null)
+            {
+                Vector3 chestOrigin = playerTransform.position + Vector3.up * 1.08f;
+                SysVec3 sPrev = new SysVec3(chestOrigin.x, chestOrigin.y, chestOrigin.z);
+                SysVec3 sNext = new SysVec3(spawnPos.x, spawnPos.y, spawnPos.z);
+                SysVec3 sVel = new SysVec3(launchVel.x, launchVel.y, launchVel.z);
+                if (WorldSurfaceQuery.TryResolveHorizontalItemCollision(sPrev, ref sNext, ref sVel, itemRadius))
+                {
+                    spawnPos = new Vector3(sNext.X, sNext.Y, sNext.Z);
+                    launchVel = new Vector3(sVel.X, sVel.Y, sVel.Z);
+                    droppedGo.transform.position = spawnPos;
+                }
+
+                float initCeilY = playerTransform.position.y + 1.35f;
+                if (WorldSurfaceQuery.TrySampleHighestSupportBelow(
+                        new SysVec3(landingProbe.x, playerTransform.position.y + 0.35f, landingProbe.z),
+                        initCeilY,
+                        itemRadius,
+                        out WorldSurfaceHit initHit) && initHit.HasHit)
+                {
+                    groundY = initHit.SurfaceY + bottomClearance;
+                }
+                else
+                {
+                    groundY = playerTransform.position.y - 32f;
+                }
+            }
+            else if (_lastWorldChunks != null &&
                 VoxelSurfaceNetsGroundSampler.TrySampleSurfaceHeightAndNormal(
                     landingProbe.x, landingProbe.z, playerTransform.position.y, 2.25f, _lastWorldChunks, out float initSurfY, out _))
             {
@@ -4197,6 +3964,7 @@ namespace Stratocraft.Character
                 RestGroundY = groundY,
                 BaseFlatRotation = flatYawRot,
                 BottomClearanceY = bottomClearance,
+                ItemRadiusM = itemRadius,
                 IsSettled = false,
                 DisplayName = displayName
             });
@@ -4498,6 +4266,19 @@ namespace Stratocraft.Character
         private void StepDroppedWorldItemsPhysics(float dt)
         {
             if (_droppedWorldItems.Count == 0 || dt <= 0f) return;
+
+            _settledSupportCheckAccum += dt;
+            int curStructGen = WorldSurfaceQuery is UniversalWorldSurfaceResolver resolver
+                ? resolver.StructureDirtyGeneration
+                : -1;
+            bool structureChanged = curStructGen >= 0 && curStructGen != _lastCheckedStructureGen;
+            bool shouldRecheckSettled = structureChanged || _settledSupportCheckAccum >= 0.15f;
+            if (shouldRecheckSettled)
+            {
+                _settledSupportCheckAccum = 0f;
+                _lastCheckedStructureGen = curStructGen;
+            }
+
             for (int i = _droppedWorldItems.Count - 1; i >= 0; i--)
             {
                 DroppedWorldItemRecord rec = _droppedWorldItems[i];
@@ -4506,30 +4287,108 @@ namespace Stratocraft.Character
                     _droppedWorldItems.RemoveAt(i);
                     continue;
                 }
-                if (rec.IsSettled) continue;
+
+                float clearance = rec.BottomClearanceY > 0.01f ? rec.BottomClearanceY : 0.14f;
+                float itemRadius = rec.ItemRadiusM > 0.02f ? rec.ItemRadiusM : 0.12f;
+
+                if (rec.IsSettled)
+                {
+                    if (shouldRecheckSettled && WorldSurfaceQuery != null)
+                    {
+                        Vector3 settledPos = rec.VisualObject.transform.position;
+                        float bottomY = settledPos.y - clearance;
+                        bool hasSup = WorldSurfaceQuery.TrySampleHighestSupportBelow(
+                            new SysVec3(settledPos.x, bottomY + 0.04f, settledPos.z),
+                            bottomY + 0.25f,
+                            itemRadius,
+                            out WorldSurfaceHit supHit) && supHit.HasHit;
+
+                        if (!hasSup || supHit.SurfaceY < bottomY - 0.08f)
+                        {
+                            rec.IsSettled = false;
+                            rec.RestGroundY = hasSup ? (supHit.SurfaceY + clearance) : (settledPos.y - 64f);
+                            rec.Velocity = new Vector3(0f, -0.15f, 0f);
+                            _droppedWorldItems[i] = rec;
+                        }
+                        else
+                        {
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
 
                 rec.Velocity.y -= 9.81f * dt;
-                rec.Velocity.x *= Mathf.Max(0f, 1f - 2.2f * dt);
-                rec.Velocity.z *= Mathf.Max(0f, 1f - 2.2f * dt);
+                rec.Velocity.x *= Mathf.Max(0f, 1f - 1.35f * dt);
+                rec.Velocity.z *= Mathf.Max(0f, 1f - 1.35f * dt);
 
                 Vector3 curPos = rec.VisualObject.transform.position;
                 Vector3 nextPos = curPos + rec.Velocity * dt;
-                float clearance = rec.BottomClearanceY > 0.01f ? rec.BottomClearanceY : 0.14f;
                 Vector3 surfNormal = Vector3.up;
+                bool hasSupportSurface = false;
 
-                if (_lastWorldChunks != null &&
+                if (WorldSurfaceQuery != null)
+                {
+                    // 1) Yatay carpisma: bina duvarlari, direkler, mobilya ve voksel duvarlarindan ~0.22 sekme ile doner
+                    SysVec3 sPrev = new SysVec3(curPos.x, curPos.y, curPos.z);
+                    SysVec3 sNext = new SysVec3(nextPos.x, nextPos.y, nextPos.z);
+                    SysVec3 sVel = new SysVec3(rec.Velocity.x, rec.Velocity.y, rec.Velocity.z);
+                    if (WorldSurfaceQuery.TryResolveHorizontalItemCollision(sPrev, ref sNext, ref sVel, itemRadius))
+                    {
+                        nextPos = new Vector3(sNext.X, sNext.Y, sNext.Z);
+                        rec.Velocity = new Vector3(sVel.X, sVel.Y, sVel.Z);
+                    }
+
+                    // 2) Dikey destek yuzeyi: 1./2. kat kalaslari, silindir kirisler, masalar, sandiklar ve arazi
+                    float searchCeilY = Mathf.Max(curPos.y, nextPos.y) - clearance + 0.35f;
+                    if (WorldSurfaceQuery.TrySampleHighestSupportBelow(
+                            new SysVec3(nextPos.x, curPos.y, nextPos.z),
+                            searchCeilY,
+                            itemRadius,
+                            out WorldSurfaceHit hit) && hit.HasHit)
+                    {
+                        rec.RestGroundY = hit.SurfaceY + clearance;
+                        surfNormal = new Vector3(hit.Normal.X, hit.Normal.Y, hit.Normal.Z);
+                        hasSupportSurface = true;
+                    }
+                }
+                else if (_lastWorldChunks != null &&
                     VoxelSurfaceNetsGroundSampler.TrySampleSurfaceHeightAndNormal(
                         nextPos.x, nextPos.z, curPos.y, 2.35f, _lastWorldChunks, out float dynSurfY, out Vector3 dynNormal))
                 {
                     rec.RestGroundY = dynSurfY + clearance;
                     surfNormal = dynNormal;
+                    hasSupportSurface = true;
+                }
+                else
+                {
+                    hasSupportSurface = true;
                 }
 
-                if (nextPos.y <= rec.RestGroundY)
+                if (hasSupportSurface && nextPos.y <= rec.RestGroundY)
                 {
                     nextPos.y = rec.RestGroundY;
-                    rec.Velocity = Vector3.zero;
-                    rec.IsSettled = true;
+                    if (Mathf.Abs(rec.Velocity.y) > 1.55f)
+                    {
+                        rec.Velocity.y = -rec.Velocity.y * UniversalWorldSurfaceResolver.DefaultHorizontalRestitution;
+                        rec.Velocity.x *= 0.62f;
+                        rec.Velocity.z *= 0.62f;
+                    }
+                    else
+                    {
+                        rec.Velocity.y = 0f;
+                        rec.Velocity.x *= Mathf.Max(0f, 1f - 9.0f * dt);
+                        rec.Velocity.z *= Mathf.Max(0f, 1f - 9.0f * dt);
+                        if ((rec.Velocity.x * rec.Velocity.x + rec.Velocity.z * rec.Velocity.z) <= 0.06f)
+                        {
+                            rec.Velocity = Vector3.zero;
+                            rec.IsSettled = true;
+                        }
+                    }
+
                     if (surfNormal.y >= 0.35f)
                     {
                         Quaternion slopeTilt = Quaternion.FromToRotation(Vector3.up, surfNormal);

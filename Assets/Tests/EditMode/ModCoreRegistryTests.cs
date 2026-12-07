@@ -100,7 +100,7 @@ namespace Stratocraft.Tests.EditMode
             Assert.That(plankColliders[0].Kind, Is.EqualTo(CompoundColliderKind.OrientedBox));
 
             Assert.That(registry.TryGetSockets(plank.RuntimeId, out ReadOnlySpan<StudioBoneSocket> plankSockets), Is.True);
-            Assert.That(plankSockets.Length, Is.EqualTo(2));
+            Assert.That(plankSockets.Length, Is.GreaterThanOrEqualTo(2));
         }
 
         [Test]

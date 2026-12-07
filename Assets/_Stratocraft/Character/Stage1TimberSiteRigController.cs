@@ -1,16 +1,696 @@
-#if UNITY_5_3_OR_NEWER
 #nullable enable
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Structures;
+using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
+#if UNITY_5_3_OR_NEWER
 using UnityEngine;
+#endif
 using SysVec3 = System.Numerics.Vector3;
 
 namespace Stratocraft.Character
 {
+    /// <summary>
+    /// Santiye malzeme yigini turu (8.0m standart / 14.0m vinc destekli otomatik besleme).
+    /// </summary>
+    public enum SiteMaterialPileKind : byte
+    {
+        LogStack = 0,          // Kutuk Istifi (kapasite 16)
+        StoneBrickPallet = 1,  // Tas / Tugla Paleti (kapasite 64)
+        TimberStack = 2,       // Kereste / Kalas Istifi (kapasite 48)
+        MortarTrough = 3       // Harc Teknesi (kapasite 32)
+    }
+
+    /// <summary>
+    /// Santiye Malzeme Yigini kaydi (0-GC value type).
+    /// </summary>
+    public struct SiteMaterialPileRecord
+    {
+        public uint Id;
+        public SiteMaterialPileKind Kind;
+        public byte MaterialId;
+        public SysVec3 Position;
+        public int CurrentCount;
+        public int MaxCapacity;
+        public bool IsActive;
+    }
+
+    /// <summary>
+    /// Benzersiz tas, cam ve celik isleme istasyonlari (Bicki ve Harc tezgahlari Stage1TimberInteriorController altinda tekillestirilmistir).
+    /// </summary>
+    public enum ArchitecturalStationType : byte
+    {
+        MasonryKiln = 2,
+        MasonsChiselTable = 3,
+        GlassPotFurnace = 4,
+        SteelRebarBench = 5
+    }
+
+    /// <summary>
+    /// Tas / Cam / Celik mimari istasyon calisma zamani durumu (0-GC value type).
+    /// </summary>
+    public struct ArchitecturalStationRecord
+    {
+        public uint Id;
+        public ArchitecturalStationType StationType;
+        public SysVec3 Position;
+        public float YawDegrees;
+        public byte SelectedProfileIndex;
+        public byte LoadedRawCount;
+        public byte FuelCount;
+        public byte ReadyOutputCount;
+        public PrimitiveCraftOutputId ActiveOutputId;
+        public float CurrentTempCelsius;
+        public float TargetTempCelsius;
+        public float ProcessProgressSec;
+        public float ProcessRequiredSec;
+        public byte CurrentToolStrikes;
+        public byte RequiredToolStrikes;
+        public bool IsLit;
+        public bool HasBellowsAttached;
+        public bool IsActive;
+    }
+
+    /// <summary>
+    /// Saf C# (.NET 10 ve Unity ortak) Tas/Cam/Celik Istasyonlari ve Santiye Malzeme Yigini (SiteMaterialPile) kayit/simulasyon cekirdegi (0 B/kare GC).
+    /// </summary>
+    public sealed class SiteStationAndPileRegistry
+    {
+        public const int MaxSitePiles = 64;
+        public const int MaxArchitecturalStations = 64;
+        public const int MaxTrackedWindmills = 16;
+
+        public const float StandardPileSupplyRadiusMeters = MortarConstants.SitePileRadiusMeters;          // 8.0m
+        public const float CraneBoostedPileSupplyRadiusMeters = MortarConstants.SitePileCraneRadiusMeters; // 14.0m
+        public const float MinFurnaceCombustibleClearanceMeters = 1.20f;
+
+        private readonly SiteMaterialPileRecord[] _sitePiles = new SiteMaterialPileRecord[MaxSitePiles];
+        private readonly ArchitecturalStationRecord[] _stations = new ArchitecturalStationRecord[MaxArchitecturalStations];
+        private readonly byte[] _windmillClinkerInputBatches = new byte[MaxTrackedWindmills];
+        private readonly byte[] _windmillReadyCementBags = new byte[MaxTrackedWindmills];
+        private readonly float[] _windmillClinkerWorkSec = new float[MaxTrackedWindmills];
+        private uint _nextId = 1u;
+
+        private static readonly PrimitiveCraftOutputId[] MasonryKilnProfiles =
+        {
+            PrimitiveCraftOutputId.QuicklimePowder,
+            PrimitiveCraftOutputId.FiredClayBrick,
+            PrimitiveCraftOutputId.RoofClayTile,
+            PrimitiveCraftOutputId.EnglishBondBrickMasonry,
+            PrimitiveCraftOutputId.CementClinkerNodule
+        };
+
+        private static readonly PrimitiveCraftOutputId[] MasonsChiselProfiles =
+        {
+            PrimitiveCraftOutputId.CutAshlarStone,
+            PrimitiveCraftOutputId.DressedMarbleBlock,
+            PrimitiveCraftOutputId.CrushedLimeAggregate
+        };
+
+        private static readonly PrimitiveCraftOutputId[] GlassFurnaceProfiles =
+        {
+            PrimitiveCraftOutputId.LeadedGlassPane
+        };
+
+        private static readonly PrimitiveCraftOutputId[] SteelRebarProfiles =
+        {
+            PrimitiveCraftOutputId.SteelRebarBundle,
+            PrimitiveCraftOutputId.TelescopicShoringProp,
+            PrimitiveCraftOutputId.SteelAnchorBoltSet,
+            PrimitiveCraftOutputId.SteelHBeamColumn,
+            PrimitiveCraftOutputId.SteelGuyWireBrace,
+            PrimitiveCraftOutputId.SteelXBraceAndDeck,
+            PrimitiveCraftOutputId.FloorJoistIronStrap,
+            PrimitiveCraftOutputId.ToolConcreteVibrator,
+            PrimitiveCraftOutputId.ToolTorqueWrench
+        };
+
+        public int ActiveSitePileCount { get; private set; }
+        public int ActiveArchitecturalStationCount { get; private set; }
+
+        public ReadOnlySpan<SiteMaterialPileRecord> SitePilesSpan => _sitePiles;
+        public ReadOnlySpan<ArchitecturalStationRecord> StationsSpan => _stations;
+
+        public void ClearAll()
+        {
+            Array.Clear(_sitePiles, 0, _sitePiles.Length);
+            Array.Clear(_stations, 0, _stations.Length);
+            Array.Clear(_windmillClinkerInputBatches, 0, _windmillClinkerInputBatches.Length);
+            Array.Clear(_windmillReadyCementBags, 0, _windmillReadyCementBags.Length);
+            Array.Clear(_windmillClinkerWorkSec, 0, _windmillClinkerWorkSec.Length);
+            ActiveSitePileCount = 0;
+            ActiveArchitecturalStationCount = 0;
+            _nextId = 1u;
+        }
+
+        public static int GetDefaultPileCapacity(SiteMaterialPileKind kind) => kind switch
+        {
+            SiteMaterialPileKind.LogStack => 16,
+            SiteMaterialPileKind.StoneBrickPallet => 64,
+            SiteMaterialPileKind.TimberStack => 48,
+            SiteMaterialPileKind.MortarTrough => 32,
+            _ => 32
+        };
+
+        public bool TryCreateSiteMaterialPile(
+            SiteMaterialPileKind kind,
+            byte materialId,
+            SysVec3 position,
+            int initialCount,
+            out uint pileId)
+        {
+            pileId = 0u;
+            int slot = -1;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                if (!_sitePiles[i].IsActive)
+                {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot < 0) return false;
+
+            int cap = GetDefaultPileCapacity(kind);
+            pileId = _nextId++;
+            _sitePiles[slot] = new SiteMaterialPileRecord
+            {
+                Id = pileId,
+                Kind = kind,
+                MaterialId = materialId,
+                Position = position,
+                CurrentCount = Math.Clamp(initialCount, 0, cap),
+                MaxCapacity = cap,
+                IsActive = true
+            };
+            ActiveSitePileCount++;
+            return true;
+        }
+
+        public int BulkDepositIntoPile(uint pileId, int amountToDeposit)
+        {
+            if (amountToDeposit <= 0) return 0;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                ref SiteMaterialPileRecord pile = ref _sitePiles[i];
+                if (!pile.IsActive || pile.Id != pileId) continue;
+                int free = Math.Max(0, pile.MaxCapacity - pile.CurrentCount);
+                int added = Math.Min(free, amountToDeposit);
+                pile.CurrentCount += added;
+                return added;
+            }
+            return 0;
+        }
+
+        public bool TryConsumeFromNearestSitePile(
+            SysVec3 buildPos,
+            byte materialId,
+            int requiredCount,
+            bool hasHoistBoostInRange,
+            out int remainingInPile,
+            out float effectiveRadiusMeters)
+        {
+            remainingInPile = 0;
+            effectiveRadiusMeters = hasHoistBoostInRange ? CraneBoostedPileSupplyRadiusMeters : StandardPileSupplyRadiusMeters;
+            if (requiredCount <= 0) return true;
+
+            int bestIdx = -1;
+            float bestDistSq = float.MaxValue;
+            float rSq = effectiveRadiusMeters * effectiveRadiusMeters;
+
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                ref readonly SiteMaterialPileRecord pile = ref _sitePiles[i];
+                if (!pile.IsActive || pile.CurrentCount < requiredCount) continue;
+                if (materialId != 0 && pile.MaterialId != materialId) continue;
+
+                float distSq = SysVec3.DistanceSquared(buildPos, pile.Position);
+                if (distSq <= rSq && distSq < bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx < 0) return false;
+
+            _sitePiles[bestIdx].CurrentCount -= requiredCount;
+            remainingInPile = _sitePiles[bestIdx].CurrentCount;
+            return true;
+        }
+
+        public bool TryWithdrawFromSitePile(uint pileId, int maxAmount, out byte materialId, out int withdrawnCount)
+        {
+            materialId = MaterialIdCatalog.Air;
+            withdrawnCount = 0;
+            if (maxAmount <= 0) return false;
+
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                ref SiteMaterialPileRecord pile = ref _sitePiles[i];
+                if (!pile.IsActive || pile.Id != pileId || pile.CurrentCount <= 0) continue;
+                int take = Math.Min(maxAmount, pile.CurrentCount);
+                pile.CurrentCount -= take;
+                materialId = pile.MaterialId;
+                withdrawnCount = take;
+                return true;
+            }
+            return false;
+        }
+
+        public static CraftStationKind MapStationTypeToCatalogKind(ArchitecturalStationType stationType) => stationType switch
+        {
+            ArchitecturalStationType.MasonryKiln => CraftStationKind.LimeAndBrickKiln,
+            ArchitecturalStationType.MasonsChiselTable => CraftStationKind.MasonsChiselTable,
+            ArchitecturalStationType.GlassPotFurnace => CraftStationKind.GlassPotFurnace,
+            ArchitecturalStationType.SteelRebarBench => CraftStationKind.SteelRebarBench,
+            _ => CraftStationKind.MasonsChiselTable
+        };
+
+        public static string GetStationTurkishName(ArchitecturalStationType stationType) => stationType switch
+        {
+            ArchitecturalStationType.MasonryKiln => "Kireç, Tuğla & Çimento Fırını (900/950/1450°C)",
+            ArchitecturalStationType.MasonsChiselTable => "Taşçı Yontma Tezgâhı",
+            ArchitecturalStationType.GlassPotFurnace => "Cam Ergitme Ocağı (1150°C)",
+            ArchitecturalStationType.SteelRebarBench => "Çelik Hadde & Donatı Tezgâhı",
+            _ => "Mimari İşleme İstasyonu"
+        };
+
+        public static ReadOnlySpan<PrimitiveCraftOutputId> GetStationProfileOutputs(ArchitecturalStationType stationType) => stationType switch
+        {
+            ArchitecturalStationType.MasonryKiln => MasonryKilnProfiles,
+            ArchitecturalStationType.MasonsChiselTable => MasonsChiselProfiles,
+            ArchitecturalStationType.GlassPotFurnace => GlassFurnaceProfiles,
+            ArchitecturalStationType.SteelRebarBench => SteelRebarProfiles,
+            _ => MasonsChiselProfiles
+        };
+
+        public static bool IsThermalFurnaceStation(ArchitecturalStationType stationType) =>
+            stationType == ArchitecturalStationType.MasonryKiln ||
+            stationType == ArchitecturalStationType.GlassPotFurnace;
+
+        public bool TryPlaceArchitecturalStation(
+            ArchitecturalStationType stationType,
+            SysVec3 position,
+            float yawDegrees,
+            bool isEnclosedInterior,
+            bool isOnNonCombustibleFloor,
+            bool hasChimneyOrVent,
+            float distanceToCombustibleWallMeters,
+            bool hasStoneFirebackOrCollar,
+            out uint stationId,
+            out string feedback)
+        {
+            stationId = 0u;
+            if (IsThermalFurnaceStation(stationType))
+            {
+                if (!isOnNonCombustibleFloor)
+                {
+                    feedback = "⚠️ Yüksek sıcaklıklı fırın yanıcı ahşap döşeme üstüne kurulamaz (taş/tuğla zemin gerekir)!";
+                    return false;
+                }
+                if (isEnclosedInterior && !hasChimneyOrVent)
+                {
+                    feedback = "⚠️ Kapalı iç mekânda fırın kurmak için baca veya duman menfezi zorunludur!";
+                    return false;
+                }
+                if (!hasStoneFirebackOrCollar && distanceToCombustibleWallMeters < MinFurnaceCombustibleClearanceMeters)
+                {
+                    feedback = "⚠️ Yanıcı ahşap duvara 1.20m'den yakın fırın için taş yangın kalkanı gerekir!";
+                    return false;
+                }
+            }
+
+            int slot = -1;
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                if (!_stations[i].IsActive)
+                {
+                    slot = i;
+                    break;
+                }
+            }
+            if (slot < 0)
+            {
+                feedback = "⚠️ Şantiye istasyon kapasitesi dolu!";
+                return false;
+            }
+
+            ReadOnlySpan<PrimitiveCraftOutputId> profiles = GetStationProfileOutputs(stationType);
+            PrimitiveCraftOutputId defaultOut = profiles.Length > 0 ? profiles[0] : PrimitiveCraftOutputId.CutAshlarStone;
+            ConfigureStationRecipeParams(stationType, defaultOut, out float targetTemp, out float procSec, out byte reqStrikes);
+
+            stationId = _nextId++;
+            _stations[slot] = new ArchitecturalStationRecord
+            {
+                Id = stationId,
+                StationType = stationType,
+                Position = position,
+                YawDegrees = NormalizeYaw360(yawDegrees),
+                SelectedProfileIndex = 0,
+                LoadedRawCount = 0,
+                FuelCount = 0,
+                ReadyOutputCount = 0,
+                ActiveOutputId = defaultOut,
+                CurrentTempCelsius = 20.0f,
+                TargetTempCelsius = targetTemp,
+                ProcessProgressSec = 0.0f,
+                ProcessRequiredSec = procSec,
+                CurrentToolStrikes = 0,
+                RequiredToolStrikes = reqStrikes,
+                IsLit = false,
+                HasBellowsAttached = stationType == ArchitecturalStationType.GlassPotFurnace,
+                IsActive = true
+            };
+            ActiveArchitecturalStationCount++;
+            feedback = $"🛠️ {GetStationTurkishName(stationType)} kuruldu! ([Sağ Tık] Hammadde Yükle | [V] Profil Seç | [Sol Tık] İşle/Yak | [E] Al)";
+            return true;
+        }
+
+        public bool CycleStationProfile(
+            uint stationId,
+            int delta,
+            out PrimitiveCraftOutputId selectedOutput,
+            out string feedback)
+        {
+            selectedOutput = PrimitiveCraftOutputId.None;
+            feedback = string.Empty;
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                ref ArchitecturalStationRecord st = ref _stations[i];
+                if (!st.IsActive || st.Id != stationId) continue;
+
+                ReadOnlySpan<PrimitiveCraftOutputId> profiles = GetStationProfileOutputs(st.StationType);
+                if (profiles.Length == 0) return false;
+
+                int next = ((int)st.SelectedProfileIndex + delta) % profiles.Length;
+                if (next < 0) next += profiles.Length;
+                st.SelectedProfileIndex = (byte)next;
+                st.ActiveOutputId = profiles[next];
+                st.CurrentToolStrikes = 0;
+                ConfigureStationRecipeParams(st.StationType, st.ActiveOutputId, out st.TargetTempCelsius, out st.ProcessRequiredSec, out st.RequiredToolStrikes);
+                selectedOutput = st.ActiveOutputId;
+
+                string outTitle = PrimitiveSurvivalCraftingCatalog.TryGetBuildingProcessRecipe(st.ActiveOutputId, out BuildingProcessRecipe rec)
+                    ? rec.DisplayName
+                    : st.ActiveOutputId.ToString();
+                feedback = $"🔄 {GetStationTurkishName(st.StationType)} Profil [{next + 1}/{profiles.Length}]: {outTitle}";
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryLoadStationInput(
+            uint stationId,
+            int rawUnits,
+            int fuelUnits,
+            bool attachBellows,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                ref ArchitecturalStationRecord st = ref _stations[i];
+                if (!st.IsActive || st.Id != stationId) continue;
+
+                if (attachBellows && !st.HasBellowsAttached)
+                {
+                    st.HasBellowsAttached = true;
+                    feedback = $"💨 {GetStationTurkishName(st.StationType)} üzerine Deri Körük takıldı (1450 °C Çimento Klinkeri kilidi açıldı)!";
+                    return true;
+                }
+
+                if (rawUnits > 0)
+                {
+                    st.LoadedRawCount = (byte)Math.Clamp(st.LoadedRawCount + rawUnits, 0, 32);
+                }
+                if (fuelUnits > 0)
+                {
+                    st.FuelCount = (byte)Math.Clamp(st.FuelCount + fuelUnits, 0, 32);
+                }
+
+                feedback = $"📥 {GetStationTurkishName(st.StationType)}: Hammadde={st.LoadedRawCount}, Yakıt={st.FuelCount} yüklendi.";
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryStrikeOrOperateStation(
+            uint stationId,
+            bool isSparkIgnition,
+            bool isBellowsPump,
+            bool isCreativeMode,
+            out PrimitiveCraftOutputId producedOutput,
+            out int producedCount,
+            out string feedback)
+        {
+            producedOutput = PrimitiveCraftOutputId.None;
+            producedCount = 0;
+            feedback = string.Empty;
+
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                ref ArchitecturalStationRecord st = ref _stations[i];
+                if (!st.IsActive || st.Id != stationId) continue;
+
+                if (IsThermalFurnaceStation(st.StationType))
+                {
+                    if (isCreativeMode)
+                    {
+                        st.IsLit = true;
+                        st.HasBellowsAttached = true;
+                        st.CurrentTempCelsius = Math.Max(st.TargetTempCelsius, 1450.0f);
+                        int yield = ResolveStationBatchYield(st.ActiveOutputId);
+                        st.ReadyOutputCount = (byte)Math.Clamp(st.ReadyOutputCount + yield, 0, 64);
+                        if (st.LoadedRawCount > 0) st.LoadedRawCount--;
+                        producedOutput = st.ActiveOutputId;
+                        producedCount = yield;
+                        feedback = $"🔥 [F4] {GetStationTurkishName(st.StationType)} anında {st.TargetTempCelsius:0} °C pişirdi -> +{yield} hazır ([E] Al)!";
+                        return true;
+                    }
+
+                    if (!st.IsLit)
+                    {
+                        if (!isSparkIgnition)
+                        {
+                            feedback = "⚠️ Fırını yakmak için elinize Çakmaktaşı alıp [Sol Tık] kıvılcım çakın!";
+                            return false;
+                        }
+                        if (st.FuelCount == 0)
+                        {
+                            feedback = "⚠️ Fırında yakıt yok! [Sağ Tık] ile Odun veya Odun Kömürü yükleyin.";
+                            return false;
+                        }
+                        st.IsLit = true;
+                        st.CurrentTempCelsius = Math.Max(st.CurrentTempCelsius, 420.0f);
+                        feedback = $"🔥 {GetStationTurkishName(st.StationType)} tutuşturuldu! Hedef: {st.TargetTempCelsius:0} °C.";
+                        return true;
+                    }
+
+                    if (isBellowsPump)
+                    {
+                        if (st.TargetTempCelsius >= 1400.0f && !st.HasBellowsAttached)
+                        {
+                            feedback = "⚠️ 1450 °C Çimento Klinkeri için fırına önce [Sağ Tık] ile Deri Körük takmalısınız!";
+                            return false;
+                        }
+                        float maxReachable = st.HasBellowsAttached ? 1500.0f : 1020.0f;
+                        st.CurrentTempCelsius = Math.Min(maxReachable, st.CurrentTempCelsius + 145.0f);
+                        feedback = $"💨 Körük pompalandı -> Fırın sıcaklığı: {st.CurrentTempCelsius:0} °C / {st.TargetTempCelsius:0} °C";
+                        return true;
+                    }
+
+                    feedback = $"🔥 Fırın çalışıyor: {st.CurrentTempCelsius:0} °C / {st.TargetTempCelsius:0} °C (İlerleme: {st.ProcessProgressSec:0.0}/{st.ProcessRequiredSec:0.0} sn, Hazır: {st.ReadyOutputCount})";
+                    return true;
+                }
+
+                if (!isCreativeMode && st.LoadedRawCount == 0)
+                {
+                    feedback = $"⚠️ {GetStationTurkishName(st.StationType)} boş! Önce [Sağ Tık] ile hammadde koyun ([V] ile profil seçin).";
+                    return false;
+                }
+
+                byte req = Math.Max((byte)1, st.RequiredToolStrikes);
+                st.CurrentToolStrikes = isCreativeMode ? req : (byte)(st.CurrentToolStrikes + 1);
+                if (st.CurrentToolStrikes < req)
+                {
+                    feedback = $"🔨 {GetStationTurkishName(st.StationType)} işleniyor ({st.CurrentToolStrikes}/{req} vuruş)...";
+                    return true;
+                }
+
+                st.CurrentToolStrikes = 0;
+                if (!isCreativeMode && st.LoadedRawCount > 0)
+                {
+                    st.LoadedRawCount--;
+                }
+                int batchYield = ResolveStationBatchYield(st.ActiveOutputId);
+                st.ReadyOutputCount = (byte)Math.Clamp(st.ReadyOutputCount + batchYield, 0, 64);
+                producedOutput = st.ActiveOutputId;
+                producedCount = batchYield;
+                feedback = $"✅ {GetStationTurkishName(st.StationType)} tamamlandı -> +{batchYield} hazır ([E] ile al)!";
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryCollectStationOutput(
+            uint stationId,
+            out PrimitiveCraftOutputId outputId,
+            out int collectedCount)
+        {
+            outputId = PrimitiveCraftOutputId.None;
+            collectedCount = 0;
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                ref ArchitecturalStationRecord st = ref _stations[i];
+                if (!st.IsActive || st.Id != stationId || st.ReadyOutputCount == 0) continue;
+
+                outputId = st.ActiveOutputId;
+                collectedCount = st.ReadyOutputCount;
+                st.ReadyOutputCount = 0;
+                return true;
+            }
+            return false;
+        }
+
+        public void StepStationsAndWindmillClinker(
+            float dt,
+            float maxWindmillOmegaRadPerSec = 0f,
+            bool isCreativeMode = false)
+        {
+            if (dt <= 0f) return;
+
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                ref ArchitecturalStationRecord st = ref _stations[i];
+                if (!st.IsActive || !IsThermalFurnaceStation(st.StationType)) continue;
+
+                if (!st.IsLit)
+                {
+                    st.CurrentTempCelsius = Math.Max(20.0f, st.CurrentTempCelsius - dt * 18.0f);
+                    continue;
+                }
+
+                if (!isCreativeMode && st.FuelCount == 0 && st.ProcessProgressSec <= 0.01f)
+                {
+                    st.IsLit = false;
+                    continue;
+                }
+
+                float naturalPeak = st.HasBellowsAttached
+                    ? Math.Max(st.TargetTempCelsius, 1460.0f)
+                    : 980.0f;
+                if (isCreativeMode)
+                {
+                    st.CurrentTempCelsius = Math.Max(st.TargetTempCelsius, 1460.0f);
+                }
+                else if (st.CurrentTempCelsius < naturalPeak)
+                {
+                    st.CurrentTempCelsius = Math.Min(naturalPeak, st.CurrentTempCelsius + dt * 42.0f);
+                }
+
+                if (st.LoadedRawCount > 0 && st.CurrentTempCelsius >= st.TargetTempCelsius - 15.0f)
+                {
+                    float speedMult = isCreativeMode ? 12.0f : 1.0f;
+                    st.ProcessProgressSec += dt * speedMult;
+                    if (st.ProcessProgressSec >= Math.Max(1.0f, st.ProcessRequiredSec))
+                    {
+                        st.ProcessProgressSec = 0.0f;
+                        st.LoadedRawCount--;
+                        if (!isCreativeMode && st.FuelCount > 0) st.FuelCount--;
+                        int yield = ResolveStationBatchYield(st.ActiveOutputId);
+                        st.ReadyOutputCount = (byte)Math.Clamp(st.ReadyOutputCount + yield, 0, 64);
+                    }
+                }
+            }
+
+            float millSpeed = isCreativeMode ? 8.0f : Math.Max(0f, maxWindmillOmegaRadPerSec);
+            if (millSpeed > 0.15f)
+            {
+                for (int w = 0; w < MaxTrackedWindmills; w++)
+                {
+                    if (_windmillClinkerInputBatches[w] == 0) continue;
+                    _windmillClinkerWorkSec[w] += dt * (isCreativeMode ? 10.0f : Math.Clamp(millSpeed / 2.2f, 0.25f, 2.5f));
+                    if (_windmillClinkerWorkSec[w] >= 12.0f)
+                    {
+                        _windmillClinkerWorkSec[w] = 0f;
+                        _windmillClinkerInputBatches[w]--;
+                        _windmillReadyCementBags[w] = (byte)Math.Clamp(_windmillReadyCementBags[w] + 4, 0, 64);
+                    }
+                }
+            }
+        }
+
+        public bool TryLoadWindmillClinker(int windmillIndex, int batchesToLoad, out int totalQueued)
+        {
+            totalQueued = 0;
+            if ((uint)windmillIndex >= MaxTrackedWindmills || batchesToLoad <= 0) return false;
+            int free = 16 - _windmillClinkerInputBatches[windmillIndex];
+            int add = Math.Clamp(batchesToLoad, 0, free);
+            if (add <= 0)
+            {
+                totalQueued = _windmillClinkerInputBatches[windmillIndex];
+                return false;
+            }
+            _windmillClinkerInputBatches[windmillIndex] = (byte)(_windmillClinkerInputBatches[windmillIndex] + add);
+            totalQueued = _windmillClinkerInputBatches[windmillIndex];
+            return true;
+        }
+
+        public bool TryCollectWindmillCement(int windmillIndex, out int collectedCementBags)
+        {
+            collectedCementBags = 0;
+            if ((uint)windmillIndex >= MaxTrackedWindmills || _windmillReadyCementBags[windmillIndex] == 0)
+            {
+                return false;
+            }
+            collectedCementBags = _windmillReadyCementBags[windmillIndex];
+            _windmillReadyCementBags[windmillIndex] = 0;
+            return true;
+        }
+
+        private static void ConfigureStationRecipeParams(
+            ArchitecturalStationType stationType,
+            PrimitiveCraftOutputId outputId,
+            out float targetTempC,
+            out float processSec,
+            out byte requiredStrikes)
+        {
+            if (PrimitiveSurvivalCraftingCatalog.TryGetBuildingProcessRecipe(outputId, out BuildingProcessRecipe rec))
+            {
+                targetTempC = rec.RequiredTempCelsius;
+                processSec = Math.Max(1.5f, rec.ProcessingSeconds);
+                requiredStrikes = IsThermalFurnaceStation(stationType) ? (byte)0 : (byte)2;
+                return;
+            }
+
+            targetTempC = stationType == ArchitecturalStationType.MasonryKiln ? 900.0f
+                : (stationType == ArchitecturalStationType.GlassPotFurnace ? 1150.0f : 0.0f);
+            processSec = IsThermalFurnaceStation(stationType) ? 30.0f : 2.0f;
+            requiredStrikes = IsThermalFurnaceStation(stationType) ? (byte)0 : (byte)2;
+        }
+
+        private static int ResolveStationBatchYield(PrimitiveCraftOutputId outputId)
+        {
+            if (PrimitiveSurvivalCraftingCatalog.TryGetBuildingProcessRecipe(outputId, out BuildingProcessRecipe rec))
+            {
+                return Math.Max(1, (int)rec.OutputCount);
+            }
+            return 2;
+        }
+
+        private static float NormalizeYaw360(float deg)
+        {
+            float r = deg % 360.0f;
+            return r < 0f ? r + 360.0f : r;
+        }
+    }
+
+#if UNITY_5_3_OR_NEWER
     public enum TimberSiteRigKind : byte
     {
         WoodScaffolding = 0,
@@ -43,7 +723,11 @@ namespace Stratocraft.Character
 
         private readonly List<SiteRigInstance> _rigs = new(16);
         private readonly List<FacetedVoxelTriangle> _meshScratch = new(256);
+        private readonly GameObject?[] _stationVisuals = new GameObject?[SiteStationAndPileRegistry.MaxArchitecturalStations];
+        private readonly GameObject?[] _pileVisuals = new GameObject?[SiteStationAndPileRegistry.MaxSitePiles];
         private uint _nextRigId = 1;
+
+        public readonly SiteStationAndPileRegistry StationsAndPiles = new();
 
         public int RigCount => _rigs.Count;
 
@@ -124,6 +808,125 @@ namespace Stratocraft.Character
                 if (_rigs[i].RootGo != null) UnityEngine.Object.Destroy(_rigs[i].RootGo);
             }
             _rigs.Clear();
+
+            for (int i = 0; i < _stationVisuals.Length; i++)
+            {
+                if (_stationVisuals[i] != null)
+                {
+                    UnityEngine.Object.Destroy(_stationVisuals[i]);
+                    _stationVisuals[i] = null;
+                }
+            }
+
+            for (int i = 0; i < _pileVisuals.Length; i++)
+            {
+                if (_pileVisuals[i] != null)
+                {
+                    UnityEngine.Object.Destroy(_pileVisuals[i]);
+                    _pileVisuals[i] = null;
+                }
+            }
+
+            StationsAndPiles.ClearAll();
+        }
+
+        public void StepStationsAndPiles(float dt, float maxWindmillOmegaRadPerSec = 0f, bool isCreativeMode = false)
+        {
+            StationsAndPiles.StepStationsAndWindmillClinker(dt, maxWindmillOmegaRadPerSec, isCreativeMode);
+        }
+
+        public bool TryBuildArchitecturalStation(
+            ArchitecturalStationType stationType,
+            Vector3 worldPos,
+            float yawDeg,
+            bool isCreativeMode,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            Material? sharedVoxelMat,
+            out string feedback)
+        {
+            if (!isCreativeMode && !TryConsumeStationMaterials(stationType, holsterCtrl, miningCtrl, out string missingMsg))
+            {
+                feedback = missingMsg;
+                return false;
+            }
+
+            if (!StationsAndPiles.TryPlaceArchitecturalStation(
+                    stationType,
+                    new SysVec3(worldPos.x, worldPos.y, worldPos.z),
+                    yawDeg,
+                    isEnclosedInterior: false,
+                    isOnNonCombustibleFloor: true,
+                    hasChimneyOrVent: true,
+                    distanceToCombustibleWallMeters: 2.0f,
+                    hasStoneFirebackOrCollar: true,
+                    out uint stationId,
+                    out feedback))
+            {
+                return false;
+            }
+
+            ReadOnlySpan<ArchitecturalStationRecord> span = StationsAndPiles.StationsSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive || span[i].Id != stationId) continue;
+                if (_stationVisuals[i] != null) UnityEngine.Object.Destroy(_stationVisuals[i]);
+
+                GameObject go = new GameObject($"SiteStation_{stationType}_{stationId}");
+                go.transform.SetPositionAndRotation(worldPos, Quaternion.Euler(0f, yawDeg, 0f));
+                _meshScratch.Clear();
+                BuildStationMesh(_meshScratch, stationType);
+                Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_Station_{stationType}_{stationId}");
+                go.AddComponent<MeshFilter>().sharedMesh = m;
+                MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                if (sharedVoxelMat != null) mr.sharedMaterial = sharedVoxelMat;
+                _stationVisuals[i] = go;
+                break;
+            }
+            return true;
+        }
+
+        public bool TryPlaceSiteMaterialPile(
+            SiteMaterialPileKind pileKind,
+            byte materialId,
+            Vector3 worldPos,
+            Material? sharedVoxelMat,
+            out uint pileId,
+            out string feedback)
+        {
+            byte effMat = materialId != 0 ? materialId : MaterialIdCatalog.WoodPlank;
+            if (!StationsAndPiles.TryCreateSiteMaterialPile(
+                    pileKind,
+                    effMat,
+                    new SysVec3(worldPos.x, worldPos.y, worldPos.z),
+                    initialCount: 0,
+                    out pileId))
+            {
+                feedback = "⚠️ Şantiye malzeme yığını kapasitesi dolu!";
+                return false;
+            }
+
+            ReadOnlySpan<SiteMaterialPileRecord> span = StationsAndPiles.SitePilesSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive || span[i].Id != pileId) continue;
+                if (_pileVisuals[i] != null) UnityEngine.Object.Destroy(_pileVisuals[i]);
+
+                GameObject go = new GameObject($"SiteMaterialPile_{pileKind}_{pileId}");
+                go.transform.position = worldPos;
+                _meshScratch.Clear();
+                EmitBox(_meshScratch, new Vector3(-0.80f, 0f, -0.80f), new Vector3(0.80f, 0.12f, 0.80f), MaterialIdCatalog.OakWood);
+                EmitBox(_meshScratch, new Vector3(-0.72f, 0.12f, -0.72f), new Vector3(0.72f, 0.58f, 0.72f), effMat);
+                Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_SitePile_{pileKind}_{pileId}");
+                go.AddComponent<MeshFilter>().sharedMesh = m;
+                MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                if (sharedVoxelMat != null) mr.sharedMaterial = sharedVoxelMat;
+                _pileVisuals[i] = go;
+                break;
+            }
+
+            feedback = $"📦 Şantiye Malzeme Yığını ({pileKind}) kuruldu! (8m / Vinçle 14m Otomatik Besleme)";
+            return true;
         }
 
         /// <summary>
@@ -539,6 +1342,74 @@ namespace Stratocraft.Character
             EmitBox(dst, new Vector3(-0.18f, 6.15f,  0.55f), new Vector3(0.18f, 6.55f, 0.95f), MaterialIdCatalog.WoodPlank);
         }
 
+        private static bool TryConsumeStationMaterials(
+            ArchitecturalStationType stationType,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            out string missingMessage)
+        {
+            missingMessage = string.Empty;
+            Stage1VisualHotbarAndInventoryUi inv = holsterCtrl.InventoryUi;
+            switch (stationType)
+            {
+                case ArchitecturalStationType.MasonryKiln:
+                    if (!inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 4, miningCtrl, ignoreSubId: true))
+                    {
+                        missingMessage = "⚠️ Kireç, Tuğla & Çimento Fırını için en az 4x Taş gerekli!";
+                        return false;
+                    }
+                    return true;
+                case ArchitecturalStationType.MasonsChiselTable:
+                    if (!inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 2, miningCtrl, ignoreSubId: true))
+                    {
+                        missingMessage = "⚠️ Taşçı Yontma Tezgâhı için 2x Düz Kaya / Taş gerekli!";
+                        return false;
+                    }
+                    return true;
+                case ArchitecturalStationType.GlassPotFurnace:
+                    if (!inv.TryConsumeItemFromInventory(InventoryItemKind.FiredBrick, 0, 4, miningCtrl, ignoreSubId: true) &&
+                        !inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 4, miningCtrl, ignoreSubId: true))
+                    {
+                        missingMessage = "⚠️ Cam Ergitme Ocağı için 4x Pişmiş Tuğla / Taş gerekli!";
+                        return false;
+                    }
+                    return true;
+                case ArchitecturalStationType.SteelRebarBench:
+                    if (!inv.TryConsumeItemFromInventory(InventoryItemKind.MetalIngot, 3, 2, miningCtrl) &&
+                        !inv.TryConsumeItemFromInventory(InventoryItemKind.WroughtIronBar, 0, 2, miningCtrl, ignoreSubId: true))
+                    {
+                        missingMessage = "⚠️ Çelik Hadde & Donatı Tezgâhı için 2x Çelik / Dövme Demir Külçe gerekli!";
+                        return false;
+                    }
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        private static void BuildStationMesh(List<FacetedVoxelTriangle> dst, ArchitecturalStationType stationType)
+        {
+            switch (stationType)
+            {
+                case ArchitecturalStationType.MasonryKiln:
+                    EmitBox(dst, new Vector3(-0.75f, 0f, -0.75f), new Vector3(0.75f, 0.95f, 0.75f), MaterialIdCatalog.StoneBrick);
+                    EmitBox(dst, new Vector3(-0.45f, 0.95f, -0.45f), new Vector3(0.45f, 1.55f, 0.45f), MaterialIdCatalog.FiredClayBrick);
+                    break;
+                case ArchitecturalStationType.MasonsChiselTable:
+                    EmitBox(dst, new Vector3(-0.70f, 0f, -0.45f), new Vector3(0.70f, 0.82f, 0.45f), MaterialIdCatalog.CutAshlarStone);
+                    EmitBox(dst, new Vector3(-0.76f, 0.82f, -0.50f), new Vector3(0.76f, 0.96f, 0.50f), MaterialIdCatalog.Limestone);
+                    break;
+                case ArchitecturalStationType.GlassPotFurnace:
+                    EmitBox(dst, new Vector3(-0.68f, 0f, -0.68f), new Vector3(0.68f, 1.05f, 0.68f), MaterialIdCatalog.FiredClayBrick);
+                    EmitBox(dst, new Vector3(-0.32f, 1.05f, -0.32f), new Vector3(0.32f, 1.65f, 0.32f), MaterialIdCatalog.Basalt);
+                    break;
+                case ArchitecturalStationType.SteelRebarBench:
+                    EmitBox(dst, new Vector3(-0.85f, 0f, -0.42f), new Vector3(0.85f, 0.84f, 0.42f), MaterialIdCatalog.OakWood);
+                    EmitBox(dst, new Vector3(-0.88f, 0.84f, -0.45f), new Vector3(0.88f, 0.94f, 0.45f), MaterialIdCatalog.SteelRebarMesh);
+                    break;
+            }
+        }
+
         private static void EmitBox(List<FacetedVoxelTriangle> dst, Vector3 min, Vector3 max, byte matId)
         {
             EmitQuad(dst, new Vector3(min.x, min.y, min.z), new Vector3(min.x, max.y, min.z), new Vector3(max.x, max.y, min.z), new Vector3(max.x, min.y, min.z), Vector3.back, matId);
@@ -560,5 +1431,5 @@ namespace Stratocraft.Character
             dst.Add(new FacetedVoxelTriangle { V0 = va, V1 = vc, V2 = vd, Normal = vn, MaterialId = matId, FacetShade = 215, AmbientOcclusion = 255 });
         }
     }
-}
 #endif
+}
