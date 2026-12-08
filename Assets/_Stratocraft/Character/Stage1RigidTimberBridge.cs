@@ -8,6 +8,7 @@ using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
 using Stratocraft.WorldGen.Generators;
+using Unity.Jobs;
 using UnityEngine;
 using SysVec3 = System.Numerics.Vector3;
 using SysQuat = System.Numerics.Quaternion;
@@ -259,9 +260,21 @@ namespace Stratocraft.Character
         private const float BakedChunkActiveRenderRadiusM = 76.0f;
         public float LastConsumedPlankSpanLengthM { get; private set; }
         private readonly SwingInVisualAnim[] _swingInAnims = new SwingInVisualAnim[8];
+        private struct PendingTimberColliderBake
+        {
+            public JobHandle Handle;
+            public Mesh Mesh;
+            public BakedTimberChunkVisual Bucket;
+        }
+
         private readonly Dictionary<(int cx, int cz), BakedTimberChunkVisual> _bakedChunks = new();
         private readonly HashSet<(int cx, int cz)> _dirtyBakedChunks = new();
+        private readonly Dictionary<(int cx, int cz), float> _dirtyBakedChunkStampSec = new();
         private readonly List<(int cx, int cz)> _dirtyBakedChunksScratch = new(64);
+        private readonly Dictionary<(int cx, int cz), PendingTimberColliderBake> _pendingTimberColliderBakes = new();
+        private readonly List<(int cx, int cz)> _completedTimberColliderBakeKeysScratch = new(16);
+        private float _bridgeElapsedTimeSec;
+        private const float DirtyBakedChunkDebounceSec = 0.20f;
         private int _lastTimberShadowCullCx = int.MinValue;
         private int _lastTimberShadowCullCz = int.MinValue;
         private readonly HashSet<int> _dirtyIslandIds = new();
@@ -429,6 +442,7 @@ namespace Stratocraft.Character
             {
                 _swingInAnims[a] = default;
             }
+            CompleteAllPendingTimberColliderBakes();
             foreach (KeyValuePair<(int cx, int cz), BakedTimberChunkVisual> kv in _bakedChunks)
             {
                 BakedTimberChunkVisual b = kv.Value;
@@ -443,6 +457,7 @@ namespace Stratocraft.Character
             }
             _bakedChunks.Clear();
             _dirtyBakedChunks.Clear();
+            _dirtyBakedChunkStampSec.Clear();
             _dirtyBakedChunksScratch.Clear();
             if (_bakedTimberChunksRoot != null)
             {
@@ -5436,6 +5451,9 @@ namespace Stratocraft.Character
 
         public void Tick(float dt, Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
+            _bridgeElapsedTimeSec += Mathf.Clamp(dt, 0f, 0.10f);
+            PollPendingTimberColliderBakes();
+
             if (_horizonLodEntries.Count > 0 && PlayerTransformRef != null)
             {
                 RenderHorizonLodProxies(PlayerTransformRef.position, _lastSharedVoxelMat);
@@ -5443,7 +5461,7 @@ namespace Stratocraft.Character
 
             if (_pieceCount == 0)
             {
-                if (_dirtyBakedChunks.Count > 0) FlushDirtyStaticTimberChunks();
+                if (_dirtyBakedChunks.Count > 0) FlushDirtyStaticTimberChunks(maxChunksBudget: 1);
                 return;
             }
             _simTick++;
@@ -5489,9 +5507,12 @@ namespace Stratocraft.Character
                             {
                                 if (c.sharedMesh == null && b.SharedMesh != null)
                                 {
-                                    c.sharedMesh = b.SharedMesh;
+                                    ScheduleAsyncTimberColliderBake(kv.Key.cx, kv.Key.cz, b, b.SharedMesh);
                                 }
-                                if (!c.enabled) c.enabled = true;
+                                else if (c.sharedMesh != null && !c.enabled)
+                                {
+                                    c.enabled = true;
+                                }
                             }
                             else if (c.enabled)
                             {
@@ -9112,13 +9133,109 @@ namespace Stratocraft.Character
             SpatialIndex.UpsertPiece(idx, p.Position - ext, p.Position + ext);
         }
 
+        private void MarkBakedChunkDirty(int cx, int cz)
+        {
+            (int cx, int cz) key = (cx, cz);
+            _dirtyBakedChunks.Add(key);
+            _dirtyBakedChunkStampSec[key] = _bridgeElapsedTimeSec;
+        }
+
+        private void ScheduleAsyncTimberColliderBake(int cx, int cz, BakedTimberChunkVisual bucket, Mesh mesh)
+        {
+            if (mesh == null || mesh.vertexCount < 3 || bucket.Collider == null) return;
+            (int cx, int cz) key = (cx, cz);
+            if (_pendingTimberColliderBakes.TryGetValue(key, out PendingTimberColliderBake prev))
+            {
+                if (prev.Mesh == mesh) return;
+                prev.Handle.Complete();
+                _pendingTimberColliderBakes.Remove(key);
+            }
+            JobHandle handle = HybridSurfaceNetsAndShapeMesher.ScheduleAsyncColliderBake(mesh);
+            _pendingTimberColliderBakes[key] = new PendingTimberColliderBake
+            {
+                Handle = handle,
+                Mesh = mesh,
+                Bucket = bucket
+            };
+        }
+
+        private void CompletePendingTimberColliderBakeForChunk(int cx, int cz)
+        {
+            (int cx, int cz) key = (cx, cz);
+            if (_pendingTimberColliderBakes.TryGetValue(key, out PendingTimberColliderBake pending))
+            {
+                pending.Handle.Complete();
+                _pendingTimberColliderBakes.Remove(key);
+            }
+        }
+
+        private void CompleteAllPendingTimberColliderBakes()
+        {
+            if (_pendingTimberColliderBakes.Count == 0) return;
+            foreach (KeyValuePair<(int cx, int cz), PendingTimberColliderBake> kv in _pendingTimberColliderBakes)
+            {
+                kv.Value.Handle.Complete();
+            }
+            _pendingTimberColliderBakes.Clear();
+            _completedTimberColliderBakeKeysScratch.Clear();
+        }
+
+        private void PollPendingTimberColliderBakes()
+        {
+            if (_pendingTimberColliderBakes.Count == 0) return;
+            _completedTimberColliderBakeKeysScratch.Clear();
+            foreach (KeyValuePair<(int cx, int cz), PendingTimberColliderBake> kv in _pendingTimberColliderBakes)
+            {
+                if (kv.Value.Handle.IsCompleted)
+                {
+                    _completedTimberColliderBakeKeysScratch.Add(kv.Key);
+                }
+            }
+            if (_completedTimberColliderBakeKeysScratch.Count == 0) return;
+
+            bool hasPlayer = PlayerTransformRef != null;
+            int pCx = 0, pCz = 0;
+            if (hasPlayer)
+            {
+                Vector3 pPos = PlayerTransformRef!.position;
+                pCx = Mathf.FloorToInt(pPos.x / 16f);
+                pCz = Mathf.FloorToInt(pPos.z / 16f);
+            }
+
+            for (int k = 0; k < _completedTimberColliderBakeKeysScratch.Count; k++)
+            {
+                (int cx, int cz) key = _completedTimberColliderBakeKeysScratch[k];
+                if (!_pendingTimberColliderBakes.TryGetValue(key, out PendingTimberColliderBake pending)) continue;
+                _pendingTimberColliderBakes.Remove(key);
+                pending.Handle.Complete();
+
+                if (pending.Bucket.Collider != null &&
+                    pending.Bucket.ChunkGo != null &&
+                    pending.Bucket.SharedMesh == pending.Mesh &&
+                    pending.Mesh != null)
+                {
+                    bool nearPlayer = !hasPlayer || (Mathf.Abs(key.cx - pCx) <= 1 && Mathf.Abs(key.cz - pCz) <= 1);
+                    if (nearPlayer)
+                    {
+                        pending.Bucket.Collider.sharedMesh = null;
+                        pending.Bucket.Collider.sharedMesh = pending.Mesh;
+                        pending.Bucket.Collider.enabled = true;
+                    }
+                    else
+                    {
+                        pending.Bucket.Collider.enabled = false;
+                    }
+                }
+            }
+        }
+
         private void MarkBakedPieceMutatedInPlace(int idx)
         {
             if ((uint)idx >= (uint)_pieceCount || _pieceRemoved[idx] != 0) return;
             UpsertPieceInSpatialIndex(idx);
             if (_pieceIsInBakedChunk[idx] != 0)
             {
-                _dirtyBakedChunks.Add((_pieceBakedChunkCx[idx], _pieceBakedChunkCz[idx]));
+                MarkBakedChunkDirty(_pieceBakedChunkCx[idx], _pieceBakedChunkCz[idx]);
             }
             (int cx, int cz) = ComputeBakedChunkCoord(_pieces[idx].Position);
             _pieceBakedChunkCx[idx] = cx;
@@ -9126,7 +9243,7 @@ namespace Stratocraft.Character
             if (!ShouldPieceUseIndividualDynamicVisual(idx))
             {
                 _pieceIsInBakedChunk[idx] = 1;
-                _dirtyBakedChunks.Add((cx, cz));
+                MarkBakedChunkDirty(cx, cz);
             }
         }
 
@@ -9328,7 +9445,7 @@ namespace Stratocraft.Character
             {
                 if (_pieceIsInBakedChunk[idx] != 0)
                 {
-                    _dirtyBakedChunks.Add((_pieceBakedChunkCx[idx], _pieceBakedChunkCz[idx]));
+                    MarkBakedChunkDirty(_pieceBakedChunkCx[idx], _pieceBakedChunkCz[idx]);
                     _pieceIsInBakedChunk[idx] = 0;
                 }
                 if (_pieceVisuals[idx] == null)
@@ -9349,14 +9466,14 @@ namespace Stratocraft.Character
                     _pieceBakedChunkCx[idx] = cx;
                     _pieceBakedChunkCz[idx] = cz;
                     _pieceIsInBakedChunk[idx] = 1;
-                    _dirtyBakedChunks.Add((cx, cz));
+                    MarkBakedChunkDirty(cx, cz);
                 }
                 else if (_pieceBakedChunkCx[idx] != cx || _pieceBakedChunkCz[idx] != cz)
                 {
-                    _dirtyBakedChunks.Add((_pieceBakedChunkCx[idx], _pieceBakedChunkCz[idx]));
+                    MarkBakedChunkDirty(_pieceBakedChunkCx[idx], _pieceBakedChunkCz[idx]);
                     _pieceBakedChunkCx[idx] = cx;
                     _pieceBakedChunkCz[idx] = cz;
-                    _dirtyBakedChunks.Add((cx, cz));
+                    MarkBakedChunkDirty(cx, cz);
                 }
             }
         }
@@ -9387,6 +9504,7 @@ namespace Stratocraft.Character
             }
             _dirtyBakedChunks.Clear();
 
+            bool useDebounce = maxChunksBudget < int.MaxValue;
             int processed = 0;
             for (int k = 0; k < _dirtyBakedChunksScratch.Count; k++)
             {
@@ -9396,6 +9514,14 @@ namespace Stratocraft.Character
                     _dirtyBakedChunks.Add(key);
                     continue;
                 }
+                if (useDebounce &&
+                    _dirtyBakedChunkStampSec.TryGetValue(key, out float stampSec) &&
+                    (_bridgeElapsedTimeSec - stampSec) < DirtyBakedChunkDebounceSec)
+                {
+                    _dirtyBakedChunks.Add(key);
+                    continue;
+                }
+                _dirtyBakedChunkStampSec.Remove(key);
                 RebuildSingleBakedTimberChunk(key.cx, key.cz, useMat);
                 processed++;
             }
@@ -9430,6 +9556,7 @@ namespace Stratocraft.Character
             }
             bool useSpatial = spatialCandCount >= 0 && spatialCandCount < _bakeChunkSpatialScratch.Length;
             int bakeLoopLimit = useSpatial ? spatialCandCount : _pieceCount;
+            bool includePins = (useSpatial ? spatialCandCount : _pieceCount) <= 96;
 
             for (int k = 0; k < bakeLoopLimit; k++)
             {
@@ -9444,7 +9571,7 @@ namespace Stratocraft.Character
                 _pieceIsInBakedChunk[i] = 1;
 
                 _pieceLocalTriScratch.Clear();
-                EmitPieceCompleteLocalTriangles(i, _pieceLocalTriScratch, includeHardwareAndPins: true);
+                EmitPieceCompleteLocalTriangles(i, _pieceLocalTriScratch, includeHardwareAndPins: includePins);
                 Vector3 localOffset = ToUnityVec3(_pieces[i].Position) - chunkOrigin;
                 Quaternion pieceRot = ToUnityQuat(_pieces[i].Rotation);
                 AppendTransformedTriangles(_pieceLocalTriScratch, localOffset, pieceRot, _chunkBakeTriScratch);
@@ -9453,18 +9580,7 @@ namespace Stratocraft.Character
 
             if (bakedPiecesInChunk == 0 || _chunkBakeTriScratch.Count == 0)
             {
-                if (_bakedChunks.TryGetValue((cx, cz), out BakedTimberChunkVisual? oldBucket))
-                {
-                    _bakedChunks.Remove((cx, cz));
-                    if (oldBucket.Collider != null) oldBucket.Collider.sharedMesh = null;
-                    if (oldBucket.Filter != null) oldBucket.Filter.sharedMesh = null;
-                    DestroyUnityObjectSafe(oldBucket.SharedMesh);
-                    if (oldBucket.ChunkGo != null)
-                    {
-                        oldBucket.ChunkGo.SetActive(false);
-                        DestroyUnityObjectSafe(oldBucket.ChunkGo);
-                    }
-                }
+                DestroyBakedChunkBucket(cx, cz);
                 return;
             }
 
@@ -9505,6 +9621,7 @@ namespace Stratocraft.Character
                 _bakedChunks[(cx, cz)] = bucket;
             }
 
+            CompletePendingTimberColliderBakeForChunk(cx, cz);
             string meshName = bucket.SharedMesh != null ? bucket.SharedMesh.name : $"BakedTimberChunk_{cx}_{cz}";
             Mesh sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_chunkBakeTriScratch, meshName, bucket.SharedMesh);
             bucket.SharedMesh = sharedMesh;
@@ -9553,9 +9670,8 @@ namespace Stratocraft.Character
                 bool nearPlayer = !hasPlayer || (Mathf.Abs(cx - pCx) <= 1 && Mathf.Abs(cz - pCz) <= 1);
                 if (nearPlayer)
                 {
-                    bucket.Collider.sharedMesh = null;
-                    bucket.Collider.sharedMesh = sharedMesh;
-                    bucket.Collider.enabled = true;
+                    // Faz M2: Ana thread senkron PhysX BVH pisirmesini kaldir — arka plan Burst BakeMesh job'a ver!
+                    ScheduleAsyncTimberColliderBake(cx, cz, bucket, sharedMesh);
                 }
                 else
                 {
@@ -9892,6 +10008,8 @@ namespace Stratocraft.Character
 
         private void DestroyBakedChunkBucket(int cx, int cz)
         {
+            CompletePendingTimberColliderBakeForChunk(cx, cz);
+            _dirtyBakedChunkStampSec.Remove((cx, cz));
             if (_bakedChunks.TryGetValue((cx, cz), out BakedTimberChunkVisual? oldBucket))
             {
                 _bakedChunks.Remove((cx, cz));
