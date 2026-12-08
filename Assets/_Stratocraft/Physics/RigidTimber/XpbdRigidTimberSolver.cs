@@ -51,6 +51,10 @@ namespace Stratocraft.Physics.RigidTimber
         private int[] _pieceIdHashVals = new int[1024];
         private int[] _pieceIdHashStamps = new int[1024];
         private int _pieceIdHashGen;
+        private uint[] _activeDynHashKeys = new uint[256];
+        private int[] _activeDynHashVals = new int[256];
+        private int[] _activeDynHashStamps = new int[256];
+        private int _activeDynHashGen;
         private Vector3[] _prevPosScratch = new Vector3[256];
         private Quaternion[] _prevRotScratch = new Quaternion[256];
 
@@ -160,55 +164,70 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
 
-            // O(N) tek geciste PieceId -> pieceIndex kusak-damgali acik adresleme tablosu + aktif bag ucluleri (0 B GC!)
+            // Faz M5: O(activeDyn) kucuk L1-cache hash tablosu ile aktif bag uclulerini filtrele;
+            // yalnizca gercekten aktif-statik bag eslesirse tam PieceId hash tablosunu tembel (lazy) kur (0 B GC!)
             int activeBondCount = 0;
             if (bonds.Length > 0 && anyActiveHasIsland)
             {
-                int reqHashCap = Math.Max(64, n * 2);
-                int hashCap = _pieceIdHashKeys.Length;
-                if (hashCap < reqHashCap)
+                int reqDynCap = Math.Max(64, activeCount * 4);
+                int dynCap = _activeDynHashKeys.Length;
+                if (dynCap < reqDynCap)
                 {
-                    while (hashCap < reqHashCap) hashCap <<= 1;
-                    _pieceIdHashKeys = new uint[hashCap];
-                    _pieceIdHashVals = new int[hashCap];
-                    _pieceIdHashStamps = new int[hashCap];
-                    _pieceIdHashGen = 0;
+                    while (dynCap < reqDynCap) dynCap <<= 1;
+                    _activeDynHashKeys = new uint[dynCap];
+                    _activeDynHashVals = new int[dynCap];
+                    _activeDynHashStamps = new int[dynCap];
+                    _activeDynHashGen = 0;
                 }
 
-                _pieceIdHashGen++;
-                if (_pieceIdHashGen <= 0)
+                _activeDynHashGen++;
+                if (_activeDynHashGen <= 0)
                 {
-                    Array.Clear(_pieceIdHashStamps, 0, _pieceIdHashStamps.Length);
-                    _pieceIdHashGen = 1;
+                    Array.Clear(_activeDynHashStamps, 0, _activeDynHashStamps.Length);
+                    _activeDynHashGen = 1;
                 }
 
-                int hashGen = _pieceIdHashGen;
-                int hashMask = hashCap - 1;
-                for (int i = 0; i < n; i++)
+                int dynGen = _activeDynHashGen;
+                int dynMask = dynCap - 1;
+                for (int a = 0; a < activeCount; a++)
                 {
-                    uint pid = pieces[i].PieceId;
-                    if (pid == 0u || pieces[i].Position.Y < -5000f) continue;
-                    int slot = (int)((pid * 2654435761u) ^ (pid >> 15)) & hashMask;
-                    while (_pieceIdHashStamps[slot] == hashGen)
+                    int idx = _activeDynIndices[a];
+                    uint pid = pieces[idx].PieceId;
+                    if (pid == 0u || pieces[idx].Position.Y < -5000f) continue;
+                    int slot = (int)((pid * 2654435761u) ^ (pid >> 15)) & dynMask;
+                    while (_activeDynHashStamps[slot] == dynGen)
                     {
-                        if (_pieceIdHashKeys[slot] == pid) break;
-                        slot = (slot + 1) & hashMask;
+                        if (_activeDynHashKeys[slot] == pid) break;
+                        slot = (slot + 1) & dynMask;
                     }
-                    _pieceIdHashStamps[slot] = hashGen;
-                    _pieceIdHashKeys[slot] = pid;
-                    _pieceIdHashVals[slot] = i;
+                    _activeDynHashStamps[slot] = dynGen;
+                    _activeDynHashKeys[slot] = pid;
+                    _activeDynHashVals[slot] = idx;
                 }
+
+                bool fullHashBuilt = false;
+                int fullHashMask = 0;
+                int fullHashGen = 0;
 
                 for (int bIdx = 0; bIdx < bonds.Length; bIdx++)
                 {
                     if (bonds[bIdx].IsActive == 0) continue;
-                    int idxA = LookupPieceIndexFast(bonds[bIdx].PieceA, hashMask, hashGen);
-                    int idxB = LookupPieceIndexFast(bonds[bIdx].PieceB, hashMask, hashGen);
-                    if (idxA < 0 || idxB < 0) continue;
-                    if (pieces[idxA].State != RigidTimberState.DynamicActive &&
-                        pieces[idxB].State != RigidTimberState.DynamicActive)
+                    uint pidA = bonds[bIdx].PieceA;
+                    uint pidB = bonds[bIdx].PieceB;
+                    int idxA = LookupActiveDynPieceIndexFast(pidA, dynMask, dynGen);
+                    int idxB = LookupActiveDynPieceIndexFast(pidB, dynMask, dynGen);
+                    if (idxA < 0 && idxB < 0) continue;
+
+                    if (idxA < 0 || idxB < 0)
                     {
-                        continue;
+                        if (!fullHashBuilt)
+                        {
+                            BuildFullPieceIdHash(pieces, out fullHashMask, out fullHashGen);
+                            fullHashBuilt = true;
+                        }
+                        if (idxA < 0) idxA = LookupPieceIndexFast(pidA, fullHashMask, fullHashGen);
+                        if (idxB < 0) idxB = LookupPieceIndexFast(pidB, fullHashMask, fullHashGen);
+                        if (idxA < 0 || idxB < 0) continue;
                     }
 
                     if (activeBondCount == _activeBondTriplets.Length)
@@ -594,6 +613,58 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
             return woken;
+        }
+
+        private void BuildFullPieceIdHash(Span<RigidStructurePiece> pieces, out int hashMask, out int hashGen)
+        {
+            int n = pieces.Length;
+            int reqHashCap = Math.Max(64, n * 2);
+            int hashCap = _pieceIdHashKeys.Length;
+            if (hashCap < reqHashCap)
+            {
+                while (hashCap < reqHashCap) hashCap <<= 1;
+                _pieceIdHashKeys = new uint[hashCap];
+                _pieceIdHashVals = new int[hashCap];
+                _pieceIdHashStamps = new int[hashCap];
+                _pieceIdHashGen = 0;
+            }
+
+            _pieceIdHashGen++;
+            if (_pieceIdHashGen <= 0)
+            {
+                Array.Clear(_pieceIdHashStamps, 0, _pieceIdHashStamps.Length);
+                _pieceIdHashGen = 1;
+            }
+
+            hashGen = _pieceIdHashGen;
+            hashMask = hashCap - 1;
+            for (int i = 0; i < n; i++)
+            {
+                uint pid = pieces[i].PieceId;
+                if (pid == 0u || pieces[i].Position.Y < -5000f) continue;
+                int slot = (int)((pid * 2654435761u) ^ (pid >> 15)) & hashMask;
+                while (_pieceIdHashStamps[slot] == hashGen)
+                {
+                    if (_pieceIdHashKeys[slot] == pid) break;
+                    slot = (slot + 1) & hashMask;
+                }
+                _pieceIdHashStamps[slot] = hashGen;
+                _pieceIdHashKeys[slot] = pid;
+                _pieceIdHashVals[slot] = i;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int LookupActiveDynPieceIndexFast(uint pieceId, int hashMask, int hashGen)
+        {
+            if (pieceId == 0u) return -1;
+            int slot = (int)((pieceId * 2654435761u) ^ (pieceId >> 15)) & hashMask;
+            while (_activeDynHashStamps[slot] == hashGen)
+            {
+                if (_activeDynHashKeys[slot] == pieceId) return _activeDynHashVals[slot];
+                slot = (slot + 1) & hashMask;
+            }
+            return -1;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

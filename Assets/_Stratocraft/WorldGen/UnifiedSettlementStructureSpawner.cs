@@ -316,11 +316,12 @@ namespace Stratocraft.WorldGen.Generators
         public const float Lod2HorizonRadiusMeters = 576.0f;
 
         // Faz M2: 3-Katmanli Bina HLOD ve Unload/Despawn sinirlari
-        public const float Tier1PhysicalShellRadiusMeters = 80.0f;
+        public const float Tier1PhysicalShellRadiusMeters = 56.0f;
         public const float Tier1InteriorFixtureRadiusMeters = 48.0f;
-        public const float Tier2HorizonMinRadiusMeters = 96.0f;
+        public const float Tier2HorizonMinRadiusMeters = 56.0f;
         public const float Tier2HorizonMaxRadiusMeters = 280.0f;
         public const float DefaultUnloadRadiusMeters = 112.0f;
+        public const int MaxActiveLivePiecesBudget = 10500;
 
         public const float CanonicalPlankWidthM = 0.24f;
         public const float CanonicalPlankThicknessM = 0.045f;
@@ -337,6 +338,7 @@ namespace Stratocraft.WorldGen.Generators
             public float WorldCenterX;
             public float WorldCenterZ;
             public int IslandId;
+            public int PieceCount;
             public bool FixturesSpawned;
             public int PrimaryFloorPieceIdx;
             public int FrontPost0Idx;
@@ -349,10 +351,12 @@ namespace Stratocraft.WorldGen.Generators
         private readonly Dictionary<ulong, SpawnedSiteRecord> _spawnedSiteRecords = new Dictionary<ulong, SpawnedSiteRecord>();
         private readonly HashSet<ulong> _playerModifiedSiteKeys = new HashSet<ulong>();
         private readonly List<ulong> _unloadKeysScratch = new List<ulong>(64);
+        private int _estimatedActivePieceCount;
         private int _lastLod2ScanCx = int.MinValue;
         private int _lastLod2ScanCz = int.MinValue;
 
         public int SpawnedSiteCount => _spawnedSiteKeys.Count;
+        public int EstimatedActivePieceCount => _estimatedActivePieceCount;
         public int PlayerModifiedSiteCount => _playerModifiedSiteKeys.Count;
         public bool HasPendingBuildingSpawns { get; private set; }
 
@@ -362,6 +366,7 @@ namespace Stratocraft.WorldGen.Generators
             _spawnedSiteRecords.Clear();
             _playerModifiedSiteKeys.Clear();
             _unloadKeysScratch.Clear();
+            _estimatedActivePieceCount = 0;
             _lastLod2ScanCx = int.MinValue;
             _lastLod2ScanCz = int.MinValue;
             HasPendingBuildingSpawns = false;
@@ -478,6 +483,7 @@ namespace Stratocraft.WorldGen.Generators
 
                 _spawnedSiteKeys.Remove(key);
                 _spawnedSiteRecords.Remove(key);
+                _estimatedActivePieceCount = Math.Max(0, _estimatedActivePieceCount - rec.PieceCount);
                 outUnloadedIslandIds?.Add(rec.IslandId);
                 unloaded++;
             }
@@ -608,7 +614,10 @@ namespace Stratocraft.WorldGen.Generators
 
             if (timeSliceSpawns && sink is ISettlementUnloadSink autoUnloadSink && _spawnedSiteRecords.Count > 0)
             {
-                UnloadSettlementsBeyondRadius(focusPos, DefaultUnloadRadiusMeters, autoUnloadSink);
+                float dynamicUnloadRadius = _estimatedActivePieceCount >= MaxActiveLivePiecesBudget
+                    ? Tier1PhysicalShellRadiusMeters + 16.0f
+                    : DefaultUnloadRadiusMeters;
+                UnloadSettlementsBeyondRadius(focusPos, dynamicUnloadRadius, autoUnloadSink);
             }
 
             int newlySpawned = 0;
@@ -637,7 +646,7 @@ namespace Stratocraft.WorldGen.Generators
                         {
                             if (_spawnedSiteKeys.Contains(siteKey))
                             {
-                                // Faz M2: Fiziksel kabuk (<=80m) once dogduysa, oyuncu <=48m icine girince ic mobilyalari lazily dogur
+                                // Faz M2: Fiziksel kabuk (<=56m) once dogduysa, oyuncu <=48m icine girince ic mobilyalari lazily dogur
                                 if (distSq <= fixtureSq &&
                                     _spawnedSiteRecords.TryGetValue(siteKey, out SpawnedSiteRecord existingRec) &&
                                     !existingRec.FixturesSpawned)
@@ -645,6 +654,27 @@ namespace Stratocraft.WorldGen.Generators
                                     SpawnBuildingInteriorFixtures(in site, in existingRec, sink);
                                     existingRec.FixturesSpawned = true;
                                     _spawnedSiteRecords[siteKey] = existingRec;
+                                }
+                                continue;
+                            }
+                            if (timeSliceSpawns && _estimatedActivePieceCount >= MaxActiveLivePiecesBudget)
+                            {
+                                // Butce tavani (<=10,500 parca): fiziksel dogum yerine HLOD proxy goster
+                                if (refreshLod2 && outDistantHorizonEntries != null)
+                                {
+                                    byte storiesCap = ResolveStoryCount(in site);
+                                    float hxCap = MathF.Max(2.8f, site.FootprintHalfExtentX);
+                                    float hzCap = MathF.Max(2.2f, site.FootprintHalfExtentZ);
+                                    float totalHCap = storiesCap * StoryHeightMeters + 1.8f;
+                                    outDistantHorizonEntries.Add(new SettlementHorizonLodEntry(
+                                        siteKey,
+                                        site.Archetype,
+                                        site.Tier,
+                                        new Vector3(site.WorldCenterX, site.WorldBaseY + totalHCap * 0.5f, site.WorldCenterZ),
+                                        new Vector3(hxCap, totalHCap * 0.5f, hzCap),
+                                        site.YawDegrees,
+                                        storiesCap,
+                                        1));
                                 }
                                 continue;
                             }
@@ -656,8 +686,10 @@ namespace Stratocraft.WorldGen.Generators
                             if (_spawnedSiteKeys.Add(siteKey))
                             {
                                 bool spawnFixturesNow = !timeSliceSpawns || distSq <= fixtureSq;
-                                SpawnPhysicalBuilding(in site, siteKey, sink, spawnFixturesNow, out SpawnedSiteRecord rec);
+                                int spawnedPieces = SpawnPhysicalBuilding(in site, siteKey, sink, spawnFixturesNow, out SpawnedSiteRecord rec);
+                                rec.PieceCount = spawnedPieces;
                                 _spawnedSiteRecords[siteKey] = rec;
+                                _estimatedActivePieceCount += spawnedPieces;
                                 newlySpawned++;
                             }
                         }
@@ -708,7 +740,9 @@ namespace Stratocraft.WorldGen.Generators
             }
 
             int count = SpawnPhysicalBuilding(in site, siteKey, sink, spawnFixtures: true, out SpawnedSiteRecord rec);
+            rec.PieceCount = count;
             _spawnedSiteRecords[siteKey] = rec;
+            _estimatedActivePieceCount += count;
             sink.RebuildIslandEquilibrium();
             return count;
         }
