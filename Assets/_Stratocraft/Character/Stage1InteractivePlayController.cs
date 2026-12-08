@@ -144,8 +144,12 @@ namespace Stratocraft.Character
             go.layer = s_VoxelTerrainLayerCached;
         }
         private const int MaxStreamSpawnBatch = 48;
-        private const int MaxRuntimeStreamSpawnPerFrame = 12;
+        private const int BackgroundStreamSlotCount = 4;
+        private const int MaxChunksPerBgStreamSlot = 8;
         private const int MaxRuntimeStreamIntegratePerFrame = 4;
+        private const int MaxHighSpeedStreamIntegratePerFrame = 8;
+        private const float HighSpeedFlightThresholdMps = 20.0f;
+        private const float VelocityProjectionLeadSeconds = 1.5f;
         private const int MaxParallelMeshBatch = 24;
         private const int MaxRuntimeParallelMeshPerFrame = 2;
         private const int MaxBgDistantMeshBatch = 16;
@@ -201,18 +205,40 @@ namespace Stratocraft.Character
         private readonly ushort[][] _spawnBatchFluids = new ushort[MaxStreamSpawnBatch][];
         private readonly MicroVoxelPool4096?[][] _spawnBatchMicroPools = new MicroVoxelPool4096?[MaxStreamSpawnBatch][];
         private readonly PooledChunkSlot?[] _spawnBatchPooled = new PooledChunkSlot?[MaxStreamSpawnBatch];
-        private readonly (int cx, int cz)[] _bgStreamCoords = new (int cx, int cz)[MaxRuntimeStreamSpawnPerFrame];
-        private readonly uint[][] _bgStreamVoxels = new uint[MaxRuntimeStreamSpawnPerFrame][];
-        private readonly ushort[][] _bgStreamFluids = new ushort[MaxRuntimeStreamSpawnPerFrame][];
-        private readonly MicroVoxelPool4096?[][] _bgStreamMicroPools = new MicroVoxelPool4096?[MaxRuntimeStreamSpawnPerFrame][];
-        private readonly PooledChunkSlot?[] _bgStreamPooled = new PooledChunkSlot?[MaxRuntimeStreamSpawnPerFrame];
-        private System.Threading.Tasks.Task? _pendingStreamSpawnTask;
-        private int _bgStreamBatchCount;
-        private int _bgStreamIntegrateCursor;
-        private int _bgStreamCapturedCount;
-        private ChunkPersistencePipeline? _bgStreamPersistenceRef;
-        private Action? _runBgStreamSpawnBatchCached;
-        private Action<int>? _runBgStreamSpawnItemCached;
+        private sealed class BackgroundStreamSlot
+        {
+            public readonly (int cx, int cz)[] Coords = new (int cx, int cz)[MaxChunksPerBgStreamSlot];
+            public readonly uint[][] Voxels = new uint[MaxChunksPerBgStreamSlot][];
+            public readonly ushort[][] Fluids = new ushort[MaxChunksPerBgStreamSlot][];
+            public readonly MicroVoxelPool4096?[][] MicroPools = new MicroVoxelPool4096?[MaxChunksPerBgStreamSlot][];
+            public readonly PooledChunkSlot?[] Pooled = new PooledChunkSlot?[MaxChunksPerBgStreamSlot];
+            public readonly ChunkAuxRestoreData[] AuxRestore = new ChunkAuxRestoreData[MaxChunksPerBgStreamSlot];
+            public System.Threading.Tasks.Task? Task;
+            public int BatchCount;
+            public int IntegrateCursor;
+            public int CapturedCount;
+            public ChunkPersistencePipeline? PersistenceRef;
+            public Action? RunBatchActionCached;
+        }
+
+        private struct PendingColliderBake
+        {
+            public Unity.Jobs.JobHandle Handle;
+            public Mesh BakedMesh;
+        }
+
+        private readonly BackgroundStreamSlot[] _bgStreamSlots = new BackgroundStreamSlot[BackgroundStreamSlotCount];
+        private readonly HashSet<(int cx, int cz)> _inFlightStreamCoords = new(64);
+        private readonly HashSet<(int cx, int cz)> _chunksToSpawnDedupScratch = new(64);
+        private readonly List<(int cx, int cz)> _viewConeSpawnScratch = new(MaxStreamSpawnBatch);
+        private Vector3 _prevStreamPlayerPos;
+        private bool _hasPrevStreamPlayerPos;
+        private Vector2 _smoothedPlayerVelXZ;
+        private float _cachedPlayerHorizSpeedMps;
+        private GameObject? _analyticalSafetyFloorGo;
+        private bool _analyticalSafetyFloorActive;
+        private readonly Dictionary<(int cx, int cz), PendingColliderBake> _pendingColliderBakes = new(32);
+        private readonly List<(int cx, int cz)> _completedColliderBakeKeysScratch = new(16);
         private Action<int>? _runParallelSolidMeshItemCached;
         private Action<int>? _runParallelFluidOnlyItemCached;
         private int _parallelFluidMinY;
@@ -235,6 +261,7 @@ namespace Stratocraft.Character
         private readonly List<FluidRichTriangle>[] _parallelFluidRichTrisScratch = new List<FluidRichTriangle>[MaxParallelMeshBatch];
         private readonly (int cx, int cz)[] _bgDistantMeshKeys = new (int cx, int cz)[MaxBgDistantMeshBatch];
         private readonly ushort[] _bgDistantMeshVisibleMasks = new ushort[MaxBgDistantMeshBatch];
+        private readonly bool[] _bgDistantMeshDistantExteriorOnly = new bool[MaxBgDistantMeshBatch];
         private readonly List<FacetedVoxelTriangle>[] _bgDistantMeshSolidTris = new List<FacetedVoxelTriangle>[MaxBgDistantMeshBatch];
         private readonly List<FluidRichTriangle>[] _bgDistantMeshFluidRichTris = new List<FluidRichTriangle>[MaxBgDistantMeshBatch];
         private readonly Dictionary<(int cx, int cz), uint[]> _bgDistantMeshSolidMap = new(64);
@@ -251,11 +278,11 @@ namespace Stratocraft.Character
         private int _bgDistantMeshBatchCount;
         private int _bgDistantMeshIntegrateCursor;
         private readonly HashSet<(int cx, int cz)> _meshedWithAll8Neighbors = new();
-        private readonly Stack<PooledChunkSlot> _chunkPool = new(128);
+        private const int MaxPooledChunkSlots = 384;
+        private readonly Stack<PooledChunkSlot> _chunkPool = new(MaxPooledChunkSlots);
         private readonly Stack<PooledChunkSlot> _pooledSlotWrapperPool = new(MaxPooledChunkSlots);
-        private const int MaxPooledChunkSlots = 128;
-        private readonly Stack<ChunkSubMeshEntry> _subMeshEntryPool = new(128);
-        private readonly Stack<ChunkSkyOcclusionMap256> _skyOcclusionPool = new(128);
+        private readonly Stack<ChunkSubMeshEntry> _subMeshEntryPool = new(MaxPooledChunkSlots);
+        private readonly Stack<ChunkSkyOcclusionMap256> _skyOcclusionPool = new(MaxPooledChunkSlots);
         private int _lastUnloadScanPlayerCx = int.MinValue;
         private int _lastUnloadScanPlayerCz = int.MinValue;
         private int _lastUnloadScanRadius = -1;
@@ -269,10 +296,10 @@ namespace Stratocraft.Character
         private int _horizonMeshedDeltaCount;
         private bool _horizonUnloadDirty;
         private float _lastHorizonBuildTime = -10f;
-        private readonly ChunkAuxRestoreData[] _bgStreamAuxRestore = new ChunkAuxRestoreData[MaxRuntimeStreamSpawnPerFrame];
         private readonly ChunkAuxRestoreData[] _spawnBatchAuxRestore = new ChunkAuxRestoreData[MaxStreamSpawnBatch];
         private float _nextDryMoisturePruneTime;
         private Func<int, int, bool>? _isChunkLoadedDelegateCached;
+        private Func<int, int, bool>? _isChunkLoadedOrInFlightDelegateCached;
         private Func<int, int, bool>? _isChunkInFlightDelegateCached;
 
         // Paket 4C-1: Dunya-sabit makro hidroloji defteri, 2-halkali butceli hidroloji ve uzak ufuk iklim senkronu
@@ -886,7 +913,8 @@ namespace Stratocraft.Character
         }
 
         private bool IsChunkLoadedPredicate(int cx, int cz) => _worldChunks.ContainsKey((cx, cz));
-        private bool IsChunkInFlightPredicate(int cx, int cz) => _inFlightDistantMeshKeys.Contains((cx, cz));
+        private bool IsChunkLoadedOrInFlightPredicate(int cx, int cz) => _worldChunks.ContainsKey((cx, cz)) || _inFlightStreamCoords.Contains((cx, cz));
+        private bool IsChunkInFlightPredicate(int cx, int cz) => _inFlightDistantMeshKeys.Contains((cx, cz)) || _inFlightStreamCoords.Contains((cx, cz));
 
         private void MarkChunkDirtyFlag((int cx, int cz) key, ChunkDirtyFlags flag)
         {
@@ -1685,6 +1713,13 @@ namespace Stratocraft.Character
         {
             FlushPendingBackgroundStreamBatch(returnUnusedToPool: false);
             FlushPendingBackgroundDistantMeshBatch();
+            CompleteAllPendingColliderBakes();
+            if (_analyticalSafetyFloorGo != null)
+            {
+                Destroy(_analyticalSafetyFloorGo);
+                _analyticalSafetyFloorGo = null;
+                _analyticalSafetyFloorActive = false;
+            }
             if (_pendingHorizonBuildTask != null && !_pendingHorizonBuildTask.IsCompleted)
             {
                 _pendingHorizonBuildTask.GetAwaiter().GetResult();
@@ -2081,7 +2116,8 @@ namespace Stratocraft.Character
                     structureGraph: structGraph);
             }
 
-            // 3) Unity Mesh/GameObject havuzlama (tavan MaxPooledChunkSlots = 128 -> sonsuz bellek sismesi yok)
+            // 3) Unity Mesh/GameObject havuzlama (tavan MaxPooledChunkSlots = 384 -> hizli ucusta sifir havuz calkantisi)
+            CompleteAndRemovePendingColliderBake(key);
             if (_chunkMeshFilters.TryGetValue(key, out MeshFilter? mf) && mf != null)
             {
                 _chunkMeshRenderers.TryGetValue(key, out MeshRenderer? mr);
@@ -2148,12 +2184,12 @@ namespace Stratocraft.Character
                 }
             }
 
-            if (_chunkSubMeshCache.TryGetValue(key, out ChunkSubMeshEntry? subEntry) && subEntry != null && _subMeshEntryPool.Count < 128)
+            if (_chunkSubMeshCache.TryGetValue(key, out ChunkSubMeshEntry? subEntry) && subEntry != null && _subMeshEntryPool.Count < MaxPooledChunkSlots)
             {
                 subEntry.ResetAllDirty(releaseLists: true);
                 _subMeshEntryPool.Push(subEntry);
             }
-            if (_skyOcclusionMaps.TryGetValue(key, out ChunkSkyOcclusionMap256? skyMap) && skyMap != null && _skyOcclusionPool.Count < 128)
+            if (_skyOcclusionMaps.TryGetValue(key, out ChunkSkyOcclusionMap256? skyMap) && skyMap != null && _skyOcclusionPool.Count < MaxPooledChunkSlots)
             {
                 _skyOcclusionPool.Push(skyMap);
             }
@@ -2189,24 +2225,234 @@ namespace Stratocraft.Character
             _horizonUnloadDirty = true;
         }
 
+        private void DeactivateAnalyticalSafetyFloor()
+        {
+            if (_analyticalSafetyFloorActive && _analyticalSafetyFloorGo != null)
+            {
+                _analyticalSafetyFloorGo.SetActive(false);
+                _analyticalSafetyFloorActive = false;
+            }
+        }
+
         private void EnsurePlayerImmediateSupportChunksLoaded(int pCx, int pCz)
         {
-            // Magara-guvenli %100 dusmeme kilidi: Oyuncu Y kotuna ASLA dokunmaz (tavan/magara isinlamasi imkansiz!);
-            // yalnizca oyuncunun bastigi 3x3 chunk'tan biri cok hizli kosu/isinlanma nedeniyle eksikse StepMovementAndOxygen'dan ONCE gercek vokselleriyle yukler.
-            bool infinite = StratocraftFloatingIslandWorldGen.InfiniteProceduralWorldMode;
-            int minCoord = infinite ? int.MinValue : StratocraftFloatingIslandWorldGen.ContinentChunkMin;
-            int maxCoord = infinite ? int.MaxValue : StratocraftFloatingIslandWorldGen.ContinentChunkMax;
-
-            for (int dz = -1; dz <= 1; dz++)
+            // Faz M1: Ana thread'de senkron 3x3 chunk uretimi TAMAMEN kaldirildi!
+            // Oyuncunun altindaki chunk henuz arka plan iscilerinden gelmediyse veya collider'i pisiriliyorsa
+            // SampleIslandTopSurfaceY tabanli hafif bir analitik guvenlik tabani (BoxCollider) acilir;
+            // gercek chunk & collider hazir olunca otomatik serbest birakilir.
+            var centerKey = (pCx, pCz);
+            bool chunkLoaded = _worldChunks.ContainsKey(centerKey);
+            bool realColliderReady = chunkLoaded &&
+                                     _chunkColliders.TryGetValue(centerKey, out MeshCollider? centerMc) &&
+                                     centerMc != null &&
+                                     centerMc.enabled &&
+                                     centerMc.sharedMesh != null &&
+                                     centerMc.sharedMesh.vertexCount >= 3;
+            if (realColliderReady)
             {
-                int cz = pCz + dz;
-                if (cz < minCoord || cz > maxCoord) continue;
-                for (int dx = -1; dx <= 1; dx++)
+                DeactivateAnalyticalSafetyFloor();
+                return;
+            }
+
+            if (_analyticalSafetyFloorGo == null)
+            {
+                var floorGo = new GameObject("AnalyticalSafetyFloor_Temp");
+                ApplyVoxelTerrainLayer(floorGo);
+                BoxCollider bc = floorGo.AddComponent<BoxCollider>();
+                bc.size = new Vector3(16.0f, 2.0f, 16.0f);
+                bc.center = Vector3.zero;
+                _analyticalSafetyFloorGo = floorGo;
+            }
+
+            float surfY = StratocraftFloatingIslandWorldGen.SampleIslandTopSurfaceY(transform.position.x, transform.position.z);
+            _analyticalSafetyFloorGo.transform.position = new Vector3(pCx * 16.0f + 8.0f, surfY - 1.0f, pCz * 16.0f + 8.0f);
+            if (!_analyticalSafetyFloorActive)
+            {
+                _analyticalSafetyFloorGo.SetActive(true);
+                _analyticalSafetyFloorActive = true;
+            }
+        }
+
+        private void UpdatePlayerFlightVelocityEstimate()
+        {
+            Vector3 currPos = transform.position;
+            float dt = Mathf.Max(Time.deltaTime, 0.001f);
+            if (_hasPrevStreamPlayerPos)
+            {
+                float dx = currPos.x - _prevStreamPlayerPos.x;
+                float dz = currPos.z - _prevStreamPlayerPos.z;
+                float distSq = dx * dx + dz * dz;
+                // Isinlanma (teleport) ziplamalarinda hiz tahminini bozma
+                if (distSq < 250.0f * 250.0f)
                 {
-                    int cx = pCx + dx;
-                    if (cx < minCoord || cx > maxCoord) continue;
-                    if (_worldChunks.ContainsKey((cx, cz))) continue;
-                    CreateAndRegisterDynamicContinentChunk(cx, cz);
+                    Vector2 instVel = new Vector2(dx / dt, dz / dt);
+                    Vector2 bridgeVel = new Vector2(_movementBridge.MovementState.VelocityX, _movementBridge.MovementState.VelocityZ);
+                    if (bridgeVel.sqrMagnitude > instVel.sqrMagnitude)
+                    {
+                        instVel = bridgeVel;
+                    }
+                    _smoothedPlayerVelXZ = Vector2.Lerp(_smoothedPlayerVelXZ, instVel, Mathf.Clamp01(dt * 10.0f));
+                }
+                else
+                {
+                    _smoothedPlayerVelXZ = Vector2.zero;
+                }
+            }
+            else
+            {
+                _smoothedPlayerVelXZ = new Vector2(_movementBridge.MovementState.VelocityX, _movementBridge.MovementState.VelocityZ);
+                _hasPrevStreamPlayerPos = true;
+            }
+            _prevStreamPlayerPos = currPos;
+            _cachedPlayerHorizSpeedMps = _smoothedPlayerVelXZ.magnitude;
+        }
+
+        private BackgroundStreamSlot EnsureBackgroundStreamSlot(int slotIndex)
+        {
+            BackgroundStreamSlot? slot = _bgStreamSlots[slotIndex];
+            if (slot == null)
+            {
+                slot = new BackgroundStreamSlot();
+                int capturedSlotIndex = slotIndex;
+                slot.RunBatchActionCached = () => RunBgStreamSpawnSlotBatch(_bgStreamSlots[capturedSlotIndex]);
+                _bgStreamSlots[slotIndex] = slot;
+            }
+            return slot;
+        }
+
+        private void CollectVelocityPredictiveSpawnCandidates(
+            int pCx,
+            int pCz,
+            Vector2 camFwd2D,
+            in ViewConeConfig vcCfg,
+            int spawnBudget,
+            bool infinite,
+            int minCoord,
+            int maxCoord)
+        {
+            _chunksToSpawnScratch.Clear();
+            _chunksToSpawnDedupScratch.Clear();
+            if (spawnBudget <= 0) return;
+
+            // 1) Mutlak oncelik: oyuncunun altindaki 3x3 destek chunklari (arka planda aninda uretilsin)
+            for (int r = 0; r <= 1 && _chunksToSpawnScratch.Count < spawnBudget; r++)
+            {
+                for (int dz = -r; dz <= r && _chunksToSpawnScratch.Count < spawnBudget; dz++)
+                {
+                    for (int dx = -r; dx <= r && _chunksToSpawnScratch.Count < spawnBudget; dx++)
+                    {
+                        if (Mathf.Max(Mathf.Abs(dx), Mathf.Abs(dz)) != r) continue;
+                        int cx = infinite ? pCx + dx : Mathf.Clamp(pCx + dx, minCoord, maxCoord);
+                        int cz = infinite ? pCz + dz : Mathf.Clamp(pCz + dz, minCoord, maxCoord);
+                        var k = (cx, cz);
+                        if (_worldChunks.ContainsKey(k) || _inFlightStreamCoords.Contains(k) || !_chunksToSpawnDedupScratch.Add(k)) continue;
+                        _chunksToSpawnScratch.Add(k);
+                    }
+                }
+            }
+
+            if (_chunksToSpawnScratch.Count >= spawnBudget) return;
+
+            // 2) Hiz-ongorulu (pos + vel * 1.5s) projeksiyon merkezi & yon vektoru
+            float speed = _cachedPlayerHorizSpeedMps;
+            Vector2 leadDir2D = speed > 2.0f ? (_smoothedPlayerVelXZ / speed) : camFwd2D;
+            int maxDataRadius = ActiveChunkRadius + 1;
+            int predCx = pCx;
+            int predCz = pCz;
+            if (speed > 2.0f)
+            {
+                float projX = transform.position.x + _smoothedPlayerVelXZ.x * VelocityProjectionLeadSeconds;
+                float projZ = transform.position.z + _smoothedPlayerVelXZ.y * VelocityProjectionLeadSeconds;
+                int rawPredCx = Mathf.FloorToInt(projX / 16f);
+                int rawPredCz = Mathf.FloorToInt(projZ / 16f);
+                int maxLeadChunks = Math.Max(2, maxDataRadius);
+                predCx = pCx + Mathf.Clamp(rawPredCx - pCx, -maxLeadChunks, maxLeadChunks);
+                predCz = pCz + Mathf.Clamp(rawPredCz - pCz, -maxLeadChunks, maxLeadChunks);
+                if (!infinite)
+                {
+                    predCx = Mathf.Clamp(predCx, minCoord, maxCoord);
+                    predCz = Mathf.Clamp(predCz, minCoord, maxCoord);
+                }
+
+                // Ucus dogrultusundaki koridor (pCx,pCz) -> (predCx,predCz) boyunca ilerideki chunklari ilk siraya al
+                int steps = Math.Max(1, Mathf.Max(Mathf.Abs(predCx - pCx), Mathf.Abs(predCz - pCz)));
+                for (int s = 1; s <= steps && _chunksToSpawnScratch.Count < spawnBudget; s++)
+                {
+                    float t = (float)s / steps;
+                    int scx = Mathf.RoundToInt(Mathf.Lerp(pCx, predCx, t));
+                    int scz = Mathf.RoundToInt(Mathf.Lerp(pCz, predCz, t));
+                    for (int oz = -1; oz <= 1 && _chunksToSpawnScratch.Count < spawnBudget; oz++)
+                    {
+                        for (int ox = -1; ox <= 1 && _chunksToSpawnScratch.Count < spawnBudget; ox++)
+                        {
+                            int cx = infinite ? scx + ox : Mathf.Clamp(scx + ox, minCoord, maxCoord);
+                            int cz = infinite ? scz + oz : Mathf.Clamp(scz + oz, minCoord, maxCoord);
+                            if (Mathf.Max(Mathf.Abs(cx - pCx), Mathf.Abs(cz - pCz)) > maxDataRadius + 2) continue;
+                            var k = (cx, cz);
+                            if (_worldChunks.ContainsKey(k) || _inFlightStreamCoords.Contains(k) || !_chunksToSpawnDedupScratch.Add(k)) continue;
+                            _chunksToSpawnScratch.Add(k);
+                        }
+                    }
+                }
+            }
+
+            if (_chunksToSpawnScratch.Count >= spawnBudget) return;
+
+            if (Stage1GameSettings.EnableViewConeChunkStreaming)
+            {
+                _isChunkLoadedOrInFlightDelegateCached ??= IsChunkLoadedOrInFlightPredicate;
+                int remaining = spawnBudget - _chunksToSpawnScratch.Count;
+                _viewConePolicy.CollectPrioritizedSpawnCandidates(
+                    predCx,
+                    predCz,
+                    leadDir2D.x,
+                    leadDir2D.y,
+                    in vcCfg,
+                    _isChunkLoadedOrInFlightDelegateCached,
+                    _viewConeSpawnScratch,
+                    remaining,
+                    minCoord,
+                    maxCoord);
+                for (int i = 0; i < _viewConeSpawnScratch.Count && _chunksToSpawnScratch.Count < spawnBudget; i++)
+                {
+                    var k = _viewConeSpawnScratch[i];
+                    if (_chunksToSpawnDedupScratch.Add(k))
+                    {
+                        _chunksToSpawnScratch.Add(k);
+                    }
+                }
+                return;
+            }
+
+            // 3) Kalan aktif yaricapi oncelikle ucus/bakis onundeki koni, sonra 360 derece olarak doldur
+            for (int r = 2; r <= maxDataRadius && _chunksToSpawnScratch.Count < spawnBudget; r++)
+            {
+                for (int pass = 0; pass < 2 && _chunksToSpawnScratch.Count < spawnBudget; pass++)
+                {
+                    for (int dz = -r; dz <= r && _chunksToSpawnScratch.Count < spawnBudget; dz++)
+                    {
+                        for (int dx = -r; dx <= r && _chunksToSpawnScratch.Count < spawnBudget; dx++)
+                        {
+                            if (Mathf.Max(Mathf.Abs(dx), Mathf.Abs(dz)) != r) continue;
+                            int cx = infinite
+                                ? pCx + dx
+                                : Mathf.Clamp(pCx + dx, minCoord, maxCoord);
+                            int cz = infinite
+                                ? pCz + dz
+                                : Mathf.Clamp(pCz + dz, minCoord, maxCoord);
+                            var k = (cx, cz);
+                            if (_worldChunks.ContainsKey(k) || _inFlightStreamCoords.Contains(k)) continue;
+
+                            if (pass == 0)
+                            {
+                                Vector2 dir = new Vector2(dx, dz).normalized;
+                                if (Vector2.Dot(leadDir2D, dir) < -0.15f) continue;
+                            }
+
+                            if (!_chunksToSpawnDedupScratch.Add(k)) continue;
+                            _chunksToSpawnScratch.Add(k);
+                        }
+                    }
                 }
             }
         }
@@ -2214,9 +2460,11 @@ namespace Stratocraft.Character
         private void StepDynamicContinentChunkStreaming()
         {
             _streamIntegrateStopwatch.Restart();
+            UpdatePlayerFlightVelocityEstimate();
             int pCx = Mathf.FloorToInt(transform.position.x / 16f);
             int pCz = Mathf.FloorToInt(transform.position.z / 16f);
             EnsurePlayerImmediateSupportChunksLoaded(pCx, pCz);
+            PollCompletedAsyncColliderBakes(pCx, pCz);
             UpdateNearPlayerColliderRing(pCx, pCz);
             SyncVisibleSettlementsIfChunkChanged(pCx, pCz, force: false);
             PopulateNearbySurfaceForagePickups(pCx, pCz);
@@ -2274,7 +2522,7 @@ namespace Stratocraft.Character
                             if (cx >= -2 && cx <= 1 && cz >= -2 && cz <= 1) continue;
                             if (Mathf.Abs(cx - pCx) > unloadRadius || Mathf.Abs(cz - pCz) > unloadRadius)
                             {
-                                if (_inFlightDistantMeshKeys.Contains(kv.Key))
+                                if (_inFlightDistantMeshKeys.Contains(kv.Key) || _inFlightStreamCoords.Contains(kv.Key))
                                 {
                                     hasLeftovers = true;
                                     continue;
@@ -2301,25 +2549,39 @@ namespace Stratocraft.Character
                 }
             }
 
-            // 2. Arka plan chunk paketi: hazir bitenleri kare basina en fazla 2 / 1.5 ms kaydet ve paket bittiyse bos kare beklemeden ayni karede yenisini baslat!
-            if (_pendingStreamSpawnTask != null)
+            // 2. Faz M1: Cok-slotlu arka plan chunk akisi (4 eszamanli slot).
+            // Tamamlanan tum slotlardan 1.5 ms butce icinde ana thread'e entegre et, diger slotlar calisirken yeni bos slotlari doldurmaya devam et!
+            int maxIntegrateThisFrame = _cachedPlayerHorizSpeedMps > HighSpeedFlightThresholdMps
+                ? MaxHighSpeedStreamIntegratePerFrame
+                : MaxRuntimeStreamIntegratePerFrame;
+            int integratedThisFrame = 0;
+            int freeSlotCount = 0;
+            _streamIntegrateStopwatch.Restart();
+
+            for (int s = 0; s < BackgroundStreamSlotCount; s++)
             {
-                if (!_pendingStreamSpawnTask.IsCompleted)
+                BackgroundStreamSlot slot = EnsureBackgroundStreamSlot(s);
+                if (slot.Task == null)
                 {
-                    return;
+                    freeSlotCount++;
+                    continue;
                 }
 
-                if (_pendingStreamSpawnTask.IsFaulted)
+                if (!slot.Task.IsCompleted)
                 {
-                    _ = _pendingStreamSpawnTask.Exception;
-                    FlushPendingBackgroundStreamBatch(returnUnusedToPool: true);
-                    return;
+                    continue;
                 }
 
-                int integratedThisFrame = 0;
-                _streamIntegrateStopwatch.Restart();
-                while (_bgStreamIntegrateCursor < _bgStreamBatchCount &&
-                       integratedThisFrame < MaxRuntimeStreamIntegratePerFrame)
+                if (slot.Task.IsFaulted)
+                {
+                    _ = slot.Task.Exception;
+                    FlushSingleBackgroundStreamSlot(slot, returnUnusedToPool: true);
+                    freeSlotCount++;
+                    continue;
+                }
+
+                while (slot.IntegrateCursor < slot.BatchCount &&
+                       integratedThisFrame < maxIntegrateThisFrame)
                 {
                     if (integratedThisFrame >= 1 &&
                         _streamIntegrateStopwatch.Elapsed.TotalMilliseconds >= MaxStreamIntegrateBudgetMsPerFrame)
@@ -2327,105 +2589,85 @@ namespace Stratocraft.Character
                         break;
                     }
 
-                    int idx = _bgStreamIntegrateCursor++;
-                    var (cx, cz) = _bgStreamCoords[idx];
-                    PooledChunkSlot? slot = _bgStreamPooled[idx];
-                    uint[] voxArr = _bgStreamVoxels[idx];
-                    ushort[] flArr = _bgStreamFluids[idx];
-                    MicroVoxelPool4096?[] mpArr = _bgStreamMicroPools[idx];
-                    _bgStreamPooled[idx] = null;
-                    _bgStreamVoxels[idx] = null!;
-                    _bgStreamFluids[idx] = null!;
-                    _bgStreamMicroPools[idx] = null!;
+                    int idx = slot.IntegrateCursor++;
+                    var coord = slot.Coords[idx];
+                    int cx = coord.cx;
+                    int cz = coord.cz;
+                    PooledChunkSlot? pooled = slot.Pooled[idx];
+                    uint[] voxArr = slot.Voxels[idx];
+                    ushort[] flArr = slot.Fluids[idx];
+                    MicroVoxelPool4096?[] mpArr = slot.MicroPools[idx];
+                    slot.Pooled[idx] = null;
+                    slot.Voxels[idx] = null!;
+                    slot.Fluids[idx] = null!;
+                    slot.MicroPools[idx] = null!;
+                    _inFlightStreamCoords.Remove(coord);
 
-                    if (!_worldChunks.ContainsKey((cx, cz)) && voxArr != null && flArr != null)
+                    if (!_worldChunks.ContainsKey(coord) && voxArr != null && flArr != null)
                     {
                         RegisterPrepopulatedDynamicContinentChunk(
-                            cx, cz, voxArr, flArr, slot, in _bgStreamAuxRestore[idx], mpArr);
+                            cx, cz, voxArr, flArr, pooled, in slot.AuxRestore[idx], mpArr);
                         integratedThisFrame++;
                     }
-                    else if (slot != null)
+                    else if (pooled != null)
                     {
                         if (_chunkPool.Count < MaxPooledChunkSlots)
                         {
-                            _chunkPool.Push(slot);
+                            _chunkPool.Push(pooled);
                         }
                         else
                         {
-                            DestroyUnusedPooledChunkSlot(slot);
+                            DestroyUnusedPooledChunkSlot(pooled);
                         }
                     }
                 }
 
-                if (_bgStreamIntegrateCursor < _bgStreamBatchCount)
+                if (slot.IntegrateCursor >= slot.BatchCount)
                 {
-                    return;
+                    slot.Task = null;
+                    slot.BatchCount = 0;
+                    slot.IntegrateCursor = 0;
+                    freeSlotCount++;
                 }
+            }
 
-                _pendingStreamSpawnTask = null;
-                _bgStreamBatchCount = 0;
-                _bgStreamIntegrateCursor = 0;
+            if (freeSlotCount <= 0)
+            {
+                return;
             }
 
             bool infinite = StratocraftFloatingIslandWorldGen.InfiniteProceduralWorldMode;
             int minCoord = infinite ? int.MinValue : StratocraftFloatingIslandWorldGen.ContinentChunkMin;
             int maxCoord = infinite ? int.MaxValue : StratocraftFloatingIslandWorldGen.ContinentChunkMax;
-            _chunksToSpawnScratch.Clear();
-            int spawnBudgetThisFrame = _initialStreamCompleted ? MaxRuntimeStreamSpawnPerFrame : MaxStreamSpawnBatch;
 
-            if (Stage1GameSettings.EnableViewConeChunkStreaming)
-            {
-                _viewConePolicy.CollectPrioritizedSpawnCandidates(
-                    pCx,
-                    pCz,
-                    camFwd2D.x,
-                    camFwd2D.y,
-                    in vcCfg,
-                    _isChunkLoadedDelegateCached,
-                    _chunksToSpawnScratch,
-                    spawnBudgetThisFrame,
-                    minCoord,
-                    maxCoord);
-            }
-            else
-            {
-                int maxDataRadius = ActiveChunkRadius + 1;
-                for (int r = 0; r <= maxDataRadius && _chunksToSpawnScratch.Count < spawnBudgetThisFrame; r++)
-                {
-                    for (int pass = 0; pass < 2 && _chunksToSpawnScratch.Count < spawnBudgetThisFrame; pass++)
-                    {
-                        for (int dz = -r; dz <= r && _chunksToSpawnScratch.Count < spawnBudgetThisFrame; dz++)
-                        {
-                            for (int dx = -r; dx <= r && _chunksToSpawnScratch.Count < spawnBudgetThisFrame; dx++)
-                            {
-                                if (Mathf.Max(Mathf.Abs(dx), Mathf.Abs(dz)) != r) continue;
-                                int cx = infinite
-                                    ? pCx + dx
-                                    : Mathf.Clamp(pCx + dx, minCoord, maxCoord);
-                                int cz = infinite
-                                    ? pCz + dz
-                                    : Mathf.Clamp(pCz + dz, minCoord, maxCoord);
-                                if (_worldChunks.ContainsKey((cx, cz)) || _chunksToSpawnScratch.Contains((cx, cz))) continue;
+            int totalSpawnBudget = (_initialStreamCompleted || _worldChunks.Count >= 49)
+                ? Math.Min(MaxStreamSpawnBatch, freeSlotCount * MaxChunksPerBgStreamSlot)
+                : Math.Min(8, MaxStreamSpawnBatch);
 
-                                if (pass == 0 && r > 2)
-                                {
-                                    Vector2 dir = new Vector2(dx, dz).normalized;
-                                    if (Vector2.Dot(camFwd2D, dir) < -0.15f) continue;
-                                }
-
-                                _chunksToSpawnScratch.Add((cx, cz));
-                            }
-                        }
-                    }
-                }
-            }
+            CollectVelocityPredictiveSpawnCandidates(
+                pCx,
+                pCz,
+                camFwd2D,
+                in vcCfg,
+                totalSpawnBudget,
+                infinite,
+                minCoord,
+                maxCoord);
 
             if (_chunksToSpawnScratch.Count > 0)
             {
                 if (_initialStreamCompleted || _worldChunks.Count >= 49)
                 {
                     _initialStreamCompleted = true;
-                    StartBackgroundContinentChunkBatch(_chunksToSpawnScratch);
+                    int cursor = 0;
+                    for (int s = 0; s < BackgroundStreamSlotCount && cursor < _chunksToSpawnScratch.Count; s++)
+                    {
+                        BackgroundStreamSlot slot = EnsureBackgroundStreamSlot(s);
+                        if (slot.Task != null) continue;
+                        int take = Math.Min(MaxChunksPerBgStreamSlot, _chunksToSpawnScratch.Count - cursor);
+                        StartBackgroundContinentChunkBatchOnSlot(slot, _chunksToSpawnScratch, cursor, take);
+                        cursor += take;
+                    }
                 }
                 else
                 {
@@ -2436,7 +2678,7 @@ namespace Stratocraft.Character
                     SpawnDynamicContinentChunksBatchParallel(_chunksToSpawnScratch);
                 }
             }
-            else
+            else if (_inFlightStreamCoords.Count == 0)
             {
                 _initialStreamCompleted = true;
             }
@@ -2462,119 +2704,135 @@ namespace Stratocraft.Character
             }
         }
 
-        private void RunBgStreamSpawnItem(int i)
+        private void RunBgStreamSpawnSlotItem(BackgroundStreamSlot slot, int i)
         {
-            var (cx, cz) = _bgStreamCoords[i];
-            ChunkPersistencePipeline? persistenceRef = _bgStreamPersistenceRef;
+            var (cx, cz) = slot.Coords[i];
+            ChunkPersistencePipeline? persistenceRef = slot.PersistenceRef;
             if (persistenceRef != null &&
-                persistenceRef.TryRestoreChunkIntoBuffers(cx, cz, _bgStreamVoxels[i], _bgStreamFluids[i], out ChunkAuxRestoreData aux))
+                persistenceRef.TryRestoreChunkIntoBuffers(cx, cz, slot.Voxels[i], slot.Fluids[i], out ChunkAuxRestoreData aux))
             {
-                _bgStreamAuxRestore[i] = aux;
-                if (_bgStreamMicroPools[i] != null)
+                slot.AuxRestore[i] = aux;
+                if (slot.MicroPools[i] != null)
                 {
-                    Array.Clear(_bgStreamMicroPools[i], 0, _bgStreamMicroPools[i].Length);
+                    Array.Clear(slot.MicroPools[i], 0, slot.MicroPools[i].Length);
                 }
             }
             else
             {
-                _bgStreamAuxRestore[i] = default;
-                PopulateChunkVoxelsFluidsAndMicroPools(cx, cz, _bgStreamVoxels[i], _bgStreamFluids[i], _bgStreamMicroPools[i]);
+                slot.AuxRestore[i] = default;
+                PopulateChunkVoxelsFluidsAndMicroPools(cx, cz, slot.Voxels[i], slot.Fluids[i], slot.MicroPools[i]);
             }
         }
 
-        private void RunBgStreamSpawnBatch()
+        private void RunBgStreamSpawnSlotBatch(BackgroundStreamSlot slot)
         {
-            int capturedCount = _bgStreamCapturedCount;
-            if (capturedCount == 1)
+            int capturedCount = slot.CapturedCount;
+            for (int i = 0; i < capturedCount; i++)
             {
-                RunBgStreamSpawnItem(0);
-            }
-            else if (capturedCount > 1)
-            {
-                _runBgStreamSpawnItemCached ??= RunBgStreamSpawnItem;
-                System.Threading.Tasks.Parallel.For(0, capturedCount, GetHalfCoreParallelOptions(), _runBgStreamSpawnItemCached);
+                RunBgStreamSpawnSlotItem(slot, i);
             }
         }
 
-        private void StartBackgroundContinentChunkBatch(List<(int cx, int cz)> batchCoords)
+        private void StartBackgroundContinentChunkBatchOnSlot(
+            BackgroundStreamSlot slot,
+            List<(int cx, int cz)> batchCoords,
+            int offset,
+            int count)
         {
-            int count = Mathf.Min(batchCoords.Count, MaxRuntimeStreamSpawnPerFrame);
-            if (count <= 0) return;
+            int clampedCount = Mathf.Min(count, MaxChunksPerBgStreamSlot);
+            if (clampedCount <= 0) return;
 
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < clampedCount; i++)
             {
-                _bgStreamCoords[i] = batchCoords[i];
-                _bgStreamAuxRestore[i] = default;
+                var coord = batchCoords[offset + i];
+                slot.Coords[i] = coord;
+                slot.AuxRestore[i] = default;
+                _inFlightStreamCoords.Add(coord);
                 if (_chunkPool.Count > 0)
                 {
-                    PooledChunkSlot slot = _chunkPool.Pop();
-                    _bgStreamPooled[i] = slot;
-                    _bgStreamVoxels[i] = slot.Voxels;
-                    _bgStreamFluids[i] = slot.Fluids;
-                    _bgStreamMicroPools[i] = EnsureAndResetChunkMicroPools(slot.MicroPools);
+                    PooledChunkSlot pooled = _chunkPool.Pop();
+                    slot.Pooled[i] = pooled;
+                    slot.Voxels[i] = pooled.Voxels;
+                    slot.Fluids[i] = pooled.Fluids;
+                    slot.MicroPools[i] = EnsureAndResetChunkMicroPools(pooled.MicroPools);
                 }
                 else
                 {
                     // KRITIK: ASLA ??= kullanma! Aksi halde _worldChunks'taki canli bir chunk'in dizisi ezilir!
-                    _bgStreamPooled[i] = null;
-                    _bgStreamVoxels[i] = new uint[65536];
-                    _bgStreamFluids[i] = new ushort[65536];
-                    _bgStreamMicroPools[i] = new MicroVoxelPool4096?[SubChunkCountY];
+                    slot.Pooled[i] = null;
+                    slot.Voxels[i] = new uint[65536];
+                    slot.Fluids[i] = new ushort[65536];
+                    slot.MicroPools[i] = new MicroVoxelPool4096?[SubChunkCountY];
                 }
             }
 
-            _bgStreamBatchCount = count;
-            _bgStreamIntegrateCursor = 0;
-            _bgStreamCapturedCount = count;
-            _bgStreamPersistenceRef = _persistencePipeline;
-            _runBgStreamSpawnBatchCached ??= RunBgStreamSpawnBatch;
-            _pendingStreamSpawnTask = System.Threading.Tasks.Task.Run(_runBgStreamSpawnBatchCached);
+            slot.BatchCount = clampedCount;
+            slot.IntegrateCursor = 0;
+            slot.CapturedCount = clampedCount;
+            slot.PersistenceRef = _persistencePipeline;
+            slot.Task = System.Threading.Tasks.Task.Run(slot.RunBatchActionCached!);
         }
 
-        private void FlushPendingBackgroundStreamBatch(bool returnUnusedToPool)
+        private void FlushSingleBackgroundStreamSlot(BackgroundStreamSlot slot, bool returnUnusedToPool)
         {
-            if (_pendingStreamSpawnTask != null)
+            if (slot.Task != null)
             {
                 try
                 {
-                    _pendingStreamSpawnTask.GetAwaiter().GetResult();
+                    slot.Task.GetAwaiter().GetResult();
                 }
                 catch
                 {
                     // Kapatma / tohum yenileme sirasinda gorev hatasini yut
                 }
-                _pendingStreamSpawnTask = null;
+                slot.Task = null;
             }
 
-            if (returnUnusedToPool)
+            for (int i = slot.IntegrateCursor; i < slot.BatchCount; i++)
             {
-                for (int i = _bgStreamIntegrateCursor; i < _bgStreamBatchCount; i++)
+                _inFlightStreamCoords.Remove(slot.Coords[i]);
+                if (returnUnusedToPool)
                 {
-                    PooledChunkSlot? slot = _bgStreamPooled[i];
-                    if (slot != null)
+                    PooledChunkSlot? pooled = slot.Pooled[i];
+                    if (pooled != null)
                     {
                         if (_chunkPool.Count < MaxPooledChunkSlots)
                         {
-                            _chunkPool.Push(slot);
+                            _chunkPool.Push(pooled);
                         }
                         else
                         {
-                            DestroyUnusedPooledChunkSlot(slot);
+                            DestroyUnusedPooledChunkSlot(pooled);
                         }
-                        _bgStreamPooled[i] = null;
+                        slot.Pooled[i] = null;
                     }
                 }
             }
-            for (int i = 0; i < _bgStreamVoxels.Length; i++)
+
+            for (int i = 0; i < slot.Voxels.Length; i++)
             {
-                _bgStreamPooled[i] = null;
-                _bgStreamVoxels[i] = null!;
-                _bgStreamFluids[i] = null!;
-                _bgStreamMicroPools[i] = null!;
+                slot.Pooled[i] = null;
+                slot.Voxels[i] = null!;
+                slot.Fluids[i] = null!;
+                slot.MicroPools[i] = null!;
             }
 
-            _bgStreamBatchCount = 0;
-            _bgStreamIntegrateCursor = 0;
+            slot.BatchCount = 0;
+            slot.IntegrateCursor = 0;
+            slot.CapturedCount = 0;
+        }
+
+        private void FlushPendingBackgroundStreamBatch(bool returnUnusedToPool)
+        {
+            for (int s = 0; s < BackgroundStreamSlotCount; s++)
+            {
+                BackgroundStreamSlot? slot = _bgStreamSlots[s];
+                if (slot != null)
+                {
+                    FlushSingleBackgroundStreamSlot(slot, returnUnusedToPool);
+                }
+            }
+            _inFlightStreamCoords.Clear();
         }
 
         private void FlushPendingBackgroundDistantMeshBatch()
@@ -3973,6 +4231,23 @@ namespace Stratocraft.Character
                                   _holsterCtrl.IsCarryingShoulderLog ||
                                   _looseBuildSystem.HasValidGhostPlacement);
             RecordMoveSubSpan(7, mt7, out long mt8);
+            if (!_movementBridge.IsCreativeFlying)
+            {
+                Vector3 pSafetyPos = transform.position;
+                int safetyCx = Mathf.FloorToInt(pSafetyPos.x / 16f);
+                int safetyCz = Mathf.FloorToInt(pSafetyPos.z / 16f);
+                if (!_worldChunks.ContainsKey((safetyCx, safetyCz)))
+                {
+                    float analyticalFloorY = StratocraftFloatingIslandWorldGen.SampleIslandTopSurfaceY(pSafetyPos.x, pSafetyPos.z) + 0.05f;
+                    if (pSafetyPos.y <= analyticalFloorY && _movementBridge.VerticalVelocity <= 0.0f)
+                    {
+                        pSafetyPos.y = analyticalFloorY;
+                        transform.position = pSafetyPos;
+                        _movementBridge.VerticalVelocity = 0.0f;
+                        _movementBridge.MovementState.IsGrounded = 1;
+                    }
+                }
+            }
             if ((_rigidTimberBridge.ActivePieceCount > 0 || _timberSiteRigCtrl.RigCount > 0 || _collapseBridge.ActiveFallenTreeLogCount > 0 || _timberInteriorCtrl.FixtureCount > 0) && !_movementBridge.IsCreativeFlying)
             {
                 float playerH = wantProne ? 0.68f : (wantCrouch ? 1.10f : 1.60f);
@@ -5675,6 +5950,7 @@ namespace Stratocraft.Character
         {
             FlushPendingBackgroundStreamBatch(returnUnusedToPool: true);
             FlushPendingBackgroundDistantMeshBatch();
+            CompleteAllPendingColliderBakes();
             int nextSeed = UnityEngine.Random.Range(1000, 99999);
             StratocraftFloatingIslandWorldGen.ActiveWorldSeed = nextSeed;
             var keys = new List<(int cx, int cz)>(_worldChunks.Keys);
@@ -6615,6 +6891,102 @@ namespace Stratocraft.Character
             return true;
         }
 
+        private void CompleteAndRemovePendingColliderBake((int cx, int cz) key)
+        {
+            if (_pendingColliderBakes.TryGetValue(key, out PendingColliderBake pending))
+            {
+                pending.Handle.Complete();
+                _pendingColliderBakes.Remove(key);
+            }
+        }
+
+        private void CompleteAllPendingColliderBakes()
+        {
+            if (_pendingColliderBakes.Count == 0) return;
+            foreach (var kv in _pendingColliderBakes)
+            {
+                kv.Value.Handle.Complete();
+            }
+            _pendingColliderBakes.Clear();
+        }
+
+        private void ScheduleOrQueueAsyncColliderBake((int cx, int cz) key, Mesh mesh, MeshCollider mc)
+        {
+            if (mesh == null || mesh.vertexCount < 3)
+            {
+                CompleteAndRemovePendingColliderBake(key);
+                mc.enabled = false;
+                return;
+            }
+
+            if (!Stage1GameSettings.EnableBurstAndAsyncBakeMesh)
+            {
+                CompleteAndRemovePendingColliderBake(key);
+                mc.sharedMesh = null;
+                mc.sharedMesh = mesh;
+                mc.enabled = true;
+                return;
+            }
+
+            if (_pendingColliderBakes.TryGetValue(key, out PendingColliderBake existing))
+            {
+                if (existing.BakedMesh == mesh)
+                {
+                    return;
+                }
+                existing.Handle.Complete();
+                _pendingColliderBakes.Remove(key);
+            }
+
+            Unity.Jobs.JobHandle handle = HybridSurfaceNetsAndShapeMesher.ScheduleAsyncColliderBake(mesh);
+            _pendingColliderBakes[key] = new PendingColliderBake
+            {
+                Handle = handle,
+                BakedMesh = mesh
+            };
+        }
+
+        private void PollCompletedAsyncColliderBakes(int pCx, int pCz)
+        {
+            if (_pendingColliderBakes.Count == 0) return;
+            _completedColliderBakeKeysScratch.Clear();
+            foreach (var kv in _pendingColliderBakes)
+            {
+                if (kv.Value.Handle.IsCompleted)
+                {
+                    _completedColliderBakeKeysScratch.Add(kv.Key);
+                }
+            }
+
+            for (int i = 0; i < _completedColliderBakeKeysScratch.Count; i++)
+            {
+                var key = _completedColliderBakeKeysScratch[i];
+                if (!_pendingColliderBakes.TryGetValue(key, out PendingColliderBake pending)) continue;
+                _pendingColliderBakes.Remove(key);
+                pending.Handle.Complete();
+
+                if (pending.BakedMesh != null &&
+                    pending.BakedMesh.vertexCount >= 3 &&
+                    _chunkColliders.TryGetValue(key, out MeshCollider? mc) && mc != null &&
+                    _chunkMeshFilters.TryGetValue(key, out MeshFilter? mf) && mf != null &&
+                    mf.sharedMesh == pending.BakedMesh)
+                {
+                    bool stillNear = Mathf.Abs(key.cx - pCx) <= NearPhysicsColliderRadius &&
+                                     Mathf.Abs(key.cz - pCz) <= NearPhysicsColliderRadius;
+                    if (stillNear)
+                    {
+                        mc.sharedMesh = null;
+                        mc.sharedMesh = pending.BakedMesh;
+                        mc.enabled = true;
+                    }
+                    else
+                    {
+                        mc.enabled = false;
+                    }
+                }
+            }
+        }
+
         private void SyncSingleChunkColliderIfNear((int cx, int cz) key, MeshFilter mf, int pCx, int pCz)
         {
             if (NearPhysicsColliderRadius < 0) return;
@@ -6623,16 +6995,13 @@ namespace Stratocraft.Character
             if (!_chunkColliders.TryGetValue(key, out MeshCollider? mc) || mc == null) return;
             if (mf.sharedMesh == null || mf.sharedMesh.vertexCount < 3)
             {
+                CompleteAndRemovePendingColliderBake(key);
                 mc.enabled = false;
                 return;
             }
-            if (Stage1GameSettings.EnableBurstAndAsyncBakeMesh)
-            {
-                HybridSurfaceNetsAndShapeMesher.ScheduleAsyncColliderBake(mf.sharedMesh).Complete();
-            }
-            mc.sharedMesh = null;
-            mc.sharedMesh = mf.sharedMesh;
-            mc.enabled = true;
+            // Faz M1: Ayni karede .Complete() CAĞIRMA! Arka plan Physics.BakeMesh isini kuyruga al;
+            // PollCompletedAsyncColliderBakes sonraki karede handle.IsCompleted olunca sharedMesh atamasini yapar.
+            ScheduleOrQueueAsyncColliderBake(key, mf.sharedMesh, mc);
         }
 
         private void UpdateNearPlayerColliderRing(int pCx, int pCz)
@@ -6640,7 +7009,8 @@ namespace Stratocraft.Character
             if (NearPhysicsColliderRadius < 0) return;
             if (pCx == _lastColliderRingPlayerCx && pCz == _lastColliderRingPlayerCz) return;
 
-            // Oyuncunun uzerinde durdugu merkez chunk'i daima anlik pisir (zeminden dusmeyi %0'a indirir!)
+            // Faz M1: Merkez ve komsu chunk collider'larini ayni karede .Complete() ile bloklamadan
+            // gercek cok-kare asenkron Physics.BakeMesh kuyruguna al (pisirme biterken analitik guvenlik tabani aktif kalir).
             var centerKey = (pCx, pCz);
             if (_chunkColliders.TryGetValue(centerKey, out MeshCollider? centerMc) && centerMc != null &&
                 _chunkMeshFilters.TryGetValue(centerKey, out MeshFilter? centerMf) && centerMf != null &&
@@ -6648,16 +7018,15 @@ namespace Stratocraft.Character
             {
                 if (centerMc.sharedMesh != centerMf.sharedMesh)
                 {
-                    if (Stage1GameSettings.EnableBurstAndAsyncBakeMesh)
-                    {
-                        HybridSurfaceNetsAndShapeMesher.ScheduleAsyncColliderBake(centerMf.sharedMesh).Complete();
-                    }
-                    centerMc.sharedMesh = centerMf.sharedMesh;
+                    ScheduleOrQueueAsyncColliderBake(centerKey, centerMf.sharedMesh, centerMc);
                 }
-                centerMc.enabled = true;
+                else
+                {
+                    centerMc.enabled = true;
+                }
             }
 
-            int neighborCookedThisFrame = 0;
+            int neighborScheduledThisFrame = 0;
             bool anyDeferred = false;
             int scanRad = NearPhysicsColliderRadius + 2;
             for (int dz = -scanRad; dz <= scanRad; dz++)
@@ -6675,19 +7044,22 @@ namespace Stratocraft.Character
                         {
                             if (mc.sharedMesh != mf.sharedMesh)
                             {
-                                if (neighborCookedThisFrame >= 2)
+                                if (_pendingColliderBakes.ContainsKey(key))
+                                {
+                                    continue;
+                                }
+                                if (neighborScheduledThisFrame >= 2)
                                 {
                                     anyDeferred = true;
                                     continue;
                                 }
-                                if (Stage1GameSettings.EnableBurstAndAsyncBakeMesh)
-                                {
-                                    HybridSurfaceNetsAndShapeMesher.ScheduleAsyncColliderBake(mf.sharedMesh).Complete();
-                                }
-                                mc.sharedMesh = mf.sharedMesh;
-                                neighborCookedThisFrame++;
+                                ScheduleOrQueueAsyncColliderBake(key, mf.sharedMesh, mc);
+                                neighborScheduledThisFrame++;
                             }
-                            mc.enabled = true;
+                            else
+                            {
+                                mc.enabled = true;
+                            }
                         }
                     }
                     else if (mc.enabled)
@@ -7275,6 +7647,7 @@ namespace Stratocraft.Character
                 bool editedWhileInFlight = _dirtyChunks.Contains(key);
                 if (!editedWhileInFlight || entry.BuiltSubChunkMask == 0 || entry.IsSubChunkCacheTrimmed)
                 {
+                    CompleteAndRemovePendingColliderBake(key);
                     int distCheb = Mathf.Max(Mathf.Abs(key.cx - pCx), Mathf.Abs(key.cz - pCz));
                     Mesh? existingDynamicMesh = mf.sharedMesh != null &&
                                                 mf.sharedMesh.name.StartsWith("DynamicSeamlessChunk_", StringComparison.Ordinal)
@@ -7331,6 +7704,7 @@ namespace Stratocraft.Character
                         ApplyRichFluidMeshToChunkZeroGc(fmf, key, _bgDistantMeshFluidRichTris[idx]);
                     }
 
+                    SyncSingleChunkColliderIfNear(key, mf, pCx, pCz);
                     if (HasAll8NeighborVoxels(key.cx, key.cz))
                     {
                         _meshedWithAll8Neighbors.Add(key);
@@ -7365,13 +7739,16 @@ namespace Stratocraft.Character
                 ? 64
                 : (visibleMask == NearCaveEntranceSubChunksMask ? 48 : 0);
 
-            FluidSurfaceSkirtMesher.GenerateChunkFluidRichSurfaceMesh(
-                key.cx, key.cz, MaxEditableVoxelY,
-                _bgDistantMeshSolidMap, _bgDistantMeshFluidMap,
-                _bgDistantMeshFluidRichTris[idx],
-                minY: consolidatedMinY,
-                kinematicsChunks: null,
-                salinityChunkBitsMap: _bgDistantMeshSalinityMap);
+            if (_bgDistantMeshFluidMap.TryGetValue(key, out ushort[]? centerFluidSnap) && centerFluidSnap != null)
+            {
+                FluidSurfaceSkirtMesher.GenerateChunkFluidRichSurfaceMesh(
+                    key.cx, key.cz, MaxEditableVoxelY,
+                    _bgDistantMeshSolidMap, _bgDistantMeshFluidMap,
+                    _bgDistantMeshFluidRichTris[idx],
+                    minY: consolidatedMinY,
+                    kinematicsChunks: null,
+                    salinityChunkBitsMap: _bgDistantMeshSalinityMap);
+            }
 
             HybridSurfaceNetsAndShapeMesher.GenerateSeamlessHybridChunkMesh(
                 key.cx, key.cz, MaxEditableVoxelY,
@@ -7381,7 +7758,7 @@ namespace Stratocraft.Character
                 soilMoistureChunks: _bgDistantMeshSoilMap,
                 snowSweChunks256: _bgDistantMeshSnowMap,
                 skyOcclusionMaps: _bgDistantMeshSkyMap,
-                distantExteriorOnly: true);
+                distantExteriorOnly: _bgDistantMeshDistantExteriorOnly[idx]);
         }
 
         private void RunBgDistantMeshBatch()
@@ -7440,25 +7817,36 @@ namespace Stratocraft.Character
                         if (!_bgDistantMeshFluidMap.ContainsKey(nKey) &&
                             _fluidChunks.TryGetValue(nKey, out ushort[]? fArr) && fArr != null)
                         {
-                            // Faz 4B.4-E: Canli _fluidChunks referansi yerine 0-GC havuzlu snapshot kopyasi ver (0 veri yarisi!)
-                            ushort[] snap;
-                            if (_bgDistantFluidSnapshotUsedCount < _bgDistantFluidSnapshotPool.Count)
+                            // Faz M3: Kuru chunk'lar (TotalWetCellCount == 0) icin 128 KB Buffer.BlockCopy tamamen atlanir (null snapshot)!
+                            int fluidSliceLimit = Mathf.Min(16 * MaxEditableVoxelY * 16, fArr.Length);
+                            ChunkFluidActivityMask fluidMask = _fluidSystem.GetOrBuildActivityMask(
+                                nKey.cx, nKey.cz, fArr.AsSpan(0, fluidSliceLimit), MaxEditableVoxelY);
+                            if (fluidMask.TotalWetCellCount == 0)
                             {
-                                snap = _bgDistantFluidSnapshotPool[_bgDistantFluidSnapshotUsedCount];
-                                if (snap.Length != fArr.Length)
-                                {
-                                    snap = new ushort[fArr.Length];
-                                    _bgDistantFluidSnapshotPool[_bgDistantFluidSnapshotUsedCount] = snap;
-                                }
+                                _bgDistantMeshFluidMap[nKey] = null!;
                             }
                             else
                             {
-                                snap = new ushort[fArr.Length];
-                                _bgDistantFluidSnapshotPool.Add(snap);
+                                // Faz 4B.4-E: Canli _fluidChunks referansi yerine 0-GC havuzlu snapshot kopyasi ver (0 veri yarisi!)
+                                ushort[] snap;
+                                if (_bgDistantFluidSnapshotUsedCount < _bgDistantFluidSnapshotPool.Count)
+                                {
+                                    snap = _bgDistantFluidSnapshotPool[_bgDistantFluidSnapshotUsedCount];
+                                    if (snap.Length != fArr.Length)
+                                    {
+                                        snap = new ushort[fArr.Length];
+                                        _bgDistantFluidSnapshotPool[_bgDistantFluidSnapshotUsedCount] = snap;
+                                    }
+                                }
+                                else
+                                {
+                                    snap = new ushort[fArr.Length];
+                                    _bgDistantFluidSnapshotPool.Add(snap);
+                                }
+                                _bgDistantFluidSnapshotUsedCount++;
+                                Buffer.BlockCopy(fArr, 0, snap, 0, fArr.Length * sizeof(ushort));
+                                _bgDistantMeshFluidMap[nKey] = snap;
                             }
-                            _bgDistantFluidSnapshotUsedCount++;
-                            Buffer.BlockCopy(fArr, 0, snap, 0, fArr.Length * sizeof(ushort));
-                            _bgDistantMeshFluidMap[nKey] = snap;
                         }
                         if (soilMap != null && soilMap.Count > 0 &&
                             !_bgDistantMeshSoilMap.ContainsKey(nKey) &&
@@ -7636,6 +8024,7 @@ namespace Stratocraft.Character
                 bool canLaunchBgDistantThisFrame = _initialStreamCompleted &&
                                                    !forceImmediateAll &&
                                                    _pendingDistantMeshTask == null;
+                bool isHighSpeedFlight = _cachedPlayerHorizSpeedMps > HighSpeedFlightThresholdMps;
                 int partialProcessed = 0;
 
                 for (int i = 0; i < _sortedDirtyChunks.Count; i++)
@@ -7673,19 +8062,24 @@ namespace Stratocraft.Character
 
                     if (isFullPass && !forceImmediateAll)
                     {
-                        // Oyun ici kosuda uzaktaki (chebDist >= 3) chunk meshlerini Ana Thread'i bloklamadan arka plan gorevine devret!
-                        if (_initialStreamCompleted && chebDist >= 3 && canLaunchBgDistantThisFrame && bgDistantBatchCount < MaxBgDistantMeshBatch)
+                        // Faz M1: Uzaktaki (chebDist >= 3) chunklar VE 20 m/s uzeri hizli ucusta yeni uretilen
+                        // chebDist <= 2 chunklar Ana Thread'i bloklayan senkron Parallel.For yerine arka plan meshing kuyruguna gider!
+                        bool routeToBgMesh = chebDist >= 3 ||
+                                             (isHighSpeedFlight && chebDist <= 2 && entry.BuiltSubChunkMask == 0);
+                        if (_initialStreamCompleted && routeToBgMesh && canLaunchBgDistantThisFrame && bgDistantBatchCount < MaxBgDistantMeshBatch)
                         {
                             _dirtyChunks.Remove(key);
                             _dirtyFluidChunks.Remove(key);
                             _inFlightDistantMeshKeys.Add(key);
                             _bgDistantMeshKeys[bgDistantBatchCount] = key;
                             _bgDistantMeshVisibleMasks[bgDistantBatchCount] = visibleMask;
+                            _bgDistantMeshDistantExteriorOnly[bgDistantBatchCount] = chebDist >= 3;
                             bgDistantBatchCount++;
                             continue;
                         }
 
-                        if (parallelBatchCount < maxParallelThisFrame &&
+                        if (!routeToBgMesh &&
+                            parallelBatchCount < maxParallelThisFrame &&
                             (chebDist <= 2 || (!_initialStreamCompleted && entry.BuiltSubChunkMask == 0)))
                         {
                             _dirtyChunks.Remove(key);
@@ -7714,6 +8108,7 @@ namespace Stratocraft.Character
                     }
 
                     _dirtyChunks.Remove(key);
+                    CompleteAndRemovePendingColliderBake(key);
                     Mesh updated = RebuildSingleChunkWithSubMeshCache(key, mf, pCx, pCz, playerPos, out _);
                     mf.sharedMesh = updated;
                     SyncSingleChunkColliderIfNear(key, mf, pCx, pCz);
@@ -7758,6 +8153,7 @@ namespace Stratocraft.Character
                         ushort visibleMask = _parallelMeshVisibleMasks[idx];
                         if (_chunkMeshFilters.TryGetValue(key, out MeshFilter? mf) && mf != null)
                         {
+                            CompleteAndRemovePendingColliderBake(key);
                             Mesh? existingDynamicMesh = mf.sharedMesh != null &&
                                                         mf.sharedMesh.name.StartsWith("DynamicSeamlessChunk_", StringComparison.Ordinal)
                                 ? mf.sharedMesh
