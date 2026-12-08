@@ -1577,7 +1577,7 @@ namespace Stratocraft.Character
                     _pieces[pIdx].InvMass = 1.0f / Mathf.Max(1.0f, pieceMassKg);
                     _pieces[pIdx].LinearVelocity = ToSysVec3(Vector3.down * 0.45f + ToUnityVec3(stab.DownhillDirectionWorld) * 0.65f);
                     _pieces[pIdx].AngularVelocity = ToSysVec3(ToUnityVec3(stab.TorqueDirectionWorld) * 1.15f);
-                    _hasDynamicPieces = true;
+                    RegisterActiveDynamicPiece(pIdx);
                     SyncPieceVisualLifecycle(pIdx, sharedVoxelMat);
                     LastPlacementSlidOrTipped = true;
                     statusHint = "⚠️ Sabitlemeden bırakıldı -> Fizik gereği kayıp/devrilip düştü! (Sabitlemek için [Sol Tık Basılı + F])";
@@ -1823,7 +1823,7 @@ namespace Stratocraft.Character
                     TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), _pieces[pIdx].PieceId);
                     _pieces[pIdx].State = RigidTimberState.DynamicActive;
                     _pieces[pIdx].InvMass = 1.0f / Mathf.Max(1.0f, _pieces[pIdx].MassKg);
-                    _hasDynamicPieces = true;
+                    RegisterActiveDynamicPiece(pIdx);
                 }
                 else
                 {
@@ -1887,7 +1887,7 @@ namespace Stratocraft.Character
                 {
                     _pieces[pIdx].State = RigidTimberState.DynamicActive;
                     _pieces[pIdx].InvMass = 1.0f / Mathf.Max(1.0f, _pieces[pIdx].MassKg);
-                    _hasDynamicPieces = true;
+                    RegisterActiveDynamicPiece(pIdx);
                 }
                 MarkIslandDirty(_pieces[pIdx].IslandId);
             }
@@ -1939,6 +1939,7 @@ namespace Stratocraft.Character
         {
             int isl = islandId > 0 ? islandId : _nextIslandId++;
             int idx = AddCylinderPieceInternal(kind, species, lengthM, diameterM, ToSysVec3(worldPos), ToSysQuat(worldRot), isl, materialId, sharedVoxelMat);
+            _pieceSettlementFlags[idx] |= 1;
             if (kind == RigidTimberPieceKind.Post && postEmbedDepthM > 0.05f)
             {
                 SoilEmbedProfile prof = SoilEmbedmentEvaluator.SampleAndBuildProfile(
@@ -1970,6 +1971,7 @@ namespace Stratocraft.Character
         {
             int isl = islandId > 0 ? islandId : _nextIslandId++;
             int idx = AddBoxPieceInternal(kind, species, fullSize, ToSysVec3(worldPos), ToSysQuat(worldRot), isl, materialId, sharedVoxelMat);
+            _pieceSettlementFlags[idx] |= 1;
             if (visibleNailPairs > 0)
             {
                 Vector3 upN = worldRot * Vector3.up;
@@ -2011,7 +2013,7 @@ namespace Stratocraft.Character
             }
             _needsStaticReeval = true;
             ReevaluateStaticEquilibrium(worldChunks);
-            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat);
+            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 1);
         }
 
         /// <summary>
@@ -2168,7 +2170,7 @@ namespace Stratocraft.Character
                 _soilSampler);
             if (woken > 0)
             {
-                _hasDynamicPieces = true;
+                RebuildActiveDynamicPieceList();
                 SyncAllPieceVisualLifecycles();
                 MarkStructureDirty();
             }

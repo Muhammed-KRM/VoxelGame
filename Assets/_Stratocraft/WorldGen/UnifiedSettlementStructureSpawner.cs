@@ -117,6 +117,24 @@ namespace Stratocraft.WorldGen.Generators
     }
 
     /// <summary>
+    /// Faz M2: Menzil disina cikan veya chunk'i bosaltilan yerlesim binalarini bellekten/sahneden
+    /// temizlemek icin ISettlementPhysicalSink tarafindan opsiyonel olarak uygulanabilen arayuz.
+    /// </summary>
+    public interface ISettlementUnloadSink
+    {
+        /// <summary>
+        /// Verilen settlement ada ID'sine ait degistirilmemis statik parcalari, baglari ve mobilyalari kaldirir.
+        /// Bina oyuncu tarafindan degistirilmisse -1 doner (bina korunur).
+        /// </summary>
+        int UnloadSettlementIsland(ulong siteKey, int islandId);
+
+        /// <summary>
+        /// Belirli bir chunk'taki degistirilmemis yerlesim parcalarini/mobilyalarini bosaltir.
+        /// </summary>
+        int UnloadSettlementChunk(int cx, int cz);
+    }
+
+    /// <summary>
     /// Saf C# / test ve sunucu dogrulamasi icin bellek-ici fiziksel yapi tamponu (Stage1RigidTimberBridge ile birebir veri yapisi).
     /// </summary>
     public sealed class SettlementPhysicalBufferSink : ISettlementPhysicalSink
@@ -297,6 +315,13 @@ namespace Stratocraft.WorldGen.Generators
         public const float Lod1HorizonRadiusMeters = 320.0f;
         public const float Lod2HorizonRadiusMeters = 576.0f;
 
+        // Faz M2: 3-Katmanli Bina HLOD ve Unload/Despawn sinirlari
+        public const float Tier1PhysicalShellRadiusMeters = 80.0f;
+        public const float Tier1InteriorFixtureRadiusMeters = 48.0f;
+        public const float Tier2HorizonMinRadiusMeters = 96.0f;
+        public const float Tier2HorizonMaxRadiusMeters = 280.0f;
+        public const float DefaultUnloadRadiusMeters = 112.0f;
+
         public const float CanonicalPlankWidthM = 0.24f;
         public const float CanonicalPlankThicknessM = 0.045f;
         public const float CanonicalPlankLengthM = 2.20f;
@@ -304,22 +329,230 @@ namespace Stratocraft.WorldGen.Generators
         public const float StoryHeightMeters = 2.85f;
         public const float PostEmbedDepthMeters = 0.85f;
 
+        private struct SpawnedSiteRecord
+        {
+            public ulong SiteKey;
+            public int ChunkX;
+            public int ChunkZ;
+            public float WorldCenterX;
+            public float WorldCenterZ;
+            public int IslandId;
+            public bool FixturesSpawned;
+            public int PrimaryFloorPieceIdx;
+            public int FrontPost0Idx;
+            public int FrontPost2Idx;
+            public int FrontPostLastIdx;
+            public int BackPost2Idx;
+        }
+
         private readonly HashSet<ulong> _spawnedSiteKeys = new HashSet<ulong>();
+        private readonly Dictionary<ulong, SpawnedSiteRecord> _spawnedSiteRecords = new Dictionary<ulong, SpawnedSiteRecord>();
+        private readonly HashSet<ulong> _playerModifiedSiteKeys = new HashSet<ulong>();
+        private readonly List<ulong> _unloadKeysScratch = new List<ulong>(64);
         private int _lastLod2ScanCx = int.MinValue;
         private int _lastLod2ScanCz = int.MinValue;
 
         public int SpawnedSiteCount => _spawnedSiteKeys.Count;
+        public int PlayerModifiedSiteCount => _playerModifiedSiteKeys.Count;
         public bool HasPendingBuildingSpawns { get; private set; }
 
         public void ClearSpawnedSites()
         {
             _spawnedSiteKeys.Clear();
+            _spawnedSiteRecords.Clear();
+            _playerModifiedSiteKeys.Clear();
+            _unloadKeysScratch.Clear();
             _lastLod2ScanCx = int.MinValue;
             _lastLod2ScanCz = int.MinValue;
             HasPendingBuildingSpawns = false;
         }
 
         public bool IsSiteSpawned(ulong siteKey) => _spawnedSiteKeys.Contains(siteKey);
+
+        public void MarkSitePlayerModified(ulong siteKey) => _playerModifiedSiteKeys.Add(siteKey);
+
+        public bool IsSitePlayerModified(ulong siteKey) => _playerModifiedSiteKeys.Contains(siteKey);
+
+        public bool TryGetSpawnedSiteIslandId(ulong siteKey, out int islandId)
+        {
+            if (_spawnedSiteRecords.TryGetValue(siteKey, out SpawnedSiteRecord rec))
+            {
+                islandId = rec.IslandId;
+                return true;
+            }
+            islandId = 0;
+            return false;
+        }
+
+        /// <summary>
+        /// Faz M2: Odak noktasindan unloadRadius (varsayilan 112m) otedeki degistirilmemis yerlesim binalarini
+        /// bosaltir; oyuncu tarafindan degistirilmis binalarin durumunu korur.
+        /// </summary>
+        public int UnloadSettlementsBeyondRadius(
+            Vector3 focusWorldPos,
+            float unloadRadius = DefaultUnloadRadiusMeters,
+            ISettlementUnloadSink? unloadSink = null,
+            List<int>? outUnloadedIslandIds = null)
+        {
+            if (_spawnedSiteRecords.Count == 0)
+            {
+                return 0;
+            }
+
+            float radiusSq = MathF.Max(16.0f, unloadRadius);
+            radiusSq *= radiusSq;
+            _unloadKeysScratch.Clear();
+
+            foreach (KeyValuePair<ulong, SpawnedSiteRecord> kv in _spawnedSiteRecords)
+            {
+                SpawnedSiteRecord rec = kv.Value;
+                if (_playerModifiedSiteKeys.Contains(rec.SiteKey))
+                {
+                    continue;
+                }
+                float dx = rec.WorldCenterX - focusWorldPos.X;
+                float dz = rec.WorldCenterZ - focusWorldPos.Z;
+                if (dx * dx + dz * dz > radiusSq)
+                {
+                    _unloadKeysScratch.Add(rec.SiteKey);
+                }
+            }
+
+            return ExecuteSiteUnloadList(_unloadKeysScratch, unloadSink, outUnloadedIslandIds);
+        }
+
+        /// <summary>
+        /// Faz M2: Belirli bir chunk (cx, cz) icindeki degistirilmemis yerlesim binalarini bosaltir
+        /// ve _spawnedSiteKeys kayitlarini temizleyerek tekrar ziyaret edildiginde temiz yeniden dogum saglar.
+        /// </summary>
+        public int UnloadSettlementChunk(
+            int cx,
+            int cz,
+            ISettlementUnloadSink? unloadSink = null,
+            List<int>? outUnloadedIslandIds = null)
+        {
+            if (_spawnedSiteRecords.Count == 0)
+            {
+                return 0;
+            }
+
+            _unloadKeysScratch.Clear();
+            foreach (KeyValuePair<ulong, SpawnedSiteRecord> kv in _spawnedSiteRecords)
+            {
+                SpawnedSiteRecord rec = kv.Value;
+                if (rec.ChunkX == cx && rec.ChunkZ == cz && !_playerModifiedSiteKeys.Contains(rec.SiteKey))
+                {
+                    _unloadKeysScratch.Add(rec.SiteKey);
+                }
+            }
+
+            int unloaded = ExecuteSiteUnloadList(_unloadKeysScratch, unloadSink, outUnloadedIslandIds);
+            unloadSink?.UnloadSettlementChunk(cx, cz);
+            return unloaded;
+        }
+
+        private int ExecuteSiteUnloadList(
+            List<ulong> siteKeys,
+            ISettlementUnloadSink? unloadSink,
+            List<int>? outUnloadedIslandIds)
+        {
+            int unloaded = 0;
+            for (int i = 0; i < siteKeys.Count; i++)
+            {
+                ulong key = siteKeys[i];
+                if (!_spawnedSiteRecords.TryGetValue(key, out SpawnedSiteRecord rec))
+                {
+                    continue;
+                }
+
+                if (unloadSink != null)
+                {
+                    int sinkResult = unloadSink.UnloadSettlementIsland(rec.SiteKey, rec.IslandId);
+                    if (sinkResult < 0)
+                    {
+                        // Sink oyuncu degisikligi tespit etti -> binayi koru
+                        _playerModifiedSiteKeys.Add(rec.SiteKey);
+                        continue;
+                    }
+                }
+
+                _spawnedSiteKeys.Remove(key);
+                _spawnedSiteRecords.Remove(key);
+                outUnloadedIslandIds?.Add(rec.IslandId);
+                unloaded++;
+            }
+
+            if (unloaded > 0)
+            {
+                _lastLod2ScanCx = int.MinValue;
+                _lastLod2ScanCz = int.MinValue;
+            }
+            return unloaded;
+        }
+
+        /// <summary>
+        /// Faz M2: Tier 2 (96m - 280m) uzak bina HLOD proxy listesini sifir fiziksel parca ureterek doldurur.
+        /// </summary>
+        public int PopulateHorizonLodEntries(
+            Vector3 focusPos,
+            List<SettlementHorizonLodEntry> outEntries,
+            float minRadiusMeters = Tier2HorizonMinRadiusMeters,
+            float maxRadiusMeters = Tier2HorizonMaxRadiusMeters)
+        {
+            if (outEntries == null)
+            {
+                return 0;
+            }
+
+            outEntries.Clear();
+            int focusCx = (int)MathF.Floor(focusPos.X / 16.0f);
+            int focusCz = (int)MathF.Floor(focusPos.Z / 16.0f);
+            float clampedMax = MathF.Max(minRadiusMeters + 16.0f, maxRadiusMeters);
+            int chunkRadius = System.Math.Clamp((int)MathF.Ceiling(clampedMax / 16.0f), 1, 20);
+            float minSq = minRadiusMeters * minRadiusMeters;
+            float maxSq = clampedMax * clampedMax;
+            float lod1Sq = Lod1HorizonRadiusMeters * Lod1HorizonRadiusMeters;
+            Span<UnifiedSettlementSiteSpec> sites = stackalloc UnifiedSettlementSiteSpec[SettlementLayoutSystem.MaxSitesPerChunk];
+
+            for (int cz = focusCz - chunkRadius; cz <= focusCz + chunkRadius; cz++)
+            {
+                for (int cx = focusCx - chunkRadius; cx <= focusCx + chunkRadius; cx++)
+                {
+                    int siteCount = SettlementLayoutSystem.PopulateUnifiedChunkSites(cx, cz, sites);
+                    for (int i = 0; i < siteCount; i++)
+                    {
+                        ref readonly UnifiedSettlementSiteSpec site = ref sites[i];
+                        if (IsNonBuildingWallArchetype(site.Archetype)) continue;
+
+                        float dx = site.WorldCenterX - focusPos.X;
+                        float dz = site.WorldCenterZ - focusPos.Z;
+                        float distSq = dx * dx + dz * dz;
+                        if (distSq > maxSq) continue;
+
+                        ulong siteKey = ComputeSiteKey(in site);
+                        if (_spawnedSiteKeys.Contains(siteKey) && distSq <= minSq) continue;
+                        if (distSq < Tier1PhysicalShellRadiusMeters * Tier1PhysicalShellRadiusMeters && _spawnedSiteKeys.Contains(siteKey)) continue;
+
+                        byte stories = ResolveStoryCount(in site);
+                        byte lodBand = distSq <= lod1Sq ? (byte)1 : (byte)2;
+                        float hx = MathF.Max(2.8f, site.FootprintHalfExtentX);
+                        float hz = MathF.Max(2.2f, site.FootprintHalfExtentZ);
+                        float totalH = stories * StoryHeightMeters + 1.8f;
+                        outEntries.Add(new SettlementHorizonLodEntry(
+                            siteKey,
+                            site.Archetype,
+                            site.Tier,
+                            new Vector3(site.WorldCenterX, site.WorldBaseY + totalH * 0.5f, site.WorldCenterZ),
+                            new Vector3(hx, totalH * 0.5f, hz),
+                            site.YawDegrees,
+                            stories,
+                            lodBand));
+                    }
+                }
+            }
+
+            return outEntries.Count;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static ulong ComputeSiteKey(in UnifiedSettlementSiteSpec site)
@@ -361,14 +594,22 @@ namespace Stratocraft.WorldGen.Generators
                 _lastLod2ScanCz = focusCz;
             }
 
-            float effectiveLod0 = timeSliceSpawns ? MathF.Min(lod0RadiusMeters, 80.0f) : lod0RadiusMeters;
+            float effectiveLod0 = timeSliceSpawns ? MathF.Min(lod0RadiusMeters, Tier1PhysicalShellRadiusMeters) : lod0RadiusMeters;
+            float effectiveLod2 = timeSliceSpawns ? MathF.Min(lod2RadiusMeters, Tier2HorizonMaxRadiusMeters) : lod2RadiusMeters;
             float scanRadius = refreshLod2
-                ? MathF.Max(effectiveLod0, lod2RadiusMeters)
+                ? MathF.Max(effectiveLod0, effectiveLod2)
                 : effectiveLod0;
             int chunkRadius = System.Math.Clamp((int)MathF.Ceiling(scanRadius / 16.0f), 1, 36);
             float lod0Sq = effectiveLod0 * effectiveLod0;
+            float fixtureSq = Tier1InteriorFixtureRadiusMeters * Tier1InteriorFixtureRadiusMeters;
+            float horizonMinSq = Tier2HorizonMinRadiusMeters * Tier2HorizonMinRadiusMeters;
             float lod1Sq = Lod1HorizonRadiusMeters * Lod1HorizonRadiusMeters;
-            float lod2Sq = lod2RadiusMeters * lod2RadiusMeters;
+            float lod2Sq = effectiveLod2 * effectiveLod2;
+
+            if (timeSliceSpawns && sink is ISettlementUnloadSink autoUnloadSink && _spawnedSiteRecords.Count > 0)
+            {
+                UnloadSettlementsBeyondRadius(focusPos, DefaultUnloadRadiusMeters, autoUnloadSink);
+            }
 
             int newlySpawned = 0;
             bool hasMorePending = false;
@@ -394,7 +635,19 @@ namespace Stratocraft.WorldGen.Generators
 
                         if (distSq <= lod0Sq)
                         {
-                            if (_spawnedSiteKeys.Contains(siteKey)) continue;
+                            if (_spawnedSiteKeys.Contains(siteKey))
+                            {
+                                // Faz M2: Fiziksel kabuk (<=80m) once dogduysa, oyuncu <=48m icine girince ic mobilyalari lazily dogur
+                                if (distSq <= fixtureSq &&
+                                    _spawnedSiteRecords.TryGetValue(siteKey, out SpawnedSiteRecord existingRec) &&
+                                    !existingRec.FixturesSpawned)
+                                {
+                                    SpawnBuildingInteriorFixtures(in site, in existingRec, sink);
+                                    existingRec.FixturesSpawned = true;
+                                    _spawnedSiteRecords[siteKey] = existingRec;
+                                }
+                                continue;
+                            }
                             if (timeSliceSpawns && newlySpawned >= 1)
                             {
                                 hasMorePending = true;
@@ -402,11 +655,13 @@ namespace Stratocraft.WorldGen.Generators
                             }
                             if (_spawnedSiteKeys.Add(siteKey))
                             {
-                                SpawnPhysicalBuilding(in site, siteKey, sink);
+                                bool spawnFixturesNow = !timeSliceSpawns || distSq <= fixtureSq;
+                                SpawnPhysicalBuilding(in site, siteKey, sink, spawnFixturesNow, out SpawnedSiteRecord rec);
+                                _spawnedSiteRecords[siteKey] = rec;
                                 newlySpawned++;
                             }
                         }
-                        else if (refreshLod2 && distSq <= lod2Sq)
+                        else if (refreshLod2 && distSq <= lod2Sq && (!_spawnedSiteKeys.Contains(siteKey) || distSq > horizonMinSq))
                         {
                             byte stories = ResolveStoryCount(in site);
                             byte lodBand = distSq <= lod1Sq ? (byte)1 : (byte)2;
@@ -452,7 +707,8 @@ namespace Stratocraft.WorldGen.Generators
                 return 0;
             }
 
-            int count = SpawnPhysicalBuilding(in site, siteKey, sink);
+            int count = SpawnPhysicalBuilding(in site, siteKey, sink, spawnFixtures: true, out SpawnedSiteRecord rec);
+            _spawnedSiteRecords[siteKey] = rec;
             sink.RebuildIslandEquilibrium();
             return count;
         }
@@ -499,7 +755,9 @@ namespace Stratocraft.WorldGen.Generators
         private static int SpawnPhysicalBuilding(
             in UnifiedSettlementSiteSpec site,
             ulong siteKey,
-            ISettlementPhysicalSink sink)
+            ISettlementPhysicalSink sink,
+            bool spawnFixtures,
+            out SpawnedSiteRecord record)
         {
             int islandId = sink.AllocateStructureIslandId();
             TimberWoodSpecies species = ResolveSpecies(in site);
@@ -1118,125 +1376,179 @@ namespace Stratocraft.WorldGen.Generators
                 }
             }
 
-            // 6) Kapi, Camli Pencere ve Cok Odali Ic Mekan Mobilyalari (yalin kuyu/cesmelerde konulmaz)
-            if (!isWellOrFountain)
+            int floorRef = primaryFloorPlankIdx >= 0 ? primaryFloorPlankIdx : frontPosts[0];
+            record = new SpawnedSiteRecord
             {
-                float floorTopY = 0.22f + 0.09f + CanonicalPlankThicknessM;
-                int floorRef = primaryFloorPlankIdx >= 0 ? primaryFloorPlankIdx : frontPosts[0];
+                SiteKey = siteKey,
+                ChunkX = site.ChunkX,
+                ChunkZ = site.ChunkZ,
+                WorldCenterX = site.WorldCenterX,
+                WorldCenterZ = site.WorldCenterZ,
+                IslandId = islandId,
+                FixturesSpawned = spawnFixtures || isWellOrFountain,
+                PrimaryFloorPieceIdx = floorRef,
+                FrontPost0Idx = frontPosts[0],
+                FrontPost2Idx = joistCount > 2 ? frontPosts[2] : frontPosts[0],
+                FrontPostLastIdx = frontPosts[joistCount - 1],
+                BackPost2Idx = joistCount > 2 ? backPosts[2] : backPosts[0]
+            };
 
-                if (!isOpenPavilion)
-                {
-                    // On dis giris kapisi + 2 ic oda kapisi (tam açıklik merkezinde, pivot iceride duzeltilir)
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
-                        ToWorld(0f, floorTopY, -halfZ), site.YawDegrees, frontPosts[2]));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
-                        ToWorld(-1.42f, floorTopY, partZ), site.YawDegrees, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
-                        ToWorld(+1.78f, floorTopY, partZ), site.YawDegrees, floorRef));
-
-                    // Kursun camli pencereler (her aciklik merkezinde)
-                    for (int st = 0; st < stories; st++)
-                    {
-                        float winY = st * storyH + 1.13f;
-                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                            siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
-                            ToWorld(0f, winY, +halfZ), site.YawDegrees + 180f, backPosts[2]));
-                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                            siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
-                            ToWorld(-halfX, winY, 0f), site.YawDegrees - 90f, frontPosts[0]));
-                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                            siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
-                            ToWorld(+halfX, winY, 0f), site.YawDegrees + 90f, frontPosts[joistCount - 1]));
-                        if (st >= 1)
-                        {
-                            sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                                siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
-                                ToWorld(0f, winY, -halfZ), site.YawDegrees, frontPosts[2]));
-                        }
-                    }
-
-                    // Oda 1 — On Salon & Mutfak (Z < partZ)
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.HearthPotAndDryingPole,
-                        ToWorld(-halfX + 0.95f, floorTopY, -halfZ + 0.95f), site.YawDegrees, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.FirewoodDryingRack,
-                        ToWorld(-halfX + 0.65f, floorTopY, -0.35f), site.YawDegrees + 90f, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.TableAndBench,
-                        ToWorld(-0.95f, floorTopY, -0.75f), site.YawDegrees, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.WovenRugAndHideMat,
-                        ToWorld(+0.10f, floorTopY, -0.85f), site.YawDegrees, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.WallTorchSconce,
-                        ToWorld(-halfX + 0.25f, floorTopY + 1.55f, -1.25f), site.YawDegrees + 90f, frontPosts[0]));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.WeaponRack,
-                        ToWorld(+0.15f, floorTopY + 1.30f, partZ - 0.16f), site.YawDegrees + 180f, floorRef));
-
-                    // Oda 2 — Arka Sol Yatak Odasi (X < partRoomRightX, Z > partZ)
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.BedFrame,
-                        ToWorld(-halfX + 1.15f, floorTopY, +halfZ - 0.90f), site.YawDegrees, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.WovenRugAndHideMat,
-                        ToWorld(-1.40f, floorTopY, +1.35f), site.YawDegrees, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.StorageChest,
-                        ToWorld(+0.10f, floorTopY, +halfZ - 0.65f), site.YawDegrees + 180f, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.OilTallowLamp,
-                        ToWorld(-0.35f, floorTopY, +halfZ - 0.65f), site.YawDegrees, floorRef));
-
-                    // Oda 3 — Arka Sag Tuvalet/Lavabo & Kiler (X > partRoomRightX, Z > partZ)
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.RootCellarTrapdoor,
-                        ToWorld(+halfX - 0.85f, floorTopY, +halfZ - 0.80f), site.YawDegrees, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.RainWaterBarrel,
-                        ToWorld(+halfX - 0.60f, floorTopY, +1.05f), site.YawDegrees, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.MortarMixingTrough,
-                        ToWorld(+1.25f, floorTopY, +halfZ - 0.72f), site.YawDegrees, floorRef));
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.PantryShelfAndJars,
-                        ToWorld(+1.05f, floorTopY, +1.10f), site.YawDegrees + 90f, floorRef));
-
-                    // 2+ katli evlerde ust kat kapisi + 2 ust oda mobilyalari
-                    if (stories >= 2)
-                    {
-                        float floor2TopY = storyH + 0.22f + 0.09f + CanonicalPlankThicknessM;
-                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                            siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
-                            ToWorld(upperPartX, floor2TopY, 0f), site.YawDegrees + 90f, frontPosts[2]));
-                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                            siteKey, islandId, TimberInteriorCraftKind.BedFrame,
-                            ToWorld(-halfX + 1.15f, floor2TopY, +halfZ - 0.90f), site.YawDegrees, floorRef));
-                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                            siteKey, islandId, TimberInteriorCraftKind.StorageChest,
-                            ToWorld(-halfX + 0.95f, floor2TopY, -halfZ + 0.85f), site.YawDegrees, floorRef));
-                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                            siteKey, islandId, TimberInteriorCraftKind.TableAndBench,
-                            ToWorld(+0.65f, floor2TopY, +halfZ - 1.05f), site.YawDegrees, floorRef));
-                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                            siteKey, islandId, TimberInteriorCraftKind.WallTorchSconce,
-                            ToWorld(-halfX + 0.25f, floor2TopY + 1.55f, 0f), site.YawDegrees + 90f, frontPosts[0]));
-                    }
-                }
-                else
-                {
-                    // MarketStall icin basit sandik tezgahi
-                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                        siteKey, islandId, TimberInteriorCraftKind.StorageChest,
-                        ToWorld(0f, floorTopY, 0.25f), site.YawDegrees, floorRef));
-                }
+            // 6) Kapi, Camli Pencere ve Cok Odali Ic Mekan Mobilyalari (yalin kuyu/cesmelerde konulmaz; Faz M2 <= 48m)
+            if (spawnFixtures && !isWellOrFountain)
+            {
+                SpawnBuildingInteriorFixtures(in site, in record, sink);
             }
 
             return pieceCount;
+        }
+
+        private static void SpawnBuildingInteriorFixtures(
+            in UnifiedSettlementSiteSpec site,
+            in SpawnedSiteRecord rec,
+            ISettlementPhysicalSink sink)
+        {
+            bool isOpenPavilion = IsOpenPavilionArchetype(site.Archetype);
+            bool isWellOrFountain = site.Archetype is UnifiedSettlementArchetype.VillageWell
+                or UnifiedSettlementArchetype.CityFountain;
+            if (isWellOrFountain)
+            {
+                return;
+            }
+
+            byte stories = isOpenPavilion ? (byte)1 : ResolveStoryCount(in site);
+            float storyH = isOpenPavilion ? 2.45f : StoryHeightMeters;
+            float spanX = isOpenPavilion
+                ? System.Math.Clamp(site.FootprintHalfExtentX * 2.0f, 3.2f, 3.6f)
+                : System.Math.Clamp(MathF.Max(6.4f, site.FootprintHalfExtentX * 2.0f), 6.4f, 7.2f);
+            float spanZ = isOpenPavilion
+                ? System.Math.Clamp(site.FootprintHalfExtentZ * 2.0f, 2.6f, 3.2f)
+                : System.Math.Clamp(MathF.Max(5.2f, site.FootprintHalfExtentZ * 2.0f), 5.2f, 5.8f);
+            float halfX = spanX * 0.5f;
+            float halfZ = spanZ * 0.5f;
+            const float partZ = 0.35f;
+            const float upperPartX = -0.72f;
+
+            float yawRad = site.YawDegrees * (MathF.PI / 180.0f);
+            Quaternion buildingRot = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yawRad);
+            Vector3 origin = new Vector3(site.WorldCenterX, site.WorldBaseY, site.WorldCenterZ);
+            Vector3 ToWorld(float lx, float ly, float lz)
+                => origin + Vector3.Transform(new Vector3(lx, ly, lz), buildingRot);
+
+            ulong siteKey = rec.SiteKey;
+            int islandId = rec.IslandId;
+            float floorTopY = 0.22f + 0.09f + CanonicalPlankThicknessM;
+            int floorRef = rec.PrimaryFloorPieceIdx;
+
+            if (!isOpenPavilion)
+            {
+                // On dis giris kapisi + 2 ic oda kapisi (tam açıklik merkezinde, pivot iceride duzeltilir)
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
+                    ToWorld(0f, floorTopY, -halfZ), site.YawDegrees, rec.FrontPost2Idx));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
+                    ToWorld(-1.42f, floorTopY, partZ), site.YawDegrees, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
+                    ToWorld(+1.78f, floorTopY, partZ), site.YawDegrees, floorRef));
+
+                // Kursun camli pencereler (her aciklik merkezinde)
+                for (int st = 0; st < stories; st++)
+                {
+                    float winY = st * storyH + 1.13f;
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
+                        ToWorld(0f, winY, +halfZ), site.YawDegrees + 180f, rec.BackPost2Idx));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
+                        ToWorld(-halfX, winY, 0f), site.YawDegrees - 90f, rec.FrontPost0Idx));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
+                        ToWorld(+halfX, winY, 0f), site.YawDegrees + 90f, rec.FrontPostLastIdx));
+                    if (st >= 1)
+                    {
+                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                            siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
+                            ToWorld(0f, winY, -halfZ), site.YawDegrees, rec.FrontPost2Idx));
+                    }
+                }
+
+                // Oda 1 — On Salon & Mutfak (Z < partZ)
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.HearthPotAndDryingPole,
+                    ToWorld(-halfX + 0.95f, floorTopY, -halfZ + 0.95f), site.YawDegrees, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.FirewoodDryingRack,
+                    ToWorld(-halfX + 0.65f, floorTopY, -0.35f), site.YawDegrees + 90f, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.TableAndBench,
+                    ToWorld(-0.95f, floorTopY, -0.75f), site.YawDegrees, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.WovenRugAndHideMat,
+                    ToWorld(+0.10f, floorTopY, -0.85f), site.YawDegrees, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.WallTorchSconce,
+                    ToWorld(-halfX + 0.25f, floorTopY + 1.55f, -1.25f), site.YawDegrees + 90f, rec.FrontPost0Idx));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.WeaponRack,
+                    ToWorld(+0.15f, floorTopY + 1.30f, partZ - 0.16f), site.YawDegrees + 180f, floorRef));
+
+                // Oda 2 — Arka Sol Yatak Odasi (X < partRoomRightX, Z > partZ)
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.BedFrame,
+                    ToWorld(-halfX + 1.15f, floorTopY, +halfZ - 0.90f), site.YawDegrees, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.WovenRugAndHideMat,
+                    ToWorld(-1.40f, floorTopY, +1.35f), site.YawDegrees, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.StorageChest,
+                    ToWorld(+0.10f, floorTopY, +halfZ - 0.65f), site.YawDegrees + 180f, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.OilTallowLamp,
+                    ToWorld(-0.35f, floorTopY, +halfZ - 0.65f), site.YawDegrees, floorRef));
+
+                // Oda 3 — Arka Sag Tuvalet/Lavabo & Kiler (X > partRoomRightX, Z > partZ)
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.RootCellarTrapdoor,
+                    ToWorld(+halfX - 0.85f, floorTopY, +halfZ - 0.80f), site.YawDegrees, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.RainWaterBarrel,
+                    ToWorld(+halfX - 0.60f, floorTopY, +1.05f), site.YawDegrees, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.MortarMixingTrough,
+                    ToWorld(+1.25f, floorTopY, +halfZ - 0.72f), site.YawDegrees, floorRef));
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.PantryShelfAndJars,
+                    ToWorld(+1.05f, floorTopY, +1.10f), site.YawDegrees + 90f, floorRef));
+
+                // 2+ katli evlerde ust kat kapisi + 2 ust oda mobilyalari
+                if (stories >= 2)
+                {
+                    float floor2TopY = storyH + 0.22f + 0.09f + CanonicalPlankThicknessM;
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
+                        ToWorld(upperPartX, floor2TopY, 0f), site.YawDegrees + 90f, rec.FrontPost2Idx));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.BedFrame,
+                        ToWorld(-halfX + 1.15f, floor2TopY, +halfZ - 0.90f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.StorageChest,
+                        ToWorld(-halfX + 0.95f, floor2TopY, -halfZ + 0.85f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.TableAndBench,
+                        ToWorld(+0.65f, floor2TopY, +halfZ - 1.05f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.WallTorchSconce,
+                        ToWorld(-halfX + 0.25f, floor2TopY + 1.55f, 0f), site.YawDegrees + 90f, rec.FrontPost0Idx));
+                }
+            }
+            else
+            {
+                // MarketStall icin basit sandik tezgahi
+                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                    siteKey, islandId, TimberInteriorCraftKind.StorageChest,
+                    ToWorld(0f, floorTopY, 0.25f), site.YawDegrees, floorRef));
+            }
         }
     }
 }
