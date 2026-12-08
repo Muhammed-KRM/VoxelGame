@@ -25,7 +25,7 @@ namespace Stratocraft.Character
         public static bool InvertMouseY;
         public static float CameraFieldOfView = 75.0f;
         public static float WeaponViewDistanceOffset = 0.0f;
-        public static int RenderDistanceChunks = 10;
+        public static int RenderDistanceChunks = 8;
         public static float MasterVolume = 0.85f;
         public static float CombatSfxVolume = 0.90f;
         public static float AmbientVolume = 0.75f;
@@ -99,7 +99,7 @@ namespace Stratocraft.Character
             InvertMouseY = PlayerPrefs.GetInt("SC_InvertY", 0) != 0;
             CameraFieldOfView = Mathf.Clamp(PlayerPrefs.GetFloat("SC_CamFov", 75.0f), 60.0f, 105.0f);
             WeaponViewDistanceOffset = Mathf.Clamp(PlayerPrefs.GetFloat("SC_WeaponViewDist", 0.0f), -0.06f, 0.20f);
-            RenderDistanceChunks = Mathf.Clamp(PlayerPrefs.GetInt("SC_RenderDist_v2", 10), 6, 14);
+            RenderDistanceChunks = Mathf.Clamp(PlayerPrefs.GetInt("SC_RenderDist_v3", 8), 6, 14);
             MasterVolume = Mathf.Clamp01(PlayerPrefs.GetFloat("SC_MasterVol", 0.85f));
             CombatSfxVolume = Mathf.Clamp01(PlayerPrefs.GetFloat("SC_CombatVol", 0.90f));
             AmbientVolume = Mathf.Clamp01(PlayerPrefs.GetFloat("SC_AmbientVol", 0.75f));
@@ -146,7 +146,7 @@ namespace Stratocraft.Character
             PlayerPrefs.SetInt("SC_InvertY", InvertMouseY ? 1 : 0);
             PlayerPrefs.SetFloat("SC_CamFov", CameraFieldOfView);
             PlayerPrefs.SetFloat("SC_WeaponViewDist", WeaponViewDistanceOffset);
-            PlayerPrefs.SetInt("SC_RenderDist_v2", RenderDistanceChunks);
+            PlayerPrefs.SetInt("SC_RenderDist_v3", RenderDistanceChunks);
             PlayerPrefs.SetFloat("SC_MasterVol", MasterVolume);
             PlayerPrefs.SetFloat("SC_CombatVol", CombatSfxVolume);
             PlayerPrefs.SetFloat("SC_AmbientVol", AmbientVolume);

@@ -344,8 +344,9 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
 
-            // 1b) Dis ahsap yapi kancasi (dogrudan dizi bagli degilken bile 1./2. kat yuzeylerini okur)
-            if (_externalTimberSurfaceQuery != null &&
+            // 1b) Dis ahsap yapi kancasi (yalnizca dogrudan dizi bagli degilken fallback olarak calisir)
+            if ((_pieces == null || _pieceCount == 0) &&
+                _externalTimberSurfaceQuery != null &&
                 _externalTimberSurfaceQuery(probePos, searchCeilingY, radius, out float extTimberY, out Vector3 extTimberNrm, out byte extTimberMat, out int extTimberIdx) &&
                 extTimberY <= searchCeilingY + 1e-4f && (!found || extTimberY > bestY))
             {
@@ -361,7 +362,12 @@ namespace Stratocraft.Physics.RigidTimber
             {
                 for (int i = 0; i < _fixtureCount; i++)
                 {
-                    if (TrySampleObbUpperSurfaceBelow(in _fixtureObbs[i], probePos.X, probePos.Z, searchCeilingY, radius, out float hitY, out Vector3 hitNormal) &&
+                    ref readonly OrientedBox3D fxObb = ref _fixtureObbs[i];
+                    float maxR = fxObb.HalfExtents.X + fxObb.HalfExtents.Y + fxObb.HalfExtents.Z + radius;
+                    if (MathF.Abs(probePos.X - fxObb.Center.X) > maxR || MathF.Abs(probePos.Z - fxObb.Center.Z) > maxR)
+                        continue;
+
+                    if (TrySampleObbUpperSurfaceBelow(in fxObb, probePos.X, probePos.Z, searchCeilingY, radius, out float hitY, out Vector3 hitNormal) &&
                         hitY <= searchCeilingY + 1e-4f && (!found || hitY > bestY))
                     {
                         found = true;
@@ -375,8 +381,9 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
 
-            // 2b) Dis mobilya yuzey sorgusu kancasi (Stage1TimberInteriorController.TrySampleHighestFixtureTop)
-            if (_externalFixtureSurfaceQuery != null &&
+            // 2b) Dis mobilya yuzey sorgusu kancasi (yalnizca OBB dizisi bagli degilken fallback olarak calisir)
+            if ((_fixtureObbs == null || _fixtureCount == 0) &&
+                _externalFixtureSurfaceQuery != null &&
                 _externalFixtureSurfaceQuery(probePos, searchCeilingY, radius, out float extFxY, out Vector3 extFxNrm, out byte extFxMat, out int extFxIdx) &&
                 extFxY <= searchCeilingY + 1e-4f && (!found || extFxY > bestY))
             {
@@ -473,9 +480,21 @@ namespace Stratocraft.Physics.RigidTimber
             // 2) Ic mekan mobilya OBB'leri
             if (_fixtureObbs != null && _fixtureCount > 0)
             {
+                float minSegX = System.Math.Min(prevPos.X, nextPos.X);
+                float maxSegX = System.Math.Max(prevPos.X, nextPos.X);
+                float minSegZ = System.Math.Min(prevPos.Z, nextPos.Z);
+                float maxSegZ = System.Math.Max(prevPos.Z, nextPos.Z);
                 for (int i = 0; i < _fixtureCount; i++)
                 {
-                    if (TrySweepSegmentVsExpandedObb(prevPos, nextPos, in _fixtureObbs[i], radius, out float hitT, out Vector3 hitNormal) &&
+                    ref readonly OrientedBox3D fxObb = ref _fixtureObbs[i];
+                    float maxR = fxObb.HalfExtents.X + fxObb.HalfExtents.Y + fxObb.HalfExtents.Z + radius;
+                    if (fxObb.Center.X < minSegX - maxR || fxObb.Center.X > maxSegX + maxR ||
+                        fxObb.Center.Z < minSegZ - maxR || fxObb.Center.Z > maxSegZ + maxR)
+                    {
+                        continue;
+                    }
+
+                    if (TrySweepSegmentVsExpandedObb(prevPos, nextPos, in fxObb, radius, out float hitT, out Vector3 hitNormal) &&
                         hitT < bestT)
                     {
                         bestT = hitT;
@@ -499,13 +518,15 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
 
-            // 3) Dis ahsap yapi & ic mekan mobilya yatay carpisma kancalari (0 B GC)
-            if (_externalTimberHorizontalCollision != null &&
+            // 3) Dis ahsap yapi & ic mekan mobilya yatay carpisma kancalari (yalnizca dogrudan dizi yokken fallback)
+            if ((_pieces == null || _pieceCount == 0) &&
+                _externalTimberHorizontalCollision != null &&
                 _externalTimberHorizontalCollision(prevPos, ref nextPos, ref velocity, radius))
             {
                 anyHit = true;
             }
-            if (_externalFixtureHorizontalCollision != null &&
+            if ((_fixtureObbs == null || _fixtureCount == 0) &&
+                _externalFixtureHorizontalCollision != null &&
                 _externalFixtureHorizontalCollision(prevPos, ref nextPos, ref velocity, radius))
             {
                 anyHit = true;

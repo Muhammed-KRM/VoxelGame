@@ -124,9 +124,67 @@ namespace Stratocraft.Physics.RigidTimber
             prof.DirSoilMatPosZ = dirMat[2];
             prof.DirSoilMatNegZ = dirMat[3];
 
+            prof.EmbedDepthM = 0.25f * (dirDepth[0] + dirDepth[1] + dirDepth[2] + dirDepth[3]);
+            ComputeDirectionalBromsCapacities(in post, ref prof, dirDepth, dirMat, b, kappa, sampleRadius, baseWorldY, hasStoneCollar, soilSampler);
+            return prof;
+        }
+
+        /// <summary>
+        /// Chunk yuklenmemis veya zemin altinda yapay tas tabanli kurulumlarda (yerlesim &amp; F2 karkas direkleri)
+        /// ResistMoment/RotStiffness alanlarini sifir birakmadan tam 4 yonlu Broms/Winkler profilini kurar.
+        /// </summary>
+        public static SoilEmbedProfile BuildUniformEmbeddedProfile(
+            in RigidStructurePiece post,
+            float embedDepthM,
+            byte soilMatId = MaterialIdCatalog.Cobblestone,
+            float compactionFactor = 0.92f,
+            bool hasStoneCollar = true)
+        {
+            float d = MathF.Max(0.25f, embedDepthM);
+            float kappa = Math.Clamp(compactionFactor, 0.30f, 1.0f);
+            float b = MathF.Max(0.14f, post.DiameterM);
+            float sampleRadius = MathF.Max(0.32f, b * 0.5f + 0.22f);
+            float baseWorldY = post.Position.Y - post.LengthM * 0.5f;
+
+            var prof = new SoilEmbedProfile
+            {
+                PieceId = post.PieceId,
+                EmbedDepthM = d,
+                DirDepthPosX = d,
+                DirDepthNegX = d,
+                DirDepthPosZ = d,
+                DirDepthNegZ = d,
+                DirSoilMatPosX = soilMatId,
+                DirSoilMatNegX = soilMatId,
+                DirSoilMatPosZ = soilMatId,
+                DirSoilMatNegZ = soilMatId,
+                CompactionFactor = kappa,
+                HasStoneCollar = hasStoneCollar ? (byte)1 : (byte)0,
+                LastDecision = SoilEmbedDecision.ElasticBalanced,
+                LastWoodYieldMomentNm = WoodSpeciesPhysicsLut.ComputeYieldMomentNm(post.Species, b)
+            };
+
+            Span<float> dirDepth = stackalloc float[4] { d, d, d, d };
+            Span<byte> dirMat = stackalloc byte[4] { soilMatId, soilMatId, soilMatId, soilMatId };
+            ComputeDirectionalBromsCapacities(in post, ref prof, dirDepth, dirMat, b, kappa, sampleRadius, baseWorldY, hasStoneCollar, soilSampler: null);
+            return prof;
+        }
+
+        private static void ComputeDirectionalBromsCapacities(
+            in RigidStructurePiece post,
+            ref SoilEmbedProfile prof,
+            ReadOnlySpan<float> dirDepth,
+            ReadOnlySpan<byte> dirMat,
+            float b,
+            float kappa,
+            float sampleRadius,
+            float baseWorldY,
+            bool hasStoneCollar,
+            IVoxelSoilSampler? soilSampler)
+        {
+            Span<float> dx = stackalloc float[4] { 1f, -1f, 0f, 0f };
+            Span<float> dz = stackalloc float[4] { 0f, 0f, 1f, -1f };
             float maxD = MathF.Max(MathF.Max(dirDepth[0], dirDepth[1]), MathF.Max(dirDepth[2], dirDepth[3]));
-            float avgD = 0.25f * (dirDepth[0] + dirDepth[1] + dirDepth[2] + dirDepth[3]);
-            prof.EmbedDepthM = avgD;
             float zr = 0.70f * MathF.Max(0.10f, maxD);
             prof.PivotDepthZr = zr;
 
@@ -156,14 +214,18 @@ namespace Stratocraft.Physics.RigidTimber
                     byte mat = dirMat[sideIdx];
                     if (hasStoneCollar && (localDepthFromTop <= 0.55f || !isUpper))
                     {
-                        mat = MaterialIdCatalog.Gravel; // IBC 1807.3.2.2 ust bogaz + dip tas kama takozu
+                        SoilGeotechSpec baseSpec = ResolveSoilSpec(mat);
+                        if (!baseSpec.IsCohesive || baseSpec.CuPa < BedrockSpec.CuPa * 0.5f)
+                        {
+                            mat = MaterialIdCatalog.Gravel; // IBC 1807.3.2.2 ust bogaz + dip tas kama takozu (anakayayi dusurme!)
+                        }
                     }
 
                     // 1m disarisi ucurum/hendek mi (Mezazigh & Levacher sev indirgemesi f_m)?
                     float outerX = post.Position.X + dx[sideIdx] * (sampleRadius + 0.85f);
                     float outerZ = post.Position.Z + dz[sideIdx] * (sampleRadius + 0.85f);
                     float sy = baseWorldY + (s + 0.5f) * SliceHeightM;
-                    float fm = soilSampler.TrySampleSolidMaterialAt(outerX, sy, outerZ, out byte oMat) && oMat != MaterialIdCatalog.Air
+                    float fm = soilSampler == null || (soilSampler.TrySampleSolidMaterialAt(outerX, sy, outerZ, out byte oMat) && oMat != MaterialIdCatalog.Air)
                         ? 1.0f
                         : 0.55f;
 
@@ -210,8 +272,6 @@ namespace Stratocraft.Physics.RigidTimber
                                  - ComputeAsymmetricActiveMoment(dirDepth[0], dirMat[0], dirDepth[1], b);
             prof.AsymmetricPushZ = ComputeAsymmetricActiveMoment(dirDepth[3], dirMat[3], dirDepth[2], b)
                                  - ComputeAsymmetricActiveMoment(dirDepth[2], dirMat[2], dirDepth[3], b);
-
-            return prof;
         }
 
         /// <summary>

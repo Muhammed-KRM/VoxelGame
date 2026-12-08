@@ -31,6 +31,18 @@ namespace Stratocraft.Physics.RigidTimber
         [ThreadStatic] private static byte[]? _tlsVisited;
         [ThreadStatic] private static double[]? _tlsAccumLoadKg;
         [ThreadStatic] private static Vector3[]? _tlsAccumLateralN;
+        [ThreadStatic] private static int[]? _tlsIslandPieces;
+        [ThreadStatic] private static uint[]? _tlsHashKeys;
+        [ThreadStatic] private static int[]? _tlsHashVals;
+        [ThreadStatic] private static int[]? _tlsHashStamps;
+        [ThreadStatic] private static int _tlsHashGen;
+        [ThreadStatic] private static int[]? _tlsIslandBondIdx;
+        [ThreadStatic] private static int[]? _tlsIslandBondIdxA;
+        [ThreadStatic] private static int[]? _tlsIslandBondIdxB;
+        [ThreadStatic] private static int[]? _tlsAdjHead;
+        [ThreadStatic] private static int[]? _tlsAdjNext;
+        [ThreadStatic] private static int[]? _tlsAdjTo;
+        [ThreadStatic] private static int[]? _tlsAdjBondIdx;
 
         public static double ComputeBeamMidpointSagMeters(
             TimberWoodSpecies species,
@@ -314,21 +326,106 @@ namespace Stratocraft.Physics.RigidTimber
             int n = pieces.Length;
             if (n == 0) return 0;
 
-            EnsureScratchBuffers(n);
+            EnsureScratchBuffers(n, bonds.Length);
             int[] queue = _tlsQueue!;
             byte[] visited = _tlsVisited!;
             double[] accumLoadKg = _tlsAccumLoadKg!;
             Vector3[] accumLatN = _tlsAccumLateralN!;
+            int[] islandPieces = _tlsIslandPieces!;
 
+            // Tek O(n) geciste adanin parcalarini topla (ada bossa sifir is ile cik) ve O(1) PieceId hash kur
+            int islandPieceCount = 0;
+            for (int i = 0; i < n; i++)
+            {
+                if (pieces[i].IslandId == islandId && pieces[i].Position.Y > -5000f)
+                {
+                    islandPieces[islandPieceCount++] = i;
+                }
+            }
+            if (islandPieceCount == 0)
+            {
+                return 0;
+            }
+
+            _tlsHashGen++;
+            if (_tlsHashGen <= 0)
+            {
+                Array.Clear(_tlsHashStamps!, 0, _tlsHashStamps!.Length);
+                _tlsHashGen = 1;
+            }
+            int hashGen = _tlsHashGen;
+            int hashMask = _tlsHashKeys!.Length - 1;
+            uint[] hKeys = _tlsHashKeys!;
+            int[] hVals = _tlsHashVals!;
+            int[] hStamps = _tlsHashStamps!;
+            int[] adjHead = _tlsAdjHead!;
+            Array.Fill(adjHead, -1, 0, n);
+
+            for (int i = 0; i < n; i++)
+            {
+                uint pid = pieces[i].PieceId;
+                if (pid == 0u || pieces[i].Position.Y < -5000f) continue;
+                int slot = (int)((pid * 2654435761u) ^ (pid >> 15)) & hashMask;
+                while (hStamps[slot] == hashGen)
+                {
+                    if (hKeys[slot] == pid) break;
+                    slot = (slot + 1) & hashMask;
+                }
+                hStamps[slot] = hashGen;
+                hKeys[slot] = pid;
+                hVals[slot] = i;
+            }
+
+            // Tek O(bonds.Length) geciste ada baglarini ve komsuluk listesini cikar
+            int islandBondCount = 0;
+            int adjEdgeCount = 0;
+            int[] islandBondIdx = _tlsIslandBondIdx!;
+            int[] islandBondIdxA = _tlsIslandBondIdxA!;
+            int[] islandBondIdxB = _tlsIslandBondIdxB!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjTo = _tlsAdjTo!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+
+            for (int b = 0; b < bonds.Length; b++)
+            {
+                ref readonly CornerBond4Interface bond = ref bonds[b];
+                int idxA = LookupPieceFast(bond.PieceA, hashMask, hashGen);
+                int idxB = LookupPieceFast(bond.PieceB, hashMask, hashGen);
+                if (idxA < 0 || idxB < 0) continue;
+                if (pieces[idxA].IslandId != islandId && pieces[idxB].IslandId != islandId) continue;
+
+                islandBondIdx[islandBondCount] = b;
+                islandBondIdxA[islandBondCount] = idxA;
+                islandBondIdxB[islandBondCount] = idxB;
+                islandBondCount++;
+
+                int eA = adjEdgeCount++;
+                adjTo[eA] = idxB;
+                adjBondIdx[eA] = b;
+                adjNext[eA] = adjHead[idxA];
+                adjHead[idxA] = eA;
+
+                int eB = adjEdgeCount++;
+                adjTo[eB] = idxA;
+                adjBondIdx[eB] = b;
+                adjNext[eB] = adjHead[idxB];
+                adjHead[idxB] = eB;
+            }
+
+            Array.Clear(visited, 0, n);
             int totalWoken = 0;
             Span<Vector2> postXZ = stackalloc Vector2[8];
 
             // Kaskad dongusu (maks 4 tur: bir sutun/kiris kirilinca ustundeki parcalar da ayni olayda uyanir!)
             for (int cascade = 0; cascade < 4; cascade++)
             {
-                Array.Clear(visited, 0, n);
-                Array.Clear(accumLoadKg, 0, n);
-                Array.Clear(accumLatN, 0, n);
+                for (int ip = 0; ip < islandPieceCount; ip++)
+                {
+                    int pi = islandPieces[ip];
+                    visited[pi] = 0;
+                    accumLoadKg[pi] = 0.0;
+                    accumLatN[pi] = Vector3.Zero;
+                }
 
                 // 1) Adada TieBeam (gergi kirisi) veya alttan dikmeyle zemine oturan gercek RidgeBeam var mi?
                 bool hasTieBeam = false;
@@ -341,10 +438,11 @@ namespace Stratocraft.Physics.RigidTimber
                 float roofCenterX = 0f, roofCenterZ = 0f;
                 int roofCentroidCount = 0;
 
-                for (int i = 0; i < n; i++)
+                for (int ip = 0; ip < islandPieceCount; ip++)
                 {
+                    int i = islandPieces[ip];
                     ref readonly RigidStructurePiece p = ref pieces[i];
-                    if (p.IslandId != islandId || p.State != RigidTimberState.StaticAnchored) continue;
+                    if (p.State != RigidTimberState.StaticAnchored) continue;
                     if (p.Kind == RigidTimberPieceKind.TieBeam)
                     {
                         hasTieBeam = true;
@@ -352,12 +450,11 @@ namespace Stratocraft.Physics.RigidTimber
                     else if (p.Kind == RigidTimberPieceKind.RidgeBeam)
                     {
                         // Mahya yalnizca altinda destek sutunu (Post/duvar) bagliysa yuk tasir; yuzer mahya itmeyi tek basina tutmaz!
-                        for (int b = 0; b < bonds.Length; b++)
+                        for (int e = adjHead[i]; e >= 0; e = adjNext[e])
                         {
-                            if (bonds[b].IsActive == 0) continue;
-                            int supIdx = -1;
-                            if (bonds[b].PieceA == p.PieceId) supIdx = FindPieceIndex(pieces, bonds[b].PieceB);
-                            else if (bonds[b].PieceB == p.PieceId) supIdx = FindPieceIndex(pieces, bonds[b].PieceA);
+                            int bIdx = adjBondIdx[e];
+                            if (bonds[bIdx].IsActive == 0) continue;
+                            int supIdx = adjTo[e];
                             if (supIdx >= 0 && pieces[supIdx].State == RigidTimberState.StaticAnchored &&
                                 (pieces[supIdx].Kind == RigidTimberPieceKind.Post || pieces[supIdx].Position.Y < p.Position.Y - 0.35f) &&
                                 pieces[supIdx].Kind != RigidTimberPieceKind.Rafter &&
@@ -402,10 +499,11 @@ namespace Stratocraft.Physics.RigidTimber
 
                 // 2) Ground-Anchor BFS: Saglam gomulu kok sutunlardan basla (Plank ve RoofSheathing ASLA Flags |= 2 ile yer ankraji alamaz!)
                 int qHead = 0, qTail = 0;
-                for (int i = 0; i < n; i++)
+                for (int ip = 0; ip < islandPieceCount; ip++)
                 {
+                    int i = islandPieces[ip];
                     ref readonly RigidStructurePiece p = ref pieces[i];
-                    if (p.IslandId != islandId || p.State != RigidTimberState.StaticAnchored) continue;
+                    if (p.State != RigidTimberState.StaticAnchored) continue;
 
                     bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.RoofSheathing;
                     if (isPlankOrSheathing)
@@ -414,7 +512,7 @@ namespace Stratocraft.Physics.RigidTimber
                     }
 
                     bool isGroundAnchored = (p.Flags & 2) != 0;
-                    int soilIdx = FindSoilProfileIndex(soilProfiles, p.PieceId);
+                    int soilIdx = FindSoilProfileFast(soilProfiles, i, p.PieceId);
                     if (soilIdx >= 0)
                     {
                         SoilEmbedDecision dec = soilProfiles[soilIdx].LastDecision;
@@ -434,21 +532,15 @@ namespace Stratocraft.Physics.RigidTimber
                 {
                     int curIdx = queue[qHead++];
                     ref readonly RigidStructurePiece curPiece = ref pieces[curIdx];
-                    uint curId = curPiece.PieceId;
                     bool curIsDeckLeaf = curPiece.Kind == RigidTimberPieceKind.Plank || curPiece.Kind == RigidTimberPieceKind.RoofSheathing;
 
-                    for (int b = 0; b < bonds.Length; b++)
+                    for (int e = adjHead[curIdx]; e >= 0; e = adjNext[e])
                     {
-                        ref readonly CornerBond4Interface bond = ref bonds[b];
+                        ref readonly CornerBond4Interface bond = ref bonds[adjBondIdx[e]];
                         if (bond.IsActive == 0 || bond.IntactCornerCount() == 0) continue;
                         if (bond.LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
 
-                        uint otherId = 0;
-                        if (bond.PieceA == curId) otherId = bond.PieceB;
-                        else if (bond.PieceB == curId) otherId = bond.PieceA;
-                        else continue;
-
-                        int otherIdx = FindPieceIndex(pieces, otherId);
+                        int otherIdx = adjTo[e];
                         if (otherIdx >= 0 &&
                             visited[otherIdx] == 0 &&
                             pieces[otherIdx].IslandId == islandId &&
@@ -468,10 +560,11 @@ namespace Stratocraft.Physics.RigidTimber
 
                 // 3) Zemine yolu kesilen parcalari aninda DynamicActive uyandir!
                 int wokenThisRound = 0;
-                for (int i = 0; i < n; i++)
+                for (int ip = 0; ip < islandPieceCount; ip++)
                 {
+                    int i = islandPieces[ip];
                     ref RigidStructurePiece p = ref pieces[i];
-                    if (p.IslandId != islandId || p.State != RigidTimberState.StaticAnchored) continue;
+                    if (p.State != RigidTimberState.StaticAnchored) continue;
                     if (visited[i] == 0)
                     {
                         WakePieceDynamic(ref p, Vector3.Zero, currentTick, traceSink);
@@ -489,8 +582,9 @@ namespace Stratocraft.Physics.RigidTimber
                 double totalMass = 0.0, comX = 0.0, comZ = 0.0;
                 double superMass = 0.0, superComX = 0.0, superComZ = 0.0;
 
-                for (int i = 0; i < n; i++)
+                for (int ip = 0; ip < islandPieceCount; ip++)
                 {
+                    int i = islandPieces[ip];
                     if (visited[i] == 0) continue;
                     ref readonly RigidStructurePiece p = ref pieces[i];
                     visitedCount++;
@@ -580,20 +674,17 @@ namespace Stratocraft.Physics.RigidTimber
                     if (shouldOverturn && tipVec.LengthSquared() > 1e-4f)
                     {
                         Vector3 tipDir = Vector3.Normalize(new Vector3(tipVec.X, 0f, tipVec.Y));
-                        for (int b = 0; b < bonds.Length; b++)
+                        for (int ib = 0; ib < islandBondCount; ib++)
                         {
+                            int b = islandBondIdx[ib];
                             if (bonds[b].IsActive == 0) continue;
-                            int ia = FindPieceIndex(pieces, bonds[b].PieceA);
-                            int ib = FindPieceIndex(pieces, bonds[b].PieceB);
-                            if ((ia >= 0 && pieces[ia].IslandId == islandId) || (ib >= 0 && pieces[ib].IslandId == islandId))
-                            {
-                                bonds[b].CornerBrokenMask = 0x0F;
-                                bonds[b].IsActive = 0;
-                            }
+                            bonds[b].CornerBrokenMask = 0x0F;
+                            bonds[b].IsActive = 0;
                         }
 
-                        for (int i = 0; i < n; i++)
+                        for (int ip = 0; ip < islandPieceCount; ip++)
                         {
+                            int i = islandPieces[ip];
                             if (visited[i] == 0) continue;
                             ref RigidStructurePiece p = ref pieces[i];
                             if (p.State != RigidTimberState.StaticAnchored) continue;
@@ -606,8 +697,9 @@ namespace Stratocraft.Physics.RigidTimber
                 }
 
                 // 3.5) Tek ucu desteksiz kalan yatay duvar kutukleri, kirisler, doseme kalaslari & egimli cati kaplamalari
-                for (int i = 0; i < n; i++)
+                for (int ip = 0; ip < islandPieceCount; ip++)
                 {
+                    int i = islandPieces[ip];
                     if (visited[i] == 0) continue;
                     ref RigidStructurePiece p = ref pieces[i];
                     if (p.State != RigidTimberState.StaticAnchored) continue;
@@ -644,23 +736,16 @@ namespace Stratocraft.Physics.RigidTimber
                     int ironNailSupportCount = 0;
                     uint pid = p.PieceId;
 
-                    for (int b = 0; b < bonds.Length; b++)
+                    for (int e = adjHead[i]; e >= 0; e = adjNext[e])
                     {
+                        int b = adjBondIdx[e];
                         if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
                         if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
 
-                        int otherIdx = -1;
-                        Vector3 localCentroid = Vector3.Zero;
-                        if (bonds[b].PieceA == pid)
-                        {
-                            otherIdx = FindPieceIndex(pieces, bonds[b].PieceB);
-                            localCentroid = 0.25f * (bonds[b].LocalA0 + bonds[b].LocalA1 + bonds[b].LocalA2 + bonds[b].LocalA3);
-                        }
-                        else if (bonds[b].PieceB == pid)
-                        {
-                            otherIdx = FindPieceIndex(pieces, bonds[b].PieceA);
-                            localCentroid = 0.25f * (bonds[b].LocalB0 + bonds[b].LocalB1 + bonds[b].LocalB2 + bonds[b].LocalB3);
-                        }
+                        int otherIdx = adjTo[e];
+                        Vector3 localCentroid = bonds[b].PieceA == pid
+                            ? 0.25f * (bonds[b].LocalA0 + bonds[b].LocalA1 + bonds[b].LocalA2 + bonds[b].LocalA3)
+                            : 0.25f * (bonds[b].LocalB0 + bonds[b].LocalB1 + bonds[b].LocalB2 + bonds[b].LocalB3);
 
                         if (otherIdx < 0 || pieces[otherIdx].State != RigidTimberState.StaticAnchored) continue;
                         ref readonly RigidStructurePiece other = ref pieces[otherIdx];
@@ -704,7 +789,7 @@ namespace Stratocraft.Physics.RigidTimber
                             Vector3 unsupportedDir = supportBondCount == 0
                                 ? Vector3.Zero
                                 : (minSupportProj > 0.10f * longAxisLenM ? -axisW : axisW);
-                            BreakAllBondsForPiece(bonds, pid);
+                            BreakAllBondsForPieceFast(bonds, i);
                             WakePieceDynamic(ref p, unsupportedDir * 0.45f, currentTick, traceSink);
                             wokenThisRound++;
                         }
@@ -712,7 +797,7 @@ namespace Stratocraft.Physics.RigidTimber
                     else if (supportBondCount > 0 && (minSupportProj > 0.15f * longAxisLenM || maxSupportProj < -0.15f * longAxisLenM))
                     {
                         Vector3 unsupportedDir = minSupportProj > 0.15f * longAxisLenM ? -axisW : axisW;
-                        BreakAllBondsForPiece(bonds, pid);
+                        BreakAllBondsForPieceFast(bonds, i);
                         WakePieceDynamic(ref p, unsupportedDir * 0.45f, currentTick, traceSink);
                         wokenThisRound++;
                     }
@@ -728,8 +813,9 @@ namespace Stratocraft.Physics.RigidTimber
                     : 0.0;
 
                 // Yukari -> Asagi yuk & disa itme birikimi
-                for (int i = 0; i < n; i++)
+                for (int ip = 0; ip < islandPieceCount; ip++)
                 {
+                    int i = islandPieces[ip];
                     if (visited[i] == 0) continue;
                     ref readonly RigidStructurePiece p = ref pieces[i];
                     double pieceSnowKg = (roofSnowLoadKgPerSqM > 0.1f && (p.Kind == RigidTimberPieceKind.RoofSheathing || (p.Kind == RigidTimberPieceKind.Rafter && p.HalfExtents.X >= 0.40f)))
@@ -748,17 +834,18 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                 }
 
-                for (int b = 0; b < bonds.Length; b++)
+                for (int ib = 0; ib < islandBondCount; ib++)
                 {
+                    int b = islandBondIdx[ib];
                     ref CornerBond4Interface bond = ref bonds[b];
                     if (bond.IsActive == 0 || bond.IntactCornerCount() == 0) continue;
                     if (bond.LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
-                    int idxA = FindPieceIndex(pieces, bond.PieceA);
-                    int idxB = FindPieceIndex(pieces, bond.PieceB);
+                    int idxA = islandBondIdxA[ib];
+                    int idxB = islandBondIdxB[ib];
                     if (idxA < 0 || idxB < 0 || visited[idxA] == 0 || visited[idxB] == 0) continue;
 
-                    bool postRootA = IsGroundAnchoredFoundationPost(in pieces[idxA], soilProfiles);
-                    bool postRootB = IsGroundAnchoredFoundationPost(in pieces[idxB], soilProfiles);
+                    bool postRootA = IsGroundAnchoredFoundationPostFast(in pieces[idxA], idxA, soilProfiles);
+                    bool postRootB = IsGroundAnchoredFoundationPostFast(in pieces[idxB], idxB, soilProfiles);
                     float dy = pieces[idxA].Position.Y - pieces[idxB].Position.Y;
                     int upper;
                     int lower;
@@ -805,8 +892,9 @@ namespace Stratocraft.Physics.RigidTimber
                 }
 
                 // Kiris egilme/sehim & kirilma kontrolu + Gomulu sutun Broms/Winkler kontrolu
-                for (int i = 0; i < n; i++)
+                for (int ip = 0; ip < islandPieceCount; ip++)
                 {
+                    int i = islandPieces[ip];
                     if (visited[i] == 0) continue;
                     ref RigidStructurePiece p = ref pieces[i];
                     if (p.State != RigidTimberState.StaticAnchored) continue;
@@ -831,14 +919,14 @@ namespace Stratocraft.Physics.RigidTimber
                         if (mMax >= mYield)
                         {
                             p.Damage01 = 1.0f;
-                            BreakAllBondsForPiece(bonds, p.PieceId);
+                            BreakAllBondsForPieceFast(bonds, i);
                             WakePieceDynamic(ref p, Vector3.Zero, currentTick, traceSink);
                             wokenThisRound++;
                         }
                     }
                     else if (p.Kind == RigidTimberPieceKind.Post)
                     {
-                        int soilIdx = FindSoilProfileIndex(soilProfiles, p.PieceId);
+                        int soilIdx = FindSoilProfileFast(soilProfiles, i, p.PieceId);
                         if (soilIdx >= 0)
                         {
                             Vector3 lat = accumLatN[i];
@@ -861,7 +949,7 @@ namespace Stratocraft.Physics.RigidTimber
                             if (dec == SoilEmbedDecision.GeotechnicalOverturn || dec == SoilEmbedDecision.WoodShaftFracture)
                             {
                                 Vector3 tiltDir = new Vector3(soilProfiles[soilIdx].OverturnDirX, 0f, soilProfiles[soilIdx].OverturnDirZ);
-                                BreakAllBondsForPiece(bonds, p.PieceId);
+                                BreakAllBondsForPieceFast(bonds, i);
                                 WakePieceDynamic(ref p, tiltDir, currentTick, traceSink);
                                 wokenThisRound++;
                             }
@@ -878,23 +966,21 @@ namespace Stratocraft.Physics.RigidTimber
 
             // 4.5) Son Dogrulama: StaticAnchored kalan her Plank / RoofSheathing en az bir aktif StaticAnchored
             //      LoadBearingVerticalOrSeat alt destek hedefine bagli olmalidir; aksi halde aninda DynamicActive uyanir!
-            for (int i = 0; i < n; i++)
+            for (int ip = 0; ip < islandPieceCount; ip++)
             {
+                int i = islandPieces[ip];
                 ref RigidStructurePiece p = ref pieces[i];
-                if (p.IslandId != islandId || p.State != RigidTimberState.StaticAnchored) continue;
+                if (p.State != RigidTimberState.StaticAnchored) continue;
                 if (p.Kind != RigidTimberPieceKind.Plank && p.Kind != RigidTimberPieceKind.RoofSheathing) continue;
 
                 bool hasValidSupportTarget = false;
-                uint pid = p.PieceId;
-                for (int b = 0; b < bonds.Length; b++)
+                for (int e = adjHead[i]; e >= 0; e = adjNext[e])
                 {
-                    ref readonly CornerBond4Interface bond = ref bonds[b];
+                    ref readonly CornerBond4Interface bond = ref bonds[adjBondIdx[e]];
                     if (bond.IsActive == 0 || bond.IntactCornerCount() == 0) continue;
                     if (bond.LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
 
-                    uint otherId = bond.PieceA == pid ? bond.PieceB : (bond.PieceB == pid ? bond.PieceA : 0u);
-                    if (otherId == 0u) continue;
-                    int otherIdx = FindPieceIndex(pieces, otherId);
+                    int otherIdx = adjTo[e];
                     if (otherIdx >= 0 && pieces[otherIdx].State == RigidTimberState.StaticAnchored)
                     {
                         hasValidSupportTarget = true;
@@ -904,7 +990,7 @@ namespace Stratocraft.Physics.RigidTimber
 
                 if (!hasValidSupportTarget)
                 {
-                    BreakAllBondsForPiece(bonds, pid);
+                    BreakAllBondsForPieceFast(bonds, i);
                     WakePieceDynamic(ref p, Vector3.Zero, currentTick, traceSink);
                     totalWoken++;
                 }
@@ -912,13 +998,14 @@ namespace Stratocraft.Physics.RigidTimber
 
             // 5) RestingUnfastened parcalar asla Ground-Anchor BFS ile zemine baglanmaz;
             //    altlarindaki tasiyici kiris/mertek kirilir veya uyanirsa onlar da DynamicActive uyanir!
-            for (int i = 0; i < n; i++)
+            for (int ip = 0; ip < islandPieceCount; ip++)
             {
+                int i = islandPieces[ip];
                 ref RigidStructurePiece p = ref pieces[i];
-                if (p.IslandId != islandId || p.State != RigidTimberState.RestingUnfastened) continue;
+                if (p.State != RigidTimberState.RestingUnfastened) continue;
                 bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.RoofSheathing;
                 if (!isPlankOrSheathing && (p.Flags & 2) != 0) continue;
-                if (HasActiveIntactBond(bonds, p.PieceId)) continue;
+                if (HasActiveIntactBondFast(bonds, i)) continue;
 
                 UniversalCollisionAndSupportSolver.CollectObbSupportContacts(
                     in p, pieces, i, soilSampler: null, out ContactManifold4 manifold);
@@ -1082,12 +1169,111 @@ namespace Stratocraft.Physics.RigidTimber
             return dBC <= dCA ? pBC : pCA;
         }
 
-        private static void EnsureScratchBuffers(int n)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int LookupPieceFast(uint pieceId, int hashMask, int hashGen)
+        {
+            if (pieceId == 0u) return -1;
+            uint[] hKeys = _tlsHashKeys!;
+            int[] hVals = _tlsHashVals!;
+            int[] hStamps = _tlsHashStamps!;
+            int slot = (int)((pieceId * 2654435761u) ^ (pieceId >> 15)) & hashMask;
+            while (hStamps[slot] == hashGen)
+            {
+                if (hKeys[slot] == pieceId) return hVals[slot];
+                slot = (slot + 1) & hashMask;
+            }
+            return -1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int FindSoilProfileFast(Span<SoilEmbedProfile> profiles, int pieceIdx, uint pieceId)
+        {
+            if ((uint)pieceIdx < (uint)profiles.Length && profiles[pieceIdx].PieceId == pieceId)
+            {
+                return pieceIdx;
+            }
+            return FindSoilProfileIndex(profiles, pieceId);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsGroundAnchoredFoundationPostFast(in RigidStructurePiece p, int pieceIdx, Span<SoilEmbedProfile> soilProfiles)
+        {
+            if (p.Kind != RigidTimberPieceKind.Post) return false;
+            if ((p.Flags & 2) != 0) return true;
+            int soilIdx = FindSoilProfileFast(soilProfiles, pieceIdx, p.PieceId);
+            if (soilIdx < 0) return false;
+            SoilEmbedDecision dec = soilProfiles[soilIdx].LastDecision;
+            return soilProfiles[soilIdx].EmbedDepthM > 0.08f &&
+                   dec != SoilEmbedDecision.GeotechnicalOverturn &&
+                   dec != SoilEmbedDecision.WoodShaftFracture;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void BreakAllBondsForPieceFast(Span<CornerBond4Interface> bonds, int pieceIdx)
+        {
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+            for (int e = adjHead[pieceIdx]; e >= 0; e = adjNext[e])
+            {
+                int bIdx = adjBondIdx[e];
+                if (bonds[bIdx].IsActive != 0)
+                {
+                    bonds[bIdx].CornerBrokenMask = 0x0F;
+                    bonds[bIdx].IsActive = 0;
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool HasActiveIntactBondFast(Span<CornerBond4Interface> bonds, int pieceIdx)
+        {
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+            for (int e = adjHead[pieceIdx]; e >= 0; e = adjNext[e])
+            {
+                int bIdx = adjBondIdx[e];
+                if (bonds[bIdx].IsActive != 0 && bonds[bIdx].IntactCornerCount() > 0) return true;
+            }
+            return false;
+        }
+
+        private static void EnsureScratchBuffers(int n, int bondCount)
         {
             if (_tlsQueue == null || _tlsQueue.Length < n) _tlsQueue = new int[Math.Max(n, 256)];
             if (_tlsVisited == null || _tlsVisited.Length < n) _tlsVisited = new byte[Math.Max(n, 256)];
             if (_tlsAccumLoadKg == null || _tlsAccumLoadKg.Length < n) _tlsAccumLoadKg = new double[Math.Max(n, 256)];
             if (_tlsAccumLateralN == null || _tlsAccumLateralN.Length < n) _tlsAccumLateralN = new Vector3[Math.Max(n, 256)];
+            if (_tlsIslandPieces == null || _tlsIslandPieces.Length < n) _tlsIslandPieces = new int[Math.Max(n, 256)];
+            if (_tlsAdjHead == null || _tlsAdjHead.Length < n) _tlsAdjHead = new int[Math.Max(n, 256)];
+
+            int reqHashCap = Math.Max(64, n * 2);
+            if (_tlsHashKeys == null || _tlsHashKeys.Length < reqHashCap)
+            {
+                int cap = _tlsHashKeys != null ? Math.Max(64, _tlsHashKeys.Length) : 1024;
+                while (cap < reqHashCap) cap <<= 1;
+                _tlsHashKeys = new uint[cap];
+                _tlsHashVals = new int[cap];
+                _tlsHashStamps = new int[cap];
+                _tlsHashGen = 0;
+            }
+
+            int reqBonds = Math.Max(256, bondCount);
+            if (_tlsIslandBondIdx == null || _tlsIslandBondIdx.Length < reqBonds)
+            {
+                _tlsIslandBondIdx = new int[reqBonds];
+                _tlsIslandBondIdxA = new int[reqBonds];
+                _tlsIslandBondIdxB = new int[reqBonds];
+            }
+
+            int reqEdges = reqBonds * 2;
+            if (_tlsAdjNext == null || _tlsAdjNext.Length < reqEdges)
+            {
+                _tlsAdjNext = new int[reqEdges];
+                _tlsAdjTo = new int[reqEdges];
+                _tlsAdjBondIdx = new int[reqEdges];
+            }
         }
     }
 }

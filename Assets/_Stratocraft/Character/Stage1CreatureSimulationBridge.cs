@@ -786,6 +786,8 @@ namespace Stratocraft.Character
         private VoxelChunkComponent? _navChunkBuffer;
         private readonly Shared3DFlowFieldSystem _sharedFlowField = new();
         private System.Numerics.Vector2[] _boidsPositionsScratch = new System.Numerics.Vector2[64];
+        private float _nextBoidsUpdateTime;
+        private bool _anyCreatureAggroedLastFrame;
         private float _nextHudSummaryUpdateTime;
         private Transform? _cachedPlayerTransform;
         private Vector3 _lastBiomeSpawnCheckPos = new(float.MinValue, 0f, float.MinValue);
@@ -1278,8 +1280,10 @@ namespace Stratocraft.Character
                 }
             }
 
-            if (Stage1GameSettings.EnableFlowFieldAndSpatialBoids && _agents.Count > 0)
+            if (Stage1GameSettings.EnableFlowFieldAndSpatialBoids && _agents.Count > 0 &&
+                (_anyCreatureAggroedLastFrame || time >= _nextBoidsUpdateTime))
             {
+                _nextBoidsUpdateTime = time + 0.20f;
                 _sharedFlowField.EnsureFlowFieldUpToDate(
                     Mathf.FloorToInt(playerPos.x),
                     Mathf.FloorToInt(playerPos.y),
@@ -1308,6 +1312,7 @@ namespace Stratocraft.Character
                 _sharedFlowField.RebuildSpatialBoidsHash(_boidsPositionsScratch.AsSpan(0, _agents.Count), _agents.Count);
             }
 
+            bool anyAggroThisFrame = false;
             int frameCount = Time.frameCount;
             for (int i = 0; i < _agents.Count; i++)
             {
@@ -1497,6 +1502,7 @@ namespace Stratocraft.Character
                 }
                 else if (shouldEngageHostile || a.IsBlinkDashActive)
                 {
+                    anyAggroThisFrame = true;
                     if (a.CaveVariant != CaveCreatureVariantKind.None && !a.HasTriggeredCaveTelegraph)
                     {
                         a.HasTriggeredCaveTelegraph = true;
@@ -1513,7 +1519,10 @@ namespace Stratocraft.Character
                 else
                 {
                     ClearStealthShimmerIfNeeded(a);
-                    StepPatrolAgent(a, time, deltaTime, worldChunks);
+                    if (horizDist <= 24f || ((frameCount + i) & 3) == 0)
+                    {
+                        StepPatrolAgent(a, time, horizDist > 24f ? deltaTime * 4f : deltaTime, worldChunks, useSlopeAlign: horizDist <= 28f);
+                    }
                 }
 
                 if (WaveADeepDiagnosticProbe.Enabled)
@@ -1560,6 +1569,7 @@ namespace Stratocraft.Character
                 }
             }
 
+            _anyCreatureAggroedLastFrame = anyAggroThisFrame;
             int totalOffScreenCount = _offScreenSim != null ? _offScreenSim.ActiveOffScreenCount : offScreenCount;
             OffScreenAnalyticalAgentCount = totalOffScreenCount;
 
@@ -2239,7 +2249,8 @@ namespace Stratocraft.Character
             LiveCreatureAgent a,
             float time,
             float deltaTime,
-            Dictionary<(int cx, int cz), uint[]> worldChunks)
+            Dictionary<(int cx, int cz), uint[]> worldChunks,
+            bool useSlopeAlign = true)
         {
             a.State = CreatureAiState.Patrol;
             float safeDt = Mathf.Max(0f, deltaTime);
@@ -2272,7 +2283,9 @@ namespace Stratocraft.Character
             float moveYaw = Mathf.Atan2(moveDir.x, moveDir.z) * Mathf.Rad2Deg;
             float pitch = a.LegSevered ? 32f : Mathf.Abs(Mathf.Sin(t * 3.5f)) * 7f;
             float roll = a.LegSevered ? Mathf.Sin(t * 6f) * 14f : Mathf.Sin(t * 3.5f) * 4f;
-            a.Root.rotation = ComputeSlopeAlignedCreatureRotation(nextPos, moveYaw, pitch, roll, worldChunks);
+            a.Root.rotation = useSlopeAlign
+                ? ComputeSlopeAlignedCreatureRotation(nextPos, moveYaw, pitch, roll, worldChunks)
+                : Quaternion.Euler(pitch, moveYaw, roll);
         }
 
         private void StepAggroAgent(

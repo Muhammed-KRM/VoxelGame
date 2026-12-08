@@ -1133,6 +1133,7 @@ namespace Stratocraft.WorldGen
         private int _brokenDropWriteIndex;
         private int _brokenDropCount;
         private int _totalBrokenBranchesEver;
+        private bool _anyBranchPhysicsActive;
 
         public ReadOnlySpan<ActiveOrganicTreeNode> ActiveTreesSpan => _activeTrees.AsSpan(0, _activeTreeCount);
         public int ActiveTreeCount => _activeTreeCount;
@@ -1371,6 +1372,7 @@ namespace Stratocraft.WorldGen
 
             if (targetTreeSlot >= 0 && targetLocalIdx >= 0 && effectiveAppliedKg > 0f)
             {
+                _anyBranchPhysicsActive = true;
                 int bStart = _activeTrees[targetTreeSlot].FirstBranchIndex;
                 ref OrganicTreeBranchNode targetBr = ref _activeBranches[bStart + targetLocalIdx];
                 if (!targetBr.IsBroken)
@@ -1436,10 +1438,13 @@ namespace Stratocraft.WorldGen
         /// </summary>
         public int StepAllTreeBranchesPhysics(float dt)
         {
+            if (!_anyBranchPhysicsActive || _activeTreeCount <= 0) return 0;
+
             float clampedDt = Math.Clamp(dt, 0.001f, 0.10f);
             int subSteps = clampedDt > 0.025f ? 3 : (clampedDt > 0.012f ? 2 : 1);
             float stepDt = clampedDt / subSteps;
             int brokenThisStep = 0;
+            bool anyStillActive = false;
 
             const float springOmega = 15.0f; // Dogal acisal frekans (rad/s)
             const float dampingZeta = 0.78f; // Sonum orani
@@ -1451,6 +1456,7 @@ namespace Stratocraft.WorldGen
 
                 int bStart = tree.FirstBranchIndex;
                 int bCount = tree.BranchCount;
+                bool treeVisualChanged = false;
 
                 for (int b = 0; b < bCount; b++)
                 {
@@ -1465,6 +1471,7 @@ namespace Stratocraft.WorldGen
                         {
                             BreakSingleBranchInternal(ref tree, ref br);
                             brokenThisStep++;
+                            treeVisualChanged = true;
                             continue;
                         }
 
@@ -1475,6 +1482,7 @@ namespace Stratocraft.WorldGen
                         float prevAnchorY = br.AnchorWorldY;
                         br.AnchorWorldY = br.BaseAnchorWorldY - anchorDrop;
                         br.RestTipWorldY += (br.AnchorWorldY - prevAnchorY);
+                        if (MathF.Abs(br.AnchorWorldY - prevAnchorY) > 0.0002f) treeVisualChanged = true;
                     }
 
                     float loadT = br.CurrentAppliedLoadKg > 0.01f
@@ -1496,12 +1504,23 @@ namespace Stratocraft.WorldGen
                                          (6.0f * br.FlexuralRigidityEI);
                     br.TargetTipDeflectionMeters = deltaPreload + deltaApplied;
 
-                    for (int s = 0; s < subSteps; s++)
+                    float prevDeflect = br.CurrentTipDeflectionMeters;
+                    if (MathF.Abs(br.TargetTipDeflectionMeters - br.CurrentTipDeflectionMeters) > 0.0005f ||
+                        MathF.Abs(br.DeflectionVelocityMps) > 0.0005f)
                     {
-                        float dispError = br.TargetTipDeflectionMeters - br.CurrentTipDeflectionMeters;
-                        float accel = (springOmega * springOmega) * dispError - (2.0f * dampingZeta * springOmega) * br.DeflectionVelocityMps;
-                        br.DeflectionVelocityMps += accel * stepDt;
-                        br.CurrentTipDeflectionMeters = MathF.Max(0f, br.CurrentTipDeflectionMeters + br.DeflectionVelocityMps * stepDt);
+                        for (int s = 0; s < subSteps; s++)
+                        {
+                            float dispError = br.TargetTipDeflectionMeters - br.CurrentTipDeflectionMeters;
+                            float accel = (springOmega * springOmega) * dispError - (2.0f * dampingZeta * springOmega) * br.DeflectionVelocityMps;
+                            br.DeflectionVelocityMps += accel * stepDt;
+                            br.CurrentTipDeflectionMeters = MathF.Max(0f, br.CurrentTipDeflectionMeters + br.DeflectionVelocityMps * stepDt);
+                        }
+                        if (MathF.Abs(br.CurrentTipDeflectionMeters - prevDeflect) > 0.0001f) treeVisualChanged = true;
+                        if (MathF.Abs(br.TargetTipDeflectionMeters - br.CurrentTipDeflectionMeters) > 0.0005f ||
+                            MathF.Abs(br.DeflectionVelocityMps) > 0.0005f)
+                        {
+                            anyStillActive = true;
+                        }
                     }
 
                     // Kirilma Esigi Denetimi:
@@ -1517,6 +1536,7 @@ namespace Stratocraft.WorldGen
                     {
                         BreakSingleBranchInternal(ref tree, ref br);
                         brokenThisStep++;
+                        treeVisualChanged = true;
 
                         // Eger kalin bir ana dal kirildiysa, ona bagli tum ince uc dallari da ayni adimda kir!
                         if (br.Tier == OrganicTreeBranchTier.ThickPrimaryCarrier)
@@ -1536,26 +1556,37 @@ namespace Stratocraft.WorldGen
                     }
 
                     // Bukulme acisi ve guncel 3B uc konumu (uzunluk korunumu ile hafif yatay iceri cekilme)
-                    float clampedDeflect = Math.Clamp(br.CurrentTipDeflectionMeters, 0f, br.LengthMeters * 0.65f);
-                    br.CurrentDeflectionAngleDeg = MathF.Atan2(clampedDeflect, br.LengthMeters) * (180.0f / MathF.PI);
-                    float foreshorten = br.LengthMeters - MathF.Sqrt(MathF.Max(0.04f, br.LengthMeters * br.LengthMeters - clampedDeflect * clampedDeflect));
-                    float horizUx = br.RestTipWorldX - br.AnchorWorldX;
-                    float horizUz = br.RestTipWorldZ - br.AnchorWorldZ;
-                    float horizMag = MathF.Max(0.01f, br.HorizontalLengthMeters);
-                    br.CurrentTipWorldX = br.RestTipWorldX - (horizUx / horizMag) * foreshorten;
-                    br.CurrentTipWorldY = br.RestTipWorldY - clampedDeflect;
-                    br.CurrentTipWorldZ = br.RestTipWorldZ - (horizUz / horizMag) * foreshorten;
+                    if (treeVisualChanged)
+                    {
+                        float clampedDeflect = Math.Clamp(br.CurrentTipDeflectionMeters, 0f, br.LengthMeters * 0.65f);
+                        br.CurrentDeflectionAngleDeg = MathF.Atan2(clampedDeflect, br.LengthMeters) * (180.0f / MathF.PI);
+                        float foreshorten = br.LengthMeters - MathF.Sqrt(MathF.Max(0.04f, br.LengthMeters * br.LengthMeters - clampedDeflect * clampedDeflect));
+                        float horizUx = br.RestTipWorldX - br.AnchorWorldX;
+                        float horizUz = br.RestTipWorldZ - br.AnchorWorldZ;
+                        float horizMag = MathF.Max(0.01f, br.HorizontalLengthMeters);
+                        br.CurrentTipWorldX = br.RestTipWorldX - (horizUx / horizMag) * foreshorten;
+                        br.CurrentTipWorldY = br.RestTipWorldY - clampedDeflect;
+                        br.CurrentTipWorldZ = br.RestTipWorldZ - (horizUz / horizMag) * foreshorten;
+                    }
 
                     // Bu fizik adiminda tuketilen gecici yuku sifirla; oyuncu daldan ayrildiginda bir sonraki adimda dal geri yaylanir!
-                    br.CurrentAppliedLoadKg = 0f;
-                    br.CurrentLoadPosition01 = 0f;
+                    if (br.CurrentAppliedLoadKg > 0.001f)
+                    {
+                        br.CurrentAppliedLoadKg = 0f;
+                        br.CurrentLoadPosition01 = 0f;
+                        anyStillActive = true;
+                    }
                 }
 
 #if UNITY_5_3_OR_NEWER
-                SyncUnityBranchVisualsForTree(t);
+                if (treeVisualChanged)
+                {
+                    SyncUnityBranchVisualsForTree(t);
+                }
 #endif
             }
 
+            _anyBranchPhysicsActive = anyStillActive;
             return brokenThisStep;
         }
 
@@ -1783,10 +1814,10 @@ namespace Stratocraft.WorldGen
         public void UpdateTreeVisibilityAndShadowCulling(
             Vector3 cameraWorldPos,
             bool isCameraUnderground,
-            float maxCanopyDist = 144f,
-            float maxCanopyShadowDist = 48f,
-            float maxRootDist = 56f,
-            float maxRootShadowDist = 28f)
+            float maxCanopyDist = 76f,
+            float maxCanopyShadowDist = 24f,
+            float maxRootDist = 26f,
+            float maxRootShadowDist = 0f)
         {
             float maxCanopySq = maxCanopyDist * maxCanopyDist;
             float maxCanopyShadowSq = maxCanopyShadowDist * maxCanopyShadowDist;
@@ -1963,6 +1994,9 @@ namespace Stratocraft.WorldGen
 
                         if (isLeafA || isLeafB || isLeafC)
                         {
+                            // %50 yaprak karti seyreltmesi: 1.22M -> ~600K ucgen (dolgun tac gorunumu korunur)
+                            if (((i / 3) & 1) != 0) continue;
+
                             // Valheim / BotW standardi: tek blok yerine capraz 3B yaprak demeti kartlari
                             // + tacin merkezinden disa yumusak kuresel normal (Radial Normals) + gunes/golge AO!
                             Vector3 triCenter = (va + vb + vc) * (1.0f / 3.0f);
@@ -2547,7 +2581,7 @@ namespace Stratocraft.WorldGen
                 MeshFilter rootMf = rootGo.AddComponent<MeshFilter>();
                 rootMf.sharedMesh = LoadFloraMeshCached(OrganicFloraKind.TreeRootButtress);
                 MeshRenderer rootMr = rootGo.AddComponent<MeshRenderer>();
-                rootMr.shadowCastingMode = ShadowCastingMode.On;
+                rootMr.shadowCastingMode = ShadowCastingMode.Off;
                 rootMr.receiveShadows = true;
 
                 var branchGos = new GameObject?[MaxBranchesPerTree];
@@ -2564,7 +2598,7 @@ namespace Stratocraft.WorldGen
                     MeshFilter bMf = bGo.AddComponent<MeshFilter>();
                     bMf.sharedMesh = isPrimarySlot ? thickMesh : thinMesh;
                     MeshRenderer bMr = bGo.AddComponent<MeshRenderer>();
-                    bMr.shadowCastingMode = isPrimarySlot ? ShadowCastingMode.On : ShadowCastingMode.Off;
+                    bMr.shadowCastingMode = ShadowCastingMode.Off;
                     bMr.receiveShadows = true;
                     bGo.SetActive(false);
 

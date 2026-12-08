@@ -112,6 +112,7 @@ namespace Stratocraft.Character
         public Stage1RigidTimberBridge? BoundRigidTimberBridge { get; set; }
         private float _settledSupportCheckAccum;
         private int _lastCheckedStructureGen = -1;
+        private int _settledCheckCursor;
         private bool _flattenPlaneLocked;
         private int _flattenTargetVoxelY;
         public byte SelectedMaterialId => _customSelectedMaterialId != 0 ? _customSelectedMaterialId : BuildableMaterials[_materialIdx];
@@ -2096,7 +2097,9 @@ namespace Stratocraft.Character
                 ? resolver.StructureDirtyGeneration
                 : -1;
             bool structureChanged = curStructGen >= 0 && curStructGen != _lastCheckedStructureGen;
-            bool shouldRecheckSettled = structureChanged || _settledSupportCheckAccum >= 0.15f;
+            bool shouldRecheckSettled = structureChanged || _settledSupportCheckAccum >= 0.45f;
+            int settledBudget = structureChanged ? int.MaxValue : 16;
+            int settledCheckedThisFrame = 0;
             if (shouldRecheckSettled)
             {
                 _settledSupportCheckAccum = 0f;
@@ -2159,8 +2162,16 @@ namespace Stratocraft.Character
                 float clearance = item.BottomClearanceY > 0.01f ? item.BottomClearanceY : 0.06f;
                 const float itemRadius = 0.09f;
 
-                if (item.IsSettled && shouldRecheckSettled && activeQuery != null)
+                if (item.IsSettled && shouldRecheckSettled && activeQuery != null && settledCheckedThisFrame < settledBudget)
                 {
+                    if (!structureChanged)
+                    {
+                        int nItems = _droppedWorldItems.Count;
+                        int sliceStart = _settledCheckCursor % nItems;
+                        int rel = (i - sliceStart + nItems) % nItems;
+                        if (rel >= settledBudget) goto SkipSettledCheck;
+                    }
+                    settledCheckedThisFrame++;
                     float bottomY = item.Position.y - clearance;
                     bool hasSup = activeQuery.TrySampleHighestSupportBelow(
                         new SysVec3(item.Position.x, bottomY + 0.04f, item.Position.z),
@@ -2173,6 +2184,7 @@ namespace Stratocraft.Character
                         item.Velocity = new Vector3(0f, -0.15f, 0f);
                     }
                 }
+                SkipSettledCheck:
 
                 if (!item.IsSettled)
                 {
@@ -2258,6 +2270,10 @@ namespace Stratocraft.Character
                 }
 
                 _droppedWorldItems[i] = item;
+            }
+            if (shouldRecheckSettled && !structureChanged && _droppedWorldItems.Count > 0)
+            {
+                _settledCheckCursor = (_settledCheckCursor + 16) % _droppedWorldItems.Count;
             }
         }
 

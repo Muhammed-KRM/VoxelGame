@@ -224,6 +224,17 @@ namespace Stratocraft.Character
         private CabinInteriorThermalState _lastThermalState;
         private int _chinkedWallsCount;
         private Stratocraft.Character.Systems.BedSpawnPointService? _lastBedSpawnService;
+        private int _lastFixtureSupportStructGen = -1;
+        private int _fixtureSupportSweepCursor;
+        private int _fixtureSupportSweepRemaining;
+        private bool _anyFixtureFalling;
+        private float _nextLightCullTime;
+        private float _nextAirflowStepTime;
+        private float _airflowAccumDt;
+        private float _lastThermalEvalTime = -10f;
+        private Vector3 _lastThermalEvalPos;
+        private int _lastThermalEvalStructGen = -1;
+        private bool _lastThermalBlocksWind;
 
         public IWorldSupportSurfaceQuery? SurfaceQueryRef { get; set; }
         public int FixtureDirtyGeneration { get; private set; }
@@ -231,6 +242,8 @@ namespace Stratocraft.Character
         private void MarkFixturesDirty()
         {
             _fixtureObbCacheDirty = true;
+            _lastFixtureSupportStructGen = -1;
+            _lastThermalEvalStructGen = -1;
             FixtureDirtyGeneration++;
         }
 
@@ -1036,9 +1049,40 @@ namespace Stratocraft.Character
             InteriorFixtureKind fk = (uint)idx < (uint)s_CraftToFixtureKindLut.Length
                 ? s_CraftToFixtureKindLut[idx]
                 : InteriorFixtureKind.StorageChest;
-            float dw = fk == InteriorFixtureKind.WindowShutter ? 1.50f : 1.75f;
-            float dh = fk == InteriorFixtureKind.WindowShutter ? 0.86f : 2.05f;
-            SpawnFixtureInternal(fk, worldPos, yawDeg, sharedMat, hasChimney: false, doorWidthM: dw, doorHeightM: dh);
+            float dw = fk == InteriorFixtureKind.WindowShutter ? 1.14f : 1.16f;
+            float dh = fk == InteriorFixtureKind.WindowShutter ? 0.78f : 1.92f;
+            byte subId = fk == InteriorFixtureKind.WindowShutter ? (byte)1 : (byte)0;
+
+            // Menteseli kapi ve pencere pivotlari sol kenarda (x=0..dw) oldugundan aciklik merkezini pivot basina kaydir
+            if (fk == InteriorFixtureKind.HingedDoor || fk == InteriorFixtureKind.WindowShutter)
+            {
+                Vector3 rightAxis = Quaternion.Euler(0f, yawDeg, 0f) * Vector3.right;
+                worldPos -= rightAxis * (dw * 0.5f);
+            }
+
+            SpawnFixtureInternal(fk, worldPos, yawDeg, sharedMat, hasChimney: false, doorWidthM: dw, doorHeightM: dh, sourceSubId: subId);
+        }
+
+        public void DetachAllFixtureRootsToParentAndClear(Transform newParent)
+        {
+            if (newParent != null)
+            {
+                for (int i = 0; i < _fixtures.Count; i++)
+                {
+                    GameObject? root = _fixtures[i].RootGo;
+                    if (root != null)
+                    {
+                        root.transform.SetParent(newParent, worldPositionStays: true);
+                    }
+                }
+            }
+            _fixtures.Clear();
+            _fixtureObbCacheDirty = true;
+            _lastFixtureSupportStructGen = -1;
+            _fixtureSupportSweepCursor = 0;
+            _fixtureSupportSweepRemaining = 0;
+            _anyFixtureFalling = false;
+            _lastThermalEvalStructGen = -1;
         }
 
         /// <summary>
@@ -1297,147 +1341,206 @@ namespace Stratocraft.Character
             Stage1RigidTimberBridge? rigidTimberBridge,
             Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
-            if (rigidTimberBridge == null || dt <= 0f) return;
-            bool anyMoved = false;
+            if (rigidTimberBridge == null || dt <= 0f || _fixtures.Count == 0) return;
 
-            for (int f = 0; f < _fixtures.Count; f++)
+            int curStructGen = rigidTimberBridge.StructureDirtyGeneration;
+            if (curStructGen != _lastFixtureSupportStructGen)
             {
-                var fx = _fixtures[f];
-                FixtureCardDescriptor desc = GetDescriptor(fx.Kind);
+                _lastFixtureSupportStructGen = curStructGen;
+                _fixtureSupportSweepRemaining = _fixtures.Count;
+            }
+            if (!_anyFixtureFalling && _fixtureSupportSweepRemaining <= 0)
+            {
+                return;
+            }
 
-                if (!fx.HasPhysicsBody)
+            bool anyMoved = false;
+            bool anyStillFalling = false;
+            int count = _fixtures.Count;
+
+            // 1) Halihazirda dusmekte/devrilmekte olan mobilyalari her kare akici guncelle
+            if (_anyFixtureFalling)
+            {
+                for (int f = 0; f < count; f++)
                 {
-                    TryResolveFixtureProductRecord(fx.Kind, out CompiledProductRecord rec);
-                    Quaternion initRot = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
-                    fx.PhysicsBody = ModProductPhysicsSimulator.CreateBody(
-                        in rec,
-                        new SysVec3(fx.Position.x, fx.Position.y + rec.BoundsMeters.Y * 0.5f, fx.Position.z),
-                        new SysQuat(initRot.x, initRot.y, initRot.z, initRot.w));
-                    if (desc.IsWallMounted)
+                    var fx = _fixtures[f];
+                    if (fx.IsDetachedFalling || MathF.Abs(fx.VerticalVelocityY) > 0.001f || fx.ToppleAngularVelDeg > 0.5f)
                     {
-                        Vector3 fwd = initRot * Vector3.forward;
-                        ModProductPhysicsSimulator.TryFastenUsingNailSocket(
-                            ModRegistry.Shared, ref fx.PhysicsBody, new SysVec3(fwd.x, fwd.y, fwd.z));
-                    }
-                    fx.HasPhysicsBody = true;
-                }
-
-                float halfH = fx.PhysicsBody.BoundsMeters.Y * 0.5f;
-                float supportY = rigidTimberBridge.ResolveSupportingSurfaceY(fx.Position.x, fx.Position.z, fx.Position.y + 0.25f);
-                if (rigidTimberBridge.TrySampleSupportingFloorTopY(fx.Position.x, fx.Position.z, fx.Position.y + 0.25f, out float deckY) &&
-                    deckY > supportY)
-                {
-                    supportY = deckY;
-                }
-
-                // Masa/sandik ustundeki OilTallowLamp gibi kucuk esyalar altindaki mobilya uzerinde durabilir;
-                // ancak altindaki mobilya duserse kendisi de serbest duser!
-                if (fx.Kind == InteriorFixtureKind.OilTallowLamp &&
-                    TrySampleHighestFixtureTopExcluding(fx.Id, fx.Position.x, fx.Position.z, fx.Position.y + 0.12f, 0.14f, out float fxTopY, out _, out _) &&
-                    fxTopY > supportY)
-                {
-                    supportY = fxTopY;
-                }
-
-                if (desc.IsWallMounted)
-                {
-                    if (!fx.IsDetachedFalling)
-                    {
-                        if (HasStaticWallSupportForWallFixture(fx, rigidTimberBridge, worldChunks))
-                        {
-                            fx.VerticalVelocityY = 0f;
-                            continue;
-                        }
-                        // Destek duvar/direk kirildi veya DynamicActive oldu -> civi ankrajini kopar ve dusur/devir!
-                        ModProductPhysicsSimulator.UnfastenBody(ref fx.PhysicsBody);
-                        fx.IsDetachedFalling = true;
-                        Quaternion yawQ = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
-                        Vector3 outward = yawQ * Vector3.back;
-                        fx.PhysicsBody.LinearVelocity = new SysVec3(outward.x * 0.55f, -0.25f, outward.z * 0.55f);
-                        fx.ToppleAxis = Vector3.right;
-                        fx.ToppleAngularVelDeg = fx.Kind == InteriorFixtureKind.WallTorchSconce ? 165f : 115f;
-                    }
-                }
-                else
-                {
-                    if (fx.Position.y > supportY + 0.06f)
-                    {
-                        if (!fx.IsDetachedFalling)
-                        {
-                            ModProductPhysicsSimulator.UnfastenBody(ref fx.PhysicsBody);
-                            fx.IsDetachedFalling = true;
-                            fx.ToppleAxis = ((fx.Id & 1u) == 0u) ? Vector3.right : Vector3.forward;
-                            fx.ToppleAngularVelDeg = fx.Kind == InteriorFixtureKind.WovenRugAndHideMat ? 0f : 65f;
-                        }
-                    }
-                    else if (!fx.IsDetachedFalling)
-                    {
-                        fx.VerticalVelocityY = 0f;
-                        continue;
-                    }
-                }
-
-                // Fiziksel dusus & devrilme (ModProductPhysicsSimulator — 0 B GC)
-                float bodyCenterOffsetY = desc.IsWallMounted &&
-                    (fx.Kind == InteriorFixtureKind.WallTorchSconce || fx.Kind == InteriorFixtureKind.WallToolAndWeaponRack)
-                    ? 0.08f
-                    : halfH;
-                fx.PhysicsBody.Position = new SysVec3(fx.Position.x, fx.Position.y + bodyCenterOffsetY, fx.Position.z);
-
-                ModProductPhysicsSimulator.StepBody(
-                    ref fx.PhysicsBody,
-                    dt,
-                    supportY,
-                    waterSurfaceY: -10000f,
-                    externalForceNewtons: default);
-
-                Vector3 newPos = new Vector3(
-                    fx.PhysicsBody.Position.X,
-                    fx.PhysicsBody.Position.Y - bodyCenterOffsetY,
-                    fx.PhysicsBody.Position.Z);
-
-                bool landed = newPos.y <= supportY + 0.025f && MathF.Abs(fx.PhysicsBody.LinearVelocity.Y) <= 0.15f;
-                if (fx.ToppleAngularVelDeg > 0.5f)
-                {
-                    float maxTilt = desc.IsWallMounted ? 86f : 32f;
-                    fx.ToppleTiltDeg = Mathf.Min(maxTilt, fx.ToppleTiltDeg + fx.ToppleAngularVelDeg * dt);
-                    if (landed)
-                    {
-                        fx.ToppleAngularVelDeg = Mathf.Max(0f, fx.ToppleAngularVelDeg - 260f * dt);
-                    }
-                }
-
-                if ((newPos - fx.Position).sqrMagnitude > 1e-6f || fx.ToppleAngularVelDeg > 0.5f)
-                {
-                    anyMoved = true;
-                }
-
-                fx.Position = newPos;
-                fx.VerticalVelocityY = fx.PhysicsBody.LinearVelocity.Y;
-
-                if (fx.RootGo != null)
-                {
-                    fx.RootGo.transform.position = fx.Position;
-                    Quaternion yawRot = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
-                    fx.RootGo.transform.rotation = fx.ToppleTiltDeg > 0.01f
-                        ? yawRot * Quaternion.AngleAxis(fx.ToppleTiltDeg, fx.ToppleAxis)
-                        : yawRot;
-                }
-
-                if (landed && fx.ToppleAngularVelDeg <= 0.5f)
-                {
-                    fx.PhysicsBody.LinearVelocity = SysVec3.Zero;
-                    fx.VerticalVelocityY = 0f;
-                    if (!desc.IsWallMounted)
-                    {
-                        fx.IsDetachedFalling = false;
+                        StepSingleFixtureSupportAndGravity(fx, dt, rigidTimberBridge, worldChunks, ref anyMoved, ref anyStillFalling);
                     }
                 }
             }
 
+            // 2) Yapi degisikligi sonrasi durgun mobilyalari kare basina maks 20 adet round-robin tara (0 donma!)
+            if (_fixtureSupportSweepRemaining > 0)
+            {
+                int restingBudget = Math.Min(20, _fixtureSupportSweepRemaining);
+                int visited = 0;
+                while (restingBudget > 0 && _fixtureSupportSweepRemaining > 0 && visited < count)
+                {
+                    if (_fixtureSupportSweepCursor >= count) _fixtureSupportSweepCursor = 0;
+                    var fx = _fixtures[_fixtureSupportSweepCursor++];
+                    _fixtureSupportSweepRemaining--;
+                    visited++;
+
+                    if (fx.IsDetachedFalling || MathF.Abs(fx.VerticalVelocityY) > 0.001f || fx.ToppleAngularVelDeg > 0.5f)
+                    {
+                        continue;
+                    }
+
+                    restingBudget--;
+                    StepSingleFixtureSupportAndGravity(fx, dt, rigidTimberBridge, worldChunks, ref anyMoved, ref anyStillFalling);
+                }
+            }
+
+            _anyFixtureFalling = anyMoved || anyStillFalling;
             if (anyMoved)
             {
                 MarkFixturesDirty();
+            }
+        }
+
+        private void StepSingleFixtureSupportAndGravity(
+            InteriorFixture fx,
+            float dt,
+            Stage1RigidTimberBridge rigidTimberBridge,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            ref bool anyMoved,
+            ref bool anyStillFalling)
+        {
+            FixtureCardDescriptor desc = GetDescriptor(fx.Kind);
+
+            if (!fx.HasPhysicsBody)
+            {
+                TryResolveFixtureProductRecord(fx.Kind, out CompiledProductRecord rec);
+                Quaternion initRot = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
+                fx.PhysicsBody = ModProductPhysicsSimulator.CreateBody(
+                    in rec,
+                    new SysVec3(fx.Position.x, fx.Position.y + rec.BoundsMeters.Y * 0.5f, fx.Position.z),
+                    new SysQuat(initRot.x, initRot.y, initRot.z, initRot.w));
+                if (desc.IsWallMounted)
+                {
+                    Vector3 fwd = initRot * Vector3.forward;
+                    ModProductPhysicsSimulator.TryFastenUsingNailSocket(
+                        ModRegistry.Shared, ref fx.PhysicsBody, new SysVec3(fwd.x, fwd.y, fwd.z));
+                }
+                fx.HasPhysicsBody = true;
+            }
+
+            float halfH = fx.PhysicsBody.BoundsMeters.Y * 0.5f;
+            float supportY = rigidTimberBridge.ResolveSupportingSurfaceY(fx.Position.x, fx.Position.z, fx.Position.y + 0.25f);
+            if (rigidTimberBridge.TrySampleSupportingFloorTopY(fx.Position.x, fx.Position.z, fx.Position.y + 0.25f, out float deckY) &&
+                deckY > supportY)
+            {
+                supportY = deckY;
+            }
+
+            // Masa/sandik ustundeki OilTallowLamp gibi kucuk esyalar altindaki mobilya uzerinde durabilir;
+            // ancak altindaki mobilya duserse kendisi de serbest duser!
+            if (fx.Kind == InteriorFixtureKind.OilTallowLamp &&
+                TrySampleHighestFixtureTopExcluding(fx.Id, fx.Position.x, fx.Position.z, fx.Position.y + 0.12f, 0.14f, out float fxTopY, out _, out _) &&
+                fxTopY > supportY)
+            {
+                supportY = fxTopY;
+            }
+
+            if (desc.IsWallMounted)
+            {
+                if (!fx.IsDetachedFalling)
+                {
+                    if (HasStaticWallSupportForWallFixture(fx, rigidTimberBridge, worldChunks))
+                    {
+                        fx.VerticalVelocityY = 0f;
+                        return;
+                    }
+                    // Destek duvar/direk kirildi veya DynamicActive oldu -> civi ankrajini kopar ve dusur/devir!
+                    ModProductPhysicsSimulator.UnfastenBody(ref fx.PhysicsBody);
+                    fx.IsDetachedFalling = true;
+                    Quaternion yawQ = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
+                    Vector3 outward = yawQ * Vector3.back;
+                    fx.PhysicsBody.LinearVelocity = new SysVec3(outward.x * 0.55f, -0.25f, outward.z * 0.55f);
+                    fx.ToppleAxis = Vector3.right;
+                    fx.ToppleAngularVelDeg = fx.Kind == InteriorFixtureKind.WallTorchSconce ? 165f : 115f;
+                }
+            }
+            else
+            {
+                if (fx.Position.y > supportY + 0.06f)
+                {
+                    if (!fx.IsDetachedFalling)
+                    {
+                        ModProductPhysicsSimulator.UnfastenBody(ref fx.PhysicsBody);
+                        fx.IsDetachedFalling = true;
+                        fx.ToppleAxis = ((fx.Id & 1u) == 0u) ? Vector3.right : Vector3.forward;
+                        fx.ToppleAngularVelDeg = fx.Kind == InteriorFixtureKind.WovenRugAndHideMat ? 0f : 65f;
+                    }
+                }
+                else if (!fx.IsDetachedFalling)
+                {
+                    fx.VerticalVelocityY = 0f;
+                    return;
+                }
+            }
+
+            // Fiziksel dusus & devrilme (ModProductPhysicsSimulator — 0 B GC)
+            float bodyCenterOffsetY = desc.IsWallMounted &&
+                (fx.Kind == InteriorFixtureKind.WallTorchSconce || fx.Kind == InteriorFixtureKind.WallToolAndWeaponRack)
+                ? 0.08f
+                : halfH;
+            fx.PhysicsBody.Position = new SysVec3(fx.Position.x, fx.Position.y + bodyCenterOffsetY, fx.Position.z);
+
+            ModProductPhysicsSimulator.StepBody(
+                ref fx.PhysicsBody,
+                dt,
+                supportY,
+                waterSurfaceY: -10000f,
+                externalForceNewtons: default);
+
+            Vector3 newPos = new Vector3(
+                fx.PhysicsBody.Position.X,
+                fx.PhysicsBody.Position.Y - bodyCenterOffsetY,
+                fx.PhysicsBody.Position.Z);
+
+            bool landed = newPos.y <= supportY + 0.025f && MathF.Abs(fx.PhysicsBody.LinearVelocity.Y) <= 0.15f;
+            if (fx.ToppleAngularVelDeg > 0.5f)
+            {
+                float maxTilt = desc.IsWallMounted ? 86f : 32f;
+                fx.ToppleTiltDeg = Mathf.Min(maxTilt, fx.ToppleTiltDeg + fx.ToppleAngularVelDeg * dt);
+                if (landed)
+                {
+                    fx.ToppleAngularVelDeg = Mathf.Max(0f, fx.ToppleAngularVelDeg - 260f * dt);
+                }
+            }
+
+            if ((newPos - fx.Position).sqrMagnitude > 1e-6f || fx.ToppleAngularVelDeg > 0.5f)
+            {
+                anyMoved = true;
+            }
+
+            fx.Position = newPos;
+            fx.VerticalVelocityY = fx.PhysicsBody.LinearVelocity.Y;
+
+            if (fx.RootGo != null)
+            {
+                fx.RootGo.transform.position = fx.Position;
+                Quaternion yawRot = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
+                fx.RootGo.transform.rotation = fx.ToppleTiltDeg > 0.01f
+                    ? yawRot * Quaternion.AngleAxis(fx.ToppleTiltDeg, fx.ToppleAxis)
+                    : yawRot;
+            }
+
+            if (landed && fx.ToppleAngularVelDeg <= 0.5f)
+            {
+                fx.PhysicsBody.LinearVelocity = SysVec3.Zero;
+                fx.VerticalVelocityY = 0f;
+                if (!desc.IsWallMounted)
+                {
+                    fx.IsDetachedFalling = false;
+                }
+            }
+            if (fx.IsDetachedFalling || fx.ToppleAngularVelDeg > 0.5f)
+            {
+                anyStillFalling = true;
             }
         }
 
@@ -2399,8 +2502,19 @@ namespace Stratocraft.Character
 
         public CabinInteriorThermalState EvaluatePlayerThermalShelter(Vector3 playerPos, Stage1RigidTimberBridge? rigidTimberBridge, out bool blocksWind)
         {
-            RecomputeThermalState(rigidTimberBridge, playerPos);
-            blocksWind = _lastThermalState.HasRoofOverhead != 0 && _lastThermalState.SealFactor01 >= 0.45f;
+            int curStructGen = rigidTimberBridge != null ? rigidTimberBridge.StructureDirtyGeneration : 0;
+            float now = Time.unscaledTime;
+            if (now - _lastThermalEvalTime >= 0.25f ||
+                (playerPos - _lastThermalEvalPos).sqrMagnitude >= 0.16f ||
+                curStructGen != _lastThermalEvalStructGen)
+            {
+                _lastThermalEvalTime = now;
+                _lastThermalEvalPos = playerPos;
+                _lastThermalEvalStructGen = curStructGen;
+                RecomputeThermalState(rigidTimberBridge, playerPos);
+                _lastThermalBlocksWind = _lastThermalState.HasRoofOverhead != 0 && _lastThermalState.SealFactor01 >= 0.45f;
+            }
+            blocksWind = _lastThermalBlocksWind;
             return _lastThermalState;
         }
 
@@ -2586,6 +2700,7 @@ namespace Stratocraft.Character
                     root.AddComponent<MeshFilter>().sharedMesh = winFrameMesh;
                     MeshRenderer wfmr = root.AddComponent<MeshRenderer>();
                     if (sharedMat != null) wfmr.sharedMaterial = sharedMat;
+                    wfmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
 
                     // Acilir kanat (ahsap cerceve + orta kayitlar + kursun cam LeadedGlassPane)
                     EmitBox(_meshScratch, new Vector3(0.05f, 0.04f, -0.05f), new Vector3(clampedDoorW - 0.05f, 0.11f, 0.05f), MaterialIdCatalog.OakWood);
@@ -2638,6 +2753,7 @@ namespace Stratocraft.Character
                         HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, $"Mesh_SawhorseWorkLog_{fx.Id}");
                     MeshRenderer wlmr = workLogGo.AddComponent<MeshRenderer>();
                     if (sharedMat != null) wlmr.sharedMaterial = sharedMat;
+                    wlmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                     workLogGo.SetActive(false);
                     fx.WorkLogGo = workLogGo;
                     break;
@@ -2728,6 +2844,7 @@ namespace Stratocraft.Character
                     root.AddComponent<MeshFilter>().sharedMesh = trapFrameMesh;
                     MeshRenderer tfmr = root.AddComponent<MeshRenderer>();
                     if (sharedMat != null) tfmr.sharedMaterial = sharedMat;
+                    tfmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                     EmitBox(_meshScratch, new Vector3(-0.50f, 0f, 0f), new Vector3(0.50f, 0.07f, 1.04f), MaterialIdCatalog.WoodPlank);
                     EmitBox(_meshScratch, new Vector3(-0.18f, 0.07f, 0.80f), new Vector3(0.18f, 0.11f, 0.94f), MaterialIdCatalog.Basalt);
                     break;
@@ -2765,6 +2882,11 @@ namespace Stratocraft.Character
             visualTarget.AddComponent<MeshFilter>().sharedMesh = m;
             MeshRenderer mr = visualTarget.AddComponent<MeshRenderer>();
             if (sharedMat != null) mr.sharedMaterial = sharedMat;
+            if (kind != InteriorFixtureKind.StoneFireplaceWithChimney &&
+                kind != InteriorFixtureKind.MechanicalSawmill)
+            {
+                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            }
 
             _fixtures.Add(fx);
             MarkFixturesDirty();
@@ -2946,17 +3068,38 @@ namespace Stratocraft.Character
             Vector3 windVelocity,
             Material? sharedMat,
             out string? hazardAlert,
-            bool isRaining = false)
+            bool isRaining = false,
+            Vector3? playerPos = null)
         {
             hazardAlert = null;
             float safeDt = Mathf.Clamp(dt, 0f, 0.25f);
+            bool doLightCull = playerPos.HasValue && Time.unscaledTime >= _nextLightCullTime;
+            if (doLightCull)
+            {
+                _nextLightCullTime = Time.unscaledTime + 0.25f;
+            }
             bool anyLitFireplace = false;
             for (int f = 0; f < _fixtures.Count; f++)
             {
-                if (_fixtures[f].Kind == InteriorFixtureKind.StoneFireplaceWithChimney && _fixtures[f].IsOpenOrLit)
+                InteriorFixture fItem = _fixtures[f];
+                if (fItem.Kind == InteriorFixtureKind.StoneFireplaceWithChimney && fItem.IsOpenOrLit)
                 {
                     anyLitFireplace = true;
-                    break;
+                    if (!doLightCull) break;
+                }
+                if (doLightCull)
+                {
+                    float dSq = (fItem.Position - playerPos!.Value).sqrMagnitude;
+                    if (fItem.RootGo != null)
+                    {
+                        bool showFixture = dSq <= 42f * 42f || (fItem.Kind == InteriorFixtureKind.StoneFireplaceWithChimney && fItem.IsOpenOrLit);
+                        if (fItem.RootGo.activeSelf != showFixture) fItem.RootGo.SetActive(showFixture);
+                    }
+                    if (fItem.PointLight != null && fItem.Kind != InteriorFixtureKind.StoneFireplaceWithChimney)
+                    {
+                        bool shouldLight = fItem.IsOpenOrLit && dSq <= 26f * 26f;
+                        if (fItem.PointLight.enabled != shouldLight) fItem.PointLight.enabled = shouldLight;
+                    }
                 }
             }
 
@@ -2967,145 +3110,163 @@ namespace Stratocraft.Character
                 StepUnsupportedFixturesGravity(safeDt, rigidTimberBridge, worldChunks);
             }
 
-            for (int f = 0; f < _fixtures.Count; f++)
+            _airflowAccumDt += safeDt;
+            bool doAirflowStep = Time.unscaledTime >= _nextAirflowStepTime;
+            if (doAirflowStep)
             {
-                var fxItem = _fixtures[f];
-                if (fxItem.Kind == InteriorFixtureKind.FirewoodDryingRack)
-                    fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepFirewoodDrying(fxItem.DrynessOrFill01, anyLitFireplace, safeDt);
-                else if (fxItem.Kind == InteriorFixtureKind.RainWaterBarrel)
-                {
-                    bool hasGutter = false, underEave = false, blocked = false;
-                    rigidTimberBridge?.ClassifyRainBarrelRoofContext(fxItem.Position, out hasGutter, out underEave, out blocked);
-                    if (isRaining && !blocked)
-                    {
-                        float rateMult = hasGutter ? 3.0f : (underEave ? 1.5f : 1.0f);
-                        fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepRainBarrelFill(
-                            fxItem.DrynessOrFill01, true, hasGutter, safeDt * (hasGutter ? 1.0f : rateMult));
-                    }
-                }
-                else if (fxItem.Kind == InteriorFixtureKind.MortarMixingTrough && isRaining)
-                {
-                    bool hasG = false, underE = false, blocked = false;
-                    rigidTimberBridge?.ClassifyRainBarrelRoofContext(fxItem.Position, out hasG, out underE, out blocked);
-                    if (!blocked)
-                    {
-                        fxItem.WaterLiters = Mathf.Min(12f, fxItem.WaterLiters + safeDt * 0.25f);
-                    }
-                }
-                else if (fxItem.Kind == InteriorFixtureKind.HearthPotAndDryingPole)
-                    fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepHearthDryingPole(fxItem.DrynessOrFill01, anyLitFireplace, safeDt);
-            }
+                _nextAirflowStepTime = Time.unscaledTime + 0.25f;
+                float airDt = _airflowAccumDt;
+                _airflowAccumDt = 0f;
 
-            for (int i = 0; i < _fixtures.Count; i++)
-            {
-                InteriorFixture fx = _fixtures[i];
-                if (fx.Kind != InteriorFixtureKind.StoneFireplaceWithChimney) continue;
-                if (fx.BuildStage < 3) continue;
-
-                if (fx.IsOpenOrLit && fx.FuelRemainingSec > 0f)
+                for (int f = 0; f < _fixtures.Count; f++)
                 {
-                    fx.FuelRemainingSec = Mathf.Max(0f, fx.FuelRemainingSec - safeDt);
-                    if (fx.FuelRemainingSec <= 0f)
+                    var fxItem = _fixtures[f];
+                    if (fxItem.Kind == InteriorFixtureKind.FirewoodDryingRack)
+                        fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepFirewoodDrying(fxItem.DrynessOrFill01, anyLitFireplace, airDt);
+                    else if (isRaining && fxItem.Kind == InteriorFixtureKind.RainWaterBarrel)
+                    {
+                        bool hasGutter = false, underEave = false, blocked = false;
+                        rigidTimberBridge?.ClassifyRainBarrelRoofContext(fxItem.Position, out hasGutter, out underEave, out blocked);
+                        if (!blocked)
+                        {
+                            float rateMult = hasGutter ? 3.0f : (underEave ? 1.5f : 1.0f);
+                            fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepRainBarrelFill(
+                                fxItem.DrynessOrFill01, true, hasGutter, airDt * (hasGutter ? 1.0f : rateMult));
+                        }
+                    }
+                    else if (isRaining && fxItem.Kind == InteriorFixtureKind.MortarMixingTrough)
+                    {
+                        bool hasG = false, underE = false, blocked = false;
+                        rigidTimberBridge?.ClassifyRainBarrelRoofContext(fxItem.Position, out hasG, out underE, out blocked);
+                        if (!blocked)
+                        {
+                            fxItem.WaterLiters = Mathf.Min(12f, fxItem.WaterLiters + airDt * 0.25f);
+                        }
+                    }
+                    else if (fxItem.Kind == InteriorFixtureKind.HearthPotAndDryingPole)
+                        fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepHearthDryingPole(fxItem.DrynessOrFill01, anyLitFireplace, airDt);
+                }
+
+                for (int i = 0; i < _fixtures.Count; i++)
+                {
+                    InteriorFixture fx = _fixtures[i];
+                    if (fx.Kind != InteriorFixtureKind.StoneFireplaceWithChimney) continue;
+                    if (fx.BuildStage < 3) continue;
+                    if (playerPos.HasValue && (fx.Position - playerPos.Value).sqrMagnitude > 48f * 48f)
+                    {
+                        if (fx.PointLight != null && fx.PointLight.enabled) fx.PointLight.enabled = false;
+                        continue;
+                    }
+
+                    if (fx.IsOpenOrLit && fx.FuelRemainingSec > 0f)
+                    {
+                        fx.FuelRemainingSec = Mathf.Max(0f, fx.FuelRemainingSec - airDt);
+                        if (fx.FuelRemainingSec <= 0f)
+                        {
+                            fx.IsOpenOrLit = false;
+                            if (fx.PointLight != null) fx.PointLight.enabled = false;
+                            if (fx.FlameGo != null) fx.FlameGo.SetActive(false);
+                            RecomputeThermalState(rigidTimberBridge, fx.Position);
+                            hazardAlert ??= "🔥 Şömine yakıtı tükendi ve söndü — yeni odun ekleyin!";
+                            continue;
+                        }
+                    }
+
+                    Quaternion rotY = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
+                    // 1) Ocak onunden hava girisi kontrolu (tikanirsa O2 duser)
+                    Vector3 intakeProbe = fx.Position + rotY * new Vector3(0f, 0.55f, -0.82f);
+                    bool hasAirIntake = !IsPointBlockedByWorldOrTimber(intakeProbe, 0.20f, fx.Position.y + 0.15f, rigidTimberBridge, worldChunks);
+
+                    // 2) Baca ust borusu + 4 yatay acik cikis penceresi kontrolu (tikanirsa duman geri teper & soner)
+                    Vector3 flueMouth = fx.Position + new Vector3(0f, fx.ChimneyTopLocalY + 0.16f, 0f);
+                    bool boreBlocked = IsPointBlockedByWorldOrTimber(flueMouth, 0.16f, fx.Position.y + fx.ChimneyTopLocalY - 0.10f, rigidTimberBridge, worldChunks);
+                    int openVents = 0;
+                    if (!boreBlocked)
+                    {
+                        if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3( 0.64f, 0.02f, 0f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
+                        if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3(-0.64f, 0.02f, 0f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
+                        if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3(0f, 0.02f,  0.64f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
+                        if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3(0f, 0.02f, -0.64f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
+                    }
+                    bool hasClearExhaust = fx.HasChimney && !boreBlocked && openVents >= 2;
+
+                    fx.Combustion = TimberCabinInteriorSystem.StepChimneyCombustion(
+                        in fx.Combustion,
+                        fx.IsOpenOrLit,
+                        hasAirIntake,
+                        hasClearExhaust,
+                        fx.ChimneyTopLocalY,
+                        airDt);
+
+                    if (fx.Combustion.IndoorSmoke01 > 0f && HasNearbyDryFirewoodRack(fx.Position, 4.2f))
+                    {
+                        fx.Combustion.IndoorSmoke01 *= 0.50f;
+                    }
+
+                    if (fx.Combustion.ExtinguishedByChoke != 0 && fx.IsOpenOrLit)
                     {
                         fx.IsOpenOrLit = false;
                         if (fx.PointLight != null) fx.PointLight.enabled = false;
                         if (fx.FlameGo != null) fx.FlameGo.SetActive(false);
                         RecomputeThermalState(rigidTimberBridge, fx.Position);
-                        hazardAlert ??= "🔥 Şömine yakıtı tükendi ve söndü — yeni odun ekleyin!";
-                        continue;
-                    }
-                }
-
-                Quaternion rotY = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
-                // 1) Ocak onunden hava girisi kontrolu (tikanirsa O2 duser)
-                Vector3 intakeProbe = fx.Position + rotY * new Vector3(0f, 0.55f, -0.82f);
-                bool hasAirIntake = !IsPointBlockedByWorldOrTimber(intakeProbe, 0.20f, fx.Position.y + 0.15f, rigidTimberBridge, worldChunks);
-
-                // 2) Baca ust borusu + 4 yatay acik cikis penceresi kontrolu (tikanirsa duman geri teper & soner)
-                Vector3 flueMouth = fx.Position + new Vector3(0f, fx.ChimneyTopLocalY + 0.16f, 0f);
-                bool boreBlocked = IsPointBlockedByWorldOrTimber(flueMouth, 0.16f, fx.Position.y + fx.ChimneyTopLocalY - 0.10f, rigidTimberBridge, worldChunks);
-                int openVents = 0;
-                if (!boreBlocked)
-                {
-                    if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3( 0.64f, 0.02f, 0f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
-                    if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3(-0.64f, 0.02f, 0f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
-                    if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3(0f, 0.02f,  0.64f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
-                    if (!IsPointBlockedByWorldOrTimber(flueMouth + new Vector3(0f, 0.02f, -0.64f), 0.18f, fx.Position.y + fx.ChimneyTopLocalY - 0.05f, rigidTimberBridge, worldChunks)) openVents++;
-                }
-                bool hasClearExhaust = fx.HasChimney && !boreBlocked && openVents >= 2;
-
-                fx.Combustion = TimberCabinInteriorSystem.StepChimneyCombustion(
-                    in fx.Combustion,
-                    fx.IsOpenOrLit,
-                    hasAirIntake,
-                    hasClearExhaust,
-                    fx.ChimneyTopLocalY,
-                    safeDt);
-
-                if (fx.Combustion.IndoorSmoke01 > 0f && HasNearbyDryFirewoodRack(fx.Position, 4.2f))
-                {
-                    fx.Combustion.IndoorSmoke01 *= 0.50f;
-                }
-
-                if (fx.Combustion.ExtinguishedByChoke != 0 && fx.IsOpenOrLit)
-                {
-                    fx.IsOpenOrLit = false;
-                    if (fx.PointLight != null) fx.PointLight.enabled = false;
-                    if (fx.FlameGo != null) fx.FlameGo.SetActive(false);
-                    RecomputeThermalState(rigidTimberBridge, fx.Position);
-                    hazardAlert = !hasClearExhaust
-                        ? "💨 Baca çıkışı tıkalı — duman odaya doldu ve şömine oksijensizlikten söndü!"
-                        : "💨 Şömine hava girişi kapatıldığı için ateş boğularak söndü!";
-                }
-
-                if (fx.IsOpenOrLit)
-                {
-                    float flicker = 0.88f + 0.16f * Mathf.Sin(Time.time * 11.5f + fx.Id);
-                    float oxyScale = Mathf.Clamp(fx.Combustion.Oxygen01, 0.20f, 1.0f);
-                    if (fx.PointLight != null)
-                    {
-                        fx.PointLight.enabled = true;
-                        fx.PointLight.intensity = 3.6f * oxyScale * flicker;
-                    }
-                    if (fx.FlameGo != null)
-                    {
-                        fx.FlameGo.SetActive(true);
-                        fx.FlameGo.transform.localScale = new Vector3(
-                            0.85f + 0.25f * oxyScale,
-                            (0.55f + 0.65f * oxyScale) * flicker,
-                            0.85f + 0.25f * oxyScale);
+                        hazardAlert = !hasClearExhaust
+                            ? "💨 Baca çıkışı tıkalı — duman odaya doldu ve şömine oksijensizlikten söndü!"
+                            : "💨 Şömine hava girişi kapatıldığı için ateş boğularak söndü!";
                     }
 
-                    fx.SmokeEmitAccum += safeDt;
-                    if (fx.SmokeEmitAccum >= 0.22f)
+                    if (fx.IsOpenOrLit)
                     {
-                        fx.SmokeEmitAccum = 0f;
-                        if (hasClearExhaust)
+                        float flicker = 0.88f + 0.16f * Mathf.Sin(Time.time * 11.5f + fx.Id);
+                        float oxyScale = Mathf.Clamp(fx.Combustion.Oxygen01, 0.20f, 1.0f);
+                        if (fx.PointLight != null)
                         {
-                            // Gercek acik baca tepesinden ruzgarla suzulup yukselen beyaz/gri duman!
-                            Vector3 exitPos = fx.Position + new Vector3(
-                                Mathf.Sin(Time.time * 2.7f + fx.Id) * 0.14f,
-                                fx.ChimneyTopLocalY + 0.10f,
-                                Mathf.Cos(Time.time * 3.1f + fx.Id) * 0.14f);
-                            Vector3 vel = new Vector3(
-                                windVelocity.x * 0.45f + Mathf.Sin(Time.time * 1.9f) * 0.15f,
-                                1.35f + fx.Combustion.StackDraft01 * 0.85f,
-                                windVelocity.z * 0.45f + Mathf.Cos(Time.time * 2.3f) * 0.15f);
-                            SpawnOrRecycleSmokePuff(exitPos, vel, isDarkIndoor: false, baseScale: 0.28f, maxLife: 2.8f, sharedMat);
+                            bool inLightRange = !playerPos.HasValue || (fx.Position - playerPos.Value).sqrMagnitude <= 28f * 28f;
+                            fx.PointLight.enabled = inLightRange;
+                            if (inLightRange)
+                            {
+                                fx.PointLight.intensity = 3.6f * oxyScale * flicker;
+                            }
                         }
-                        else
+                        if (fx.FlameGo != null)
                         {
-                            // Tikanma -> koyu duman ocak agzindan geriye odanin icine yayilir!
-                            Vector3 spillPos = fx.Position + rotY * new Vector3(Mathf.Sin(Time.time * 4.0f) * 0.22f, 1.18f, -0.66f);
-                            Vector3 vel = rotY * new Vector3(0f, 0.65f, -0.45f);
-                            SpawnOrRecycleSmokePuff(spillPos, vel, isDarkIndoor: true, baseScale: 0.34f, maxLife: 2.2f, sharedMat);
+                            fx.FlameGo.SetActive(true);
+                            fx.FlameGo.transform.localScale = new Vector3(
+                                0.85f + 0.25f * oxyScale,
+                                (0.55f + 0.65f * oxyScale) * flicker,
+                                0.85f + 0.25f * oxyScale);
+                        }
+
+                        fx.SmokeEmitAccum += airDt;
+                        if (fx.SmokeEmitAccum >= 0.22f)
+                        {
+                            fx.SmokeEmitAccum = 0f;
+                            if (hasClearExhaust)
+                            {
+                                // Gercek acik baca tepesinden ruzgarla suzulup yukselen beyaz/gri duman!
+                                Vector3 exitPos = fx.Position + new Vector3(
+                                    Mathf.Sin(Time.time * 2.7f + fx.Id) * 0.14f,
+                                    fx.ChimneyTopLocalY + 0.10f,
+                                    Mathf.Cos(Time.time * 3.1f + fx.Id) * 0.14f);
+                                Vector3 vel = new Vector3(
+                                    windVelocity.x * 0.45f + Mathf.Sin(Time.time * 1.9f) * 0.15f,
+                                    1.35f + fx.Combustion.StackDraft01 * 0.85f,
+                                    windVelocity.z * 0.45f + Mathf.Cos(Time.time * 2.3f) * 0.15f);
+                                SpawnOrRecycleSmokePuff(exitPos, vel, isDarkIndoor: false, baseScale: 0.28f, maxLife: 2.8f, sharedMat);
+                            }
+                            else
+                            {
+                                // Tikanma -> koyu duman ocak agzindan geriye odanin icine yayilir!
+                                Vector3 spillPos = fx.Position + rotY * new Vector3(Mathf.Sin(Time.time * 4.0f) * 0.22f, 1.18f, -0.66f);
+                                Vector3 vel = rotY * new Vector3(0f, 0.65f, -0.45f);
+                                SpawnOrRecycleSmokePuff(spillPos, vel, isDarkIndoor: true, baseScale: 0.34f, maxLife: 2.2f, sharedMat);
+                            }
                         }
                     }
-                }
-                else
-                {
-                    if (fx.FlameGo != null && fx.FlameGo.activeSelf) fx.FlameGo.SetActive(false);
-                    if (fx.PointLight != null && fx.PointLight.enabled) fx.PointLight.enabled = false;
+                    else
+                    {
+                        if (fx.FlameGo != null && fx.FlameGo.activeSelf) fx.FlameGo.SetActive(false);
+                        if (fx.PointLight != null && fx.PointLight.enabled) fx.PointLight.enabled = false;
+                    }
                 }
             }
 

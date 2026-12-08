@@ -665,11 +665,16 @@ namespace Stratocraft.EditorTools
         private sealed class EditorSettlementPreviewPhysicalSink : ISettlementPhysicalSink
         {
             private readonly Stage1RigidTimberBridge _bridge;
+            private readonly Stage1TimberInteriorController? _interiorCtrl;
             private readonly Material? _sharedMat;
 
-            public EditorSettlementPreviewPhysicalSink(Stage1RigidTimberBridge bridge, Material? sharedMat)
+            public EditorSettlementPreviewPhysicalSink(
+                Stage1RigidTimberBridge bridge,
+                Stage1TimberInteriorController? interiorCtrl,
+                Material? sharedMat)
             {
                 _bridge = bridge;
+                _interiorCtrl = interiorCtrl;
                 _sharedMat = sharedMat;
             }
 
@@ -744,7 +749,14 @@ namespace Stratocraft.EditorTools
 
             public void SpawnInteriorFixture(in SettlementFixtureSpawnSpec fixture)
             {
-                _ = fixture;
+                if (_interiorCtrl != null)
+                {
+                    _interiorCtrl.SpawnSettlementFixtureDirect(
+                        fixture.Kind,
+                        new Vector3(fixture.WorldPosition.X, fixture.WorldPosition.Y, fixture.WorldPosition.Z),
+                        fixture.YawDegrees,
+                        _sharedMat);
+                }
             }
 
             public void RebuildIslandEquilibrium()
@@ -789,18 +801,42 @@ namespace Stratocraft.EditorTools
                 return;
             }
 
+            // Eski oturumlardan kalan yetim 08_EditorVillagePreviewRoot veya kirmizi/pembe sahne RigidTimber_* kalintilarini temizle
+            GameObject? legacyRoot = GameObject.Find("08_EditorVillagePreviewRoot");
+            if (legacyRoot != null)
+            {
+                UnityEngine.Object.DestroyImmediate(legacyRoot);
+            }
+            var activeScene = SceneManager.GetActiveScene();
+            if (activeScene.IsValid())
+            {
+                GameObject[] roots = activeScene.GetRootGameObjects();
+                for (int r = 0; r < roots.Length; r++)
+                {
+                    if (roots[r] != null && roots[r].name.StartsWith("RigidTimber_", StringComparison.Ordinal))
+                    {
+                        UnityEngine.Object.DestroyImmediate(roots[r]);
+                    }
+                }
+            }
+
             GameObject? previewRoot = GameObject.Find("09_EditorVillagePreviewRoot");
             if (previewRoot != null)
             {
                 for (int c = previewRoot.transform.childCount - 1; c >= 0; c--)
                 {
                     GameObject childGo = previewRoot.transform.GetChild(c).gameObject;
-                    if (childGo.TryGetComponent<MeshCollider>(out var mc) && mc != null) mc.sharedMesh = null;
-                    if (childGo.TryGetComponent<MeshFilter>(out var mf) && mf != null && mf.sharedMesh != null)
+                    MeshFilter[] mfs = childGo.GetComponentsInChildren<MeshFilter>(true);
+                    MeshCollider[] mcs = childGo.GetComponentsInChildren<MeshCollider>(true);
+                    for (int k = 0; k < mcs.Length; k++) if (mcs[k] != null) mcs[k].sharedMesh = null;
+                    for (int k = 0; k < mfs.Length; k++)
                     {
-                        Mesh? oldMesh = mf.sharedMesh;
-                        mf.sharedMesh = null;
-                        UnityEngine.Object.DestroyImmediate(oldMesh);
+                        if (mfs[k] != null && mfs[k].sharedMesh != null)
+                        {
+                            Mesh? oldMesh = mfs[k].sharedMesh;
+                            mfs[k].sharedMesh = null;
+                            UnityEngine.Object.DestroyImmediate(oldMesh);
+                        }
                     }
                     UnityEngine.Object.DestroyImmediate(childGo);
                 }
@@ -811,15 +847,20 @@ namespace Stratocraft.EditorTools
             }
 
             var tempBridge = new Stage1RigidTimberBridge();
+            var tempInterior = new Stage1TimberInteriorController();
             var spawner = new UnifiedSettlementStructureSpawner();
-            var sink = new EditorSettlementPreviewPhysicalSink(tempBridge, sharedVoxelMat);
+            var sink = new EditorSettlementPreviewPhysicalSink(tempBridge, tempInterior, sharedVoxelMat);
+            // EditMode ada chunk siniri [-160..+160] icindeki koy evlerini goster (kenar ucurum disi taşmayi onler)
             spawner.SyncVisibleSettlements(
                 sink,
                 focusPos: new System.Numerics.Vector3(0f, 95f, -5f),
                 outDistantHorizonEntries: null,
-                lod0RadiusMeters: 192f);
+                lod0RadiusMeters: 150f);
             tempBridge.FlushDirtyStaticTimberChunks(sharedVoxelMat);
             tempBridge.DetachBakedChunkObjectsToParentAndReset(previewRoot.transform);
+            var fixturesGo = new GameObject("VillageFixturesPreview");
+            fixturesGo.transform.SetParent(previewRoot.transform, false);
+            tempInterior.DetachAllFixtureRootsToParentAndClear(fixturesGo.transform);
             UnityEditorInternal.InternalEditorUtility.RepaintAllViews();
         }
 

@@ -1945,22 +1945,12 @@ namespace Stratocraft.Character
                     in _pieces[idx], _soilSampler, compactionFactor: 0.92f, hasStoneCollar: hasStoneCollar);
                 if (prof.EmbedDepthM < postEmbedDepthM)
                 {
-                    prof.PieceId = _pieces[idx].PieceId;
-                    prof.EmbedDepthM = postEmbedDepthM;
-                    prof.DirDepthPosX = postEmbedDepthM;
-                    prof.DirDepthNegX = postEmbedDepthM;
-                    prof.DirDepthPosZ = postEmbedDepthM;
-                    prof.DirDepthNegZ = postEmbedDepthM;
-                    prof.DirSoilMatPosX = MaterialIdCatalog.Cobblestone;
-                    prof.DirSoilMatNegX = MaterialIdCatalog.Cobblestone;
-                    prof.DirSoilMatPosZ = MaterialIdCatalog.Cobblestone;
-                    prof.DirSoilMatNegZ = MaterialIdCatalog.Cobblestone;
-                    prof.CompactionFactor = 0.92f;
-                    prof.HasStoneCollar = (byte)(hasStoneCollar ? 1 : 0);
-                    SoilEmbedmentEvaluator.EvaluatePostStability(
-                        ref _pieces[idx], ref prof, topLoadKg: 0f, lateralForceWorldN: SysVec3.Zero,
-                        lateralHeightAboveGroundM: MathF.Max(1.0f, lengthM - postEmbedDepthM),
-                        topLoadEccentricityXZ: System.Numerics.Vector2.Zero, currentTick: _simTick);
+                    prof = SoilEmbedmentEvaluator.BuildUniformEmbeddedProfile(
+                        in _pieces[idx],
+                        postEmbedDepthM,
+                        MaterialIdCatalog.Cobblestone,
+                        compactionFactor: 0.92f,
+                        hasStoneCollar: hasStoneCollar);
                 }
                 _soilProfiles[idx] = prof;
             }

@@ -77,18 +77,19 @@ namespace Stratocraft.Editor
             urpAsset.supportsHDR = true;
             urpAsset.supportsCameraDepthTexture = true;
             urpAsset.supportsCameraOpaqueTexture = false;
-            urpAsset.shadowDistance = 140f;
-            urpAsset.shadowCascadeCount = 4;
+            urpAsset.shadowDistance = 64f;
+            urpAsset.shadowCascadeCount = 2;
             urpAsset.mainLightShadowmapResolution = 2048;
-            urpAsset.msaaSampleCount = 4;
+            urpAsset.msaaSampleCount = 1;
 
             using (var urpSo = new SerializedObject(urpAsset))
             {
                 SetIntIfFound(urpSo, "m_GPUResidentDrawerMode", 0);
                 SetBoolIfFound(urpSo, "m_MainLightShadowsSupported", true);
-                SetBoolIfFound(urpSo, "m_SoftShadowsSupported", true);
+                SetBoolIfFound(urpSo, "m_SoftShadowsSupported", false);
+                SetIntIfFound(urpSo, "m_SoftShadowQuality", 0);
                 SetIntIfFound(urpSo, "m_AdditionalLightsRenderingMode", (int)LightRenderingMode.PerPixel);
-                SetBoolIfFound(urpSo, "m_AdditionalLightShadowsSupported", true);
+                SetBoolIfFound(urpSo, "m_AdditionalLightShadowsSupported", false);
                 if (urpSo.ApplyModifiedPropertiesWithoutUndo())
                 {
                     EditorUtility.SetDirty(urpAsset);
@@ -306,8 +307,24 @@ namespace Stratocraft.Editor
         {
             for (int i = 0; i < rendererData.rendererFeatures.Count; i++)
             {
-                if (rendererData.rendererFeatures[i] is ScreenSpaceAmbientOcclusion)
+                if (rendererData.rendererFeatures[i] is ScreenSpaceAmbientOcclusion existingSsao)
                 {
+                    using var exSo = new SerializedObject(existingSsao);
+                    SerializedProperty? exSettings = exSo.FindProperty("m_Settings");
+                    if (exSettings != null)
+                    {
+                        SerializedProperty? exSource = exSettings.FindPropertyRelative("Source");
+                        if (exSource != null && exSource.intValue != 0) exSource.intValue = 0; // Depth (no DepthNormals prepass!)
+                        SerializedProperty? exDown = exSettings.FindPropertyRelative("Downsample");
+                        if (exDown != null && !exDown.boolValue) exDown.boolValue = true;
+                        SerializedProperty? exAfter = exSettings.FindPropertyRelative("AfterOpaque");
+                        if (exAfter != null && exAfter.boolValue) exAfter.boolValue = false;
+                        if (exSo.ApplyModifiedPropertiesWithoutUndo())
+                        {
+                            EditorUtility.SetDirty(existingSsao);
+                            return true;
+                        }
+                    }
                     return false;
                 }
             }
@@ -329,7 +346,9 @@ namespace Stratocraft.Editor
                     SerializedProperty? directStr = settings.FindPropertyRelative("DirectLightingStrength");
                     if (directStr != null) directStr.floatValue = 0.30f;
                     SerializedProperty? source = settings.FindPropertyRelative("Source");
-                    if (source != null) source.intValue = 1; // DepthNormals
+                    if (source != null) source.intValue = 0; // Depth (no DepthNormals prepass)
+                    SerializedProperty? downsample = settings.FindPropertyRelative("Downsample");
+                    if (downsample != null) downsample.boolValue = true;
                 }
                 ssaoSo.ApplyModifiedPropertiesWithoutUndo();
             }

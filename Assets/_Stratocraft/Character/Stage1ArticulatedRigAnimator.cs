@@ -88,6 +88,8 @@ namespace Stratocraft.Character
         private bool _lastProneShadowState;
         private int _lastBodyChildCount = -1;
         private readonly List<Renderer> _cachedBodyRenderers = new(32);
+        private bool _checkedStrayBackpack;
+        private GameObject? _cachedStrayBackpackGo;
 
         /// <summary>
         /// Opsiyonel 0-GC runtime 3B zirh GLB mesh cozumleyicisi: (hitZoneIndex: 0=Baslik, 1=Gogusluk, 2=Kolcak, 3=Dizlik, byte tier) -> Mesh?.
@@ -302,14 +304,19 @@ namespace Stratocraft.Character
                 }
 
                 // Eski statik ikinci zirh kopyasini (TacticalClothBackpack_3Tier) gizle; artikule sirt cantasi zaten omurgaya bagli!
-                Transform? strayBackpack = playerRoot.Find("TacticalClothBackpack_3Tier");
-                if (strayBackpack == null)
+                if (!_checkedStrayBackpack)
                 {
-                    strayBackpack = playerBodyRoot.transform.Find("TacticalClothBackpack_3Tier");
+                    Transform? strayBackpack = playerRoot.Find("TacticalClothBackpack_3Tier");
+                    if (strayBackpack == null)
+                    {
+                        strayBackpack = playerBodyRoot.transform.Find("TacticalClothBackpack_3Tier");
+                    }
+                    _cachedStrayBackpackGo = strayBackpack != null ? strayBackpack.gameObject : null;
+                    _checkedStrayBackpack = true;
                 }
-                if (strayBackpack != null && strayBackpack.gameObject.activeSelf)
+                if (_cachedStrayBackpackGo != null && _cachedStrayBackpackGo.activeSelf)
                 {
-                    strayBackpack.gameObject.SetActive(false);
+                    _cachedStrayBackpackGo.SetActive(false);
                 }
 
                 Transform bodyTr = playerBodyRoot.transform;

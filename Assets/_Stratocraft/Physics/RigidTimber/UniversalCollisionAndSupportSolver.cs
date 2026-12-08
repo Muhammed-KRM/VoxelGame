@@ -192,22 +192,62 @@ namespace Stratocraft.Physics.RigidTimber
                 return;
             }
 
-            // 4 slot doluysa en sig olani degistir
-            int shallowIdx = 0;
-            float minPen = P0.PenetrationDepth;
-            for (int i = 1; i < 4; i++)
+            // 4 slot doluysa en genis 2B XZ destek cokgeni alanini koruyacak sekilde degistir (0 B GC)
+            Span<SupportContactPoint> cands = stackalloc SupportContactPoint[5];
+            cands[0] = P0;
+            cands[1] = P1;
+            cands[2] = P2;
+            cands[3] = P3;
+            cands[4] = pt;
+
+            // En derin temas noktasini koruma yanlisi olmayan genel XZ alan + aciklik skorunu hesapla
+            int bestDropIdx = 4; // varsayilan: mevcut 4'u koru
+            float bestScore = ScoreManifoldSubsetXZ(cands, skipIdx: 4);
+            for (int drop = 0; drop < 4; drop++)
             {
-                float pen = Get(i).PenetrationDepth;
-                if (pen < minPen)
+                float score = ScoreManifoldSubsetXZ(cands, skipIdx: drop);
+                if (score > bestScore)
                 {
-                    minPen = pen;
-                    shallowIdx = i;
+                    bestScore = score;
+                    bestDropIdx = drop;
                 }
             }
-            if (pt.PenetrationDepth > minPen)
+
+            if (bestDropIdx < 4)
             {
-                Set(shallowIdx, in pt);
+                Set(bestDropIdx, in pt);
             }
+        }
+
+        private static float ScoreManifoldSubsetXZ(ReadOnlySpan<SupportContactPoint> cands, int skipIdx)
+        {
+            Span<Vector2> q = stackalloc Vector2[4];
+            int k = 0;
+            float sumPen = 0f;
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minZ = float.MaxValue, maxZ = float.MinValue;
+            for (int i = 0; i < 5; i++)
+            {
+                if (i == skipIdx) continue;
+                Vector3 wp = cands[i].WorldPos;
+                q[k++] = new Vector2(wp.X, wp.Z);
+                sumPen += cands[i].PenetrationDepth;
+                if (wp.X < minX) minX = wp.X;
+                if (wp.X > maxX) maxX = wp.X;
+                if (wp.Z < minZ) minZ = wp.Z;
+                if (wp.Z > maxZ) maxZ = wp.Z;
+            }
+
+            // Dort noktanin XZ duzlemindeki 3 olasi dortgen ucgenleme alani (0.5 * |cross|)
+            float a0123 = 0.5f * (MathF.Abs((q[1].X - q[0].X) * (q[2].Y - q[0].Y) - (q[1].Y - q[0].Y) * (q[2].X - q[0].X))
+                                + MathF.Abs((q[2].X - q[0].X) * (q[3].Y - q[0].Y) - (q[2].Y - q[0].Y) * (q[3].X - q[0].X)));
+            float a0213 = 0.5f * (MathF.Abs((q[2].X - q[0].X) * (q[1].Y - q[0].Y) - (q[2].Y - q[0].Y) * (q[1].X - q[0].X))
+                                + MathF.Abs((q[1].X - q[0].X) * (q[3].Y - q[0].Y) - (q[1].Y - q[0].Y) * (q[3].X - q[0].X)));
+            float a0132 = 0.5f * (MathF.Abs((q[1].X - q[0].X) * (q[3].Y - q[0].Y) - (q[1].Y - q[0].Y) * (q[3].X - q[0].X))
+                                + MathF.Abs((q[3].X - q[0].X) * (q[2].Y - q[0].Y) - (q[3].Y - q[0].Y) * (q[2].X - q[0].X)));
+            float xzQuadArea = MathF.Max(a0123, MathF.Max(a0213, a0132));
+            float xzBoundingSpan = (maxX - minX) + (maxZ - minZ);
+            return xzQuadArea + 0.15f * xzBoundingSpan + 0.05f * sumPen;
         }
     }
 

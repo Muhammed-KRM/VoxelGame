@@ -305,10 +305,19 @@ namespace Stratocraft.WorldGen.Generators
         public const float PostEmbedDepthMeters = 0.85f;
 
         private readonly HashSet<ulong> _spawnedSiteKeys = new HashSet<ulong>();
+        private int _lastLod2ScanCx = int.MinValue;
+        private int _lastLod2ScanCz = int.MinValue;
 
         public int SpawnedSiteCount => _spawnedSiteKeys.Count;
+        public bool HasPendingBuildingSpawns { get; private set; }
 
-        public void ClearSpawnedSites() => _spawnedSiteKeys.Clear();
+        public void ClearSpawnedSites()
+        {
+            _spawnedSiteKeys.Clear();
+            _lastLod2ScanCx = int.MinValue;
+            _lastLod2ScanCz = int.MinValue;
+            HasPendingBuildingSpawns = false;
+        }
 
         public bool IsSiteSpawned(ulong siteKey) => _spawnedSiteKeys.Contains(siteKey);
 
@@ -330,26 +339,39 @@ namespace Stratocraft.WorldGen.Generators
             Vector3 focusPos,
             List<SettlementHorizonLodEntry>? outDistantHorizonEntries = null,
             float lod0RadiusMeters = Lod0PhysicalRadiusMeters,
-            float lod2RadiusMeters = Lod2HorizonRadiusMeters)
+            float lod2RadiusMeters = Lod2HorizonRadiusMeters,
+            bool timeSliceSpawns = false)
         {
             if (sink == null)
             {
                 return 0;
             }
 
-            outDistantHorizonEntries?.Clear();
-
-            float scanRadius = outDistantHorizonEntries != null
-                ? MathF.Max(lod0RadiusMeters, lod2RadiusMeters)
-                : lod0RadiusMeters;
-            int chunkRadius = System.Math.Clamp((int)MathF.Ceiling(scanRadius / 16.0f), 1, 36);
             int focusCx = (int)MathF.Floor(focusPos.X / 16.0f);
             int focusCz = (int)MathF.Floor(focusPos.Z / 16.0f);
-            float lod0Sq = lod0RadiusMeters * lod0RadiusMeters;
+            bool refreshLod2 = outDistantHorizonEntries != null &&
+                               (!timeSliceSpawns ||
+                                _lastLod2ScanCx == int.MinValue ||
+                                Math.Abs(focusCx - _lastLod2ScanCx) >= 4 ||
+                                Math.Abs(focusCz - _lastLod2ScanCz) >= 4);
+            if (refreshLod2)
+            {
+                outDistantHorizonEntries!.Clear();
+                _lastLod2ScanCx = focusCx;
+                _lastLod2ScanCz = focusCz;
+            }
+
+            float effectiveLod0 = timeSliceSpawns ? MathF.Min(lod0RadiusMeters, 80.0f) : lod0RadiusMeters;
+            float scanRadius = refreshLod2
+                ? MathF.Max(effectiveLod0, lod2RadiusMeters)
+                : effectiveLod0;
+            int chunkRadius = System.Math.Clamp((int)MathF.Ceiling(scanRadius / 16.0f), 1, 36);
+            float lod0Sq = effectiveLod0 * effectiveLod0;
             float lod1Sq = Lod1HorizonRadiusMeters * Lod1HorizonRadiusMeters;
             float lod2Sq = lod2RadiusMeters * lod2RadiusMeters;
 
             int newlySpawned = 0;
+            bool hasMorePending = false;
             Span<UnifiedSettlementSiteSpec> sites = stackalloc UnifiedSettlementSiteSpec[SettlementLayoutSystem.MaxSitesPerChunk];
 
             for (int cz = focusCz - chunkRadius; cz <= focusCz + chunkRadius; cz++)
@@ -372,20 +394,26 @@ namespace Stratocraft.WorldGen.Generators
 
                         if (distSq <= lod0Sq)
                         {
+                            if (_spawnedSiteKeys.Contains(siteKey)) continue;
+                            if (timeSliceSpawns && newlySpawned >= 1)
+                            {
+                                hasMorePending = true;
+                                continue;
+                            }
                             if (_spawnedSiteKeys.Add(siteKey))
                             {
                                 SpawnPhysicalBuilding(in site, siteKey, sink);
                                 newlySpawned++;
                             }
                         }
-                        else if (outDistantHorizonEntries != null && distSq <= lod2Sq)
+                        else if (refreshLod2 && distSq <= lod2Sq)
                         {
                             byte stories = ResolveStoryCount(in site);
                             byte lodBand = distSq <= lod1Sq ? (byte)1 : (byte)2;
                             float hx = MathF.Max(2.8f, site.FootprintHalfExtentX);
                             float hz = MathF.Max(2.2f, site.FootprintHalfExtentZ);
                             float totalH = stories * StoryHeightMeters + 1.8f;
-                            outDistantHorizonEntries.Add(new SettlementHorizonLodEntry(
+                            outDistantHorizonEntries!.Add(new SettlementHorizonLodEntry(
                                 siteKey,
                                 site.Archetype,
                                 site.Tier,
@@ -399,7 +427,8 @@ namespace Stratocraft.WorldGen.Generators
                 }
             }
 
-            if (newlySpawned > 0)
+            HasPendingBuildingSpawns = hasMorePending;
+            if (newlySpawned > 0 && !timeSliceSpawns)
             {
                 sink.RebuildIslandEquilibrium();
             }
@@ -432,13 +461,28 @@ namespace Stratocraft.WorldGen.Generators
             => archetype is UnifiedSettlementArchetype.CityWallSegment
                 or UnifiedSettlementArchetype.CityCurtainWallSegment;
 
+        private static bool IsOpenPavilionArchetype(UnifiedSettlementArchetype archetype)
+            => archetype is UnifiedSettlementArchetype.VillageWell
+                or UnifiedSettlementArchetype.MarketStall
+                or UnifiedSettlementArchetype.CityFountain;
+
         private static byte ResolveStoryCount(in UnifiedSettlementSiteSpec site)
         {
-            if (site.StoryCount > 0)
+            if (site.StoryCount > 1)
             {
                 return (byte)System.Math.Clamp((int)site.StoryCount, 1, 3);
             }
-            return (byte)System.Math.Clamp(SettlementLayoutSystem.GetSiteStoryCount(in site), 1, 3);
+            int baseStories = System.Math.Clamp(SettlementLayoutSystem.GetSiteStoryCount(in site), 1, 3);
+            if (baseStories <= 1 && site.Archetype is UnifiedSettlementArchetype.VillageHouse
+                or UnifiedSettlementArchetype.VillageHouseLogForest
+                or UnifiedSettlementArchetype.VillageHouseStoneHighland
+                or UnifiedSettlementArchetype.VillageHouseMixedTimber
+                or UnifiedSettlementArchetype.VillageHouseAdobeEarth)
+            {
+                // Koy evlerinin yaklasik %40'i ahsap merdivenli 2 katli, %60'i 1 katli olur
+                return (byte)((site.DeterministicSeed % 5u) < 2u ? 2 : 1);
+            }
+            return (byte)baseStories;
         }
 
         private static TimberWoodSpecies ResolveSpecies(in UnifiedSettlementSiteSpec site)
@@ -459,11 +503,20 @@ namespace Stratocraft.WorldGen.Generators
         {
             int islandId = sink.AllocateStructureIslandId();
             TimberWoodSpecies species = ResolveSpecies(in site);
-            byte stories = ResolveStoryCount(in site);
+            bool isOpenPavilion = IsOpenPavilionArchetype(site.Archetype);
+            bool isWellOrFountain = site.Archetype is UnifiedSettlementArchetype.VillageWell
+                or UnifiedSettlementArchetype.CityFountain;
 
-            // Insan olcekli kompakt fiziksel parsel (genislik ~6.4m -> 5 kiris @ 1.60m <= 1.85m, derinlik ~4.4m -> 2x2.20m kalas)
-            float spanX = System.Math.Clamp(site.FootprintHalfExtentX * 2.0f, 4.4f, 6.4f);
-            float spanZ = System.Math.Clamp(site.FootprintHalfExtentZ * 2.0f, 3.8f, 4.4f);
+            byte stories = isOpenPavilion ? (byte)1 : ResolveStoryCount(in site);
+            float storyH = isOpenPavilion ? 2.45f : StoryHeightMeters;
+
+            // Kapali evlerde >= 3 odali geleneksel yerlesim plani icin 6.4..7.2m x 5.2..5.8m parsel
+            float spanX = isOpenPavilion
+                ? System.Math.Clamp(site.FootprintHalfExtentX * 2.0f, 3.2f, 3.6f)
+                : System.Math.Clamp(MathF.Max(6.4f, site.FootprintHalfExtentX * 2.0f), 6.4f, 7.2f);
+            float spanZ = isOpenPavilion
+                ? System.Math.Clamp(site.FootprintHalfExtentZ * 2.0f, 2.6f, 3.2f)
+                : System.Math.Clamp(MathF.Max(5.2f, site.FootprintHalfExtentZ * 2.0f), 5.2f, 5.8f);
             float halfX = spanX * 0.5f;
             float halfZ = spanZ * 0.5f;
 
@@ -480,14 +533,33 @@ namespace Stratocraft.WorldGen.Generators
             Quaternion rotAlongX = LocalRot(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI * 0.5f));
             Quaternion rotAlongZ = LocalRot(Quaternion.CreateFromAxisAngle(Vector3.UnitX, MathF.PI * 0.5f));
 
-            // 1) Kiriş & Direk araligi KESINLIKLE <= 1.85m (ornek: 6.4m / 4 = 1.60m -> 5 kiris!)
-            int bayCountX = System.Math.Max(2, (int)MathF.Ceiling(spanX / MaxStructuralJoistSpacingM));
-            float bayStepX = spanX / bayCountX;
-            int joistCount = bayCountX + 1;
+            // 1) Tasiyici aks duzeni (<= 1.65m): Kapali evlerde X=0'a direk KOYMA -> kapi & pencere ortasi %100 acik kalsin!
+            int joistCount = isOpenPavilion ? 3 : 6;
+            int bayCountX = joistCount - 1;
+            Span<float> postXs = stackalloc float[joistCount];
+            if (isOpenPavilion)
+            {
+                float step = spanX / bayCountX;
+                for (int ix = 0; ix < joistCount; ix++) postXs[ix] = -halfX + ix * step;
+            }
+            else
+            {
+                const float doorBayHalfX = 0.72f; // 1.44m aks -> 1.16-1.22m net kapi/pencere açıkligi, ortada direk SIFIR!
+                float midLeftX = 0.5f * (-halfX - doorBayHalfX);
+                float midRightX = 0.5f * (+halfX + doorBayHalfX);
+                postXs[0] = -halfX;
+                postXs[1] = midLeftX;
+                postXs[2] = -doorBayHalfX;
+                postXs[3] = +doorBayHalfX;
+                postXs[4] = midRightX;
+                postXs[5] = +halfX;
+            }
 
-            float totalWallH = stories * StoryHeightMeters;
-            float postLength = totalWallH + PostEmbedDepthMeters;
-            float postCenterY = (totalWallH - PostEmbedDepthMeters) * 0.5f;
+            float postDiam = stories >= 3 ? 0.36f : (stories == 2 ? 0.28f : 0.22f);
+            float postEmbed = stories >= 3 ? 1.45f : (stories == 2 ? 1.15f : PostEmbedDepthMeters);
+            float totalWallH = stories * storyH;
+            float postLength = totalWallH + postEmbed;
+            float postCenterY = (totalWallH - postEmbed) * 0.5f;
 
             Span<int> frontPosts = stackalloc int[joistCount];
             Span<int> backPosts = stackalloc int[joistCount];
@@ -496,89 +568,156 @@ namespace Stratocraft.WorldGen.Generators
             // 2) Gomulu tasiyici direkler (SoilEmbedProfile ile koke bagli; kalaslarda Flags |= 2 ASLA yok!)
             for (int ix = 0; ix < joistCount; ix++)
             {
-                float lx = -halfX + ix * bayStepX;
+                float lx = postXs[ix];
                 frontPosts[ix] = sink.SpawnAnchoredCylinderPiece(
-                    RigidTimberPieceKind.Post, species, postLength, 0.22f,
+                    RigidTimberPieceKind.Post, species, postLength, postDiam,
                     ToWorld(lx, postCenterY, -halfZ), buildingRot,
                     islandId, MaterialIdCatalog.OakWood,
-                    postEmbedDepthM: PostEmbedDepthMeters, hasStoneCollar: true);
+                    postEmbedDepthM: postEmbed, hasStoneCollar: true);
                 backPosts[ix] = sink.SpawnAnchoredCylinderPiece(
-                    RigidTimberPieceKind.Post, species, postLength, 0.22f,
+                    RigidTimberPieceKind.Post, species, postLength, postDiam,
                     ToWorld(lx, postCenterY, +halfZ), buildingRot,
                     islandId, MaterialIdCatalog.OakWood,
-                    postEmbedDepthM: PostEmbedDepthMeters, hasStoneCollar: true);
+                    postEmbedDepthM: postEmbed, hasStoneCollar: true);
                 pieceCount += 2;
             }
 
-            // 3) Kat zemin kirisleri (<= 1.85m aralik) + 0.24x0.045x2.20m tekil TimberPlank dosemeleri + 3B civiler
-            int primaryFloorPlankIdx = -1;
-            Span<int> storyJoists = stackalloc int[joistCount];
-
-            for (int story = 0; story < stories; story++)
+            // 3) Kat esik hatillari + Zemin kirisleri (X=0 merkez kirisli 5 aks <= 1.85m) + 0.24x0.045x2.20m tekil TimberPlank dosemeleri
+            // (Kapilar ve pencereler postXs[2..3]=+-0.72m arasinda ortadan direksiz acik kalirken, X=0 zemin kirisi esik hatilina oturur!)
+            int floorJoistCount = isOpenPavilion ? 3 : 5;
+            int floorBayCount = floorJoistCount - 1;
+            Span<float> floorJoistXs = stackalloc float[floorJoistCount];
+            if (isOpenPavilion)
             {
-                float joistY = story * StoryHeightMeters + 0.22f;
-                for (int ix = 0; ix < joistCount; ix++)
+                for (int ix = 0; ix < floorJoistCount; ix++) floorJoistXs[ix] = postXs[ix];
+            }
+            else
+            {
+                float halfInner = halfX * 0.5f; // ~1.60m .. 1.80m <= 1.85m
+                floorJoistXs[0] = -halfX;
+                floorJoistXs[1] = -halfInner;
+                floorJoistXs[2] = 0f;
+                floorJoistXs[3] = +halfInner;
+                floorJoistXs[4] = +halfX;
+            }
+
+            int primaryFloorPlankIdx = -1;
+            Span<int> groundJoists = stackalloc int[floorJoistCount];
+            Span<int> upperFloorJoists = stackalloc int[floorJoistCount];
+            Span<int> storyJoists = stackalloc int[floorJoistCount];
+
+            if (!isWellOrFountain)
+            {
+                for (int story = 0; story < stories; story++)
                 {
-                    float lx = -halfX + ix * bayStepX;
-                    int joistIdx = sink.SpawnAnchoredCylinderPiece(
-                        RigidTimberPieceKind.Beam, species, spanZ + 0.16f, 0.18f,
-                        ToWorld(lx, joistY, 0f), rotAlongZ,
-                        islandId, MaterialIdCatalog.TreatedTimberBeam);
-                    storyJoists[ix] = joistIdx;
-                    pieceCount++;
-
-                    // Kiriş -> gomulu on/arka direk (LoadBearingVerticalOrSeat)
-                    sink.SpawnStructuralBond(
-                        frontPosts[ix], joistIdx, TimberJoineryKind.SideMortisePegged,
-                        0.18f, ToWorld(lx, joistY, -halfZ), isLoadBearingVerticalOrSeat: true);
-                    sink.SpawnStructuralBond(
-                        backPosts[ix], joistIdx, TimberJoineryKind.SideMortisePegged,
-                        0.18f, ToWorld(lx, joistY, +halfZ), isLoadBearingVerticalOrSeat: true);
-                }
-
-                // 0.24 x 0.045 x 2.20 m tekil zemin kalaslari (her aciklikta iki kirise simetrik oturur, 0 Flags |= 2!)
-                float plankY = joistY + 0.09f + CanonicalPlankThicknessM * 0.5f;
-                int plankRowsZ = System.Math.Max(1, (int)MathF.Floor(spanZ / (CanonicalPlankWidthM + 0.004f)));
-                float zStart = -halfZ + CanonicalPlankWidthM * 0.5f;
-
-                for (int rz = 0; rz < plankRowsZ; rz++)
-                {
-                    float pz = zStart + rz * (CanonicalPlankWidthM + 0.004f);
-                    if (pz > halfZ - CanonicalPlankWidthM * 0.35f) break;
-
-                    for (int bay = 0; bay < bayCountX; bay++)
+                    float joistY = story * storyH + 0.22f;
+                    for (int ix = 0; ix < floorJoistCount; ix++)
                     {
-                        float jLeftX = -halfX + bay * bayStepX;
-                        float jRightX = jLeftX + bayStepX;
-                        float px = (jLeftX + jRightX) * 0.5f;
-                        int plankIdx = sink.SpawnAnchoredBoxPiece(
-                            RigidTimberPieceKind.Plank,
-                            species,
-                            new Vector3(CanonicalPlankLengthM, CanonicalPlankThicknessM, CanonicalPlankWidthM),
-                            ToWorld(px, plankY, pz),
-                            buildingRot,
-                            islandId,
-                            MaterialIdCatalog.WoodPlank,
-                            visibleNailPairs: 2);
+                        float lx = floorJoistXs[ix];
+                        int joistIdx = sink.SpawnAnchoredCylinderPiece(
+                            RigidTimberPieceKind.Beam, species, spanZ + 0.16f, 0.18f,
+                            ToWorld(lx, joistY, 0f), rotAlongZ,
+                            islandId, MaterialIdCatalog.TreatedTimberBeam);
+                        storyJoists[ix] = joistIdx;
+                        if (story == 0) groundJoists[ix] = joistIdx;
+                        else if (story == 1) upperFloorJoists[ix] = joistIdx;
                         pieceCount++;
 
-                        if (story == 0 && primaryFloorPlankIdx < 0)
+                        if (ix == 0)
                         {
-                            primaryFloorPlankIdx = plankIdx;
+                            sink.SpawnStructuralBond(frontPosts[0], joistIdx, TimberJoineryKind.SideMortisePegged, 0.18f, ToWorld(lx, joistY, -halfZ), isLoadBearingVerticalOrSeat: true);
+                            sink.SpawnStructuralBond(backPosts[0], joistIdx, TimberJoineryKind.SideMortisePegged, 0.18f, ToWorld(lx, joistY, +halfZ), isLoadBearingVerticalOrSeat: true);
                         }
+                        else if (ix == floorJoistCount - 1)
+                        {
+                            sink.SpawnStructuralBond(frontPosts[joistCount - 1], joistIdx, TimberJoineryKind.SideMortisePegged, 0.18f, ToWorld(lx, joistY, -halfZ), isLoadBearingVerticalOrSeat: true);
+                            sink.SpawnStructuralBond(backPosts[joistCount - 1], joistIdx, TimberJoineryKind.SideMortisePegged, 0.18f, ToWorld(lx, joistY, +halfZ), isLoadBearingVerticalOrSeat: true);
+                        }
+                    }
 
-                        // Kalas yalnizca altindaki sol & sag zemin kirislerine LoadBearingVerticalOrSeat ile baglanir!
-                        sink.SpawnStructuralBond(
-                            storyJoists[bay], plankIdx, TimberJoineryKind.IronNailed,
-                            0.12f, ToWorld(jLeftX, joistY + 0.09f, pz), isLoadBearingVerticalOrSeat: true);
-                        sink.SpawnStructuralBond(
-                            storyJoists[bay + 1], plankIdx, TimberJoineryKind.IronNailed,
-                            0.12f, ToWorld(jRightX, joistY + 0.09f, pz), isLoadBearingVerticalOrSeat: true);
+                    // On ve arka esik hatil kirisleri (ara zemin kirislerinin oturdugu tasiyici bag)
+                    int fFloorSill = sink.SpawnAnchoredCylinderPiece(
+                        RigidTimberPieceKind.Beam, species, spanX + 0.20f, 0.18f,
+                        ToWorld(0f, joistY, -halfZ), rotAlongX,
+                        islandId, MaterialIdCatalog.TreatedTimberBeam);
+                    int bFloorSill = sink.SpawnAnchoredCylinderPiece(
+                        RigidTimberPieceKind.Beam, species, spanX + 0.20f, 0.18f,
+                        ToWorld(0f, joistY, +halfZ), rotAlongX,
+                        islandId, MaterialIdCatalog.TreatedTimberBeam);
+                    pieceCount += 2;
+                    for (int pxIdx = 0; pxIdx < joistCount; pxIdx++)
+                    {
+                        float pxCoord = postXs[pxIdx];
+                        sink.SpawnStructuralBond(frontPosts[pxIdx], fFloorSill, TimberJoineryKind.SideMortisePegged, 0.18f, ToWorld(pxCoord, joistY, -halfZ), isLoadBearingVerticalOrSeat: true);
+                        sink.SpawnStructuralBond(backPosts[pxIdx], bFloorSill, TimberJoineryKind.SideMortisePegged, 0.18f, ToWorld(pxCoord, joistY, +halfZ), isLoadBearingVerticalOrSeat: true);
+                    }
+                    for (int ix = 1; ix < floorJoistCount - 1; ix++)
+                    {
+                        float lx = floorJoistXs[ix];
+                        sink.SpawnStructuralBond(fFloorSill, storyJoists[ix], TimberJoineryKind.Pegged, 0.18f, ToWorld(lx, joistY, -halfZ), isLoadBearingVerticalOrSeat: true);
+                        sink.SpawnStructuralBond(bFloorSill, storyJoists[ix], TimberJoineryKind.Pegged, 0.18f, ToWorld(lx, joistY, +halfZ), isLoadBearingVerticalOrSeat: true);
+                    }
+
+                    // 0.24 x 0.045 x 2.20 m tekil zemin kalaslari (0 Flags |= 2; 2. katta merdiven deligi acik birakilir)
+                    float plankY = joistY + 0.09f + CanonicalPlankThicknessM * 0.5f;
+                    int plankRowsZ = System.Math.Max(1, (int)MathF.Floor(spanZ / (CanonicalPlankWidthM + 0.004f)));
+                    float zStart = -halfZ + CanonicalPlankWidthM * 0.5f;
+
+                    for (int rz = 0; rz < plankRowsZ; rz++)
+                    {
+                        float pz = zStart + rz * (CanonicalPlankWidthM + 0.004f);
+                        if (pz > halfZ - CanonicalPlankWidthM * 0.35f) break;
+
+                        for (int bay = 0; bay < floorBayCount; bay++)
+                        {
+                            // 2. kat en sag bolmede merdiven cikis boslugu birak
+                            if (story == 1 && !isOpenPavilion && bay == floorBayCount - 1 && pz >= -halfZ + 0.45f && pz <= 0.55f)
+                            {
+                                continue;
+                            }
+
+                            float jLeftX = floorJoistXs[bay];
+                            float jRightX = floorJoistXs[bay + 1];
+                            float px = 0.5f * (jLeftX + jRightX);
+                            if (bay == 0 && halfX > CanonicalPlankLengthM * 0.5f)
+                            {
+                                px = -halfX + CanonicalPlankLengthM * 0.5f;
+                            }
+                            else if (bay == floorBayCount - 1 && halfX > CanonicalPlankLengthM * 0.5f)
+                            {
+                                px = +halfX - CanonicalPlankLengthM * 0.5f;
+                            }
+
+                            int plankIdx = sink.SpawnAnchoredBoxPiece(
+                                RigidTimberPieceKind.Plank,
+                                species,
+                                new Vector3(CanonicalPlankLengthM, CanonicalPlankThicknessM, CanonicalPlankWidthM),
+                                ToWorld(px, plankY, pz),
+                                buildingRot,
+                                islandId,
+                                MaterialIdCatalog.WoodPlank,
+                                visibleNailPairs: 2);
+                            pieceCount++;
+
+                            if (story == 0 && primaryFloorPlankIdx < 0)
+                            {
+                                primaryFloorPlankIdx = plankIdx;
+                            }
+
+                            float bLeftX = System.Math.Clamp(jLeftX, px - CanonicalPlankLengthM * 0.46f, px + CanonicalPlankLengthM * 0.46f);
+                            float bRightX = System.Math.Clamp(jRightX, px - CanonicalPlankLengthM * 0.46f, px + CanonicalPlankLengthM * 0.46f);
+                            sink.SpawnStructuralBond(
+                                storyJoists[bay], plankIdx, TimberJoineryKind.IronNailed,
+                                0.12f, ToWorld(bLeftX, joistY + 0.09f, pz), isLoadBearingVerticalOrSeat: true);
+                            sink.SpawnStructuralBond(
+                                storyJoists[bay + 1], plankIdx, TimberJoineryKind.IronNailed,
+                                0.12f, ToWorld(bRightX, joistY + 0.09f, pz), isLoadBearingVerticalOrSeat: true);
+                        }
                     }
                 }
             }
 
-            // 4) Ust duvar yatay hatil kirisleri (on ve arka cephe) + kapi bosluklu cevre kutukleri
+            // 4) Ust duvar yatay hatil kirisleri (on ve arka cephe) + gergi kirisleri
             float plateY = totalWallH;
             int frontPlate = sink.SpawnAnchoredCylinderPiece(
                 RigidTimberPieceKind.Beam, species, spanX + 0.24f, 0.18f,
@@ -592,11 +731,10 @@ namespace Stratocraft.WorldGen.Generators
 
             for (int ix = 0; ix < joistCount; ix++)
             {
-                float lx = -halfX + ix * bayStepX;
+                float lx = postXs[ix];
                 sink.SpawnStructuralBond(frontPosts[ix], frontPlate, TimberJoineryKind.SaddleNotch, 0.18f, ToWorld(lx, plateY, -halfZ), true);
                 sink.SpawnStructuralBond(backPosts[ix], backPlate, TimberJoineryKind.SaddleNotch, 0.18f, ToWorld(lx, plateY, +halfZ), true);
 
-                // Cati dis itme kuvvetini (Outward Thrust) karsilayan gercek gergi kirisi (TieBeam)
                 int tieBeam = sink.SpawnAnchoredCylinderPiece(
                     RigidTimberPieceKind.TieBeam, species, spanZ + 0.12f, 0.16f,
                     ToWorld(lx, plateY, 0f), rotAlongZ,
@@ -606,27 +744,259 @@ namespace Stratocraft.WorldGen.Generators
                 sink.SpawnStructuralBond(backPlate, tieBeam, TimberJoineryKind.Dovetail, 0.16f, ToWorld(lx, plateY, +halfZ), true);
             }
 
-            // Yan duvar yatay kutukleri (sol/sag cephede 4 sira)
-            for (int row = 0; row < 4; row++)
+            // Kapali yapilarda 4 dis cephe + >= 3 odali ic bolme duvarlari + 2. kat merdiveni
+            const float wallLogDiam = 0.22f;
+            const float wallCoursePitch = 0.21f;
+            const float partZ = 0.35f;
+            const float partRoomRightX = 0.72f;
+            const float upperPartX = -0.72f;
+
+            if (!isOpenPavilion)
             {
-                float wy = 0.55f + row * 0.55f;
-                if (wy >= plateY - 0.25f) break;
-                int leftLog = sink.SpawnAnchoredCylinderPiece(
-                    RigidTimberPieceKind.Log, species, spanZ, 0.18f,
-                    ToWorld(-halfX, wy, 0f), rotAlongZ,
-                    islandId, MaterialIdCatalog.OakWood);
-                int rightLog = sink.SpawnAnchoredCylinderPiece(
-                    RigidTimberPieceKind.Log, species, spanZ, 0.18f,
-                    ToWorld(+halfX, wy, 0f), rotAlongZ,
-                    islandId, MaterialIdCatalog.OakWood);
-                pieceCount += 2;
-                sink.SpawnStructuralBond(frontPosts[0], leftLog, TimberJoineryKind.GroovedChannel, 0.16f, ToWorld(-halfX, wy, -halfZ), true);
-                sink.SpawnStructuralBond(backPosts[0], leftLog, TimberJoineryKind.GroovedChannel, 0.16f, ToWorld(-halfX, wy, +halfZ), true);
-                sink.SpawnStructuralBond(frontPosts[joistCount - 1], rightLog, TimberJoineryKind.GroovedChannel, 0.16f, ToWorld(+halfX, wy, -halfZ), true);
-                sink.SpawnStructuralBond(backPosts[joistCount - 1], rightLog, TimberJoineryKind.GroovedChannel, 0.16f, ToWorld(+halfX, wy, +halfZ), true);
+                int SpawnWallSegmentX(
+                    float x0, float x1, float wy, float wz,
+                    int supportLeft, int supportRight,
+                    float bondLeftX, float bondRightX,
+                    int underLogIdx,
+                    float diam,
+                    out int createdIdx)
+                {
+                    float segLen = x1 - x0;
+                    if (segLen < 0.28f)
+                    {
+                        createdIdx = -1;
+                        return 0;
+                    }
+                    float cx = 0.5f * (x0 + x1);
+                    int logIdx = sink.SpawnAnchoredCylinderPiece(
+                        RigidTimberPieceKind.Log, species, segLen, diam,
+                        ToWorld(cx, wy, wz), rotAlongX,
+                        islandId, MaterialIdCatalog.ChinkedLogBlock);
+                    sink.SpawnStructuralBond(supportLeft, logIdx, TimberJoineryKind.GroovedChannel, diam, ToWorld(bondLeftX, wy, wz), isLoadBearingVerticalOrSeat: true);
+                    if (supportRight >= 0 && supportRight != supportLeft)
+                    {
+                        sink.SpawnStructuralBond(supportRight, logIdx, TimberJoineryKind.GroovedChannel, diam, ToWorld(bondRightX, wy, wz), isLoadBearingVerticalOrSeat: true);
+                    }
+                    if (underLogIdx >= 0)
+                    {
+                        sink.SpawnStructuralBond(underLogIdx, logIdx, TimberJoineryKind.GroovedChannel, diam, ToWorld(cx, wy - wallCoursePitch * 0.5f, wz), isLoadBearingVerticalOrSeat: true);
+                    }
+                    createdIdx = logIdx;
+                    return 1;
+                }
+
+                int SpawnWallSegmentZ(
+                    float z0, float z1, float wx, float wy,
+                    int supportFront, int supportBack,
+                    float bondFrontZ, float bondBackZ,
+                    int underLogIdx,
+                    float diam,
+                    out int createdIdx)
+                {
+                    float segLen = z1 - z0;
+                    if (segLen < 0.28f)
+                    {
+                        createdIdx = -1;
+                        return 0;
+                    }
+                    float cz = 0.5f * (z0 + z1);
+                    int logIdx = sink.SpawnAnchoredCylinderPiece(
+                        RigidTimberPieceKind.Log, species, segLen, diam,
+                        ToWorld(wx, wy, cz), rotAlongZ,
+                        islandId, MaterialIdCatalog.ChinkedLogBlock);
+                    sink.SpawnStructuralBond(supportFront, logIdx, TimberJoineryKind.GroovedChannel, diam, ToWorld(wx, wy, bondFrontZ), isLoadBearingVerticalOrSeat: true);
+                    if (supportBack >= 0 && supportBack != supportFront)
+                    {
+                        sink.SpawnStructuralBond(supportBack, logIdx, TimberJoineryKind.GroovedChannel, diam, ToWorld(wx, wy, bondBackZ), isLoadBearingVerticalOrSeat: true);
+                    }
+                    if (underLogIdx >= 0)
+                    {
+                        sink.SpawnStructuralBond(underLogIdx, logIdx, TimberJoineryKind.GroovedChannel, diam, ToWorld(wx, wy - wallCoursePitch * 0.5f, cz), isLoadBearingVerticalOrSeat: true);
+                    }
+                    createdIdx = logIdx;
+                    return 1;
+                }
+
+                for (int story = 0; story < stories; story++)
+                {
+                    float storyBaseY = story * storyH;
+                    float minY = storyBaseY + (story == 0 ? 0.36f : 0.18f);
+                    float maxY = storyBaseY + storyH - 0.06f;
+                    int prevFrontFull = -1, prevFrontL = -1, prevFrontR = -1;
+                    int prevBackFull = -1, prevBackL = -1, prevBackR = -1;
+                    int prevSideLF = -1, prevSideLB = -1, prevSideLFull = -1;
+                    int prevSideRF = -1, prevSideRB = -1, prevSideRFull = -1;
+
+                    // Ic bolme gecmisleri
+                    int prevPartL = -1, prevPartC = -1, prevPartR = -1, prevPartFull = -1;
+                    int prevBackRoomSplit = -1;
+                    int prevUpperF = -1, prevUpperB = -1, prevUpperFull = -1;
+                    int[] curFloorJoists = story == 0 ? groundJoists.ToArray() : upperFloorJoists.ToArray();
+
+                    for (float wy = minY; wy <= maxY + 0.001f; wy += wallCoursePitch)
+                    {
+                        float localY = wy - storyBaseY;
+                        bool isDoorOpen = (story == 0 && localY < 2.25f);
+                        bool isInteriorDoorOpen = (localY < 2.24f);
+                        bool isWindowBand = (localY >= 1.15f && localY <= 1.88f);
+
+                        // A) On cephe (-halfZ): zemin katta merkez kapi [posts[2]..posts[3]], ust katta merkez pencere
+                        if (isDoorOpen)
+                        {
+                            const float doorHalfW = 0.60f;
+                            pieceCount += SpawnWallSegmentX(-halfX, -doorHalfW, wy, -halfZ, frontPosts[0], frontPosts[2], -halfX, postXs[2], prevFrontL >= 0 ? prevFrontL : prevFrontFull, wallLogDiam, out prevFrontL);
+                            pieceCount += SpawnWallSegmentX(+doorHalfW, +halfX, wy, -halfZ, frontPosts[5], frontPosts[3], +halfX, postXs[3], prevFrontR >= 0 ? prevFrontR : prevFrontFull, wallLogDiam, out prevFrontR);
+                            prevFrontFull = -1;
+                        }
+                        else if (story >= 1 && isWindowBand)
+                        {
+                            const float winHalfW = 0.56f;
+                            pieceCount += SpawnWallSegmentX(-halfX, -winHalfW, wy, -halfZ, frontPosts[0], frontPosts[2], -halfX, postXs[2], prevFrontL >= 0 ? prevFrontL : prevFrontFull, wallLogDiam, out prevFrontL);
+                            pieceCount += SpawnWallSegmentX(+winHalfW, +halfX, wy, -halfZ, frontPosts[5], frontPosts[3], +halfX, postXs[3], prevFrontR >= 0 ? prevFrontR : prevFrontFull, wallLogDiam, out prevFrontR);
+                            prevFrontFull = -1;
+                        }
+                        else
+                        {
+                            int underF = prevFrontFull >= 0 ? prevFrontFull : (prevFrontL >= 0 ? prevFrontL : prevFrontR);
+                            pieceCount += SpawnWallSegmentX(-halfX, +halfX, wy, -halfZ, frontPosts[0], frontPosts[5], -halfX, +halfX, underF, wallLogDiam, out prevFrontFull);
+                            prevFrontL = prevFrontFull;
+                            prevFrontR = prevFrontFull;
+                        }
+
+                        // B) Arka cephe (+halfZ): posts[2]..posts[3] arasinda temiz merkez pencere acikligi
+                        if (isWindowBand)
+                        {
+                            const float winHalfW = 0.56f;
+                            pieceCount += SpawnWallSegmentX(-halfX, -winHalfW, wy, +halfZ, backPosts[0], backPosts[2], -halfX, postXs[2], prevBackL >= 0 ? prevBackL : prevBackFull, wallLogDiam, out prevBackL);
+                            pieceCount += SpawnWallSegmentX(+winHalfW, +halfX, wy, +halfZ, backPosts[5], backPosts[3], +halfX, postXs[3], prevBackR >= 0 ? prevBackR : prevBackFull, wallLogDiam, out prevBackR);
+                            prevBackFull = -1;
+                        }
+                        else
+                        {
+                            int underB = prevBackFull >= 0 ? prevBackFull : (prevBackL >= 0 ? prevBackL : prevBackR);
+                            pieceCount += SpawnWallSegmentX(-halfX, +halfX, wy, +halfZ, backPosts[0], backPosts[5], -halfX, +halfX, underB, wallLogDiam, out prevBackFull);
+                            prevBackL = prevBackFull;
+                            prevBackR = prevBackFull;
+                        }
+
+                        // C) Sol (-halfX) ve Sag (+halfX) yan cepheler: Z=0 merkezli pencere acikligi
+                        if (isWindowBand)
+                        {
+                            const float sideWinHalfZ = 0.56f;
+                            pieceCount += SpawnWallSegmentZ(-halfZ, -sideWinHalfZ, -halfX, wy, frontPosts[0], -1, -halfZ, -sideWinHalfZ, prevSideLF >= 0 ? prevSideLF : prevSideLFull, wallLogDiam, out prevSideLF);
+                            pieceCount += SpawnWallSegmentZ(+sideWinHalfZ, +halfZ, -halfX, wy, backPosts[0], -1, +halfZ, +sideWinHalfZ, prevSideLB >= 0 ? prevSideLB : prevSideLFull, wallLogDiam, out prevSideLB);
+                            pieceCount += SpawnWallSegmentZ(-halfZ, -sideWinHalfZ, +halfX, wy, frontPosts[5], -1, -halfZ, -sideWinHalfZ, prevSideRF >= 0 ? prevSideRF : prevSideRFull, wallLogDiam, out prevSideRF);
+                            pieceCount += SpawnWallSegmentZ(+sideWinHalfZ, +halfZ, +halfX, wy, backPosts[5], -1, +halfZ, +sideWinHalfZ, prevSideRB >= 0 ? prevSideRB : prevSideRFull, wallLogDiam, out prevSideRB);
+                            prevSideLFull = -1;
+                            prevSideRFull = -1;
+                        }
+                        else
+                        {
+                            int underSL = prevSideLFull >= 0 ? prevSideLFull : (prevSideLF >= 0 ? prevSideLF : prevSideLB);
+                            int underSR = prevSideRFull >= 0 ? prevSideRFull : (prevSideRF >= 0 ? prevSideRF : prevSideRB);
+                            pieceCount += SpawnWallSegmentZ(-halfZ, +halfZ, -halfX, wy, frontPosts[0], backPosts[0], -halfZ, +halfZ, underSL, wallLogDiam, out prevSideLFull);
+                            pieceCount += SpawnWallSegmentZ(-halfZ, +halfZ, +halfX, wy, frontPosts[5], backPosts[5], -halfZ, +halfZ, underSR, wallLogDiam, out prevSideRFull);
+                            prevSideLF = prevSideLFull;
+                            prevSideLB = prevSideLFull;
+                            prevSideRF = prevSideRFull;
+                            prevSideRB = prevSideRFull;
+                        }
+
+                        // D) Ic bolme duvarlari (Zemin kat: 3 oda [On Mutfak/Salon, Arka-Sol Yatak Odasi, Arka-Sag Tuvalet/Kiler]; 2. kat: 2 oda)
+                        const float intLogDiam = 0.17f;
+                        if (story == 0)
+                        {
+                            if (isInteriorDoorOpen)
+                            {
+                                // Kapi 1: X in [-2.00..-0.84], Kapi 2: X in [+1.20..+2.36]
+                                pieceCount += SpawnWallSegmentX(-halfX, -2.00f, wy, partZ, curFloorJoists[0], prevSideLF >= 0 ? prevSideLF : (prevSideLFull >= 0 ? prevSideLFull : curFloorJoists[0]), floorJoistXs[0], -halfX, prevPartL >= 0 ? prevPartL : prevPartFull, intLogDiam, out prevPartL);
+                                pieceCount += SpawnWallSegmentX(-0.84f, +1.20f, wy, partZ, curFloorJoists[2], backPosts[3], 0f, partRoomRightX, prevPartC >= 0 ? prevPartC : prevPartFull, intLogDiam, out prevPartC);
+                                pieceCount += SpawnWallSegmentX(+2.36f, +halfX, wy, partZ, curFloorJoists[4], prevSideRF >= 0 ? prevSideRF : (prevSideRFull >= 0 ? prevSideRFull : curFloorJoists[4]), floorJoistXs[4], +halfX, prevPartR >= 0 ? prevPartR : prevPartFull, intLogDiam, out prevPartR);
+                                prevPartFull = -1;
+                            }
+                            else
+                            {
+                                int underP = prevPartFull >= 0 ? prevPartFull : (prevPartC >= 0 ? prevPartC : prevPartL);
+                                pieceCount += SpawnWallSegmentX(-halfX, +halfX, wy, partZ, curFloorJoists[0], curFloorJoists[4], floorJoistXs[0], floorJoistXs[4], underP, intLogDiam, out prevPartFull);
+                                prevPartL = prevPartFull;
+                                prevPartC = prevPartFull;
+                                prevPartR = prevPartFull;
+                            }
+
+                            // Yatak Odasi ile Tuvalet/Kiler arasi boyuna duvar (X = +0.72f, Z in [partZ .. +halfZ])
+                            int partIntersect = prevPartC >= 0 ? prevPartC : prevPartFull;
+                            pieceCount += SpawnWallSegmentZ(partZ, +halfZ, partRoomRightX, wy, backPosts[3], partIntersect >= 0 ? partIntersect : curFloorJoists[2], +halfZ, partZ, prevBackRoomSplit, intLogDiam, out prevBackRoomSplit);
+                        }
+                        else if (story == 1)
+                        {
+                            // 2. kat ic bolme duvari (X = -0.72f, ortada 1.16m ic kapi)
+                            if (isInteriorDoorOpen)
+                            {
+                                pieceCount += SpawnWallSegmentZ(-halfZ, -0.58f, upperPartX, wy, frontPosts[2], curFloorJoists[1], -halfZ, -0.58f, prevUpperF >= 0 ? prevUpperF : prevUpperFull, intLogDiam, out prevUpperF);
+                                pieceCount += SpawnWallSegmentZ(+0.58f, +halfZ, upperPartX, wy, backPosts[2], curFloorJoists[1], +halfZ, +0.58f, prevUpperB >= 0 ? prevUpperB : prevUpperFull, intLogDiam, out prevUpperB);
+                                prevUpperFull = -1;
+                            }
+                            else
+                            {
+                                int underU = prevUpperFull >= 0 ? prevUpperFull : (prevUpperF >= 0 ? prevUpperF : prevUpperB);
+                                pieceCount += SpawnWallSegmentZ(-halfZ, +halfZ, upperPartX, wy, frontPosts[2], backPosts[2], -halfZ, +halfZ, underU, intLogDiam, out prevUpperFull);
+                                prevUpperF = prevUpperFull;
+                                prevUpperB = prevUpperFull;
+                            }
+                        }
+                    }
+                }
+
+                // E) 2+ katli evlerde gercek ahsap ic merdiven (sag on bolme: gorunur basamakli)
+                if (stories >= 2)
+                {
+                    float stairMidX = 0.5f * (floorJoistXs[3] + floorJoistXs[4]);
+                    float stairLeftX = stairMidX - 0.42f;
+                    float stairRightX = stairMidX + 0.42f;
+                    Vector3 stairBot = new Vector3(stairMidX, 0.34f, -halfZ + 0.65f);
+                    Vector3 stairTop = new Vector3(stairMidX, storyH + 0.24f, 0.28f);
+                    Vector3 stairVec = stairTop - stairBot;
+                    float stairLen = stairVec.Length();
+                    float stairPitch = MathF.Atan2(stairVec.Y, stairVec.Z);
+                    Quaternion stairRot = LocalRot(Quaternion.CreateFromAxisAngle(Vector3.UnitX, -stairPitch));
+                    Vector3 stairMid = (stairBot + stairTop) * 0.5f;
+
+                    int lStringer = sink.SpawnAnchoredBoxPiece(
+                        RigidTimberPieceKind.Beam, species,
+                        new Vector3(0.08f, 0.18f, stairLen),
+                        ToWorld(stairLeftX, stairMid.Y - 0.05f, stairMid.Z),
+                        stairRot, islandId, MaterialIdCatalog.OakWood);
+                    int rStringer = sink.SpawnAnchoredBoxPiece(
+                        RigidTimberPieceKind.Beam, species,
+                        new Vector3(0.08f, 0.18f, stairLen),
+                        ToWorld(stairRightX, stairMid.Y - 0.05f, stairMid.Z),
+                        stairRot, islandId, MaterialIdCatalog.OakWood);
+                    pieceCount += 2;
+
+                    sink.SpawnStructuralBond(groundJoists[3], lStringer, TimberJoineryKind.Pegged, 0.16f, ToWorld(stairLeftX, 0.28f, stairBot.Z), true);
+                    sink.SpawnStructuralBond(upperFloorJoists[3], lStringer, TimberJoineryKind.Pegged, 0.16f, ToWorld(stairLeftX, storyH + 0.22f, stairTop.Z), true);
+                    sink.SpawnStructuralBond(groundJoists[4], rStringer, TimberJoineryKind.Pegged, 0.16f, ToWorld(stairRightX, 0.28f, stairBot.Z), true);
+                    sink.SpawnStructuralBond(upperFloorJoists[4], rStringer, TimberJoineryKind.Pegged, 0.16f, ToWorld(stairRightX, storyH + 0.22f, stairTop.Z), true);
+
+                    const int treadCount = 10;
+                    for (int st = 0; st < treadCount; st++)
+                    {
+                        float t = (st + 0.7f) / treadCount;
+                        float ty = stairBot.Y + (stairTop.Y - stairBot.Y) * t;
+                        float tz = stairBot.Z + (stairTop.Z - stairBot.Z) * t;
+                        int tread = sink.SpawnAnchoredBoxPiece(
+                            RigidTimberPieceKind.Beam, species,
+                            new Vector3(0.96f, 0.05f, 0.22f),
+                            ToWorld(stairMidX, ty, tz),
+                            buildingRot, islandId, MaterialIdCatalog.WoodPlank);
+                        pieceCount++;
+                        sink.SpawnStructuralBond(lStringer, tread, TimberJoineryKind.IronNailed, 0.12f, ToWorld(stairLeftX, ty - 0.02f, tz), true);
+                        sink.SpawnStructuralBond(rStringer, tread, TimberJoineryKind.IronNailed, 0.12f, ToWorld(stairRightX, ty - 0.02f, tz), true);
+                    }
+                }
             }
 
-            // 5) Cati mertekleri (<= 1.85m aralik) + Mahya kirisi (RidgeBeam) + 0.24x0.045x2.20m RoofSheathing tahtalari
+            // 5) Cati mertekleri (<= 1.65m aralik) + Mahya kirisi (RidgeBeam) + Kalkan duvarlari + 0.24x0.045x2.20m RoofSheathing tahtalari
             const float roofPitchRad = 32.0f * (MathF.PI / 180.0f);
             float roofRise = (halfZ + 0.30f) * MathF.Tan(roofPitchRad);
             float ridgeY = plateY + roofRise;
@@ -645,7 +1015,7 @@ namespace Stratocraft.WorldGen.Generators
 
             for (int ix = 0; ix < joistCount; ix++)
             {
-                float lx = -halfX + ix * bayStepX;
+                float lx = postXs[ix];
                 float midZ = (halfZ + 0.15f) * 0.5f;
                 float midY = plateY + roofRise * 0.5f;
 
@@ -667,6 +1037,34 @@ namespace Stratocraft.WorldGen.Generators
                 sink.SpawnStructuralBond(bRaf, ridgeBeam, TimberJoineryKind.IronNailed, 0.14f, ToWorld(lx, ridgeY, 0f), true);
             }
 
+            // Kapali yapilarda sol (-halfX) ve sag (+halfX) ucgen kalkan duvarlari (egimli cati alti boslugu kapatir)
+            if (!isOpenPavilion)
+            {
+                float gableSpanDenom = MathF.Max(0.25f, roofRise);
+                for (float gy = plateY + 0.18f; gy <= ridgeY - 0.14f; gy += wallCoursePitch)
+                {
+                    float t = System.Math.Clamp((gy - plateY) / gableSpanDenom, 0f, 1f);
+                    float gableLenZ = spanZ * (1.0f - t);
+                    if (gableLenZ < 0.45f) break;
+
+                    float halfGableZ = gableLenZ * 0.45f;
+                    int leftGable = sink.SpawnAnchoredCylinderPiece(
+                        RigidTimberPieceKind.Log, species, gableLenZ, wallLogDiam,
+                        ToWorld(-halfX, gy, 0f), rotAlongZ,
+                        islandId, MaterialIdCatalog.ChinkedLogBlock);
+                    sink.SpawnStructuralBond(frontRafters[0], leftGable, TimberJoineryKind.GroovedChannel, wallLogDiam, ToWorld(-halfX, gy, -halfGableZ), isLoadBearingVerticalOrSeat: true);
+                    sink.SpawnStructuralBond(backRafters[0], leftGable, TimberJoineryKind.GroovedChannel, wallLogDiam, ToWorld(-halfX, gy, +halfGableZ), isLoadBearingVerticalOrSeat: true);
+
+                    int rightGable = sink.SpawnAnchoredCylinderPiece(
+                        RigidTimberPieceKind.Log, species, gableLenZ, wallLogDiam,
+                        ToWorld(+halfX, gy, 0f), rotAlongZ,
+                        islandId, MaterialIdCatalog.ChinkedLogBlock);
+                    sink.SpawnStructuralBond(frontRafters[joistCount - 1], rightGable, TimberJoineryKind.GroovedChannel, wallLogDiam, ToWorld(+halfX, gy, -halfGableZ), isLoadBearingVerticalOrSeat: true);
+                    sink.SpawnStructuralBond(backRafters[joistCount - 1], rightGable, TimberJoineryKind.GroovedChannel, wallLogDiam, ToWorld(+halfX, gy, +halfGableZ), isLoadBearingVerticalOrSeat: true);
+                    pieceCount += 2;
+                }
+            }
+
             // 0.24 x 0.045 x 2.20 m tekil RoofSheathing cati kaplama tahtalari (on & arka egim, iki mertege simetrik)
             int roofRows = System.Math.Max(2, (int)MathF.Floor(rafterLen / (CanonicalPlankWidthM + 0.004f)));
             Quaternion frontRoofPlankRot = LocalRot(Quaternion.CreateFromAxisAngle(Vector3.UnitX, -roofPitchRad));
@@ -683,9 +1081,18 @@ namespace Stratocraft.WorldGen.Generators
 
                     for (int bay = 0; bay < bayCountX; bay++)
                     {
-                        float rLeftX = -halfX + bay * bayStepX;
-                        float rRightX = rLeftX + bayStepX;
-                        float rx = (rLeftX + rRightX) * 0.5f;
+                        float rLeftX = postXs[bay];
+                        float rRightX = postXs[bay + 1];
+                        float rx = 0.5f * (rLeftX + rRightX);
+                        if (bay == 0 && halfX > CanonicalPlankLengthM * 0.5f)
+                        {
+                            rx = -halfX - 0.12f + CanonicalPlankLengthM * 0.5f;
+                        }
+                        else if (bay == bayCountX - 1 && halfX > CanonicalPlankLengthM * 0.5f)
+                        {
+                            rx = +halfX + 0.12f - CanonicalPlankLengthM * 0.5f;
+                        }
+
                         int roofPlankIdx = sink.SpawnAnchoredBoxPiece(
                             RigidTimberPieceKind.RoofSheathing,
                             species,
@@ -699,50 +1106,134 @@ namespace Stratocraft.WorldGen.Generators
 
                         int rafLeft = side < 0 ? frontRafters[bay] : backRafters[bay];
                         int rafRight = side < 0 ? frontRafters[bay + 1] : backRafters[bay + 1];
+                        float bLeftX = System.Math.Clamp(rLeftX, rx - CanonicalPlankLengthM * 0.46f, rx + CanonicalPlankLengthM * 0.46f);
+                        float bRightX = System.Math.Clamp(rRightX, rx - CanonicalPlankLengthM * 0.46f, rx + CanonicalPlankLengthM * 0.46f);
                         sink.SpawnStructuralBond(
                             rafLeft, roofPlankIdx, TimberJoineryKind.IronNailed,
-                            0.12f, ToWorld(rLeftX, sy - 0.03f, sz), isLoadBearingVerticalOrSeat: true);
+                            0.12f, ToWorld(bLeftX, sy - 0.03f, sz), isLoadBearingVerticalOrSeat: true);
                         sink.SpawnStructuralBond(
                             rafRight, roofPlankIdx, TimberJoineryKind.IronNailed,
-                            0.12f, ToWorld(rRightX, sy - 0.03f, sz), isLoadBearingVerticalOrSeat: true);
+                            0.12f, ToWorld(bRightX, sy - 0.03f, sz), isLoadBearingVerticalOrSeat: true);
                     }
                 }
             }
 
-            // 6) Etkilesimli ic mekan mobilyalari & zanaat istasyonlari (Stage1TimberInteriorController)
-            float floorTopY = 0.22f + 0.09f + CanonicalPlankThicknessM;
-            int floorRef = primaryFloorPlankIdx >= 0 ? primaryFloorPlankIdx : frontPosts[0];
-
-            // On cephe menteseli ahsap kapi (HingedDoor)
-            sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
-                ToWorld(0f, floorTopY, -halfZ), site.YawDegrees, frontPosts[0]));
-
-            // Ic mekan mobilyalari: Yatak, Sandik, Masa/Bank, Duvar Mesalesi
-            sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                siteKey, islandId, TimberInteriorCraftKind.BedFrame,
-                ToWorld(-halfX + 1.05f, floorTopY, halfZ - 0.95f), site.YawDegrees, floorRef));
-
-            sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                siteKey, islandId, TimberInteriorCraftKind.StorageChest,
-                ToWorld(halfX - 0.95f, floorTopY, halfZ - 0.85f), site.YawDegrees + 180f, floorRef));
-
-            sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                siteKey, islandId, TimberInteriorCraftKind.TableAndBench,
-                ToWorld(0.15f, floorTopY, 0.25f), site.YawDegrees, floorRef));
-
-            sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                siteKey, islandId, TimberInteriorCraftKind.WallTorchSconce,
-                ToWorld(-halfX + 0.25f, floorTopY + 1.55f, 0f), site.YawDegrees + 90f, frontPosts[0]));
-
-            if (site.Archetype is UnifiedSettlementArchetype.CarpenterWorkshop
-                or UnifiedSettlementArchetype.BlacksmithForge
-                or UnifiedSettlementArchetype.VillageHouse
-                or UnifiedSettlementArchetype.VillageHouseLogForest)
+            // 6) Kapi, Camli Pencere ve Cok Odali Ic Mekan Mobilyalari (yalin kuyu/cesmelerde konulmaz)
+            if (!isWellOrFountain)
             {
-                sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
-                    siteKey, islandId, TimberInteriorCraftKind.MortarMixingTrough,
-                    ToWorld(halfX - 1.05f, floorTopY, -halfZ + 0.95f), site.YawDegrees, floorRef));
+                float floorTopY = 0.22f + 0.09f + CanonicalPlankThicknessM;
+                int floorRef = primaryFloorPlankIdx >= 0 ? primaryFloorPlankIdx : frontPosts[0];
+
+                if (!isOpenPavilion)
+                {
+                    // On dis giris kapisi + 2 ic oda kapisi (tam açıklik merkezinde, pivot iceride duzeltilir)
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
+                        ToWorld(0f, floorTopY, -halfZ), site.YawDegrees, frontPosts[2]));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
+                        ToWorld(-1.42f, floorTopY, partZ), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
+                        ToWorld(+1.78f, floorTopY, partZ), site.YawDegrees, floorRef));
+
+                    // Kursun camli pencereler (her aciklik merkezinde)
+                    for (int st = 0; st < stories; st++)
+                    {
+                        float winY = st * storyH + 1.13f;
+                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                            siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
+                            ToWorld(0f, winY, +halfZ), site.YawDegrees + 180f, backPosts[2]));
+                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                            siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
+                            ToWorld(-halfX, winY, 0f), site.YawDegrees - 90f, frontPosts[0]));
+                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                            siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
+                            ToWorld(+halfX, winY, 0f), site.YawDegrees + 90f, frontPosts[joistCount - 1]));
+                        if (st >= 1)
+                        {
+                            sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                                siteKey, islandId, TimberInteriorCraftKind.WindowShutter,
+                                ToWorld(0f, winY, -halfZ), site.YawDegrees, frontPosts[2]));
+                        }
+                    }
+
+                    // Oda 1 — On Salon & Mutfak (Z < partZ)
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.HearthPotAndDryingPole,
+                        ToWorld(-halfX + 0.95f, floorTopY, -halfZ + 0.95f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.FirewoodDryingRack,
+                        ToWorld(-halfX + 0.65f, floorTopY, -0.35f), site.YawDegrees + 90f, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.TableAndBench,
+                        ToWorld(-0.95f, floorTopY, -0.75f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.WovenRugAndHideMat,
+                        ToWorld(+0.10f, floorTopY, -0.85f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.WallTorchSconce,
+                        ToWorld(-halfX + 0.25f, floorTopY + 1.55f, -1.25f), site.YawDegrees + 90f, frontPosts[0]));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.WeaponRack,
+                        ToWorld(+0.15f, floorTopY + 1.30f, partZ - 0.16f), site.YawDegrees + 180f, floorRef));
+
+                    // Oda 2 — Arka Sol Yatak Odasi (X < partRoomRightX, Z > partZ)
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.BedFrame,
+                        ToWorld(-halfX + 1.15f, floorTopY, +halfZ - 0.90f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.WovenRugAndHideMat,
+                        ToWorld(-1.40f, floorTopY, +1.35f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.StorageChest,
+                        ToWorld(+0.10f, floorTopY, +halfZ - 0.65f), site.YawDegrees + 180f, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.OilTallowLamp,
+                        ToWorld(-0.35f, floorTopY, +halfZ - 0.65f), site.YawDegrees, floorRef));
+
+                    // Oda 3 — Arka Sag Tuvalet/Lavabo & Kiler (X > partRoomRightX, Z > partZ)
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.RootCellarTrapdoor,
+                        ToWorld(+halfX - 0.85f, floorTopY, +halfZ - 0.80f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.RainWaterBarrel,
+                        ToWorld(+halfX - 0.60f, floorTopY, +1.05f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.MortarMixingTrough,
+                        ToWorld(+1.25f, floorTopY, +halfZ - 0.72f), site.YawDegrees, floorRef));
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.PantryShelfAndJars,
+                        ToWorld(+1.05f, floorTopY, +1.10f), site.YawDegrees + 90f, floorRef));
+
+                    // 2+ katli evlerde ust kat kapisi + 2 ust oda mobilyalari
+                    if (stories >= 2)
+                    {
+                        float floor2TopY = storyH + 0.22f + 0.09f + CanonicalPlankThicknessM;
+                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                            siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
+                            ToWorld(upperPartX, floor2TopY, 0f), site.YawDegrees + 90f, frontPosts[2]));
+                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                            siteKey, islandId, TimberInteriorCraftKind.BedFrame,
+                            ToWorld(-halfX + 1.15f, floor2TopY, +halfZ - 0.90f), site.YawDegrees, floorRef));
+                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                            siteKey, islandId, TimberInteriorCraftKind.StorageChest,
+                            ToWorld(-halfX + 0.95f, floor2TopY, -halfZ + 0.85f), site.YawDegrees, floorRef));
+                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                            siteKey, islandId, TimberInteriorCraftKind.TableAndBench,
+                            ToWorld(+0.65f, floor2TopY, +halfZ - 1.05f), site.YawDegrees, floorRef));
+                        sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                            siteKey, islandId, TimberInteriorCraftKind.WallTorchSconce,
+                            ToWorld(-halfX + 0.25f, floor2TopY + 1.55f, 0f), site.YawDegrees + 90f, frontPosts[0]));
+                    }
+                }
+                else
+                {
+                    // MarketStall icin basit sandik tezgahi
+                    sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
+                        siteKey, islandId, TimberInteriorCraftKind.StorageChest,
+                        ToWorld(0f, floorTopY, 0.25f), site.YawDegrees, floorRef));
+                }
             }
 
             return pieceCount;

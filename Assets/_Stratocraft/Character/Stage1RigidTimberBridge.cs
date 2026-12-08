@@ -229,6 +229,7 @@ namespace Stratocraft.Character
         private int[] _pieceBakedChunkCz = new int[128];
         private byte[] _pieceIsInBakedChunk = new byte[128];
         private float[] _pieceSettleAccumSec = new float[128];
+        private float[] _pieceDynamicAgeSec = new float[128];
         private Vector3[] _pieceHalfExtents = new Vector3[128];
         private byte[] _pieceMaterialIds = new byte[128];
         private float[] _prevVerticalVel = new float[128];
@@ -244,6 +245,8 @@ namespace Stratocraft.Character
         private readonly Dictionary<(int cx, int cz), BakedTimberChunkVisual> _bakedChunks = new();
         private readonly HashSet<(int cx, int cz)> _dirtyBakedChunks = new();
         private readonly List<(int cx, int cz)> _dirtyBakedChunksScratch = new(64);
+        private int _lastTimberShadowCullCx = int.MinValue;
+        private int _lastTimberShadowCullCz = int.MinValue;
         private readonly HashSet<int> _dirtyIslandIds = new();
         private readonly List<int> _dirtyIslandIdsScratch = new(32);
         private readonly HashSet<int> _clearedIslandsScratch = new();
@@ -254,10 +257,12 @@ namespace Stratocraft.Character
         public TimberChunkSpatialIndex SpatialIndex { get; } = new();
         private int[] _spatialQueryIndicesScratch = new int[1024];
         private int[] _watchdogSpatialScratch = new int[1024];
+        private int[] _bakeChunkSpatialScratch = new int[2048];
         private int[] _spatialVisitStampScratch = new int[1024];
         private int _spatialVisitStampCounter;
 
         private int _pieceCount;
+        private int _wetPlasterCount;
         private int _bondCount;
         private uint _nextPieceId = 10000;
         private uint _nextBondId = 1;
@@ -412,6 +417,7 @@ namespace Stratocraft.Character
             Array.Resize(ref _pieceBakedChunkCz, newCap);
             Array.Resize(ref _pieceIsInBakedChunk, newCap);
             Array.Resize(ref _pieceSettleAccumSec, newCap);
+            Array.Resize(ref _pieceDynamicAgeSec, newCap);
             Array.Resize(ref _pieceHalfExtents, newCap);
             Array.Resize(ref _pieceMaterialIds, newCap);
             Array.Resize(ref _prevVerticalVel, newCap);
@@ -3809,22 +3815,12 @@ namespace Stratocraft.Character
                     in _pieces[pIdx], _soilSampler, compactionFactor: 0.94f, hasStoneCollar: true);
                 if (prof.EmbedDepthM < 0.35f)
                 {
-                    prof.PieceId = _pieces[pIdx].PieceId;
-                    prof.EmbedDepthM = embedDepth;
-                    prof.DirDepthPosX = embedDepth;
-                    prof.DirDepthNegX = embedDepth;
-                    prof.DirDepthPosZ = embedDepth;
-                    prof.DirDepthNegZ = embedDepth;
-                    prof.DirSoilMatPosX = MaterialIdCatalog.Cobblestone;
-                    prof.DirSoilMatNegX = MaterialIdCatalog.Cobblestone;
-                    prof.DirSoilMatPosZ = MaterialIdCatalog.Cobblestone;
-                    prof.DirSoilMatNegZ = MaterialIdCatalog.Cobblestone;
-                    prof.CompactionFactor = 0.94f;
-                    prof.HasStoneCollar = 1;
-                    SoilEmbedmentEvaluator.EvaluatePostStability(
-                        ref _pieces[pIdx], ref prof, topLoadKg: 0f, lateralForceWorldN: SysVec3.Zero,
-                        lateralHeightAboveGroundM: MathF.Max(1.0f, postLens[c] - embedDepth),
-                        topLoadEccentricityXZ: System.Numerics.Vector2.Zero, currentTick: _simTick);
+                    prof = SoilEmbedmentEvaluator.BuildUniformEmbeddedProfile(
+                        in _pieces[pIdx],
+                        embedDepth,
+                        MaterialIdCatalog.Cobblestone,
+                        compactionFactor: 0.94f,
+                        hasStoneCollar: true);
                 }
                 _soilProfiles[pIdx] = prof;
             }
@@ -4584,14 +4580,25 @@ namespace Stratocraft.Character
 
             Vector3 pPos = playerTransform.position;
             bool modified = false;
+            int candCount = SpatialIndex.IndexedPieceCount > 0
+                ? SpatialIndex.QueryAabbXZ(
+                    pPos.x - 4.5f,
+                    pPos.z - 4.5f,
+                    pPos.x + 4.5f,
+                    pPos.z + 4.5f,
+                    _spatialQueryIndicesScratch,
+                    _spatialVisitStampScratch,
+                    ref _spatialVisitStampCounter)
+                : _pieceCount;
 
             // 3 iterasyonlu siki OBB cozumu: oyuncu zorlasa bile duvar/sutun icinden gecemez!
             for (int iter = 0; iter < 3; iter++)
             {
                 bool anyThisIter = false;
-                for (int i = 0; i < _pieceCount; i++)
+                for (int q = 0; q < candCount; q++)
                 {
-                    if (_pieceRemoved[i] != 0) continue;
+                    int i = SpatialIndex.IndexedPieceCount > 0 ? _spatialQueryIndicesScratch[q] : q;
+                    if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0) continue;
                     Vector3 center = ToUnityVec3(_pieces[i].Position);
                     Vector3 half = _pieceHalfExtents[i];
 
@@ -5205,9 +5212,22 @@ namespace Stratocraft.Character
         /// </summary>
         public bool IsPointBlockedBySolidTimber(Vector3 worldPoint, float radiusM, float minPieceBottomY = -9999f)
         {
-            for (int i = 0; i < _pieceCount; i++)
+            bool useSpatial = SpatialIndex.IndexedPieceCount > 0;
+            int candCount = useSpatial
+                ? SpatialIndex.QueryAabbXZ(
+                    worldPoint.x - radiusM - 3.0f,
+                    worldPoint.z - radiusM - 3.0f,
+                    worldPoint.x + radiusM + 3.0f,
+                    worldPoint.z + radiusM + 3.0f,
+                    _spatialQueryIndicesScratch,
+                    _spatialVisitStampScratch,
+                    ref _spatialVisitStampCounter)
+                : _pieceCount;
+
+            for (int q = 0; q < candCount; q++)
             {
-                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                int i = useSpatial ? _spatialQueryIndicesScratch[q] : q;
+                if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
                 ref readonly RigidStructurePiece p = ref _pieces[i];
                 Vector3 pPos = ToUnityVec3(p.Position);
                 Quaternion pRot = ToUnityQuat(p.Rotation);
@@ -5297,6 +5317,27 @@ namespace Stratocraft.Character
             }
             _simTick++;
 
+            if (_bakedChunks.Count > 0 && PlayerTransformRef != null)
+            {
+                Vector3 pPosSh = PlayerTransformRef.position;
+                int shCx = Mathf.FloorToInt(pPosSh.x / 16f);
+                int shCz = Mathf.FloorToInt(pPosSh.z / 16f);
+                if (shCx != _lastTimberShadowCullCx || shCz != _lastTimberShadowCullCz)
+                {
+                    _lastTimberShadowCullCx = shCx;
+                    _lastTimberShadowCullCz = shCz;
+                    foreach (var kv in _bakedChunks)
+                    {
+                        var r = kv.Value.Renderer;
+                        if (r == null) continue;
+                        var mode = (Mathf.Abs(kv.Key.cx - shCx) <= 2 && Mathf.Abs(kv.Key.cz - shCz) <= 2)
+                            ? UnityEngine.Rendering.ShadowCastingMode.On
+                            : UnityEngine.Rendering.ShadowCastingMode.Off;
+                        if (r.shadowCastingMode != mode) r.shadowCastingMode = mode;
+                    }
+                }
+            }
+
             if (_pendingFastening.Active)
             {
                 StepPendingFastening(dt, worldChunks);
@@ -5367,7 +5408,7 @@ namespace Stratocraft.Character
                     if (PlayerTransformRef != null)
                     {
                         Vector3 pPos = PlayerTransformRef.position;
-                        const float watchdogRadiusM = 96.0f;
+                        const float watchdogRadiusM = 32.0f;
                         qMinX = pPos.x - watchdogRadiusM;
                         qMinZ = pPos.z - watchdogRadiusM;
                         qMaxX = pPos.x + watchdogRadiusM;
@@ -5405,6 +5446,8 @@ namespace Stratocraft.Character
                 {
                     int i = wdCandCount >= 0 ? _watchdogSpatialScratch[q] : q;
                     if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                    (int pcx, int pcz) = ComputeBakedChunkCoord(_pieces[i].Position);
+                    if (!worldChunks.ContainsKey((pcx, pcz))) continue;
                     if (_pieces[i].Kind != RigidTimberPieceKind.Post)
                     {
                         if ((_pieces[i].Flags & 2) != 0)
@@ -5449,14 +5492,19 @@ namespace Stratocraft.Character
 
             if (!_hasDynamicPieces)
             {
-                FlushDirtyStaticTimberChunks();
+                FlushDirtyStaticTimberChunks(maxChunksBudget: 1);
                 return; // 0.00 ms uyku durumu!
             }
 
             _soilSampler.WorldChunks = worldChunks;
+            bool needPrevVelScan = false;
             for (int i = 0; i < _pieceCount; i++)
             {
-                _prevVerticalVel[i] = _pieces[i].LinearVelocity.Y;
+                if (_pieceRemoved[i] == 0 && _pieces[i].State == RigidTimberState.DynamicActive)
+                {
+                    _prevVerticalVel[i] = _pieces[i].LinearVelocity.Y;
+                    if (_pieces[i].LinearVelocity.LengthSquared() > 9.0f) needPrevVelScan = true;
+                }
             }
 
             float clampedDt = Mathf.Clamp(dt, 0.001f, 0.033f);
@@ -5466,28 +5514,32 @@ namespace Stratocraft.Character
                 _soilSampler,
                 clampedDt,
                 _simTick,
-                RigidTimberPhysicsTraceRecorder.Shared);
+                RigidTimberPhysicsTraceRecorder.Shared,
+                SpatialIndex);
 
             // Yukaridan dusen parcalarin kinetik carpma hasari + alttaki parcalara zincirleme enerji aktarimi + 2'ye kirilma!
             // Donma korumasi: kare basina maks 4 bolunme ve toplam aktif parca tavani (MaxActivePiecesCap)
             Span<int> fracturedScratch = stackalloc int[8];
             int countBeforeSplit = _pieceCount;
             int splitsThisFrame = 0;
-            for (int i = 0; i < countBeforeSplit && splitsThisFrame < 4; i++)
+            if (needPrevVelScan)
             {
-                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.DynamicActive) continue;
-                float prevVy = _prevVerticalVel[i];
-                float curVy = _pieces[i].LinearVelocity.Y;
-                float impactDecel = MathF.Max(0f, (-prevVy) - MathF.Max(0f, -curVy));
-                if (impactDecel >= TimberImpactFractureSystem.MinDamagingImpactSpeedMps)
+                for (int i = 0; i < countBeforeSplit && splitsThisFrame < 4; i++)
                 {
-                    int fracCount = TimberImpactFractureSystem.EvaluateImpactAndCascadeEnergy(
-                        i, impactDecel, _pieces.AsSpan(0, countBeforeSplit), fracturedScratch);
-                    for (int f = 0; f < fracCount && splitsThisFrame < 4; f++)
+                    if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.DynamicActive) continue;
+                    float prevVy = _prevVerticalVel[i];
+                    float curVy = _pieces[i].LinearVelocity.Y;
+                    float impactDecel = MathF.Max(0f, (-prevVy) - MathF.Max(0f, -curVy));
+                    if (impactDecel >= TimberImpactFractureSystem.MinDamagingImpactSpeedMps)
                     {
-                        if (TrySplitFracturedPieceInHalf(fracturedScratch[f]))
+                        int fracCount = TimberImpactFractureSystem.EvaluateImpactAndCascadeEnergy(
+                            i, impactDecel, _pieces.AsSpan(0, countBeforeSplit), fracturedScratch);
+                        for (int f = 0; f < fracCount && splitsThisFrame < 4; f++)
                         {
-                            splitsThisFrame++;
+                            if (TrySplitFracturedPieceInHalf(fracturedScratch[f]))
+                            {
+                                splitsThisFrame++;
+                            }
                         }
                     }
                 }
@@ -5501,11 +5553,14 @@ namespace Stratocraft.Character
                 RigidTimberState st = _pieces[i].State;
                 if (st == RigidTimberState.DynamicActive)
                 {
-                    if (_pieces[i].LinearVelocity.LengthSquared() < 0.0025f &&
-                        _pieces[i].AngularVelocity.LengthSquared() < 0.0025f)
+                    _pieceDynamicAgeSec[i] += clampedDt;
+                    bool microJitterSettled =
+                        (_pieces[i].LinearVelocity.LengthSquared() < 0.0025f && _pieces[i].AngularVelocity.LengthSquared() < 0.0025f) ||
+                        (_pieceDynamicAgeSec[i] >= 5.0f && _pieces[i].LinearVelocity.LengthSquared() < 0.12f);
+                    if (microJitterSettled)
                     {
                         _pieceSettleAccumSec[i] += clampedDt;
-                        if (_pieceSettleAccumSec[i] >= 0.45f)
+                        if (_pieceSettleAccumSec[i] >= 0.45f || _pieceDynamicAgeSec[i] >= 5.0f)
                         {
                             _pieces[i].State = RigidTimberState.RestingUnfastened;
                             _pieces[i].InvMass = 0f;
@@ -5513,6 +5568,7 @@ namespace Stratocraft.Character
                             _pieces[i].AngularVelocity = SysVec3.Zero;
                             _pieces[i].IslandId = 0;
                             _pieceSettleAccumSec[i] = 0f;
+                            _pieceDynamicAgeSec[i] = 0f;
                             SyncPieceVisualLifecycle(i);
                             anyDemotedToBaked = true;
                             continue;
@@ -5541,12 +5597,14 @@ namespace Stratocraft.Character
                     _pieces[i].AngularVelocity = SysVec3.Zero;
                     _pieces[i].IslandId = 0;
                     _pieceSettleAccumSec[i] = 0f;
+                    _pieceDynamicAgeSec[i] = 0f;
                     SyncPieceVisualLifecycle(i);
                     anyDemotedToBaked = true;
                 }
                 else if (_pieceVisuals[i] != null && !ShouldPieceUseIndividualDynamicVisual(i))
                 {
                     _pieceSettleAccumSec[i] = 0f;
+                    _pieceDynamicAgeSec[i] = 0f;
                     SyncPieceVisualLifecycle(i);
                     anyDemotedToBaked = true;
                 }
@@ -5563,7 +5621,7 @@ namespace Stratocraft.Character
                 RigidTimberPhysicsTraceRecorder.Shared.FlushToJsonl(System.IO.Path.Combine(Application.dataPath, "..", "Logs"));
             }
 
-            FlushDirtyStaticTimberChunks();
+            FlushDirtyStaticTimberChunks(maxChunksBudget: 1);
         }
 
         private void ReevaluateStaticEquilibrium(Dictionary<(int cx, int cz), uint[]>? worldChunks)
@@ -6206,6 +6264,7 @@ namespace Stratocraft.Character
                     if (cur >= (byte)WallPlasterStage.ClayStrawPlasterWet) continue;
                     _wallPlasterStage[i] = (byte)WallPlasterStage.ClayStrawPlasterWet;
                     _wallPlasterCure01[i] = 0f;
+                    _wetPlasterCount++;
                     RebuildPieceMeshVisual(i);
                     affectedCount++;
                 }
@@ -6228,7 +6287,9 @@ namespace Stratocraft.Character
 
         public int StepWallPlasterCuring(float dt, bool hasLitFireplace)
         {
+            if (_wetPlasterCount <= 0) return 0;
             int curedCount = 0;
+            int remainingWet = 0;
             for (int i = 0; i < _pieceCount; i++)
             {
                 if (_pieceRemoved[i] != 0 || _wallPlasterStage[i] != (byte)WallPlasterStage.ClayStrawPlasterWet) continue;
@@ -6241,7 +6302,12 @@ namespace Stratocraft.Character
                     RebuildPieceMeshVisual(i);
                     curedCount++;
                 }
+                else
+                {
+                    remainingWet++;
+                }
             }
+            _wetPlasterCount = remainingWet;
             return curedCount;
         }
 
@@ -9052,13 +9118,13 @@ namespace Stratocraft.Character
             }
         }
 
-        public void FlushDirtyStaticTimberChunks(Material? sharedVoxelMat = null)
+        public void FlushDirtyStaticTimberChunks(Material? sharedVoxelMat = null, int maxChunksBudget = int.MaxValue)
         {
             if (sharedVoxelMat != null)
             {
                 _lastSharedVoxelMat = sharedVoxelMat;
             }
-            if (_dirtyBakedChunks.Count == 0) return;
+            if (_dirtyBakedChunks.Count == 0 || maxChunksBudget <= 0) return;
 
             Material? useMat = sharedVoxelMat != null ? sharedVoxelMat : _lastSharedVoxelMat;
             _dirtyBakedChunksScratch.Clear();
@@ -9068,10 +9134,17 @@ namespace Stratocraft.Character
             }
             _dirtyBakedChunks.Clear();
 
+            int processed = 0;
             for (int k = 0; k < _dirtyBakedChunksScratch.Count; k++)
             {
                 (int cx, int cz) key = _dirtyBakedChunksScratch[k];
+                if (processed >= maxChunksBudget)
+                {
+                    _dirtyBakedChunks.Add(key);
+                    continue;
+                }
                 RebuildSingleBakedTimberChunk(key.cx, key.cz, useMat);
+                processed++;
             }
         }
 
@@ -9081,9 +9154,25 @@ namespace Stratocraft.Character
             int bakedPiecesInChunk = 0;
             Vector3 chunkOrigin = new Vector3(cx * 16f, 0f, cz * 16f);
 
-            for (int i = 0; i < _pieceCount; i++)
+            int spatialCandCount = -1;
+            if (SpatialIndex.IndexedPieceCount > 0)
             {
-                if (_pieceRemoved[i] != 0) continue;
+                spatialCandCount = SpatialIndex.QueryAabbXZ(
+                    cx * 16f - 0.5f,
+                    cz * 16f - 0.5f,
+                    (cx + 1) * 16f + 0.5f,
+                    (cz + 1) * 16f + 0.5f,
+                    _bakeChunkSpatialScratch,
+                    _spatialVisitStampScratch,
+                    ref _spatialVisitStampCounter);
+            }
+            bool useSpatial = spatialCandCount >= 0 && spatialCandCount < _bakeChunkSpatialScratch.Length;
+            int bakeLoopLimit = useSpatial ? spatialCandCount : _pieceCount;
+
+            for (int k = 0; k < bakeLoopLimit; k++)
+            {
+                int i = useSpatial ? _bakeChunkSpatialScratch[k] : k;
+                if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0) continue;
                 if (ShouldPieceUseIndividualDynamicVisual(i)) continue;
                 (int pcx, int pcz) = ComputeBakedChunkCoord(_pieces[i].Position);
                 if (pcx != cx || pcz != cz) continue;
@@ -9159,18 +9248,45 @@ namespace Stratocraft.Character
             bucket.SharedMesh = sharedMesh;
             bucket.BakedPieceCount = bakedPiecesInChunk;
 
+            bool hasPlayer = PlayerTransformRef != null;
+            int pCx = 0, pCz = 0;
+            if (hasPlayer)
+            {
+                Vector3 pPos = PlayerTransformRef!.position;
+                pCx = Mathf.FloorToInt(pPos.x / 16f);
+                pCz = Mathf.FloorToInt(pPos.z / 16f);
+            }
             if (bucket.Filter != null)
             {
                 bucket.Filter.sharedMesh = sharedMesh;
             }
-            if (bucket.Renderer != null && useMat != null && bucket.Renderer.sharedMaterial != useMat)
+            if (bucket.Renderer != null)
             {
-                bucket.Renderer.sharedMaterial = useMat;
+                if (useMat != null && bucket.Renderer.sharedMaterial != useMat)
+                {
+                    bucket.Renderer.sharedMaterial = useMat;
+                }
+                var targetShadow = (!hasPlayer || (Mathf.Abs(cx - pCx) <= 2 && Mathf.Abs(cz - pCz) <= 2))
+                    ? UnityEngine.Rendering.ShadowCastingMode.On
+                    : UnityEngine.Rendering.ShadowCastingMode.Off;
+                if (bucket.Renderer.shadowCastingMode != targetShadow)
+                {
+                    bucket.Renderer.shadowCastingMode = targetShadow;
+                }
             }
             if (bucket.Collider != null)
             {
-                bucket.Collider.sharedMesh = null;
-                bucket.Collider.sharedMesh = sharedMesh;
+                bool nearPlayer = !hasPlayer || (Mathf.Abs(cx - pCx) <= 1 && Mathf.Abs(cz - pCz) <= 1);
+                if (nearPlayer)
+                {
+                    bucket.Collider.sharedMesh = null;
+                    bucket.Collider.sharedMesh = sharedMesh;
+                    bucket.Collider.enabled = true;
+                }
+                else
+                {
+                    bucket.Collider.enabled = false;
+                }
             }
         }
 

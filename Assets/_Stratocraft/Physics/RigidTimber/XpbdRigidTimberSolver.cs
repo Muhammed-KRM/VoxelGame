@@ -37,11 +37,14 @@ namespace Stratocraft.Physics.RigidTimber
         private Vector3[] _dynAabbMin = new Vector3[256];
         private Vector3[] _dynAabbMax = new Vector3[256];
         private byte[] _dynIsBox = new byte[256];
-        private byte[] _dynHadPieceSupport = new byte[256];
+        private float[] _dynMaxSupportNormalY = new float[256];
         private int[] _dynToDynCandCounts = new int[256];
         private int[] _dynToDynCandFlat = new int[256 * MaxDynCandsPerPiece];
         private int[] _dynToStatCandCounts = new int[256];
         private int[] _dynToStatCandFlat = new int[256 * MaxStatCandsPerPiece];
+        private int[] _statCandScratch = new int[1024];
+        private int[] _statVisitStampScratch = new int[256];
+        private int _statVisitStampCounter;
         private ActiveBondTriplet[] _activeBondTriplets = new ActiveBondTriplet[256];
         private uint[] _pieceIdHashKeys = new uint[1024];
         private int[] _pieceIdHashVals = new int[1024];
@@ -57,6 +60,21 @@ namespace Stratocraft.Physics.RigidTimber
             float deltaTimeSec,
             long currentTick,
             IRigidPhysicsTraceSink? traceSink = null)
+        {
+            return StepActiveDynamics(pieces, bonds, soilSampler, deltaTimeSec, currentTick, traceSink, spatialIndex: null);
+        }
+
+        /// <summary>
+        /// Dinamik parca -> statik parca genis-faz taramasini O(N) yerine opsiyonel TimberChunkSpatialIndex uzerinden O(1) kovalarla calistirir.
+        /// </summary>
+        public int StepActiveDynamics(
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            IVoxelSoilSampler soilSampler,
+            float deltaTimeSec,
+            long currentTick,
+            IRigidPhysicsTraceSink? traceSink,
+            TimberChunkSpatialIndex? spatialIndex)
         {
             int n = pieces.Length;
             if (n == 0 || deltaTimeSec <= 1e-6f)
@@ -95,9 +113,19 @@ namespace Stratocraft.Physics.RigidTimber
             Vector3[] prevPos = _prevPosScratch;
             Quaternion[] prevRot = _prevRotScratch;
 
+            bool anyActiveHasIsland = false;
+            for (int a = 0; a < activeCount; a++)
+            {
+                if (pieces[_activeDynIndices[a]].IslandId > 0)
+                {
+                    anyActiveHasIsland = true;
+                    break;
+                }
+            }
+
             // O(N) tek geciste PieceId -> pieceIndex kusak-damgali acik adresleme tablosu + aktif bag ucluleri (0 B GC!)
             int activeBondCount = 0;
-            if (bonds.Length > 0)
+            if (bonds.Length > 0 && anyActiveHasIsland)
             {
                 int reqHashCap = Math.Max(64, n * 2);
                 int hashCap = _pieceIdHashKeys.Length;
@@ -172,7 +200,7 @@ namespace Stratocraft.Physics.RigidTimber
                     int idx = _activeDynIndices[a];
                     bool isBox = UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[idx]);
                     _dynIsBox[a] = isBox ? (byte)1 : (byte)0;
-                    _dynHadPieceSupport[a] = 0;
+                    _dynMaxSupportNormalY[a] = 0f;
                     _dynToDynCandCounts[a] = 0;
                     _dynToStatCandCounts[a] = 0;
                     ComputeTightPieceWorldAabb(in pieces[idx], isBox, motionPad, out Vector3 bMin, out Vector3 bMax);
@@ -208,44 +236,29 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                 }
 
-                for (int j = 0; j < n; j++)
+                if (spatialIndex != null)
                 {
-                    if (pieces[j].State == RigidTimberState.DynamicActive) continue;
-                    Vector3 p = pieces[j].Position;
-                    if (p.Y < -5000f) continue;
-
-                    float rLoose = MathF.Max(
-                        pieces[j].LengthM * 0.5f + pieces[j].DiameterM * 0.5f,
-                        pieces[j].HalfExtents.X + pieces[j].HalfExtents.Y + pieces[j].HalfExtents.Z);
-                    if (p.X + rLoose < uMin.X || p.X - rLoose > uMax.X ||
-                        p.Y + rLoose < uMin.Y || p.Y - rLoose > uMax.Y ||
-                        p.Z + rLoose < uMin.Z || p.Z - rLoose > uMax.Z)
+                    if (_statVisitStampScratch.Length < n)
                     {
-                        continue;
+                        _statVisitStampScratch = new int[Math.Max(n, _statVisitStampScratch.Length * 2)];
                     }
-
-                    bool sIsBox = UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[j]);
-                    ComputeTightPieceWorldAabb(in pieces[j], sIsBox, 0.02f, out Vector3 sMin, out Vector3 sMax);
-                    if (sMax.X < uMin.X || sMin.X > uMax.X ||
-                        sMax.Y < uMin.Y || sMin.Y > uMax.Y ||
-                        sMax.Z < uMin.Z || sMin.Z > uMax.Z)
+                    int statCandCount = spatialIndex.QueryAabbXZ(
+                        uMin.X - 2.5f, uMin.Z - 2.5f, uMax.X + 2.5f, uMax.Z + 2.5f,
+                        _statCandScratch,
+                        _statVisitStampScratch,
+                        ref _statVisitStampCounter);
+                    for (int c = 0; c < statCandCount; c++)
                     {
-                        continue;
+                        int j = _statCandScratch[c];
+                        if ((uint)j >= (uint)n) continue;
+                        TryAppendStaticCandidate(pieces, bonds, activeBondCount, activeCount, j, uMin, uMax);
                     }
-
-                    for (int a = 0; a < activeCount; a++)
+                }
+                else
+                {
+                    for (int j = 0; j < n; j++)
                     {
-                        if (_dynToStatCandCounts[a] >= MaxStatCandsPerPiece) continue;
-                        Vector3 aMin = _dynAabbMin[a];
-                        Vector3 aMax = _dynAabbMax[a];
-                        if (aMax.X < sMin.X || aMin.X > sMax.X ||
-                            aMax.Y < sMin.Y || aMin.Y > sMax.Y ||
-                            aMax.Z < sMin.Z || aMin.Z > sMax.Z)
-                        {
-                            continue;
-                        }
-                        if (HasActiveBondInTriplets(bonds, activeBondCount, _activeDynIndices[a], j)) continue;
-                        _dynToStatCandFlat[a * MaxStatCandsPerPiece + _dynToStatCandCounts[a]++] = j;
+                        TryAppendStaticCandidate(pieces, bonds, activeBondCount, activeCount, j, uMin, uMax);
                     }
                 }
             }
@@ -285,12 +298,12 @@ namespace Stratocraft.Physics.RigidTimber
                     SolveCornerBond4(ref pieces[tr.IdxA], ref pieces[tr.IdxB], ref bond, h);
                 }
 
-                // 2b) Evrensel Parca-Parca Carpismasi (siki AABB on-filtreli adaylar, son substep dahil her 3 substep'te 1, 0 B GC)
+                // 2b) Evrensel Parca-Parca Carpismasi (siki AABB on-filtreli adaylar, son substep dahil her 2 substep'te 1, 0 B GC)
                 if (activeCount <= 128)
                 {
-                    for (int a = 0; a < activeCount; a++) _dynHadPieceSupport[a] = 0;
-                    if (activeCount <= 8 || ((substeps - 1 - step) % 3) == 0)
+                    if (activeCount <= 8 || ((substeps - 1 - step) & 1) == 0)
                     {
+                        for (int a = 0; a < activeCount; a++) _dynMaxSupportNormalY[a] = 0f;
                         SolvePieceToPieceContactsActive(pieces, activeCount, prevPos, prevRot);
                     }
                 }
@@ -303,23 +316,25 @@ namespace Stratocraft.Physics.RigidTimber
                     if (p.State != RigidTimberState.DynamicActive || p.InvMass <= 0f) continue;
 
                     bool hadGroundHit = SolveGroundContactsForCylinder(ref p, soilSampler, h);
-                    bool hadSupportHit = hadGroundHit || (_dynHadPieceSupport[a] != 0);
+                    float pieceSupportNY = (activeCount <= 128) ? _dynMaxSupportNormalY[a] : 0f;
+                    bool hadFlatSupport = hadGroundHit || pieceSupportNY >= 0.92f;
+                    bool hadSlopeSupport = !hadFlatSupport && pieceSupportNY > 0.30f;
 
                     Vector3 linV = (p.Position - prevPos[i]) * invH;
                     Quaternion deltaQ = p.Rotation * Quaternion.Conjugate(prevRot[i]);
                     float sign = deltaQ.W < 0f ? -1f : 1f;
                     Vector3 angV = new Vector3(deltaQ.X, deltaQ.Y, deltaQ.Z) * (2.0f * sign * invH);
 
-                    // Zemin veya alt parca temasinda sifir mikro-ziplama (e = 0) + eksenel yuvarlanma & yatay surtunme direnci
-                    if (hadSupportHit)
+                    // Zemin veya yatay alt parca temasinda sifir mikro-ziplama (e = 0) + eksenel yuvarlanma & yatay surtunme direnci
+                    if (hadFlatSupport)
                     {
                         if (linV.Y > 0.0f) linV.Y = 0.0f;
                         bool isBoxPanel = p.HalfExtents.X > p.DiameterM * 0.65f || p.HalfExtents.Z > p.DiameterM * 0.65f;
                         if (isBoxPanel)
                         {
-                            if (MathF.Abs(linV.Y) < 0.45f) linV.Y = 0.0f;
-                            if (linV.LengthSquared() < 0.64f) linV *= 0.72f;
-                            angV *= (angV.LengthSquared() < 1.44f) ? 0.68f : 0.88f;
+                            if (MathF.Abs(linV.Y) < 0.55f) linV.Y = 0.0f;
+                            if (linV.LengthSquared() < 1.44f) linV *= 0.58f;
+                            angV *= (angV.LengthSquared() < 2.25f) ? 0.56f : 0.82f;
                         }
                         else
                         {
@@ -333,6 +348,11 @@ namespace Stratocraft.Physics.RigidTimber
                                 angV *= 0.84f;
                             }
                         }
+                    }
+                    else if (hadSlopeSupport)
+                    {
+                        // Egimli yuzey (orn. 30 deg mertek): kaymayi dondurma, yalnizca asiri spin'i yumusat
+                        angV *= 0.96f;
                     }
 
                     // Firlama / Baumgarte hiz tavani (gomulu sutunun uzaya firlamasini kesin engeller)
@@ -374,7 +394,7 @@ namespace Stratocraft.Physics.RigidTimber
                 float wMag = p.AngularVelocity.Length();
                 float bottomClearance = MathF.Min(p.HalfExtents.Y, p.DiameterM * 0.55f);
                 if (bottomClearance < 0.05f) bottomClearance = p.DiameterM * 0.55f;
-                bool touchingGround = (activeCount <= 128 && _dynHadPieceSupport[a] != 0)
+                bool touchingGround = (activeCount <= 128 && _dynMaxSupportNormalY[a] >= 0.92f)
                                       || (soilSampler.TrySampleGroundSurfaceY(p.Position.X, p.Position.Z, p.Position.Y + 1.0f, out float gy, out _)
                                           && (p.Position.Y - bottomClearance <= gy + 0.45f));
 
@@ -415,6 +435,55 @@ namespace Stratocraft.Physics.RigidTimber
             }
 
             return stillActive;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void TryAppendStaticCandidate(
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            int activeBondCount,
+            int activeCount,
+            int j,
+            Vector3 uMin,
+            Vector3 uMax)
+        {
+            if (pieces[j].State == RigidTimberState.DynamicActive) return;
+            Vector3 p = pieces[j].Position;
+            if (p.Y < -5000f) return;
+
+            float rLoose = MathF.Max(
+                pieces[j].LengthM * 0.5f + pieces[j].DiameterM * 0.5f,
+                pieces[j].HalfExtents.X + pieces[j].HalfExtents.Y + pieces[j].HalfExtents.Z);
+            if (p.X + rLoose < uMin.X || p.X - rLoose > uMax.X ||
+                p.Y + rLoose < uMin.Y || p.Y - rLoose > uMax.Y ||
+                p.Z + rLoose < uMin.Z || p.Z - rLoose > uMax.Z)
+            {
+                return;
+            }
+
+            bool sIsBox = UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[j]);
+            ComputeTightPieceWorldAabb(in pieces[j], sIsBox, 0.02f, out Vector3 sMin, out Vector3 sMax);
+            if (sMax.X < uMin.X || sMin.X > uMax.X ||
+                sMax.Y < uMin.Y || sMin.Y > uMax.Y ||
+                sMax.Z < uMin.Z || sMin.Z > uMax.Z)
+            {
+                return;
+            }
+
+            for (int a = 0; a < activeCount; a++)
+            {
+                if (_dynToStatCandCounts[a] >= MaxStatCandsPerPiece) continue;
+                Vector3 aMin = _dynAabbMin[a];
+                Vector3 aMax = _dynAabbMax[a];
+                if (aMax.X < sMin.X || aMin.X > sMax.X ||
+                    aMax.Y < sMin.Y || aMin.Y > sMax.Y ||
+                    aMax.Z < sMin.Z || aMin.Z > sMax.Z)
+                {
+                    continue;
+                }
+                if (HasActiveBondInTriplets(bonds, activeBondCount, _activeDynIndices[a], j)) continue;
+                _dynToStatCandFlat[a * MaxStatCandsPerPiece + _dynToStatCandCounts[a]++] = j;
+            }
         }
 
         private static void SolveCornerBond4(
@@ -525,7 +594,7 @@ namespace Stratocraft.Physics.RigidTimber
             _dynAabbMin = new Vector3[cap];
             _dynAabbMax = new Vector3[cap];
             _dynIsBox = new byte[cap];
-            _dynHadPieceSupport = new byte[cap];
+            _dynMaxSupportNormalY = new float[cap];
             _dynToDynCandCounts = new int[cap];
             _dynToDynCandFlat = new int[cap * MaxDynCandsPerPiece];
             _dynToStatCandCounts = new int[cap];
@@ -586,8 +655,8 @@ namespace Stratocraft.Physics.RigidTimber
                     bool bDynamic = pieces[j].State == RigidTimberState.DynamicActive && pieces[j].InvMass > 0f;
                     if (TryResolvePieceContactPair(pieces, i, j, aIsBox, _dynIsBox[b] != 0, bDynamic, prevPos, prevRot, out float nY))
                     {
-                        if (nY > 0.30f) _dynHadPieceSupport[a] = 1;
-                        else if (bDynamic && nY < -0.30f) _dynHadPieceSupport[b] = 1;
+                        if (nY > 0.30f && nY > _dynMaxSupportNormalY[a]) _dynMaxSupportNormalY[a] = nY;
+                        else if (bDynamic && -nY > 0.30f && -nY > _dynMaxSupportNormalY[b]) _dynMaxSupportNormalY[b] = -nY;
                         contactsForI++;
                     }
                 }
@@ -600,7 +669,7 @@ namespace Stratocraft.Physics.RigidTimber
                     bool bIsBox = UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[j]);
                     if (TryResolvePieceContactPair(pieces, i, j, aIsBox, bIsBox, bDynamic: false, prevPos, prevRot, out float nY))
                     {
-                        if (nY > 0.30f) _dynHadPieceSupport[a] = 1;
+                        if (nY > 0.30f && nY > _dynMaxSupportNormalY[a]) _dynMaxSupportNormalY[a] = nY;
                         contactsForI++;
                     }
                 }

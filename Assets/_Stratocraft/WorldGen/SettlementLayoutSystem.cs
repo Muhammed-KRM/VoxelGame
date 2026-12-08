@@ -623,7 +623,8 @@ namespace Stratocraft.WorldGen.Generators
         {
             public byte Initialized;
             public byte HasCoveringSettlement;
-            public byte NearStarterSkirt;
+            public byte HasSkirtSettlement;
+            public byte HasSkirtChecked;
             public byte InfiniteMode;
             public int Seed;
             public int ChunkX;
@@ -1083,15 +1084,21 @@ namespace Stratocraft.WorldGen.Generators
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryGetSettlementCoveringChunk(int chunkX, int chunkZ, out SettlementDescriptor settlement)
         {
-            return LookupChunkSettlementCached(chunkX, chunkZ, out settlement, out _);
+            if (LookupChunkSettlementCached(chunkX, chunkZ, includeSkirtLookup: false, out settlement, out _))
+            {
+                return true;
+            }
+            settlement = default;
+            return false;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool LookupChunkSettlementCached(
             int chunkX,
             int chunkZ,
+            bool includeSkirtLookup,
             out SettlementDescriptor settlement,
-            out bool nearStarterSkirt)
+            out bool hasSkirtSettlement)
         {
             int seed = StratocraftFloatingIslandWorldGen.ActiveWorldSeed;
             byte infFlag = StratocraftFloatingIslandWorldGen.InfiniteProceduralWorldMode ? (byte)1 : (byte)0;
@@ -1100,10 +1107,11 @@ namespace Stratocraft.WorldGen.Generators
                 _tsChunkSlot0.ChunkX == chunkX &&
                 _tsChunkSlot0.ChunkZ == chunkZ &&
                 _tsChunkSlot0.Seed == seed &&
-                _tsChunkSlot0.InfiniteMode == infFlag)
+                _tsChunkSlot0.InfiniteMode == infFlag &&
+                (!includeSkirtLookup || _tsChunkSlot0.HasCoveringSettlement != 0 || _tsChunkSlot0.HasSkirtChecked != 0))
             {
                 settlement = _tsChunkSlot0.Descriptor;
-                nearStarterSkirt = _tsChunkSlot0.NearStarterSkirt != 0;
+                hasSkirtSettlement = _tsChunkSlot0.HasSkirtSettlement != 0;
                 return _tsChunkSlot0.HasCoveringSettlement != 0;
             }
 
@@ -1111,14 +1119,15 @@ namespace Stratocraft.WorldGen.Generators
                 _tsChunkSlot1.ChunkX == chunkX &&
                 _tsChunkSlot1.ChunkZ == chunkZ &&
                 _tsChunkSlot1.Seed == seed &&
-                _tsChunkSlot1.InfiniteMode == infFlag)
+                _tsChunkSlot1.InfiniteMode == infFlag &&
+                (!includeSkirtLookup || _tsChunkSlot1.HasCoveringSettlement != 0 || _tsChunkSlot1.HasSkirtChecked != 0))
             {
                 settlement = _tsChunkSlot1.Descriptor;
-                nearStarterSkirt = _tsChunkSlot1.NearStarterSkirt != 0;
+                hasSkirtSettlement = _tsChunkSlot1.HasSkirtSettlement != 0;
                 return _tsChunkSlot1.HasCoveringSettlement != 0;
             }
 
-            return PopulateChunkSettlementCacheSlow(chunkX, chunkZ, seed, infFlag, out settlement, out nearStarterSkirt);
+            return PopulateChunkSettlementCacheSlow(chunkX, chunkZ, seed, infFlag, includeSkirtLookup, out settlement, out hasSkirtSettlement);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1127,17 +1136,29 @@ namespace Stratocraft.WorldGen.Generators
             int chunkZ,
             int seed,
             byte infFlag,
+            bool includeSkirtLookup,
             out SettlementDescriptor settlement,
-            out bool nearStarterSkirt)
+            out bool hasSkirtSettlement)
         {
             bool hasCovering = ComputeSettlementCoveringChunkUncached(chunkX, chunkZ, seed, out settlement);
-            nearStarterSkirt = !hasCovering && IsChunkNearAnyStarterSettlementSkirt(chunkX, chunkZ);
+            hasSkirtSettlement = false;
+            byte skirtChecked = 0;
+            if (!hasCovering && includeSkirtLookup)
+            {
+                skirtChecked = 1;
+                if (TryFindAdjacentSkirtSettlement(chunkX, chunkZ, seed, out SettlementDescriptor skirtSettlement))
+                {
+                    settlement = skirtSettlement;
+                    hasSkirtSettlement = true;
+                }
+            }
 
             var newSlot = new ChunkLookupCacheSlot
             {
                 Initialized = 1,
                 HasCoveringSettlement = hasCovering ? (byte)1 : (byte)0,
-                NearStarterSkirt = nearStarterSkirt ? (byte)1 : (byte)0,
+                HasSkirtSettlement = hasSkirtSettlement ? (byte)1 : (byte)0,
+                HasSkirtChecked = skirtChecked,
                 InfiniteMode = infFlag,
                 Seed = seed,
                 ChunkX = chunkX,
@@ -1159,30 +1180,24 @@ namespace Stratocraft.WorldGen.Generators
             return hasCovering;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool IsChunkNearAnyStarterSettlementSkirt(int chunkX, int chunkZ)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TryFindAdjacentSkirtSettlement(
+            int chunkX,
+            int chunkZ,
+            int seed,
+            out SettlementDescriptor skirtSettlement)
         {
-            // 12m etek gecisi yalnizca baslangic yerlesimlerinin sinirina 1 chunk komsu olan dilimlerde etkilidir:
-            if (chunkX >= StarterNorthCityCenterChunkX - StarterNorthCityRadiusChunks - 1 &&
-                chunkX <= StarterNorthCityCenterChunkX + StarterNorthCityRadiusChunks &&
-                chunkZ >= StarterNorthCityCenterChunkZ - StarterNorthCityRadiusChunks - 1 &&
-                chunkZ <= StarterNorthCityCenterChunkZ + StarterNorthCityRadiusChunks)
-            {
-                return true;
-            }
+            // Check 4 cardinal neighbors first, then 4 diagonals so every settlement edge gets a continuous C1 skirt.
+            if (ComputeSettlementCoveringChunkUncached(chunkX - 1, chunkZ, seed, out skirtSettlement)) return true;
+            if (ComputeSettlementCoveringChunkUncached(chunkX + 1, chunkZ, seed, out skirtSettlement)) return true;
+            if (ComputeSettlementCoveringChunkUncached(chunkX, chunkZ - 1, seed, out skirtSettlement)) return true;
+            if (ComputeSettlementCoveringChunkUncached(chunkX, chunkZ + 1, seed, out skirtSettlement)) return true;
+            if (ComputeSettlementCoveringChunkUncached(chunkX - 1, chunkZ - 1, seed, out skirtSettlement)) return true;
+            if (ComputeSettlementCoveringChunkUncached(chunkX + 1, chunkZ - 1, seed, out skirtSettlement)) return true;
+            if (ComputeSettlementCoveringChunkUncached(chunkX - 1, chunkZ + 1, seed, out skirtSettlement)) return true;
+            if (ComputeSettlementCoveringChunkUncached(chunkX + 1, chunkZ + 1, seed, out skirtSettlement)) return true;
 
-            if (Math.Abs(chunkX - StarterWestTownCenterChunkX) <= StarterWestTownRadiusChunks + 1 &&
-                Math.Abs(chunkZ - StarterWestTownCenterChunkZ) <= StarterWestTownRadiusChunks + 1)
-            {
-                return true;
-            }
-
-            if (Math.Abs(chunkX - StarterSouthVillageCenterChunkX) <= StarterSouthVillageRadiusChunks + 1 &&
-                Math.Abs(chunkZ - StarterSouthVillageCenterChunkZ) <= StarterSouthVillageRadiusChunks + 1)
-            {
-                return true;
-            }
-
+            skirtSettlement = default;
             return false;
         }
 
@@ -1893,68 +1908,103 @@ namespace Stratocraft.WorldGen.Generators
         // =====================================================================
         // 1) KOY (VILLAGE) — 5x5 chunk (80x80m): ~17 Bina (Meydan + Kuyu + 13 Farkli Boyut/Ekol Ev + Ahir + Degirmen + Atolye + 4 Tarla)
         // =====================================================================
+        private static float ComputeVillageRoadAxisOffset(uint seed, float alongMeters, int axisIndex)
+        {
+            float absAlong = MathF.Abs(alongMeters);
+            if (absAlong <= 4.0f) return 0f;
+            float ramp = Math.Clamp((absAlong - 4.0f) / 10.0f, 0f, 1f);
+            uint h = unchecked((seed ^ (uint)(axisIndex * 0x9E3779B9u + 17)) * 0x85EBCA6Bu);
+            h ^= h >> 13;
+            h *= 0xC2B2AE35u;
+            h ^= h >> 16;
+            float amp = 2.0f + ((h & 15u) / 15.0f) * 1.1f;
+            float phase = (((h >> 4) & 63u) / 63.0f) * (MathF.PI * 2.0f);
+            return ramp * amp * MathF.Sin(alongMeters * 0.095f + phase);
+        }
+
         private static void PopulateVillageChunkSites(
             in SettlementDescriptor s,
             int cx, int cz, int dx, int dz,
             Span<ProceduralModularSiteSpec> outSites,
             ref int count)
         {
-            // A) Ic 3x3 cekirdek (|dx| <= 1 && |dz| <= 1):
+            // A) Merkez (0, 0): koy kuyusu ve yuvarlak toplanma meydani
             if (dx == 0 && dz == 0)
             {
                 EmitPlot(in s, cx, cz, 8, 8, 2, ProceduralModularSiteKind.VillageWell, 0f, false, outSites, ref count);
+                return;
             }
-            else if (dx == 0 && dz == -1)
+
+            // Tarla chunk'larina bina koyma
+            if (IsFarmPlotChunk(in s, dx, dz))
             {
-                EmitPlot(in s, cx, cz, 3, 8, 2, ProceduralModularSiteKind.NordicTimberCabin, 270f, true, outSites, ref count);
-                EmitPlot(in s, cx, cz, 13, 8, 2, ProceduralModularSiteKind.NordicTimberCabin, 90f, true, outSites, ref count);
+                return;
             }
-            else if (dx == 0 && dz == 1)
+
+            // B) Seed-tabanli dogal organik yerlesim (her tarla-disi chunk'ta genis bahceli 1 bina, yoldan temiz mesafede)
+            ProceduralModularSiteKind kind;
+            if (dx == 1 && dz == -1) kind = ProceduralModularSiteKind.WindmillTower;
+            else if (dx == -1 && dz == 1) kind = ProceduralModularSiteKind.BarnStable;
+            else if (dx == -2 && dz == -1) kind = ProceduralModularSiteKind.BlacksmithForge;
+            else if (dx == 0 && dz == -2) kind = ProceduralModularSiteKind.CarpenterWorkshop;
+            else if (dx == 2 && dz == 0) kind = ProceduralModularSiteKind.WarehouseHall;
+            else kind = ProceduralModularSiteKind.NordicTimberCabin;
+
+            uint h = unchecked((s.DeterministicSeed ^ (uint)((dx + 7) * 73856093) ^ (uint)((dz + 13) * 19349663)) * 0x85EBCA6Bu);
+            h ^= h >> 13;
+            h *= 0xC2B2AE35u;
+            h ^= h >> 16;
+
+            int localCx = 8 + (int)(h % 5u) - 2;
+            int localCz = 8 + (int)((h >> 4) % 5u) - 2;
+
+            // Kivrimli koy yolunun uzerine bina binmesini kesin engelle: yoldan >= 5.6m guvenli kenara cek
+            float initRz = dz * 16 + localCz - 8;
+            float initRx = dx * 16 + localCx - 8;
+            if (dx == 0)
             {
-                EmitPlot(in s, cx, cz, 3, 8, 2, ProceduralModularSiteKind.NordicTimberCabin, 270f, true, outSites, ref count);
+                float nsRoadX = ComputeVillageRoadAxisOffset(s.DeterministicSeed, initRz, 0);
+                int side = nsRoadX > 0.4f ? -1 : (nsRoadX < -0.4f ? 1 : (((h >> 8) & 1u) == 0u ? -1 : 1));
+                localCx = Math.Clamp((int)MathF.Round(8f + nsRoadX + side * 6.0f), 3, 13);
             }
-            else if (dx == -1 && dz == 0)
+            if (dz == 0)
             {
-                EmitPlot(in s, cx, cz, 8, 13, 2, ProceduralModularSiteKind.NordicTimberCabin, 0f, true, outSites, ref count);
+                float ewRoadZ = ComputeVillageRoadAxisOffset(s.DeterministicSeed, initRx, 1);
+                int side = ewRoadZ > 0.4f ? -1 : (ewRoadZ < -0.4f ? 1 : (((h >> 9) & 1u) == 0u ? -1 : 1));
+                localCz = Math.Clamp((int)MathF.Round(8f + ewRoadZ + side * 6.0f), 3, 13);
             }
-            else if (dx == 1 && dz == 0)
+
+            // On kapiyi (-Z yerel ekseni) dogrudan en yakin kivrimli yola veya kuyu meydanina dondur (+-7 deg dogal aci)
+            float houseRx = dx * 16 + localCx - 8;
+            float houseRz = dz * 16 + localCz - 8;
+            float nsX = ComputeVillageRoadAxisOffset(s.DeterministicSeed, houseRz, 0);
+            float ewZ = ComputeVillageRoadAxisOffset(s.DeterministicSeed, houseRx, 1);
+            float dToNS = MathF.Abs(houseRx - nsX);
+            float dToEW = MathF.Abs(houseRz - ewZ);
+            float dToCenter = MathF.Sqrt(houseRx * houseRx + houseRz * houseRz);
+
+            float targetRx, targetRz;
+            if (dToCenter < 20.0f && MathF.Min(dToNS, dToEW) > 7.5f)
             {
-                EmitPlot(in s, cx, cz, 8, 3, 2, ProceduralModularSiteKind.NordicTimberCabin, 180f, true, outSites, ref count);
+                targetRx = 0f;
+                targetRz = 0f;
             }
-            else if (dx == 1 && dz == -1)
+            else if (dToNS <= dToEW)
             {
-                EmitPlot(in s, cx, cz, 8, 8, 3, ProceduralModularSiteKind.WindmillTower, 90f, true, outSites, ref count);
+                targetRx = nsX;
+                targetRz = houseRz;
             }
-            else if (dx == -1 && dz == 1)
+            else
             {
-                EmitPlot(in s, cx, cz, 8, 8, 3, ProceduralModularSiteKind.BarnStable, 0f, true, outSites, ref count);
+                targetRx = houseRx;
+                targetRz = ewZ;
             }
-            // B) Dis 5x5 Koy Halkasi (|dx| == 2 || |dz| == 2): +9 bina -> toplam 17 koy yapisi!
-            // Not: localCx/Cz in [5..11] secilerek 6x4, 6x6 ve 8x6m genis koy evlerinin chunk siniri icinde kalmasi saglanir.
-            else if (dx == 0 && dz == -2)
-            {
-                EmitPlot(in s, cx, cz, 5, 5, 3, ProceduralModularSiteKind.CarpenterWorkshop, 270f, true, outSites, ref count);
-                EmitPlot(in s, cx, cz, 11, 11, 3, ProceduralModularSiteKind.WarehouseHall, 90f, true, outSites, ref count);
-            }
-            else if (dx == 0 && dz == 2)
-            {
-                EmitPlot(in s, cx, cz, 5, 5, 3, ProceduralModularSiteKind.CarpenterWorkshop, 270f, true, outSites, ref count);
-                EmitPlot(in s, cx, cz, 11, 11, 3, ProceduralModularSiteKind.WarehouseHall, 90f, true, outSites, ref count);
-            }
-            else if (dx == -2 && dz == 0)
-            {
-                EmitPlot(in s, cx, cz, 5, 11, 3, ProceduralModularSiteKind.CarpenterWorkshop, 0f, true, outSites, ref count);
-                EmitPlot(in s, cx, cz, 11, 5, 3, ProceduralModularSiteKind.WarehouseHall, 180f, true, outSites, ref count);
-            }
-            else if (dx == 2 && dz == 0)
-            {
-                EmitPlot(in s, cx, cz, 5, 11, 3, ProceduralModularSiteKind.CarpenterWorkshop, 0f, true, outSites, ref count);
-                EmitPlot(in s, cx, cz, 11, 5, 3, ProceduralModularSiteKind.WarehouseHall, 180f, true, outSites, ref count);
-            }
-            else if (dx == -2 && dz == -1)
-            {
-                EmitPlot(in s, cx, cz, 8, 8, 3, ProceduralModularSiteKind.BlacksmithForge, 90f, true, outSites, ref count);
-            }
+
+            float yawDeg = MathF.Atan2(-(targetRx - houseRx), -(targetRz - houseRz)) * (180.0f / MathF.PI);
+            float organicJitterDeg = (int)((h >> 12) % 15u) - 7;
+            yawDeg = ((yawDeg + organicJitterDeg) % 360f + 360f) % 360f;
+
+            EmitPlot(in s, cx, cz, (byte)localCx, (byte)localCz, 4, kind, yawDeg, true, outSites, ref count);
         }
 
         // =====================================================================
@@ -2646,6 +2696,43 @@ namespace Stratocraft.WorldGen.Generators
             return TryGetSettlementCoveringChunk(FloorDiv(wx, 16), FloorDiv(wz, 16), out _);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ComputeSettlementInclusiveWorldBounds(
+            in SettlementDescriptor s,
+            out int minWx,
+            out int maxWx,
+            out int minWz,
+            out int maxWz)
+        {
+            minWx = (s.CenterChunkX - s.FootprintRadiusChunks) * 16;
+            minWz = (s.CenterChunkZ - s.FootprintRadiusChunks) * 16;
+
+            bool isAsymmetricStarterNorthCity =
+                s.Tier == SettlementTier.City &&
+                s.CenterChunkX == StarterNorthCityCenterChunkX &&
+                s.CenterChunkZ == StarterNorthCityCenterChunkZ &&
+                s.FootprintRadiusChunks == StarterNorthCityRadiusChunks;
+
+            int maxOffset = isAsymmetricStarterNorthCity
+                ? s.FootprintRadiusChunks
+                : s.FootprintRadiusChunks + 1;
+
+            maxWx = (s.CenterChunkX + maxOffset) * 16 - 1;
+            maxWz = (s.CenterChunkZ + maxOffset) * 16 - 1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float ComputeInteriorTerraceTopY(
+            in SettlementDescriptor s,
+            int wx,
+            int wz,
+            float naturalY)
+        {
+            float targetY = ComputeTerrainTargetHeight(in s, wx, wz, naturalY);
+            float minDryY = StratocraftFloatingIslandWorldGen.SeaLevelY + 5.0f;
+            return MathF.Max(minDryY, Math.Clamp(targetY, s.AnchorBaseY - 2.0f, s.AnchorBaseY + 2.0f));
+        }
+
         /// <summary>
         /// Fix 3: Voksel ve okyanus sivi damgalamasindan ONCE calisarak 48x48 Kuzey Metropolu, 11x11 Bati Kasabasi,
         /// 5x5 Guney Koyu ve uzak yerlesimlerin tum ayak izini SeaLevelY + 5 (>= 95m) uzerine yumusakca teraslar,
@@ -2669,11 +2756,9 @@ namespace Stratocraft.WorldGen.Generators
             int cz = FloorDiv(wz, 16);
 
             // 1) Dogrudan yerlesim ayak izi icindeyse: >= SeaLevelY + 5 (95m) teras + temiz yasanabilir biyom
-            if (LookupChunkSettlementCached(cx, cz, out SettlementDescriptor s, out bool nearStarterSkirt))
+            if (LookupChunkSettlementCached(cx, cz, includeSkirtLookup: true, out SettlementDescriptor s, out bool hasSkirtSettlement))
             {
-                float targetY = ComputeTerrainTargetHeight(in s, wx, wz, topH);
-                float minDryY = StratocraftFloatingIslandWorldGen.SeaLevelY + 5.0f;
-                topH = MathF.Max(minDryY, Math.Clamp(targetY, s.AnchorBaseY - 2.0f, s.AnchorBaseY + 2.0f));
+                topH = ComputeInteriorTerraceTopY(in s, wx, wz, topH);
 
                 if (biomeId is 3 or 4 or 5 or 8 or 10 or 11)
                 {
@@ -2682,60 +2767,51 @@ namespace Stratocraft.WorldGen.Generators
                 return true;
             }
 
-            if (!nearStarterSkirt)
+            if (!hasSkirtSettlement)
             {
                 return false;
             }
 
-            // 2) 3 Baslangic Yerlesimi (Kuzey Metropol, Bati Kasaba, Guney Koy) etrafinda 12m yumusak etek gecisi (ucurum/su duvarini onler)
-            const float skirtMeters = 12.0f;
-            if (TryBlendStarterSettlementSkirt(worldX, worldZ, StarterNorthCityCenterChunkX, StarterNorthCityCenterChunkZ, StarterNorthCityRadiusChunks, isSymmetricRadius: false, skirtMeters, ref topH))
-            {
-                return true;
-            }
-            if (TryBlendStarterSettlementSkirt(worldX, worldZ, StarterWestTownCenterChunkX, StarterWestTownCenterChunkZ, StarterWestTownRadiusChunks, isSymmetricRadius: true, skirtMeters, ref topH))
-            {
-                return true;
-            }
-            if (TryBlendStarterSettlementSkirt(worldX, worldZ, StarterSouthVillageCenterChunkX, StarterSouthVillageCenterChunkZ, StarterSouthVillageRadiusChunks, isSymmetricRadius: true, skirtMeters, ref topH))
-            {
-                return true;
-            }
-
-            return false;
+            // 2) Tum yerlesimlerin (Starter + prosedurel koy/kasaba/sehirler) dis siniri etrafinda 15.5m kesintisiz C1 etek harmanlama (hendek/ucurum olmaz)
+            const float skirtMeters = 15.5f;
+            return TryBlendSettlementSkirt(in s, worldX, worldZ, skirtMeters, ref topH, ref biomeId);
         }
 
-        private static bool TryBlendStarterSettlementSkirt(
+        private static bool TryBlendSettlementSkirt(
+            in SettlementDescriptor s,
             float worldX,
             float worldZ,
-            int centerCx,
-            int centerCz,
-            int radiusChunks,
-            bool isSymmetricRadius,
             float skirtMeters,
-            ref float topH)
+            ref float topH,
+            ref int biomeId)
         {
-            float minX = (centerCx - radiusChunks) * 16.0f;
-            float maxX = (centerCx + radiusChunks + (isSymmetricRadius ? 1 : 0)) * 16.0f;
-            float minZ = (centerCz - radiusChunks) * 16.0f;
-            float maxZ = (centerCz + radiusChunks + (isSymmetricRadius ? 1 : 0)) * 16.0f;
+            ComputeSettlementInclusiveWorldBounds(in s, out int minWx, out int maxWx, out int minWz, out int maxWz);
 
-            float dxOut = worldX < minX ? (minX - worldX) : (worldX > maxX ? (worldX - maxX) : 0f);
-            float dzOut = worldZ < minZ ? (minZ - worldZ) : (worldZ > maxZ ? (worldZ - maxZ) : 0f);
-            if (dxOut > skirtMeters || dzOut > skirtMeters) return false;
-
-            float edgeDist = MathF.Sqrt(dxOut * dxOut + dzOut * dzOut);
-            if (edgeDist <= 0.001f || edgeDist >= skirtMeters) return false;
-
-            if (!TryGetSettlementCoveringChunk(centerCx, centerCz, out SettlementDescriptor s))
+            float dxOut = worldX < minWx ? (minWx - worldX) : (worldX > maxWx ? (worldX - maxWx) : 0f);
+            float dzOut = worldZ < minWz ? (minWz - worldZ) : (worldZ > maxWz ? (worldZ - maxWz) : 0f);
+            if (dxOut >= skirtMeters || dzOut >= skirtMeters)
             {
                 return false;
             }
 
-            float t = edgeDist / skirtMeters;
+            float edgeDist = MathF.Sqrt(dxOut * dxOut + dzOut * dzOut);
+            if (edgeDist >= skirtMeters)
+            {
+                return false;
+            }
+
+            int clampedWx = Math.Clamp((int)MathF.Floor(worldX), minWx, maxWx);
+            int clampedWz = Math.Clamp((int)MathF.Floor(worldZ), minWz, maxWz);
+            float terraceEdgeY = ComputeInteriorTerraceTopY(in s, clampedWx, clampedWz, topH);
+
+            float t = Math.Clamp(edgeDist / skirtMeters, 0f, 1f);
             float smooth = t * t * (3.0f - 2.0f * t);
-            float terraceEdgeY = MathF.Max(StratocraftFloatingIslandWorldGen.SeaLevelY + 5.0f, s.AnchorBaseY);
             topH = terraceEdgeY + (topH - terraceEdgeY) * smooth;
+
+            if (edgeDist <= 4.0f && biomeId is 3 or 4 or 5 or 8 or 10 or 11)
+            {
+                biomeId = s.BiomeId is 3 or 4 or 5 or 8 or 10 or 11 ? 0 : s.BiomeId;
+            }
             return true;
         }
 
@@ -2852,32 +2928,43 @@ namespace Stratocraft.WorldGen.Generators
             switch (s.Tier)
             {
                 case SettlementTier.Village:
-                    // Merkez koy meydani (12x12m tas doseme + bordur)
-                    if (dx == 0 && dz == 0 && lx >= 2 && lx <= 13 && lz >= 2 && lz <= 13)
+                {
+                    // Dogal organik koy meydani (kuyu cevresi yuvarlak toprak/cakil) + 4 kivrimli toprak patika (izgara beton YOK!)
+                    float rx = dx * 16 + lx - 8;
+                    float rz = dz * 16 + lz - 8;
+                    float distSq = rx * rx + rz * rz;
+                    uint colHash = unchecked(((uint)(dx * 16 + lx + 1024) * 73856093u) ^ ((uint)(dz * 16 + lz + 1024) * 19349663u) ^ s.DeterministicSeed);
+
+                    float angle = MathF.Atan2(rz, rx);
+                    float plazaR = 5.4f + 0.55f * MathF.Sin(angle * 3.0f + (s.DeterministicSeed & 7u));
+                    if (distSq <= plazaR * plazaR)
                     {
-                        surfaceMat = (lx == 2 || lx == 13 || lz == 2 || lz == 13)
-                            ? MaterialIdCatalog.StoneBrick
-                            : MaterialIdCatalog.Cobblestone;
+                        if (distSq <= 2.4f * 2.4f)
+                        {
+                            surfaceMat = MaterialIdCatalog.Cobblestone;
+                        }
+                        else
+                        {
+                            surfaceMat = (colHash & 3u) == 0u ? MaterialIdCatalog.Gravel : MaterialIdCatalog.Dirt;
+                        }
                         return true;
                     }
-                    // N-S ve E-W kesintisiz 4m koy yollari (testere disi olmadan!)
-                    if (dx == 0 && lx >= 6 && lx <= 9)
+
+                    float nsRoadX = ComputeVillageRoadAxisOffset(s.DeterministicSeed, rz, 0);
+                    float ewRoadZ = ComputeVillageRoadAxisOffset(s.DeterministicSeed, rx, 1);
+                    float halfW = 1.65f + 0.22f * MathF.Sin((rx + rz) * 0.35f);
+                    float dNS = MathF.Abs(rx - nsRoadX);
+                    float dEW = MathF.Abs(rz - ewRoadZ);
+                    float minD = MathF.Min(dNS, dEW);
+                    if (minD <= halfW)
                     {
-                        surfaceMat = (lx == 6 || lx == 9) ? MaterialIdCatalog.Gravel : MaterialIdCatalog.Cobblestone;
-                        return true;
-                    }
-                    if (dz == 0 && lz >= 6 && lz <= 9)
-                    {
-                        surfaceMat = (lz == 6 || lz == 9) ? MaterialIdCatalog.Gravel : MaterialIdCatalog.Cobblestone;
-                        return true;
-                    }
-                    // 5x5 koy ic halka ve kapi onu baglanti yollari (3m genis)
-                    if (adx <= 1 && adz <= 1 && (lx <= 1 || lx >= 14 || lz <= 1 || lz >= 14))
-                    {
-                        surfaceMat = MaterialIdCatalog.Cobblestone;
+                        surfaceMat = (minD > halfW - 0.40f && (colHash & 1u) == 0u) || (colHash & 7u) == 0u
+                            ? MaterialIdCatalog.Gravel
+                            : MaterialIdCatalog.Dirt;
                         return true;
                     }
                     return false;
+                }
 
                 case SettlementTier.Town:
                     // Merkez kasaba meydani (14x14m kesme tas & Arnavut kaldirimi)
@@ -3058,7 +3145,8 @@ namespace Stratocraft.WorldGen.Generators
                 }
             }
 
-            // 1) Yollar, Kaldirimlar ve Meydanlar (FullMasonryCube ile testere dissiz keskin tas doseme!)
+            // 1) Yollar, Kaldirimlar ve Meydanlar (Koylerde shapeId=0 dogal sifir-basamakli toprak patika; Kasaba/Sehirde tas bulvar)
+            byte roadShapeId = s.Tier == SettlementTier.Village ? (byte)0 : ArchitecturalShapeCatalog.FullMasonryCube;
             for (int lz = 0; lz < 16; lz++)
             {
                 int wz = chunkZ * 16 + lz;
@@ -3073,7 +3161,40 @@ namespace Stratocraft.WorldGen.Generators
                     int baseY = ResolveSettlementColumnSurfaceY(in s, wx, wz);
                     StampLeveledSurfaceColumn(
                         voxels, lx, baseY, lz, roadMat, s.BiomeId, clearHeight: 10,
-                        shapeId: ArchitecturalShapeCatalog.FullMasonryCube);
+                        shapeId: roadShapeId);
+                }
+            }
+
+            // 1B) Koy evlerinin on kapisindan ana koy yoluna kisa dogal toprak bahce patikasi (shapeId=0)
+            if (s.Tier == SettlementTier.Village)
+            {
+                for (int i = 0; i < siteCount; i++)
+                {
+                    ref readonly ProceduralModularSiteSpec st = ref sites[i];
+                    if (st.Kind == ProceduralModularSiteKind.VillageWell) continue;
+                    float yawRad = st.YawDegrees * (MathF.PI / 180.0f);
+                    float fDirX = -MathF.Sin(yawRad);
+                    float fDirZ = -MathF.Cos(yawRad);
+                    for (float stepD = 3.0f; stepD <= 8.5f; stepD += 0.65f)
+                    {
+                        float pLx = st.LocalCenterX + fDirX * stepD;
+                        float pLz = st.LocalCenterZ + fDirZ * stepD;
+                        int cx0 = (int)MathF.Floor(pLx);
+                        int cz0 = (int)MathF.Floor(pLz);
+                        for (int oz = -1; oz <= 0; oz++)
+                        {
+                            for (int ox = -1; ox <= 0; ox++)
+                            {
+                                int tlx = cx0 + ox;
+                                int tlz = cz0 + oz;
+                                if ((uint)tlx >= 16u || (uint)tlz >= 16u) continue;
+                                int twx = chunkX * 16 + tlx;
+                                int twz = chunkZ * 16 + tlz;
+                                int ty = ResolveSettlementColumnSurfaceY(in s, twx, twz);
+                                StampLeveledSurfaceColumn(voxels, tlx, ty, tlz, MaterialIdCatalog.Dirt, s.BiomeId, clearHeight: 8, shapeId: 0);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -3134,11 +3255,14 @@ namespace Stratocraft.WorldGen.Generators
                     bool isBorder = lx == 2 || lx == 13 || lz == 2 || lz == 13;
                     bool isWaterTrench = !isBorder && lx == 8;
 
+                    byte farmShapeId = s.Tier == SettlementTier.Village ? (byte)0 : ArchitecturalShapeCatalog.FullMasonryCube;
                     if (isBorder)
                     {
                         StampLeveledSurfaceColumn(
-                            voxels, lx, centerBaseY, lz, MaterialIdCatalog.Cobblestone, s.BiomeId, clearHeight: 6,
-                            shapeId: ArchitecturalShapeCatalog.FullMasonryCube);
+                            voxels, lx, centerBaseY, lz,
+                            s.Tier == SettlementTier.Village ? MaterialIdCatalog.Gravel : MaterialIdCatalog.Cobblestone,
+                            s.BiomeId, clearHeight: 6,
+                            shapeId: farmShapeId);
                     }
                     else if (isWaterTrench)
                     {
@@ -3165,7 +3289,7 @@ namespace Stratocraft.WorldGen.Generators
                         // Koyu, nemli surulmus karik topragi (ustune StampFarmPlotMicroFence 3B altin bugday/sebze diker!)
                         StampLeveledSurfaceColumn(
                             voxels, lx, centerBaseY, lz, MaterialIdCatalog.Dirt, s.BiomeId, clearHeight: 6,
-                            shapeId: ArchitecturalShapeCatalog.FullMasonryCube);
+                            shapeId: farmShapeId);
                     }
                 }
             }
@@ -3187,8 +3311,13 @@ namespace Stratocraft.WorldGen.Generators
             }
 
             StratocraftFloatingIslandWorldGen.EnsureSolidFoundationUnder(voxels, lx, baseY, lz, biomeId);
-            voxels[(baseY << 8) | (lz << 4) | lx] = VoxelBitUtility.PackStandard(
+            uint packedTop = VoxelBitUtility.PackStandard(
                 surfaceMat, VoxelBitUtility.FullDensity, shapeId, 0, BlokKokenDurumu.DogalKutle, 0);
+            voxels[(baseY << 8) | (lz << 4) | lx] = packedTop;
+            if (shapeId == 0 && baseY >= 2)
+            {
+                voxels[((baseY - 1) << 8) | (lz << 4) | lx] = packedTop;
+            }
 
             int maxClearY = Math.Min(StratocraftFloatingIslandWorldGen.MaxEditableVoxelY - 2, baseY + clearHeight);
             for (int y = baseY + 1; y <= maxClearY; y++)

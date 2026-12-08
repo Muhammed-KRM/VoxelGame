@@ -235,7 +235,9 @@ namespace Stratocraft.Physics.Systems
             ChunkSkyOcclusionMap256? skyMap = null,
             ChunkSalinityBitset? salinityBitset = null,
             bool maintainOceanMacroBalance = false,
-            int seaLevelY = DefaultSeaLevelY)
+            int seaLevelY = DefaultSeaLevelY,
+            int knownMaxWaterY = -1,
+            bool knownHeatSourcePresent = true)
         {
             totalEvaporatedKg = 0.0f;
             fluidChanged = false;
@@ -262,22 +264,25 @@ namespace Stratocraft.Physics.Systems
             // Once sivi tamponunda herhangi bir Su hucresi ve en yuksek su Y kotunu bul;
             // 0 su varsa tum 40.960 voksel isi ve kolon taramasini %100 atla (~0.015 ms)!
             int totalSliceCells = limitY << 8;
-            int highestWaterY = -1;
+            int highestWaterY = knownMaxWaterY;
             bool chunkMayContainHeatSource = false;
-            for (int i = 0; i < totalSliceCells; i++)
+            if (highestWaterY < 0)
             {
-                ushort fl = fluids[i];
-                if ((fl & 0xFF) != 0)
+                for (int i = 0; i < totalSliceCells; i++)
                 {
-                    int fType = (fl >> 8) & 0x03;
-                    if (fType == (int)FluidType.Water)
+                    ushort fl = fluids[i];
+                    if ((fl & 0xFF) != 0)
                     {
-                        int wy = i >> 8;
-                        if (wy > highestWaterY) highestWaterY = wy;
-                    }
-                    else if (fType == (int)FluidType.Lava)
-                    {
-                        chunkMayContainHeatSource = true;
+                        int fType = (fl >> 8) & 0x03;
+                        if (fType == (int)FluidType.Water)
+                        {
+                            int wy = i >> 8;
+                            if (wy > highestWaterY) highestWaterY = wy;
+                        }
+                        else if (fType == (int)FluidType.Lava)
+                        {
+                            chunkMayContainHeatSource = true;
+                        }
                     }
                 }
             }
@@ -287,7 +292,7 @@ namespace Stratocraft.Physics.Systems
                 return 0.0f;
             }
 
-            if (!chunkMayContainHeatSource)
+            if (!chunkMayContainHeatSource && knownHeatSourcePresent)
             {
                 for (int i = 0; i < totalSliceCells; i++)
                 {
@@ -457,7 +462,9 @@ namespace Stratocraft.Physics.Systems
             ChunkSkyOcclusionMap256? skyMap = null,
             ChunkSalinityBitset? salinityBitset = null,
             bool maintainOceanMacroBalance = false,
-            int seaLevelY = DefaultSeaLevelY)
+            int seaLevelY = DefaultSeaLevelY,
+            int knownMaxWaterY = -1,
+            bool knownHeatSourcePresent = true)
         {
             return StepSurfaceWaterEvaporation(
                 cx, cz, voxels, fluids, maxY,
