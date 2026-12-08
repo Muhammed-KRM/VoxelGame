@@ -151,9 +151,9 @@ namespace Stratocraft.Character
         private const float HighSpeedFlightThresholdMps = 20.0f;
         private const float VelocityProjectionLeadSeconds = 1.5f;
         private const int MaxParallelMeshBatch = 24;
-        private const int MaxRuntimeParallelMeshPerFrame = 2;
+        private const int MaxRuntimeParallelMeshPerFrame = 1;
         private const int MaxBgDistantMeshBatch = 16;
-        private const int MaxBgDistantMeshIntegratePerFrame = 3;
+        private const int MaxBgDistantMeshIntegratePerFrame = 2;
         private const int MaxRuntimeUnloadsPerFrame = 8;
         private const double MaxMeshingBudgetMsPerFrame = 1.5;
         private const double MaxStreamIntegrateBudgetMsPerFrame = 1.5;
@@ -184,6 +184,7 @@ namespace Stratocraft.Character
         private readonly float[] _bgHorizonCornerScratch = new float[16384];
         private System.Threading.Tasks.Task? _pendingHorizonBuildTask;
         private volatile bool _hasReadyBgHorizonMesh;
+        private bool _hasPendingHorizonFluidUpload;
         private int _bgHorizonReqCx;
         private int _bgHorizonReqCz;
         private int _bgHorizonReqInner;
@@ -7127,16 +7128,22 @@ namespace Stratocraft.Character
             int chunkCount = _chunkMeshRenderers.Count;
             int activeRadius = ActiveChunkRadius;
             float nowUnscaled = Time.unscaledTime;
+            bool radiusChangedForFrustum = activeRadius != _lastFrustumActiveRadius;
             bool playerCrossedChunkOrRadius = pCx != _lastFrustumPlayerCx ||
                                               pCz != _lastFrustumPlayerCz ||
-                                              activeRadius != _lastFrustumActiveRadius;
+                                              radiusChangedForFrustum;
             bool cameraOrCountChanged = chunkCount != _lastFrustumChunkCount ||
                                         (camPos - _lastFrustumCamPos).sqrMagnitude >= 0.16f ||
                                         Quaternion.Angle(camRot, _lastFrustumCamRot) >= 1.0f;
+            float elapsedSinceScan = nowUnscaled - _lastFrustumScanTime;
+            bool highSpeedThrottleSkip = _cachedPlayerHorizSpeedMps > HighSpeedFlightThresholdMps &&
+                                         !radiusChangedForFrustum &&
+                                         elapsedSinceScan < 0.06f;
 
             if (!_forceFrustumRefreshNextFrame &&
-                !playerCrossedChunkOrRadius &&
-                (!cameraOrCountChanged || (nowUnscaled - _lastFrustumScanTime) < FrustumThrottleIntervalSeconds))
+                (highSpeedThrottleSkip ||
+                 (!playerCrossedChunkOrRadius &&
+                  (!cameraOrCountChanged || elapsedSinceScan < FrustumThrottleIntervalSeconds))))
             {
                 UpdateDistantHorizonShellsVisibility(pCx, pCz);
                 return;
@@ -7168,16 +7175,7 @@ namespace Stratocraft.Character
                 int cx = kv.Key.cx, cz = kv.Key.cz;
                 int chebDist = Mathf.Max(Mathf.Abs(cx - pCx), Mathf.Abs(cz - pCz));
                 bool inRange = chebDist <= ActiveChunkRadius;
-                bool inFrustum = inRange;
                 bool allowMeshForChunk = inRange;
-
-                if (inRange && chebDist > 2 && hasFrustum)
-                {
-                    Bounds chunkBounds = new Bounds(
-                        new Vector3(cx * 16f + 8f, 96f, cz * 16f + 8f),
-                        new Vector3(22f, 136f, 22f));
-                    inFrustum = GeometryUtility.TestPlanesAABB(_frustumPlanes, chunkBounds);
-                }
 
                 // Yuklu in-range 3B chunk'lari Unity'nin yerel C++ kamera-basina frustum elemesine birak:
                 // Game View arkasindaki chunk'lar zaten 0 draw call elenir; Scene View ve hizli donuslerde
@@ -7203,11 +7201,12 @@ namespace Stratocraft.Character
                     }
                 }
 
-                bool hasBuiltMesh = _chunkMeshFilters.TryGetValue(kv.Key, out MeshFilter? cmf) &&
+                bool hasBuiltMesh = inRange &&
+                                    _chunkMeshFilters.TryGetValue(kv.Key, out MeshFilter? cmf) &&
                                     cmf != null &&
                                     cmf.sharedMesh != null &&
                                     cmf.sharedMesh.vertexCount >= 3;
-                if ((inRange && hasBuiltMesh) || inFrustum)
+                if (hasBuiltMesh)
                 {
                     visCount++;
                 }
@@ -7217,10 +7216,19 @@ namespace Stratocraft.Character
                     ushort targetMask = ComputeVisibleSubChunkMask(cx, cz, pCx, pCz, playerPos);
                     bool hasSubEntry = _chunkSubMeshCache.TryGetValue(kv.Key, out var subEntry) && subEntry != null;
                     bool needsInitialBuild = !hasSubEntry || subEntry!.BuiltSubChunkMask == 0;
-                    bool needsMaskChange = hasSubEntry &&
-                                           subEntry!.BuiltSubChunkMask != 0 &&
-                                           inFrustum &&
-                                           subEntry.LastAppliedVisibleMask != targetMask;
+                    bool needsMaskChange = false;
+                    if (!needsInitialBuild && hasSubEntry && subEntry!.LastAppliedVisibleMask != targetMask)
+                    {
+                        bool inFrustum = true;
+                        if (chebDist > 2 && hasFrustum)
+                        {
+                            Bounds chunkBounds = new Bounds(
+                                new Vector3(cx * 16f + 8f, 96f, cz * 16f + 8f),
+                                new Vector3(22f, 136f, 22f));
+                            inFrustum = GeometryUtility.TestPlanesAABB(_frustumPlanes, chunkBounds);
+                        }
+                        needsMaskChange = inFrustum;
+                    }
                     if (needsInitialBuild || needsMaskChange)
                     {
                         _dirtyChunks.Add(kv.Key);
@@ -7408,18 +7416,10 @@ namespace Stratocraft.Character
             EnsureDistantHorizonShellsInitialized();
             if (_distantHorizonSolidMf == null) return;
 
-            // Arka planda uretimi tamamlanan ufuk halkasini Ana Thread'de sifir-GC ile (<0.35ms) GPU'ya yukle
-            if (_hasReadyBgHorizonMesh && (_pendingHorizonBuildTask == null || _pendingHorizonBuildTask.IsCompleted))
+            // Faz M1/M3: Kati ve sivi ufuk mesh yuklemelerini 2 ayri kareye bol + Burst MeshDataArray ile paketle (<1ms)
+            if (_hasPendingHorizonFluidUpload)
             {
-                _hasReadyBgHorizonMesh = false;
-                _pendingHorizonBuildTask = null;
-
-                (_distantHorizonSolidTris, _bgHorizonSolidTris) = (_bgHorizonSolidTris, _distantHorizonSolidTris);
-                (_distantHorizonFluidTris, _bgHorizonFluidTris) = (_bgHorizonFluidTris, _distantHorizonFluidTris);
-
-                _distantHorizonSolidMf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(
-                    _distantHorizonSolidTris, "Mesh_DistantHorizon_Solid", _distantHorizonSolidMf.sharedMesh);
-
+                _hasPendingHorizonFluidUpload = false;
                 if (_distantHorizonFluidMf != null)
                 {
                     if (_distantHorizonFluidTris.Count > 0)
@@ -7433,6 +7433,32 @@ namespace Stratocraft.Character
                         if (_distantHorizonFluidGo != null && _distantHorizonFluidGo.activeSelf) _distantHorizonFluidGo.SetActive(false);
                     }
                 }
+                return;
+            }
+
+            // Arka planda uretimi tamamlanan ufuk halkasini Ana Thread'de sifir-GC + Burst ile GPU'ya yukle
+            if (_hasReadyBgHorizonMesh && (_pendingHorizonBuildTask == null || _pendingHorizonBuildTask.IsCompleted))
+            {
+                _hasReadyBgHorizonMesh = false;
+                _pendingHorizonBuildTask = null;
+
+                (_distantHorizonSolidTris, _bgHorizonSolidTris) = (_bgHorizonSolidTris, _distantHorizonSolidTris);
+                (_distantHorizonFluidTris, _bgHorizonFluidTris) = (_bgHorizonFluidTris, _distantHorizonFluidTris);
+
+                if (Stage1GameSettings.EnableBurstAndAsyncBakeMesh && _distantHorizonSolidTris.Count > 0)
+                {
+                    var horizonPack = HybridSurfaceNetsAndShapeMesher.SchedulePackChunkMeshDataJob(_distantHorizonSolidTris);
+                    _distantHorizonSolidMf.sharedMesh = HybridSurfaceNetsAndShapeMesher.ApplyWritableMeshDataToMesh(
+                        ref horizonPack, "Mesh_DistantHorizon_Solid", _distantHorizonSolidMf.sharedMesh);
+                }
+                else
+                {
+                    _distantHorizonSolidMf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(
+                        _distantHorizonSolidTris, "Mesh_DistantHorizon_Solid", _distantHorizonSolidMf.sharedMesh);
+                }
+
+                _hasPendingHorizonFluidUpload = true;
+                return;
             }
 
             if (_pendingHorizonBuildTask != null && !_pendingHorizonBuildTask.IsCompleted)
@@ -7444,20 +7470,26 @@ namespace Stratocraft.Character
             float nowUnscaled = Time.unscaledTime;
             bool useViewCone = Stage1GameSettings.EnableViewConeChunkStreaming;
             float camYaw = PlayerCamera != null ? PlayerCamera.transform.eulerAngles.y : _cameraYaw;
+            float sinceLastHorizonBuild = nowUnscaled - _lastHorizonBuildTime;
+            bool isHighSpeedFlight = _cachedPlayerHorizSpeedMps > HighSpeedFlightThresholdMps;
 
-            bool movedChunks = Mathf.Abs(pCx - _lastHorizonPlayerCx) >= 3 || Mathf.Abs(pCz - _lastHorizonPlayerCz) >= 3;
+            int moveThresholdChunks = isHighSpeedFlight ? 6 : 3;
+            float moveMinCooldownSec = isHighSpeedFlight ? 1.25f : 0.40f;
+            bool movedChunks = sinceLastHorizonBuild >= moveMinCooldownSec &&
+                               (Mathf.Abs(pCx - _lastHorizonPlayerCx) >= moveThresholdChunks ||
+                                Mathf.Abs(pCz - _lastHorizonPlayerCz) >= moveThresholdChunks);
             bool radiusChanged = currentRadius != _lastHorizonRadius;
             bool needsInitial = _distantHorizonSolidMf.sharedMesh == null;
-            bool climateDirty = _worldHydrologyLedger.VisualClimateRevision != _lastHorizonClimateRevision &&
+            bool climateDirty = !isHighSpeedFlight &&
+                                _worldHydrologyLedger.VisualClimateRevision != _lastHorizonClimateRevision &&
                                 nowUnscaled >= _nextAllowedHorizonClimateRebuildTime;
-            float sinceLastHorizonBuild = nowUnscaled - _lastHorizonBuildTime;
-            bool viewConeMaskDirty = useViewCone
+            bool viewConeMaskDirty = !isHighSpeedFlight && (useViewCone
                 ? ((_horizonUnloadDirty && sinceLastHorizonBuild >= 0.35f) ||
                    (_horizonMeshedDeltaCount >= 16 && sinceLastHorizonBuild >= 0.75f) ||
                    (_horizonMeshedDeltaCount > 0 && sinceLastHorizonBuild >= 1.50f) ||
                    (Mathf.Abs(Mathf.DeltaAngle(camYaw, _lastHorizonCamYaw)) >= 30.0f && sinceLastHorizonBuild >= 0.50f))
                 : ((_horizonMeshedDeltaCount >= 24 && sinceLastHorizonBuild >= 2.00f) ||
-                   (_horizonMeshedDeltaCount > 0 && sinceLastHorizonBuild >= 3.50f));
+                   (_horizonMeshedDeltaCount > 0 && sinceLastHorizonBuild >= 3.50f)));
 
             if (!needsInitial && !movedChunks && !radiusChanged && !climateDirty && !viewConeMaskDirty)
             {
@@ -8065,7 +8097,7 @@ namespace Stratocraft.Character
                     : MaxParallelMeshBatch;
                 if (!forceImmediateAll && _meshRebuildStopwatch.Elapsed.TotalMilliseconds >= MaxMeshingBudgetMsPerFrame)
                 {
-                    maxParallelThisFrame = 1;
+                    maxParallelThisFrame = 0;
                 }
                 int parallelBatchCount = 0;
                 int bgDistantBatchCount = 0;
@@ -8108,27 +8140,33 @@ namespace Stratocraft.Character
                                        entry.DirtySubChunkMask == AllSubChunksMask ||
                                        (entry.DirtySubChunkMask == 0 && entry.LastAppliedVisibleMask == visibleMask));
 
-                    if (isFullPass && !forceImmediateAll)
+                    if (!forceImmediateAll && _initialStreamCompleted)
                     {
-                        // Faz M1: Uzaktaki (chebDist >= 3) chunklar VE 20 m/s uzeri hizli ucusta yeni uretilen
-                        // chebDist <= 2 chunklar Ana Thread'i bloklayan senkron Parallel.For yerine arka plan meshing kuyruguna gider!
-                        bool routeToBgMesh = chebDist >= 3 ||
-                                             (isHighSpeedFlight && chebDist <= 2 && entry.BuiltSubChunkMask == 0);
-                        if (_initialStreamCompleted && routeToBgMesh && canLaunchBgDistantThisFrame && bgDistantBatchCount < MaxBgDistantMeshBatch)
+                        // Faz M1/M3: dist >= 2 kirli voksel chunklari (yerlesim arazi oymalari dahil) VE 20 m/s uzeri
+                        // hizli ucusta yeni uretilen chunklar Ana Thread yerine arka plan meshing kuyruguna gider!
+                        bool routeToBgMesh = chebDist >= 2 ||
+                                             (isHighSpeedFlight && entry.BuiltSubChunkMask == 0);
+                        if (routeToBgMesh)
                         {
-                            _dirtyChunks.Remove(key);
-                            _dirtyFluidChunks.Remove(key);
-                            _inFlightDistantMeshKeys.Add(key);
-                            _bgDistantMeshKeys[bgDistantBatchCount] = key;
-                            _bgDistantMeshVisibleMasks[bgDistantBatchCount] = visibleMask;
-                            _bgDistantMeshDistantExteriorOnly[bgDistantBatchCount] = chebDist >= 3;
-                            bgDistantBatchCount++;
+                            if (canLaunchBgDistantThisFrame && bgDistantBatchCount < MaxBgDistantMeshBatch)
+                            {
+                                _dirtyChunks.Remove(key);
+                                _dirtyFluidChunks.Remove(key);
+                                _inFlightDistantMeshKeys.Add(key);
+                                _bgDistantMeshKeys[bgDistantBatchCount] = key;
+                                _bgDistantMeshVisibleMasks[bgDistantBatchCount] = visibleMask;
+                                _bgDistantMeshDistantExteriorOnly[bgDistantBatchCount] = chebDist >= 3;
+                                bgDistantBatchCount++;
+                            }
                             continue;
                         }
+                    }
 
-                        if (!routeToBgMesh &&
-                            parallelBatchCount < maxParallelThisFrame &&
-                            (chebDist <= 2 || (!_initialStreamCompleted && entry.BuiltSubChunkMask == 0)))
+                    if (isFullPass && !forceImmediateAll)
+                    {
+                        if (parallelBatchCount < maxParallelThisFrame &&
+                            partialProcessed == 0 &&
+                            (chebDist <= 1 || (!_initialStreamCompleted && entry.BuiltSubChunkMask == 0)))
                         {
                             _dirtyChunks.Remove(key);
                             _dirtyFluidChunks.Remove(key);
@@ -8142,17 +8180,11 @@ namespace Stratocraft.Character
                         continue;
                     }
 
-                    if (!forceImmediateAll && chebDist > 1 &&
-                        _meshRebuildStopwatch.Elapsed.TotalMilliseconds >= MaxMeshingBudgetMsPerFrame)
+                    if (!forceImmediateAll &&
+                        (partialProcessed >= 1 || parallelBatchCount >= 1 ||
+                         _meshRebuildStopwatch.Elapsed.TotalMilliseconds >= MaxMeshingBudgetMsPerFrame))
                     {
                         continue;
-                    }
-
-                    if (!forceImmediateAll &&
-                        (partialProcessed >= 1 || parallelBatchCount >= 1) &&
-                        _meshRebuildStopwatch.Elapsed.TotalMilliseconds >= MaxMeshingBudgetMsPerFrame)
-                    {
-                        break;
                     }
 
                     _dirtyChunks.Remove(key);
@@ -8164,9 +8196,9 @@ namespace Stratocraft.Character
                     if (HasAll8NeighborVoxels(key.cx, key.cz)) _meshedWithAll8Neighbors.Add(key);
                     if (chebDist <= 1) anyNearRebuilt = true;
                     partialProcessed++;
-                    if (!forceImmediateAll && (partialProcessed >= 2 || _meshRebuildStopwatch.Elapsed.TotalMilliseconds >= MaxMeshingBudgetMsPerFrame))
+                    if (!forceImmediateAll && (partialProcessed >= 1 || _meshRebuildStopwatch.Elapsed.TotalMilliseconds >= MaxMeshingBudgetMsPerFrame))
                     {
-                        break;
+                        continue;
                     }
                 }
 
