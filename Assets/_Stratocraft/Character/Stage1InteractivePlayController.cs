@@ -411,6 +411,8 @@ namespace Stratocraft.Character
         private readonly Stage1TimberPlacementPreviewController _timberPreviewCtrl = new();
         private readonly WorldTargetDualHandIkSequencer _dualHandIkSequencer = new();
         private readonly Stage1TimberBlueprintPlannerController _blueprintPlannerCtrl = new();
+        private readonly ArchitectSiteCameraController _architectSiteCamera = new();
+        private bool _wasBlueprintDrawingActive;
         private readonly UniversalWorldSurfaceResolver _worldSurfaceResolver = new();
         public IWorldSupportSurfaceQuery WorldSurfaceQuery => _worldSurfaceResolver;
         private bool _modRegistryAndSurfaceWired;
@@ -1985,6 +1987,10 @@ namespace Stratocraft.Character
             if (_rigidTimberBridge.ActivePieceCount == 0 && _rigidTimberBridge.HorizonLodEntryCount > 0)
             {
                 _rigidTimberBridge.RenderHorizonLodProxies(focusPos, SharedVoxelMaterial);
+            }
+            if (_architectSiteCamera.IsOverheadActive)
+            {
+                _architectSiteCamera.ApplyToCamera(activeCam, Time.deltaTime);
             }
             long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             // [B] tarif kitabi / yaratici katalog 3B onizlemeleri (kare basina en fazla 1 kucuk cizim)
@@ -4033,7 +4039,36 @@ namespace Stratocraft.Character
                 _miningCtrl,
                 _rigidTimberBridge,
                 _holsterCtrl,
-                _worldChunks);
+                _worldChunks,
+                _timberInteriorCtrl,
+                _architectSiteCamera);
+            bool nowBlueprintDrawing = _blueprintPlannerCtrl.IsDrawingModeActive && !menuOpen;
+            if (nowBlueprintDrawing != _wasBlueprintDrawingActive)
+            {
+                _wasBlueprintDrawingActive = nowBlueprintDrawing;
+                if (nowBlueprintDrawing)
+                {
+                    float startYaw = PlayerCamera != null ? PlayerCamera.transform.eulerAngles.y : transform.eulerAngles.y;
+                    _architectSiteCamera.Enter(transform.position, startYaw);
+                }
+                else
+                {
+                    _architectSiteCamera.Exit();
+                }
+            }
+            if (_architectSiteCamera.IsActive)
+            {
+                _architectSiteCamera.StepInput(
+                    transform.position,
+                    _holsterCtrl.IsCreativeMode,
+                    dt,
+                    _blueprintPlannerCtrl.IsPointerOverPlannerUi);
+                if (_architectSiteCamera.IsOverheadActive)
+                {
+                    moveInput = Vector2.zero;
+                    wantSprint = false;
+                }
+            }
             RecordMoveSubSpan(1, mt1, out long mt2);
 
             // Wave 3A/3B: Evrensel yuzey cozucusune guncel yapi parcalarini ve mobilya OBB'lerini 0 B GC ile bagla
@@ -5713,7 +5748,8 @@ namespace Stratocraft.Character
                     Cursor.visible = false;
                 }
             }
-            if (Input.GetKeyDown(Stage1GameSettings.KeyCameraToggle) || Input.GetKeyDown(KeyCode.F5))
+            if ((Input.GetKeyDown(Stage1GameSettings.KeyCameraToggle) || Input.GetKeyDown(KeyCode.F5)) &&
+                !_architectSiteCamera.IsActive)
             {
                 _isFirstPersonMode = !_isFirstPersonMode;
                 ApplyFirstPersonVisibility();
@@ -5722,6 +5758,7 @@ namespace Stratocraft.Character
             if (Input.GetMouseButtonDown(0) && !_holsterCtrl.IsBackpackOpen && !_escapeMenuCtrl.IsMenuOpen &&
                 !_holsterCtrl.InventoryUi.IsCreativeCatalogOpen &&
                 !_recipeBookUi.IsOpen && !_isBodyInspectMode && !crystalAltPaletteHeldNow &&
+                !_architectSiteCamera.IsOverheadActive &&
                 Cursor.lockState != CursorLockMode.Locked)
             {
                 Cursor.lockState = CursorLockMode.Locked; Cursor.visible = false;
@@ -12855,11 +12892,42 @@ namespace Stratocraft.Character
             houseYaw = Mathf.Atan2(fwd.x, fwd.z) * Mathf.Rad2Deg;
 
             padCenter = transform.position + fwd * 10.5f;
-            int padTopY = Mathf.Clamp(Mathf.FloorToInt(transform.position.y) - 1, 4, MaxEditableVoxelY - 12);
-            int minWx = Mathf.FloorToInt(padCenter.x) - 10;
-            int maxWx = Mathf.FloorToInt(padCenter.x) + 10;
-            int minWz = Mathf.FloorToInt(padCenter.z) - 10;
-            int maxWz = Mathf.FloorToInt(padCenter.z) + 10;
+            float sampledPadTerrainY = transform.position.y;
+            bool foundPadTerrain = false;
+            {
+                int pwx = Mathf.FloorToInt(padCenter.x);
+                int pwz = Mathf.FloorToInt(padCenter.z);
+                int pcx = pwx >> 4, pcz = pwz >> 4;
+                if (_worldChunks.TryGetValue((pcx, pcz), out uint[]? pvox) && pvox != null)
+                {
+                    int plx = pwx - (pcx << 4);
+                    int plz = pwz - (pcz << 4);
+                    int pcol = (plz << 4) | plx;
+                    int pMaxY = (pvox.Length >> 8) - 2;
+                    int pStartY = Mathf.Clamp(Mathf.RoundToInt(transform.position.y) + 12, 2, pMaxY);
+                    for (int py = pStartY; py >= 1; py--)
+                    {
+                        uint raw = pvox[(py << 8) | pcol];
+                        if (!Stage1PlayerMovementBridge.IsHardCollisionVoxelPure(raw)) continue;
+                        if (Stage1LogArchCartController.IsTreeOrVerticalObstacleVoxel(raw)) continue;
+                        uint above = (py + 1 < (pvox.Length >> 8)) ? pvox[((py + 1) << 8) | pcol] : 0u;
+                        sampledPadTerrainY = Stage1PlayerMovementBridge.GetVoxelWalkableTopYPure(raw, above, py);
+                        foundPadTerrain = true;
+                        break;
+                    }
+                }
+            }
+            int playerFootTopY = Mathf.FloorToInt(transform.position.y) - 1;
+            int terrainTopY = foundPadTerrain ? Mathf.FloorToInt(sampledPadTerrainY - 0.05f) : playerFootTopY;
+            // Ucusta zeminden cok yuksekteysek veya onumuzdeki yamaç ayagimizdan yuksekse gercek arazi yuksekligini baz al -> ev yamaca gomulmez!
+            int chosenTopY = (foundPadTerrain && (transform.position.y - sampledPadTerrainY > 2.2f || terrainTopY > playerFootTopY))
+                ? terrainTopY
+                : playerFootTopY;
+            int padTopY = Mathf.Clamp(chosenTopY, 4, MaxEditableVoxelY - 16);
+            int minWx = Mathf.FloorToInt(padCenter.x) - 11;
+            int maxWx = Mathf.FloorToInt(padCenter.x) + 11;
+            int minWz = Mathf.FloorToInt(padCenter.z) - 11;
+            int maxWz = Mathf.FloorToInt(padCenter.z) + 11;
 
             for (int wx = minWx; wx <= maxWx; wx++)
             {
@@ -12876,7 +12944,7 @@ namespace Stratocraft.Character
                         vox[(y << 8) | (lz << 4) | lx] = VoxelBitUtility.PackStandard(MaterialIdCatalog.Dirt, VoxelBitUtility.FullDensity, 0, 0, default, 0);
                     }
                     vox[(padTopY << 8) | (lz << 4) | lx] = VoxelBitUtility.PackStandard(MaterialIdCatalog.Grass, VoxelBitUtility.FullDensity, 0, 0, default, 0);
-                    int clearTop = Mathf.Min(MaxEditableVoxelY - 1, padTopY + 14);
+                    int clearTop = Mathf.Min(MaxEditableVoxelY - 1, padTopY + 16);
                     for (int y = padTopY + 1; y <= clearTop; y++)
                     {
                         vox[(y << 8) | (lz << 4) | lx] = 0u;
@@ -12905,7 +12973,7 @@ namespace Stratocraft.Character
                 }
             }
 
-            flatY = padTopY + 0.50f;
+            flatY = padTopY + 0.68f;
             if (clearExistingStructures)
             {
                 _rigidTimberBridge.ClearPiecesInRadius(padCenter, 12.0f);
@@ -13216,7 +13284,7 @@ namespace Stratocraft.Character
             if (clamped >= 3)
             {
                 _rigidTimberBridge.SpawnStagedTwoStoryHouse(clamped, padCenter, houseYaw, sharedMat, _worldChunks, out groundY, out _);
-                _blueprintPlannerCtrl.SyncBuiltNodesFromWorld(_rigidTimberBridge);
+                _blueprintPlannerCtrl.SyncBuiltNodesFromWorld(_rigidTimberBridge, _timberInteriorCtrl, _miningCtrl);
             }
 
             if (clamped >= 7)
@@ -13224,7 +13292,7 @@ namespace Stratocraft.Character
                 _timberInteriorCtrl.SpawnStagedHouseFixtures(clamped, padCenter, groundY, houseYaw, sharedMat, _rigidTimberBridge);
                 if (clamped >= 2)
                 {
-                    _blueprintPlannerCtrl.SyncBuiltNodesFromWorld(_rigidTimberBridge);
+                    _blueprintPlannerCtrl.SyncBuiltNodesFromWorld(_rigidTimberBridge, _timberInteriorCtrl, _miningCtrl);
                 }
             }
 

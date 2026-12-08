@@ -800,6 +800,29 @@ namespace Stratocraft.Physics.RigidTimber
                 in targetObb,
                 targetPieceId: 0u,
                 existingPieces,
+                ReadOnlySpan<int>.Empty,
+                useCandidateIndices: false,
+                ignorePieceIndex,
+                soilSampler,
+                out manifold,
+                contactSkinMeters);
+        }
+
+        public static int CollectObbSupportContacts(
+            in OrientedBox3D targetObb,
+            ReadOnlySpan<RigidStructurePiece> existingPieces,
+            ReadOnlySpan<int> candidateIndices,
+            int ignorePieceIndex,
+            IVoxelSoilSampler? soilSampler,
+            out ContactManifold4 manifold,
+            float contactSkinMeters = 0.035f)
+        {
+            return CollectObbSupportContacts(
+                in targetObb,
+                targetPieceId: 0u,
+                existingPieces,
+                candidateIndices,
+                useCandidateIndices: true,
                 ignorePieceIndex,
                 soilSampler,
                 out manifold,
@@ -810,6 +833,29 @@ namespace Stratocraft.Physics.RigidTimber
             in OrientedBox3D targetObb,
             uint targetPieceId,
             ReadOnlySpan<RigidStructurePiece> existingPieces,
+            int ignorePieceIndex,
+            IVoxelSoilSampler? soilSampler,
+            out ContactManifold4 manifold,
+            float contactSkinMeters)
+        {
+            return CollectObbSupportContacts(
+                in targetObb,
+                targetPieceId,
+                existingPieces,
+                ReadOnlySpan<int>.Empty,
+                useCandidateIndices: false,
+                ignorePieceIndex,
+                soilSampler,
+                out manifold,
+                contactSkinMeters);
+        }
+
+        private static int CollectObbSupportContacts(
+            in OrientedBox3D targetObb,
+            uint targetPieceId,
+            ReadOnlySpan<RigidStructurePiece> existingPieces,
+            ReadOnlySpan<int> candidateIndices,
+            bool useCandidateIndices,
             int ignorePieceIndex,
             IVoxelSoilSampler? soilSampler,
             out ContactManifold4 manifold,
@@ -828,9 +874,11 @@ namespace Stratocraft.Physics.RigidTimber
 
             // 1) Mevcut yapi parcalari uzerindeki destekler (StaticAnchored / RestingUnfastened / StaticLooseEntity)
             float targetLooseR = expandedTarget.HalfExtents.X + expandedTarget.HalfExtents.Y + expandedTarget.HalfExtents.Z;
-            for (int j = 0; j < existingPieces.Length; j++)
+            int loopCount = useCandidateIndices ? candidateIndices.Length : existingPieces.Length;
+            for (int q = 0; q < loopCount; q++)
             {
-                if (j == ignorePieceIndex) continue;
+                int j = useCandidateIndices ? candidateIndices[q] : q;
+                if ((uint)j >= (uint)existingPieces.Length || j == ignorePieceIndex) continue;
                 ref readonly RigidStructurePiece other = ref existingPieces[j];
                 if (targetPieceId != 0u && other.PieceId == targetPieceId) continue;
                 if (other.State == RigidTimberState.DynamicActive) continue;

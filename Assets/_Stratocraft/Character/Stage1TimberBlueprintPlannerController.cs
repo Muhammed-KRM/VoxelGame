@@ -2,6 +2,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Stratocraft.Core.Construction;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Modding;
 using Stratocraft.Physics.RigidTimber;
@@ -32,7 +33,7 @@ namespace Stratocraft.Character
     /// - [V] Araç Değiştir: Duvar Hattı, Dikdörtgen Oda, Kat Döşemesi, Beşik Çatı, Kapı/Pencere Aç, Tekli Direk.
     /// - [J] Araç Seçeneği: Otomatik Ara Direk (Açık/Kapalı) veya Kapı/Pencere seçimi.
     /// </summary>
-    public sealed class Stage1TimberBlueprintPlannerController
+    public sealed partial class Stage1TimberBlueprintPlannerController
     {
         private struct PreviewNodeItem
         {
@@ -47,6 +48,9 @@ namespace Stratocraft.Character
             public BlueprintNodeEvaluation Eval;
             public int WallBayId;
             public uint SlotRoleHash32;
+            public PlanBuildStage BuildStage;
+            public int StoryIndex;
+            public bool IsPerimeterKeyAnchor;
             public GameObject? RootGo;
             public Material? InstanceMat;
         }
@@ -276,6 +280,7 @@ namespace Stratocraft.Character
             }
             _activeStoryIndex = 0;
             _lastSyncedRealPieceCount = -1;
+            ResetParametricArchitectState();
             if (!keepUndoHistory) _undoStack.Clear();
         }
 
@@ -337,7 +342,9 @@ namespace Stratocraft.Character
             Stage1MatterCrystalAndMiningController miningCtrl,
             Stage1RigidTimberBridge rigidTimberBridge,
             Stage1HolsterAndBackpackController holsterCtrl,
-            Dictionary<(int cx, int cz), uint[]>? worldChunks)
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Stage1TimberInteriorController? interiorCtrl = null,
+            ArchitectSiteCameraController? architectCam = null)
         {
             ConsumedClickThisFrame = false;
             ConsumedKeyQThisFrame = false;
@@ -352,11 +359,12 @@ namespace Stratocraft.Character
                 if (IsDrawingModeActive)
                 {
                     miningCtrl.LastFeedbackText =
-                        "📐 3B EV PLANI ([N]): [Sol Tık] Başlat/Uzat | [Ctrl] 90° Dik | [H] Kat Değiştir (1/2/3) | [V] Araç (Duvar/Oda/Çatı/Kapı)";
+                        "🏛️ MİMAR PLANLAYICI ([N]): Soldan Ekol/Şekil/Kat/Oda seç | Köşe veya duvarı tutup sürükle | [WASD/Sağ Tık/Tekerlek] Kamera | [F5] FPS Bakış";
                 }
                 else
                 {
                     if (_previewGo != null) _previewGo.SetActive(false);
+                    ApplyLayeredNodeVisibility();
                     miningCtrl.LastFeedbackText = _nodes.Count > 0
                         ? $"📐 Ev planı hazır ({_nodes.Count} parça — {(LastSummary.WillStand ? $"✅ AYAKTA KALIR %{LastSummary.OverallStabilityPct}" : "🔴 ÇÖKME RİSKİ VAR")})!"
                         : "📐 Ev planı çizim modu kapatıldı.";
@@ -368,12 +376,24 @@ namespace Stratocraft.Character
             {
                 _nextSyncTime = Time.unscaledTime + 0.35f;
                 _lastSyncedRealPieceCount = rigidTimberBridge.ActivePieceCount;
-                SyncBuiltNodesFromWorld(rigidTimberBridge);
+                SyncBuiltNodesFromWorld(rigidTimberBridge, interiorCtrl, miningCtrl);
             }
 
             if (menuOpen || miningCtrl.IsCrystalActive)
             {
                 if (_previewGo != null) _previewGo.SetActive(false);
+                return;
+            }
+
+            if (IsDrawingModeActive && StepParametricArchitectInput(cam, playerTr, miningCtrl, rigidTimberBridge, architectCam, worldChunks))
+            {
+                if (_previewGo != null) _previewGo.SetActive(false);
+                if (Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.Escape))
+                {
+                    if (Input.GetKeyDown(KeyCode.Q)) ConsumedKeyQThisFrame = true;
+                    ExitDrawingMode();
+                    ApplyLayeredNodeVisibility();
+                }
                 return;
             }
 
@@ -944,8 +964,18 @@ namespace Stratocraft.Character
             _refAxisYawDeg = yawDeg;
             _activeStoryIndex = 0;
 
-            float groundY = SampleGroundY(originPos.x, originPos.z, originPos.y, worldChunks);
             Quaternion rotY = Quaternion.Euler(0f, yawDeg, 0f);
+            float groundY = Mathf.Max(originPos.y, SampleGroundY(originPos.x, originPos.z, originPos.y, worldChunks));
+            {
+                Vector3 c00 = originPos + rotY * new Vector3(-3.2f, 0f, -2.4f);
+                Vector3 c10 = originPos + rotY * new Vector3( 3.2f, 0f, -2.4f);
+                Vector3 c11 = originPos + rotY * new Vector3( 3.2f, 0f,  2.4f);
+                Vector3 c01 = originPos + rotY * new Vector3(-3.2f, 0f,  2.4f);
+                groundY = Mathf.Max(groundY, SampleGroundY(c00.x, c00.z, originPos.y, worldChunks));
+                groundY = Mathf.Max(groundY, SampleGroundY(c10.x, c10.z, originPos.y, worldChunks));
+                groundY = Mathf.Max(groundY, SampleGroundY(c11.x, c11.z, originPos.y, worldChunks));
+                groundY = Mathf.Max(groundY, SampleGroundY(c01.x, c01.z, originPos.y, worldChunks));
+            }
             Vector3 ToWorld(Vector3 local) => new Vector3(originPos.x, groundY, originPos.z) + (rotY * local);
             Vector2 ToXZ(Vector3 w) => new Vector2(w.x, w.z);
 
@@ -984,7 +1014,9 @@ namespace Stratocraft.Character
                 if (_previewItems[i].Spec.Kind != BlueprintPieceKind.FloorDeck) continue;
                 Vector3 wp = new Vector3(_previewItems[i].Spec.Position.X, _previewItems[i].Spec.Position.Y, _previewItems[i].Spec.Position.Z);
                 Vector3 lp = invHouseRot * (wp - originPos);
-                if (lp.x > 1.05f) _previewItems.RemoveAt(i);
+                bool isStairVoid = lp.x > 1.05f;
+                bool isChimneyVoid = lp.x < -1.05f && lp.z >= 0.96f && lp.z <= 2.00f;
+                if (isStairVoid || isChimneyVoid) _previewItems.RemoveAt(i);
             }
             Vector3 landingWorld = ToWorld(new Vector3(2.135f, 0f, 1.85f));
             _previewItems.Add(new PreviewNodeItem
@@ -1016,10 +1048,15 @@ namespace Stratocraft.Character
                 Vector3 lp = invHouseRot * (wp - originPos);
                 float relY = wp.y - groundY;
 
-                if (spec.Kind == BlueprintPieceKind.Post &&
-                    Mathf.Abs(lp.x) < 0.45f && Mathf.Abs(lp.z) > 2.00f)
+                if (spec.Kind == BlueprintPieceKind.Post)
                 {
-                    _previewItems.RemoveAt(i);
+                    bool isCornerPost = Mathf.Abs(lp.x) > 2.80f && Mathf.Abs(lp.z) > 2.00f;
+                    bool isSideRidgePost = Mathf.Abs(lp.x) > 2.80f && Mathf.Abs(lp.z) < 0.45f;
+                    bool isFrontDoorJambPost = lp.z < -2.00f && Mathf.Abs(Mathf.Abs(lp.x) - 1.05f) < 0.25f && relY < StoryHeightM + 0.35f;
+                    if (!isCornerPost && !isSideRidgePost && !isFrontDoorJambPost)
+                    {
+                        _previewItems.RemoveAt(i);
+                    }
                     continue;
                 }
 
@@ -1273,6 +1310,7 @@ namespace Stratocraft.Character
 
         public void DrawBlueprintStabilityHud()
         {
+            DrawParametricArchitectHud();
             if (_nodes.Count == 0 && !IsDrawingModeActive) return;
             if (!IsDrawingModeActive && _nodes.Count > 0 && LastSummary.TotalPieces > 0 && LastSummary.BuiltPieces >= LastSummary.TotalPieces)
             {
@@ -1320,8 +1358,12 @@ namespace Stratocraft.Character
                 }
                 GUI.Label(new Rect(x + 10f, y + 54f, w - 20f, 22f),
                     $"📊 İnşa: {sum.BuiltPieces}/{sum.TotalPieces} | Direk:{posts} Duvar:{walls} Kiriş:{beams} Döş:{decks} Çatı:{roofs}");
-                GUI.Label(new Rect(x + 10f, y + 76f, w - 20f, 22f),
+                GUI.Label(new Rect(x + 10f, y + 76f, w - 135f, 22f),
                     "🔵Kök  🟢Güvenli  🟡Sınırda  🔴Çöker  |  [N] Plan Modu");
+                if (GUI.Button(new Rect(x + w - 122f, y + 74f, 112f, 22f), "✅ Planı Tamamla / Sil"))
+                {
+                    ClearAllNodes(keepUndoHistory: false);
+                }
             }
 
             if (IsDrawingModeActive)
@@ -1627,10 +1669,10 @@ namespace Stratocraft.Character
                         int baysR = Mathf.Max(1, Mathf.CeilToInt(lenR / MaxAutoBaySpanM));
                         if (baysF > 1 || baysR > 1)
                         {
-                            // 1) Tum ic izgara kesisimlerine zemin-gomulu tam boy destek direkleri koy (s == 1'de tek sefer)
-                            if (s == 1)
+                            // 1) Yalnizca cok genis (> 4.4m) acikliklarda ic ara kat dikmesi (catiya 7.4m cikmaz!)
+                            if (s == 1 && lenF > 4.4f && lenR > 4.4f)
                             {
-                                float postH = storyCount * StoryHeightM + DefaultPostEmbedM;
+                                float postH = Mathf.Max(StoryHeightM, (storyCount - 1) * StoryHeightM) + DefaultPostEmbedM;
                                 for (int fi = 1; fi < baysF; fi++)
                                 {
                                     float fFrac = (float)fi / baysF;
@@ -1994,7 +2036,6 @@ namespace Stratocraft.Character
                 }
             }
             AddRidgePostIfMissing(frontRidgeMid);
-            if (lenF > 4.0f) AddRidgePostIfMissing((frontRidgeMid + backRidgeMid) * 0.5f);
             AddRidgePostIfMissing(backRidgeMid);
 
             // 2) Sol & Sag Yan Sacak Kirisleri (FloorBeam — <= 3.2m segmentli ve mevcutsa tekrar eklenmez)
@@ -2529,6 +2570,7 @@ namespace Stratocraft.Character
                 _nodes[i].Eval = evals[i];
                 ApplyTierColorToNode(_nodes[i]);
             }
+            ApplyLayeredNodeVisibility();
 
             bool allBuilt = LastSummary.TotalPieces > 0 && LastSummary.BuiltPieces >= LastSummary.TotalPieces;
             for (int m = 0; m < _openingMarkers.Count; m++)
@@ -2541,9 +2583,13 @@ namespace Stratocraft.Character
             }
         }
 
-        public void SyncBuiltNodesFromWorld(Stage1RigidTimberBridge bridge)
+        public void SyncBuiltNodesFromWorld(
+            Stage1RigidTimberBridge bridge,
+            Stage1TimberInteriorController? interiorCtrl = null,
+            Stage1MatterCrystalAndMiningController? feedbackCtrl = null)
         {
             bool anyChanged = false;
+            int builtCount = 0;
             for (int i = 0; i < _nodes.Count; i++)
             {
                 var nd = _nodes[i];
@@ -2556,8 +2602,61 @@ namespace Stratocraft.Character
                     nd.Spec.IsBuilt = matched;
                     anyChanged = true;
                 }
+                if (nd.Spec.IsBuilt) builtCount++;
             }
+
+            // Kapi / Pencere & Somine rehberlerini karsilik gelen gercek nesne konuldugunda veya cevre duvar tamamlandiginda otomatik kaldir
+            for (int i = _openingMarkers.Count - 1; i >= 0; i--)
+            {
+                var om = _openingMarkers[i];
+                bool removeMarker = false;
+                if (interiorCtrl != null)
+                {
+                    InteriorFixtureKind expectedFixture = om.IsWindow
+                        ? InteriorFixtureKind.WindowShutter
+                        : InteriorFixtureKind.HingedDoor;
+                    if (interiorCtrl.HasFixtureNearWorld(om.BayBase, expectedFixture, 2.35f))
+                        removeMarker = true;
+                }
+                if (!removeMarker && om.WallBayId > 0)
+                {
+                    int bayTotal = 0, bayBuilt = 0;
+                    for (int n = 0; n < _nodes.Count; n++)
+                    {
+                        if (_nodes[n].WallBayId != om.WallBayId) continue;
+                        bayTotal++;
+                        if (_nodes[n].Spec.IsBuilt) bayBuilt++;
+                    }
+                    if (bayTotal > 0 && bayBuilt >= bayTotal && builtCount >= Mathf.CeilToInt(_nodes.Count * 0.85f))
+                        removeMarker = true;
+                }
+                if (removeMarker)
+                {
+                    if (om.RootGo != null) UnityEngine.Object.Destroy(om.RootGo);
+                    if (om.Mat != null) UnityEngine.Object.Destroy(om.Mat);
+                    _openingMarkers.RemoveAt(i);
+                }
+            }
+
+            if (_autoHouseHearthGuideGo != null && interiorCtrl != null &&
+                interiorCtrl.HasFixtureNearWorld(_autoHouseFireplacePos, InteriorFixtureKind.StoneFireplaceWithChimney, 1.85f))
+            {
+                UnityEngine.Object.Destroy(_autoHouseHearthGuideGo);
+                _autoHouseHearthGuideGo = null;
+                _hasAutoHouseFireplaceCorner = false;
+            }
+
             if (anyChanged) ReanalyzeAllPlacedNodes();
+
+            // Ev %100 tamamlandiginda (veya >= %98 tamamlanip tum tasiyici/duvarlar bittiginde) plan hayaletlerini tamamen kapat
+            if (_nodes.Count > 0 && builtCount >= _nodes.Count)
+            {
+                ClearAllNodes(keepUndoHistory: false);
+                IsDrawingModeActive = false;
+                if (_previewGo != null) _previewGo.SetActive(false);
+                LastHudHint = "✅ Ev planı %100 tamamlandı — plan hayaletleri temizlendi!";
+                if (feedbackCtrl != null) feedbackCtrl.LastFeedbackText = LastHudHint;
+            }
         }
 
         private int FindAimedWallBayId(

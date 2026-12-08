@@ -646,9 +646,22 @@ namespace Stratocraft.Character
             float bestDist = MathF.Min(maxDist, 8.2f);
             float halfSupportReach = boardLenM * 0.5f + 0.25f;
 
-            for (int i = 0; i < _pieceCount; i++)
+            bool useSpatial = SpatialIndex.IndexedPieceCount > 0;
+            int loopCount = _pieceCount;
+            if (useSpatial)
             {
-                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                Vector3 rayEnd = rayOrigin + rayDir * bestDist;
+                float minX = Mathf.Min(rayOrigin.x, rayEnd.x) - 4.0f;
+                float maxX = Mathf.Max(rayOrigin.x, rayEnd.x) + 4.0f;
+                float minZ = Mathf.Min(rayOrigin.z, rayEnd.z) - 4.0f;
+                float maxZ = Mathf.Max(rayOrigin.z, rayEnd.z) + 4.0f;
+                loopCount = SpatialIndex.QueryAabbXZ(minX, minZ, maxX, maxZ, _plankAuxSpatialScratch, _spatialVisitStampScratch, ref _spatialVisitStampCounter);
+            }
+
+            for (int q = 0; q < loopCount; q++)
+            {
+                int i = useSpatial ? _plankAuxSpatialScratch[q] : q;
+                if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
                 if (_pieces[i].Kind != RigidTimberPieceKind.Rafter || _pieceHalfExtents[i].x > 0.35f) continue;
 
                 Vector3 rAxis = (ToUnityQuat(_pieces[i].Rotation) * Vector3.up).normalized;
@@ -705,9 +718,22 @@ namespace Stratocraft.Character
             float bestDist = MathF.Min(maxDist, 8.2f);
             float halfReach = boardLenM * 0.5f + 0.20f;
 
-            for (int i = 0; i < _pieceCount; i++)
+            bool useSpatial = SpatialIndex.IndexedPieceCount > 0;
+            int loopCount = _pieceCount;
+            if (useSpatial)
             {
-                if (!IsValidBeamOrTopWallLogSupport(i, acceptRidgeBeam: false)) continue;
+                Vector3 rayEnd = rayOrigin + rayDir * bestDist;
+                float minX = Mathf.Min(rayOrigin.x, rayEnd.x) - 4.0f;
+                float maxX = Mathf.Max(rayOrigin.x, rayEnd.x) + 4.0f;
+                float minZ = Mathf.Min(rayOrigin.z, rayEnd.z) - 4.0f;
+                float maxZ = Mathf.Max(rayOrigin.z, rayEnd.z) + 4.0f;
+                loopCount = SpatialIndex.QueryAabbXZ(minX, minZ, maxX, maxZ, _plankAuxSpatialScratch, _spatialVisitStampScratch, ref _spatialVisitStampCounter);
+            }
+
+            for (int q = 0; q < loopCount; q++)
+            {
+                int i = useSpatial ? _plankAuxSpatialScratch[q] : q;
+                if ((uint)i >= (uint)_pieceCount || !IsValidBeamOrTopWallLogSupport(i, acceptRidgeBeam: false)) continue;
                 Vector3 bAxis = (ToUnityQuat(_pieces[i].Rotation) * Vector3.up).normalized;
                 if (Mathf.Abs(bAxis.y) >= 0.25f) continue;
                 bAxis.y = 0f;
@@ -744,9 +770,20 @@ namespace Stratocraft.Character
             outNormal = Vector3.up;
             float bestDistSq = 1.05f * 1.05f;
 
-            for (int i = 0; i < _pieceCount; i++)
+            bool useSpatial = SpatialIndex.IndexedPieceCount > 0;
+            int loopCount = _pieceCount;
+            if (useSpatial)
             {
-                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                loopCount = SpatialIndex.QueryAabbXZ(
+                    probePos.x - 4.0f, probePos.z - 4.0f,
+                    probePos.x + 4.0f, probePos.z + 4.0f,
+                    _plankAuxSpatialScratch, _spatialVisitStampScratch, ref _spatialVisitStampCounter);
+            }
+
+            for (int q = 0; q < loopCount; q++)
+            {
+                int i = useSpatial ? _plankAuxSpatialScratch[q] : q;
+                if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
                 Vector3 p = ToUnityVec3(_pieces[i].Position);
                 float maxR = Mathf.Max(_pieces[i].LengthM * 0.5f, _pieceHalfExtents[i].magnitude) + 1.15f;
                 if ((p - probePos).sqrMagnitude > maxR * maxR) continue;
@@ -806,7 +843,9 @@ namespace Stratocraft.Character
             Vector3 viewerWorldPos,
             bool clampToPlankBounds,
             out SupportContactPoint outPin,
-            out SubstrateMaterialClass outSubMat)
+            out SubstrateMaterialClass outSubMat,
+            ReadOnlySpan<int> candidateIndices = default,
+            bool useCandidateIndices = false)
         {
             outPin = default;
             outSubMat = SubstrateMaterialClass.Wood;
@@ -845,9 +884,23 @@ namespace Stratocraft.Character
                 bool bestAnchored = false;
                 SubstrateMaterialClass bestSub = SubstrateMaterialClass.Wood;
 
-                for (int i = 0; i < _pieceCount; i++)
+                ReadOnlySpan<int> iterSpan = candidateIndices;
+                bool iterSpatial = useCandidateIndices;
+                if (!iterSpatial && SpatialIndex.IndexedPieceCount > 0)
                 {
-                    if (_pieceRemoved[i] != 0) continue;
+                    int auxCnt = SpatialIndex.QueryAabbXZ(
+                        shankProbe.x - 4.0f, shankProbe.z - 4.0f,
+                        shankProbe.x + 4.0f, shankProbe.z + 4.0f,
+                        _plankAuxSpatialScratch, _spatialVisitStampScratch, ref _spatialVisitStampCounter);
+                    iterSpan = _plankAuxSpatialScratch.AsSpan(0, auxCnt);
+                    iterSpatial = true;
+                }
+
+                int loopLimit = iterSpatial ? iterSpan.Length : _pieceCount;
+                for (int q = 0; q < loopLimit; q++)
+                {
+                    int i = iterSpatial ? iterSpan[q] : q;
+                    if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0) continue;
                     ref readonly RigidStructurePiece other = ref _pieces[i];
                     if (other.State == RigidTimberState.DynamicActive) continue;
 
@@ -935,10 +988,31 @@ namespace Stratocraft.Character
             dominantSubstrateMat = SubstrateMaterialClass.Wood;
 
             // 1) Destekleyici ust temaslar (yercekimi CoM / Coulomb egim hesabi)
+            float searchR = halfExtents.magnitude + 0.25f;
+            bool useSpatial = SpatialIndex.IndexedPieceCount > 0;
+            ReadOnlySpan<int> candSpan = default;
+            if (useSpatial)
+            {
+                float qR = searchR + 4.5f;
+                int candCnt = SpatialIndex.QueryAabbXZ(
+                    plankPos.x - qR, plankPos.z - qR,
+                    plankPos.x + qR, plankPos.z + qR,
+                    _plankContactsSpatialScratch, _spatialVisitStampScratch, ref _spatialVisitStampCounter);
+                candSpan = _plankContactsSpatialScratch.AsSpan(0, candCnt);
+            }
+
             var pieceObb = OrientedBox3D.FromPositionRotationHalfExtents(
                 ToSysVec3(plankPos), ToSysQuat(plankRot), ToSysVec3(halfExtents));
-            UniversalCollisionAndSupportSolver.CollectObbSupportContacts(
-                in pieceObb, _pieces.AsSpan(0, _pieceCount), -1, _soilSampler, out outTopSupports, contactSkinMeters: 0.055f);
+            if (useSpatial)
+            {
+                UniversalCollisionAndSupportSolver.CollectObbSupportContacts(
+                    in pieceObb, _pieces.AsSpan(0, _pieceCount), candSpan, -1, _soilSampler, out outTopSupports, contactSkinMeters: 0.055f);
+            }
+            else
+            {
+                UniversalCollisionAndSupportSolver.CollectObbSupportContacts(
+                    in pieceObb, _pieces.AsSpan(0, _pieceCount), -1, _soilSampler, out outTopSupports, contactSkinMeters: 0.055f);
+            }
 
             // 2) Yuzey temas siniflandirmasi + aday civi noktalarini topla (her biri katı arka-yuzey testinden gecer -> 0 havada civi!)
             var expandedObb = new OrientedBox3D(
@@ -964,10 +1038,11 @@ namespace Stratocraft.Character
                 dst[cnt++] = pin;
             }
 
-            float searchR = halfExtents.magnitude + 0.25f;
-            for (int i = 0; i < _pieceCount; i++)
+            int contactLoopCount = useSpatial ? candSpan.Length : _pieceCount;
+            for (int q = 0; q < contactLoopCount; q++)
             {
-                if (_pieceRemoved[i] != 0) continue;
+                int i = useSpatial ? candSpan[q] : q;
+                if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0) continue;
                 ref readonly RigidStructurePiece other = ref _pieces[i];
                 if (other.State == RigidTimberState.DynamicActive) continue;
 
@@ -1000,7 +1075,8 @@ namespace Stratocraft.Character
 
                 if (TryValidateAndProjectNailPointOnPlank(
                         ToUnityVec3(cpt), plankPos, plankRot, halfExtents, viewerWorldPos,
-                        clampToPlankBounds: true, out SupportContactPoint validCpt, out SubstrateMaterialClass cptMat))
+                        clampToPlankBounds: true, out SupportContactPoint validCpt, out SubstrateMaterialClass cptMat,
+                        candSpan, useSpatial))
                 {
                     TryPushCandidatePin(candPins, ref candCount, in validCpt);
                     if (cptMat == SubstrateMaterialClass.StoneOrBrick) sawStone = true;
@@ -1020,7 +1096,8 @@ namespace Stratocraft.Character
                         zFracs[zi] * halfExtents.z);
                     if (TryValidateAndProjectNailPointOnPlank(
                             probeWorld, plankPos, plankRot, halfExtents, viewerWorldPos,
-                            clampToPlankBounds: true, out SupportContactPoint gridPin, out SubstrateMaterialClass gMat))
+                            clampToPlankBounds: true, out SupportContactPoint gridPin, out SubstrateMaterialClass gMat,
+                            candSpan, useSpatial))
                     {
                         TryPushCandidatePin(candPins, ref candCount, in gridPin);
                         if (gMat == SubstrateMaterialClass.StoneOrBrick) sawStone = true;

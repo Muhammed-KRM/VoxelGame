@@ -415,6 +415,19 @@ namespace Stratocraft.Character
             return FindNearestSawhorse(playerPos, maxDist) >= 0;
         }
 
+        public bool HasFixtureNearWorld(Vector3 worldPos, InteriorFixtureKind kind, float maxDist = 1.65f)
+        {
+            float maxSq = maxDist * maxDist;
+            for (int i = 0; i < _fixtures.Count; i++)
+            {
+                var fx = _fixtures[i];
+                if (fx.Kind != kind || fx.RootGo == null) continue;
+                Vector3 d = fx.Position - worldPos;
+                if (d.x * d.x + d.y * d.y * 0.35f + d.z * d.z <= maxSq) return true;
+            }
+            return false;
+        }
+
         public int GetSawhorseSelectedRecipeNear(Vector3 playerPos, float maxDist = 4.2f)
         {
             int idx = FindNearestSawhorse(playerPos, maxDist);

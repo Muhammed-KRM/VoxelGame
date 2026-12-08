@@ -288,6 +288,8 @@ namespace Stratocraft.Character
         private int[] _spatialQueryIndicesScratch = new int[1024];
         private int[] _watchdogSpatialScratch = new int[1024];
         private int[] _bakeChunkSpatialScratch = new int[2048];
+        private int[] _plankContactsSpatialScratch = new int[1024];
+        private int[] _plankAuxSpatialScratch = new int[1024];
         private int[] _spatialVisitStampScratch = new int[1024];
         private int _spatialVisitStampCounter;
 
@@ -533,6 +535,8 @@ namespace Stratocraft.Character
             {
                 Array.Resize(ref _spatialQueryIndicesScratch, scratchCap);
                 Array.Resize(ref _watchdogSpatialScratch, scratchCap);
+                Array.Resize(ref _plankContactsSpatialScratch, scratchCap);
+                Array.Resize(ref _plankAuxSpatialScratch, scratchCap);
                 Array.Resize(ref _spatialVisitStampScratch, scratchCap);
             }
             Array.Resize(ref _pieceHasLiveLoadSupportScratch, newCap);
@@ -3760,12 +3764,24 @@ namespace Stratocraft.Character
             out string feedback)
         {
             _soilSampler.WorldChunks = worldChunks;
-            resolvedGroundY = _soilSampler.SampleSurfaceHeightY(originPos.x, originPos.z, originPos.y);
+            Quaternion rotY = Quaternion.Euler(0f, yawDeg, 0f);
+            float resolvedCenterY = _soilSampler.SampleSurfaceHeightY(originPos.x, originPos.z, originPos.y);
+            float maxCornerCenterY = Mathf.Max(originPos.y, resolvedCenterY);
+            {
+                Vector3 c00 = new Vector3(originPos.x, originPos.y, originPos.z) + rotY * new Vector3(-3.2f, 0f, -2.4f);
+                Vector3 c10 = new Vector3(originPos.x, originPos.y, originPos.z) + rotY * new Vector3( 3.2f, 0f, -2.4f);
+                Vector3 c11 = new Vector3(originPos.x, originPos.y, originPos.z) + rotY * new Vector3( 3.2f, 0f,  2.4f);
+                Vector3 c01 = new Vector3(originPos.x, originPos.y, originPos.z) + rotY * new Vector3(-3.2f, 0f,  2.4f);
+                maxCornerCenterY = Mathf.Max(maxCornerCenterY, _soilSampler.SampleSurfaceHeightY(c00.x, c00.z, originPos.y));
+                maxCornerCenterY = Mathf.Max(maxCornerCenterY, _soilSampler.SampleSurfaceHeightY(c10.x, c10.z, originPos.y));
+                maxCornerCenterY = Mathf.Max(maxCornerCenterY, _soilSampler.SampleSurfaceHeightY(c11.x, c11.z, originPos.y));
+                maxCornerCenterY = Mathf.Max(maxCornerCenterY, _soilSampler.SampleSurfaceHeightY(c01.x, c01.z, originPos.y));
+            }
+            resolvedGroundY = maxCornerCenterY;
             LastSpawnedCabinGroundY = resolvedGroundY;
             float groundY = resolvedGroundY;
 
             int islandId = _nextIslandId++;
-            Quaternion rotY = Quaternion.Euler(0f, yawDeg, 0f);
             SysQuat qYaw = ToSysQuat(rotY);
             SysQuat qPlankAlongX = ToSysQuat(rotY * Quaternion.Euler(0f, 90f, 0f));
             SysQuat qAxisX = ToSysQuat(rotY * Quaternion.Euler(0f, 0f, 90f));
@@ -3781,7 +3797,7 @@ namespace Stratocraft.Character
                 float stackGroundY = _soilSampler.SampleSurfaceHeightY(stackProbeW.x, stackProbeW.z, groundY);
                 if (worldChunks != null)
                 {
-                    int padTopFill = Mathf.Clamp(Mathf.FloorToInt(stackGroundY), 2, 250);
+                    int padTopFill = Mathf.Clamp(Mathf.FloorToInt(stackGroundY - 0.15f), 2, 250);
                     int padBotFill = Mathf.Clamp(padTopFill - 2, 2, padTopFill);
                     for (int slx = -2; slx <= 2; slx++)
                     {
@@ -3807,7 +3823,7 @@ namespace Stratocraft.Character
                     }
                     if (_soilSampler.TrySampleGroundSurfaceY(stackProbeW.x, stackProbeW.z, stackGroundY + 2.5f, out float exactPadY, out _))
                     {
-                        stackGroundY = exactPadY;
+                        stackGroundY = Mathf.Max(groundY, exactPadY);
                     }
                 }
                 Vector3 ToStackWorld(Vector3 local) => new Vector3(originPos.x, stackGroundY, originPos.z) + (rotY * local);
@@ -3877,7 +3893,7 @@ namespace Stratocraft.Character
                 if (worldChunks == null) return;
                 int baseGx = Mathf.FloorToInt(wp.x);
                 int baseGz = Mathf.FloorToInt(wp.z);
-                int topFill = Mathf.Clamp(Mathf.FloorToInt(groundY), 2, 250);
+                int topFill = Mathf.Clamp(Mathf.FloorToInt(groundY - 0.15f), 2, 250);
                 int botFill = Mathf.Clamp(topFill - 2, 2, topFill);
                 for (int ox = 0; ox <= 1; ox++)
                 {
@@ -4423,80 +4439,128 @@ namespace Stratocraft.Character
                 Vector3 bNormalLocal = Vector3.Cross(Vector3.right, bDirLocal).normalized;
                 if (bNormalLocal.y < 0f) bNormalLocal = -bNormalLocal;
 
-                Quaternion qRoofFront = rotY * Quaternion.LookRotation(Vector3.right, fNormalLocal);
-                Quaternion qRoofBack = rotY * Quaternion.LookRotation(Vector3.right, bNormalLocal);
+                Quaternion qRoofFrontBase = rotY * Quaternion.LookRotation(Vector3.right, fNormalLocal);
+                Quaternion qRoofBackBase = rotY * Quaternion.LookRotation(Vector3.right, bNormalLocal);
+                // Bindirmeli (clinker/clapboard) cati tahtasi acisi: alt kenar disa (+Y/+right), ust kenar mertege basar
+                Quaternion qRoofFront = qRoofFrontBase * Quaternion.Euler(0f, 0f, 4.2f);
+                Quaternion qRoofBack = qRoofBackBase * Quaternion.Euler(0f, 0f, 4.2f);
                 SysQuat sysQRoofFront = ToSysQuat(qRoofFront);
                 SysQuat sysQRoofBack = ToSysQuat(qRoofBack);
-                SysVec3 sysFrontNormal = ToSysVec3(rotY * fNormalLocal);
-                SysVec3 sysBackNormal = ToSysVec3(rotY * bNormalLocal);
+                SysVec3 sysFrontNormal = ToSysVec3(qRoofFront * Vector3.up);
+                SysVec3 sysBackNormal = ToSysVec3(qRoofBack * Vector3.up);
 
                 Vector3 fStartBase = fEaveBase - fDirLocal * 0.32f;
                 Vector3 bStartBase = bEaveBase - bDirLocal * 0.32f;
                 float slopeSpan = Vector3.Distance(fStartBase, fRidgeBase);
-                int slopeRowCount = Mathf.Max(1, Mathf.FloorToInt(slopeSpan / plankPitch));
-                float boardLift = rafDiam * 0.5f + canonicalPlankThick * 0.5f;
+                int slopeRowCount = Mathf.Max(1, Mathf.CeilToInt(slopeSpan / plankPitch));
+                float maxSlopeRowDist = Mathf.Max(canonicalPlankW * 0.5f, slopeSpan - canonicalPlankW * 0.42f);
+                float boardLift = rafDiam * 0.5f + canonicalPlankThick * 0.5f + 0.008f;
 
                 float[] bayStartXs = { -3.38f, -1.595f, 0.005f, 1.605f };
                 float[] bayEndXs   = { -1.605f, -0.005f, 1.595f, 3.38f };
+                const float chimMinX = -2.39f;
+                const float chimMaxX = -1.51f;
 
                 void EmitSlopeSheathingRows(
                     Vector3 slopeStart,
                     Vector3 upSlopeDir,
                     Vector3 slopeNormalLocal,
+                    Quaternion qBoardWorld,
                     SysQuat sysBoardRot,
                     SysVec3 sysNormalW,
                     int[] slopeRafters,
                     bool hasChimneyOnThisSlope)
                 {
-                    Vector3 worldNormal = rotY * slopeNormalLocal;
+                    Vector3 worldNormal = (qBoardWorld * Vector3.up).normalized;
                     for (int sr = 0; sr < slopeRowCount; sr++)
                     {
-                        float distAlongSlope = (sr + 0.5f) * plankPitch;
+                        float distAlongSlope = Mathf.Min((sr + 0.5f) * plankPitch, maxSlopeRowDist);
                         Vector3 rowSpineLocal = slopeStart + upSlopeDir * distAlongSlope + slopeNormalLocal * boardLift;
+                        bool inChimneyRow = hasChimneyOnThisSlope && rowSpineLocal.z >= 0.96f && rowSpineLocal.z <= 2.00f;
 
-                        for (int b = 0; b < 4; b++)
+                        void EmitSheathingSegment(int bayIndex, float x0, float x1)
                         {
-                            if (hasChimneyOnThisSlope && b == 0 && rowSpineLocal.z >= 0.96f && rowSpineLocal.z <= 2.00f)
-                            {
-                                continue;
-                            }
-
-                            float x0 = bayStartXs[b];
-                            float x1 = bayEndXs[b];
                             float segLen = x1 - x0;
+                            if (segLen < 0.14f) return;
                             float cx = (x0 + x1) * 0.5f;
                             Vector3 boardCenterW = ToWorld(new Vector3(cx, rowSpineLocal.y, rowSpineLocal.z));
+                            // Tek tek cakilmis ahsap kalas hissi icin dogal tahta tonlari
+                            int toneBucket = (sr * 7 + bayIndex * 13) & 3;
+                            byte plankMatId = toneBucket switch
+                            {
+                                0 => MaterialIdCatalog.WoodPlank,
+                                1 => MaterialIdCatalog.FormworkTimberBoard,
+                                2 => MaterialIdCatalog.OakWood,
+                                _ => MaterialIdCatalog.WoodPlank
+                            };
 
                             int shIdx = AddBoxPieceInternal(
                                 RigidTimberPieceKind.RoofSheathing,
                                 TimberWoodSpecies.Pine,
-                                new Vector3(canonicalPlankW, canonicalPlankThick, segLen),
+                                new Vector3(0.246f, canonicalPlankThick, segLen - 0.012f),
                                 ToSysVec3(boardCenterW),
                                 sysBoardRot,
                                 islandId,
-                                MaterialIdCatalog.TimberShingleRoof,
+                                plankMatId,
                                 sharedVoxelMat);
 
-                            int rafA = slopeRafters[b];
-                            int rafB = slopeRafters[b + 1];
-                            float rxA = Mathf.Clamp(joistXs[b], x0 + 0.06f, x1 - 0.06f);
-                            float rxB = Mathf.Clamp(joistXs[b + 1], x0 + 0.06f, x1 - 0.06f);
+                            int rafA = slopeRafters[bayIndex];
+                            int rafB = slopeRafters[bayIndex + 1];
+                            float rxA = Mathf.Clamp(joistXs[bayIndex], x0 + 0.06f, x1 - 0.06f);
+                            float rxB = Mathf.Clamp(joistXs[bayIndex + 1], x0 + 0.06f, x1 - 0.06f);
 
                             Vector3 seatA = ToWorld(new Vector3(rxA, rowSpineLocal.y, rowSpineLocal.z)) - worldNormal * (canonicalPlankThick * 0.5f);
                             Vector3 seatB = ToWorld(new Vector3(rxB, rowSpineLocal.y, rowSpineLocal.z)) - worldNormal * (canonicalPlankThick * 0.5f);
                             AddBondInternalWithRole(rafA, shIdx, TimberJoineryKind.IronNailed, 0.16f, ToSysVec3(seatA), sysNormalW, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
                             AddBondInternalWithRole(rafB, shIdx, TimberJoineryKind.IronNailed, 0.16f, ToSysVec3(seatB), sysNormalW, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
 
-                            Vector3 headA = seatA + worldNormal * canonicalPlankThick;
-                            Vector3 headB = seatB + worldNormal * canonicalPlankThick;
+                            Vector3 headA = seatA + worldNormal * (canonicalPlankThick + 0.003f);
+                            Vector3 headB = seatB + worldNormal * (canonicalPlankThick + 0.003f);
                             AttachFlushIronNailVisualOnPiece(shIdx, headA, worldNormal, sharedVoxelMat);
                             AttachFlushIronNailVisualOnPiece(shIdx, headB, worldNormal, sharedVoxelMat);
+                        }
+
+                        for (int b = 0; b < 4; b++)
+                        {
+                            float x0 = bayStartXs[b];
+                            float x1 = bayEndXs[b];
+                            if (inChimneyRow && x1 > chimMinX && x0 < chimMaxX)
+                            {
+                                EmitSheathingSegment(b, x0, Mathf.Min(x1, chimMinX));
+                                EmitSheathingSegment(b, Mathf.Max(x0, chimMaxX), x1);
+                                continue;
+                            }
+                            EmitSheathingSegment(b, x0, x1);
                         }
                     }
                 }
 
-                EmitSlopeSheathingRows(fStartBase, fDirLocal, fNormalLocal, sysQRoofFront, sysFrontNormal, frontRafters, hasChimneyOnThisSlope: false);
-                EmitSlopeSheathingRows(bStartBase, bDirLocal, bNormalLocal, sysQRoofBack, sysBackNormal, backRafters, hasChimneyOnThisSlope: true);
+                EmitSlopeSheathingRows(fStartBase, fDirLocal, fNormalLocal, qRoofFront, sysQRoofFront, sysFrontNormal, frontRafters, hasChimneyOnThisSlope: false);
+                EmitSlopeSheathingRows(bStartBase, bDirLocal, bNormalLocal, qRoofBack, sysQRoofBack, sysBackNormal, backRafters, hasChimneyOnThisSlope: true);
+
+                // Mahya tepesini tek parca kapatan yatay RidgeCapBoard seridi (0 V-bosluk)
+                SysQuat sysQRidgeCap = ToSysQuat(rotY * Quaternion.LookRotation(Vector3.right, Vector3.up));
+                float ridgeCapY = ridgeY + seatOffset + rafDiam * 0.5f + canonicalPlankThick * 1.35f;
+                for (int b = 0; b < 4; b++)
+                {
+                    float x0 = bayStartXs[b];
+                    float x1 = bayEndXs[b];
+                    float capLen = x1 - x0;
+                    Vector3 capCenterW = ToWorld(new Vector3((x0 + x1) * 0.5f, ridgeCapY, 0f));
+                    int capIdx = AddBoxPieceInternal(
+                        RigidTimberPieceKind.RoofSheathing,
+                        TimberWoodSpecies.Pine,
+                        new Vector3(0.32f, canonicalPlankThick * 1.25f, capLen - 0.012f),
+                        ToSysVec3(capCenterW),
+                        sysQRidgeCap,
+                        islandId,
+                        MaterialIdCatalog.OakWood,
+                        sharedVoxelMat);
+                    Vector3 seatA = ToWorld(new Vector3(Mathf.Clamp(joistXs[b], x0 + 0.06f, x1 - 0.06f), ridgeCapY - canonicalPlankThick * 0.5f, 0f));
+                    Vector3 seatB = ToWorld(new Vector3(Mathf.Clamp(joistXs[b + 1], x0 + 0.06f, x1 - 0.06f), ridgeCapY - canonicalPlankThick * 0.5f, 0f));
+                    AddBondInternalWithRole(ridgeBeam, capIdx, TimberJoineryKind.IronNailed, 0.18f, ToSysVec3(seatA), SysVec3.UnitY, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
+                    AddBondInternalWithRole(ridgeBeam, capIdx, TimberJoineryKind.IronNailed, 0.18f, ToSysVec3(seatB), SysVec3.UnitY, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
+                }
 
                 for (int sideIdx = 0; sideIdx < 2; sideIdx++)
                 {
@@ -10233,11 +10297,25 @@ namespace Stratocraft.Character
             Quaternion? expectedRotation,
             float maxAngleTolDeg = PlankBlueprintSlotAngleToleranceDeg)
         {
-            float plankPosTolSq = PlankBlueprintSlotPosToleranceM * PlankBlueprintSlotPosToleranceM;
-
-            for (int i = 0; i < _pieceCount; i++)
+            bool useSpatial = SpatialIndex.IndexedPieceCount > 0;
+            int loopCount = _pieceCount;
+            if (useSpatial)
             {
-                if (_pieceRemoved[i] != 0) continue;
+                float qR = Mathf.Max(toleranceM + 3.5f, 4.5f);
+                loopCount = SpatialIndex.QueryAabbXZ(
+                    blueprintCenter.x - qR,
+                    blueprintCenter.z - qR,
+                    blueprintCenter.x + qR,
+                    blueprintCenter.z + qR,
+                    _spatialQueryIndicesScratch,
+                    _spatialVisitStampScratch,
+                    ref _spatialVisitStampCounter);
+            }
+
+            for (int q = 0; q < loopCount; q++)
+            {
+                int i = useSpatial ? _spatialQueryIndicesScratch[q] : q;
+                if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0) continue;
                 ref readonly RigidStructurePiece p = ref _pieces[i];
                 if (p.State != RigidTimberState.StaticAnchored) continue;
 
@@ -10261,32 +10339,23 @@ namespace Stratocraft.Character
                 Vector3 pos = ToUnityVec3(p.Position);
                 Quaternion rot = ToUnityQuat(p.Rotation);
 
-                // Wave 3B / R3.3: FloorPlank ve RoofSheathing yuvalari artik 0.90m slabTol ile degil,
-                // her yuva kendi 0.18m merkez pozisyon ve 15° aci toleransiyla TEK TEK dogrulanir!
+                // Faz P1: Milimetrik 0.18m merkez dayatmasi yerine gercek fiziksel kalas/kaplama OBB alan ortusmesi kontrolu!
                 bool isIndividualPlankSlot = bpKind == BlueprintPieceKind.FloorDeck ||
                     (bpKind == BlueprintPieceKind.RoofSlope && p.Kind == RigidTimberPieceKind.RoofSheathing);
                 if (isIndividualPlankSlot)
                 {
-                    if ((pos - blueprintCenter).sqrMagnitude > plankPosTolSq)
-                        continue;
-
                     Vector3 plankUp = rot * Vector3.up;
                     if (expectedRotation.HasValue)
                     {
                         Quaternion expRot = expectedRotation.Value;
                         Vector3 expUp = expRot * Vector3.up;
                         float upAng = Mathf.Min(Vector3.Angle(plankUp, expUp), Vector3.Angle(-plankUp, expUp));
-                        if (upAng > maxAngleTolDeg) continue;
-
-                        Vector3 pLong = _pieceHalfExtents[i].x >= _pieceHalfExtents[i].z ? (rot * Vector3.right) : (rot * Vector3.forward);
-                        Vector3 eLong = expRot * Vector3.forward;
-                        float longAng = Vector3.Angle(pLong, eLong);
-                        if (Mathf.Min(longAng, 180f - longAng) > maxAngleTolDeg) continue;
+                        if (upAng > Mathf.Max(maxAngleTolDeg, 22f)) continue;
                     }
                     else if (bpKind == BlueprintPieceKind.FloorDeck)
                     {
                         float upTilt = Mathf.Min(Vector3.Angle(plankUp, Vector3.up), Vector3.Angle(-plankUp, Vector3.up));
-                        if (upTilt > maxAngleTolDeg) continue;
+                        if (upTilt > Mathf.Max(maxAngleTolDeg, 20f)) continue;
                     }
                     else
                     {
@@ -10294,7 +10363,17 @@ namespace Stratocraft.Character
                         if (roofTilt < 8f || roofTilt > 75f) continue;
                     }
 
-                    return true;
+                    Vector3 localDelta = Quaternion.Inverse(rot) * (blueprintCenter - pos);
+                    Vector3 ext = _pieceHalfExtents[i];
+                    float padXZ = 0.24f;
+                    float padY = 0.28f;
+                    if (Mathf.Abs(localDelta.x) <= ext.x + padXZ &&
+                        Mathf.Abs(localDelta.y) <= ext.y + padY &&
+                        Mathf.Abs(localDelta.z) <= ext.z + padXZ)
+                    {
+                        return true;
+                    }
+                    continue;
                 }
 
                 Vector3 local = Quaternion.Inverse(rot) * (blueprintCenter - pos);
@@ -10306,6 +10385,90 @@ namespace Stratocraft.Character
                 if (cdx * cdx + cdy * cdy + cdz * cdz <= toleranceM * toleranceM) return true;
             }
             return false;
+        }
+
+        public float ComputePlanZoneCoverageRatio(
+            Vector3 zoneCenter,
+            Quaternion zoneRot,
+            Vector3 zoneHalfExtents,
+            BlueprintPieceKind bpKind)
+        {
+            const int sampleCols = 3;
+            const int sampleRows = 3;
+            int total = sampleCols * sampleRows;
+            int hit = 0;
+            for (int ix = 0; ix < sampleCols; ix++)
+            {
+                float fx = (ix - 1) * 0.65f * zoneHalfExtents.x;
+                for (int iz = 0; iz < sampleRows; iz++)
+                {
+                    float fz = (iz - 1) * 0.65f * zoneHalfExtents.z;
+                    Vector3 sampleW = zoneCenter + zoneRot * new Vector3(fx, 0f, fz);
+                    if (HasStaticPieceMatchingBlueprint(sampleW, bpKind, 0.72f, zoneRot, 24f))
+                        hit++;
+                }
+            }
+            return (float)hit / total;
+        }
+
+        public int CollectBuiltWallSegmentsNear(
+            Vector3 focusWorldPos,
+            float radiusM,
+            List<(Vector3 a, Vector3 b, float baseY, float topY)> dst)
+        {
+            if (dst == null) return 0;
+            dst.Clear();
+            float rSq = radiusM * radiusM;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0) continue;
+                ref readonly RigidStructurePiece p = ref _pieces[i];
+                if (p.State != RigidTimberState.StaticAnchored || p.Kind != RigidTimberPieceKind.Log) continue;
+                Vector3 pos = ToUnityVec3(p.Position);
+                float dx = pos.x - focusWorldPos.x;
+                float dz = pos.z - focusWorldPos.z;
+                if (dx * dx + dz * dz > rSq) continue;
+
+                Quaternion rot = ToUnityQuat(p.Rotation);
+                Vector3 axis = rot * Vector3.up;
+                if (Mathf.Abs(axis.y) > 0.35f) continue;
+
+                Vector3 halfVec = axis * (p.LengthM * 0.5f);
+                Vector3 pA = new Vector3(pos.x - halfVec.x, pos.y, pos.z - halfVec.z);
+                Vector3 pB = new Vector3(pos.x + halfVec.x, pos.y, pos.z + halfVec.z);
+
+                bool merged = false;
+                for (int j = 0; j < dst.Count; j++)
+                {
+                    var seg = dst[j];
+                    Vector2 dSeg = new Vector2(seg.b.x - seg.a.x, seg.b.z - seg.a.z);
+                    float dLen = dSeg.magnitude;
+                    if (dLen < 0.25f) continue;
+                    Vector2 dir = dSeg / dLen;
+                    Vector2 perp = new Vector2(-dir.y, dir.x);
+                    Vector2 midDelta = new Vector2(pos.x - seg.a.x, pos.z - seg.a.z);
+                    if (Mathf.Abs(Vector2.Dot(midDelta, perp)) <= 0.38f &&
+                        Mathf.Abs(Vector2.Dot(new Vector2(axis.x, axis.z), dir)) >= 0.90f)
+                    {
+                        float minP = Mathf.Min(0f, Mathf.Min(Vector2.Dot(new Vector2(pA.x - seg.a.x, pA.z - seg.a.z), dir), Vector2.Dot(new Vector2(pB.x - seg.a.x, pB.z - seg.a.z), dir)));
+                        float maxP = Mathf.Max(dLen, Mathf.Max(Vector2.Dot(new Vector2(pA.x - seg.a.x, pA.z - seg.a.z), dir), Vector2.Dot(new Vector2(pB.x - seg.a.x, pB.z - seg.a.z), dir)));
+                        Vector2 newA = new Vector2(seg.a.x, seg.a.z) + dir * minP;
+                        Vector2 newB = new Vector2(seg.a.x, seg.a.z) + dir * maxP;
+                        dst[j] = (
+                            new Vector3(newA.x, Mathf.Min(seg.baseY, pos.y), newA.y),
+                            new Vector3(newB.x, Mathf.Min(seg.baseY, pos.y), newB.y),
+                            Mathf.Min(seg.baseY, pos.y),
+                            Mathf.Max(seg.topY, pos.y + p.DiameterM * 0.5f));
+                        merged = true;
+                        break;
+                    }
+                }
+                if (!merged)
+                {
+                    dst.Add((pA, pB, pos.y - p.DiameterM * 0.5f, pos.y + p.DiameterM * 0.5f));
+                }
+            }
+            return dst.Count;
         }
 
 

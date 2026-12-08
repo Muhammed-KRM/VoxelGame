@@ -1,16 +1,17 @@
 # ⚔️ Stratocraft — Geliştirici Dokümanı ve Faz Faz İnşa Anayasası (Proje Anayasası)
 
-> **Sürüm:** 1.3.0 (Pragmatik Mühendislik Modernizasyonu)  
-> **Doküman tarihi:** 19.11.2026  
+> **Sürüm:** 1.4.0 (Tekil Fiziksel İnşaat, Mod Çekirdeği & Faz M1–M6 Performans Mimarisi)  
+> **Doküman tarihi:** 08.12.2026  
 > **Repo:** `https://github.com/Muhammed-KRM/VoxelGame.git`  
 > **Temel tasarım ve matematiksel referans belgeleri (Ayrılmaz Üçlü Anayasa):**  
-> 1. **Oynanış ve Tasarım Anayasası:** `STRATOCRAFT_ EVRENSEL OYUN TASARIM VE MANTIK ANAYASASI (GAME LOGIC BIBLE) (2).md` (`v7.1`)  
+> 1. **Oynanış ve Tasarım Anayasası:** `STRATOCRAFT_ EVRENSEL OYUN TASARIM VE MANTIK ANAYASASI (GAME LOGIC BIBLE) (2).md` (`v7.2`)  
 > 2. **Matematiksel Simülasyon ve Voxel Algoritmaları Raporu:** `STRATOCRAFT_ARKA_PLAN_MATEMATIKSEL_SIMULASYON_VE_VOXEL_ALGORITMALARI_RAPORU.md`  
 > 3. **Güncel Eksikler ve Denetim Raporu:** `docs/STRATOCRAFT_EKSIKLER_VE_DENETIM_DOKUMANI.md`  
+> 4. **İnşaat Ekolleri & Performans Şartnameleri:** `docs/gercekci-insaat-ve-mimari-sistemi/MIMARI_OZELLIKLERI_GELISTIRME_DOKUMANI.md` | `docs/mimari-performans-donusum/DOK4_ADIM_ADIM_GELISTIRME_PLANI.md`  
 > **Hedef okuyucu:** Bu projeyi sıfırdan tek başına geliştirecek bir oyun/yazılım mühendisi **veya** insan müdahalesiz çalışan otonom bir yapay zeka kodlama ajanı (*Autonomous AI Coding Agent*).
 
 > [!IMPORTANT]
-> **v1.3.0 Pragmatik Mühendislik Kuralı (19.11.2026):** Oynanış hedefleri %100 korunurken, bu dokümanın önceki sürümlerinde yer alan bazı eski/ağır/IL2CPP-uyumsuz teknik yöntemler (tam DOTS ECS zorunluluğu, Roslyn runtime C# mod derlemesi, EF Core `WorldStateDbContext`, yerel 24 GB VRAM AI 3B yığını, zorunlu C++20 DLL genişletmesi, Faz 0'dan MMO sharding) **EK E: Pragmatik Mühendislik Modernizasyonu (v1.3.0)** ile resmen güncellenmiştir. Yeni kod yazarken **EK E** kararları önceki bölümlerdeki eski yöntem önerilerinin **üstündedir**.
+> **v1.4.0 Pragmatik Mühendislik ve Mimari Kuralı (08.12.2026):** Oynanış hedefleri %100 korunurken, bu dokümanın önceki sürümlerinde yer alan eski/ağır/çoklu teknik yöntemler **EK E (v1.3.0 + v1.4.0)** ile resmen güncellenmiştir. Yeni kod yazarken **EK E** kararları (`Stage1RigidTimberBridge` Tekil Fiziksel Hakem, `ModRegistry.Shared` Vanilla==İlk Mod çekirdeği, `UnifiedRadialWheelController`, Faz M1–M6 async streaming / Burst `MeshDataArray` / Metropol HLOD & GPU Instancing, dondurulmuş 4 sıvı dosyası ve **Faz 2.5 İnşaat Ekolleri Tamamlama Kapısı**) önceki bölümlerdeki eski yöntem önerilerinin **üstündedir**.
 
 ---
 
@@ -173,7 +174,8 @@ flowchart TD
         F0["Faz 0: Repo, Unity 6 + C++20 İskeleti,\n3 Katmanlı Loglama & Otonom 3B/Shader Fabrikası"]
         F1["Faz 1: 32-Bit Voxel Motoru, 6 Zorluk Halkası,\n14 Cevher, Akışkanlar & Domino Yıkım Fiziği"]
         F2["Faz 2: Tüm 3B Modellerin/Assetlerin Üretimi,\nDolaşan Karakter, Temel İtemler/Çanta,\nTemel Dünya Etkileşimi & Yaşayan Canlılar"]
-        F0 --> F1 --> F2
+        F2_5["Faz 2.5 (ÖN-KAPI): İklim/Hava/Akışkan, Özgür Fiziksel İnşa, Mod Çekirdeği, Faz M1-M6 (60-100+ FPS) & Kalan 9-Ekol Ev/Alet"]
+        F0 --> F1 --> F2 --> F2_5
     end
 
     subgraph S2["AŞAMA 2: Oyunu Oynanabilir Noktaya Getiren Temel Oynanış Döngüsü (Faz 3 – Faz 6)"]
@@ -2693,10 +2695,11 @@ Kuşatma ve meydan savaşlarında kullanılan ağır savaş yapıları (**Polybo
 ```mermaid
 flowchart TD
     subgraph ASAMA_1["AŞAMA 1: Temel Mimari, Hazır Dünya, 3B Assetler ve Dünya Etkileşimi"]
-        F0["Faz 0: Kurulumlar/Eklentiler/Ayarlar, İskelet, C++20 SIMD DLL, Otonom 3B Fabrika, Uber-Shader & 3 Katmanlı Loglama"]
-        F1["Faz 1: 32-Bit Voxel Motoru (16x16x16 Sub-Chunk), Greedy Meshing, Akışkanlar, Domino Yıkımı (Dijkstra + DAG), 5 Halka & 14 Cevher"]
+        F0["Faz 0: Kurulumlar/Eklentiler/Ayarlar, İskelet, Otonom 3B Fabrika, Uber-Shader & 3 Katmanlı Loglama"]
+        F1["Faz 1: 32-Bit Voxel Motoru (16x16x16 Sub-Chunk), Hybrid SurfaceNets, Akışkanlar, Domino Yıkımı, 5 Halka & 14 Cevher"]
         F2["Faz 2: Tüm 3B Modellerin Üretimi, Fiziksel Karakter, Yaşayan Canlılar, Çanta & Dünya Etkileşimi"]
-        F0 --> F1 --> F2
+        F2_5["Faz 2.5 (ÖN-KAPI): İklim/Hava/Akışkan, Özgür Fiziksel İnşa, Mod Çekirdeği, Faz M1-M6 (60-100+ FPS) & Kalan 9-Ekol Ev/Alet"]
+        F0 --> F1 --> F2 --> F2_5
     end
 
     subgraph ASAMA_2["AŞAMA 2: Oyunu Oynanabilir Noktaya Getiren Temel Oynanış Döngüsü"]
@@ -2704,7 +2707,7 @@ flowchart TD
         F4["Faz 4: 240 Hz Yönlü Dövüş, 15 Parça Zırh (100 HP), Menzilli Balistik, Uzuv Kopması & Uyuyan Beden"]
         F5["Faz 5: 5 Biyom Zindanı (Solo 1.3x), 75 Fiziksel Batarya, 25 Mayın & 6 Tuzak Çekirdeği"]
         F6["Faz 6: 13 Ritüel Boss'u, Dinamik SGP, 12 Küresel Felaket (3.000m-3.600m), 500 Mob Gece Dalgaları & Supply Drop"]
-        F2 --> F3 --> F4 --> F5 --> F6
+        F2_5 --> F3 --> F4 --> F5 --> F6
     end
 
     subgraph ASAMA_3["AŞAMA 3: İleri Ayrıntı Mekanikleri, Custom Silah, Loot/Ustalık ve Otomasyon"]
@@ -2727,6 +2730,7 @@ flowchart TD
 | **Faz 0** | Aşama 1 | **Ön Kurulumlar, Proje İskeleti, C++20 Çekirdeği, Otonom 3B Fabrika ve Telemetri** | Bilgisayar kurulumları, MCP/eklenti/kütüphane kurulumu, Unity 6 DOTS kurulumu, `StratocraftNative.dll`, Blender Headless CLI + `StratocraftUberShader`, 3 katmanlı SQLite loglama, `F3` HUD ve GitHub repo bağlantısı | `F-02`, `F-03`, `F-04` | `v0.0.1-faz0` |
 | **Faz 1** | Aşama 1 | **32-Bit Voxel Motoru (`16x16x16` Sub-Chunk), Akışkanlar, Domino Fiziği ve Dünya Üretimi** | `32-bit Voxel` + Sub-Chunk başına `4.096` mikro-havuz (`%100` kapasite), `<0.15ms` Greedy Meshing, `K*32m` Floating Origin, Su/Lav akışkanlar (`Obsidyen: ≥4 Lav + ≥1 Su`), İki Aşamalı Domino yıkımı (`Geodesic Dijkstra + Tributary Load DAG`, `≤12` parça), 5 Halka + Felaket Kuşağı, 14 Cevher, 4 Mevsim | `F-01`, `F-05` .. `F-12` | `v0.1.0-faz1` |
 | **Faz 2** | Aşama 1 | **3B Modeller, Fiziksel Karakter, Yaşayan Canlılar ve Dünya Etkileşimi** | Tüm 3B modellerin (`.glb`, `_VAT.exr`, `.svox`) otonom üretimi, 7 duruşlu karakter, `3D Flood-Fill` oksijen, `3 Katmanlı Hibrit LoD AI` ile dünyada dolaşan 21 canlı, `Madde Kristali`, `I` tuşu 3B Çanta, 4 Kılıf, `64-bit CAS` sandıklar | `F-13` .. `F-19`, `F-40`, `F-41` | `v0.2.0-faz2` |
+| **Faz 2.5** | Aşama 1.5 | **İklim/Hava, Tekil Fiziksel İnşaat Ekolleri, Mod Çekirdeği & `60–100+ FPS` Akış (Faz 3 Ön-Kapısı)** | **Tamamlanan (`Devir #108`):** İklim/Hidroloji/Akışkan (`Paket 3–4C`), `Stage1RigidTimberBridge` tekil inşaat hakemi, `ModRegistry.Shared` (`[Shift+F8]` Stüdyo), Evrensel Radyal Çark, Faz M1–M6 (`100 m/s` Uçuş `79 FPS`, Kuzey Metropol `96.1 FPS` & `%100` unload). **Faz 3 Öncesi Kalan:** `[N]` plan temizlenme/kaybolma düzeltmesi, Sütunsuz Tek Katlı Yığma Kütük Ev (`LogCabinNotched`), Taş/Tuğla (`StoneMasonry`/`BrickMasonry`), Toprak/Kerpiç (`AdobeAndCob`/`RammedEarth`), Betonarme/Çelik (`ReinforcedConcreteAndSteel`), Anıtsal Kemer/Kubbe ve `93..115` alet/istasyonlarının tam entegrasyonu | `F-18` .. `F-21` (Ön-Kapı) | `v0.2.5-build` |
 | **Faz 3** | Aşama 2 | **Temel Üretim, Item Toplama, Yapı İnşası ve Çekirdek Klan Sistemi** | Temel cevher eritme/üretim, yapı inşası (`B` tuşu Hayalet Hologram), Klan Kristali Lv1–Lv5, `3D` kesintisiz çit (`BFS`), `~5 ns` bölge kalkanı, `24h KGP + IsAffiliatedMule_C` yan çar koruması (`500..150.000+`), 6 fiziksel klan ritüeli ve `IsSiegeable` | `F-20` .. `F-24` | `v0.3.0-faz3` |
 | **Faz 4** | Aşama 2 | **240 Hz Yönlü Dövüş, 15 Parça Zırh (`100 HP`), Uzuv Kopması ve Uyuyan Beden** | `1€ Filter` + Kamera Debriyajı, `Stable PD` kol torku, `240 Hz` kılıç CCD (`Forte/Foible`, `Crossguard`), 3'lü blok niyeti (`Master Strike`), 15 parça zırh (`Stop-Rib`), yay/arbalet/pilum, GPU uzuv kopması, 3 ölüm kaybı modu ve kalıcı `Offline Sleeper` | `F-30` .. `F-36` | `v0.4.0-faz4` |
 | **Faz 5** | Aşama 2 | **Biyom Zindanları, 75 Fiziksel Batarya, 25 Mayın ve 6 Tuzak Çekirdeği** | 5 Seviye 4 Odalı Biyom Zindanları (`Solo 1.30x` tavan), 75 fiziksel batarya (`25 Saldırı + 25 Oluşturma + 25 Destek`), `OriginState=2` sıfır-ganimet koruması, 6 yakıtlı tuzak çekirdeği, 25 fiziksel mayın, kamuflaj ve Basamaklı Sökme (`ΔL`) | `F-12`, `F-37` .. `F-39` | `v0.5.0-faz5` |
@@ -3668,12 +3672,13 @@ pwsh -File scripts/quality-gate.ps1 -Phase 10   # Tam kalite kapısı denetimi
 | **v1.1** | 2026-10-29 | **Kullanıcı Geri Bildirimi ve Game Logic Bible %100 Tam Senkronizasyonu:** (1) Çekirdek Klan Sistemi (`Klan Kristali Lv1–Lv5`, `3D` Çit `BFS`, Bölge Kalkanı, 6 Fiziksel Klan Ritüeli, `Anti-Obsidian Entombment`, `Mule KGP`), Yapı İnşası (`B` Tuşu Hologram) ve Temel Üretim `Faz 3`'e çekildi; `240 Hz` Dövüş, 15 Parça Zırh, Uzuv Kopması ve Uyuyan Beden `Faz 4`'e taşındı. (2) `Bölüm 4.14` eklenerek 14 Cevher, 29 Atölye Cihazı, 24 Aktif Yapı, 75 Batarya, 25 Mayın, 12 Felaket, 21 Canlı ve 13 Boss'un tüm katalog ve formülleri tek başına yeterli olacak şekilde belgelendi. (3) 3B assetlerin (`Assets/Art/Generated/` ve `Assets/Prefabs/Entities/`) tam dizinleri ve kabul kriterleri `F-01..F-80` olarak güncellendi. |
 | **v1.2** | 2026-10-29 | **Çoklu Sub-Agent Mantık Denetimi (`14/14` Düzeltme) ve `Bölüm 5.1.0` Faz 0 Kurulum/Eklenti/Ayar Mimarisi Eklentisi:** (1) 32-bit Voxel bit-field (`8/4/4/16`), `16x16x16` Sub-Chunk (`%100` mikro-voxel kapasitesi + `Auto-Compaction`), 6 Halka (`5.000m` yarıçap), `3.000m–3.600m` Felaket Doğuş Çemberi, `Geodesic Support Dijkstra + Tributary Load DAG` domino algoritması, `15 Parça Zırh & Silah` kalibrasyon tablosu (`100 HP` ölçeği), 14 yeraltı cevheri (`Y=2..210`) + 4 Harmonizer katalizörü, 75 bataryanın tam reçetesi (`#1..#75`), 24 aktif yapı (`Clan24StructuresSystem.cs`), 21 yaratık (`5+5+5+4+2`) ve 13 Boss (`1.500–25.000 HP`) üç döküman arasında `%100` senkronize edildi. (2) Tüm kırık `file:///d:/oyun/...` bağlantıları `file:///d:/oyun/...` olarak onarıldı. (3) `Bölüm 5.1.0` altına **1. Kurulumlar -> 2. Eklentiler/Paketler/Kütüphaneler -> 3. Yapılacak Ayarlar** (`A. Manuel` ve `B. Otomatik / Yapay Zeka` ayrımıyla, `UnityMCP` dahil) eklendi. |
 | **v1.3** | 2026-11-19 | **Pragmatik Mühendislik Modernizasyonu (EK E):** Paket 4A–4C ile sahada kanıtlanan hibrit mimari resmileştirildi; Unity 6 / IL2CPP ile çelişen veya aşırı karmaşık olan 11 eski teknik yöntem (tam DOTS ECS zorunluluğu, Roslyn runtime C# mod derlemesi, EF Core `WorldStateDbContext`, yerel 24 GB VRAM AI 3B yığını, C++20 DLL genişletme zorunluluğu, saf VAT animasyon, `64×64` UV zırh raycast'i, 15 bağlı aktif-ragdoll kılıç fiziği, Faz 0 MMO sharding) daha yüksek performanslı ve sürdürülebilir modern yöntemlerle değiştirildi. `Anayasa v7.1` ve `docs/STRATOCRAFT_EKSIKLER_VE_DENETIM_DOKUMANI.md` ile %100 senkronize edildi. |
+| **v1.4** | 2026-12-08 | **Tekil Fiziksel İnşaat, `ModRegistry.Shared`, Faz M1–M6 Performans Mimarisi & Faz 2.5 Ön-Kapısı (`Devir #108`):** Emekliye ayrılan eski sınıflar (`BinaryGreedyMeshingJob.cs`, `ChunkStreamingSystem.cs`, `VisualChestCasSystem.cs`, `UnifiedStructureGraphSolver.cs`, `CityChunkLodBatchRenderer.cs`, `VoxelSettlementArchitectureStamp.cs`, `Stage1MindBuildingController.cs`, `BuildingSiteLogisticsController.cs`) yerine tekil hakem (`Stage1RigidTimberBridge`, `TimberStaticEquilibriumSolver`, `XpbdRigidTimberSolver`, `Universal3DSatGate`, `UniversalWorldSurfaceResolver`, `UnifiedSettlementStructureSpawner`, `ModRegistry.Shared`, `OptionalPlankGridPreviewSession`, `UnifiedRadialWheelController`) belgelendi. Faz M1–M6 (`100 m/s` async akış, Burst `MeshDataArray`, 3-katmanlı HLOD + GPU instancing) eklendi; Faz 3 öncesi **Faz 2.5 (Kalan İnşaat Ekolleri & Aletleri Tamamlama Kapısı)** yol haritasına eklendi (`Anayasa v7.2` ile %100 senkronize). |
 
 ---
 
-## EK E: Pragmatik Mühendislik Modernizasyonu ve Yöntem Esnetmeleri (v1.3.0 — 19.11.2026)
+## EK E: Pragmatik Mühendislik Modernizasyonu ve Yöntem Esnetmeleri (v1.3.0–v1.4.0 — 08.12.2026)
 
-> Bu bölüm, **Anayasa Bölüm 17** ile birebir eşleniktir ve önceki bölümlerdeki (`Bölüm 3`, `Bölüm 4`, `Bölüm 5`) eski yöntem önerilerinin yerine geçen **güncel yürürlükteki mühendislik standartlarını** tanımlar:
+> Bu bölüm, **Anayasa Bölüm 17 (v7.1 + v7.2)** ile birebir eşleniktir ve önceki bölümlerdeki (`Bölüm 3`, `Bölüm 4`, `Bölüm 5`) eski yöntem önerilerinin yerine geçen **güncel yürürlükteki mühendislik standartlarını** tanımlar:
 
 1. **Hibrit Voksel & Akışkan Meshleme:** Saf 64-bit Binary Greedy veya GPU Compute meshing yerine çalışan **`HybridSurfaceNetsAndShapeMesher`** (`ShapeID==0` yumuşak SurfaceNets + `ShapeID>=1` keskin mimari şekiller) + **`FluidSurfaceSkirtMesher`** kullanılır.
 2. **Dünya Akışı & Ekran-Dışı Simülasyon:** 3B Octree ve agresif View-Cone boşaltma yerine **`360°` aktif chunk halkası (`EnableViewConeChunkStreaming=false`) + `8m×8m` `DistantHorizonLodSystem` + `OffScreenDesScheduler` + `ChunkDeltaLog` + `<1 MB` `WorldHydrologyLedger`** mimarisi korunur.
@@ -3686,3 +3691,11 @@ pwsh -File scripts/quality-gate.ps1 -Phase 10   # Tam kalite kapısı denetimi
 9. **Kompakt 15 Parça 3 Katman Zırh (`O(1)`):** UV-free shader ile çelişen `64×64` UV raycast kaldırılmıştır; 15 parça / 3 katmanlı hasar sönümleme, `UniqueEquipmentInstance` (`128 B`) içindeki kaplama oranı ve `HasStopRib` bayraklarıyla `O(1)` maliyetle hesaplanır.
 10. **IL2CPP Uyumlu Mod SDK & Sadeleştirilmiş Zanaat/Simya:** `Roslyn` runtime C# derlemesi **kalıcı olarak kaldırılmıştır**; Mod SDK **`JSON/TOML + Sandbox MoonSharp Lua`** olarak geliştirilir. `16×32×4` Örs mevcut `HybridSurfaceNetsAndShapeMesher` motorunu kullanır; 2B (2 Boyutlu) Simya ve Maillard pişirme ayrık olay/vektör adımlamasıyla çalışır.
 11. **Tek Oyunculu Öncelikli Geliştirme:** `Netcode for Entities` ve `512×512m` MMO Sharding çekirdek tek oyunculu oyun tamamlanana kadar ertelenir; tüm simülasyon mantığı saf C# servis katmanında kalarak ileride tek transportlu **Listen-Server Co-op (2–16 oyuncu)** eklenmesine hazır tutulur.
+12. **Tekil Fiziksel İnşaat & Yerleşim Hakemi (Emekliye Ayrılan Eski Modüller Yerine):** Eski `BinaryGreedyMeshingJob.cs`, `ChunkStreamingSystem.cs`, `VisualChestCasSystem.cs`, `UnifiedStructureGraphSolver.cs`, `CityChunkLodBatchRenderer.cs`, `VoxelSettlementArchitectureStamp.cs`, `Stage1MindBuildingController.cs` ve `BuildingSiteLogisticsController.cs` kaldırılmıştır. Hem oyuncu yapıları hem `UnifiedSettlementStructureSpawner` köyleri/şehirleri tek hakem (`Stage1RigidTimberBridge` + `TimberStaticEquilibriumSolver` + `XpbdRigidTimberSolver` + `Universal3DSatGate` + `UniversalWorldSurfaceResolver`) üzerinde çalışır; `[C]` Madde Kristali yalnızca ham doğal maddeler için geçerlidir (`Karar A3`).
+13. **Özgür Fiziksel İnşa, Evrensel Radyal Çark & Onaylı Önizleme:** Tıkla-geç `[V]`/`[G]` spamları kaldırılmıştır; 14 bağlamlı `UnifiedRadialWheelController`, `[B]` 4-sekmeli yapı merkezi, `[N]` 3B Planlayıcı + `🏡 Oto Ev Planı`, `OptionalPlankGridPreviewSession` (`[Tab]`/`[V]` -> `[Enter]`/tık onayı) ve tekil `0.24×0.045×2.20m` kalas fiziği standarttır.
+14. **"Vanilla == İlk Mod" (`Stratocraft.Core.Modding`) & `[Shift+F8]` Stüdyo:** Dağınık `switch-case` katalogları yerine `ModRegistry.Shared` (`PhysicalProductCard`, `RecipeDefinitionCard`, `StudioBoneSocket`, `93` kart, `TopologicalMultiblockSolver` ve `[Shift+F8]` Mod Stüdyosu) tek doğruluk kaynağıdır (`0 B/kare` GC LUT).
+15. **Hız-Öngörülü Asenkron Akış & Çok-Kare `Physics.BakeMesh` (`Faz M1`):** Tek-slot streaming, senkron `3×3` ana-thread fallback ve aynı kare `.Complete()` `BakeMesh` kaldırılmıştır. `Stage1InteractivePlayController` içinde `pos + vel * 1.5s` öncelikli 4-slot arka-plan akışı, analitik `SampleIslandTopSurfaceY` geçici güvenlik tabanı, `384` chunk havuzu, multi-frame `PendingColliderBake` yoklaması, `> 20 m/s` hızda arka-plan `chebDist <= 2` yönlendirmesi ve kare başına maks `1` `RebuildDirtyChunks` / `2` mesh upload uygulanır.
+16. **Burst `[BurstCompile]` & `Mesh.AllocateWritableMeshData` (`Faz M3`):** `HybridSurfaceNetsAndShapeMesher` dış sınıfı + `BakeMeshColliderBurstJob` + `PackChunkMeshDataJob` `[BurstCompile]` ile işçi thread'de `MeshData` paketler; yalnızca `TotalWetCellCount > 0` chunk'larda sıvı anlık görüntüsü kopyalanır.
+17. **3-Katmanlı Metropol HLOD, Bölge Unload/Despawn & GPU Instancing (`Faz M2 + M4 + M5`):** `<= 56m` fiziksel kabuk (`<= 10.500–12.000` canlı parça), `<= 34m` mobilya katmanı (tür başına 1 paylaşımlı `Mesh` + havuz + `MaxRegisteredFixtures = 140` + `MaxActivePointLights = 10`), `56m–280m` `Graphics.RenderMeshInstanced` Tier-2 HLOD, `112m` ötesinde tam unload (`postExit = 0`), `0-GO` `OrganicTreeCanopyVisualSystem.RenderInstancedTrees` + `> 60m` 2-üçgen impostor, `0.20s` birleştirici asenkron Burst `Physics.BakeMesh` kütük fırınlaması, `O(ActiveDyn)` XPBD ve `<= 96` enkaz budaması esastır.
+18. **Dondurulmuş Sıvı Dosyaları (Paket 4B.4):** `FluidSurfaceSkirtMesher.cs`, `FluidCellularAutomataJob.cs`, `StratocraftFluidSurface.shader` ve `FluidSimulationSystem.cs` kalıcı olarak dondurulmuştur (`0 diff`).
+19. **Faz 2.5 (Faz 3 Öncesi) İnşaat Sistemleri Ön-Kapısı:** Klanlar (`Faz 3`) başlamadan önce `[N]` plan temizlenme/kaybolma düzeltmesi, sütunsuz tek katlı yığma kütük ev (`LogCabinNotched`), taş ev (`StoneMasonry`), tuğla/kerpiç/sıkıştırılmış toprak (`BrickMasonry`/`AdobeAndCob`/`RammedEarth`), betonarme/çelik (`ReinforcedConcreteAndSteel`), anıtsal kemer/kubbe ve eksik `93..115` inşaat aletleri + 6 işleme istasyonu tekil `Stage1RigidTimberBridge` + `ModRegistry.Shared` üzerine bağlanır.
