@@ -2054,6 +2054,310 @@ namespace Stratocraft.Voxel.Jobs
             }
         }
 
+        [BurstCompile]
+        public struct PackChunkMeshDataJob : IJob
+        {
+            [ReadOnly] public NativeArray<FacetedVoxelTriangle> Triangles;
+            public int TriangleCount;
+            public int VertexCount;
+            public bool UseUInt32Indices;
+            public UnityEngine.Mesh.MeshData MeshData;
+            public NativeArray<UnityEngine.Bounds> BoundsOut;
+
+            public void Execute()
+            {
+                if (TriangleCount <= 0 || VertexCount <= 0)
+                {
+                    BoundsOut[0] = new UnityEngine.Bounds(UnityEngine.Vector3.zero, UnityEngine.Vector3.one);
+                    return;
+                }
+
+                NativeArray<UberMeshVertex> vBuf = MeshData.GetVertexData<UberMeshVertex>(0);
+                NativeArray<uint> iBuf32 = UseUInt32Indices ? MeshData.GetIndexData<uint>() : default;
+                NativeArray<ushort> iBuf16 = UseUInt32Indices ? default : MeshData.GetIndexData<ushort>();
+
+                float3 bMin = new float3(float.MaxValue, float.MaxValue, float.MaxValue);
+                float3 bMax = new float3(float.MinValue, float.MinValue, float.MinValue);
+                int vCursor = 0;
+                int iCursor = 0;
+
+                for (int i = 0; i < TriangleCount; i++)
+                {
+                    FacetedVoxelTriangle t0 = Triangles[i];
+                    float3 p0 = new float3(t0.V0.X, t0.V0.Y, t0.V0.Z);
+                    float3 p1 = new float3(t0.V1.X, t0.V1.Y, t0.V1.Z);
+                    float3 p2 = new float3(t0.V2.X, t0.V2.Y, t0.V2.Z);
+                    float3 n = new float3(t0.Normal.X, t0.Normal.Y, t0.Normal.Z);
+                    bMin = math.min(bMin, math.min(p0, math.min(p1, p2)));
+                    bMax = math.max(bMax, math.max(p0, math.max(p1, p2)));
+
+                    int baseV = vCursor;
+                    vBuf[vCursor++] = new UberMeshVertex { Position = p0, Normal = n, MatId = t0.MaterialId, Temp = t0.Temperature, Sharp = t0.FacetShade, Ao = t0.AmbientOcclusion };
+                    vBuf[vCursor++] = new UberMeshVertex { Position = p1, Normal = n, MatId = t0.MaterialId, Temp = t0.Temperature, Sharp = t0.FacetShade, Ao = t0.AmbientOcclusion };
+                    vBuf[vCursor++] = new UberMeshVertex { Position = p2, Normal = n, MatId = t0.MaterialId, Temp = t0.Temperature, Sharp = t0.FacetShade, Ao = t0.AmbientOcclusion };
+
+                    if (i + 1 < TriangleCount && CanShareQuadVerticesNative(in Triangles, i))
+                    {
+                        FacetedVoxelTriangle t1 = Triangles[i + 1];
+                        float3 p3 = new float3(t1.V2.X, t1.V2.Y, t1.V2.Z);
+                        bMin = math.min(bMin, p3);
+                        bMax = math.max(bMax, p3);
+                        vBuf[vCursor++] = new UberMeshVertex { Position = p3, Normal = n, MatId = t1.MaterialId, Temp = t1.Temperature, Sharp = t1.FacetShade, Ao = t1.AmbientOcclusion };
+
+                        if (UseUInt32Indices)
+                        {
+                            uint uBase = (uint)baseV;
+                            iBuf32[iCursor++] = uBase;
+                            iBuf32[iCursor++] = uBase + 1u;
+                            iBuf32[iCursor++] = uBase + 2u;
+                            iBuf32[iCursor++] = uBase;
+                            iBuf32[iCursor++] = uBase + 2u;
+                            iBuf32[iCursor++] = uBase + 3u;
+                        }
+                        else
+                        {
+                            ushort sBase = (ushort)baseV;
+                            iBuf16[iCursor++] = sBase;
+                            iBuf16[iCursor++] = (ushort)(sBase + 1);
+                            iBuf16[iCursor++] = (ushort)(sBase + 2);
+                            iBuf16[iCursor++] = sBase;
+                            iBuf16[iCursor++] = (ushort)(sBase + 2);
+                            iBuf16[iCursor++] = (ushort)(sBase + 3);
+                        }
+                        i++;
+                    }
+                    else
+                    {
+                        if (UseUInt32Indices)
+                        {
+                            uint uBase = (uint)baseV;
+                            iBuf32[iCursor++] = uBase;
+                            iBuf32[iCursor++] = uBase + 1u;
+                            iBuf32[iCursor++] = uBase + 2u;
+                        }
+                        else
+                        {
+                            ushort sBase = (ushort)baseV;
+                            iBuf16[iCursor++] = sBase;
+                            iBuf16[iCursor++] = (ushort)(sBase + 1);
+                            iBuf16[iCursor++] = (ushort)(sBase + 2);
+                        }
+                    }
+                }
+
+                BoundsOut[0] = new UnityEngine.Bounds((bMin + bMax) * 0.5f, bMax - bMin);
+            }
+        }
+
+        public struct PendingChunkMeshPack : IDisposable
+        {
+            public JobHandle Handle;
+            public UnityEngine.Mesh.MeshDataArray MeshDataArray;
+            public NativeArray<FacetedVoxelTriangle> Triangles;
+            public NativeArray<UnityEngine.Bounds> BoundsOut;
+            public int TriangleCount;
+            public int VertexCount;
+            public int IndexCount;
+            public bool OwnsTriangles;
+            public bool HasMeshDataArray;
+            public bool IsCreated;
+
+            public void Dispose()
+            {
+                if (!IsCreated) return;
+                IsCreated = false;
+                if (!Handle.IsCompleted)
+                {
+                    Handle.Complete();
+                }
+                if (HasMeshDataArray)
+                {
+                    HasMeshDataArray = false;
+                    MeshDataArray.Dispose();
+                    MeshDataArray = default;
+                }
+                if (OwnsTriangles && Triangles.IsCreated)
+                {
+                    Triangles.Dispose();
+                    Triangles = default;
+                }
+                if (BoundsOut.IsCreated)
+                {
+                    BoundsOut.Dispose();
+                    BoundsOut = default;
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool CanShareQuadVerticesNative(in NativeArray<FacetedVoxelTriangle> tris, int idx)
+        {
+            FacetedVoxelTriangle a = tris[idx];
+            FacetedVoxelTriangle b = tris[idx + 1];
+            if (a.MaterialId != b.MaterialId || a.Temperature != b.Temperature || a.AmbientOcclusion != b.AmbientOcclusion)
+            {
+                return false;
+            }
+            if (math.abs(a.FacetShade - b.FacetShade) > 18) return false;
+            float3 nA = new float3(a.Normal.X, a.Normal.Y, a.Normal.Z);
+            float3 nB = new float3(b.Normal.X, b.Normal.Y, b.Normal.Z);
+            if (math.lengthsq(nA - nB) > 0.08f) return false;
+            float3 aV0 = new float3(a.V0.X, a.V0.Y, a.V0.Z);
+            float3 bV0 = new float3(b.V0.X, b.V0.Y, b.V0.Z);
+            if (math.lengthsq(aV0 - bV0) >= 1e-6f) return false;
+            float3 aV2 = new float3(a.V2.X, a.V2.Y, a.V2.Z);
+            float3 bV1 = new float3(b.V1.X, b.V1.Y, b.V1.Z);
+            return math.lengthsq(aV2 - bV1) < 1e-6f;
+        }
+
+        /// <summary>
+        /// Ucgen dizisini Mesh.AllocateWritableMeshData tamponuna isci is parcaciginda (Burst) paketlemek uzere zamanlar.
+        /// </summary>
+        public static PendingChunkMeshPack SchedulePackChunkMeshDataJob(
+            NativeArray<FacetedVoxelTriangle> triangles,
+            int triangleCount,
+            bool ownsTriangles = false,
+            JobHandle dependsOn = default)
+        {
+            if (triangleCount <= 0 || !triangles.IsCreated)
+            {
+                if (ownsTriangles && triangles.IsCreated) triangles.Dispose();
+                return default;
+            }
+
+            int vertCount = 0;
+            for (int i = 0; i < triangleCount; i++)
+            {
+                if (i + 1 < triangleCount && CanShareQuadVerticesNative(in triangles, i))
+                {
+                    vertCount += 4;
+                    i++;
+                }
+                else
+                {
+                    vertCount += 3;
+                }
+            }
+
+            int indexCount = triangleCount * 3;
+            bool useUInt32 = vertCount > 65532;
+            UnityEngine.Mesh.MeshDataArray dataArray = default;
+            bool hasDataArray = false;
+            NativeArray<UnityEngine.Bounds> boundsOut = default;
+
+            try
+            {
+                dataArray = UnityEngine.Mesh.AllocateWritableMeshData(1);
+                hasDataArray = true;
+                UnityEngine.Mesh.MeshData data = dataArray[0];
+                data.SetVertexBufferParams(vertCount, UberVertexLayout);
+                data.SetIndexBufferParams(indexCount, useUInt32 ? IndexFormat.UInt32 : IndexFormat.UInt16);
+                boundsOut = new NativeArray<UnityEngine.Bounds>(1, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+
+                var job = new PackChunkMeshDataJob
+                {
+                    Triangles = triangles,
+                    TriangleCount = triangleCount,
+                    VertexCount = vertCount,
+                    UseUInt32Indices = useUInt32,
+                    MeshData = data,
+                    BoundsOut = boundsOut
+                };
+
+                JobHandle handle = job.Schedule(dependsOn);
+                return new PendingChunkMeshPack
+                {
+                    Handle = handle,
+                    MeshDataArray = dataArray,
+                    Triangles = triangles,
+                    BoundsOut = boundsOut,
+                    TriangleCount = triangleCount,
+                    VertexCount = vertCount,
+                    IndexCount = indexCount,
+                    OwnsTriangles = ownsTriangles,
+                    HasMeshDataArray = true,
+                    IsCreated = true
+                };
+            }
+            catch
+            {
+                if (hasDataArray) dataArray.Dispose();
+                if (boundsOut.IsCreated) boundsOut.Dispose();
+                if (ownsTriangles && triangles.IsCreated) triangles.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Yonetilen ucgen listesini gecici NativeArray'e kopyalayarak Burst worker-thread MeshData paketleme isini zamanlar.
+        /// </summary>
+        public static PendingChunkMeshPack SchedulePackChunkMeshDataJob(
+            List<FacetedVoxelTriangle> tris,
+            JobHandle dependsOn = default)
+        {
+            if (tris == null || tris.Count == 0) return default;
+            int count = tris.Count;
+            NativeArray<FacetedVoxelTriangle> nativeTris = new NativeArray<FacetedVoxelTriangle>(
+                count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            for (int i = 0; i < count; i++)
+            {
+                nativeTris[i] = tris[i];
+            }
+            return SchedulePackChunkMeshDataJob(nativeTris, count, ownsTriangles: true, dependsOn: dependsOn);
+        }
+
+        /// <summary>
+        /// Tamamlanan Burst paketleme isini ana thread'de Mesh.ApplyAndDisposeWritableMeshData ile GPU Mesh'ine uygular
+        /// ve tum gecici NativeArray / MeshDataArray kaynaklarini deterministik olarak serbest birakir.
+        /// </summary>
+        public static UnityEngine.Mesh ApplyWritableMeshDataToMesh(
+            ref PendingChunkMeshPack pending,
+            string meshName,
+            UnityEngine.Mesh? targetMesh = null)
+        {
+            if (targetMesh != null) targetMesh.Clear();
+            UnityEngine.Mesh mesh = targetMesh != null ? targetMesh : new UnityEngine.Mesh();
+            mesh.name = meshName;
+
+            if (!pending.IsCreated || pending.TriangleCount <= 0)
+            {
+                pending.Dispose();
+                mesh.bounds = new UnityEngine.Bounds(UnityEngine.Vector3.zero, UnityEngine.Vector3.one);
+                return mesh;
+            }
+
+            try
+            {
+                pending.Handle.Complete();
+                UnityEngine.Bounds bounds = pending.BoundsOut[0];
+                UnityEngine.Mesh.MeshData data = pending.MeshDataArray[0];
+                data.subMeshCount = 1;
+                data.SetSubMesh(
+                    0,
+                    new SubMeshDescriptor(0, pending.IndexCount, UnityEngine.MeshTopology.Triangles)
+                    {
+                        bounds = bounds,
+                        vertexCount = pending.VertexCount
+                    },
+                    MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
+
+                UnityEngine.Mesh.MeshDataArray dataArray = pending.MeshDataArray;
+                pending.HasMeshDataArray = false;
+                pending.MeshDataArray = default;
+                UnityEngine.Mesh.ApplyAndDisposeWritableMeshData(
+                    dataArray,
+                    mesh,
+                    MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
+                mesh.bounds = bounds;
+                return mesh;
+            }
+            finally
+            {
+                pending.Dispose();
+            }
+        }
+
+        [BurstCompile]
         public struct BakeMeshColliderBurstJob : IJob
         {
             public UnityEngine.EntityId MeshEntityId;
