@@ -1940,6 +1940,7 @@ namespace Stratocraft.Character
             int isl = islandId > 0 ? islandId : _nextIslandId++;
             int idx = AddCylinderPieceInternal(kind, species, lengthM, diameterM, ToSysVec3(worldPos), ToSysQuat(worldRot), isl, materialId, sharedVoxelMat);
             _pieceSettlementFlags[idx] |= 1;
+            _dirtyIslandIds.Remove(isl);
             if (kind == RigidTimberPieceKind.Post && postEmbedDepthM > 0.05f)
             {
                 SoilEmbedProfile prof = SoilEmbedmentEvaluator.SampleAndBuildProfile(
@@ -1972,6 +1973,7 @@ namespace Stratocraft.Character
             int isl = islandId > 0 ? islandId : _nextIslandId++;
             int idx = AddBoxPieceInternal(kind, species, fullSize, ToSysVec3(worldPos), ToSysQuat(worldRot), isl, materialId, sharedVoxelMat);
             _pieceSettlementFlags[idx] |= 1;
+            _dirtyIslandIds.Remove(isl);
             if (visibleNailPairs > 0)
             {
                 Vector3 upN = worldRot * Vector3.up;
