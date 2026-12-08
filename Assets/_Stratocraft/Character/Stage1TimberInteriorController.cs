@@ -210,9 +210,12 @@ namespace Stratocraft.Character
         };
 
         private const int MaxSmokePuffs = 28;
+        public const int MaxRegisteredFixtures = 140;
         public const int MaxActiveFixtureGameObjects = 140;
         public const int MaxActivePointLights = 10;
         private const int MaxPooledFixtureGosTotal = 160;
+        private const int MaxFireplacesPerAirflowStep = 4;
+        private const float FireplaceAirflowMaxRadiusM = 32f;
 
         private struct PooledFixtureGoSlot
         {
@@ -250,6 +253,7 @@ namespace Stratocraft.Character
         private Mesh? _cachedDarkSmokeMesh;
         private Mesh? _cachedFlameMesh;
         private int _smokeCursor;
+        private int _fireplaceAirflowCursor;
         private uint _nextId = 1;
         private CabinInteriorThermalState _lastThermalState;
         private int _chinkedWallsCount;
@@ -705,7 +709,51 @@ namespace Stratocraft.Character
                 MarkFixturesDirty();
                 RecomputeThermalState();
             }
+            removed += EnforceMaxRegisteredFixtures(focusWorldPos, MaxRegisteredFixtures);
             return removed;
+        }
+
+        private int EnforceMaxRegisteredFixtures(Vector3 focusPos, int maxAllowed)
+        {
+            int evicted = 0;
+            bool removedFireplace = false;
+            while (_fixtures.Count > maxAllowed)
+            {
+                int farthestIdx = -1;
+                float farthestDistSq = -1f;
+                for (int i = 0; i < _fixtures.Count; i++)
+                {
+                    InteriorFixture fx = _fixtures[i];
+                    float dx = fx.Position.x - focusPos.x;
+                    float dz = fx.Position.z - focusPos.z;
+                    float dSq = dx * dx + dz * dz;
+                    if (dSq > farthestDistSq)
+                    {
+                        farthestDistSq = dSq;
+                        farthestIdx = i;
+                    }
+                }
+                if (farthestIdx < 0) break;
+
+                InteriorFixture victim = _fixtures[farthestIdx];
+                if (victim.Kind == InteriorFixtureKind.StoneFireplaceWithChimney) removedFireplace = true;
+                if (victim.Kind == InteriorFixtureKind.WoodBed &&
+                    _lastBedSpawnService != null &&
+                    _lastBedSpawnService.InteriorBedFixtureId == victim.Id)
+                {
+                    _lastBedSpawnService.ClearBedSpawnPoint();
+                }
+                ReleaseFixtureGameObject(victim);
+                _fixtures.RemoveAt(farthestIdx);
+                evicted++;
+            }
+
+            if (evicted > 0)
+            {
+                if (removedFireplace) DisposeSmokePool();
+                MarkFixturesDirty();
+            }
+            return evicted;
         }
 
         public int UnloadFixturesBeyondRadius(Vector3 focusWorldPos, float maxRadius = 64f)
@@ -739,7 +787,51 @@ namespace Stratocraft.Character
                 MarkFixturesDirty();
                 RecomputeThermalState();
             }
+            removed += EnforceMaxRegisteredFixtures(focusWorldPos, MaxRegisteredFixtures);
             return removed;
+        }
+
+        private int EnforceMaxRegisteredFixtures(Vector3 focusPos, int maxAllowed)
+        {
+            int evicted = 0;
+            bool removedFireplace = false;
+            while (_fixtures.Count > maxAllowed)
+            {
+                int farthestIdx = -1;
+                float farthestDistSq = -1f;
+                for (int i = 0; i < _fixtures.Count; i++)
+                {
+                    InteriorFixture fx = _fixtures[i];
+                    float dx = fx.Position.x - focusPos.x;
+                    float dz = fx.Position.z - focusPos.z;
+                    float dSq = dx * dx + dz * dz;
+                    if (dSq > farthestDistSq)
+                    {
+                        farthestDistSq = dSq;
+                        farthestIdx = i;
+                    }
+                }
+                if (farthestIdx < 0) break;
+
+                InteriorFixture victim = _fixtures[farthestIdx];
+                if (victim.Kind == InteriorFixtureKind.StoneFireplaceWithChimney) removedFireplace = true;
+                if (victim.Kind == InteriorFixtureKind.WoodBed &&
+                    _lastBedSpawnService != null &&
+                    _lastBedSpawnService.InteriorBedFixtureId == victim.Id)
+                {
+                    _lastBedSpawnService.ClearBedSpawnPoint();
+                }
+                ReleaseFixtureGameObject(victim);
+                _fixtures.RemoveAt(farthestIdx);
+                evicted++;
+            }
+
+            if (evicted > 0)
+            {
+                if (removedFireplace) DisposeSmokePool();
+                MarkFixturesDirty();
+            }
+            return evicted;
         }
 
         private void DisposeSmokePool()
@@ -3024,6 +3116,7 @@ namespace Stratocraft.Character
                 visualMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             }
 
+            EnforceMaxRegisteredFixtures(pos, MaxRegisteredFixtures - 1);
             _fixtures.Add(fx);
             MarkFixturesDirty();
             return fx;
@@ -3573,6 +3666,7 @@ namespace Stratocraft.Character
                 float airDt = _airflowAccumDt;
                 _airflowAccumDt = 0f;
 
+                float maxAirSq = FireplaceAirflowMaxRadiusM * FireplaceAirflowMaxRadiusM;
                 for (int f = 0; f < _fixtures.Count; f++)
                 {
                     var fxItem = _fixtures[f];
@@ -3580,6 +3674,7 @@ namespace Stratocraft.Character
                         fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepFirewoodDrying(fxItem.DrynessOrFill01, anyLitFireplace, airDt);
                     else if (isRaining && fxItem.Kind == InteriorFixtureKind.RainWaterBarrel)
                     {
+                        if (playerPos.HasValue && (fxItem.Position - playerPos.Value).sqrMagnitude > maxAirSq) continue;
                         bool hasGutter = false, underEave = false, blocked = false;
                         rigidTimberBridge?.ClassifyRainBarrelRoofContext(fxItem.Position, out hasGutter, out underEave, out blocked);
                         if (!blocked)
@@ -3591,6 +3686,7 @@ namespace Stratocraft.Character
                     }
                     else if (isRaining && fxItem.Kind == InteriorFixtureKind.MortarMixingTrough)
                     {
+                        if (playerPos.HasValue && (fxItem.Position - playerPos.Value).sqrMagnitude > maxAirSq) continue;
                         bool hasG = false, underE = false, blocked = false;
                         rigidTimberBridge?.ClassifyRainBarrelRoofContext(fxItem.Position, out hasG, out underE, out blocked);
                         if (!blocked)
@@ -3602,16 +3698,25 @@ namespace Stratocraft.Character
                         fxItem.DrynessOrFill01 = TimberPlankAndCabinSystems.StepHearthDryingPole(fxItem.DrynessOrFill01, anyLitFireplace, airDt);
                 }
 
-                for (int i = 0; i < _fixtures.Count; i++)
+                int totalFixtures = _fixtures.Count;
+                int processedFireplaces = 0;
+                if (totalFixtures > 0)
                 {
-                    InteriorFixture fx = _fixtures[i];
-                    if (fx.Kind != InteriorFixtureKind.StoneFireplaceWithChimney) continue;
-                    if (fx.BuildStage < 3) continue;
-                    if (playerPos.HasValue && (fx.Position - playerPos.Value).sqrMagnitude > 48f * 48f)
+                    if (_fireplaceAirflowCursor >= totalFixtures) _fireplaceAirflowCursor = 0;
+                    for (int step = 0; step < totalFixtures && processedFireplaces < MaxFireplacesPerAirflowStep; step++)
                     {
-                        if (fx.PointLight != null && fx.PointLight.enabled) fx.PointLight.enabled = false;
-                        continue;
-                    }
+                        int i = (_fireplaceAirflowCursor + step) % totalFixtures;
+                        InteriorFixture fx = _fixtures[i];
+                        if (fx.Kind != InteriorFixtureKind.StoneFireplaceWithChimney) continue;
+                        if (fx.BuildStage < 3) continue;
+                        if (playerPos.HasValue && (fx.Position - playerPos.Value).sqrMagnitude > maxAirSq)
+                        {
+                            if (fx.PointLight != null && fx.PointLight.enabled) fx.PointLight.enabled = false;
+                            if (fx.FlameGo != null && fx.FlameGo.activeSelf) fx.FlameGo.SetActive(false);
+                            continue;
+                        }
+                        processedFireplaces++;
+                        _fireplaceAirflowCursor = (i + 1) % totalFixtures;
 
                     if (fx.IsOpenOrLit && fx.FuelRemainingSec > 0f)
                     {
