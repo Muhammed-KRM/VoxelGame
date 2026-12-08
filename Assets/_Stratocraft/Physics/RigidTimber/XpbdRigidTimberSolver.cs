@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 
@@ -76,6 +77,23 @@ namespace Stratocraft.Physics.RigidTimber
             IRigidPhysicsTraceSink? traceSink,
             TimberChunkSpatialIndex? spatialIndex)
         {
+            return StepActiveDynamics(pieces, bonds, soilSampler, deltaTimeSec, currentTick, traceSink, spatialIndex, activeDynamicIndices: null);
+        }
+
+        /// <summary>
+        /// Faz M5: Yogun activeDynamicIndices listesi verildiginde tum pieces[0..N] dizisini taramadan
+        /// yalnizca O(activeDyn) uzerinde calisir (0 B GC).
+        /// </summary>
+        public int StepActiveDynamics(
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            IVoxelSoilSampler soilSampler,
+            float deltaTimeSec,
+            long currentTick,
+            IRigidPhysicsTraceSink? traceSink,
+            TimberChunkSpatialIndex? spatialIndex,
+            List<int>? activeDynamicIndices)
+        {
             int n = pieces.Length;
             if (n == 0 || deltaTimeSec <= 1e-6f)
             {
@@ -83,15 +101,34 @@ namespace Stratocraft.Physics.RigidTimber
             }
 
             int activeCount = 0;
-            for (int i = 0; i < n; i++)
+            if (activeDynamicIndices != null)
             {
-                if (pieces[i].State == RigidTimberState.DynamicActive)
+                int srcCount = activeDynamicIndices.Count;
+                for (int k = 0; k < srcCount; k++)
                 {
-                    if (activeCount == _activeDynIndices.Length)
+                    int idx = activeDynamicIndices[k];
+                    if ((uint)idx < (uint)n && pieces[idx].State == RigidTimberState.DynamicActive)
                     {
-                        Array.Resize(ref _activeDynIndices, _activeDynIndices.Length * 2);
+                        if (activeCount == _activeDynIndices.Length)
+                        {
+                            Array.Resize(ref _activeDynIndices, _activeDynIndices.Length * 2);
+                        }
+                        _activeDynIndices[activeCount++] = idx;
                     }
-                    _activeDynIndices[activeCount++] = i;
+                }
+            }
+            else
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    if (pieces[i].State == RigidTimberState.DynamicActive)
+                    {
+                        if (activeCount == _activeDynIndices.Length)
+                        {
+                            Array.Resize(ref _activeDynIndices, _activeDynIndices.Length * 2);
+                        }
+                        _activeDynIndices[activeCount++] = i;
+                    }
                 }
             }
             if (activeCount == 0)
