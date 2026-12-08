@@ -1652,30 +1652,17 @@ namespace Stratocraft.WorldGen
             public string? type;
         }
 
-        private struct PooledTreeVisualSlot
-        {
-            public GameObject? CanopyGo;
-            public Transform? CanopyTr;
-            public MeshFilter? CanopyMf;
-            public MeshRenderer? CanopyMr;
-            public OrganicFloraKind AssignedCanopyKind;
-            public GameObject? RootGo;
-            public Transform? RootTr;
-            public MeshFilter? RootMf;
-            public MeshRenderer? RootMr;
-            public GameObject?[]? BranchGos;
-            public Transform?[]? BranchTrs;
-            public MeshRenderer?[]? BranchMrs;
-        }
-
         private static readonly Mesh?[] CachedFloraMeshes = new Mesh?[FloraAssetCount];
         private static readonly bool[] AttemptedFloraLoads = new bool[FloraAssetCount];
         private static Mesh? _cachedThickBranchUnitMesh;
         private static Mesh? _cachedThinBranchUnitMesh;
+        private static Mesh? _cachedDistantImpostorMesh;
         private static Material? _sharedOrganicFoliageMaterial;
         private static bool _sharedOrganicFoliageMaterialConfigured;
         private static Material? _sharedOrganicFoliageLastFallback;
-        private const int MaxVisualPoolCapacity = 512;
+        private const int MaxInstancedBatchSize = 1023;
+        private const float ImpostorDistanceThresholdMeters = 60f;
+        private const float MaxImpostorRenderDistanceMeters = 180f;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticCachesOnSubsystemRegistration()
@@ -1684,17 +1671,44 @@ namespace Stratocraft.WorldGen
             Array.Clear(AttemptedFloraLoads, 0, AttemptedFloraLoads.Length);
             _cachedThickBranchUnitMesh = null;
             _cachedThinBranchUnitMesh = null;
+            _cachedDistantImpostorMesh = null;
             _sharedOrganicFoliageMaterial = null;
             _sharedOrganicFoliageMaterialConfigured = false;
             _sharedOrganicFoliageLastFallback = null;
             _activeInstance = null;
         }
 
-        private PooledTreeVisualSlot[] _activeVisuals = new PooledTreeVisualSlot[256];
-        private readonly Stack<PooledTreeVisualSlot> _visualPool = new(128);
-        private Transform? _floraRootTransform;
+        private readonly Plane[] _frustumPlanes = new Plane[6];
+        private readonly Matrix4x4[][] _canopyBatches =
+        {
+            new Matrix4x4[MaxInstancedBatchSize],
+            new Matrix4x4[MaxInstancedBatchSize],
+            new Matrix4x4[MaxInstancedBatchSize]
+        };
+        private readonly int[] _canopyBatchCounts = new int[3];
+        private readonly Matrix4x4[][] _canopyShadowBatches =
+        {
+            new Matrix4x4[MaxInstancedBatchSize],
+            new Matrix4x4[MaxInstancedBatchSize],
+            new Matrix4x4[MaxInstancedBatchSize]
+        };
+        private readonly int[] _canopyShadowBatchCounts = new int[3];
+        private readonly Matrix4x4[] _rootBatch = new Matrix4x4[MaxInstancedBatchSize];
+        private int _rootBatchCount;
+        private readonly Matrix4x4[] _thickBranchBatch = new Matrix4x4[MaxInstancedBatchSize];
+        private int _thickBranchBatchCount;
+        private readonly Matrix4x4[] _thinBranchBatch = new Matrix4x4[MaxInstancedBatchSize];
+        private int _thinBranchBatchCount;
+        private readonly Matrix4x4[] _impostorBatch = new Matrix4x4[MaxInstancedBatchSize];
+        private int _impostorBatchCount;
 
-        public int PooledTreeVisualCount => _visualPool.Count;
+        private Material? _lastFallbackFoliageMaterial;
+        private bool _isCameraUnderground;
+        private float _maxCanopyDist = 76f;
+        private float _maxCanopyShadowDist = 24f;
+        private float _maxRootDist = 26f;
+
+        public int PooledTreeVisualCount => 0;
 
         private static Mesh GetOrCreateUnitTaperedBranchMesh(bool isThickPrimary)
         {
@@ -1808,8 +1822,52 @@ namespace Stratocraft.WorldGen
             return _sharedOrganicFoliageMaterial;
         }
 
+        private static Mesh GetOrCreateDistantImpostorMesh()
+        {
+            if (_cachedDistantImpostorMesh != null)
+            {
+                return _cachedDistantImpostorMesh;
+            }
+
+            // 2-triangle lightweight billboard quad impostor for >60m trees (0 textures, vertex Color32)
+            var verts = new Vector3[]
+            {
+                new Vector3(-1.35f, -0.4f, 0f),
+                new Vector3( 1.35f, -0.4f, 0f),
+                new Vector3( 1.35f,  2.6f, 0f),
+                new Vector3(-1.35f,  2.6f, 0f)
+            };
+            var norms = new Vector3[]
+            {
+                Vector3.back,
+                Vector3.back,
+                Vector3.back,
+                Vector3.back
+            };
+            var colors = new Color32[]
+            {
+                new Color32(48, 86, 44, 255),
+                new Color32(48, 86, 44, 255),
+                new Color32(76, 126, 62, 255),
+                new Color32(76, 126, 62, 255)
+            };
+            var tris = new int[] { 0, 2, 1, 0, 3, 2 };
+
+            var mesh = new Mesh
+            {
+                name = "Stratocraft_TreeDistantImpostor_2Tri"
+            };
+            mesh.SetVertices(verts);
+            mesh.SetNormals(norms);
+            mesh.SetColors(colors);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateBounds();
+            _cachedDistantImpostorMesh = mesh;
+            return mesh;
+        }
+
         /// <summary>
-        /// Kamera yeraltindayken veya uzak chunklardayken agac tac/kok/dal cizimini ve golge dokumunu budar (0 B GC).
+        /// Kamera yeraltindayken veya uzak chunklardayken agac tac/kok/dal cizim ve golge mesafe parametrelerini gunceller (0 B GC).
         /// </summary>
         public void UpdateTreeVisibilityAndShadowCulling(
             Vector3 cameraWorldPos,
@@ -1819,69 +1877,245 @@ namespace Stratocraft.WorldGen
             float maxRootDist = 26f,
             float maxRootShadowDist = 0f)
         {
-            float maxCanopySq = maxCanopyDist * maxCanopyDist;
-            float maxCanopyShadowSq = maxCanopyShadowDist * maxCanopyShadowDist;
-            float maxRootSq = maxRootDist * maxRootDist;
-            float maxRootShadowSq = maxRootShadowDist * maxRootShadowDist;
+            _ = cameraWorldPos;
+            _ = maxRootShadowDist;
+            _isCameraUnderground = isCameraUnderground;
+            _maxCanopyDist = maxCanopyDist;
+            _maxCanopyShadowDist = maxCanopyShadowDist;
+            _maxRootDist = maxRootDist;
+        }
+
+        /// <summary>
+        /// Tum aktif agaclari (tac, kok, saglam dallar ve >60m 2-ucgen impostorlar)
+        /// Graphics.RenderMeshInstanced ile 0 B GC tahsisiyle cizer.
+        /// Stage1InteractivePlayController.LateUpdate/Update icinden her kare cagrilmalidir.
+        /// </summary>
+        public void RenderInstancedTrees(Camera? cam, Vector3 focusWorldPos)
+        {
+            if (_activeTreeCount <= 0 || _isCameraUnderground)
+            {
+                return;
+            }
+
+            Material? foliageMat = ResolveOrganicFoliageMaterial(_lastFallbackFoliageMaterial);
+            if (foliageMat == null)
+            {
+                return;
+            }
+            if (!foliageMat.enableInstancing)
+            {
+                foliageMat.enableInstancing = true;
+            }
+
+            bool hasFrustum = cam != null;
+            if (cam != null)
+            {
+                GeometryUtility.CalculateFrustumPlanes(cam, _frustumPlanes);
+            }
+
+            float impostorThresholdSq = ImpostorDistanceThresholdMeters * ImpostorDistanceThresholdMeters;
+            float maxRenderDist = Mathf.Max(_maxCanopyDist, MaxImpostorRenderDistanceMeters);
+            float maxRenderDistSq = maxRenderDist * maxRenderDist;
+            float maxShadowSq = _maxCanopyShadowDist * _maxCanopyShadowDist;
+            float maxRootSq = _maxRootDist * _maxRootDist;
+
+            _canopyBatchCounts[0] = 0;
+            _canopyBatchCounts[1] = 0;
+            _canopyBatchCounts[2] = 0;
+            _canopyShadowBatchCounts[0] = 0;
+            _canopyShadowBatchCounts[1] = 0;
+            _canopyShadowBatchCounts[2] = 0;
+            _rootBatchCount = 0;
+            _thickBranchBatchCount = 0;
+            _thinBranchBatchCount = 0;
+            _impostorBatchCount = 0;
+
+            var rpNoShadow = new RenderParams(foliageMat)
+            {
+                shadowCastingMode = ShadowCastingMode.Off,
+                receiveShadows = true
+            };
+            var rpShadow = new RenderParams(foliageMat)
+            {
+                shadowCastingMode = ShadowCastingMode.On,
+                receiveShadows = true
+            };
+
+            Mesh? rootMesh = LoadFloraMeshCached(OrganicFloraKind.TreeRootButtress);
+            Mesh thickBranchMesh = GetOrCreateUnitTaperedBranchMesh(isThickPrimary: true);
+            Mesh thinBranchMesh = GetOrCreateUnitTaperedBranchMesh(isThickPrimary: false);
+            Mesh impostorMesh = GetOrCreateDistantImpostorMesh();
 
             for (int i = 0; i < _activeTreeCount; i++)
             {
                 ref readonly ActiveOrganicTreeNode node = ref _activeTrees[i];
-                ref PooledTreeVisualSlot vis = ref _activeVisuals[i];
-
-                if (isCameraUnderground)
+                float dx = node.WorldX - focusWorldPos.x;
+                float dz = node.WorldZ - focusWorldPos.z;
+                float distSq = dx * dx + dz * dz;
+                if (distSq > maxRenderDistSq)
                 {
-                    if (vis.CanopyMr != null && vis.CanopyMr.enabled) vis.CanopyMr.enabled = false;
-                    if (vis.RootMr != null && vis.RootMr.enabled) vis.RootMr.enabled = false;
-                    if (vis.BranchMrs != null)
+                    continue;
+                }
+
+                if (hasFrustum)
+                {
+                    float centerY = (node.BaseWorldY + node.CrownWorldY + 3.0f) * 0.5f;
+                    float halfH = Mathf.Max(3.5f, (node.CrownWorldY - node.BaseWorldY) * 0.65f + 2.5f);
+                    var bounds = new Bounds(
+                        new Vector3(node.WorldX, centerY, node.WorldZ),
+                        new Vector3(7.5f, halfH * 2f, 7.5f));
+                    if (!GeometryUtility.TestPlanesAABB(_frustumPlanes, bounds))
                     {
-                        for (int b = 0; b < vis.BranchMrs.Length; b++)
+                        continue;
+                    }
+                }
+
+                if (distSq > impostorThresholdSq)
+                {
+                    if (node.IsCanopyActive)
+                    {
+                        float yawToCam = Mathf.Atan2(-dx, -dz) * Mathf.Rad2Deg;
+                        float impScale = Mathf.Clamp(node.UniformScale, 0.9f, 1.35f);
+                        _impostorBatch[_impostorBatchCount++] = Matrix4x4.TRS(
+                            new Vector3(node.WorldX, node.CrownWorldY + 0.32f, node.WorldZ),
+                            Quaternion.Euler(0f, yawToCam, 0f),
+                            new Vector3(impScale, impScale, impScale));
+                        if (_impostorBatchCount == MaxInstancedBatchSize)
                         {
-                            MeshRenderer? bmr = vis.BranchMrs[b];
-                            if (bmr != null && bmr.enabled) bmr.enabled = false;
+                            Graphics.RenderMeshInstanced(rpNoShadow, impostorMesh, 0, _impostorBatch, _impostorBatchCount);
+                            _impostorBatchCount = 0;
                         }
                     }
                     continue;
                 }
 
-                float dx = node.WorldX - cameraWorldPos.x;
-                float dz = node.WorldZ - cameraWorldPos.z;
-                float distSq = dx * dx + dz * dz;
+                Quaternion treeRot = Quaternion.Euler(0f, node.YawDegrees, 0f);
 
-                if (vis.CanopyMr != null)
+                if (node.IsCanopyActive)
                 {
-                    bool showCanopy = node.IsCanopyActive && distSq <= maxCanopySq;
-                    if (vis.CanopyMr.enabled != showCanopy) vis.CanopyMr.enabled = showCanopy;
-                    if (showCanopy)
+                    int canopyIdx = (int)node.CanopyKind;
+                    if ((uint)canopyIdx < 3u)
                     {
-                        ShadowCastingMode cm = distSq <= maxCanopyShadowSq ? ShadowCastingMode.On : ShadowCastingMode.Off;
-                        if (vis.CanopyMr.shadowCastingMode != cm) vis.CanopyMr.shadowCastingMode = cm;
+                        float clampedCanopyScale = Mathf.Clamp(node.UniformScale, 0.96f, 1.08f);
+                        Matrix4x4 canopyMtx = Matrix4x4.TRS(
+                            new Vector3(node.WorldX, node.CrownWorldY + 0.32f, node.WorldZ),
+                            treeRot,
+                            new Vector3(clampedCanopyScale, node.UniformScale, clampedCanopyScale));
+
+                        if (distSq <= maxShadowSq)
+                        {
+                            _canopyShadowBatches[canopyIdx][_canopyShadowBatchCounts[canopyIdx]++] = canopyMtx;
+                            if (_canopyShadowBatchCounts[canopyIdx] == MaxInstancedBatchSize)
+                            {
+                                Mesh? cm = LoadFloraMeshCached(node.CanopyKind);
+                                if (cm != null) Graphics.RenderMeshInstanced(rpShadow, cm, 0, _canopyShadowBatches[canopyIdx], MaxInstancedBatchSize);
+                                _canopyShadowBatchCounts[canopyIdx] = 0;
+                            }
+                        }
+                        else
+                        {
+                            _canopyBatches[canopyIdx][_canopyBatchCounts[canopyIdx]++] = canopyMtx;
+                            if (_canopyBatchCounts[canopyIdx] == MaxInstancedBatchSize)
+                            {
+                                Mesh? cm = LoadFloraMeshCached(node.CanopyKind);
+                                if (cm != null) Graphics.RenderMeshInstanced(rpNoShadow, cm, 0, _canopyBatches[canopyIdx], MaxInstancedBatchSize);
+                                _canopyBatchCounts[canopyIdx] = 0;
+                            }
+                        }
                     }
                 }
 
-                if (vis.RootMr != null)
+                if (distSq <= maxRootSq)
                 {
-                    bool showRoot = node.IsRootActive && distSq <= maxRootSq;
-                    if (vis.RootMr.enabled != showRoot) vis.RootMr.enabled = showRoot;
-                    if (showRoot)
+                    if (node.IsRootActive && rootMesh != null)
                     {
-                        ShadowCastingMode rm = distSq <= maxRootShadowSq ? ShadowCastingMode.On : ShadowCastingMode.Off;
-                        if (vis.RootMr.shadowCastingMode != rm) vis.RootMr.shadowCastingMode = rm;
+                        _rootBatch[_rootBatchCount++] = Matrix4x4.TRS(
+                            new Vector3(node.WorldX, node.BaseWorldY - 0.16f, node.WorldZ),
+                            treeRot,
+                            new Vector3(1.02f, 1.12f, 1.02f));
+                        if (_rootBatchCount == MaxInstancedBatchSize)
+                        {
+                            Graphics.RenderMeshInstanced(rpNoShadow, rootMesh, 0, _rootBatch, _rootBatchCount);
+                            _rootBatchCount = 0;
+                        }
                     }
-                }
 
-                if (vis.BranchMrs != null)
-                {
-                    bool inBranchVisRange = node.IsCanopyActive && distSq <= maxRootSq;
-                    int bStart = node.FirstBranchIndex;
-                    for (int b = 0; b < node.BranchCount && b < vis.BranchMrs.Length; b++)
+                    if (node.IsCanopyActive)
                     {
-                        MeshRenderer? bmr = vis.BranchMrs[b];
-                        if (bmr == null) continue;
-                        bool showBranch = inBranchVisRange && !_activeBranches[bStart + b].IsBroken;
-                        if (bmr.enabled != showBranch) bmr.enabled = showBranch;
+                        int bStart = node.FirstBranchIndex;
+                        for (int b = 0; b < node.BranchCount; b++)
+                        {
+                            ref readonly OrganicTreeBranchNode br = ref _activeBranches[bStart + b];
+                            if (br.IsBroken) continue;
+
+                            Vector3 anchor = new Vector3(br.AnchorWorldX, br.AnchorWorldY, br.AnchorWorldZ);
+                            Vector3 tip = new Vector3(br.CurrentTipWorldX, br.CurrentTipWorldY, br.CurrentTipWorldZ);
+                            Vector3 delta = tip - anchor;
+                            float len = delta.magnitude;
+                            if (len < 0.05f) continue;
+
+                            Matrix4x4 bMtx = Matrix4x4.TRS(
+                                anchor,
+                                Quaternion.LookRotation(delta / len, Vector3.up),
+                                new Vector3(br.StartRadiusMeters, br.StartRadiusMeters, len));
+
+                            if (b < 5)
+                            {
+                                _thickBranchBatch[_thickBranchBatchCount++] = bMtx;
+                                if (_thickBranchBatchCount == MaxInstancedBatchSize)
+                                {
+                                    Graphics.RenderMeshInstanced(rpNoShadow, thickBranchMesh, 0, _thickBranchBatch, _thickBranchBatchCount);
+                                    _thickBranchBatchCount = 0;
+                                }
+                            }
+                            else
+                            {
+                                _thinBranchBatch[_thinBranchBatchCount++] = bMtx;
+                                if (_thinBranchBatchCount == MaxInstancedBatchSize)
+                                {
+                                    Graphics.RenderMeshInstanced(rpNoShadow, thinBranchMesh, 0, _thinBranchBatch, _thinBranchBatchCount);
+                                    _thinBranchBatchCount = 0;
+                                }
+                            }
+                        }
                     }
                 }
+            }
+
+            for (int c = 0; c < 3; c++)
+            {
+                if (_canopyShadowBatchCounts[c] > 0)
+                {
+                    Mesh? cm = LoadFloraMeshCached((OrganicFloraKind)c);
+                    if (cm != null) Graphics.RenderMeshInstanced(rpShadow, cm, 0, _canopyShadowBatches[c], _canopyShadowBatchCounts[c]);
+                    _canopyShadowBatchCounts[c] = 0;
+                }
+                if (_canopyBatchCounts[c] > 0)
+                {
+                    Mesh? cm = LoadFloraMeshCached((OrganicFloraKind)c);
+                    if (cm != null) Graphics.RenderMeshInstanced(rpNoShadow, cm, 0, _canopyBatches[c], _canopyBatchCounts[c]);
+                    _canopyBatchCounts[c] = 0;
+                }
+            }
+            if (_rootBatchCount > 0 && rootMesh != null)
+            {
+                Graphics.RenderMeshInstanced(rpNoShadow, rootMesh, 0, _rootBatch, _rootBatchCount);
+                _rootBatchCount = 0;
+            }
+            if (_thickBranchBatchCount > 0)
+            {
+                Graphics.RenderMeshInstanced(rpNoShadow, thickBranchMesh, 0, _thickBranchBatch, _thickBranchBatchCount);
+                _thickBranchBatchCount = 0;
+            }
+            if (_thinBranchBatchCount > 0)
+            {
+                Graphics.RenderMeshInstanced(rpNoShadow, thinBranchMesh, 0, _thinBranchBatch, _thinBranchBatchCount);
+                _thinBranchBatchCount = 0;
+            }
+            if (_impostorBatchCount > 0)
+            {
+                Graphics.RenderMeshInstanced(rpNoShadow, impostorMesh, 0, _impostorBatch, _impostorBatchCount);
+                _impostorBatchCount = 0;
             }
         }
 
@@ -2287,20 +2521,7 @@ namespace Stratocraft.WorldGen
 
         private void EnsureFloraContainerRoot()
         {
-            if (_floraRootTransform != null) return;
-            GameObject existing = GameObject.Find("07_OrganicTreeFloraRoot");
-            if (existing == null)
-            {
-                existing = new GameObject("07_OrganicTreeFloraRoot");
-            }
-            else if (Application.isPlaying)
-            {
-                for (int i = existing.transform.childCount - 1; i >= 0; i--)
-                {
-                    UnityEngine.Object.Destroy(existing.transform.GetChild(i).gameObject);
-                }
-            }
-            _floraRootTransform = existing.transform;
+            // GPU-instanced rendering draws directly via Graphics.RenderMeshInstanced (0 GameObjects per tree).
         }
 
         public int SpawnOrSyncChunkTrees(
@@ -2373,7 +2594,6 @@ namespace Stratocraft.WorldGen
             for (int i = _activeTreeCount - 1; i >= 0; i--)
             {
                 if (_activeTrees[i].ChunkOwnerKey != chunkKey) continue;
-                ReleaseVisualSlotToPool(ref _activeVisuals[i]);
                 RemoveTreeEntrySwapBack(i);
                 released++;
             }
@@ -2382,7 +2602,7 @@ namespace Stratocraft.WorldGen
 
         /// <summary>
         /// Oyuncu baltayla veya yapisal cokusle agac govdesini kestiginde (wx, wy, wz) o agacin
-        /// 3B yaprak tacini, bagli dallarini ve kok mahmuzunu aninda temizleyip 0-GC havuza iade eder!
+        /// 3B yaprak tacini, bagli dallarini ve kok mahmuzunu aninda temizler!
         /// </summary>
         public int NotifyTreeTruncatedOrFelledAt(int wx, int wy, int wz)
         {
@@ -2393,7 +2613,6 @@ namespace Stratocraft.WorldGen
                 if (Math.Abs(wx - t.VoxelX) > 1 || Math.Abs(wz - t.VoxelZ) > 1) continue;
                 if (wy < t.BaseVoxelY - 1 || wy > t.CrownVoxelY + 2) continue;
 
-                ReleaseVisualSlotToPool(ref _activeVisuals[i]);
                 RemoveTreeEntrySwapBack(i);
                 felledCount++;
             }
@@ -2402,10 +2621,6 @@ namespace Stratocraft.WorldGen
 
         public void ClearAllTrees()
         {
-            for (int i = _activeTreeCount - 1; i >= 0; i--)
-            {
-                ReleaseVisualSlotToPool(ref _activeVisuals[i]);
-            }
             _activeTreeCount = 0;
             _spawnedChunkKeys.Clear();
             _brokenDropReadIndex = 0;
@@ -2428,11 +2643,14 @@ namespace Stratocraft.WorldGen
             in OrganicTreePlacementSpec spec,
             Material? foliageMat)
         {
+            if (foliageMat != null)
+            {
+                _lastFallbackFoliageMaterial = foliageMat;
+            }
             if (_activeTreeCount >= _activeTrees.Length)
             {
                 int nextCap = _activeTrees.Length * 2;
                 Array.Resize(ref _activeTrees, nextCap);
-                Array.Resize(ref _activeVisuals, nextCap);
                 Array.Resize(ref _activeBranches, nextCap * MaxBranchesPerTree);
             }
 
@@ -2442,33 +2660,6 @@ namespace Stratocraft.WorldGen
             int crownVy = Mathf.RoundToInt(spec.CrownBaseY);
             OrganicFloraKind canopyKind = SelectCanopyKindForTree(spec.BiomeId, spec.IsPine, spec.CrownBaseY);
             ComputeDeterministicVariation(vx, vz, spec.TrunkHeight, out float yawDeg, out float scale);
-
-            PooledTreeVisualSlot vis = RentOrCreateVisualSlot(canopyKind, foliageMat);
-            Quaternion rot = Quaternion.Euler(0f, yawDeg, 0f);
-
-            if (vis.CanopyTr != null)
-            {
-                // Ust tac bilezigini voksel govdenin en ust bloguna (+0.32m) dikissiz oturt;
-                // govdeye temas eden alt kismin basamak yapmamasi icin scale'i dar bantta tut.
-                float clampedCanopyScale = Mathf.Clamp(scale, 0.96f, 1.08f);
-                vis.CanopyTr.SetPositionAndRotation(new Vector3(spec.WorldX, spec.CrownBaseY + 0.32f, spec.WorldZ), rot);
-                vis.CanopyTr.localScale = new Vector3(clampedCanopyScale, scale, clampedCanopyScale);
-            }
-            if (vis.CanopyGo != null && !vis.CanopyGo.activeSelf)
-            {
-                vis.CanopyGo.SetActive(true);
-            }
-
-            if (vis.RootTr != null)
-            {
-                // Alt kok bilezigini hafifce zemine (-0.16m) gom ve sabit X/Z olcegiyle (1.02f) voksel govdeye tam oturt!
-                vis.RootTr.SetPositionAndRotation(new Vector3(spec.WorldX, spec.BaseY - 0.16f, spec.WorldZ), rot);
-                vis.RootTr.localScale = new Vector3(1.02f, 1.12f, 1.02f);
-            }
-            if (vis.RootGo != null && !vis.RootGo.activeSelf)
-            {
-                vis.RootGo.SetActive(true);
-            }
 
             int idx = _activeTreeCount++;
             int firstBranchIdx = idx * MaxBranchesPerTree;
@@ -2513,185 +2704,11 @@ namespace Stratocraft.WorldGen
             node.IntactBranchCount = branchCount;
 
             _activeTrees[idx] = node;
-            _activeVisuals[idx] = vis;
-            SyncUnityBranchVisualsForTree(idx);
         }
 
         private void SyncUnityBranchVisualsForTree(int treeSlotIdx)
         {
-            if ((uint)treeSlotIdx >= (uint)_activeTreeCount) return;
-            ref readonly ActiveOrganicTreeNode tree = ref _activeTrees[treeSlotIdx];
-            ref PooledTreeVisualSlot vis = ref _activeVisuals[treeSlotIdx];
-            if (vis.BranchGos == null || vis.BranchTrs == null) return;
-
-            int bStart = tree.FirstBranchIndex;
-            for (int b = 0; b < vis.BranchGos.Length; b++)
-            {
-                GameObject? bGo = vis.BranchGos[b];
-                Transform? bTr = vis.BranchTrs[b];
-                if (bGo == null || bTr == null) continue;
-
-                if (b >= tree.BranchCount)
-                {
-                    if (bGo.activeSelf) bGo.SetActive(false);
-                    continue;
-                }
-
-                ref readonly OrganicTreeBranchNode br = ref _activeBranches[bStart + b];
-                if (br.IsBroken)
-                {
-                    if (bGo.activeSelf) bGo.SetActive(false);
-                    continue;
-                }
-
-                Vector3 anchor = new Vector3(br.AnchorWorldX, br.AnchorWorldY, br.AnchorWorldZ);
-                Vector3 tip = new Vector3(br.CurrentTipWorldX, br.CurrentTipWorldY, br.CurrentTipWorldZ);
-                Vector3 delta = tip - anchor;
-                float len = delta.magnitude;
-                if (len < 0.05f)
-                {
-                    if (bGo.activeSelf) bGo.SetActive(false);
-                    continue;
-                }
-
-                if (!bGo.activeSelf) bGo.SetActive(true);
-                bTr.SetPositionAndRotation(anchor, Quaternion.LookRotation(delta / len, Vector3.up));
-                bTr.localScale = new Vector3(br.StartRadiusMeters, br.StartRadiusMeters, len);
-            }
-        }
-
-        private PooledTreeVisualSlot RentOrCreateVisualSlot(OrganicFloraKind canopyKind, Material? foliageMat)
-        {
-            PooledTreeVisualSlot slot;
-            if (_visualPool.Count > 0)
-            {
-                slot = _visualPool.Pop();
-            }
-            else
-            {
-                GameObject canopyGo = new GameObject($"OrganicTreeCanopy_{canopyKind}");
-                if (_floraRootTransform != null) canopyGo.transform.SetParent(_floraRootTransform, false);
-                MeshFilter canopyMf = canopyGo.AddComponent<MeshFilter>();
-                MeshRenderer canopyMr = canopyGo.AddComponent<MeshRenderer>();
-                canopyMr.shadowCastingMode = ShadowCastingMode.On;
-                canopyMr.receiveShadows = true;
-
-                GameObject rootGo = new GameObject("OrganicTreeRootButtress");
-                if (_floraRootTransform != null) rootGo.transform.SetParent(_floraRootTransform, false);
-                MeshFilter rootMf = rootGo.AddComponent<MeshFilter>();
-                rootMf.sharedMesh = LoadFloraMeshCached(OrganicFloraKind.TreeRootButtress);
-                MeshRenderer rootMr = rootGo.AddComponent<MeshRenderer>();
-                rootMr.shadowCastingMode = ShadowCastingMode.Off;
-                rootMr.receiveShadows = true;
-
-                var branchGos = new GameObject?[MaxBranchesPerTree];
-                var branchTrs = new Transform?[MaxBranchesPerTree];
-                var branchMrs = new MeshRenderer?[MaxBranchesPerTree];
-                Mesh thickMesh = GetOrCreateUnitTaperedBranchMesh(isThickPrimary: true);
-                Mesh thinMesh = GetOrCreateUnitTaperedBranchMesh(isThickPrimary: false);
-
-                for (int b = 0; b < MaxBranchesPerTree; b++)
-                {
-                    bool isPrimarySlot = b < 5;
-                    GameObject bGo = new GameObject(isPrimarySlot ? $"TreeBranch_ThickPrimary_{b}" : $"TreeBranch_ThinOuter_{b}");
-                    if (_floraRootTransform != null) bGo.transform.SetParent(_floraRootTransform, false);
-                    MeshFilter bMf = bGo.AddComponent<MeshFilter>();
-                    bMf.sharedMesh = isPrimarySlot ? thickMesh : thinMesh;
-                    MeshRenderer bMr = bGo.AddComponent<MeshRenderer>();
-                    bMr.shadowCastingMode = ShadowCastingMode.Off;
-                    bMr.receiveShadows = true;
-                    bGo.SetActive(false);
-
-                    branchGos[b] = bGo;
-                    branchTrs[b] = bGo.transform;
-                    branchMrs[b] = bMr;
-                }
-
-                slot = new PooledTreeVisualSlot
-                {
-                    CanopyGo = canopyGo,
-                    CanopyTr = canopyGo.transform,
-                    CanopyMf = canopyMf,
-                    CanopyMr = canopyMr,
-                    AssignedCanopyKind = (OrganicFloraKind)255,
-                    RootGo = rootGo,
-                    RootTr = rootGo.transform,
-                    RootMf = rootMf,
-                    RootMr = rootMr,
-                    BranchGos = branchGos,
-                    BranchTrs = branchTrs,
-                    BranchMrs = branchMrs
-                };
-            }
-
-            if (foliageMat != null)
-            {
-                if (slot.CanopyMr != null && slot.CanopyMr.sharedMaterial != foliageMat)
-                {
-                    slot.CanopyMr.sharedMaterial = foliageMat;
-                }
-                if (slot.RootMr != null && slot.RootMr.sharedMaterial != foliageMat)
-                {
-                    slot.RootMr.sharedMaterial = foliageMat;
-                }
-                if (slot.BranchMrs != null)
-                {
-                    for (int b = 0; b < slot.BranchMrs.Length; b++)
-                    {
-                        MeshRenderer? bMr = slot.BranchMrs[b];
-                        if (bMr != null && bMr.sharedMaterial != foliageMat)
-                        {
-                            bMr.sharedMaterial = foliageMat;
-                        }
-                    }
-                }
-            }
-
-            if (slot.AssignedCanopyKind != canopyKind)
-            {
-                slot.AssignedCanopyKind = canopyKind;
-                if (slot.CanopyMf != null)
-                {
-                    slot.CanopyMf.sharedMesh = LoadFloraMeshCached(canopyKind);
-                }
-            }
-
-            return slot;
-        }
-
-        private void ReleaseVisualSlotToPool(ref PooledTreeVisualSlot slot)
-        {
-            if (slot.CanopyGo != null) slot.CanopyGo.SetActive(false);
-            if (slot.RootGo != null) slot.RootGo.SetActive(false);
-            if (slot.BranchGos != null)
-            {
-                for (int b = 0; b < slot.BranchGos.Length; b++)
-                {
-                    GameObject? bGo = slot.BranchGos[b];
-                    if (bGo != null && bGo.activeSelf) bGo.SetActive(false);
-                }
-            }
-
-            if (slot.CanopyGo != null || slot.RootGo != null)
-            {
-                if (_visualPool.Count < MaxVisualPoolCapacity)
-                {
-                    _visualPool.Push(slot);
-                }
-                else
-                {
-                    if (slot.CanopyGo != null) UnityEngine.Object.Destroy(slot.CanopyGo);
-                    if (slot.RootGo != null) UnityEngine.Object.Destroy(slot.RootGo);
-                    if (slot.BranchGos != null)
-                    {
-                        for (int b = 0; b < slot.BranchGos.Length; b++)
-                        {
-                            if (slot.BranchGos[b] != null) UnityEngine.Object.Destroy(slot.BranchGos[b]);
-                        }
-                    }
-                }
-            }
-            slot = default;
+            _ = treeSlotIdx;
         }
 
         private void RemoveTreeEntrySwapBack(int index)
@@ -2711,7 +2728,6 @@ namespace Stratocraft.WorldGen
                     _activeBranches[srcBranchBase + b] = default;
                 }
                 _activeTrees[index] = movedTree;
-                _activeVisuals[index] = _activeVisuals[last];
             }
             else
             {
@@ -2723,7 +2739,6 @@ namespace Stratocraft.WorldGen
                 }
             }
             _activeTrees[last] = default;
-            _activeVisuals[last] = default;
             _activeTreeCount = last;
         }
 #else

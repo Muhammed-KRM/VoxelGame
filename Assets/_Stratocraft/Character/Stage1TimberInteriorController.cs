@@ -66,6 +66,8 @@ namespace Stratocraft.Character
             public GameObject? FlameGo;
             public GameObject? WorkLogGo;
             public Light? PointLight;
+            public bool PointLightBudgetAllowed;
+            public bool VisualBudgetAllowed;
             public int SelectedRecipeIdx;
             public int WorkProgressStep;
             public bool HasMountedPhysicalLog;
@@ -208,7 +210,35 @@ namespace Stratocraft.Character
         };
 
         private const int MaxSmokePuffs = 28;
+        public const int MaxActiveFixtureGameObjects = 140;
+        public const int MaxActivePointLights = 10;
+        private const int MaxPooledFixtureGosTotal = 160;
+
+        private struct PooledFixtureGoSlot
+        {
+            public GameObject RootGo;
+            public Transform? PivotTr;
+            public GameObject? FlameGo;
+            public GameObject? WorkLogGo;
+            public Light? PointLight;
+            public MeshFilter? VisualMf;
+            public MeshRenderer? VisualMr;
+            public MeshFilter? FrameMf;
+            public MeshRenderer? FrameMr;
+        }
+
         private readonly List<InteriorFixture> _fixtures = new(32);
+        private readonly Dictionary<InteriorFixtureKind, Mesh> _sharedFixtureMeshes = new(24);
+        private readonly Dictionary<ulong, Mesh> _sharedFixtureVariantMeshes = new(32);
+        private readonly Dictionary<uint, Mesh> _sharedWinFrameMeshes = new(8);
+        private readonly Dictionary<InteriorFixtureKind, Stack<PooledFixtureGoSlot>> _fixtureGoPool = new(24);
+        private int _pooledFixtureGoCount;
+        private Mesh? _cachedSawhorseWorkLogMesh;
+        private Mesh? _cachedTrapFrameMesh;
+        private readonly int[] _topFixtureIndices = new int[MaxActiveFixtureGameObjects];
+        private readonly float[] _topFixtureDistSq = new float[MaxActiveFixtureGameObjects];
+        private readonly int[] _topLightIndices = new int[MaxActivePointLights];
+        private readonly float[] _topLightDistSq = new float[MaxActivePointLights];
         private readonly List<FacetedVoxelTriangle> _meshScratch = new(256);
         private readonly List<FacetedVoxelTriangle> _auxMeshScratch = new(64);
         private readonly SmokePuffSlot[] _smokePool = new SmokePuffSlot[MaxSmokePuffs];
@@ -548,12 +578,168 @@ namespace Stratocraft.Character
         {
             for (int i = 0; i < _fixtures.Count; i++)
             {
-                if (_fixtures[i].RootGo != null) UnityEngine.Object.Destroy(_fixtures[i].RootGo);
+                ReleaseFixtureGameObject(_fixtures[i], allowPool: false);
             }
             _fixtures.Clear();
+            DrainFixtureGoPool();
             DisposeSmokePool();
             _chinkedWallsCount = 0;
             MarkFixturesDirty();
+        }
+
+        private void DrainFixtureGoPool()
+        {
+            foreach (var kvp in _fixtureGoPool)
+            {
+                Stack<PooledFixtureGoSlot> stack = kvp.Value;
+                while (stack.Count > 0)
+                {
+                    PooledFixtureGoSlot slot = stack.Pop();
+                    if (slot.RootGo != null) UnityEngine.Object.Destroy(slot.RootGo);
+                }
+            }
+            _pooledFixtureGoCount = 0;
+        }
+
+        private void ReleaseFixtureGameObject(InteriorFixture fx, bool allowPool = true)
+        {
+            if (fx.RackItemVisuals != null)
+            {
+                for (int r = 0; r < fx.RackItemVisuals.Length; r++)
+                {
+                    if (fx.RackItemVisuals[r] != null)
+                    {
+                        UnityEngine.Object.Destroy(fx.RackItemVisuals[r]);
+                        fx.RackItemVisuals[r] = null;
+                    }
+                }
+            }
+
+            if (fx.FlameGo != null) fx.FlameGo.SetActive(false);
+            if (fx.WorkLogGo != null) fx.WorkLogGo.SetActive(false);
+            if (fx.PointLight != null) fx.PointLight.enabled = false;
+            fx.PointLightBudgetAllowed = false;
+
+            GameObject? root = fx.RootGo;
+            if (root != null)
+            {
+                if (allowPool && _pooledFixtureGoCount < MaxPooledFixtureGosTotal)
+                {
+                    MeshFilter? visualMf = null;
+                    MeshRenderer? visualMr = null;
+                    MeshFilter? frameMf = null;
+                    MeshRenderer? frameMr = null;
+                    if (fx.PivotTr != null)
+                    {
+                        visualMf = fx.PivotTr.GetComponent<MeshFilter>();
+                        visualMr = fx.PivotTr.GetComponent<MeshRenderer>();
+                        frameMf = root.GetComponent<MeshFilter>();
+                        frameMr = root.GetComponent<MeshRenderer>();
+                    }
+                    else
+                    {
+                        visualMf = root.GetComponent<MeshFilter>();
+                        visualMr = root.GetComponent<MeshRenderer>();
+                    }
+
+                    root.SetActive(false);
+                    if (!_fixtureGoPool.TryGetValue(fx.Kind, out Stack<PooledFixtureGoSlot>? stack))
+                    {
+                        stack = new Stack<PooledFixtureGoSlot>(8);
+                        _fixtureGoPool[fx.Kind] = stack;
+                    }
+                    stack.Push(new PooledFixtureGoSlot
+                    {
+                        RootGo = root,
+                        PivotTr = fx.PivotTr,
+                        FlameGo = fx.FlameGo,
+                        WorkLogGo = fx.WorkLogGo,
+                        PointLight = fx.PointLight,
+                        VisualMf = visualMf,
+                        VisualMr = visualMr,
+                        FrameMf = frameMf,
+                        FrameMr = frameMr
+                    });
+                    _pooledFixtureGoCount++;
+                }
+                else
+                {
+                    UnityEngine.Object.Destroy(root);
+                }
+            }
+
+            fx.RootGo = null;
+            fx.PivotTr = null;
+            fx.FlameGo = null;
+            fx.WorkLogGo = null;
+            fx.PointLight = null;
+        }
+
+        public int UnloadFixturesInChunk(int cx, int cz)
+        {
+            int removed = 0;
+            bool removedFireplace = false;
+            for (int i = _fixtures.Count - 1; i >= 0; i--)
+            {
+                InteriorFixture fx = _fixtures[i];
+                int fcx = Mathf.FloorToInt(fx.Position.x) >> 4;
+                int fcz = Mathf.FloorToInt(fx.Position.z) >> 4;
+                if (fcx != cx || fcz != cz) continue;
+
+                if (fx.Kind == InteriorFixtureKind.StoneFireplaceWithChimney) removedFireplace = true;
+                if (fx.Kind == InteriorFixtureKind.WoodBed &&
+                    _lastBedSpawnService != null &&
+                    _lastBedSpawnService.InteriorBedFixtureId == fx.Id)
+                {
+                    _lastBedSpawnService.ClearBedSpawnPoint();
+                }
+
+                ReleaseFixtureGameObject(fx);
+                _fixtures.RemoveAt(i);
+                removed++;
+            }
+
+            if (removed > 0)
+            {
+                if (removedFireplace) DisposeSmokePool();
+                MarkFixturesDirty();
+                RecomputeThermalState();
+            }
+            return removed;
+        }
+
+        public int UnloadFixturesBeyondRadius(Vector3 focusWorldPos, float maxRadius = 64f)
+        {
+            float maxSq = maxRadius * maxRadius;
+            int removed = 0;
+            bool removedFireplace = false;
+            for (int i = _fixtures.Count - 1; i >= 0; i--)
+            {
+                InteriorFixture fx = _fixtures[i];
+                float dx = fx.Position.x - focusWorldPos.x;
+                float dz = fx.Position.z - focusWorldPos.z;
+                if (dx * dx + dz * dz <= maxSq) continue;
+
+                if (fx.Kind == InteriorFixtureKind.StoneFireplaceWithChimney) removedFireplace = true;
+                if (fx.Kind == InteriorFixtureKind.WoodBed &&
+                    _lastBedSpawnService != null &&
+                    _lastBedSpawnService.InteriorBedFixtureId == fx.Id)
+                {
+                    _lastBedSpawnService.ClearBedSpawnPoint();
+                }
+
+                ReleaseFixtureGameObject(fx);
+                _fixtures.RemoveAt(i);
+                removed++;
+            }
+
+            if (removed > 0)
+            {
+                if (removedFireplace) DisposeSmokePool();
+                MarkFixturesDirty();
+                RecomputeThermalState();
+            }
+            return removed;
         }
 
         private void DisposeSmokePool()
@@ -623,7 +809,7 @@ namespace Stratocraft.Character
                 }
             }
 
-            if (fx.RootGo != null) UnityEngine.Object.Destroy(fx.RootGo);
+            ReleaseFixtureGameObject(fx);
             _fixtures.RemoveAt(idx);
             MarkFixturesDirty();
             RecomputeThermalState(rigidTimberBridge, playerPos);
@@ -641,7 +827,7 @@ namespace Stratocraft.Character
                 float dz = _fixtures[i].Position.z - centerXZ.z;
                 if (dx * dx + dz * dz > rSq) continue;
                 if (_fixtures[i].Kind == InteriorFixtureKind.StoneFireplaceWithChimney) removedFireplace = true;
-                if (_fixtures[i].RootGo != null) UnityEngine.Object.Destroy(_fixtures[i].RootGo);
+                ReleaseFixtureGameObject(_fixtures[i]);
                 _fixtures.RemoveAt(i);
             }
             if (removedFireplace) DisposeSmokePool();
@@ -2665,12 +2851,74 @@ namespace Stratocraft.Character
             }
             fx.HasPhysicsBody = true;
 
-            GameObject root = new GameObject($"Interior_{kind}_{id}");
+            GameObject root;
+            GameObject visualTarget;
+            MeshFilter visualMf;
+            MeshRenderer visualMr;
+            bool reusedFromPool = false;
+
+            if (_fixtureGoPool.TryGetValue(kind, out Stack<PooledFixtureGoSlot>? poolStack) && poolStack.Count > 0)
+            {
+                PooledFixtureGoSlot slot = poolStack.Pop();
+                _pooledFixtureGoCount--;
+                if (slot.RootGo != null)
+                {
+                    reusedFromPool = true;
+                    root = slot.RootGo;
+                    root.name = $"Interior_{kind}_{id}";
+                    root.transform.position = pos;
+                    root.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
+                    root.transform.localScale = Vector3.one;
+                    fx.RootGo = root;
+                    fx.PivotTr = slot.PivotTr;
+                    fx.FlameGo = slot.FlameGo;
+                    fx.WorkLogGo = slot.WorkLogGo;
+                    fx.PointLight = slot.PointLight;
+                    if (fx.PivotTr != null)
+                    {
+                        fx.PivotTr.localRotation = Quaternion.identity;
+                        if (kind == InteriorFixtureKind.RootCellarTrapdoor)
+                            fx.PivotTr.localPosition = new Vector3(0f, 0.04f, -0.52f);
+                        visualTarget = fx.PivotTr.gameObject;
+                    }
+                    else
+                    {
+                        visualTarget = root;
+                    }
+
+                    if (fx.FlameGo != null) fx.FlameGo.SetActive(false);
+                    if (fx.WorkLogGo != null) fx.WorkLogGo.SetActive(false);
+                    if (fx.PointLight != null)
+                    {
+                        bool defaultLit = kind == InteriorFixtureKind.WallTorchSconce || kind == InteriorFixtureKind.OilTallowLamp;
+                        fx.PointLight.enabled = defaultLit;
+                        if (defaultLit) fx.IsOpenOrLit = true;
+                    }
+
+                    if (kind == InteriorFixtureKind.WindowShutter && slot.FrameMf != null)
+                    {
+                        slot.FrameMf.sharedMesh = GetOrCreateSharedWindowFrameMesh(clampedDoorW, clampedDoorH);
+                        if (slot.FrameMr != null && sharedMat != null) slot.FrameMr.sharedMaterial = sharedMat;
+                    }
+                    else if (kind == InteriorFixtureKind.RootCellarTrapdoor && slot.FrameMf != null)
+                    {
+                        slot.FrameMf.sharedMesh = GetOrCreateSharedTrapFrameMesh();
+                        if (slot.FrameMr != null && sharedMat != null) slot.FrameMr.sharedMaterial = sharedMat;
+                    }
+
+                    visualMf = slot.VisualMf ?? visualTarget.GetComponent<MeshFilter>() ?? visualTarget.AddComponent<MeshFilter>();
+                    visualMr = slot.VisualMr ?? visualTarget.GetComponent<MeshRenderer>() ?? visualTarget.AddComponent<MeshRenderer>();
+                    root.SetActive(true);
+                    goto AssignSharedFixtureMesh;
+                }
+            }
+
+            root = new GameObject($"Interior_{kind}_{id}");
             root.transform.position = pos;
             root.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
             fx.RootGo = root;
 
-            GameObject visualTarget = root;
+            visualTarget = root;
             if (kind == InteriorFixtureKind.HingedDoor || kind == InteriorFixtureKind.WindowShutter || kind == InteriorFixtureKind.RootCellarTrapdoor)
             {
                 GameObject pivot = new GameObject("HingePivot");
@@ -2681,41 +2929,15 @@ namespace Stratocraft.Character
                 visualTarget = pivot;
             }
 
-            _meshScratch.Clear();
             switch (kind)
             {
-                case InteriorFixtureKind.HingedDoor:
-                    EmitBox(_meshScratch, new Vector3(0f, 0f, -0.07f), new Vector3(clampedDoorW, clampedDoorH, 0.07f), MaterialIdCatalog.WoodPlank);
-                    EmitBox(_meshScratch, new Vector3(0.08f, 0.30f, -0.09f), new Vector3(clampedDoorW - 0.08f, 0.45f, 0.09f), MaterialIdCatalog.TreatedTimberBeam);
-                    EmitBox(_meshScratch, new Vector3(0.08f, clampedDoorH - 0.45f, -0.09f), new Vector3(clampedDoorW - 0.08f, clampedDoorH - 0.30f, 0.09f), MaterialIdCatalog.TreatedTimberBeam);
-                    break;
                 case InteriorFixtureKind.WindowShutter:
-                    // Sabit dis pencere kasasi (bosluk birakmaz) + acilir camli ahsap kanat ([E] Ac/Kapa)
-                    _auxMeshScratch.Clear();
-                    EmitBox(_auxMeshScratch, new Vector3(-0.04f, -0.05f, -0.12f), new Vector3(clampedDoorW + 0.04f, 0.04f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
-                    EmitBox(_auxMeshScratch, new Vector3(-0.04f, clampedDoorH - 0.04f, -0.12f), new Vector3(clampedDoorW + 0.04f, clampedDoorH + 0.05f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
-                    EmitBox(_auxMeshScratch, new Vector3(-0.04f, 0.04f, -0.12f), new Vector3(0.05f, clampedDoorH - 0.04f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
-                    EmitBox(_auxMeshScratch, new Vector3(clampedDoorW - 0.05f, 0.04f, -0.12f), new Vector3(clampedDoorW + 0.04f, clampedDoorH - 0.04f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
-                    Mesh winFrameMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, $"Mesh_Int_WinFrame_{id}");
-                    root.AddComponent<MeshFilter>().sharedMesh = winFrameMesh;
+                    root.AddComponent<MeshFilter>().sharedMesh = GetOrCreateSharedWindowFrameMesh(clampedDoorW, clampedDoorH);
                     MeshRenderer wfmr = root.AddComponent<MeshRenderer>();
                     if (sharedMat != null) wfmr.sharedMaterial = sharedMat;
                     wfmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-
-                    // Acilir kanat (ahsap cerceve + orta kayitlar + kursun cam LeadedGlassPane)
-                    EmitBox(_meshScratch, new Vector3(0.05f, 0.04f, -0.05f), new Vector3(clampedDoorW - 0.05f, 0.11f, 0.05f), MaterialIdCatalog.OakWood);
-                    EmitBox(_meshScratch, new Vector3(0.05f, clampedDoorH - 0.11f, -0.05f), new Vector3(clampedDoorW - 0.05f, clampedDoorH - 0.04f, 0.05f), MaterialIdCatalog.OakWood);
-                    EmitBox(_meshScratch, new Vector3(0.05f, 0.11f, -0.05f), new Vector3(0.12f, clampedDoorH - 0.11f, 0.05f), MaterialIdCatalog.OakWood);
-                    EmitBox(_meshScratch, new Vector3(clampedDoorW - 0.12f, 0.11f, -0.05f), new Vector3(clampedDoorW - 0.05f, clampedDoorH - 0.11f, 0.05f), MaterialIdCatalog.OakWood);
-                    EmitBox(_meshScratch, new Vector3(clampedDoorW * 0.5f - 0.03f, 0.11f, -0.04f), new Vector3(clampedDoorW * 0.5f + 0.03f, clampedDoorH - 0.11f, 0.04f), MaterialIdCatalog.TreatedTimberBeam);
-                    EmitBox(_meshScratch, new Vector3(0.12f, clampedDoorH * 0.5f - 0.025f, -0.04f), new Vector3(clampedDoorW - 0.12f, clampedDoorH * 0.5f + 0.025f, 0.04f), MaterialIdCatalog.TreatedTimberBeam);
-                    byte initialPaneMat = sourceSubId == 1 ? MaterialIdCatalog.LeadedGlassPane : MaterialIdCatalog.WoodPlank;
-                    EmitBox(_meshScratch, new Vector3(0.12f, 0.11f, -0.015f), new Vector3(clampedDoorW - 0.12f, clampedDoorH - 0.11f, 0.015f), initialPaneMat);
                     break;
                 case InteriorFixtureKind.StoneFireplaceWithChimney:
-                    EmitFireplaceMeshTris(_meshScratch, fx.BuildStage, clampedChimneyTop, roofExitLocalY);
-
-                    // Dinamik 3B Alev orgusu (0 doku)
                     EnsureSmokeAndFlameMeshes();
                     GameObject flameGo = new GameObject("FireplaceFlame");
                     flameGo.transform.SetParent(root.transform, false);
@@ -2738,24 +2960,190 @@ namespace Stratocraft.Character
                     fx.PointLight = fl;
                     break;
                 case InteriorFixtureKind.SawhorseBench:
-                    EmitBox(_meshScratch, new Vector3(-1.05f, 0.78f, -0.26f), new Vector3(1.05f, 0.94f, 0.26f), MaterialIdCatalog.WoodPlank);
-                    EmitBox(_meshScratch, new Vector3(-0.88f, 0f, -0.24f), new Vector3(-0.72f, 0.80f, 0.24f), MaterialIdCatalog.OakWood);
-                    EmitBox(_meshScratch, new Vector3( 0.72f, 0f, -0.24f), new Vector3( 0.88f, 0.80f, 0.24f), MaterialIdCatalog.OakWood);
-
-                    // Tezgah ustunde yarilan/kesilen kutuk + cakili ahşap kama (Adim 1/2 sirasinda gorunur!)
-                    _auxMeshScratch.Clear();
-                    EmitBox(_auxMeshScratch, new Vector3(-0.82f, 0.94f, -0.14f), new Vector3(0.82f, 1.14f, 0.14f), MaterialIdCatalog.OakWood);
-                    EmitBox(_auxMeshScratch, new Vector3(-0.78f, 1.04f, -0.02f), new Vector3(0.78f, 1.15f, 0.02f), MaterialIdCatalog.Basalt);
-                    EmitBox(_auxMeshScratch, new Vector3(-0.08f, 1.12f, -0.05f), new Vector3(0.08f, 1.32f, 0.05f), MaterialIdCatalog.WoodPlank);
                     GameObject workLogGo = new GameObject("SawhorseWorkLog");
                     workLogGo.transform.SetParent(root.transform, false);
-                    workLogGo.AddComponent<MeshFilter>().sharedMesh =
-                        HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, $"Mesh_SawhorseWorkLog_{fx.Id}");
+                    workLogGo.AddComponent<MeshFilter>().sharedMesh = GetOrCreateSharedSawhorseWorkLogMesh();
                     MeshRenderer wlmr = workLogGo.AddComponent<MeshRenderer>();
                     if (sharedMat != null) wlmr.sharedMaterial = sharedMat;
                     wlmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                     workLogGo.SetActive(false);
                     fx.WorkLogGo = workLogGo;
+                    break;
+                case InteriorFixtureKind.WallTorchSconce:
+                    GameObject tLightGo = new GameObject("TorchLight");
+                    tLightGo.transform.SetParent(root.transform, false);
+                    tLightGo.transform.localPosition = new Vector3(0f, 0.38f, 0f);
+                    Light tl = tLightGo.AddComponent<Light>();
+                    tl.type = LightType.Point;
+                    tl.color = new Color(1.0f, 0.72f, 0.35f);
+                    tl.intensity = 2.0f;
+                    tl.range = 7.5f;
+                    tl.enabled = true;
+                    fx.PointLight = tl;
+                    fx.IsOpenOrLit = true;
+                    break;
+                case InteriorFixtureKind.RootCellarTrapdoor:
+                    root.AddComponent<MeshFilter>().sharedMesh = GetOrCreateSharedTrapFrameMesh();
+                    MeshRenderer tfmr = root.AddComponent<MeshRenderer>();
+                    if (sharedMat != null) tfmr.sharedMaterial = sharedMat;
+                    tfmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    break;
+                case InteriorFixtureKind.OilTallowLamp:
+                    GameObject lampGo = new GameObject("LampLight");
+                    lampGo.transform.SetParent(root.transform, false);
+                    lampGo.transform.localPosition = new Vector3(0f, 0.30f, 0f);
+                    Light ll = lampGo.AddComponent<Light>();
+                    ll.type = LightType.Point;
+                    ll.color = new Color(1.0f, 0.82f, 0.48f);
+                    ll.intensity = 1.85f;
+                    ll.range = 8.0f;
+                    ll.enabled = true;
+                    fx.PointLight = ll;
+                    fx.IsOpenOrLit = true;
+                    break;
+            }
+
+            visualMf = visualTarget.AddComponent<MeshFilter>();
+            visualMr = visualTarget.AddComponent<MeshRenderer>();
+
+        AssignSharedFixtureMesh:
+            _ = reusedFromPool;
+            visualMf.sharedMesh = GetOrCreateSharedFixtureMesh(
+                kind,
+                clampedDoorW,
+                clampedDoorH,
+                fx.BuildStage,
+                clampedChimneyTop,
+                roofExitLocalY,
+                sourceSubId,
+                fx.HasOiledHidePane);
+            if (sharedMat != null) visualMr.sharedMaterial = sharedMat;
+            if (kind != InteriorFixtureKind.StoneFireplaceWithChimney &&
+                kind != InteriorFixtureKind.MechanicalSawmill)
+            {
+                visualMr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            }
+
+            _fixtures.Add(fx);
+            MarkFixturesDirty();
+            return fx;
+        }
+
+        private static ulong PackFixtureVariantKey(InteriorFixtureKind kind, int p0, int p1, int p2)
+        {
+            return ((ulong)kind << 48)
+                | (((ulong)(uint)(p0 & 0xFFFF)) << 32)
+                | (((ulong)(uint)(p1 & 0xFFFF)) << 16)
+                | ((ulong)(uint)(p2 & 0xFFFF));
+        }
+
+        private Mesh GetOrCreateSharedWindowFrameMesh(float clampedDoorW, float clampedDoorH)
+        {
+            uint key = ((uint)Mathf.RoundToInt(clampedDoorW * 100f) << 16) | (uint)Mathf.RoundToInt(clampedDoorH * 100f);
+            if (_sharedWinFrameMeshes.TryGetValue(key, out Mesh? cached) && cached != null)
+            {
+                return cached;
+            }
+            _auxMeshScratch.Clear();
+            EmitBox(_auxMeshScratch, new Vector3(-0.04f, -0.05f, -0.12f), new Vector3(clampedDoorW + 0.04f, 0.04f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
+            EmitBox(_auxMeshScratch, new Vector3(-0.04f, clampedDoorH - 0.04f, -0.12f), new Vector3(clampedDoorW + 0.04f, clampedDoorH + 0.05f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
+            EmitBox(_auxMeshScratch, new Vector3(-0.04f, 0.04f, -0.12f), new Vector3(0.05f, clampedDoorH - 0.04f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
+            EmitBox(_auxMeshScratch, new Vector3(clampedDoorW - 0.05f, 0.04f, -0.12f), new Vector3(clampedDoorW + 0.04f, clampedDoorH - 0.04f, 0.12f), MaterialIdCatalog.TreatedTimberBeam);
+            Mesh built = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, $"Mesh_Int_SharedWinFrame_{key:X}");
+            _sharedWinFrameMeshes[key] = built;
+            return built;
+        }
+
+        private Mesh GetOrCreateSharedSawhorseWorkLogMesh()
+        {
+            if (_cachedSawhorseWorkLogMesh != null) return _cachedSawhorseWorkLogMesh;
+            _auxMeshScratch.Clear();
+            EmitBox(_auxMeshScratch, new Vector3(-0.82f, 0.94f, -0.14f), new Vector3(0.82f, 1.14f, 0.14f), MaterialIdCatalog.OakWood);
+            EmitBox(_auxMeshScratch, new Vector3(-0.78f, 1.04f, -0.02f), new Vector3(0.78f, 1.15f, 0.02f), MaterialIdCatalog.Basalt);
+            EmitBox(_auxMeshScratch, new Vector3(-0.08f, 1.12f, -0.05f), new Vector3(0.08f, 1.32f, 0.05f), MaterialIdCatalog.WoodPlank);
+            _cachedSawhorseWorkLogMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, "Mesh_Int_Shared_SawhorseWorkLog");
+            return _cachedSawhorseWorkLogMesh;
+        }
+
+        private Mesh GetOrCreateSharedTrapFrameMesh()
+        {
+            if (_cachedTrapFrameMesh != null) return _cachedTrapFrameMesh;
+            _auxMeshScratch.Clear();
+            EmitBox(_auxMeshScratch, new Vector3(-0.58f, -0.02f, -0.58f), new Vector3(0.58f, 0.04f, 0.58f), MaterialIdCatalog.OakWood);
+            EmitBox(_auxMeshScratch, new Vector3(-0.46f, -0.45f, -0.46f), new Vector3(0.46f, 0.00f, 0.46f), MaterialIdCatalog.Basalt);
+            _cachedTrapFrameMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, "Mesh_Int_Shared_TrapFrame");
+            return _cachedTrapFrameMesh;
+        }
+
+        private Mesh GetOrCreateSharedFixtureMesh(
+            InteriorFixtureKind kind,
+            float clampedDoorW,
+            float clampedDoorH,
+            byte buildStage,
+            float clampedChimneyTop,
+            float roofExitLocalY,
+            byte sourceSubId,
+            bool hasOiledHidePane)
+        {
+            bool isVariantKind = kind == InteriorFixtureKind.HingedDoor
+                || kind == InteriorFixtureKind.WindowShutter
+                || kind == InteriorFixtureKind.StoneFireplaceWithChimney;
+
+            ulong variantKey = 0;
+            if (!isVariantKind)
+            {
+                if (_sharedFixtureMeshes.TryGetValue(kind, out Mesh? cached) && cached != null)
+                {
+                    return cached;
+                }
+            }
+            else
+            {
+                if (kind == InteriorFixtureKind.HingedDoor)
+                {
+                    variantKey = PackFixtureVariantKey(kind, Mathf.RoundToInt(clampedDoorW * 100f), Mathf.RoundToInt(clampedDoorH * 100f), 0);
+                }
+                else if (kind == InteriorFixtureKind.WindowShutter)
+                {
+                    int paneMode = sourceSubId == 1 ? 1 : (hasOiledHidePane ? 2 : 0);
+                    variantKey = PackFixtureVariantKey(kind, Mathf.RoundToInt(clampedDoorW * 100f), Mathf.RoundToInt(clampedDoorH * 100f), paneMode);
+                }
+                else
+                {
+                    variantKey = PackFixtureVariantKey(kind, buildStage, Mathf.RoundToInt(clampedChimneyTop * 20f), Mathf.RoundToInt(roofExitLocalY * 20f));
+                }
+
+                if (_sharedFixtureVariantMeshes.TryGetValue(variantKey, out Mesh? cachedVar) && cachedVar != null)
+                {
+                    return cachedVar;
+                }
+            }
+
+            _meshScratch.Clear();
+            switch (kind)
+            {
+                case InteriorFixtureKind.HingedDoor:
+                    EmitBox(_meshScratch, new Vector3(0f, 0f, -0.07f), new Vector3(clampedDoorW, clampedDoorH, 0.07f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(_meshScratch, new Vector3(0.08f, 0.30f, -0.09f), new Vector3(clampedDoorW - 0.08f, 0.45f, 0.09f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_meshScratch, new Vector3(0.08f, clampedDoorH - 0.45f, -0.09f), new Vector3(clampedDoorW - 0.08f, clampedDoorH - 0.30f, 0.09f), MaterialIdCatalog.TreatedTimberBeam);
+                    break;
+                case InteriorFixtureKind.WindowShutter:
+                    EmitBox(_meshScratch, new Vector3(0.05f, 0.04f, -0.05f), new Vector3(clampedDoorW - 0.05f, 0.11f, 0.05f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(0.05f, clampedDoorH - 0.11f, -0.05f), new Vector3(clampedDoorW - 0.05f, clampedDoorH - 0.04f, 0.05f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(0.05f, 0.11f, -0.05f), new Vector3(0.12f, clampedDoorH - 0.11f, 0.05f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(clampedDoorW - 0.12f, 0.11f, -0.05f), new Vector3(clampedDoorW - 0.05f, clampedDoorH - 0.11f, 0.05f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(clampedDoorW * 0.5f - 0.03f, 0.11f, -0.04f), new Vector3(clampedDoorW * 0.5f + 0.03f, clampedDoorH - 0.11f, 0.04f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(_meshScratch, new Vector3(0.12f, clampedDoorH * 0.5f - 0.025f, -0.04f), new Vector3(clampedDoorW - 0.12f, clampedDoorH * 0.5f + 0.025f, 0.04f), MaterialIdCatalog.TreatedTimberBeam);
+                    byte paneMat = sourceSubId == 1 ? MaterialIdCatalog.LeadedGlassPane : (hasOiledHidePane ? MaterialIdCatalog.LeatherPadding : MaterialIdCatalog.WoodPlank);
+                    EmitBox(_meshScratch, new Vector3(0.12f, 0.11f, -0.015f), new Vector3(clampedDoorW - 0.12f, clampedDoorH - 0.11f, 0.015f), paneMat);
+                    break;
+                case InteriorFixtureKind.StoneFireplaceWithChimney:
+                    EmitFireplaceMeshTris(_meshScratch, buildStage, clampedChimneyTop, roofExitLocalY);
+                    break;
+                case InteriorFixtureKind.SawhorseBench:
+                    EmitBox(_meshScratch, new Vector3(-1.05f, 0.78f, -0.26f), new Vector3(1.05f, 0.94f, 0.26f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(_meshScratch, new Vector3(-0.88f, 0f, -0.24f), new Vector3(-0.72f, 0.80f, 0.24f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3( 0.72f, 0f, -0.24f), new Vector3( 0.88f, 0.80f, 0.24f), MaterialIdCatalog.OakWood);
                     break;
                 case InteriorFixtureKind.WoodBed:
                     EmitBox(_meshScratch, new Vector3(-0.55f, 0f, -1.05f), new Vector3(0.55f, 0.42f, 1.05f), MaterialIdCatalog.TreatedTimberBeam);
@@ -2768,7 +3156,6 @@ namespace Stratocraft.Character
                     EmitBox(_meshScratch, new Vector3(-0.88f, 0.74f, -0.46f), new Vector3(0.88f, 0.85f, 0.46f), MaterialIdCatalog.WoodPlank);
                     EmitBox(_meshScratch, new Vector3(-0.76f, 0f, -0.38f), new Vector3(-0.62f, 0.74f, 0.38f), MaterialIdCatalog.OakWood);
                     EmitBox(_meshScratch, new Vector3( 0.62f, 0f, -0.38f), new Vector3( 0.76f, 0.74f, 0.38f), MaterialIdCatalog.OakWood);
-                    // On ve Arka Oturma Banklari
                     EmitBox(_meshScratch, new Vector3(-0.80f, 0.40f, -0.86f), new Vector3(0.80f, 0.48f, -0.56f), MaterialIdCatalog.TreatedTimberBeam);
                     EmitBox(_meshScratch, new Vector3(-0.68f, 0f, -0.82f), new Vector3(-0.56f, 0.40f, -0.60f), MaterialIdCatalog.OakWood);
                     EmitBox(_meshScratch, new Vector3( 0.56f, 0f, -0.82f), new Vector3( 0.68f, 0.40f, -0.60f), MaterialIdCatalog.OakWood);
@@ -2778,17 +3165,6 @@ namespace Stratocraft.Character
                     break;
                 case InteriorFixtureKind.WallTorchSconce:
                     EmitBox(_meshScratch, new Vector3(-0.06f, -0.25f, -0.06f), new Vector3(0.06f, 0.30f, 0.06f), MaterialIdCatalog.OakWood);
-                    GameObject tLightGo = new GameObject("TorchLight");
-                    tLightGo.transform.SetParent(root.transform, false);
-                    tLightGo.transform.localPosition = new Vector3(0f, 0.38f, 0f);
-                    Light tl = tLightGo.AddComponent<Light>();
-                    tl.type = LightType.Point;
-                    tl.color = new Color(1.0f, 0.72f, 0.35f);
-                    tl.intensity = 2.0f;
-                    tl.range = 7.5f;
-                    tl.enabled = true;
-                    fx.PointLight = tl;
-                    fx.IsOpenOrLit = true;
                     break;
                 case InteriorFixtureKind.MortarMixingTrough:
                     EmitBox(_meshScratch, new Vector3(-0.75f, 0.16f, -0.40f), new Vector3(0.75f, 0.24f, 0.40f), MaterialIdCatalog.WoodPlank);
@@ -2837,31 +3213,12 @@ namespace Stratocraft.Character
                     EmitBox(_meshScratch, new Vector3(-0.74f, 0.015f, -0.46f), new Vector3(0.74f, 0.045f, 0.46f), MaterialIdCatalog.TacticalCloth);
                     break;
                 case InteriorFixtureKind.RootCellarTrapdoor:
-                    _auxMeshScratch.Clear();
-                    EmitBox(_auxMeshScratch, new Vector3(-0.58f, -0.02f, -0.58f), new Vector3(0.58f, 0.04f, 0.58f), MaterialIdCatalog.OakWood);
-                    EmitBox(_auxMeshScratch, new Vector3(-0.46f, -0.45f, -0.46f), new Vector3(0.46f, 0.00f, 0.46f), MaterialIdCatalog.Basalt);
-                    Mesh trapFrameMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_auxMeshScratch, $"Mesh_Int_TrapFrame_{id}");
-                    root.AddComponent<MeshFilter>().sharedMesh = trapFrameMesh;
-                    MeshRenderer tfmr = root.AddComponent<MeshRenderer>();
-                    if (sharedMat != null) tfmr.sharedMaterial = sharedMat;
-                    tfmr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                     EmitBox(_meshScratch, new Vector3(-0.50f, 0f, 0f), new Vector3(0.50f, 0.07f, 1.04f), MaterialIdCatalog.WoodPlank);
                     EmitBox(_meshScratch, new Vector3(-0.18f, 0.07f, 0.80f), new Vector3(0.18f, 0.11f, 0.94f), MaterialIdCatalog.Basalt);
                     break;
                 case InteriorFixtureKind.OilTallowLamp:
                     EmitBox(_meshScratch, new Vector3(-0.12f, 0f, -0.12f), new Vector3(0.12f, 0.12f, 0.12f), MaterialIdCatalog.CutAshlarStone);
                     EmitBox(_meshScratch, new Vector3(-0.04f, 0.12f, -0.04f), new Vector3(0.04f, 0.24f, 0.04f), MaterialIdCatalog.StrawChinkingBundle);
-                    GameObject lampGo = new GameObject("LampLight");
-                    lampGo.transform.SetParent(root.transform, false);
-                    lampGo.transform.localPosition = new Vector3(0f, 0.30f, 0f);
-                    Light ll = lampGo.AddComponent<Light>();
-                    ll.type = LightType.Point;
-                    ll.color = new Color(1.0f, 0.82f, 0.48f);
-                    ll.intensity = 1.85f;
-                    ll.range = 8.0f;
-                    ll.enabled = true;
-                    fx.PointLight = ll;
-                    fx.IsOpenOrLit = true;
                     break;
                 case InteriorFixtureKind.StairRailingSegment:
                     EmitBox(_meshScratch, new Vector3(-0.06f, 0f, -0.82f), new Vector3(0.06f, 0.96f, -0.70f), MaterialIdCatalog.OakWood);
@@ -2878,19 +3235,19 @@ namespace Stratocraft.Character
                     break;
             }
 
-            Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_Int_{kind}_{id}");
-            visualTarget.AddComponent<MeshFilter>().sharedMesh = m;
-            MeshRenderer mr = visualTarget.AddComponent<MeshRenderer>();
-            if (sharedMat != null) mr.sharedMaterial = sharedMat;
-            if (kind != InteriorFixtureKind.StoneFireplaceWithChimney &&
-                kind != InteriorFixtureKind.MechanicalSawmill)
+            Mesh shared = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(
+                _meshScratch,
+                isVariantKind ? $"Mesh_Int_Shared_{kind}_{variantKey:X}" : $"Mesh_Int_Shared_{kind}");
+            if (isVariantKind)
             {
-                mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                _sharedFixtureVariantMeshes[variantKey] = shared;
+                if (!_sharedFixtureMeshes.ContainsKey(kind)) _sharedFixtureMeshes[kind] = shared;
             }
-
-            _fixtures.Add(fx);
-            MarkFixturesDirty();
-            return fx;
+            else
+            {
+                _sharedFixtureMeshes[kind] = shared;
+            }
+            return shared;
         }
 
         private static void ConsumeSawhorseWood(Stage1VisualHotbarAndInventoryUi ui, int count, Stage1MatterCrystalAndMiningController miningCtrl)
@@ -3057,6 +3414,48 @@ namespace Stratocraft.Character
             }
         }
 
+        private static void TryInsertTopBudget(
+            int[] indices,
+            float[] distSqs,
+            ref int count,
+            int maxCount,
+            ref int maxSlotIdx,
+            ref float maxSlotDistSq,
+            int candidateIndex,
+            float candidateDistSq)
+        {
+            if (count < maxCount)
+            {
+                indices[count] = candidateIndex;
+                distSqs[count] = candidateDistSq;
+                if (candidateDistSq > maxSlotDistSq)
+                {
+                    maxSlotDistSq = candidateDistSq;
+                    maxSlotIdx = count;
+                }
+                count++;
+                return;
+            }
+
+            if (candidateDistSq >= maxSlotDistSq || maxSlotIdx < 0) return;
+
+            indices[maxSlotIdx] = candidateIndex;
+            distSqs[maxSlotIdx] = candidateDistSq;
+
+            float newMax = -1f;
+            int newMaxIdx = 0;
+            for (int i = 0; i < count; i++)
+            {
+                if (distSqs[i] > newMax)
+                {
+                    newMax = distSqs[i];
+                    newMaxIdx = i;
+                }
+            }
+            maxSlotDistSq = newMax;
+            maxSlotIdx = newMaxIdx;
+        }
+
         /// <summary>
         /// Her karede tum sominelerin hava girisini &amp; baca ust cikisini denetler, cekis/O2/bogulma simule eder
         /// ve acik bacadan (veya tikanmissa odanin icine) 0-GC havuzlu 3B duman parcaciklari yayar.
@@ -3079,26 +3478,82 @@ namespace Stratocraft.Character
                 _nextLightCullTime = Time.unscaledTime + 0.25f;
             }
             bool anyLitFireplace = false;
-            for (int f = 0; f < _fixtures.Count; f++)
+            if (doLightCull)
             {
-                InteriorFixture fItem = _fixtures[f];
-                if (fItem.Kind == InteriorFixtureKind.StoneFireplaceWithChimney && fItem.IsOpenOrLit)
+                int topFixCount = 0;
+                int topFixMaxIdx = -1;
+                float topFixMaxDist = -1f;
+                int topLightCount = 0;
+                int topLightMaxIdx = -1;
+                float topLightMaxDist = -1f;
+                Vector3 pPos = playerPos!.Value;
+
+                for (int f = 0; f < _fixtures.Count; f++)
                 {
-                    anyLitFireplace = true;
-                    if (!doLightCull) break;
-                }
-                if (doLightCull)
-                {
-                    float dSq = (fItem.Position - playerPos!.Value).sqrMagnitude;
-                    if (fItem.RootGo != null)
+                    InteriorFixture fItem = _fixtures[f];
+                    fItem.VisualBudgetAllowed = false;
+                    fItem.PointLightBudgetAllowed = false;
+
+                    bool isLitFireplace = fItem.Kind == InteriorFixtureKind.StoneFireplaceWithChimney && fItem.IsOpenOrLit;
+                    if (isLitFireplace) anyLitFireplace = true;
+
+                    float dSq = (fItem.Position - pPos).sqrMagnitude;
+                    if (fItem.RootGo != null && (dSq <= 42f * 42f || isLitFireplace))
                     {
-                        bool showFixture = dSq <= 42f * 42f || (fItem.Kind == InteriorFixtureKind.StoneFireplaceWithChimney && fItem.IsOpenOrLit);
-                        if (fItem.RootGo.activeSelf != showFixture) fItem.RootGo.SetActive(showFixture);
+                        TryInsertTopBudget(
+                            _topFixtureIndices, _topFixtureDistSq,
+                            ref topFixCount, MaxActiveFixtureGameObjects,
+                            ref topFixMaxIdx, ref topFixMaxDist,
+                            f, dSq);
+                    }
+
+                    if (fItem.PointLight != null && fItem.IsOpenOrLit)
+                    {
+                        bool wantsLight = fItem.Kind == InteriorFixtureKind.StoneFireplaceWithChimney
+                            ? (fItem.BuildStage >= 3 && dSq <= 28f * 28f)
+                            : (dSq <= 26f * 26f);
+                        if (wantsLight)
+                        {
+                            TryInsertTopBudget(
+                                _topLightIndices, _topLightDistSq,
+                                ref topLightCount, MaxActivePointLights,
+                                ref topLightMaxIdx, ref topLightMaxDist,
+                                f, dSq);
+                        }
+                    }
+                }
+
+                for (int k = 0; k < topFixCount; k++)
+                {
+                    _fixtures[_topFixtureIndices[k]].VisualBudgetAllowed = true;
+                }
+                for (int k = 0; k < topLightCount; k++)
+                {
+                    _fixtures[_topLightIndices[k]].PointLightBudgetAllowed = true;
+                }
+                for (int f = 0; f < _fixtures.Count; f++)
+                {
+                    InteriorFixture fItem = _fixtures[f];
+                    if (fItem.RootGo != null && fItem.RootGo.activeSelf != fItem.VisualBudgetAllowed)
+                    {
+                        fItem.RootGo.SetActive(fItem.VisualBudgetAllowed);
                     }
                     if (fItem.PointLight != null && fItem.Kind != InteriorFixtureKind.StoneFireplaceWithChimney)
                     {
-                        bool shouldLight = fItem.IsOpenOrLit && dSq <= 26f * 26f;
+                        bool shouldLight = fItem.VisualBudgetAllowed && fItem.PointLightBudgetAllowed;
                         if (fItem.PointLight.enabled != shouldLight) fItem.PointLight.enabled = shouldLight;
+                    }
+                }
+            }
+            else
+            {
+                for (int f = 0; f < _fixtures.Count; f++)
+                {
+                    InteriorFixture fItem = _fixtures[f];
+                    if (fItem.Kind == InteriorFixtureKind.StoneFireplaceWithChimney && fItem.IsOpenOrLit)
+                    {
+                        anyLitFireplace = true;
+                        break;
                     }
                 }
             }
@@ -3220,7 +3675,7 @@ namespace Stratocraft.Character
                         float oxyScale = Mathf.Clamp(fx.Combustion.Oxygen01, 0.20f, 1.0f);
                         if (fx.PointLight != null)
                         {
-                            bool inLightRange = !playerPos.HasValue || (fx.Position - playerPos.Value).sqrMagnitude <= 28f * 28f;
+                            bool inLightRange = !playerPos.HasValue || (fx.PointLightBudgetAllowed && (fx.Position - playerPos.Value).sqrMagnitude <= 28f * 28f);
                             fx.PointLight.enabled = inLightRange;
                             if (inLightRange)
                             {
@@ -3678,9 +4133,15 @@ namespace Stratocraft.Character
             if (fx.RootGo == null) return;
             var mf = fx.RootGo.GetComponent<MeshFilter>();
             if (mf == null) return;
-            _meshScratch.Clear();
-            EmitFireplaceMeshTris(_meshScratch, fx.BuildStage, fx.ChimneyTopLocalY, fx.RoofExitLocalY);
-            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_Int_Fp_{fx.Id}_S{fx.BuildStage}");
+            mf.sharedMesh = GetOrCreateSharedFixtureMesh(
+                InteriorFixtureKind.StoneFireplaceWithChimney,
+                fx.DoorWidthM,
+                fx.PanelHeightM,
+                fx.BuildStage,
+                fx.ChimneyTopLocalY,
+                fx.RoofExitLocalY,
+                fx.SourceSubId,
+                fx.HasOiledHidePane);
         }
 
         private void RebuildWindowShutterPanel(InteriorFixture fx)
@@ -3690,16 +4151,15 @@ namespace Stratocraft.Character
             if (mf == null) return;
             float w = fx.DoorWidthM > 0.5f ? fx.DoorWidthM : 1.70f;
             float h = 1.05f;
-            _meshScratch.Clear();
-            EmitBox(_meshScratch, new Vector3(0.05f, 0.04f, -0.05f), new Vector3(w - 0.05f, 0.11f, 0.05f), MaterialIdCatalog.OakWood);
-            EmitBox(_meshScratch, new Vector3(0.05f, h - 0.11f, -0.05f), new Vector3(w - 0.05f, h - 0.04f, 0.05f), MaterialIdCatalog.OakWood);
-            EmitBox(_meshScratch, new Vector3(0.05f, 0.11f, -0.05f), new Vector3(0.12f, h - 0.11f, 0.05f), MaterialIdCatalog.OakWood);
-            EmitBox(_meshScratch, new Vector3(w - 0.12f, 0.11f, -0.05f), new Vector3(w - 0.05f, h - 0.11f, 0.05f), MaterialIdCatalog.OakWood);
-            EmitBox(_meshScratch, new Vector3(w * 0.5f - 0.03f, 0.11f, -0.04f), new Vector3(w * 0.5f + 0.03f, h - 0.11f, 0.04f), MaterialIdCatalog.TreatedTimberBeam);
-            EmitBox(_meshScratch, new Vector3(0.12f, h * 0.5f - 0.025f, -0.04f), new Vector3(w - 0.12f, h * 0.5f + 0.025f, 0.04f), MaterialIdCatalog.TreatedTimberBeam);
-            byte paneMat = fx.SourceSubId == 1 ? MaterialIdCatalog.LeadedGlassPane : (fx.HasOiledHidePane ? MaterialIdCatalog.LeatherPadding : MaterialIdCatalog.WoodPlank);
-            EmitBox(_meshScratch, new Vector3(0.12f, 0.11f, -0.015f), new Vector3(w - 0.12f, h - 0.11f, 0.015f), paneMat);
-            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_Int_Win_{fx.Id}");
+            mf.sharedMesh = GetOrCreateSharedFixtureMesh(
+                InteriorFixtureKind.WindowShutter,
+                w,
+                h,
+                fx.BuildStage,
+                fx.ChimneyTopLocalY,
+                fx.RoofExitLocalY,
+                fx.SourceSubId,
+                fx.HasOiledHidePane);
         }
 
         private void RefreshWallToolRackVisuals(InteriorFixture fx)
