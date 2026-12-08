@@ -1704,6 +1704,7 @@ namespace Stratocraft.WorldGen
 
         private Material? _lastFallbackFoliageMaterial;
         private bool _isCameraUnderground;
+        private bool _legacyFloraRootPurged;
         private float _maxCanopyDist = 76f;
         private float _maxCanopyShadowDist = 24f;
         private float _maxRootDist = 26f;
@@ -1892,6 +1893,10 @@ namespace Stratocraft.WorldGen
         /// </summary>
         public void RenderInstancedTrees(Camera? cam, Vector3 focusWorldPos)
         {
+            if (!_legacyFloraRootPurged)
+            {
+                EnsureFloraContainerRoot();
+            }
             if (_activeTreeCount <= 0 || _isCameraUnderground)
             {
                 return;
@@ -2521,7 +2526,37 @@ namespace Stratocraft.WorldGen
 
         private void EnsureFloraContainerRoot()
         {
-            // GPU-instanced rendering draws directly via Graphics.RenderMeshInstanced (0 GameObjects per tree).
+            if (_legacyFloraRootPurged) return;
+            _legacyFloraRootPurged = true;
+
+            GameObject? existing = GameObject.Find("07_OrganicTreeFloraRoot");
+            if (existing == null) return;
+
+            bool hasPreservedChildren = false;
+            Transform rootTr = existing.transform;
+            for (int i = rootTr.childCount - 1; i >= 0; i--)
+            {
+                GameObject child = rootTr.GetChild(i).gameObject;
+                if (child.name.StartsWith("OrganicTreeBrokenBranch_", StringComparison.Ordinal))
+                {
+                    hasPreservedChildren = true;
+                    continue;
+                }
+                child.SetActive(false);
+                if (Application.isPlaying)
+                {
+                    UnityEngine.Object.Destroy(child);
+                }
+                else
+                {
+                    UnityEngine.Object.DestroyImmediate(child);
+                }
+            }
+
+            if (!hasPreservedChildren)
+            {
+                existing.SetActive(false);
+            }
         }
 
         public int SpawnOrSyncChunkTrees(
