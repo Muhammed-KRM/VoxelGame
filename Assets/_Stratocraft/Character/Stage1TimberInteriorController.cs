@@ -3828,6 +3828,7 @@ namespace Stratocraft.Character
                         if (fx.PointLight != null && fx.PointLight.enabled) fx.PointLight.enabled = false;
                     }
                 }
+                }
             }
 
             // Aktif duman parcaciklarini adimla (0 GC)
