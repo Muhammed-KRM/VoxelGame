@@ -45,6 +45,9 @@ namespace Stratocraft.Voxel.Jobs
     /// - Kanal 2A (ShapeID == 63): Gercek MicroVoxelPool4096 64-bit ulong maskesinden 2B Greedy 0.25m alt-meshleyici.
     /// - Kanal 2B (ShapeID == 1..62): 62 Kanonik Mimari Sekil x 32 Yonelim (SO(3) + 22.5/45 derece) + FullFaceMask yuzey eleme.
     /// </summary>
+#if UNITY_5_3_OR_NEWER && !STRATOCRAFT_STANDALONE_CORE
+    [BurstCompile]
+#endif
     public static class HybridSurfaceNetsAndShapeMesher
     {
         public const byte IsoLevel = StratocraftConstants.SdfIsoLevel;
