@@ -473,7 +473,7 @@ namespace Stratocraft.Character
         public static double LastAvgFrameMs { get; private set; }
         public static double LastAvgFps { get; private set; }
 
-        private sealed class RuntimeSettlementBridgeSink : ISettlementPhysicalSink
+        private sealed class RuntimeSettlementBridgeSink : ISettlementPhysicalSink, ISettlementUnloadSink
         {
             private readonly Stage1InteractivePlayController _owner;
             public RuntimeSettlementBridgeSink(Stage1InteractivePlayController owner) => _owner = owner;
@@ -554,6 +554,16 @@ namespace Stratocraft.Character
                     new Vector3(fixture.WorldPosition.X, fixture.WorldPosition.Y, fixture.WorldPosition.Z),
                     fixture.YawDegrees,
                     _owner.SharedVoxelMaterial);
+            }
+
+            public int UnloadSettlementIsland(ulong siteKey, int islandId)
+            {
+                return _owner._rigidTimberBridge.UnloadSettlementIsland(islandId);
+            }
+
+            public int UnloadSettlementChunk(int cx, int cz)
+            {
+                return _owner._rigidTimberBridge.UnloadSettlementChunk(cx, cz);
             }
 
             public void RebuildIslandEquilibrium()
@@ -1311,12 +1321,19 @@ namespace Stratocraft.Character
         public int SyncVisibleSettlementsAtFocus(Vector3 focusWorldPos, bool timeSliceSpawns = false)
         {
             _settlementBridgeSink ??= new RuntimeSettlementBridgeSink(this);
+            SysVec3 focusSysPos = new SysVec3(focusWorldPos.x, focusWorldPos.y, focusWorldPos.z);
             int spawned = _settlementSpawner.SyncVisibleSettlements(
                 _settlementBridgeSink,
-                new SysVec3(focusWorldPos.x, focusWorldPos.y, focusWorldPos.z),
-                outDistantHorizonEntries: null,
+                focusSysPos,
+                outDistantHorizonEntries: _horizonLodBuffer,
                 timeSliceSpawns: timeSliceSpawns);
-            if (spawned > 0)
+            int unloadedSettlements = _settlementSpawner.UnloadSettlementsBeyondRadius(
+                focusSysPos,
+                UnifiedSettlementStructureSpawner.DefaultUnloadRadiusMeters,
+                _settlementBridgeSink);
+            _timberInteriorCtrl.UnloadFixturesBeyondRadius(focusWorldPos, 64.0f);
+            _rigidTimberBridge.SetHorizonLodEntries(_horizonLodBuffer);
+            if (spawned > 0 || unloadedSettlements > 0)
             {
                 _worldSurfaceResolver.BindSpatialIndex(_rigidTimberBridge.SpatialIndex);
                 _worldSurfaceResolver.BindPieces(
@@ -1959,6 +1976,15 @@ namespace Stratocraft.Character
             // DUZELTME: Graphics.DrawMeshInstanced kare icinde kamera culling'inden ONCE cagrilmalidir;
             // OnRenderObject (render sirasinda) cagrildiginda URP bulut/yagmur orneklerini hic cizmiyordu.
             _cloudAndRainRenderer.RenderProceduralCloudsAndLocalRain(StratocraftFloatingIslandWorldGen.DefaultSurfaceBaseY);
+            // Faz M4: GPU-Instanced agac/yaprak/impostor cizimi (0 B GC; OrganicTreeCanopyVisualSystem MonoBehaviour degildir)
+            Camera? activeCam = PlayerCamera != null ? PlayerCamera : Camera.main;
+            Vector3 focusPos = transform.position;
+            _organicTreeCanopySystem.RenderInstancedTrees(activeCam, focusPos);
+            // Faz M2: Yakin fiziksel parca yokken (ActivePieceCount == 0) uzak 96m-280m Metropol HLOD proxy'leri yine cizilsin
+            if (_rigidTimberBridge.ActivePieceCount == 0 && _rigidTimberBridge.HorizonLodEntryCount > 0)
+            {
+                _rigidTimberBridge.RenderHorizonLodProxies(focusPos, SharedVoxelMaterial);
+            }
             long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             // [B] tarif kitabi / yaratici katalog 3B onizlemeleri (kare basina en fazla 1 kucuk cizim)
             _recipeBookPreviewRenderer.Step();
@@ -2087,6 +2113,15 @@ namespace Stratocraft.Character
             _chunkDeltaLog.MarkChunkUnloaded(key.cx, key.cz, _totalSimulatedGameSeconds);
             _creatureBridge.DemoteCreaturesInChunk(key.cx, key.cz, _totalSimulatedGameSeconds);
             _organicTreeCanopySystem.ReleaseChunkTrees(key.cx, key.cz);
+            if (_settlementBridgeSink != null)
+            {
+                _settlementSpawner.UnloadSettlementChunk(key.cx, key.cz, _settlementBridgeSink);
+            }
+            else
+            {
+                _rigidTimberBridge.UnloadSettlementChunk(key.cx, key.cz);
+            }
+            _timberInteriorCtrl.UnloadFixturesInChunk(key.cx, key.cz);
 
             // 2) Paket 4C-2: Yalnizca oyuncu/yaratik tarafindan gercekten degistirilmis chunk'lari RLE/.sregion'a al!
             // Dogal yagmur nemi/kar/golet zaten 0.6 MB WorldHydrologyLedger icinde tutuldugu icin 500+ temiz chunk bosuna sikistirilmaz!
@@ -7656,10 +7691,23 @@ namespace Stratocraft.Character
 
                     if (distCheb >= 4)
                     {
-                        mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(
-                            _bgDistantMeshSolidTris[idx],
-                            $"DynamicSeamlessChunk_{key.cx}_{key.cz}",
-                            existingDynamicMesh);
+                        List<FacetedVoxelTriangle> bgSolidTris = _bgDistantMeshSolidTris[idx];
+                        string chunkMeshName = $"DynamicSeamlessChunk_{key.cx}_{key.cz}";
+                        if (Stage1GameSettings.EnableBurstAndAsyncBakeMesh && bgSolidTris.Count > 0)
+                        {
+                            var pendingPack = HybridSurfaceNetsAndShapeMesher.SchedulePackChunkMeshDataJob(bgSolidTris);
+                            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.ApplyWritableMeshDataToMesh(
+                                ref pendingPack,
+                                chunkMeshName,
+                                existingDynamicMesh);
+                        }
+                        else
+                        {
+                            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(
+                                bgSolidTris,
+                                chunkMeshName,
+                                existingDynamicMesh);
+                        }
                         entry.TrimSubChunkCache();
                         entry.BuiltSubChunkMask = visibleMask;
                         entry.LastAppliedVisibleMask = visibleMask;
@@ -8160,10 +8208,23 @@ namespace Stratocraft.Character
                                 : null;
                             if (_parallelMeshChebDists[idx] >= 4)
                             {
-                                mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(
-                                    _parallelSolidTrisScratch[idx],
-                                    $"DynamicSeamlessChunk_{key.cx}_{key.cz}",
-                                    existingDynamicMesh);
+                                List<FacetedVoxelTriangle> parSolidTris = _parallelSolidTrisScratch[idx];
+                                string chunkMeshName = $"DynamicSeamlessChunk_{key.cx}_{key.cz}";
+                                if (Stage1GameSettings.EnableBurstAndAsyncBakeMesh && parSolidTris.Count > 0)
+                                {
+                                    var pendingPack = HybridSurfaceNetsAndShapeMesher.SchedulePackChunkMeshDataJob(parSolidTris);
+                                    mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.ApplyWritableMeshDataToMesh(
+                                        ref pendingPack,
+                                        chunkMeshName,
+                                        existingDynamicMesh);
+                                }
+                                else
+                                {
+                                    mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(
+                                        parSolidTris,
+                                        chunkMeshName,
+                                        existingDynamicMesh);
+                                }
                                 entry.TrimSubChunkCache();
                                 entry.BuiltSubChunkMask = visibleMask;
                                 entry.DirtySubChunkMask = 0;
