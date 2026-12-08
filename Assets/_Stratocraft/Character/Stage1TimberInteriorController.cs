@@ -709,51 +709,7 @@ namespace Stratocraft.Character
                 MarkFixturesDirty();
                 RecomputeThermalState();
             }
-            removed += EnforceMaxRegisteredFixtures(focusWorldPos, MaxRegisteredFixtures);
             return removed;
-        }
-
-        private int EnforceMaxRegisteredFixtures(Vector3 focusPos, int maxAllowed)
-        {
-            int evicted = 0;
-            bool removedFireplace = false;
-            while (_fixtures.Count > maxAllowed)
-            {
-                int farthestIdx = -1;
-                float farthestDistSq = -1f;
-                for (int i = 0; i < _fixtures.Count; i++)
-                {
-                    InteriorFixture fx = _fixtures[i];
-                    float dx = fx.Position.x - focusPos.x;
-                    float dz = fx.Position.z - focusPos.z;
-                    float dSq = dx * dx + dz * dz;
-                    if (dSq > farthestDistSq)
-                    {
-                        farthestDistSq = dSq;
-                        farthestIdx = i;
-                    }
-                }
-                if (farthestIdx < 0) break;
-
-                InteriorFixture victim = _fixtures[farthestIdx];
-                if (victim.Kind == InteriorFixtureKind.StoneFireplaceWithChimney) removedFireplace = true;
-                if (victim.Kind == InteriorFixtureKind.WoodBed &&
-                    _lastBedSpawnService != null &&
-                    _lastBedSpawnService.InteriorBedFixtureId == victim.Id)
-                {
-                    _lastBedSpawnService.ClearBedSpawnPoint();
-                }
-                ReleaseFixtureGameObject(victim);
-                _fixtures.RemoveAt(farthestIdx);
-                evicted++;
-            }
-
-            if (evicted > 0)
-            {
-                if (removedFireplace) DisposeSmokePool();
-                MarkFixturesDirty();
-            }
-            return evicted;
         }
 
         public int UnloadFixturesBeyondRadius(Vector3 focusWorldPos, float maxRadius = 64f)
