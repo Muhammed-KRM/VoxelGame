@@ -1977,7 +1977,7 @@ namespace Stratocraft.Character
             // OnRenderObject (render sirasinda) cagrildiginda URP bulut/yagmur orneklerini hic cizmiyordu.
             _cloudAndRainRenderer.RenderProceduralCloudsAndLocalRain(StratocraftFloatingIslandWorldGen.DefaultSurfaceBaseY);
             // Faz M4: GPU-Instanced agac/yaprak/impostor cizimi (0 B GC; OrganicTreeCanopyVisualSystem MonoBehaviour degildir)
-            Camera? activeCam = PlayerCamera != null ? PlayerCamera : Camera.main;
+            UnityEngine.Camera? activeCam = PlayerCamera != null ? PlayerCamera : UnityEngine.Camera.main;
             Vector3 focusPos = transform.position;
             _organicTreeCanopySystem.RenderInstancedTrees(activeCam, focusPos);
             // Faz M2: Yakin fiziksel parca yokken (ActivePieceCount == 0) uzak 96m-280m Metropol HLOD proxy'leri yine cizilsin
@@ -7868,7 +7868,7 @@ namespace Stratocraft.Character
                             // Faz M3: Kuru chunk'lar (TotalWetCellCount == 0) icin 128 KB Buffer.BlockCopy tamamen atlanir (null snapshot)!
                             int fluidSliceLimit = Mathf.Min(16 * MaxEditableVoxelY * 16, fArr.Length);
                             ChunkFluidActivityMask fluidMask = _fluidSystem.GetOrBuildActivityMask(
-                                nKey.cx, nKey.cz, fArr.AsSpan(0, fluidSliceLimit), MaxEditableVoxelY);
+                                nKey.Item1, nKey.Item2, fArr.AsSpan(0, fluidSliceLimit), MaxEditableVoxelY);
                             if (fluidMask.TotalWetCellCount == 0)
                             {
                                 _bgDistantMeshFluidMap[nKey] = null!;
