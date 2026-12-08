@@ -317,7 +317,7 @@ namespace Stratocraft.WorldGen.Generators
 
         // Faz M2: 3-Katmanli Bina HLOD ve Unload/Despawn sinirlari
         public const float Tier1PhysicalShellRadiusMeters = 56.0f;
-        public const float Tier1InteriorFixtureRadiusMeters = 48.0f;
+        public const float Tier1InteriorFixtureRadiusMeters = 34.0f;
         public const float Tier2HorizonMinRadiusMeters = 56.0f;
         public const float Tier2HorizonMaxRadiusMeters = 280.0f;
         public const float DefaultUnloadRadiusMeters = 112.0f;
