@@ -1061,7 +1061,7 @@ namespace Stratocraft.Character
                 }
 
                 if (spec.Kind == BlueprintPieceKind.FloorBeam &&
-                    relY > 4.95f && Mathf.Abs(lp.x) > 2.80f)
+                    relY > 4.70f && Mathf.Abs(lp.x) > 2.80f)
                 {
                     _previewItems.RemoveAt(i);
                     continue;

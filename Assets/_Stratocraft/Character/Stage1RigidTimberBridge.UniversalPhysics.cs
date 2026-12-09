@@ -97,9 +97,21 @@ namespace Stratocraft.Character
             if (!aIsPlank && !bIsPlank)
                 return StructuralBondLoadRole.LoadBearingVerticalOrSeat;
 
-            // Kalas <-> Kalas yanal/ust uste dikis civileri ASLA zeminden destek tasiyamaz!
+            // Kalas <-> Kalas: sadece ayni duzlemde kenar-kenara yanal dikis ise destek sayilmaz;
+            // alttaki/arkadaki parca StaticAnchored ise ve civi genis yuze dik saplaniyorsa tasiyicidir!
             if (aIsPlank && bIsPlank)
+            {
+                int suppPIdx = pA.State == RigidTimberState.StaticAnchored ? idxA : (pB.State == RigidTimberState.StaticAnchored ? idxB : -1);
+                int childPIdx = suppPIdx == idxA ? idxB : idxA;
+                if (suppPIdx >= 0)
+                {
+                    Vector3 childUp = ToUnityQuat(_pieces[childPIdx].Rotation) * Vector3.up;
+                    Vector3 cNrm = ToUnityVec3(contactNormalWorld);
+                    if (cNrm.sqrMagnitude <= 1e-4f || Mathf.Abs(Vector3.Dot(cNrm.normalized, childUp)) >= 0.45f)
+                        return StructuralBondLoadRole.LoadBearingVerticalOrSeat;
+                }
                 return StructuralBondLoadRole.LateralStitchOnly;
+            }
 
             int plankIdx = aIsPlank ? idxA : idxB;
             int supportIdx = aIsPlank ? idxB : idxA;
@@ -145,9 +157,10 @@ namespace Stratocraft.Character
                 return StructuralBondLoadRole.LateralStitchOnly;
             }
 
-            // Dik (duvar bolmesi / alin tahtasi) kalas: genis yuzeyiyle Post/Beam/Rafter/RidgeBeam dikmesine oturuyorsa tasiyici
+            // Dik (duvar bolmesi / alin tahtasi) kalas: genis yuzeyiyle Post/Beam/Rafter/RidgeBeam/Log dikmesine oturuyorsa tasiyici
             bool frameTarget =
                 support.Kind == RigidTimberPieceKind.Post ||
+                support.Kind == RigidTimberPieceKind.Log ||
                 support.Kind == RigidTimberPieceKind.Beam ||
                 support.Kind == RigidTimberPieceKind.Rafter ||
                 support.Kind == RigidTimberPieceKind.RidgeBeam ||
@@ -1794,13 +1807,9 @@ namespace Stratocraft.Character
 
             bool cancelByKey = Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.Q);
             bool cancelByDistance = PlayerTransformRef != null &&
-                (PlayerTransformRef.position + Vector3.up * 1.25f - _pendingFastening.LeftHandAnchorWorld).sqrMagnitude > (3.10f * 3.10f);
-            bool cancelByExternalSequencer = ActiveIkSequencerRef != null &&
-                !ActiveIkSequencerRef.IsActive &&
-                _pendingFastening.ElapsedSec > 0.08f &&
-                _pendingFastening.LockedPinCount < _pendingFastening.PinCount;
+                (PlayerTransformRef.position + Vector3.up * 1.25f - _pendingFastening.LeftHandAnchorWorld).sqrMagnitude > (8.80f * 8.80f);
 
-            if (cancelByKey || cancelByDistance || cancelByExternalSequencer)
+            if (cancelByKey || cancelByDistance)
             {
                 if (ActiveIkSequencerRef != null && ActiveIkSequencerRef.IsActive)
                 {

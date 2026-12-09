@@ -4439,25 +4439,23 @@ namespace Stratocraft.Character
                 Vector3 bNormalLocal = Vector3.Cross(Vector3.right, bDirLocal).normalized;
                 if (bNormalLocal.y < 0f) bNormalLocal = -bNormalLocal;
 
-                Quaternion qRoofFrontBase = rotY * Quaternion.LookRotation(Vector3.right, fNormalLocal);
-                Quaternion qRoofBackBase = rotY * Quaternion.LookRotation(Vector3.right, bNormalLocal);
-                // Bindirmeli (clinker/clapboard) cati tahtasi acisi: alt kenar disa (+Y/+right), ust kenar mertege basar
-                Quaternion qRoofFront = qRoofFrontBase * Quaternion.Euler(0f, 0f, 4.2f);
-                Quaternion qRoofBack = qRoofBackBase * Quaternion.Euler(0f, 0f, 4.2f);
+                Quaternion qRoofFront = rotY * Quaternion.LookRotation(Vector3.right, fNormalLocal);
+                Quaternion qRoofBack = rotY * Quaternion.LookRotation(Vector3.right, bNormalLocal);
                 SysQuat sysQRoofFront = ToSysQuat(qRoofFront);
                 SysQuat sysQRoofBack = ToSysQuat(qRoofBack);
-                SysVec3 sysFrontNormal = ToSysVec3(qRoofFront * Vector3.up);
-                SysVec3 sysBackNormal = ToSysVec3(qRoofBack * Vector3.up);
+                SysVec3 sysFrontNormal = ToSysVec3(rotY * fNormalLocal);
+                SysVec3 sysBackNormal = ToSysVec3(rotY * bNormalLocal);
 
                 Vector3 fStartBase = fEaveBase - fDirLocal * 0.32f;
                 Vector3 bStartBase = bEaveBase - bDirLocal * 0.32f;
                 float slopeSpan = Vector3.Distance(fStartBase, fRidgeBase);
                 int slopeRowCount = Mathf.Max(1, Mathf.CeilToInt(slopeSpan / plankPitch));
                 float maxSlopeRowDist = Mathf.Max(canonicalPlankW * 0.5f, slopeSpan - canonicalPlankW * 0.42f);
-                float boardLift = rafDiam * 0.5f + canonicalPlankThick * 0.5f + 0.008f;
+                float boardLift = rafDiam * 0.5f + canonicalPlankThick * 0.5f;
 
-                float[] bayStartXs = { -3.38f, -1.595f, 0.005f, 1.605f };
-                float[] bayEndXs   = { -1.605f, -0.005f, 1.595f, 3.38f };
+                // Ek yerleri daima gercek mertek eksenlerinin (-3.14, -1.60, 0.00, 1.60, 3.14) uzerinde birlesir -> 0 tek-destekli dusme!
+                float[] bayStartXs = { -3.38f, -1.60f,  0.00f,  1.60f };
+                float[] bayEndXs   = { -1.60f,  0.00f,  1.60f,  3.38f };
                 const float chimMinX = -2.39f;
                 const float chimMaxX = -1.51f;
 
@@ -4484,20 +4482,14 @@ namespace Stratocraft.Character
                             if (segLen < 0.14f) return;
                             float cx = (x0 + x1) * 0.5f;
                             Vector3 boardCenterW = ToWorld(new Vector3(cx, rowSpineLocal.y, rowSpineLocal.z));
-                            // Tek tek cakilmis ahsap kalas hissi icin dogal tahta tonlari
-                            int toneBucket = (sr * 7 + bayIndex * 13) & 3;
-                            byte plankMatId = toneBucket switch
-                            {
-                                0 => MaterialIdCatalog.WoodPlank,
-                                1 => MaterialIdCatalog.FormworkTimberBoard,
-                                2 => MaterialIdCatalog.OakWood,
-                                _ => MaterialIdCatalog.WoodPlank
-                            };
+                            byte plankMatId = ((sr * 3 + bayIndex) & 3) == 0
+                                ? MaterialIdCatalog.OakWood
+                                : MaterialIdCatalog.WoodPlank;
 
                             int shIdx = AddBoxPieceInternal(
                                 RigidTimberPieceKind.RoofSheathing,
                                 TimberWoodSpecies.Pine,
-                                new Vector3(0.246f, canonicalPlankThick, segLen - 0.012f),
+                                new Vector3(canonicalPlankW, canonicalPlankThick, segLen - 0.008f),
                                 ToSysVec3(boardCenterW),
                                 sysBoardRot,
                                 islandId,
@@ -4514,8 +4506,8 @@ namespace Stratocraft.Character
                             AddBondInternalWithRole(rafA, shIdx, TimberJoineryKind.IronNailed, 0.16f, ToSysVec3(seatA), sysNormalW, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
                             AddBondInternalWithRole(rafB, shIdx, TimberJoineryKind.IronNailed, 0.16f, ToSysVec3(seatB), sysNormalW, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
 
-                            Vector3 headA = seatA + worldNormal * (canonicalPlankThick + 0.003f);
-                            Vector3 headB = seatB + worldNormal * (canonicalPlankThick + 0.003f);
+                            Vector3 headA = seatA + worldNormal * (canonicalPlankThick + 0.002f);
+                            Vector3 headB = seatB + worldNormal * (canonicalPlankThick + 0.002f);
                             AttachFlushIronNailVisualOnPiece(shIdx, headA, worldNormal, sharedVoxelMat);
                             AttachFlushIronNailVisualOnPiece(shIdx, headB, worldNormal, sharedVoxelMat);
                         }
@@ -4797,6 +4789,8 @@ namespace Stratocraft.Character
                 {
                     int i = SpatialIndex.IndexedPieceCount > 0 ? _spatialQueryIndicesScratch[q] : q;
                     if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0) continue;
+                    RigidTimberState pState = _pieces[i].State;
+                    if (pState == RigidTimberState.DynamicActive || pState == RigidTimberState.PendingFastening) continue;
                     Vector3 center = ToUnityVec3(_pieces[i].Position);
                     Vector3 half = _pieceHalfExtents[i];
 
@@ -4812,8 +4806,8 @@ namespace Stratocraft.Character
                     Vector3 highBodyLocal = invRot * (pPos + new Vector3(0f, playerHeight - 0.25f, 0f) - center);
 
                     // 1) Ust yuzeyde yurume & merdiven basamagi cikma (Step-Up <= 0.48m)
-                    bool insideXZ = Mathf.Abs(feetLocal.x) <= half.x + playerRadius * 0.72f &&
-                                    Mathf.Abs(feetLocal.z) <= half.z + playerRadius * 0.72f;
+                    bool insideXZ = Mathf.Abs(feetLocal.x) <= half.x + playerRadius * 0.35f &&
+                                    Mathf.Abs(feetLocal.z) <= half.z + playerRadius * 0.35f;
                     if (insideXZ)
                     {
                         float topYLocal = half.y;
@@ -9620,7 +9614,7 @@ namespace Stratocraft.Character
             }
             bool useSpatial = spatialCandCount >= 0 && spatialCandCount < _bakeChunkSpatialScratch.Length;
             int bakeLoopLimit = useSpatial ? spatialCandCount : _pieceCount;
-            bool includePins = (useSpatial ? spatialCandCount : _pieceCount) <= 96;
+            bool includePins = (useSpatial ? spatialCandCount : _pieceCount) <= 600;
 
             for (int k = 0; k < bakeLoopLimit; k++)
             {
