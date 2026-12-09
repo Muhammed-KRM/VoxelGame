@@ -3491,8 +3491,9 @@ namespace Stratocraft.WorldGen.Generators
             int maxY)
         {
             int centerBaseY = ResolveSettlementColumnSurfaceY(in s, baseWx + 8, baseWz + 8);
-            int fenceY = centerBaseY + 1;
             bool isWheatPlot = ((chunkX + chunkZ) & 1) == 0;
+            int scanTop = System.Math.Min(maxY - 2, centerBaseY + 4);
+            int scanBot = System.Math.Max(2, centerBaseY - 4);
 
             for (int lz = 2; lz <= 13; lz++)
             {
@@ -3506,17 +3507,49 @@ namespace Stratocraft.WorldGen.Generators
                         continue;
                     }
 
+                    bool isCrop = !isBorder && ((lz & 1) == 1 || isWheatPlot);
+                    if (!isBorder && !isCrop)
+                    {
+                        continue;
+                    }
+
+                    int colIdx = (lz << 4) | lx;
+                    int colTopY = -1;
+                    for (int sy = scanTop; sy >= scanBot; sy--)
+                    {
+                        uint raw = voxels[(sy << 8) | colIdx];
+                        byte mat = VoxelBitUtility.GetMaterialId(raw);
+                        if (mat != MaterialIdCatalog.Air &&
+                            mat != MaterialIdCatalog.FiniteWaterSurface &&
+                            mat != MaterialIdCatalog.FiniteLavaSurface &&
+                            VoxelBitUtility.GetShapeId(raw) == 0)
+                        {
+                            colTopY = sy;
+                            break;
+                        }
+                    }
+
+                    int targetY = colTopY + 1;
+                    if (colTopY < centerBaseY - 2 || targetY >= maxY)
+                    {
+                        continue;
+                    }
+                    if (fluids != null && fluids[(targetY << 8) | colIdx] > 0)
+                    {
+                        continue;
+                    }
+
                     if (isBorder)
                     {
                         byte rot = (lz == 2 || lz == 13) ? (byte)0 : (byte)1;
                         SetPropVoxel(
                             voxels, fluids, baseWx, baseWz, maxY,
-                            baseWx + lx, fenceY, baseWz + lz,
+                            baseWx + lx, targetY, baseWz + lz,
                             MaterialIdCatalog.OakWood,
                             ArchitecturalShapeCatalog.KitWellAndFence,
                             rot);
                     }
-                    else if ((lz & 1) == 1 || isWheatPlot)
+                    else
                     {
                         int cropVar = (isWheatPlot || lx < 8)
                             ? ArchitecturalShapeCatalog.UtilVarGoldenWheat
@@ -3527,7 +3560,7 @@ namespace Stratocraft.WorldGen.Generators
                         byte cropRot = ArchitecturalShapeCatalog.PackKitYawAndVariant((lx * 3 + lz * 5) & 3, cropVar);
                         SetPropVoxel(
                             voxels, fluids, baseWx, baseWz, maxY,
-                            baseWx + lx, fenceY, baseWz + lz,
+                            baseWx + lx, targetY, baseWz + lz,
                             cropMat,
                             ArchitecturalShapeCatalog.KitWellAndFence,
                             cropRot);

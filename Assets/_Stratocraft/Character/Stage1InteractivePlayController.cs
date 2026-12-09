@@ -12924,10 +12924,10 @@ namespace Stratocraft.Character
                 ? terrainTopY
                 : playerFootTopY;
             int padTopY = Mathf.Clamp(chosenTopY, 4, MaxEditableVoxelY - 16);
-            int minWx = Mathf.FloorToInt(padCenter.x) - 11;
-            int maxWx = Mathf.FloorToInt(padCenter.x) + 11;
-            int minWz = Mathf.FloorToInt(padCenter.z) - 11;
-            int maxWz = Mathf.FloorToInt(padCenter.z) + 11;
+            int minWx = Mathf.FloorToInt(padCenter.x) - 15;
+            int maxWx = Mathf.FloorToInt(padCenter.x) + 15;
+            int minWz = Mathf.FloorToInt(padCenter.z) - 15;
+            int maxWz = Mathf.FloorToInt(padCenter.z) + 15;
 
             for (int wx = minWx; wx <= maxWx; wx++)
             {

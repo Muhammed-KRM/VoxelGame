@@ -1385,6 +1385,9 @@ namespace Stratocraft.WorldGen.Generators
                             rx = +halfX + 0.12f - CanonicalPlankLengthM * 0.5f;
                         }
 
+                        byte roofBoardMat = ((r * 3 + bay) & 3) == 0
+                            ? MaterialIdCatalog.OakWood
+                            : MaterialIdCatalog.WoodPlank;
                         int roofPlankIdx = sink.SpawnAnchoredBoxPiece(
                             RigidTimberPieceKind.RoofSheathing,
                             species,
@@ -1392,7 +1395,7 @@ namespace Stratocraft.WorldGen.Generators
                             ToWorld(rx, sy, sz),
                             slopeRot,
                             islandId,
-                            MaterialIdCatalog.RoofClayTile,
+                            roofBoardMat,
                             visibleNailPairs: 2);
                         pieceCount++;
 

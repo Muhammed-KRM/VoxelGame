@@ -1888,12 +1888,14 @@ namespace Stratocraft.Character
             float bestDist = 7.5f;
             Vector3 targetPos = playerTr.position + fwdFlat * 3.2f;
             bool hitTimber = false;
+            bool hitTerrainInRange = false;
             int hitTimberIdx = -1;
 
             if (miningCtrl.HasAimHit && miningCtrl.AimHit.distance <= bestDist)
             {
                 bestDist = miningCtrl.AimHit.distance;
                 targetPos = miningCtrl.AimHit.point;
+                hitTerrainInRange = true;
             }
             if (cam != null && rigidTimberBridge.TryRaycastAnyPiece(
                     cam.transform.position, cam.transform.forward, bestDist, out int tIdx, out Vector3 tHitPt, out _, out float tDist))
@@ -1913,6 +1915,13 @@ namespace Stratocraft.Character
             }
             else if (_plankCarpentryMode != 1)
             {
+                if (!_isHoldingPlankAtTarget && !hitTimber && !hitTerrainInRange)
+                {
+                    if (_ghostGo != null) _ghostGo.SetActive(false);
+                    HidePlankNailHelperVisuals();
+                    hudHint = string.Empty;
+                    return false;
+                }
                 return StepUniversalPlankCarpentryPreviewAndFastening(
                     cam, targetPos, usedHitTimberIdx, shiftHeld, miningCtrl, rigidTimberBridge, holsterCtrl,
                     worldChunks, sharedVoxelMat, out hudHint);
