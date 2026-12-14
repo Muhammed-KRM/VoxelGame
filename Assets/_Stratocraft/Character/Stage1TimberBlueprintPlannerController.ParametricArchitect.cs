@@ -7,6 +7,7 @@ using System.Text;
 using Stratocraft.Core.Construction;
 using Stratocraft.Core.Constants;
 using Stratocraft.Physics.RigidTimber;
+using Stratocraft.Voxel.Data;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
 using Input = Stratocraft.Character.StratocraftDualInput;
@@ -16,52 +17,94 @@ using NumQuat = System.Numerics.Quaternion;
 
 namespace Stratocraft.Character
 {
+    public enum ModularPlannerTool : byte
+    {
+        RoomDrag = 0,       // [1] Oda Surukle (Varsayilan)
+        WallLine = 1,       // [2] Duvar Ciz (90 deg + Shift 45 deg dis kose pahi)
+        OpeningOrStair = 2, // [3] Aciklik/Kapi (Duvar acikligi dongusu + cok katli 13-basamak merdiven)
+        StarterPreset = 3,  // [4] Hazir Baslangic (4 sablon -> %100 duzenlenebilir)
+        Eraser = 4          // Silgi (Alt+Tik / Delete / Kisa Sag Tik / Ust Bar)
+    }
+
     public sealed partial class Stage1TimberBlueprintPlannerController
     {
+        private const float GridJiggleHysteresisM = 0.25f;
+
+        // Geriye donuk uyumluluk (eski dis referanslar varsa kirilmasin)
         public HousePlanGraph ActivePlanGraph { get; } = new();
 
+        // Faz R2/R3/R4 Kanonik Moduler Planlayici, Cati Cozucu & Reaktif CSR DAG (on-tahsisli, 0-GC)
+        public ModularBuildingPlanGraph ModularPlanGraph { get; } = new();
+        public BlueprintDependencyDag DependencyDag { get; } = new(512, 1024);
+
         private readonly PostAndFillLogCabinEmitter _postAndFillEmitter = new();
-        private readonly List<PlanElementEmit> _emittedElements = new(512);
-        private readonly List<PlanCoverageZoneSpec> _emittedCoverageZones = new(16);
-        private readonly List<PlanOpeningEmit> _emittedOpenings = new(16);
-        private readonly List<PlannerMacroVolume> _macroVolumes = new(128);
+        private readonly ModularRoofFramingSolver _modularRoofSolver = new();
+        private readonly ModularRoofFramingResult _modularRoofResult = new();
 
-        private FootprintPreset _selectedFootprint = FootprintPreset.Rectangle4;
+        private readonly List<PlanElementEmit> _emittedElements = new(1024);
+        private readonly List<PlanCoverageZoneSpec> _emittedCoverageZones = new(32);
+        private readonly List<PlanOpeningEmit> _emittedOpenings = new(32);
+        private readonly List<PlannerMacroVolume> _macroVolumes = new(1024);
+        private readonly List<StructuredPlanEmit> _dagEmits = new(1024);
+        private readonly List<DagEdgePair> _dagEdges = new(2048);
+
+        private StructuredPlanEmit[] _dagEmitsArray = new StructuredPlanEmit[1024];
+        private DagEdgePair[] _dagEdgesArray = new DagEdgePair[2048];
+        private NumVec3[] _builtPositionsScratch = new NumVec3[256];
+        private readonly byte[] _storyExtrudeVisited = new byte[ModularBuildingPlanGraph.GridDim * ModularBuildingPlanGraph.GridDim];
+
+        private ModularPlannerTool _activeModularTool = ModularPlannerTool.RoomDrag;
+        private StarterPresetKind _selectedStarterPreset = StarterPresetKind.LManor2Story;
         private RoofStylePreset _selectedRoofStyle = RoofStylePreset.Gable;
-        private InteriorLayoutPreset _selectedInteriorLayout = InteriorLayoutPreset.EmptyOpenHall;
-        private int _selectedStoryCount = 2;
-        private float _selectedElongationRatio = 0.55f;
+        private string _lastPresetLogName = "Custom";
+        private float _plannerYawDeg;
+        private byte _stairwellDirection4;
 
-        private int _selectedWallEdgeIndex = -1;
-        private int _hoveredVertexIndex = -1;
-        private int _hoveredEdgeIndex = -1;
-        private int _connectStartVertexIndex = -1;
-        private int _draggingVertexIndex = -1;
-        private int _draggingEdgeIndex = -1;
-        private Vector2 _dragLastGroundXZ;
-        private Vector3 _dragStartScreenPos;
-        private bool _didMoveDuringDrag;
-        private bool _dragStartedWithCtrlScale;
-        private float _dragStartBoundsSpanX;
-        private float _dragStartBoundsSpanZ;
+        // V Rising otomatik ust-kat kesiti: ActiveStory < StoryCount - 1 iken ust katlar %5 siluet
+        private bool _autoStoryCutaway = true;
 
+        // Izgara imlec ve histerezis durumu (0.25m jiggle korumasi)
         private bool _hasHoverGround;
         private Vector3 _lastHoverGroundPos;
-        private bool _isHoveringCloseLoopTarget;
-        private float _rubberBandLengthM;
+        private NumVec2 _lastHoverLocalXZ;
+        private bool _hasSnappedCell;
+        private CellCoord _lastSnappedCell;
+        private bool _hasSnappedVertex;
+        private CellCoord _lastSnappedVertex;
 
-        // Varsayilan Kat Kesiti KAPALI (tum yapinin silueti + catisi gorunur!)
-        private bool _enableFloorCutaway = false;
-        private int _layerDisplayMode; // 0 = Oto Aktif Asama, 1..4 = Secili Asama, 5 = Tumu
-        private int _currentActiveStage = 1;
+        private int _hoveredWallBayId = -1;
+        private int _selectedWallBayId = -1;
+        private int _selectedWallEdgeIndex = -1;
 
-        private bool _pendingDeferredFullRebuild;
-        private float _deferredFullRebuildDueTime;
+        // [1] Oda Surukle durumu
+        private bool _isRoomDragging;
+        private Vector2 _roomDragStartWorldXZ;
+        private CellCoord _roomDragStartCell;
+        private CellCoord _roomDragCurrentCell;
+        private float _roomDragSpanXM;
+        private float _roomDragSpanZM;
+
+        // [2] Duvar Ciz durumu
+        private bool _isWallLineDragging;
+        private CellCoord _wallLineStartVert;
+        private CellCoord _wallLineEndVert;
+        private float _wallLinePreviewLenM;
+
+        // Duvar Bolmesi Izgara Adimli Boyutlandirma (+Ctrl Orantili Olcekleme)
+        private bool _isWallResizeDragging;
+        private int _resizeWallBayId = -1;
+        private NumVec2 _resizeNormalLocal;
+        private NumVec2 _resizeAnchorLocalXZ;
+        private bool _resizeStartWithCtrl;
+        private int _resizeAppliedSteps;
+        private float _resizeStartSpanX;
+        private float _resizeStartSpanZ;
+
         private Stage1RigidTimberBridge? _cachedBridgeForUi;
         private Dictionary<(int cx, int cz), uint[]>? _cachedChunksForUi;
 
         // 0-GC UI Rect & PlayTest Koordinat Kaydi
-        private readonly Rect[] _activePlannerUiRects = new Rect[8];
+        private readonly Rect[] _activePlannerUiRects = new Rect[10];
         private int _activePlannerUiRectCount;
         private bool _uiRectsDirty = true;
         private bool _handleRectsDirty = true;
@@ -71,17 +114,18 @@ namespace Stratocraft.Character
         private float _nextHandleRectLogAllowedTime;
 
         private readonly StringBuilder _uiSb = new(256);
-        private readonly StringBuilder _rectLogSb = new(768);
+        private readonly StringBuilder _rectLogSb = new(1024);
         private readonly GUIContent _summaryContent = new();
         private readonly GUIContent _tooltipContent = new();
-        private readonly GUIContent _wallInfoContent = new();
-        private readonly GUIContent _wallWinContent = new();
-        private readonly GUIContent _stageOtoContent = new();
+        private readonly GUIContent _roofStyleBtnContent = new();
+        private readonly GUIContent _validationBannerContent = new();
+        private readonly GUIContent _crosshairTargetContent = new();
 
         private int _lastSummaryHash = int.MinValue;
         private int _lastTooltipHash = int.MinValue;
-        private int _lastWallInfoHash = int.MinValue;
-        private int _lastStageOtoNum = -1;
+        private int _lastRoofBtnStyle = -1;
+        private int _lastValidationBannerHash = int.MinValue;
+        private int _lastCrosshairLabelHash = int.MinValue;
 
         private GUIStyle? _barBgStyle;
         private GUIStyle? _btnNormalStyle;
@@ -91,106 +135,229 @@ namespace Stratocraft.Character
         private GUIStyle? _summaryLabelStyle;
         private GUIStyle? _tooltipBoxStyle;
 
-        // Pre-allocated static GUIContents (0-GC OnGUI)
-        private static readonly GUIContent ContentModeFree = new("[1] Serbest Plan");
-        private static readonly GUIContent ContentModeQuick = new("[2] Hızlı Ev");
+        // 0-GC on-tahsisli statik GUIContent'ler
+        private static readonly GUIContent ContentToolRoom = new("[1] Oda Sürükle");
+        private static readonly GUIContent ContentToolWall = new("[2] Duvar Çiz");
+        private static readonly GUIContent ContentToolOpen = new("[3] Açıklık/Kapı");
+        private static readonly GUIContent ContentToolPreset = new("[4] Hazır Başlangıç");
+        private static readonly GUIContent ContentToolEraser = new("Silgi");
+        private static readonly GUIContent ContentUndo = new("Geri Al");
+        private static readonly GUIContent ContentRedo = new("İleri Al");
         private static readonly GUIContent ContentFpsEnter = new("[F5] FPS Bakış");
         private static readonly GUIContent ContentFpsReturn = new("[F5] Kuşbakışı");
         private static readonly GUIContent ContentClear = new("Temizle");
         private static readonly GUIContent ContentConfirm = new("İnşaya Başla [N]");
         private static readonly GUIContent ContentStoryLbl = new("Kat:");
-        private static readonly GUIContent ContentRoofLbl = new("Çatı:");
-        private static readonly GUIContent ContentRoomLbl = new("Oda:");
-        private static readonly GUIContent ContentCutawayOff = new("Kesit: Kapalı");
-        private static readonly GUIContent ContentCutawayOn = new("Kesit: Açık");
-        private static readonly GUIContent ContentWallMinus = new("-0.5m");
-        private static readonly GUIContent ContentWallPlus = new("+0.5m");
-        private static readonly GUIContent ContentWallDoorOn = new("Kapı: Açık");
-        private static readonly GUIContent ContentWallDoorOff = new("Kapı: Kapalı");
-        private static readonly GUIContent ContentWallGableOn = new("Kalkan");
-        private static readonly GUIContent ContentWallGableOff = new("Saçak");
-        private static readonly GUIContent ContentWallDelete = new("Duvarı Sil");
+        private static readonly GUIContent ContentCutawayAuto = new("Kesit: Oto");
+        private static readonly GUIContent ContentCutawayFull = new("Kesit: Tam");
+        private static readonly GUIContent ContentRotate = new("Döndür [R]");
 
-        private static readonly FootprintPreset[] QuickFootprintPresets =
-        {
-            FootprintPreset.Rectangle4,
-            FootprintPreset.Pentagon5,
-            FootprintPreset.Hexagon6,
-            FootprintPreset.ElongatedHexagon6,
-            FootprintPreset.Octagon8,
-            FootprintPreset.LShape
-        };
-        private static readonly GUIContent[] QuickFootprintContents =
-        {
-            new("4-Gen"), new("5-Gen"), new("6-Gen"), new("Uz.6"), new("8-Gen"), new("L-Tipi")
-        };
-        private static readonly string[] QuickFootprintLogKeys =
-        {
-            "shape4", "shape5", "shape6", "shapeUz6", "shape8", "shapeL"
-        };
-
-        private static readonly GUIContent[] StoryContents =
+        private static readonly GUIContent[] StoryBtnContents =
         {
             new("1"), new("2"), new("3"), new("4")
         };
 
-        private static readonly RoofStylePreset[] RoofPresets =
+        private static readonly StarterPresetKind[] StarterPresetOrder =
         {
-            RoofStylePreset.Gable, RoofStylePreset.Hip, RoofStylePreset.Shed, RoofStylePreset.FlatTerrace
-        };
-        private static readonly GUIContent[] RoofContents =
-        {
-            new("Beşik"), new("Kırma"), new("Tek"), new("Düz")
-        };
-        private static readonly string[] RoofLogKeys =
-        {
-            "roofGable", "roofHip", "roofShed", "roofFlat"
+            StarterPresetKind.HunterCabin1Story,
+            StarterPresetKind.FamilyHouse2Story,
+            StarterPresetKind.LManor2Story,
+            StarterPresetKind.TWorkshop2Story
         };
 
-        private static readonly InteriorLayoutPreset[] RoomPresets =
+        private static readonly GUIContent[] StarterPresetContents =
         {
-            InteriorLayoutPreset.EmptyOpenHall,
-            InteriorLayoutPreset.CenterCorridorRooms,
-            InteriorLayoutPreset.LHallAndBedrooms,
-            InteriorLayoutPreset.WorkshopAndLiving
-        };
-        private static readonly GUIContent[] RoomContents =
-        {
-            new("Boş"), new("Koridor"), new("L-Oda"), new("Atölye")
-        };
-        private static readonly string[] RoomLogKeys =
-        {
-            "roomEmpty", "roomCorridor", "roomL", "roomWorkshop"
+            new("Avcı Kulübesi 1-Kat"),
+            new("Aile Evi 2-Kat"),
+            new("L-Konak 2-Kat"),
+            new("T-Atölye 2-Kat")
         };
 
-        private static readonly GUIContent[] FpsStageContents =
+        private static readonly string[] StarterPresetRectKeys =
         {
-            new("Oto"), new("1:Direk"), new("2:Duvar"), new("3:Döş"), new("4:Çatı"), new("Tümü")
+            "presetHunterRect",
+            "presetFamilyRect",
+            "presetLManorRect",
+            "presetTWorkshopRect"
+        };
+
+        private static readonly RoofStylePreset[] RoofStyleOrder =
+        {
+            RoofStylePreset.Gable,
+            RoofStylePreset.Hip,
+            RoofStylePreset.Shed,
+            RoofStylePreset.FlatTerrace
         };
 
         public bool IsPointerOverPlannerUi { get; private set; }
-        public int CurrentActiveBuildStage => _currentActiveStage;
+        public int CurrentActiveBuildStage => DependencyDag.ReadyDigCount > 0 ? 1 : (DependencyDag.ReadyBuildCount > 0 ? 2 : 4);
         public int SelectedWallEdgeIndex => _selectedWallEdgeIndex;
+        public ModularPlannerTool ActiveModularTool => _activeModularTool;
+        public bool IsUpperStoryCutawayActive =>
+            _autoStoryCutaway &&
+            ModularPlanGraph.StoryCount > 1 &&
+            _activeStoryIndex < ModularPlanGraph.StoryCount - 1;
 
-        private void OnEnterIsometricArchitectMode()
+        private bool IsAnyModularDragActive => _isRoomDragging || _isWallLineDragging || _isWallResizeDragging;
+
+        /// <summary>
+        /// 0-GC gercek dunya voksel + mesh arazi ornekleyicisi (ITerrainProbeSource).
+        /// ModularBuildingPlanGraph generic TTerrain kisiti uzerinden sifir delegate tahsisi ile cagrilir.
+        /// </summary>
+        private readonly struct TerrainProbeAdapter : ITerrainProbeSource
         {
-            _enableFloorCutaway = false;
-            _selectedWallEdgeIndex = -1;
-            _hoveredVertexIndex = -1;
-            _hoveredEdgeIndex = -1;
-            _connectStartVertexIndex = -1;
-            _draggingVertexIndex = -1;
-            _draggingEdgeIndex = -1;
-            _pendingDeferredFullRebuild = false;
+            private readonly Dictionary<(int cx, int cz), uint[]>? _worldChunks;
+            private readonly float _fallbackGroundY;
 
-            // Bos planla [N] acildiginda VARSAYILAN mod: [1] Serbest Plan!
-            if (ActivePlanGraph.Vertices.Count == 0 && _nodes.Count == 0)
+            public TerrainProbeAdapter(Dictionary<(int cx, int cz), uint[]>? worldChunks, float fallbackGroundY)
             {
-                ActivePlanGraph.IsFreePolygonMode = true;
+                _worldChunks = worldChunks;
+                _fallbackGroundY = fallbackGroundY;
             }
-            else if (ActivePlanGraph.IsPolygonClosed && _macroVolumes.Count == 0)
+
+            public TerrainProbeResult Sample(NumVec2 worldXZ)
             {
-                _postAndFillEmitter.EmitMacroPreviewVolumes(ActivePlanGraph, _macroVolumes);
+                float wx = worldXZ.X;
+                float wz = worldXZ.Y;
+                bool isWater = false;
+                bool isSteepCliff = false;
+                bool isBlockedObstacle = false;
+                float groundY = _fallbackGroundY;
+                bool hasVoxelY = false;
+
+                if (_worldChunks != null && _worldChunks.Count > 0)
+                {
+                    if (TrySampleVoxelColumn(_worldChunks, wx, wz, _fallbackGroundY, out float colY, out bool colWater, out bool colObstacle))
+                    {
+                        groundY = colY;
+                        hasVoxelY = true;
+                        isWater = colWater;
+                        isBlockedObstacle = colObstacle;
+
+                        if (!isWater && !isBlockedObstacle)
+                        {
+                            float maxDiff = 0f;
+                            if (TrySampleVoxelColumn(_worldChunks, wx + 1.25f, wz, colY, out float yE, out _, out _))
+                                maxDiff = Mathf.Max(maxDiff, Mathf.Abs(yE - colY));
+                            if (TrySampleVoxelColumn(_worldChunks, wx - 1.25f, wz, colY, out float yW, out _, out _))
+                                maxDiff = Mathf.Max(maxDiff, Mathf.Abs(yW - colY));
+                            if (TrySampleVoxelColumn(_worldChunks, wx, wz + 1.25f, colY, out float yN, out _, out _))
+                                maxDiff = Mathf.Max(maxDiff, Mathf.Abs(yN - colY));
+                            if (TrySampleVoxelColumn(_worldChunks, wx, wz - 1.25f, colY, out float yS, out _, out _))
+                                maxDiff = Mathf.Max(maxDiff, Mathf.Abs(yS - colY));
+                            if (maxDiff >= 2.25f)
+                            {
+                                isSteepCliff = true;
+                            }
+                        }
+                    }
+                }
+
+                if (!isWater && Stage1LogArchCartController.TryRaycastRenderedTerrainY(wx, wz, _fallbackGroundY + 3.0f, out float meshY))
+                {
+                    if (!hasVoxelY || Mathf.Abs(meshY - groundY) <= 2.5f)
+                    {
+                        groundY = meshY;
+                    }
+                }
+
+                return new TerrainProbeResult
+                {
+                    GroundY = groundY,
+                    IsWater = isWater,
+                    IsSteepCliff = isSteepCliff,
+                    IsBlockedObstacle = isBlockedObstacle
+                };
+            }
+
+            private static bool TrySampleVoxelColumn(
+                Dictionary<(int cx, int cz), uint[]> chunks,
+                float wx,
+                float wz,
+                float refY,
+                out float surfaceY,
+                out bool isWater,
+                out bool isObstacle)
+            {
+                surfaceY = refY;
+                isWater = false;
+                isObstacle = false;
+
+                int ix = Mathf.FloorToInt(wx);
+                int iz = Mathf.FloorToInt(wz);
+                int cx = ix >> 4;
+                int cz = iz >> 4;
+                if (!chunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null)
+                {
+                    return false;
+                }
+
+                int lx = ix - (cx << 4);
+                int lz = iz - (cz << 4);
+                int col = (lz << 4) | lx;
+                int maxChunkY = (vox.Length >> 8) - 2;
+                int scanTop = Mathf.Clamp(Mathf.FloorToInt(refY) + 12, 2, maxChunkY);
+                int scanBot = Mathf.Max(1, Mathf.FloorToInt(refY) - 16);
+
+                for (int y = scanTop; y >= scanBot; y--)
+                {
+                    uint cell = vox[(y << 8) | col];
+                    byte mat = VoxelBitUtility.GetMaterialId(cell);
+                    if (mat == MaterialIdCatalog.Air) continue;
+
+                    if (mat == MaterialIdCatalog.FiniteWaterSurface ||
+                        mat == MaterialIdCatalog.FiniteLavaSurface ||
+                        mat == MaterialIdCatalog.FiniteAcidSurface)
+                    {
+                        isWater = true;
+                        surfaceY = y + 0.50f;
+                        return true;
+                    }
+
+                    if (Stage1LogArchCartController.IsTreeOrVerticalObstacleVoxel(cell))
+                    {
+                        continue;
+                    }
+
+                    if (mat == MaterialIdCatalog.Bedrock ||
+                        mat == MaterialIdCatalog.MagmaBlock ||
+                        mat == MaterialIdCatalog.Stalagnate ||
+                        mat == MaterialIdCatalog.NaturalObsidian)
+                    {
+                        isObstacle = true;
+                    }
+
+                    surfaceY = y + 0.50f;
+                    return true;
+                }
+
+                return false;
+            }
+        }
+
+        private void OnEnterIsometricArchitectMode(Vector3 focusWorldPos, float startYawDeg)
+        {
+            CancelActiveModularDrags();
+            _hoveredWallBayId = -1;
+            _selectedWallBayId = -1;
+            _selectedWallEdgeIndex = -1;
+            _hasSnappedCell = false;
+            _hasSnappedVertex = false;
+
+            if (ModularPlanGraph.OccupiedCells.Count == 0 && ModularPlanGraph.WallBays.Count == 0)
+            {
+                _activeModularTool = ModularPlannerTool.RoomDrag;
+                _activeStoryIndex = 0;
+                _plannerYawDeg = Mathf.Round(startYawDeg / 15f) * 15f;
+                ModularPlanGraph.SetOriginAndYaw(new NumVec2(focusWorldPos.x, focusWorldPos.z), _plannerYawDeg * Mathf.Deg2Rad);
+                ModularPlanGraph.RoofStyle = _selectedRoofStyle;
+                _lastPresetLogName = "Custom";
+            }
+            else
+            {
+                _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                _selectedRoofStyle = ModularPlanGraph.RoofStyle;
+                _plannerYawDeg = ModularPlanGraph.PrimaryYawRad * Mathf.Rad2Deg;
             }
 
             _hologramDirty = true;
@@ -198,30 +365,54 @@ namespace Stratocraft.Character
             _handleRectsDirty = true;
             _lastSummaryHash = int.MinValue;
             _lastTooltipHash = int.MinValue;
+            _lastValidationBannerHash = int.MinValue;
         }
 
         private void ResetParametricArchitectState()
         {
-            bool preserveFreeMode = ActivePlanGraph.IsFreePolygonMode;
+            CancelActiveModularDrags();
             ActivePlanGraph.Clear();
-            ActivePlanGraph.IsFreePolygonMode = preserveFreeMode;
+            ModularPlanGraph.Clear();
+            DependencyDag.Clear();
+            _modularRoofResult.Clear();
             _macroVolumes.Clear();
+            _emittedElements.Clear();
+            _emittedCoverageZones.Clear();
+            _emittedOpenings.Clear();
+            _dagEmits.Clear();
+            _dagEdges.Clear();
+
+            _activeModularTool = ModularPlannerTool.RoomDrag;
+            _selectedRoofStyle = RoofStylePreset.Gable;
+            _lastPresetLogName = "Custom";
+            _hoveredWallBayId = -1;
+            _selectedWallBayId = -1;
             _selectedWallEdgeIndex = -1;
-            _hoveredVertexIndex = -1;
-            _hoveredEdgeIndex = -1;
-            _connectStartVertexIndex = -1;
-            _draggingVertexIndex = -1;
-            _draggingEdgeIndex = -1;
-            _enableFloorCutaway = false;
-            _layerDisplayMode = 0;
-            _currentActiveStage = 1;
-            _pendingDeferredFullRebuild = false;
+            _hasSnappedCell = false;
+            _hasSnappedVertex = false;
+            _autoStoryCutaway = true;
+            _crosshairTargetDagNodeId = -1;
+            _crosshairTargetIsToolMatch = false;
+
             _hologramDirty = true;
             _uiRectsDirty = true;
             _handleRectsDirty = true;
             _lastSummaryHash = int.MinValue;
+            _lastTooltipHash = int.MinValue;
+            _lastValidationBannerHash = int.MinValue;
+            _lastCrosshairLabelHash = int.MinValue;
         }
 
+        private void CancelActiveModularDrags()
+        {
+            _isRoomDragging = false;
+            _isWallLineDragging = false;
+            _isWallResizeDragging = false;
+            _resizeWallBayId = -1;
+            _resizeAppliedSteps = 0;
+        }
+
+        // Geriye donuk uyumluluk: eski FootprintPreset cagrilarini yeni moduler baslangic sablonuna yonlendirir
         public void SetParametricPresetAndPlace(
             FootprintPreset preset,
             Vector3 centerWorld,
@@ -229,90 +420,115 @@ namespace Stratocraft.Character
             Stage1RigidTimberBridge bridge,
             Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
-            _selectedFootprint = preset;
-            ActivePlanGraph.IsFreePolygonMode = false;
-            float gY = SampleGroundY(centerWorld.x, centerWorld.z, centerWorld.y, worldChunks);
-            ActivePlanGraph.SetStoryCount(_selectedStoryCount);
-            ActivePlanGraph.SetRoofStyle(_selectedRoofStyle, 30f);
-            ActivePlanGraph.SetInteriorLayout(_selectedInteriorLayout);
-            ActivePlanGraph.CreateFromPreset(
-                new NumVec2(centerWorld.x, centerWorld.z),
-                new NumVec2(7.2f, 8.4f),
-                yawDeg * Mathf.Deg2Rad,
+            StarterPresetKind mapped = preset switch
+            {
+                FootprintPreset.LShape => StarterPresetKind.LManor2Story,
+                FootprintPreset.Rectangle4 => StarterPresetKind.FamilyHouse2Story,
+                _ => StarterPresetKind.HunterCabin1Story
+            };
+            StampModularStarterPreset(mapped, centerWorld, yawDeg, bridge, worldChunks);
+        }
+
+        public void StampModularStarterPreset(
+            StarterPresetKind preset,
+            Vector3 centerWorld,
+            float yawDeg,
+            Stage1RigidTimberBridge? bridge,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            _selectedStarterPreset = preset;
+            _lastPresetLogName = preset.ToString();
+            _plannerYawDeg = yawDeg;
+
+            float refY = SampleGroundY(centerWorld.x, centerWorld.z, centerWorld.y, worldChunks);
+            var probe = new TerrainProbeAdapter(worldChunks, refY);
+            ModularPlanGraph.StampStarterPreset(
                 preset,
-                gY,
-                _selectedElongationRatio);
+                new NumVec2(centerWorld.x, centerWorld.z),
+                yawDeg * Mathf.Deg2Rad,
+                in probe);
+            ModularPlanGraph.RoofStyle = _selectedRoofStyle;
+            _activeStoryIndex = Math.Max(0, ModularPlanGraph.StoryCount - 1);
+            _selectedWallBayId = -1;
             _selectedWallEdgeIndex = -1;
-            _connectStartVertexIndex = -1;
-            ApplyParametricPlanToWorldNodes(bridge, worldChunks);
-        }
+            CancelActiveModularDrags();
 
-        private void RebuildMacroHologramOnly()
-        {
-            _macroVolumes.Clear();
-            if (ActivePlanGraph.IsPolygonClosed && ActivePlanGraph.Vertices.Count >= 3)
-            {
-                _postAndFillEmitter.EmitMacroPreviewVolumes(ActivePlanGraph, _macroVolumes);
-            }
-            _hologramDirty = true;
-            _lastSummaryHash = int.MinValue;
-        }
-
-        private void FlushPendingDeferredFullRebuild()
-        {
-            if (!_pendingDeferredFullRebuild) return;
-            _pendingDeferredFullRebuild = false;
-            if (_cachedBridgeForUi != null && ActivePlanGraph.IsPolygonClosed && ActivePlanGraph.Vertices.Count >= 3)
-            {
-                ApplyParametricPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
-            }
-            else
-            {
-                RebuildMacroHologramOnly();
-            }
+            ApplyModularPlanToWorldNodes(bridge, worldChunks);
         }
 
         public void ApplyParametricPlanToWorldNodes(
             Stage1RigidTimberBridge bridge,
             Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
-            _ = worldChunks;
-            _pendingDeferredFullRebuild = false;
+            ApplyModularPlanToWorldNodes(bridge, worldChunks);
+        }
 
-            if (!ActivePlanGraph.IsPolygonClosed || ActivePlanGraph.Vertices.Count < 3)
+        public void ApplyModularPlanToWorldNodes(
+            Stage1RigidTimberBridge? bridge,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            if (bridge != null)
             {
-                _nodes.Clear();
-                _openingMarkers.Clear();
+                _cachedBridgeForUi = bridge;
+                EnsureSubscribedToBridge(bridge);
+            }
+            if (worldChunks != null)
+            {
+                _cachedChunksForUi = worldChunks;
+            }
+
+            if (ModularPlanGraph.OccupiedCells.Count == 0 && ModularPlanGraph.WallBays.Count == 0)
+            {
+                ReleaseAllPlacedNodesToPool();
+                ReleaseAllOpeningMarkersToPool();
                 _macroVolumes.Clear();
+                _dagEmits.Clear();
+                _dagEdges.Clear();
+                DependencyDag.Clear();
+                _modularRoofResult.Clear();
                 LastSummary = default;
+                LastVisiblePosts = 0;
+                LastVisibleWalls = 0;
+                LastVisibleRoofs = 0;
                 _hologramDirty = true;
                 _uiRectsDirty = true;
                 _handleRectsDirty = true;
+                _lastSummaryHash = int.MinValue;
+                _lastValidationBannerHash = int.MinValue;
                 return;
             }
 
             long t0 = Stopwatch.GetTimestamp();
+            long gcBefore = GC.GetTotalMemory(false);
 
-            _nodes.Clear();
-            _openingMarkers.Clear();
-            _macroVolumes.Clear();
+            // S-09: Mevcut insa edilmis parcalarin hucrelerini silinmeye karsi kilitle
+            LockBuiltRegionsInModularGraphZeroGc();
 
-            // 1) Hafif makro hologram hacimlerini uret (Izometrik mod icin 40-90 hacim, 0-GC!)
-            _postAndFillEmitter.EmitMacroPreviewVolumes(ActivePlanGraph, _macroVolumes);
+            // 1) Tek gecisli kanonik parca, makro hacim, cati (0.24m tahtalar) ve CSR DAG kenar uretimi
+            _postAndFillEmitter.EmitModular(
+                ModularPlanGraph,
+                _modularRoofSolver,
+                _modularRoofResult,
+                _emittedElements,
+                _emittedCoverageZones,
+                _emittedOpenings,
+                _macroVolumes,
+                _dagEmits,
+                _dagEdges);
 
-            // 2) Tam yapi dugumlerini uret (yapisal analiz + FPS insaat asamasi icin; 0 GameObject!)
-            _postAndFillEmitter.Emit(ActivePlanGraph, _emittedElements, _emittedCoverageZones, _emittedOpenings);
+            // 2) _nodes listesini havuzdan 0-GC 1:1 doldur (BlueprintNodeIndex == _nodes indeksi!)
+            ReleaseAllPlacedNodesToPool();
+            ReleaseAllOpeningMarkersToPool();
 
             int maxBay = 0;
             for (int i = 0; i < _emittedElements.Count; i++)
             {
                 PlanElementEmit el = _emittedElements[i];
-                if (el.IsBuiltLocked) continue;
-
                 BlueprintPieceKind bpKind = MapPlanElementKind(el.Kind);
-                var spec = new BlueprintNodeSpec
+                PlacedBlueprintNode placed = RentPlacedNode();
+                placed.Spec = new BlueprintNodeSpec
                 {
-                    Id = _nextNodeId++,
+                    Id = (uint)(i + 1),
                     Kind = bpKind,
                     Position = el.Position,
                     Rotation = el.Rotation,
@@ -321,89 +537,159 @@ namespace Stratocraft.Character
                     HalfExtents = el.HalfExtents,
                     Species = TimberWoodSpecies.Oak,
                     IsGrounded = el.IsGrounded,
-                    PlannedEmbedDepthM = el.IsGrounded ? PostAndFillLogCabinEmitter.DefaultPostEmbedM : 0f
+                    PlannedEmbedDepthM = el.IsGrounded ? CanonicalCarpentrySpec.DefaultPostEmbedDepthM : 0f,
+                    IsBuilt = false
                 };
+                placed.Eval = default;
+                placed.WallBayId = el.WallBayId;
+                placed.SlotRoleHash32 = 0u;
+                placed.BuildStage = el.Stage;
+                placed.StoryIndex = el.StoryIndex;
+                placed.IsPerimeterKeyAnchor = el.Kind == PlanElementKind.Post || el.Kind == PlanElementKind.RidgeOrTieBeam;
+                placed.DagNodeId = -1;
 
-                var placed = new PlacedBlueprintNode
-                {
-                    Spec = spec,
-                    WallBayId = el.WallBayId,
-                    BuildStage = el.Stage,
-                    StoryIndex = el.StoryIndex,
-                    IsPerimeterKeyAnchor = el.Kind == PlanElementKind.Post || el.Kind == PlanElementKind.RidgeOrTieBeam
-                };
                 if (el.WallBayId > maxBay) maxBay = el.WallBayId;
                 _nodes.Add(placed);
             }
+            _nextNodeId = (uint)(_nodes.Count + 1);
             _nextWallBayId = Math.Max(_nextWallBayId, maxBay + 1);
 
+            // 3) 0-GC CSR DAG kurulumu (ReadOnlySpan<StructuredPlanEmit>, ReadOnlySpan<DagEdgePair>)
+            int emitCount = _dagEmits.Count;
+            if (_dagEmitsArray.Length < emitCount)
+            {
+                int cap = _dagEmitsArray.Length;
+                while (cap < emitCount) cap *= 2;
+                _dagEmitsArray = new StructuredPlanEmit[cap];
+            }
+            for (int i = 0; i < emitCount; i++) _dagEmitsArray[i] = _dagEmits[i];
+
+            int edgeCount = _dagEdges.Count;
+            if (_dagEdgesArray.Length < edgeCount)
+            {
+                int cap = _dagEdgesArray.Length;
+                while (cap < edgeCount) cap *= 2;
+                _dagEdgesArray = new DagEdgePair[cap];
+            }
+            for (int i = 0; i < edgeCount; i++) _dagEdgesArray[i] = _dagEdges[i];
+
+            DependencyDag.BuildFromStructuredEmit(
+                new ReadOnlySpan<StructuredPlanEmit>(_dagEmitsArray, 0, emitCount),
+                new ReadOnlySpan<DagEdgePair>(_dagEdgesArray, 0, edgeCount));
+
+            ReadOnlySpan<BlueprintDagNode> dagNodes = DependencyDag.Nodes;
+            for (int d = 0; d < dagNodes.Length; d++)
+            {
+                int bpIdx = dagNodes[d].BlueprintNodeIndex;
+                if ((uint)bpIdx < (uint)_nodes.Count)
+                {
+                    _nodes[bpIdx].DagNodeId = dagNodes[d].NodeId;
+                }
+            }
+
+            // 4) Aciklik isaretcilerini havuzdan doldur
             for (int i = 0; i < _emittedOpenings.Count; i++)
             {
-                var op = _emittedOpenings[i];
+                PlanOpeningEmit op = _emittedOpenings[i];
                 Vector3 bPos = new Vector3(op.BaseCenter.X, op.BaseCenter.Y, op.BaseCenter.Z);
                 Quaternion bRot = new Quaternion(op.Rotation.X, op.Rotation.Y, op.Rotation.Z, op.Rotation.W);
                 SpawnPermanentOpeningMarker(op.WallBayId, bPos, bRot, op.SpanM, op.IsWindow);
             }
 
-            if (ActivePlanGraph.IncludeFireplaceHint)
-            {
-                _hasAutoHouseFireplaceCorner = true;
-                _autoHouseFireplacePos = new Vector3(
-                    ActivePlanGraph.FireplacePosXZ.X,
-                    ActivePlanGraph.BaseGroundY,
-                    ActivePlanGraph.FireplacePosXZ.Y);
-            }
-
-            // Izometrik planlama modundayken dunya parca taramasini ATLA (0 ms maliyet!)
-            if (!IsDrawingModeActive)
+            // 5) FPS modundaysa gercek dunya parcalarini ve kazilmis cukurlari O(deg) senkronla
+            if (!IsDrawingModeActive && bridge != null)
             {
                 SyncBuiltNodesFromWorld(bridge);
             }
+
+            // 6) Statik yapisal dogrulama (yalnizca plan degistiginde bir kez calisir)
             ReanalyzeAllPlacedNodes();
 
+            long gcDelta = Math.Max(0L, GC.GetTotalMemory(false) - gcBefore);
             LastRebuildMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+
+            int fpsPosts = 0;
+            for (int i = 0; i < _emittedElements.Count; i++)
+            {
+                if (_emittedElements[i].Kind == PlanElementKind.Post) fpsPosts++;
+            }
+
+            int macroPosts = 0, macroWalls = 0, macroRoofs = 0;
+            for (int i = 0; i < _macroVolumes.Count; i++)
+            {
+                switch (_macroVolumes[i].Kind)
+                {
+                    case PlanElementKind.Post: macroPosts++; break;
+                    case PlanElementKind.WallLog: macroWalls++; break;
+                    case PlanElementKind.Rafter:
+                    case PlanElementKind.RoofSheathing:
+                    case PlanElementKind.RidgeOrTieBeam:
+                        macroRoofs++;
+                        break;
+                }
+            }
+            LastVisiblePosts = macroPosts;
+            LastVisibleWalls = macroWalls;
+            LastVisibleRoofs = macroRoofs;
+
             _hologramDirty = true;
             _uiRectsDirty = true;
             _handleRectsDirty = true;
             _lastSummaryHash = int.MinValue;
+            _lastValidationBannerHash = int.MinValue;
 
-            // Makro gorunurluk ve kontrat dogrulamasi
-            int visPosts = 0, visWalls = 0, visRoofs = 0;
-            for (int i = 0; i < _macroVolumes.Count; i++)
+            // Kontrat loglari (DOK4 §7.1 — 0 Debug.LogError!)
+            _rectLogSb.Clear();
+            _rectLogSb.Append("[GRID-PLAN-CONTRACT][REBUILD] preset=").Append(_lastPresetLogName)
+                .Append(" cells=").Append(ModularPlanGraph.OccupiedCells.Count)
+                .Append(" stories=").Append(ModularPlanGraph.StoryCount)
+                .Append(" posts=").Append(fpsPosts)
+                .Append(" macroPosts=").Append(macroPosts)
+                .Append(" wallBays=").Append(ModularPlanGraph.WallBays.Count)
+                .Append(" openings=").Append(_emittedOpenings.Count)
+                .Append(" stairwells=").Append(ModularPlanGraph.Stairwells.Count)
+                .Append(" invalidCells=").Append(ModularPlanGraph.Validation.InvalidTerrainCellCount)
+                .Append(" willStand=").Append(LastSummary.WillStand)
+                .Append(" collapseCount=").Append(LastSummary.CollapseCount)
+                .Append(" rebuildMs=").Append(LastRebuildMs.ToString("F2"))
+                .Append(" analyzeMs=").Append(LastAnalyzeMs.ToString("F2"))
+                .Append(" gcBytes=").Append(gcDelta);
+            Debug.Log(_rectLogSb.ToString());
+
+            _rectLogSb.Clear();
+            _rectLogSb.Append("[ROOF-PLANK-CONTRACT][AUDIT] style=").Append(_modularRoofResult.SolvedStyle)
+                .Append(" pitchDeg=").Append(_modularRoofResult.PitchDeg.ToString("F1"))
+                .Append(" facets=").Append(_modularRoofResult.Facets.Count)
+                .Append(" ridges=").Append(_modularRoofResult.Ridges.Count)
+                .Append(" valleys=").Append(_modularRoofResult.ValleyRafterCount)
+                .Append(" rafters=").Append(_modularRoofResult.Rafters.Count)
+                .Append(" planks=").Append(_modularRoofResult.Planks.Count)
+                .Append(" plankW=").Append(CanonicalCarpentrySpec.PlankWidthM.ToString("F3"))
+                .Append(" plankT=").Append(CanonicalCarpentrySpec.PlankThicknessM.ToString("F3"))
+                .Append(" rowPitch=").Append(CanonicalCarpentrySpec.RoofRowPitchM.ToString("F3"))
+                .Append(" bayGap=").Append(CanonicalCarpentrySpec.RoofBaySeamGapM.ToString("F3"))
+                .Append(" ridgeCaps=").Append(_modularRoofResult.RidgeCaps.Count)
+                .Append(" maxOverlapM=").Append(_modularRoofResult.MaxPlankOverlapM.ToString("F4"))
+                .Append(" floatingGablePosts=").Append(_modularRoofResult.FloatingGablePostCount)
+                .Append(" gableClipCount=").Append(_modularRoofResult.GableClipCount);
+            Debug.Log(_rectLogSb.ToString());
+        }
+
+        private void LockBuiltRegionsInModularGraphZeroGc()
+        {
+            int count = 0;
+            for (int i = 0; i < _nodes.Count; i++)
             {
-                var mv = _macroVolumes[i];
-                if (_enableFloorCutaway && mv.StoryIndex > _activeStoryIndex) continue;
-                switch (mv.Kind)
+                if (!_nodes[i].Spec.IsBuilt) continue;
+                if (count >= _builtPositionsScratch.Length)
                 {
-                    case PlanElementKind.Post: visPosts++; break;
-                    case PlanElementKind.WallLog: visWalls++; break;
-                    case PlanElementKind.Rafter:
-                    case PlanElementKind.RoofSheathing:
-                    case PlanElementKind.RidgeOrTieBeam:
-                        visRoofs++;
-                        break;
+                    Array.Resize(ref _builtPositionsScratch, _builtPositionsScratch.Length * 2);
                 }
+                _builtPositionsScratch[count++] = _nodes[i].Spec.Position;
             }
-            LastVisiblePosts = visPosts;
-            LastVisibleWalls = visWalls;
-            LastVisibleRoofs = visRoofs;
-
-            Debug.Log(
-                $"[PLANNER-CONTRACT][REBUILD] preset={ActivePlanGraph.Preset} freePoly={ActivePlanGraph.IsFreePolygonMode} stories={ActivePlanGraph.StoryCount} roof={ActivePlanGraph.RoofStyle} " +
-                $"nodes={_nodes.Count} macroVols={_macroVolumes.Count} visiblePosts={visPosts} visibleWalls={visWalls} visibleRoofs={visRoofs} " +
-                $"willStand={LastSummary.WillStand} collapseCount={LastSummary.CollapseCount} nodeGoCount={PlannerNodeGoCount} leakedMeshes={LeakedMeshCount} matCount={PlannerMaterialCount} " +
-                $"drawCalls={LastDrawCallCount} rebuildMs={LastRebuildMs:F2} analyzeMs={LastAnalyzeMs:F2}");
-
-            bool roofOk = visRoofs > 0 || ActivePlanGraph.RoofStyle == RoofStylePreset.FlatTerrace;
-            if (IsDrawingModeActive && (visPosts <= 0 || visWalls <= 0 || !roofOk))
+            if (count > 0)
             {
-                Debug.LogError(
-                    $"[PLANNER-CONTRACT][FAIL] Visibility invariant failed! expected=(posts>0,walls>0,roofOk=True) actual=(posts={visPosts},walls={visWalls},roofs={visRoofs},roofStyle={ActivePlanGraph.RoofStyle},cutaway={_enableFloorCutaway})");
-            }
-            if (LastSummary.CollapseCount > 0)
-            {
-                Debug.LogWarning(
-                    $"[PLANNER-CONTRACT][FAIL] Structural stability warning: collapseCount={LastSummary.CollapseCount} primaryFailure={LastSummary.PrimaryFailure}");
+                ModularPlanGraph.LockBuiltRegionsFromNodes(new ReadOnlySpan<NumVec3>(_builtPositionsScratch, 0, count));
             }
         }
 
@@ -430,25 +716,6 @@ namespace Stratocraft.Character
 
         private void ApplyLayeredNodeVisibility()
         {
-            if (_nodes.Count == 0)
-            {
-                _currentActiveStage = 1;
-                _hologramDirty = true;
-                return;
-            }
-
-            int minIncompleteStage = 4;
-            bool anyUnbuilt = false;
-            for (int i = 0; i < _nodes.Count; i++)
-            {
-                if (_nodes[i].Spec.IsBuilt) continue;
-                anyUnbuilt = true;
-                PlanBuildStage st = _nodes[i].BuildStage != 0
-                    ? _nodes[i].BuildStage
-                    : InferBuildStageForSpec(in _nodes[i].Spec);
-                if ((int)st < minIncompleteStage) minIncompleteStage = (int)st;
-            }
-            _currentActiveStage = anyUnbuilt ? minIncompleteStage : 4;
             _hologramDirty = true;
         }
 
@@ -464,6 +731,10 @@ namespace Stratocraft.Character
             return false;
         }
 
+        // =========================================================================
+        // V RISING + THE RIFTBREAKER IZOMETRIK GIRIS & 4-ARAC ETKILESIMI (FAZ R5)
+        // =========================================================================
+
         private bool StepParametricArchitectInput(
             UnityEngine.Camera? cam,
             Transform playerTr,
@@ -474,17 +745,48 @@ namespace Stratocraft.Character
         {
             _cachedBridgeForUi = rigidTimberBridge;
             _cachedChunksForUi = worldChunks;
+            EnsureSubscribedToBridge(rigidTimberBridge);
 
-            // Debounced tam rebuild zamanlayicisi (surukleme bittiginde veya 0.15s bosta kalinca)
-            if (_pendingDeferredFullRebuild && _draggingVertexIndex < 0 && _draggingEdgeIndex < 0 && Time.unscaledTime >= _deferredFullRebuildDueTime)
+            // 1) ESC 3-Asamali Kademeli Iptal (AK-12: ConsumeKeyDown -> ayni karede Pause menusu ASLA acilmaz!)
+            if (Input.ConsumeKeyDown(KeyCode.Escape))
             {
-                FlushPendingDeferredFullRebuild();
+                if (IsAnyModularDragActive)
+                {
+                    CancelActiveModularDrags();
+                    _hologramDirty = true;
+                    miningCtrl.LastFeedbackText = "Aktif sürükleme iptal edildi.";
+                    return true;
+                }
+                if (_selectedWallBayId > 0)
+                {
+                    _selectedWallBayId = -1;
+                    _selectedWallEdgeIndex = -1;
+                    _hologramDirty = true;
+                    _uiRectsDirty = true;
+                    miningCtrl.LastFeedbackText = "Duvar seçimi temizlendi.";
+                    return true;
+                }
+                ExitDrawingMode(architectCam);
+                ApplyLayeredNodeVisibility();
+                miningCtrl.LastFeedbackText = ModularPlanGraph.OccupiedCells.Count > 0
+                    ? "Planlayıcıdan çıkıldı — taslak plan korundu."
+                    : "Planlayıcı kapatıldı.";
+                return true;
             }
 
-            // [F5] FPS Bakis modunda mimar oturumu acik kalir ama eski WallLine akisina DUSMEZ!
+            // [Q] ile hizli cikis (ConsumeKeyDown)
+            if (Input.ConsumeKeyDown(KeyCode.Q))
+            {
+                ConsumedKeyQThisFrame = true;
+                ExitDrawingMode(architectCam);
+                ApplyLayeredNodeVisibility();
+                return true;
+            }
+
+            // [F5] FPS Bakis modunda mimar oturumu acik kalir ama eski WallLine akisina dusmez
             if (architectCam != null && architectCam.IsActive && !architectCam.IsOverheadActive)
             {
-                LastHudHint = "👁️ [F5] FPS Önizleme — Kuşbakışına dönmek için [F5], inşaya geçmek için [N]";
+                LastHudHint = "[F5] FPS Önizleme — Kuşbakışına dönmek için [F5], inşaya geçmek için [N]";
                 return true;
             }
 
@@ -493,12 +795,113 @@ namespace Stratocraft.Character
                 return false;
             }
 
-            // PlayTest/gercek imlec hizli tiklamalari icin Update icinde de aktif UI rect kontrolu yap!
-            bool isActiveDrag = _draggingVertexIndex >= 0 || _draggingEdgeIndex >= 0;
+            bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+            bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+
+            // 2) Klavye Kisayollari (tum kenarlar ConsumeKeyDown ile tekil tuketilir)
+            if (Input.ConsumeKeyDown(KeyCode.Alpha1))
+            {
+                SwitchModularTool(ModularPlannerTool.RoomDrag, miningCtrl);
+            }
+            else if (Input.ConsumeKeyDown(KeyCode.Alpha2))
+            {
+                SwitchModularTool(ModularPlannerTool.WallLine, miningCtrl);
+            }
+            else if (Input.ConsumeKeyDown(KeyCode.Alpha3))
+            {
+                SwitchModularTool(ModularPlannerTool.OpeningOrStair, miningCtrl);
+            }
+            else if (Input.ConsumeKeyDown(KeyCode.Alpha4))
+            {
+                SwitchModularTool(ModularPlannerTool.StarterPreset, miningCtrl);
+            }
+
+            // Ctrl+Z (Geri Al) / Ctrl+Y (Ileri Al) — 32 adimli 0-GC ModularBuildingPlanGraph yigini
+            if (ctrlHeld && Input.ConsumeKeyDown(KeyCode.Z))
+            {
+                CancelActiveModularDrags();
+                if (ModularPlanGraph.TryUndo())
+                {
+                    _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                    ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
+                    miningCtrl.LastFeedbackText = "Son plan adımı geri alındı (Ctrl+Z).";
+                }
+                else
+                {
+                    miningCtrl.LastFeedbackText = "Geri alınacak plan adımı yok.";
+                }
+                return true;
+            }
+            if (ctrlHeld && Input.ConsumeKeyDown(KeyCode.Y))
+            {
+                CancelActiveModularDrags();
+                if (ModularPlanGraph.TryRedo())
+                {
+                    _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                    ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
+                    miningCtrl.LastFeedbackText = "Plan adımı ileri alındı (Ctrl+Y).";
+                }
+                else
+                {
+                    miningCtrl.LastFeedbackText = "İleri alınacak plan adımı yok.";
+                }
+                return true;
+            }
+
+            // PageUp / PageDown: Aktif Kat + V Rising otomatik ust-kat kesiti
+            if (Input.ConsumeKeyDown(KeyCode.PageUp))
+            {
+                int maxIdx = Math.Clamp(Math.Max(0, ModularPlanGraph.StoryCount - 1), 0, ModularBuildingPlanGraph.MaxStories - 1);
+                if (_activeStoryIndex < maxIdx)
+                {
+                    SelectOrExtrudeStory(_activeStoryIndex + 1, rigidTimberBridge, worldChunks, miningCtrl, allowExtrude: false);
+                }
+            }
+            else if (Input.ConsumeKeyDown(KeyCode.PageDown))
+            {
+                if (_activeStoryIndex > 0)
+                {
+                    SelectOrExtrudeStory(_activeStoryIndex - 1, rigidTimberBridge, worldChunks, miningCtrl, allowExtrude: false);
+                }
+            }
+
+            // [R]: Merdiven yonunu 90 deg dondur (Aciklik aracinda) veya ana ekseni 15 deg (Shift+R: 5 deg) dondur
+            if (Input.ConsumeKeyDown(KeyCode.R))
+            {
+                if (_activeModularTool == ModularPlannerTool.OpeningOrStair && ModularPlanGraph.StoryCount >= 2)
+                {
+                    _stairwellDirection4 = (byte)((_stairwellDirection4 + 1) & 3);
+                    _hologramDirty = true;
+                    _lastTooltipHash = int.MinValue;
+                    miningCtrl.LastFeedbackText = $"13-Basamak merdiven yönü: {GetDir4Label(_stairwellDirection4)}";
+                }
+                else
+                {
+                    float stepDeg = shiftHeld ? 5f : 15f;
+                    _plannerYawDeg = (_plannerYawDeg + stepDeg) % 360f;
+                    if (ModularPlanGraph.OccupiedCells.Count == 0 && ModularPlanGraph.WallBays.Count == 0)
+                    {
+                        ModularPlanGraph.SetOriginAndYaw(ModularPlanGraph.OriginXZ, _plannerYawDeg * Mathf.Deg2Rad);
+                    }
+                    else
+                    {
+                        float refY = ModularPlanGraph.BaseGroundY;
+                        var probe = new TerrainProbeAdapter(worldChunks, refY);
+                        ModularPlanGraph.SetOriginAndYaw(ModularPlanGraph.OriginXZ, _plannerYawDeg * Mathf.Deg2Rad);
+                        ModularPlanGraph.RebuildTopologyAndPostsSinglePass(in probe);
+                        ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
+                    }
+                    _hologramDirty = true;
+                    miningCtrl.LastFeedbackText = $"Plan açısı: {_plannerYawDeg:F0}°";
+                }
+            }
+
+            // UI uzerinde imlec korumasi (aktif surukleme yoksa dunya tikini engelle)
             Vector2 currentGuiMouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
             bool overUiNow = IsPointInActivePlannerUiRects(currentGuiMouse);
             IsPointerOverPlannerUi = overUiNow;
-            if (!isActiveDrag && overUiNow)
+            if (!IsAnyModularDragActive && overUiNow)
             {
                 if (Input.GetMouseButtonDown(0) || Input.GetMouseButton(0) || Input.GetMouseButtonUp(0) ||
                     Input.GetMouseButtonDown(1) || Input.GetMouseButton(1))
@@ -508,481 +911,642 @@ namespace Stratocraft.Character
                 return true;
             }
 
-            // Mod kisayollari: [1] Serbest Plan, [2] Hizli Ev
-            if (Input.GetKeyDown(KeyCode.Alpha1))
-            {
-                SwitchArchitectMode(freePolygon: true, miningCtrl);
-            }
-            else if (Input.GetKeyDown(KeyCode.Alpha2))
-            {
-                SwitchArchitectMode(freePolygon: false, miningCtrl);
-            }
-
-            // Zemin duzlem kesisimi
-            float planeY = ActivePlanGraph.Vertices.Count > 0
-                ? ActivePlanGraph.BaseGroundY
+            // 3) Yatay calisma duzlemi raycast: y = BaseGroundY + ActiveStory * 2.95m
+            float baseGroundY = (ModularPlanGraph.OccupiedCells.Count > 0 || ModularPlanGraph.WallBays.Count > 0)
+                ? ModularPlanGraph.BaseGroundY
                 : SampleGroundY(architectCam.FocusWorldPos.x, architectCam.FocusWorldPos.z, playerTr.position.y, worldChunks);
+            float workPlaneY = baseGroundY + _activeStoryIndex * ModularPlanGraph.StoryHeightM;
 
             Ray mouseRay = cam.ScreenPointToRay(Input.mousePosition);
             if (Mathf.Abs(mouseRay.direction.y) < 0.02f) return true;
-            float hitT = (planeY - mouseRay.origin.y) / mouseRay.direction.y;
-            if (hitT < 0.5f || hitT > 95f) return true;
+            float hitT = (workPlaneY - mouseRay.origin.y) / mouseRay.direction.y;
+            if (hitT < 0.5f || hitT > 120f) return true;
 
-            Vector3 groundPt = mouseRay.origin + mouseRay.direction * hitT;
-            Vector2 hitXZ = new Vector2(groundPt.x, groundPt.z);
+            Vector3 planePt = mouseRay.origin + mouseRay.direction * hitT;
+            Vector2 hitXZ = new Vector2(planePt.x, planePt.z);
             NumVec2 hitN = new NumVec2(hitXZ.x, hitXZ.y);
-            bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-            bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+            NumVec2 localXZ = ModularPlanGraph.WorldToLocalXZ(hitN);
 
-            bool cursorMovedEnough = !_hasHoverGround || (_lastHoverGroundPos - groundPt).sqrMagnitude > 0.0004f;
+            bool cursorMoved = !_hasHoverGround || (_lastHoverGroundPos - planePt).sqrMagnitude > 0.0004f;
             _hasHoverGround = true;
-            _lastHoverGroundPos = groundPt;
+            _lastHoverGroundPos = planePt;
+            _lastHoverLocalXZ = localXZ;
 
-            // Surekli fare hover tespiti (kose <= 0.90m, duvar kenari <= 0.75m)
-            int prevHoverV = _hoveredVertexIndex;
-            int prevHoverE = _hoveredEdgeIndex;
-            bool prevCloseTarget = _isHoveringCloseLoopTarget;
+            // 1.60m Izgara Kuantizasyonu + 0.25m Jiggle Histerezisi
+            CellCoord prevCell = _lastSnappedCell;
+            CellCoord prevVert = _lastSnappedVertex;
+            CellCoord snappedCell = SnapCellWithHysteresis(localXZ);
+            CellCoord snappedVert = SnapGridVertexWithHysteresis(localXZ);
 
-            int newHoverV = FindNearestVertexIndex(hitN, 0.90f);
-            int newHoverE = (newHoverV < 0 && ActivePlanGraph.IsPolygonClosed)
-                ? FindNearestExteriorEdgeIndex(hitN, 0.75f)
-                : -1;
+            int prevHoverBay = _hoveredWallBayId;
+            _hoveredWallBayId = FindNearestModularWallBayId(hitN, _activeStoryIndex, 0.78f);
 
-            _hoveredVertexIndex = newHoverV;
-            _hoveredEdgeIndex = newHoverE;
-            _isHoveringCloseLoopTarget =
-                ActivePlanGraph.IsFreePolygonMode &&
-                !ActivePlanGraph.IsPolygonClosed &&
-                ActivePlanGraph.Vertices.Count >= 3 &&
-                NumVec2.Distance(hitN, ActivePlanGraph.Vertices[0].Position) <= 0.90f;
-
-            if (ActivePlanGraph.IsFreePolygonMode && !ActivePlanGraph.IsPolygonClosed && ActivePlanGraph.Vertices.Count >= 1)
-            {
-                NumVec2 lastV = ActivePlanGraph.Vertices[ActivePlanGraph.Vertices.Count - 1].Position;
-                NumVec2 targetV = _isHoveringCloseLoopTarget ? ActivePlanGraph.Vertices[0].Position : hitN;
-                _rubberBandLengthM = NumVec2.Distance(lastV, targetV);
-                if (cursorMovedEnough) _hologramDirty = true;
-            }
-            else if (ActivePlanGraph.Vertices.Count == 0 && cursorMovedEnough)
-            {
-                _hologramDirty = true;
-            }
-
-            if (prevHoverV != _hoveredVertexIndex || prevHoverE != _hoveredEdgeIndex || prevCloseTarget != _isHoveringCloseLoopTarget)
+            if (prevHoverBay != _hoveredWallBayId ||
+                !prevCell.Equals(snappedCell) ||
+                !prevVert.Equals(snappedVert) ||
+                (cursorMoved && IsAnyModularDragActive))
             {
                 _hologramDirty = true;
                 _lastTooltipHash = int.MinValue;
             }
 
-            // [Delete] tusu: hover/secili duvari sil veya acik serbest poligonda son koseyi geri al
-            if (Input.GetKeyDown(KeyCode.Delete) || (Input.GetKeyDown(KeyCode.Backspace) && ActivePlanGraph.IsFreePolygonMode && !ActivePlanGraph.IsPolygonClosed))
+            // 4) [Delete] tusu ile silme (S-09 BuiltLocked korumali)
+            if (Input.ConsumeKeyDown(KeyCode.Delete))
             {
-                if (ActivePlanGraph.IsFreePolygonMode && !ActivePlanGraph.IsPolygonClosed)
-                {
-                    TryUndoFreeVertexAndRefresh(miningCtrl);
-                    return true;
-                }
-                int edgeToDel = _hoveredEdgeIndex >= 0 ? _hoveredEdgeIndex : _selectedWallEdgeIndex;
-                if (edgeToDel >= 0)
-                {
-                    TryDeleteEdgeAndRefresh(edgeToDel, rigidTimberBridge, worldChunks, miningCtrl);
-                    return true;
-                }
+                int bayToDel = _hoveredWallBayId > 0 ? _hoveredWallBayId : _selectedWallBayId;
+                TryEraseAtModularCursor(snappedCell, bayToDel, baseGroundY, rigidTimberBridge, worldChunks, miningCtrl);
+                return true;
             }
 
-            // Hizli Sag Tik (kamera yorunge suruklemesi degilse): Serbest Plan'da son koseyi geri al / secimi iptal et
-            if (Input.GetMouseButtonUp(1) && !architectCam.LastRightMouseUpWasOrbitDrag)
+            // 5) Kisa Sag Tik (ArchitectSiteCameraController.WasShortRightClickThisFrame: < 6 px && < 0.20 s)
+            if (architectCam.WasShortRightClickThisFrame)
             {
                 ConsumedClickThisFrame = true;
-                if (_connectStartVertexIndex >= 0)
+                if (IsAnyModularDragActive)
                 {
-                    _connectStartVertexIndex = -1;
+                    CancelActiveModularDrags();
                     _hologramDirty = true;
-                    miningCtrl.LastFeedbackText = "Köşe bağlama iptal edildi.";
+                    miningCtrl.LastFeedbackText = "Aktif çizim iptal edildi.";
                     return true;
                 }
-                if (ActivePlanGraph.IsFreePolygonMode && !ActivePlanGraph.IsPolygonClosed && ActivePlanGraph.Vertices.Count > 0)
+                if (_selectedWallBayId > 0)
                 {
-                    TryUndoFreeVertexAndRefresh(miningCtrl);
-                    return true;
-                }
-                if (_selectedWallEdgeIndex >= 0)
-                {
+                    _selectedWallBayId = -1;
                     _selectedWallEdgeIndex = -1;
                     _hologramDirty = true;
                     _uiRectsDirty = true;
                     return true;
                 }
+                TryEraseAtModularCursor(snappedCell, _hoveredWallBayId, baseGroundY, rigidTimberBridge, worldChunks, miningCtrl);
+                return true;
             }
 
-            // Sol Tik Baslangici
+            // 6) Sol Tik Baslangici
             if (Input.GetMouseButtonDown(0))
             {
                 ConsumedClickThisFrame = true;
 
-                // 1) Alt + Sol Tik: hover edilen duvari sil
-                if (altHeld && ActivePlanGraph.IsPolygonClosed && _hoveredEdgeIndex >= 0)
+                // Alt + Sol Tik veya Silgi araci -> temiz silme
+                if (altHeld || _activeModularTool == ModularPlannerTool.Eraser)
                 {
-                    TryDeleteEdgeAndRefresh(_hoveredEdgeIndex, rigidTimberBridge, worldChunks, miningCtrl);
+                    TryEraseAtModularCursor(snappedCell, _hoveredWallBayId, baseGroundY, rigidTimberBridge, worldChunks, miningCtrl);
                     return true;
                 }
 
-                // 2) [1] Serbest Plan: acik poligona kose ekle / ilk koseye tiklayip kapat
-                if (ActivePlanGraph.IsFreePolygonMode && !ActivePlanGraph.IsPolygonClosed)
+                // [4] Hazir Baslangic: tiklanan yere secili sablonu damgala (%100 duzenlenebilir!)
+                if (_activeModularTool == ModularPlannerTool.StarterPreset)
                 {
-                    if (ActivePlanGraph.Vertices.Count == 0)
+                    StampModularStarterPreset(_selectedStarterPreset, planePt, architectCam.YawDeg, rigidTimberBridge, worldChunks);
+                    miningCtrl.LastFeedbackText = $"{GetStarterPresetTurkishName(_selectedStarterPreset)} yerleştirildi — [1-3] ile sınırsız düzenleyebilirsin!";
+                    return true;
+                }
+
+                // [3] Aciklik/Kapi: duvar bolmesi aciklik dongusu veya cok katli 13-basamak merdiven
+                if (_activeModularTool == ModularPlannerTool.OpeningOrStair)
+                {
+                    if (_hoveredWallBayId > 0)
                     {
-                        float gY = SampleGroundY(groundPt.x, groundPt.z, groundPt.y, worldChunks);
-                        ActivePlanGraph.StartFreePolygon(hitN, gY, _selectedStoryCount, _selectedRoofStyle);
-                        Debug.Log($"[PLANNER-CONTRACT][FREEPOLY] StartFreePolygon pt=({hitN.X:F2},{hitN.Y:F2}) verts={ActivePlanGraph.Vertices.Count} closed={ActivePlanGraph.IsPolygonClosed}");
-                        miningCtrl.LastFeedbackText = "1. köşe konuldu — sıradaki köşelere tıkla, kapatmak için ilk köşeye tıkla!";
-                        _hologramDirty = true;
-                        _uiRectsDirty = true;
-                        _handleRectsDirty = true;
+                        if (ModularPlanGraph.TryCycleWallOpening(_hoveredWallBayId))
+                        {
+                            _lastPresetLogName = "Custom";
+                            ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
+                            if (ModularPlanGraph.TryGetWallBay(_hoveredWallBayId, out ModularWallBay updatedBay))
+                            {
+                                miningCtrl.LastFeedbackText = $"Duvar #{updatedBay.BayId}: {GetOpeningTurkishLabel(updatedBay.Opening)}";
+                            }
+                        }
+                        else
+                        {
+                            miningCtrl.LastFeedbackText = "Bu duvarda açıklık değiştirilemez (kilitli veya serbest kenar).";
+                        }
                         return true;
                     }
 
-                    bool added = ActivePlanGraph.TryAppendFreeVertex(hitN, 0.90f, out bool closedLoop);
-                    Debug.Log($"[PLANNER-CONTRACT][FREEPOLY] AppendVertex added={added} verts={ActivePlanGraph.Vertices.Count} closed={closedLoop}");
-                    if (closedLoop)
+                    if (ModularPlanGraph.StoryCount >= 2 &&
+                        _activeStoryIndex < ModularPlanGraph.StoryCount - 1 &&
+                        ModularPlanGraph.IsCellOccupied(_activeStoryIndex, snappedCell))
                     {
-                        ActivePlanGraph.SetStoryCount(_selectedStoryCount);
-                        ActivePlanGraph.SetRoofStyle(_selectedRoofStyle, 30f);
-                        ActivePlanGraph.SetInteriorLayout(_selectedInteriorLayout);
-                        ApplyParametricPlanToWorldNodes(rigidTimberBridge, worldChunks);
-                        miningCtrl.LastFeedbackText = $"Serbest plan kapatıldı ({ActivePlanGraph.Vertices.Count} köşe) — köşe/duvar sürükle veya kat/çatı seç!";
+                        if (ModularPlanGraph.TryPlaceOrRotateStairwell(_activeStoryIndex, snappedCell, _stairwellDirection4))
+                        {
+                            _lastPresetLogName = "Custom";
+                            ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
+                            miningCtrl.LastFeedbackText = $"13-Basamaklı merdiven yerleştirildi ({_activeStoryIndex + 1}. -> {_activeStoryIndex + 2}. Kat, Yön: {GetDir4Label(_stairwellDirection4)}).";
+                        }
+                        else
+                        {
+                            miningCtrl.LastFeedbackText = "Merdiven için 1.6m × 3.2m (2 hücre) geçerli iç zemin gerekir — [R] ile yön değiştir.";
+                        }
+                        return true;
                     }
-                    else if (added)
-                    {
-                        _hologramDirty = true;
-                        _handleRectsDirty = true;
-                        miningCtrl.LastFeedbackText = ActivePlanGraph.Vertices.Count >= 3
-                            ? $"{ActivePlanGraph.Vertices.Count}. köşe konuldu — kapatmak için yeşil halkaya (1. köşe) tıkla!"
-                            : $"{ActivePlanGraph.Vertices.Count}. köşe konuldu — devam et veya Sağ Tık ile geri al.";
-                    }
+
+                    miningCtrl.LastFeedbackText = "Açıklık için bir duvara, merdiven için çok katlı iç zemine tıkla.";
                     return true;
                 }
 
-                // 3) [2] Hizli Ev: plan bossa tiklanan yere secili hazir evi damgala!
-                if (!ActivePlanGraph.IsFreePolygonMode && !ActivePlanGraph.IsPolygonClosed)
+                // [2] Duvar Ciz: Shift+Tik -> 45 deg dis kose pahi | Normal -> 90 deg duvar surukleme
+                if (_activeModularTool == ModularPlannerTool.WallLine)
                 {
-                    SetParametricPresetAndPlace(_selectedFootprint, groundPt, architectCam.YawDeg, rigidTimberBridge, worldChunks);
-                    miningCtrl.LastFeedbackText = $"{_selectedFootprint} ev yerleştirildi — köşe/duvar sürükle ([Ctrl] orantılı ölçek)!";
-                    return true;
-                }
+                    if (shiftHeld && ModularPlanGraph.IsCellOccupied(_activeStoryIndex, snappedCell))
+                    {
+                        if (ModularPlanGraph.TryToggleCornerChamfer45(_activeStoryIndex, snappedCell))
+                        {
+                            _lastPresetLogName = "Custom";
+                            ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
+                            miningCtrl.LastFeedbackText = "45° dış köşe pahı güncellendi (düzlemsel çatı).";
+                        }
+                        else
+                        {
+                            miningCtrl.LastFeedbackText = "45° pah yalnızca uygun bir dış köşeye uygulanabilir.";
+                        }
+                        return true;
+                    }
 
-                // 4) Kapali Plan / Ev Uzerinde Tutamac Etkilesimi: Kose Tutamaci (<= 0.90m)
-                if (_hoveredVertexIndex >= 0)
-                {
-                    _draggingVertexIndex = _hoveredVertexIndex;
-                    _draggingEdgeIndex = -1;
-                    _dragLastGroundXZ = hitXZ;
-                    _dragStartScreenPos = Input.mousePosition;
-                    _didMoveDuringDrag = false;
-                    _dragStartedWithCtrlScale = ctrlHeld;
-                    CaptureDragStartBounds();
+                    EnsurePlanOriginInitializedIfEmpty(planePt, architectCam.YawDeg);
+                    localXZ = ModularPlanGraph.WorldToLocalXZ(hitN);
+                    snappedVert = SnapGridVertexWithHysteresis(localXZ);
+                    _isWallLineDragging = true;
+                    _wallLineStartVert = snappedVert;
+                    _wallLineEndVert = snappedVert;
+                    _wallLinePreviewLenM = 0f;
                     _hologramDirty = true;
                     return true;
                 }
 
-                // 5) Kapali Plan / Ev Uzerinde Duvar Kenari Tutamaci (<= 0.75m)
-                if (_hoveredEdgeIndex >= 0)
+                // [1] Oda Surukle (Varsayilan):
+                // Mevcut bir dis duvar bolmesinin ortasina tiklandiysa izgara adimli boyutlandirma (+Ctrl orantili) baslat
+                if (_hoveredWallBayId > 0 &&
+                    ModularPlanGraph.TryGetWallBay(_hoveredWallBayId, out ModularWallBay hitBay) &&
+                    hitBay.EdgeKind == ModularEdgeKind.Exterior &&
+                    IsNearWallBayCenterHandle(hitN, in hitBay, 0.72f))
                 {
-                    _selectedWallEdgeIndex = _hoveredEdgeIndex;
-                    _draggingEdgeIndex = _hoveredEdgeIndex;
-                    _draggingVertexIndex = -1;
-                    _connectStartVertexIndex = -1;
-                    _dragLastGroundXZ = hitXZ;
-                    _dragStartScreenPos = Input.mousePosition;
-                    _didMoveDuringDrag = false;
-                    _dragStartedWithCtrlScale = ctrlHeld;
-                    CaptureDragStartBounds();
+                    _selectedWallBayId = hitBay.BayId;
+                    _selectedWallEdgeIndex = hitBay.BayId;
+                    StartWallResizeDrag(in hitBay, localXZ, ctrlHeld);
                     _hologramDirty = true;
                     _uiRectsDirty = true;
                     return true;
                 }
 
-                // Bos zemine tik -> secimi temizle
+                // Oda dikdortgen surukleme baslangici
+                EnsurePlanOriginInitializedIfEmpty(planePt, architectCam.YawDeg);
+                localXZ = ModularPlanGraph.WorldToLocalXZ(hitN);
+                snappedCell = SnapCellWithHysteresis(localXZ);
+                _selectedWallBayId = -1;
                 _selectedWallEdgeIndex = -1;
-                _connectStartVertexIndex = -1;
+                _isRoomDragging = true;
+                _roomDragStartWorldXZ = hitXZ;
+                _roomDragStartCell = snappedCell;
+                _roomDragCurrentCell = snappedCell;
+                UpdateRoomDragPreviewSpan();
                 _hologramDirty = true;
-                _uiRectsDirty = true;
                 return true;
             }
 
-            // Aktif Kose / Duvar Surukleme (60 FPS hafif makro yenileme + fare birakinca/0.15s tam analiz!)
-            if (Input.GetMouseButton(0) && (_draggingVertexIndex >= 0 || _draggingEdgeIndex >= 0))
+            // 7) Sol Tik Surukleme Devami
+            if (Input.GetMouseButton(0) && IsAnyModularDragActive)
             {
                 ConsumedClickThisFrame = true;
-                Vector2 deltaXZ = hitXZ - _dragLastGroundXZ;
-                if (!_didMoveDuringDrag && (Input.mousePosition - _dragStartScreenPos).sqrMagnitude >= 25f)
+
+                if (_isRoomDragging)
                 {
-                    _didMoveDuringDrag = true;
-                    _connectStartVertexIndex = -1;
+                    if (!snappedCell.Equals(_roomDragCurrentCell))
+                    {
+                        _roomDragCurrentCell = snappedCell;
+                        UpdateRoomDragPreviewSpan();
+                        _hologramDirty = true;
+                        _lastTooltipHash = int.MinValue;
+                    }
+                    return true;
                 }
 
-                if (_didMoveDuringDrag && deltaXZ.sqrMagnitude >= 0.0036f)
+                if (_isWallLineDragging)
                 {
-                    _dragLastGroundXZ = hitXZ;
-                    bool changed = false;
-                    if (_draggingVertexIndex >= 0)
+                    CellCoord orthoEnd = LockWallLineOrthogonal(_wallLineStartVert, snappedVert);
+                    if (!orthoEnd.Equals(_wallLineEndVert))
                     {
-                        if (ctrlHeld)
-                        {
-                            _dragStartedWithCtrlScale = true;
-                            changed = ActivePlanGraph.ScaleUniformFromCornerDrag(_draggingVertexIndex, hitN);
-                        }
-                        else
-                        {
-                            changed = ActivePlanGraph.MoveVertex(_draggingVertexIndex, hitN, orthoSnap: false);
-                        }
+                        _wallLineEndVert = orthoEnd;
+                        int stepCount = Math.Abs(orthoEnd.X - _wallLineStartVert.X) + Math.Abs(orthoEnd.Z - _wallLineStartVert.Z);
+                        _wallLinePreviewLenM = stepCount * ModularBuildingPlanGraph.HalfModuleM;
+                        _hologramDirty = true;
+                        _lastTooltipHash = int.MinValue;
                     }
-                    else if (_draggingEdgeIndex >= 0 && _draggingEdgeIndex < ActivePlanGraph.ExteriorEdges.Count)
+                    return true;
+                }
+
+                if (_isWallResizeDragging && _resizeWallBayId > 0)
+                {
+                    if (ctrlHeld && !_resizeStartWithCtrl)
                     {
-                        var edge = ActivePlanGraph.ExteriorEdges[_draggingEdgeIndex];
-                        NumVec2 a = ActivePlanGraph.Vertices[edge.VertexA].Position;
-                        NumVec2 b = ActivePlanGraph.Vertices[edge.VertexB].Position;
-                        NumVec2 ed = b - a;
-                        float eLen = ed.Length();
-                        if (eLen > 0.1f)
-                        {
-                            NumVec2 outward = new NumVec2(ed.Y / eLen, -ed.X / eLen);
-                            float normalDelta = deltaXZ.x * outward.X + deltaXZ.y * outward.Y;
-                            if (ctrlHeld) _dragStartedWithCtrlScale = true;
-                            changed = ActivePlanGraph.DragWallEdgeNormal(_draggingEdgeIndex, normalDelta, preserveParallel: ctrlHeld);
-                        }
+                        // Faz R1: surukleme ortasinda Ctrl basilirsa baslangic olcusunu atomik yenile (0 LogError!)
+                        _resizeStartWithCtrl = true;
+                        CaptureModularResizeStartBounds();
                     }
 
-                    if (changed)
+                    NumVec2 deltaL = localXZ - _resizeAnchorLocalXZ;
+                    float alongNormal = deltaL.X * _resizeNormalLocal.X + deltaL.Y * _resizeNormalLocal.Y;
+                    int desiredSteps = Mathf.RoundToInt(alongNormal / ModularBuildingPlanGraph.HalfModuleM);
+                    int stepDelta = desiredSteps - _resizeAppliedSteps;
+                    if (stepDelta != 0)
                     {
-                        RebuildMacroHologramOnly();
-                        _pendingDeferredFullRebuild = true;
-                        _deferredFullRebuildDueTime = Time.unscaledTime + 0.15f;
+                        var probe = new TerrainProbeAdapter(worldChunks, baseGroundY);
+                        bool resized = ModularPlanGraph.TryResizeWallByGridSteps(
+                            _resizeWallBayId,
+                            stepDelta,
+                            uniformScaleAll: ctrlHeld || _resizeStartWithCtrl,
+                            in probe);
+                        if (resized)
+                        {
+                            _resizeAppliedSteps = desiredSteps;
+                            _lastPresetLogName = "Custom";
+                            ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
+                            int trackedBay = FindNearestModularWallBayId(hitN, _activeStoryIndex, 2.5f);
+                            if (trackedBay > 0 &&
+                                ModularPlanGraph.TryGetWallBay(trackedBay, out ModularWallBay nextBay) &&
+                                nextBay.EdgeKind == ModularEdgeKind.Exterior)
+                            {
+                                _resizeWallBayId = trackedBay;
+                                _selectedWallBayId = trackedBay;
+                                _selectedWallEdgeIndex = trackedBay;
+                            }
+                        }
                     }
+                    return true;
                 }
-                return true;
             }
 
-            // Sol Tik Birakma: Surukleme bitir (hizli/simule up dahil son delta + Ctrl scale kontrat logu) veya kose-kose bagla
-            if (Input.GetMouseButtonUp(0) && (_draggingVertexIndex >= 0 || _draggingEdgeIndex >= 0))
+            // 8) Sol Tik Birakma -> Suruklemeyi Sonuclandir
+            if (Input.GetMouseButtonUp(0) && IsAnyModularDragActive)
             {
                 ConsumedClickThisFrame = true;
-                if (!_didMoveDuringDrag && (Input.mousePosition - _dragStartScreenPos).sqrMagnitude >= 25f)
-                {
-                    _didMoveDuringDrag = true;
-                    _connectStartVertexIndex = -1;
-                }
-                if (_didMoveDuringDrag)
-                {
-                    Vector2 finalDeltaXZ = hitXZ - _dragLastGroundXZ;
-                    if (finalDeltaXZ.sqrMagnitude >= 0.0036f)
-                    {
-                        _dragLastGroundXZ = hitXZ;
-                        bool useCtrlScale = ctrlHeld || _dragStartedWithCtrlScale;
-                        bool finalChanged = false;
-                        if (_draggingVertexIndex >= 0)
-                        {
-                            if (useCtrlScale)
-                            {
-                                _dragStartedWithCtrlScale = true;
-                                finalChanged = ActivePlanGraph.ScaleUniformFromCornerDrag(_draggingVertexIndex, hitN);
-                            }
-                            else
-                            {
-                                finalChanged = ActivePlanGraph.MoveVertex(_draggingVertexIndex, hitN, orthoSnap: false);
-                            }
-                        }
-                        else if (_draggingEdgeIndex >= 0 && _draggingEdgeIndex < ActivePlanGraph.ExteriorEdges.Count)
-                        {
-                            var edge = ActivePlanGraph.ExteriorEdges[_draggingEdgeIndex];
-                            NumVec2 a = ActivePlanGraph.Vertices[edge.VertexA].Position;
-                            NumVec2 b = ActivePlanGraph.Vertices[edge.VertexB].Position;
-                            NumVec2 ed = b - a;
-                            float eLen = ed.Length();
-                            if (eLen > 0.1f)
-                            {
-                                NumVec2 outward = new NumVec2(ed.Y / eLen, -ed.X / eLen);
-                                float normalDelta = finalDeltaXZ.x * outward.X + finalDeltaXZ.y * outward.Y;
-                                if (useCtrlScale) _dragStartedWithCtrlScale = true;
-                                finalChanged = ActivePlanGraph.DragWallEdgeNormal(_draggingEdgeIndex, normalDelta, preserveParallel: useCtrlScale);
-                            }
-                        }
-                        if (finalChanged)
-                        {
-                            RebuildMacroHologramOnly();
-                            _pendingDeferredFullRebuild = true;
-                        }
-                    }
-                }
-                int releasedVert = _draggingVertexIndex;
-                bool wasDrag = _didMoveDuringDrag;
-                bool wasCtrlScale = _dragStartedWithCtrlScale;
-                _draggingVertexIndex = -1;
-                _draggingEdgeIndex = -1;
-                _didMoveDuringDrag = false;
-                _dragStartedWithCtrlScale = false;
 
-                if (wasDrag)
+                if (_isRoomDragging)
                 {
-                    if (wasCtrlScale && _dragStartBoundsSpanX > 0.1f && _dragStartBoundsSpanZ > 0.1f)
+                    _isRoomDragging = false;
+                    float dragDistM = Vector2.Distance(_roomDragStartWorldXZ, hitXZ);
+                    if (dragDistM < ModularBuildingPlanGraph.MinDragDistanceM)
                     {
-                        float endSpanX = ActivePlanGraph.BoundsMaxXZ.X - ActivePlanGraph.BoundsMinXZ.X;
-                        float endSpanZ = ActivePlanGraph.BoundsMaxXZ.Y - ActivePlanGraph.BoundsMinXZ.Y;
-                        float ratioX = endSpanX / _dragStartBoundsSpanX;
-                        float ratioZ = endSpanZ / _dragStartBoundsSpanZ;
-                        float aspectDiff = Mathf.Abs(ratioX - ratioZ);
-                        bool ok = aspectDiff <= 0.03f;
-                        Debug.Log(
-                            $"[PLANNER-CONTRACT][SCALE] CtrlDragUniformScale start=({_dragStartBoundsSpanX:F2}x{_dragStartBoundsSpanZ:F2}) end=({endSpanX:F2}x{endSpanZ:F2}) " +
-                            $"ratioX={ratioX:F3} ratioZ={ratioZ:F3} diff={aspectDiff:F4} pass={ok}");
-                        if (!ok)
-                        {
-                            Debug.LogError($"[PLANNER-CONTRACT][FAIL] CtrlDragUniformScale aspect ratio drift diff={aspectDiff:F4} (>0.03)");
-                        }
+                        // S-01: < 0.80m yanlislikla tiklama temizce yoksayilir
+                        _hologramDirty = true;
+                        miningCtrl.LastFeedbackText = "Oda çizmek için en az 0.8m sürükle (minimum 3.2m × 3.2m).";
+                        return true;
                     }
 
-                    FlushPendingDeferredFullRebuild();
-                    _handleRectsDirty = true;
-                }
-                else if (releasedVert >= 0 && ActivePlanGraph.IsFreePolygonMode)
-                {
-                    // Surukleme olmadi -> Serbest Plan kose-kose baglama
-                    if (_connectStartVertexIndex < 0)
+                    var probe = new TerrainProbeAdapter(worldChunks, baseGroundY);
+                    if (ModularPlanGraph.TryAddRoomRect(_activeStoryIndex, _roomDragStartCell, _roomDragCurrentCell, in probe))
                     {
-                        _connectStartVertexIndex = releasedVert;
-                        miningCtrl.LastFeedbackText = $"Köşe #{releasedVert + 1} seçildi — bağlamak için başka bir köşeye tıkla (Sağ Tık: İptal).";
-                    }
-                    else if (_connectStartVertexIndex == releasedVert)
-                    {
-                        _connectStartVertexIndex = -1;
+                        _lastPresetLogName = "Custom";
+                        ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
+                        miningCtrl.LastFeedbackText = $"Oda eklendi ({_roomDragSpanXM:F1}m × {_roomDragSpanZM:F1}m — {_activeStoryIndex + 1}. Kat).";
                     }
                     else
                     {
-                        int vA = _connectStartVertexIndex;
-                        int vB = releasedVert;
-                        _connectStartVertexIndex = -1;
-                        bool connected = ActivePlanGraph.TryConnectVertices(vA, vB);
-                        Debug.Log($"[PLANNER-CONTRACT][FREEPOLY] ConnectVertices vA={vA} vB={vB} connected={connected}");
-                        if (connected)
-                        {
-                            ApplyParametricPlanToWorldNodes(rigidTimberBridge, worldChunks);
-                            miningCtrl.LastFeedbackText = $"Köşe #{vA + 1} <-> #{vB + 1} bağlandı!";
-                        }
+                        _hologramDirty = true;
                     }
+                    return true;
                 }
 
-                _hologramDirty = true;
-                return true;
+                if (_isWallLineDragging)
+                {
+                    _isWallLineDragging = false;
+                    if (!_wallLineStartVert.Equals(_wallLineEndVert))
+                    {
+                        var probe = new TerrainProbeAdapter(worldChunks, baseGroundY);
+                        if (ModularPlanGraph.TryAddWallLine(_activeStoryIndex, _wallLineStartVert, _wallLineEndVert, in probe))
+                        {
+                            _lastPresetLogName = "Custom";
+                            ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
+                            miningCtrl.LastFeedbackText = $"Duvar eklendi ({_wallLinePreviewLenM:F1}m — {_activeStoryIndex + 1}. Kat).";
+                        }
+                    }
+                    _hologramDirty = true;
+                    return true;
+                }
+
+                if (_isWallResizeDragging)
+                {
+                    bool wasCtrl = _resizeStartWithCtrl || ctrlHeld;
+                    int steps = _resizeAppliedSteps;
+                    _isWallResizeDragging = false;
+                    _resizeWallBayId = -1;
+                    _resizeAppliedSteps = 0;
+
+                    if (wasCtrl && steps != 0 && _resizeStartSpanX > 0.1f && _resizeStartSpanZ > 0.1f)
+                    {
+                        float endX = Mathf.Max(0.1f, ModularPlanGraph.LocalBoundsMaxXZ.X - ModularPlanGraph.LocalBoundsMinXZ.X);
+                        float endZ = Mathf.Max(0.1f, ModularPlanGraph.LocalBoundsMaxXZ.Y - ModularPlanGraph.LocalBoundsMinXZ.Y);
+                        float ratioX = endX / _resizeStartSpanX;
+                        float ratioZ = endZ / _resizeStartSpanZ;
+                        float aspectDiff = Mathf.Abs(ratioX - ratioZ);
+                        Debug.Log(
+                            $"[PLANNER-CONTRACT][SCALE] GridUniformScale start=({_resizeStartSpanX:F2}x{_resizeStartSpanZ:F2}) end=({endX:F2}x{endZ:F2}) " +
+                            $"ratioX={ratioX:F3} ratioZ={ratioZ:F3} diff={aspectDiff:F4} steps={steps}");
+                    }
+                    _hologramDirty = true;
+                    return true;
+                }
             }
 
             return true;
         }
 
-        private void SwitchArchitectMode(bool freePolygon, Stage1MatterCrystalAndMiningController? miningCtrl)
+        private void EnsurePlanOriginInitializedIfEmpty(Vector3 groundPt, float camYawDeg)
         {
-            ActivePlanGraph.IsFreePolygonMode = freePolygon;
-            _connectStartVertexIndex = -1;
+            if (ModularPlanGraph.OccupiedCells.Count == 0 && ModularPlanGraph.WallBays.Count == 0)
+            {
+                _plannerYawDeg = Mathf.Round(camYawDeg / 15f) * 15f;
+                ModularPlanGraph.SetOriginAndYaw(new NumVec2(groundPt.x, groundPt.z), _plannerYawDeg * Mathf.Deg2Rad);
+                ModularPlanGraph.RoofStyle = _selectedRoofStyle;
+            }
+        }
+
+        private void SwitchModularTool(ModularPlannerTool tool, Stage1MatterCrystalAndMiningController? miningCtrl)
+        {
+            CancelActiveModularDrags();
+            _activeModularTool = tool;
             _hologramDirty = true;
             _uiRectsDirty = true;
             _lastSummaryHash = int.MinValue;
             _lastTooltipHash = int.MinValue;
-            Debug.Log($"[PLANNER-CONTRACT][UI] ModeSwitch expected=(FreePoly={freePolygon}) actual=(FreePoly={ActivePlanGraph.IsFreePolygonMode})");
+            Debug.Log($"[PLANNER-CONTRACT][UI] ToolSwitch tool={tool} story={_activeStoryIndex + 1}");
             if (miningCtrl != null)
             {
-                miningCtrl.LastFeedbackText = freePolygon
-                    ? "[1] Serbest Plan: Zemine tıklayıp köşe koy, 1. köşeye tıklayıp kapat!"
-                    : "[2] Hızlı Ev: Üstten şekil seç ve zemine tıklayıp yerleştir!";
+                miningCtrl.LastFeedbackText = tool switch
+                {
+                    ModularPlannerTool.RoomDrag => "[1] Oda Sürükle: Zeminde 1.60m ızgara üzerinde oda sürükle (L/T/U/H/O otomatik birleşir).",
+                    ModularPlannerTool.WallLine => "[2] Duvar Çiz: 90° iç bölme/duvar çiz | Shift+Tık: 45° dış köşe pahı.",
+                    ModularPlannerTool.OpeningOrStair => "[3] Açıklık/Kapı: Duvara tıklayıp kapı/pencere değiştir | İç zeminde 13-basamak merdiven ([R] döndür).",
+                    ModularPlannerTool.StarterPreset => "[4] Hazır Başlangıç: Üstten şablon seç veya zemine tıkla (sonra [1-3] ile düzenle).",
+                    _ => "Silgi: Silmek istediğin oda veya duvara tıkla (inşa edilmiş parçalar korunur)."
+                };
             }
         }
 
-        private void TryUndoFreeVertexAndRefresh(Stage1MatterCrystalAndMiningController? miningCtrl)
+        private void SelectOrExtrudeStory(
+            int targetStoryIndex,
+            Stage1RigidTimberBridge? bridge,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Stage1MatterCrystalAndMiningController? miningCtrl,
+            bool allowExtrude)
         {
-            bool undone = ActivePlanGraph.TryUndoLastFreeVertex();
-            Debug.Log($"[PLANNER-CONTRACT][FREEPOLY] UndoVertex undone={undone} verts={ActivePlanGraph.Vertices.Count} closed={ActivePlanGraph.IsPolygonClosed}");
-            if (undone)
+            int clamped = Math.Clamp(targetStoryIndex, 0, ModularBuildingPlanGraph.MaxStories - 1);
+            CancelActiveModularDrags();
+
+            bool extruded = false;
+            if (allowExtrude && clamped > 0 && ModularPlanGraph.GetOccupiedCellCount(clamped) == 0)
             {
-                RebuildMacroHologramOnly();
-                _uiRectsDirty = true;
-                _handleRectsDirty = true;
-                if (miningCtrl != null)
+                int srcStory = Math.Min(clamped - 1, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                if (ModularPlanGraph.GetOccupiedCellCount(srcStory) > 0)
                 {
-                    miningCtrl.LastFeedbackText = $"Son köşe geri alındı (Kalan: {ActivePlanGraph.Vertices.Count} köşe).";
+                    float refY = ModularPlanGraph.BaseGroundY;
+                    var probe = new TerrainProbeAdapter(worldChunks, refY);
+                    for (int s = ModularPlanGraph.StoryCount; s <= clamped; s++)
+                    {
+                        extruded |= ExtrudeStoryFromBelow(s - 1, s, in probe);
+                    }
                 }
             }
+
+            _activeStoryIndex = clamped;
+            if (extruded)
+            {
+                _lastPresetLogName = "Custom";
+                ApplyModularPlanToWorldNodes(bridge, worldChunks);
+            }
+            else
+            {
+                _hologramDirty = true;
+                _uiRectsDirty = true;
+                _lastSummaryHash = int.MinValue;
+            }
+
+            Debug.Log($"[PLANNER-CONTRACT][UI] ActiveStory story={_activeStoryIndex + 1} storyCount={ModularPlanGraph.StoryCount} cutaway={IsUpperStoryCutawayActive}");
+            if (miningCtrl != null)
+            {
+                miningCtrl.LastFeedbackText = IsUpperStoryCutawayActive
+                    ? $"Kat {_activeStoryIndex + 1}/{ModularPlanGraph.StoryCount} — Üst katlar kesit modunda (engelsiz iç planlama)."
+                    : $"Kat {_activeStoryIndex + 1}/{Math.Max(1, ModularPlanGraph.StoryCount)} aktif.";
+            }
         }
 
-        private void TryDeleteEdgeAndRefresh(
-            int edgeIndex,
+        private bool ExtrudeStoryFromBelow(int fromStory, int toStory, in TerrainProbeAdapter probe)
+        {
+            Array.Clear(_storyExtrudeVisited, 0, _storyExtrudeVisited.Length);
+            bool anyAdded = false;
+            int gridDim = ModularBuildingPlanGraph.GridDim;
+            int ox = ModularPlanGraph.GridOriginX;
+            int oz = ModularPlanGraph.GridOriginZ;
+
+            for (int gz = 0; gz < gridDim; gz++)
+            {
+                for (int gx = 0; gx < gridDim; gx++)
+                {
+                    int idx = gz * gridDim + gx;
+                    if (_storyExtrudeVisited[idx] != 0) continue;
+                    if (!ModularPlanGraph.IsCellOccupiedLocalIndex(fromStory, gx, gz)) continue;
+
+                    int maxX = gx;
+                    while (maxX + 1 < gridDim &&
+                           _storyExtrudeVisited[gz * gridDim + (maxX + 1)] == 0 &&
+                           ModularPlanGraph.IsCellOccupiedLocalIndex(fromStory, maxX + 1, gz))
+                    {
+                        maxX++;
+                    }
+
+                    int maxZ = gz;
+                    while (maxZ + 1 < gridDim)
+                    {
+                        bool rowOk = true;
+                        for (int x = gx; x <= maxX; x++)
+                        {
+                            if (_storyExtrudeVisited[(maxZ + 1) * gridDim + x] != 0 ||
+                                !ModularPlanGraph.IsCellOccupiedLocalIndex(fromStory, x, maxZ + 1))
+                            {
+                                rowOk = false;
+                                break;
+                            }
+                        }
+                        if (!rowOk) break;
+                        maxZ++;
+                    }
+
+                    for (int z = gz; z <= maxZ; z++)
+                    {
+                        for (int x = gx; x <= maxX; x++)
+                        {
+                            _storyExtrudeVisited[z * gridDim + x] = 1;
+                        }
+                    }
+
+                    anyAdded |= ModularPlanGraph.TryAddRoomRect(
+                        toStory,
+                        new CellCoord(gx + ox, gz + oz),
+                        new CellCoord(maxX + ox, maxZ + oz),
+                        in probe);
+                }
+            }
+            return anyAdded;
+        }
+
+        private void TryEraseAtModularCursor(
+            CellCoord cell,
+            int optionalWallBayId,
+            float baseGroundY,
             Stage1RigidTimberBridge? bridge,
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
             Stage1MatterCrystalAndMiningController? miningCtrl)
         {
-            bool deleted = ActivePlanGraph.TryDeleteWallEdge(edgeIndex);
-            Debug.Log($"[PLANNER-CONTRACT][FREEPOLY] DeleteWallEdge edge={edgeIndex} deleted={deleted} verts={ActivePlanGraph.Vertices.Count} closed={ActivePlanGraph.IsPolygonClosed}");
-            if (!deleted) return;
-
-            _selectedWallEdgeIndex = -1;
-            _hoveredEdgeIndex = -1;
-            _connectStartVertexIndex = -1;
-            if (ActivePlanGraph.IsPolygonClosed && bridge != null)
+            var probe = new TerrainProbeAdapter(worldChunks, baseGroundY);
+            bool erased = ModularPlanGraph.TryEraseCellOrEdge(_activeStoryIndex, cell, optionalWallBayId, in probe);
+            if (erased)
             {
-                ApplyParametricPlanToWorldNodes(bridge, worldChunks);
+                _selectedWallBayId = -1;
+                _selectedWallEdgeIndex = -1;
+                _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                _lastPresetLogName = "Custom";
+                ApplyModularPlanToWorldNodes(bridge, worldChunks);
+                if (miningCtrl != null) miningCtrl.LastFeedbackText = "Seçili parça plandan silindi.";
             }
-            else
+            else if (miningCtrl != null && (ModularPlanGraph.GetCellFlags(_activeStoryIndex, cell) & GridCellFlags.BuiltLocked) != 0)
             {
-                _nodes.Clear();
-                _openingMarkers.Clear();
-                RebuildMacroHologramOnly();
-            }
-            _uiRectsDirty = true;
-            _handleRectsDirty = true;
-            if (miningCtrl != null)
-            {
-                miningCtrl.LastFeedbackText = $"Duvar #{edgeIndex + 1} silindi.";
+                miningCtrl.LastFeedbackText = "İnşa edilmiş bölge kilitlidir — önce gerçek ahşap parçaları sök.";
             }
         }
 
-        private void CaptureDragStartBounds()
+        private CellCoord SnapCellWithHysteresis(NumVec2 localXZ)
         {
-            _dragStartBoundsSpanX = Mathf.Max(0.1f, ActivePlanGraph.BoundsMaxXZ.X - ActivePlanGraph.BoundsMinXZ.X);
-            _dragStartBoundsSpanZ = Mathf.Max(0.1f, ActivePlanGraph.BoundsMaxXZ.Y - ActivePlanGraph.BoundsMinXZ.Y);
+            const float step = ModularBuildingPlanGraph.HalfModuleM;
+            CellCoord raw = new CellCoord(
+                (short)MathF.Floor(localXZ.X / step),
+                (short)MathF.Floor(localXZ.Y / step));
+
+            if (!_hasSnappedCell)
+            {
+                _hasSnappedCell = true;
+                _lastSnappedCell = raw;
+                return raw;
+            }
+
+            if (raw.Equals(_lastSnappedCell))
+            {
+                return _lastSnappedCell;
+            }
+
+            float minX = _lastSnappedCell.X * step;
+            float maxX = minX + step;
+            float minZ = _lastSnappedCell.Z * step;
+            float maxZ = minZ + step;
+
+            bool outX = localXZ.X < minX - GridJiggleHysteresisM || localXZ.X > maxX + GridJiggleHysteresisM;
+            bool outZ = localXZ.Y < minZ - GridJiggleHysteresisM || localXZ.Y > maxZ + GridJiggleHysteresisM;
+            if (outX || outZ)
+            {
+                _lastSnappedCell = raw;
+            }
+            return _lastSnappedCell;
         }
 
-        private int FindNearestVertexIndex(NumVec2 pointXZ, float maxRadiusM)
+        private CellCoord SnapGridVertexWithHysteresis(NumVec2 localXZ)
         {
-            int best = -1;
-            float bestD = maxRadiusM;
-            for (int i = 0; i < ActivePlanGraph.Vertices.Count; i++)
+            const float step = ModularBuildingPlanGraph.HalfModuleM;
+            CellCoord raw = new CellCoord(
+                (short)MathF.Round(localXZ.X / step),
+                (short)MathF.Round(localXZ.Y / step));
+
+            if (!_hasSnappedVertex)
             {
-                float d = NumVec2.Distance(pointXZ, ActivePlanGraph.Vertices[i].Position);
-                if (d < bestD)
+                _hasSnappedVertex = true;
+                _lastSnappedVertex = raw;
+                return raw;
+            }
+
+            if (raw.Equals(_lastSnappedVertex))
+            {
+                return _lastSnappedVertex;
+            }
+
+            float vx = _lastSnappedVertex.X * step;
+            float vz = _lastSnappedVertex.Z * step;
+            if (MathF.Abs(localXZ.X - vx) > step * 0.5f + GridJiggleHysteresisM ||
+                MathF.Abs(localXZ.Y - vz) > step * 0.5f + GridJiggleHysteresisM)
+            {
+                _lastSnappedVertex = raw;
+            }
+            return _lastSnappedVertex;
+        }
+
+        private static CellCoord LockWallLineOrthogonal(CellCoord startV, CellCoord curV)
+        {
+            int dx = curV.X - startV.X;
+            int dz = curV.Z - startV.Z;
+            return Math.Abs(dx) >= Math.Abs(dz)
+                ? new CellCoord(curV.X, startV.Z)
+                : new CellCoord(startV.X, curV.Z);
+        }
+
+        private void UpdateRoomDragPreviewSpan()
+        {
+            int cellsX = Math.Abs(_roomDragCurrentCell.X - _roomDragStartCell.X) + 1;
+            int cellsZ = Math.Abs(_roomDragCurrentCell.Z - _roomDragStartCell.Z) + 1;
+            if (ModularPlanGraph.OccupiedCells.Count == 0)
+            {
+                if (cellsX < 2) cellsX = 2;
+                if (cellsZ < 2) cellsZ = 2;
+            }
+            _roomDragSpanXM = cellsX * ModularBuildingPlanGraph.HalfModuleM;
+            _roomDragSpanZM = cellsZ * ModularBuildingPlanGraph.HalfModuleM;
+        }
+
+        private int FindNearestModularWallBayId(NumVec2 worldXZ, int storyIndex, float maxRadiusM)
+        {
+            int bestBayId = -1;
+            float bestDist = maxRadiusM;
+            for (int i = 0; i < ModularPlanGraph.WallBays.Count; i++)
+            {
+                ModularWallBay bay = ModularPlanGraph.WallBays[i];
+                if (bay.StoryIndex != storyIndex) continue;
+                float d = HousePlanGraph.DistancePointToSegment(worldXZ, bay.WorldA, bay.WorldB);
+                if (d < bestDist)
                 {
-                    bestD = d;
-                    best = i;
+                    bestDist = d;
+                    bestBayId = bay.BayId;
                 }
             }
-            return best;
+            return bestBayId;
         }
 
-        private int FindNearestExteriorEdgeIndex(NumVec2 pointXZ, float maxRadiusM)
+        private static bool IsNearWallBayCenterHandle(NumVec2 worldXZ, in ModularWallBay bay, float maxDistM)
         {
-            int best = -1;
-            float bestD = maxRadiusM;
-            for (int e = 0; e < ActivePlanGraph.ExteriorEdges.Count; e++)
+            NumVec2 mid = (bay.WorldA + bay.WorldB) * 0.5f;
+            return NumVec2.Distance(worldXZ, mid) <= maxDistM;
+        }
+
+        private void StartWallResizeDrag(in ModularWallBay bay, NumVec2 localCursorXZ, bool ctrlHeld)
+        {
+            NumVec2 dir = bay.LocalB - bay.LocalA;
+            float len = dir.Length();
+            if (len < 0.1f) return;
+
+            NumVec2 outward = new NumVec2(dir.Y / len, -dir.X / len);
+            NumVec2 centerL = (ModularPlanGraph.LocalBoundsMinXZ + ModularPlanGraph.LocalBoundsMaxXZ) * 0.5f;
+            NumVec2 bayMidL = (bay.LocalA + bay.LocalB) * 0.5f;
+            if (NumVec2.Dot(bayMidL - centerL, outward) < 0f)
             {
-                var edge = ActivePlanGraph.ExteriorEdges[e];
-                if (edge.VertexA < 0 || edge.VertexA >= ActivePlanGraph.Vertices.Count ||
-                    edge.VertexB < 0 || edge.VertexB >= ActivePlanGraph.Vertices.Count) continue;
-                NumVec2 a = ActivePlanGraph.Vertices[edge.VertexA].Position;
-                NumVec2 b = ActivePlanGraph.Vertices[edge.VertexB].Position;
-                float d = HousePlanGraph.DistancePointToSegment(pointXZ, a, b);
-                if (d < bestD)
-                {
-                    bestD = d;
-                    best = e;
-                }
+                outward = -outward;
             }
-            return best;
+
+            _isWallResizeDragging = true;
+            _resizeWallBayId = bay.BayId;
+            _resizeNormalLocal = outward;
+            _resizeAnchorLocalXZ = localCursorXZ;
+            _resizeStartWithCtrl = ctrlHeld;
+            _resizeAppliedSteps = 0;
+            CaptureModularResizeStartBounds();
+        }
+
+        private void CaptureModularResizeStartBounds()
+        {
+            _resizeStartSpanX = Mathf.Max(0.1f, ModularPlanGraph.LocalBoundsMaxXZ.X - ModularPlanGraph.LocalBoundsMinXZ.X);
+            _resizeStartSpanZ = Mathf.Max(0.1f, ModularPlanGraph.LocalBoundsMaxXZ.Y - ModularPlanGraph.LocalBoundsMinXZ.Y);
         }
 
         private void EmitPlannerHandleRectsLog(UnityEngine.Camera cam, ArchitectSiteCameraController architectCam)
@@ -990,7 +1554,6 @@ namespace Stratocraft.Character
             _rectLogSb.Clear();
             _rectLogSb.Append("[PLANNER-HANDLE-RECTS] screen=").Append(Screen.width).Append('x').Append(Screen.height);
 
-            // Zemin damga noktasi (kamera odagi)
             Vector3 stampWorld = architectCam.FocusWorldPos;
             Vector3 stampScr = cam.WorldToScreenPoint(stampWorld);
             if (stampScr.z > 0.1f)
@@ -998,35 +1561,42 @@ namespace Stratocraft.Character
                 _rectLogSb.Append(" stampPt=(").Append(Mathf.RoundToInt(stampScr.x)).Append(',').Append(Mathf.RoundToInt(stampScr.y)).Append(')');
             }
 
-            float baseY = ActivePlanGraph.Vertices.Count > 0 ? ActivePlanGraph.BaseGroundY : stampWorld.y;
-            for (int i = 0; i < ActivePlanGraph.Vertices.Count; i++)
+            float handleY = (ModularPlanGraph.OccupiedCells.Count > 0 ? ModularPlanGraph.BaseGroundY : stampWorld.y)
+                            + _activeStoryIndex * ModularPlanGraph.StoryHeightM + 0.25f;
+
+            int loggedPosts = 0;
+            for (int i = 0; i < ModularPlanGraph.Posts.Count && loggedPosts < 16; i++)
             {
-                var v = ActivePlanGraph.Vertices[i].Position;
-                Vector3 sp = cam.WorldToScreenPoint(new Vector3(v.X, baseY + 0.25f, v.Y));
+                ModularPostSpec p = ModularPlanGraph.Posts[i];
+                if ((p.Roles & PostRoleFlags.ExteriorCorner) == 0) continue;
+                Vector3 sp = cam.WorldToScreenPoint(new Vector3(p.WorldXZ.X, handleY, p.WorldXZ.Y));
                 if (sp.z > 0.1f)
                 {
-                    _rectLogSb.Append(" v").Append(i).Append("=(").Append(Mathf.RoundToInt(sp.x)).Append(',').Append(Mathf.RoundToInt(sp.y)).Append(')');
+                    _rectLogSb.Append(" v").Append(loggedPosts).Append("=(").Append(Mathf.RoundToInt(sp.x)).Append(',').Append(Mathf.RoundToInt(sp.y)).Append(')');
+                    loggedPosts++;
                 }
             }
 
-            if (ActivePlanGraph.IsPolygonClosed)
+            int loggedBays = 0;
+            for (int i = 0; i < ModularPlanGraph.WallBays.Count && loggedBays < 16; i++)
             {
-                for (int e = 0; e < ActivePlanGraph.ExteriorEdges.Count; e++)
+                ModularWallBay bay = ModularPlanGraph.WallBays[i];
+                if (bay.StoryIndex != _activeStoryIndex || bay.EdgeKind != ModularEdgeKind.Exterior) continue;
+                NumVec2 mid = (bay.WorldA + bay.WorldB) * 0.5f;
+                Vector3 sp = cam.WorldToScreenPoint(new Vector3(mid.X, handleY, mid.Y));
+                if (sp.z > 0.1f)
                 {
-                    var edge = ActivePlanGraph.ExteriorEdges[e];
-                    if (edge.VertexA < 0 || edge.VertexA >= ActivePlanGraph.Vertices.Count ||
-                        edge.VertexB < 0 || edge.VertexB >= ActivePlanGraph.Vertices.Count) continue;
-                    NumVec2 mid = (ActivePlanGraph.Vertices[edge.VertexA].Position + ActivePlanGraph.Vertices[edge.VertexB].Position) * 0.5f;
-                    Vector3 sp = cam.WorldToScreenPoint(new Vector3(mid.X, baseY + 0.25f, mid.Y));
-                    if (sp.z > 0.1f)
-                    {
-                        _rectLogSb.Append(" edge").Append(e).Append("=(").Append(Mathf.RoundToInt(sp.x)).Append(',').Append(Mathf.RoundToInt(sp.y)).Append(')');
-                    }
+                    _rectLogSb.Append(" edge").Append(loggedBays).Append("=(").Append(Mathf.RoundToInt(sp.x)).Append(',').Append(Mathf.RoundToInt(sp.y)).Append(')');
+                    loggedBays++;
                 }
             }
 
             Debug.Log(_rectLogSb.ToString());
         }
+
+        // =========================================================================
+        // 0-GC V RISING / RIFTBREAKER 4-ARAC UST BAR & [PLANNER-UI-RECTS] (FAZ R5)
+        // =========================================================================
 
         private void EnsurePlannerGuiStyles()
         {
@@ -1101,56 +1671,27 @@ namespace Stratocraft.Character
             EventType evType = ev != null ? ev.type : EventType.Repaint;
             Vector2 guiMouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
 
-            // 1. FPS Insaat Modu (Plan Modu kapaliyken): Kompakt 4-Asama Katman Cubugu (0-GC)
+            // 1) FPS INSA MODU: Eski kati Oto(A1) kilidi YOK! Yalnizca nisangah altinda 0-GC hedef olcu etiketi!
             if (!IsDrawingModeActive)
             {
-                if (_nodes.Count == 0) return;
-                Rect stageBar = new Rect(Screen.width - 471f, 268f, 455f, 32f);
-                RegisterPlannerUiRect(stageBar, guiMouse, evType);
-                GUI.Box(stageBar, GUIContent.none, _barBgStyle!);
-
-                if (_lastStageOtoNum != _currentActiveStage)
-                {
-                    _lastStageOtoNum = _currentActiveStage;
-                    _uiSb.Clear();
-                    _uiSb.Append("Oto(A").Append(_currentActiveStage).Append(')');
-                    _stageOtoContent.text = _uiSb.ToString();
-                }
-
-                float bx = stageBar.x + 6f;
-                float by = stageBar.y + 4f;
-                for (int m = 0; m < FpsStageContents.Length; m++)
-                {
-                    GUIContent lbl = m == 0 ? _stageOtoContent : FpsStageContents[m];
-                    bool active = _layerDisplayMode == m;
-                    GUI.backgroundColor = active ? new Color(0.24f, 0.86f, 0.46f) : new Color(0.86f, 0.90f, 0.94f);
-                    if (StratocraftDualInput.DualGuiButton(new Rect(bx, by, 71f, 24f), lbl, _btnNormalStyle!))
-                    {
-                        ConsumedClickThisFrame = true;
-                        _layerDisplayMode = m;
-                        ApplyLayeredNodeVisibility();
-                        Debug.Log($"[PLANNER-CONTRACT][UI] FpsStageFilter mode={m} activeStage={_currentActiveStage}");
-                    }
-                    bx += 74f;
-                }
-                GUI.backgroundColor = Color.white;
+                DrawFpsCrosshairDagTargetLabel();
                 return;
             }
 
-            // 2. [N] Izometrik Mimar Modu — Minimalist 2-Mod Ust-Orta Bar + Alt-Orta Ozet + Imlec Ipucu
-            bool isFreeMode = ActivePlanGraph.IsFreePolygonMode;
-            bool isClosed = ActivePlanGraph.IsPolygonClosed && ActivePlanGraph.Vertices.Count >= 3;
+            // 2) [N] IZOMETRIK PLANLAYICI — 4-ARAC UST BAR + KAT/CATI + HAZIR BASLANGIC + OZET
+            bool hasPlan = ModularPlanGraph.OccupiedCells.Count > 0 || ModularPlanGraph.WallBays.Count > 0;
             bool isFpsPreview = architectCam != null && architectCam.IsFpsPreviewMode;
-            bool showSelectedWall = isClosed && _selectedWallEdgeIndex >= 0 && _selectedWallEdgeIndex < ActivePlanGraph.ExteriorEdges.Count;
+            bool showPresetsRow = _activeModularTool == ModularPlannerTool.StarterPreset || !hasPlan;
+            bool canConfirm = ModularPlanGraph.Validation.IsValidForConfirm && hasPlan;
 
-            int uiSig = (isFreeMode ? 1 : 0) |
-                        (isClosed ? 2 : 0) |
-                        (isFpsPreview ? 4 : 0) |
-                        (showSelectedWall ? 8 : 0) |
-                        (_enableFloorCutaway ? 16 : 0) |
-                        ((_selectedStoryCount & 7) << 5) |
-                        (((int)_selectedFootprint & 7) << 8) |
-                        (((int)_selectedRoofStyle & 7) << 11);
+            int uiSig = ((int)_activeModularTool) |
+                        ((_activeStoryIndex & 7) << 3) |
+                        ((ModularPlanGraph.StoryCount & 7) << 6) |
+                        (((int)ModularPlanGraph.RoofStyle & 7) << 9) |
+                        (isFpsPreview ? (1 << 12) : 0) |
+                        (showPresetsRow ? (1 << 13) : 0) |
+                        (canConfirm ? (1 << 14) : 0) |
+                        (_autoStoryCutaway ? (1 << 15) : 0);
 
             bool shouldLogUiRects = evType == EventType.Repaint &&
                                     (_uiRectsDirty ||
@@ -1165,53 +1706,121 @@ namespace Stratocraft.Character
                 _lastLoggedUiScreenH = Screen.height;
                 _rectLogSb.Clear();
                 _rectLogSb.Append("[PLANNER-UI-RECTS] screen=").Append(Screen.width).Append('x').Append(Screen.height)
-                    .Append(" mode=").Append(isFreeMode ? "FreePolygon" : "QuickHouse")
-                    .Append(" closed=").Append(isClosed ? "True" : "False");
+                    .Append(" tool=").Append(_activeModularTool)
+                    .Append(" story=").Append(_activeStoryIndex + 1)
+                    .Append(" stories=").Append(ModularPlanGraph.StoryCount)
+                    .Append(" cells=").Append(ModularPlanGraph.OccupiedCells.Count);
             }
 
             // =========================================================================
-            // SATIR 1: Ust-Orta Mod & Aksiyon Cubugu
+            // SATIR 1: 4-Arac Ana Ust Cubuk + Silgi + Geri/Ileri + F5 + Temizle + Insaya Basla
             // =========================================================================
-            const float row1W = 648f;
+            const float row1W = 1046f;
             const float row1H = 36f;
-            float row1X = Mathf.Max(8f, (Screen.width - row1W) * 0.5f);
-            float row1Y = 12f;
+            float row1X = Mathf.Max(6f, (Screen.width - row1W) * 0.5f);
+            float row1Y = 10f;
             Rect row1Rect = new Rect(row1X, row1Y, row1W, row1H);
             RegisterPlannerUiRect(row1Rect, guiMouse, evType);
 
-            GUI.backgroundColor = new Color(0.10f, 0.14f, 0.18f, 0.92f);
+            GUI.backgroundColor = new Color(0.09f, 0.13f, 0.17f, 0.94f);
             GUI.Box(row1Rect, GUIContent.none, _barBgStyle!);
 
-            float cx = row1X + 8f;
+            float cx = row1X + 6f;
             float cy = row1Y + 5f;
             const float bh = 26f;
 
-            // [1] Serbest Plan
-            Rect freeBtnRect = new Rect(cx, cy, 138f, bh);
-            if (shouldLogUiRects) AppendButtonCenterForLog("freeBtn", freeBtnRect);
-            GUI.backgroundColor = isFreeMode ? new Color(0.20f, 0.86f, 0.48f) : new Color(0.75f, 0.82f, 0.88f);
-            if (StratocraftDualInput.DualGuiButton(freeBtnRect, ContentModeFree, _btnNormalStyle!))
+            Color activeCol = new Color(0.18f, 0.86f, 0.50f);
+            Color idleCol = new Color(0.76f, 0.83f, 0.89f);
+
+            // [1] Oda Surukle
+            Rect toolRoomRect = new Rect(cx, cy, 122f, bh);
+            if (shouldLogUiRects) AppendButtonCenterForLog("toolRoomRect", toolRoomRect);
+            GUI.backgroundColor = _activeModularTool == ModularPlannerTool.RoomDrag ? activeCol : idleCol;
+            if (StratocraftDualInput.DualGuiButton(toolRoomRect, ContentToolRoom, _btnNormalStyle!))
             {
                 ConsumedClickThisFrame = true;
-                SwitchArchitectMode(freePolygon: true, miningCtrl: null);
+                SwitchModularTool(ModularPlannerTool.RoomDrag, null);
             }
-            cx += 144f;
+            cx += 126f;
 
-            // [2] Hizli Ev
-            Rect quickBtnRect = new Rect(cx, cy, 114f, bh);
-            if (shouldLogUiRects) AppendButtonCenterForLog("quickBtn", quickBtnRect);
-            GUI.backgroundColor = !isFreeMode ? new Color(0.20f, 0.86f, 0.48f) : new Color(0.75f, 0.82f, 0.88f);
-            if (StratocraftDualInput.DualGuiButton(quickBtnRect, ContentModeQuick, _btnNormalStyle!))
+            // [2] Duvar Ciz
+            Rect toolWallRect = new Rect(cx, cy, 104f, bh);
+            if (shouldLogUiRects) AppendButtonCenterForLog("toolWallRect", toolWallRect);
+            GUI.backgroundColor = _activeModularTool == ModularPlannerTool.WallLine ? activeCol : idleCol;
+            if (StratocraftDualInput.DualGuiButton(toolWallRect, ContentToolWall, _btnNormalStyle!))
             {
                 ConsumedClickThisFrame = true;
-                SwitchArchitectMode(freePolygon: false, miningCtrl: null);
+                SwitchModularTool(ModularPlannerTool.WallLine, null);
             }
-            cx += 130f;
+            cx += 108f;
 
-            // [F5] FPS Bakis (GERCEK ToggleFpsPreview cagrisi!)
-            Rect fpsBtnRect = new Rect(cx, cy, 122f, bh);
+            // [3] Aciklik/Kapi
+            Rect toolOpenRect = new Rect(cx, cy, 120f, bh);
+            if (shouldLogUiRects) AppendButtonCenterForLog("toolOpenRect", toolOpenRect);
+            GUI.backgroundColor = _activeModularTool == ModularPlannerTool.OpeningOrStair ? activeCol : idleCol;
+            if (StratocraftDualInput.DualGuiButton(toolOpenRect, ContentToolOpen, _btnNormalStyle!))
+            {
+                ConsumedClickThisFrame = true;
+                SwitchModularTool(ModularPlannerTool.OpeningOrStair, null);
+            }
+            cx += 124f;
+
+            // [4] Hazir Baslangic
+            Rect toolPresetRect = new Rect(cx, cy, 134f, bh);
+            if (shouldLogUiRects) AppendButtonCenterForLog("toolPresetRect", toolPresetRect);
+            GUI.backgroundColor = _activeModularTool == ModularPlannerTool.StarterPreset ? activeCol : idleCol;
+            if (StratocraftDualInput.DualGuiButton(toolPresetRect, ContentToolPreset, _btnNormalStyle!))
+            {
+                ConsumedClickThisFrame = true;
+                SwitchModularTool(ModularPlannerTool.StarterPreset, null);
+            }
+            cx += 138f;
+
+            // Silgi
+            Rect eraserRect = new Rect(cx, cy, 52f, bh);
+            if (shouldLogUiRects) AppendButtonCenterForLog("eraserRect", eraserRect);
+            GUI.backgroundColor = _activeModularTool == ModularPlannerTool.Eraser ? new Color(0.98f, 0.45f, 0.25f) : idleCol;
+            if (StratocraftDualInput.DualGuiButton(eraserRect, ContentToolEraser, _btnNormalStyle!))
+            {
+                ConsumedClickThisFrame = true;
+                SwitchModularTool(ModularPlannerTool.Eraser, null);
+            }
+            cx += 58f;
+
+            // Geri Al
+            Rect undoRect = new Rect(cx, cy, 62f, bh);
+            if (shouldLogUiRects) AppendButtonCenterForLog("undoRect", undoRect);
+            GUI.backgroundColor = idleCol;
+            if (StratocraftDualInput.DualGuiButton(undoRect, ContentUndo, _btnNormalStyle!))
+            {
+                ConsumedClickThisFrame = true;
+                if (ModularPlanGraph.TryUndo())
+                {
+                    _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                    ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                }
+            }
+            cx += 66f;
+
+            // Ileri Al
+            Rect redoRect = new Rect(cx, cy, 62f, bh);
+            if (shouldLogUiRects) AppendButtonCenterForLog("redoRect", redoRect);
+            GUI.backgroundColor = idleCol;
+            if (StratocraftDualInput.DualGuiButton(redoRect, ContentRedo, _btnNormalStyle!))
+            {
+                ConsumedClickThisFrame = true;
+                if (ModularPlanGraph.TryRedo())
+                {
+                    _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                    ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                }
+            }
+            cx += 68f;
+
+            // [F5] FPS Bakis
+            Rect fpsBtnRect = new Rect(cx, cy, 114f, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("fpsBtn", fpsBtnRect);
-            GUI.backgroundColor = isFpsPreview ? new Color(0.28f, 0.78f, 0.98f) : new Color(0.80f, 0.86f, 0.92f);
+            GUI.backgroundColor = isFpsPreview ? new Color(0.28f, 0.78f, 0.98f) : idleCol;
             if (StratocraftDualInput.DualGuiButton(fpsBtnRect, isFpsPreview ? ContentFpsReturn : ContentFpsEnter, _btnNormalStyle!))
             {
                 ConsumedClickThisFrame = true;
@@ -1222,276 +1831,232 @@ namespace Stratocraft.Character
                 _uiRectsDirty = true;
                 Debug.Log($"[PLANNER-CONTRACT][UI] FpsPreviewButton clicked -> IsFpsPreview={(architectCam != null && architectCam.IsFpsPreviewMode)}");
             }
-            cx += 128f;
+            cx += 118f;
 
             // Temizle
-            Rect clearBtnRect = new Rect(cx, cy, 80f, bh);
+            Rect clearBtnRect = new Rect(cx, cy, 66f, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("clearBtn", clearBtnRect);
             GUI.backgroundColor = new Color(0.95f, 0.36f, 0.32f);
             if (StratocraftDualInput.DualGuiButton(clearBtnRect, ContentClear, _btnDangerStyle!))
             {
                 ConsumedClickThisFrame = true;
                 ClearAllNodes(keepUndoHistory: false);
-                Debug.Log($"[PLANNER-CONTRACT][UI] ClearPlan clicked -> nodes={_nodes.Count} verts={ActivePlanGraph.Vertices.Count}");
+                Debug.Log($"[PLANNER-CONTRACT][UI] ClearPlan clicked -> nodes={_nodes.Count} cells={ModularPlanGraph.OccupiedCells.Count}");
             }
-            cx += 86f;
+            cx += 70f;
 
-            // Insaya Basla [N]
-            Rect confirmBtnRect = new Rect(cx, cy, 144f, bh);
+            // Insaya Basla [N] (Gecersiz zeminde pasif + net Turkce neden)
+            Rect confirmBtnRect = new Rect(cx, cy, 158f, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("confirmBtn", confirmBtnRect);
-            GUI.backgroundColor = new Color(0.22f, 0.88f, 0.48f);
+            GUI.backgroundColor = canConfirm ? new Color(0.20f, 0.88f, 0.46f) : new Color(0.45f, 0.30f, 0.30f);
             if (StratocraftDualInput.DualGuiButton(confirmBtnRect, ContentConfirm, _btnConfirmStyle!))
             {
                 ConsumedClickThisFrame = true;
-                ExitDrawingMode(architectCam);
-                ApplyLayeredNodeVisibility();
-                Debug.Log($"[PLANNER-CONTRACT][UI] ConfirmStartBuild clicked -> Drawing={IsDrawingModeActive} nodes={_nodes.Count}");
+                if (canConfirm)
+                {
+                    if (_nodes.Count == 0 && hasPlan)
+                    {
+                        ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                    }
+                    ExitDrawingMode(architectCam);
+                    ApplyLayeredNodeVisibility();
+                    Debug.Log($"[PLANNER-CONTRACT][UI] ConfirmStartBuild clicked -> Drawing={IsDrawingModeActive} nodes={_nodes.Count} readyDig={DependencyDag.ReadyDigCount}");
+                }
+                else
+                {
+                    Debug.Log($"[PLANNER-CONTRACT][UI] ConfirmBlocked issue={ModularPlanGraph.Validation.PrimaryIssueCode} invalidCells={ModularPlanGraph.Validation.InvalidTerrainCellCount}");
+                }
             }
             GUI.backgroundColor = Color.white;
 
             float nextRowY = row1Y + row1H + 4f;
 
             // =========================================================================
-            // SATIR 2A: Hizli Ev Sekil Sablonlari (Yalnizca Hizli Ev Modunda)
+            // SATIR 2A: Kat 1..4 (V Rising Kesit) + Kesit Modu + Cati Secici + Dondur [R]
             // =========================================================================
-            if (!isFreeMode)
+            const float row2W = 548f;
+            const float row2H = 32f;
+            float row2X = Mathf.Max(6f, (Screen.width - row2W) * 0.5f);
+            Rect row2Rect = new Rect(row2X, nextRowY, row2W, row2H);
+            RegisterPlannerUiRect(row2Rect, guiMouse, evType);
+
+            GUI.backgroundColor = new Color(0.10f, 0.14f, 0.18f, 0.90f);
+            GUI.Box(row2Rect, GUIContent.none, _barBgStyle!);
+            GUI.backgroundColor = Color.white;
+
+            float ux = row2X + 8f;
+            float uy = nextRowY + 4f;
+
+            GUI.Label(new Rect(ux, uy, 30f, 24f), ContentStoryLbl, _stripLabelStyle!);
+            ux += 34f;
+            for (int st = 1; st <= 4; st++)
             {
-                const float presetBarW = 436f;
+                Rect sr = new Rect(ux, uy, 28f, 24f);
+                if (shouldLogUiRects)
+                {
+                    _rectLogSb.Append(" story").Append(st).Append("=(")
+                        .Append(Mathf.RoundToInt(sr.center.x)).Append(',')
+                        .Append(Mathf.RoundToInt(Screen.height - sr.center.y)).Append(')');
+                }
+                bool isCurrent = _activeStoryIndex == st - 1;
+                bool exists = st <= ModularPlanGraph.StoryCount && hasPlan;
+                GUI.backgroundColor = isCurrent
+                    ? activeCol
+                    : (exists ? new Color(0.56f, 0.78f, 0.90f) : idleCol);
+                if (StratocraftDualInput.DualGuiButton(sr, StoryBtnContents[st - 1], _btnNormalStyle!))
+                {
+                    ConsumedClickThisFrame = true;
+                    SelectOrExtrudeStory(st - 1, _cachedBridgeForUi, _cachedChunksForUi, null, allowExtrude: true);
+                }
+                ux += 31f;
+            }
+            ux += 8f;
+
+            // Kesit: Oto (V Rising) / Tam
+            Rect cutRect = new Rect(ux, uy, 92f, 24f);
+            if (shouldLogUiRects) AppendButtonCenterForLog("cutawayBtn", cutRect);
+            GUI.backgroundColor = _autoStoryCutaway ? new Color(0.28f, 0.78f, 0.98f) : idleCol;
+            if (StratocraftDualInput.DualGuiButton(cutRect, _autoStoryCutaway ? ContentCutawayAuto : ContentCutawayFull, _btnNormalStyle!))
+            {
+                ConsumedClickThisFrame = true;
+                _autoStoryCutaway = !_autoStoryCutaway;
+                _hologramDirty = true;
+                _uiRectsDirty = true;
+                Debug.Log($"[PLANNER-CONTRACT][UI] CutawayMode auto={_autoStoryCutaway} active={IsUpperStoryCutawayActive}");
+            }
+            ux += 98f;
+
+            // Cati Secici (Besik / Kirma / Tek Egim / Teras)
+            if (_lastRoofBtnStyle != (int)ModularPlanGraph.RoofStyle)
+            {
+                _lastRoofBtnStyle = (int)ModularPlanGraph.RoofStyle;
+                _uiSb.Clear();
+                _uiSb.Append("Çatı: ").Append(GetRoofStyleTurkishName(ModularPlanGraph.RoofStyle));
+                _roofStyleBtnContent.text = _uiSb.ToString();
+            }
+            Rect roofStyleRect = new Rect(ux, uy, 146f, 24f);
+            if (shouldLogUiRects) AppendButtonCenterForLog("roofStyleRect", roofStyleRect);
+            GUI.backgroundColor = new Color(0.84f, 0.88f, 0.94f);
+            if (StratocraftDualInput.DualGuiButton(roofStyleRect, _roofStyleBtnContent, _btnNormalStyle!))
+            {
+                ConsumedClickThisFrame = true;
+                int nextIdx = ((int)ModularPlanGraph.RoofStyle + 1) % RoofStyleOrder.Length;
+                _selectedRoofStyle = RoofStyleOrder[nextIdx];
+                ModularPlanGraph.RoofStyle = _selectedRoofStyle;
+                if (hasPlan)
+                {
+                    ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                }
+                _uiRectsDirty = true;
+                Debug.Log($"[PLANNER-CONTRACT][UI] RoofStyle roof={_selectedRoofStyle}");
+            }
+            ux += 152f;
+
+            // Dondur [R]
+            Rect rotateRect = new Rect(ux, uy, 90f, 24f);
+            if (shouldLogUiRects) AppendButtonCenterForLog("rotateBtn", rotateRect);
+            GUI.backgroundColor = idleCol;
+            if (StratocraftDualInput.DualGuiButton(rotateRect, ContentRotate, _btnNormalStyle!))
+            {
+                ConsumedClickThisFrame = true;
+                if (_activeModularTool == ModularPlannerTool.OpeningOrStair && ModularPlanGraph.StoryCount >= 2)
+                {
+                    _stairwellDirection4 = (byte)((_stairwellDirection4 + 1) & 3);
+                    _hologramDirty = true;
+                }
+                else
+                {
+                    _plannerYawDeg = (_plannerYawDeg + 15f) % 360f;
+                    ModularPlanGraph.SetOriginAndYaw(ModularPlanGraph.OriginXZ, _plannerYawDeg * Mathf.Deg2Rad);
+                    if (hasPlan)
+                    {
+                        var probe = new TerrainProbeAdapter(_cachedChunksForUi, ModularPlanGraph.BaseGroundY);
+                        ModularPlanGraph.RebuildTopologyAndPostsSinglePass(in probe);
+                        ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                    }
+                }
+            }
+            GUI.backgroundColor = Color.white;
+            nextRowY += row2H + 4f;
+
+            // =========================================================================
+            // SATIR 2B: [4] Hazir Baslangic Sablonlari (4 Kanonik Sablon -> %100 Duzenlenebilir)
+            // =========================================================================
+            if (showPresetsRow)
+            {
+                const float presetBarW = 636f;
                 const float presetBarH = 32f;
-                float pX = Mathf.Max(8f, (Screen.width - presetBarW) * 0.5f);
+                float pX = Mathf.Max(6f, (Screen.width - presetBarW) * 0.5f);
                 Rect presetRect = new Rect(pX, nextRowY, presetBarW, presetBarH);
                 RegisterPlannerUiRect(presetRect, guiMouse, evType);
 
-                GUI.backgroundColor = new Color(0.10f, 0.14f, 0.18f, 0.88f);
+                GUI.backgroundColor = new Color(0.10f, 0.14f, 0.18f, 0.90f);
                 GUI.Box(presetRect, GUIContent.none, _barBgStyle!);
 
                 float px = pX + 8f;
                 float py = nextRowY + 4f;
-                for (int i = 0; i < QuickFootprintPresets.Length; i++)
+                for (int i = 0; i < StarterPresetOrder.Length; i++)
                 {
-                    Rect r = new Rect(px, py, 66f, 24f);
-                    if (shouldLogUiRects) AppendButtonCenterForLog(QuickFootprintLogKeys[i], r);
-                    GUI.backgroundColor = _selectedFootprint == QuickFootprintPresets[i]
-                        ? new Color(0.22f, 0.86f, 0.48f)
-                        : new Color(0.80f, 0.86f, 0.90f);
-                    if (StratocraftDualInput.DualGuiButton(r, QuickFootprintContents[i], _btnNormalStyle!))
+                    float bw = i == 0 ? 168f : (i == 1 ? 142f : (i == 2 ? 142f : 150f));
+                    Rect pr = new Rect(px, py, bw, 24f);
+                    if (shouldLogUiRects) AppendButtonCenterForLog(StarterPresetRectKeys[i], pr);
+                    GUI.backgroundColor = _selectedStarterPreset == StarterPresetOrder[i] ? activeCol : idleCol;
+                    if (StratocraftDualInput.DualGuiButton(pr, StarterPresetContents[i], _btnNormalStyle!))
                     {
                         ConsumedClickThisFrame = true;
-                        _selectedFootprint = QuickFootprintPresets[i];
-                        Debug.Log($"[PLANNER-CONTRACT][UI] SelectPreset preset={_selectedFootprint} hadClosed={isClosed}");
-                        if (isClosed && _cachedBridgeForUi != null)
-                        {
-                            Vector3 center = new Vector3(ActivePlanGraph.CentroidXZ.X, ActivePlanGraph.BaseGroundY, ActivePlanGraph.CentroidXZ.Y);
-                            float yaw = architectCam != null ? architectCam.YawDeg : _manualYawDeg;
-                            SetParametricPresetAndPlace(_selectedFootprint, center, yaw, _cachedBridgeForUi, _cachedChunksForUi);
-                        }
-                        _uiRectsDirty = true;
+                        Vector3 stampPos = hasPlan
+                            ? new Vector3(ModularPlanGraph.OriginXZ.X, ModularPlanGraph.BaseGroundY, ModularPlanGraph.OriginXZ.Y)
+                            : (architectCam != null ? architectCam.FocusWorldPos : _lastHoverGroundPos);
+                        float yaw = architectCam != null ? architectCam.YawDeg : _plannerYawDeg;
+                        StampModularStarterPreset(StarterPresetOrder[i], stampPos, yaw, _cachedBridgeForUi, _cachedChunksForUi);
+                        Debug.Log($"[PLANNER-CONTRACT][UI] StampStarterPreset preset={StarterPresetOrder[i]}");
                     }
-                    px += 70f;
+                    px += bw + 6f;
                 }
                 GUI.backgroundColor = Color.white;
                 nextRowY += presetBarH + 4f;
             }
 
             // =========================================================================
-            // SATIR 2B: Parametrik Kat / Cati / Oda / Kesit Seridi (Kapali plan/ev varken)
+            // SATIR 2C: Gecersiz Zemin / Merdiven Uyari Seridi (S-05, S-08, S-10)
             // =========================================================================
-            if (isClosed)
+            PlanValidationReport val = ModularPlanGraph.Validation;
+            bool showInvalidBanner = hasPlan && !val.IsValidForConfirm;
+            bool showStairHint = hasPlan && val.IsValidForConfirm && val.MissingStairwellHint;
+            if (showInvalidBanner || showStairHint)
             {
-                const float paramW = 816f;
-                const float paramH = 32f;
-                float pmX = Mathf.Max(8f, (Screen.width - paramW) * 0.5f);
-                Rect paramRect = new Rect(pmX, nextRowY, paramW, paramH);
-                RegisterPlannerUiRect(paramRect, guiMouse, evType);
-
-                GUI.backgroundColor = new Color(0.10f, 0.14f, 0.18f, 0.88f);
-                GUI.Box(paramRect, GUIContent.none, _barBgStyle!);
-                GUI.backgroundColor = Color.white;
-
-                float ux = pmX + 6f;
-                float uy = nextRowY + 4f;
-
-                // Kat: 1 2 3 4
-                GUI.Label(new Rect(ux, uy, 30f, 24f), ContentStoryLbl, _stripLabelStyle!);
-                ux += 32f;
-                for (int st = 1; st <= 4; st++)
+                int valHash = (val.IsValidForConfirm ? 1 : 0) |
+                              (val.PrimaryIssueCode << 2) |
+                              (val.InvalidTerrainCellCount << 8) |
+                              (val.UnsupportedUpperCellCount << 16) |
+                              (val.MissingStairwellHint ? (1 << 24) : 0);
+                if (valHash != _lastValidationBannerHash)
                 {
-                    Rect r = new Rect(ux, uy, 28f, 24f);
-                    if (shouldLogUiRects)
-                    {
-                        _rectLogSb.Append(" story").Append(st).Append("=(")
-                            .Append(Mathf.RoundToInt(r.center.x)).Append(',')
-                            .Append(Mathf.RoundToInt(Screen.height - r.center.y)).Append(')');
-                    }
-                    GUI.backgroundColor = _selectedStoryCount == st ? new Color(0.22f, 0.86f, 0.48f) : new Color(0.80f, 0.86f, 0.90f);
-                    if (StratocraftDualInput.DualGuiButton(r, StoryContents[st - 1], _btnNormalStyle!))
-                    {
-                        ConsumedClickThisFrame = true;
-                        _selectedStoryCount = st;
-                        ActivePlanGraph.SetStoryCount(st);
-                        _activeStoryIndex = Math.Min(_activeStoryIndex, st - 1);
-                        Debug.Log($"[PLANNER-CONTRACT][UI] StoryCount stories={st}");
-                        if (_cachedBridgeForUi != null) ApplyParametricPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
-                    }
-                    ux += 30f;
-                }
-                ux += 8f;
-
-                // Cati: Besik | Kirma | Tek | Duz
-                GUI.backgroundColor = Color.white;
-                GUI.Label(new Rect(ux, uy, 34f, 24f), ContentRoofLbl, _stripLabelStyle!);
-                ux += 36f;
-                for (int i = 0; i < RoofPresets.Length; i++)
-                {
-                    float rw = i < 2 ? 52f : 42f;
-                    Rect r = new Rect(ux, uy, rw, 24f);
-                    if (shouldLogUiRects) AppendButtonCenterForLog(RoofLogKeys[i], r);
-                    GUI.backgroundColor = _selectedRoofStyle == RoofPresets[i] ? new Color(0.22f, 0.86f, 0.48f) : new Color(0.80f, 0.86f, 0.90f);
-                    if (StratocraftDualInput.DualGuiButton(r, RoofContents[i], _btnNormalStyle!))
-                    {
-                        ConsumedClickThisFrame = true;
-                        _selectedRoofStyle = RoofPresets[i];
-                        ActivePlanGraph.SetRoofStyle(RoofPresets[i], 30f);
-                        Debug.Log($"[PLANNER-CONTRACT][UI] RoofStyle roof={RoofPresets[i]}");
-                        if (_cachedBridgeForUi != null) ApplyParametricPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
-                    }
-                    ux += rw + 2f;
-                }
-                ux += 8f;
-
-                // Oda: Bos | Koridor | L-Oda | Atolye
-                GUI.backgroundColor = Color.white;
-                GUI.Label(new Rect(ux, uy, 34f, 24f), ContentRoomLbl, _stripLabelStyle!);
-                ux += 36f;
-                for (int i = 0; i < RoomPresets.Length; i++)
-                {
-                    float iw = i == 0 ? 44f : (i == 1 ? 60f : (i == 2 ? 52f : 56f));
-                    Rect r = new Rect(ux, uy, iw, 24f);
-                    if (shouldLogUiRects) AppendButtonCenterForLog(RoomLogKeys[i], r);
-                    GUI.backgroundColor = _selectedInteriorLayout == RoomPresets[i] ? new Color(0.22f, 0.86f, 0.48f) : new Color(0.80f, 0.86f, 0.90f);
-                    if (StratocraftDualInput.DualGuiButton(r, RoomContents[i], _btnNormalStyle!))
-                    {
-                        ConsumedClickThisFrame = true;
-                        _selectedInteriorLayout = RoomPresets[i];
-                        ActivePlanGraph.SetInteriorLayout(RoomPresets[i]);
-                        Debug.Log($"[PLANNER-CONTRACT][UI] InteriorLayout layout={RoomPresets[i]}");
-                        if (_cachedBridgeForUi != null) ApplyParametricPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
-                    }
-                    ux += iw + 2f;
-                }
-                ux += 8f;
-
-                // Kesit: Kapali / Acik (Varsayilan Kapali!)
-                Rect cutRect = new Rect(ux, uy, 100f, 24f);
-                if (shouldLogUiRects) AppendButtonCenterForLog("cutawayBtn", cutRect);
-                GUI.backgroundColor = _enableFloorCutaway ? new Color(0.32f, 0.78f, 0.98f) : new Color(0.80f, 0.86f, 0.90f);
-                if (StratocraftDualInput.DualGuiButton(cutRect, _enableFloorCutaway ? ContentCutawayOn : ContentCutawayOff, _btnNormalStyle!))
-                {
-                    ConsumedClickThisFrame = true;
-                    _enableFloorCutaway = !_enableFloorCutaway;
-                    ApplyLayeredNodeVisibility();
-                    _uiRectsDirty = true;
-                    Debug.Log($"[PLANNER-CONTRACT][UI] CutawayToggle enabled={_enableFloorCutaway}");
-                }
-                GUI.backgroundColor = Color.white;
-                nextRowY += paramH + 4f;
-            }
-
-            // =========================================================================
-            // SATIR 2C: Secili Duvar Mini-Cubugu (Yalnizca bir duvara tiklandiginda)
-            // =========================================================================
-            if (showSelectedWall)
-            {
-                var edge = ActivePlanGraph.ExteriorEdges[_selectedWallEdgeIndex];
-                NumVec2 a = ActivePlanGraph.Vertices[edge.VertexA].Position;
-                NumVec2 b = ActivePlanGraph.Vertices[edge.VertexB].Position;
-                float edgeLen = NumVec2.Distance(a, b);
-                int wallHash = (_selectedWallEdgeIndex * 397) ^ Mathf.RoundToInt(edgeLen * 10f) ^ (edge.WindowCount << 16);
-                if (wallHash != _lastWallInfoHash)
-                {
-                    _lastWallInfoHash = wallHash;
+                    _lastValidationBannerHash = valHash;
                     _uiSb.Clear();
-                    _uiSb.Append("Duvar #").Append(_selectedWallEdgeIndex + 1).Append(" (").Append(edgeLen.ToString("F1")).Append("m)");
-                    _wallInfoContent.text = _uiSb.ToString();
-                    _uiSb.Clear();
-                    _uiSb.Append("Pencere: ").Append(edge.WindowCount);
-                    _wallWinContent.text = _uiSb.ToString();
+                    if (showInvalidBanner)
+                    {
+                        _uiSb.Append("İnşa Engeli: ").Append(GetValidationIssueTurkish(val.PrimaryIssueCode));
+                        if (val.InvalidTerrainCellCount > 0)
+                        {
+                            _uiSb.Append(" (").Append(val.InvalidTerrainCellCount).Append(" hücre)");
+                        }
+                    }
+                    else
+                    {
+                        _uiSb.Append("İpucu: Çok katlı ev için [3] Açıklık/Kapı ile iç zemine 13-basamak merdiven ekleyebilirsin ([R] döndür).");
+                    }
+                    _validationBannerContent.text = _uiSb.ToString();
                 }
 
-                const float wallBarW = 568f;
-                const float wallBarH = 30f;
-                float wx = Mathf.Max(8f, (Screen.width - wallBarW) * 0.5f);
-                Rect wallBarRect = new Rect(wx, nextRowY, wallBarW, wallBarH);
-                RegisterPlannerUiRect(wallBarRect, guiMouse, evType);
-
-                GUI.backgroundColor = new Color(0.14f, 0.15f, 0.10f, 0.90f);
-                GUI.Box(wallBarRect, GUIContent.none, _barBgStyle!);
-                GUI.backgroundColor = Color.white;
-
-                float bx = wx + 8f;
-                float by = nextRowY + 3f;
-                GUI.Label(new Rect(bx, by, 114f, 24f), _wallInfoContent, _stripLabelStyle!);
-                bx += 118f;
-
-                Rect wMinusR = new Rect(bx, by, 54f, 24f);
-                if (shouldLogUiRects) AppendButtonCenterForLog("wallMinus", wMinusR);
-                if (StratocraftDualInput.DualGuiButton(wMinusR, ContentWallMinus, _btnNormalStyle!))
-                {
-                    ConsumedClickThisFrame = true;
-                    if (ActivePlanGraph.SetWallEdgeLength(_selectedWallEdgeIndex, edgeLen - 0.5f) && _cachedBridgeForUi != null)
-                        ApplyParametricPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
-                }
-                bx += 58f;
-
-                Rect wPlusR = new Rect(bx, by, 54f, 24f);
-                if (shouldLogUiRects) AppendButtonCenterForLog("wallPlus", wPlusR);
-                if (StratocraftDualInput.DualGuiButton(wPlusR, ContentWallPlus, _btnNormalStyle!))
-                {
-                    ConsumedClickThisFrame = true;
-                    if (ActivePlanGraph.SetWallEdgeLength(_selectedWallEdgeIndex, edgeLen + 0.5f) && _cachedBridgeForUi != null)
-                        ApplyParametricPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
-                }
-                bx += 60f;
-
-                Rect wDoorR = new Rect(bx, by, 82f, 24f);
-                if (shouldLogUiRects) AppendButtonCenterForLog("wallDoor", wDoorR);
-                if (StratocraftDualInput.DualGuiButton(wDoorR, edge.HasDoor ? ContentWallDoorOn : ContentWallDoorOff, _btnNormalStyle!))
-                {
-                    ConsumedClickThisFrame = true;
-                    ActivePlanGraph.SetWallEdgeOpenings(_selectedWallEdgeIndex, !edge.HasDoor, edge.WindowCount, edge.IsGableEnd);
-                    if (_cachedBridgeForUi != null) ApplyParametricPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
-                }
-                bx += 86f;
-
-                Rect wWinR = new Rect(bx, by, 80f, 24f);
-                if (shouldLogUiRects) AppendButtonCenterForLog("wallWin", wWinR);
-                if (StratocraftDualInput.DualGuiButton(wWinR, _wallWinContent, _btnNormalStyle!))
-                {
-                    ConsumedClickThisFrame = true;
-                    int nextW = (edge.WindowCount + 1) % 3;
-                    ActivePlanGraph.SetWallEdgeOpenings(_selectedWallEdgeIndex, edge.HasDoor, nextW, edge.IsGableEnd);
-                    if (_cachedBridgeForUi != null) ApplyParametricPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
-                }
-                bx += 84f;
-
-                Rect wGableR = new Rect(bx, by, 62f, 24f);
-                if (shouldLogUiRects) AppendButtonCenterForLog("wallGable", wGableR);
-                if (StratocraftDualInput.DualGuiButton(wGableR, edge.IsGableEnd ? ContentWallGableOn : ContentWallGableOff, _btnNormalStyle!))
-                {
-                    ConsumedClickThisFrame = true;
-                    ActivePlanGraph.SetWallEdgeOpenings(_selectedWallEdgeIndex, edge.HasDoor, edge.WindowCount, !edge.IsGableEnd);
-                    if (_cachedBridgeForUi != null) ApplyParametricPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
-                }
-                bx += 66f;
-
-                Rect wDelR = new Rect(bx, by, 76f, 24f);
-                if (shouldLogUiRects) AppendButtonCenterForLog("wallDelete", wDelR);
-                GUI.backgroundColor = new Color(0.95f, 0.36f, 0.32f);
-                if (StratocraftDualInput.DualGuiButton(wDelR, ContentWallDelete, _btnDangerStyle!))
-                {
-                    ConsumedClickThisFrame = true;
-                    TryDeleteEdgeAndRefresh(_selectedWallEdgeIndex, _cachedBridgeForUi, _cachedChunksForUi, null);
-                }
+                const float warnW = 620f;
+                const float warnH = 26f;
+                Rect warnRect = new Rect(Mathf.Max(6f, (Screen.width - warnW) * 0.5f), nextRowY, warnW, warnH);
+                RegisterPlannerUiRect(warnRect, guiMouse, evType);
+                GUI.backgroundColor = showInvalidBanner
+                    ? new Color(0.72f, 0.14f, 0.14f, 0.92f)
+                    : new Color(0.68f, 0.48f, 0.10f, 0.88f);
+                GUI.Box(warnRect, _validationBannerContent, _tooltipBoxStyle!);
                 GUI.backgroundColor = Color.white;
             }
 
@@ -1501,41 +2066,45 @@ namespace Stratocraft.Character
             }
 
             // =========================================================================
-            // ALT-ORTA: Tek Satir Canli Ozet Cubugu (0-GC)
+            // ALT-ORTA: Tek Satir 0-GC Canli Ozet Cubugu
             // =========================================================================
-            float sumW = Mathf.Min(Screen.width - 32f, 840f);
-            const float sumH = 30f;
-            Rect sumRect = new Rect((Screen.width - sumW) * 0.5f, Screen.height - sumH - 12f, sumW, sumH);
+            float sumW = Mathf.Min(Screen.width - 24f, 920f);
+            const float sumH = 28f;
+            Rect sumRect = new Rect((Screen.width - sumW) * 0.5f, Screen.height - sumH - 10f, sumW, sumH);
             RegisterPlannerUiRect(sumRect, guiMouse, evType);
 
-            float spanX = isClosed ? (ActivePlanGraph.BoundsMaxXZ.X - ActivePlanGraph.BoundsMinXZ.X) : 0f;
-            float spanZ = isClosed ? (ActivePlanGraph.BoundsMaxXZ.Y - ActivePlanGraph.BoundsMinXZ.Y) : 0f;
-            int sumHash = (isFreeMode ? 1 : 0) ^ (isClosed ? 2 : 0) ^ (ActivePlanGraph.Vertices.Count << 3) ^
-                          (_nodes.Count << 8) ^ (LastSummary.OverallStabilityPct << 18) ^
-                          (LastSummary.WillStand ? 1 << 26 : 0) ^
-                          (Mathf.RoundToInt(spanX * 10f) * 31) ^ (Mathf.RoundToInt(spanZ * 10f) * 131);
+            float spanX = hasPlan ? (ModularPlanGraph.LocalBoundsMaxXZ.X - ModularPlanGraph.LocalBoundsMinXZ.X) : 0f;
+            float spanZ = hasPlan ? (ModularPlanGraph.LocalBoundsMaxXZ.Y - ModularPlanGraph.LocalBoundsMinXZ.Y) : 0f;
+            int sumHash = ((int)_activeModularTool) ^
+                          ((_activeStoryIndex + 1) << 4) ^
+                          (ModularPlanGraph.StoryCount << 8) ^
+                          (ModularPlanGraph.Posts.Count << 12) ^
+                          (_nodes.Count << 18) ^
+                          (LastSummary.OverallStabilityPct << 24) ^
+                          (IsUpperStoryCutawayActive ? (1 << 30) : 0) ^
+                          (Mathf.RoundToInt(spanX * 10f) * 31) ^
+                          (Mathf.RoundToInt(spanZ * 10f) * 131);
+
             if (sumHash != _lastSummaryHash)
             {
                 _lastSummaryHash = sumHash;
                 _uiSb.Clear();
-                _uiSb.Append(isFreeMode ? "Mod: Serbest Plan" : "Mod: Hızlı Ev");
-                if (isClosed)
+                _uiSb.Append(GetModularToolShortName(_activeModularTool))
+                    .Append(" | Kat ").Append(_activeStoryIndex + 1).Append('/').Append(Math.Max(1, ModularPlanGraph.StoryCount));
+                if (IsUpperStoryCutawayActive) _uiSb.Append(" (Kesit)");
+                if (hasPlan)
                 {
-                    _uiSb.Append("  |  ").Append(spanX.ToString("F1")).Append('x').Append(spanZ.ToString("F1")).Append(" m");
-                    _uiSb.Append(LastSummary.WillStand ? "  |  SAĞLAM (%" : "  |  KRİTİK (%")
+                    _uiSb.Append(" | ").Append(spanX.ToString("F1")).Append('x').Append(spanZ.ToString("F1")).Append(" m")
+                        .Append(" | Direk:").Append(ModularPlanGraph.Posts.Count)
+                        .Append(" Parça:").Append(_nodes.Count)
+                        .Append(LastSummary.WillStand ? " | SAĞLAM (%" : " | RİSK (%")
                         .Append(LastSummary.OverallStabilityPct).Append(')');
-                    _uiSb.Append("  |  Parça: ").Append(_nodes.Count);
-                    _uiSb.Append("  |  [Ctrl] Orantılı  [Alt+Tık/Del] Sil  [WASD/Sağ Tık] Kamera");
-                }
-                else if (isFreeMode)
-                {
-                    _uiSb.Append("  |  Köşe: ").Append(ActivePlanGraph.Vertices.Count);
-                    _uiSb.Append("  |  [Sol Tık] Köşe Koy  [İlk Köşe] Kapat  [Sağ Tık] Geri Al  [WASD] Kamera");
                 }
                 else
                 {
-                    _uiSb.Append("  |  [Sol Tık] Zemine Ev Yerleştir  [WASD/Sağ Tık] Kamera");
+                    _uiSb.Append(" | Zeminde 1.60m ızgarada oda sürükle veya [4] Hazır Başlangıç seç");
                 }
+                _uiSb.Append(" | [PgUp/Dn] Kat  [Ctrl+Z/Y] Geri/İleri  [ESC] İptal");
                 _summaryContent.text = _uiSb.ToString();
             }
 
@@ -1545,55 +2114,238 @@ namespace Stratocraft.Character
             GUI.Label(sumRect, _summaryContent, _summaryLabelStyle!);
 
             // =========================================================================
-            // BAGLAMSAL IMLEC IPUCU (Yalnizca 3B dunya uzerindeyken)
+            // BAGLAMSAL IMLEC OLCU ROZETI (0-GC)
             // =========================================================================
             if (!IsPointerOverPlannerUi && architectCam != null && architectCam.IsOverheadActive)
             {
-                int tipState = 0;
-                int tipLenDeci = Mathf.RoundToInt(_rubberBandLengthM * 10f);
-                if (_draggingVertexIndex >= 0) tipState = _dragStartedWithCtrlScale ? 1 : 2;
-                else if (_draggingEdgeIndex >= 0) tipState = _dragStartedWithCtrlScale ? 3 : 4;
-                else if (_isHoveringCloseLoopTarget) tipState = 5;
-                else if (_connectStartVertexIndex >= 0 && _hoveredVertexIndex >= 0 && _hoveredVertexIndex != _connectStartVertexIndex) tipState = 6;
-                else if (_hoveredVertexIndex >= 0) tipState = 7;
-                else if (_hoveredEdgeIndex >= 0) tipState = 8;
-                else if (isFreeMode && !isClosed && ActivePlanGraph.Vertices.Count > 0) tipState = 9;
-                else if (isFreeMode && !isClosed) tipState = 10;
-                else if (!isFreeMode && !isClosed) tipState = 11;
-                else tipState = 12;
+                int tipState;
+                int tipParamA = 0;
+                int tipParamB = 0;
+                if (_isRoomDragging)
+                {
+                    tipState = 1;
+                    tipParamA = Mathf.RoundToInt(_roomDragSpanXM * 10f);
+                    tipParamB = Mathf.RoundToInt(_roomDragSpanZM * 10f);
+                }
+                else if (_isWallLineDragging)
+                {
+                    tipState = 2;
+                    tipParamA = Mathf.RoundToInt(_wallLinePreviewLenM * 10f);
+                }
+                else if (_isWallResizeDragging)
+                {
+                    tipState = _resizeStartWithCtrl ? 3 : 4;
+                    tipParamA = _resizeAppliedSteps;
+                }
+                else if (_activeModularTool == ModularPlannerTool.OpeningOrStair && _hoveredWallBayId > 0)
+                {
+                    tipState = 5;
+                    tipParamA = _hoveredWallBayId;
+                    if (ModularPlanGraph.TryGetWallBay(_hoveredWallBayId, out ModularWallBay hBay))
+                        tipParamB = (int)hBay.Opening;
+                }
+                else if (_activeModularTool == ModularPlannerTool.OpeningOrStair && ModularPlanGraph.StoryCount >= 2 && _activeStoryIndex < ModularPlanGraph.StoryCount - 1)
+                {
+                    tipState = 6;
+                    tipParamA = _stairwellDirection4;
+                }
+                else if (_activeModularTool == ModularPlannerTool.WallLine && (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)))
+                {
+                    tipState = 7;
+                }
+                else if (_hoveredWallBayId > 0 && _activeModularTool == ModularPlannerTool.RoomDrag)
+                {
+                    tipState = 8;
+                }
+                else if (_activeModularTool == ModularPlannerTool.Eraser)
+                {
+                    tipState = 9;
+                }
+                else
+                {
+                    tipState = 10 + (int)_activeModularTool;
+                }
 
-                int tipHash = (tipState << 16) ^ (tipState is 5 or 9 ? tipLenDeci : 0);
+                int tipHash = (tipState << 20) ^ (tipParamA << 8) ^ tipParamB;
                 if (tipHash != _lastTooltipHash)
                 {
                     _lastTooltipHash = tipHash;
                     _uiSb.Clear();
                     switch (tipState)
                     {
-                        case 1: _uiSb.Append("Köşe (Ctrl): Orantılı Ölçek"); break;
-                        case 2: _uiSb.Append("Köşe: Taşı | Ctrl: Orantılı"); break;
-                        case 3: _uiSb.Append("Duvar (Ctrl): Orantılı Ölçek"); break;
-                        case 4: _uiSb.Append("Duvar: Uzat | Ctrl: Orantılı"); break;
-                        case 5: _uiSb.Append("İlk Köşe: Kapat (").Append(_rubberBandLengthM.ToString("F1")).Append("m)"); break;
-                        case 6: _uiSb.Append("Köşe: Bağla | Sağ Tık: İptal"); break;
-                        case 7: _uiSb.Append("Köşe: Sürükle | Ctrl: Orantılı"); break;
-                        case 8: _uiSb.Append("Duvar: Uzat | Alt+Tık/Del: Sil"); break;
-                        case 9: _uiSb.Append("Zemin: Köşe Koy (").Append(_rubberBandLengthM.ToString("F1")).Append("m) | Sağ Tık: Geri Al"); break;
-                        case 10: _uiSb.Append("Zemin: Köşe Koy | Sağ Tık: Geri Al"); break;
-                        case 11: _uiSb.Append("Zemin: Tıkla ve Evi Yerleştir"); break;
-                        default: _uiSb.Append("Köşe/Duvar Sürükle | Ctrl: Orantılı"); break;
+                        case 1:
+                            _uiSb.Append(_roomDragSpanXM.ToString("F1")).Append("m × ").Append(_roomDragSpanZM.ToString("F1")).Append("m Oda");
+                            break;
+                        case 2:
+                            _uiSb.Append("Duvar (90°): ").Append(_wallLinePreviewLenM.ToString("F1")).Append('m');
+                            break;
+                        case 3:
+                            _uiSb.Append("Orantılı Ölçek [Ctrl] (").Append(_resizeAppliedSteps >= 0 ? "+" : "").Append((_resizeAppliedSteps * 1.6f).ToString("F1")).Append("m)");
+                            break;
+                        case 4:
+                            _uiSb.Append("Duvar Uzat (").Append(_resizeAppliedSteps >= 0 ? "+" : "").Append((_resizeAppliedSteps * 1.6f).ToString("F1")).Append("m) | Ctrl: Orantılı");
+                            break;
+                        case 5:
+                            _uiSb.Append("Açıklık: ").Append(GetOpeningTurkishLabel((WallOpeningKind)tipParamB)).Append(" (Tık: Değiştir)");
+                            break;
+                        case 6:
+                            _uiSb.Append("13-Basamak Merdiven (Yön: ").Append(GetDir4Label(_stairwellDirection4)).Append(") | [R] Döndür");
+                            break;
+                        case 7:
+                            _uiSb.Append("Shift+Tık: 45° Dış Köşe Pahı");
+                            break;
+                        case 8:
+                            _uiSb.Append("Duvar Tutamacı: Sürükle (±1.6m) | Ctrl: Orantılı | Kısa Sağ Tık: Sil");
+                            break;
+                        case 9:
+                            _uiSb.Append("Silgi: Tıkla ve Oda/Duvar Sil");
+                            break;
+                        case 10:
+                            _uiSb.Append("[1] Oda Sürükle (1.60m Izgara)");
+                            break;
+                        case 11:
+                            _uiSb.Append("[2] Duvar Çiz (90°) | Shift: 45° Pah");
+                            break;
+                        case 12:
+                            _uiSb.Append("[3] Duvara Tıkla: Kapı/Pencere | İç Zemin: Merdiven");
+                            break;
+                        default:
+                            _uiSb.Append("[4] Zemine Tıkla: ").Append(GetStarterPresetTurkishName(_selectedStarterPreset));
+                            break;
                     }
                     _tooltipContent.text = _uiSb.ToString();
                 }
 
-                float tipW = Mathf.Clamp(_tooltipContent.text.Length * 7.6f + 22f, 150f, 340f);
+                float tipW = Mathf.Clamp(_tooltipContent.text.Length * 7.6f + 22f, 156f, 390f);
                 const float tipH = 26f;
                 float tx = Mathf.Clamp(guiMouse.x + 18f, 8f, Screen.width - tipW - 8f);
-                float ty = Mathf.Clamp(guiMouse.y + 18f, 8f, Screen.height - tipH - 50f);
+                float ty = Mathf.Clamp(guiMouse.y + 18f, 8f, Screen.height - tipH - 46f);
                 GUI.backgroundColor = new Color(0.06f, 0.09f, 0.12f, 0.90f);
                 GUI.Box(new Rect(tx, ty, tipW, tipH), _tooltipContent, _tooltipBoxStyle!);
                 GUI.backgroundColor = Color.white;
             }
         }
+
+        private void DrawFpsCrosshairDagTargetLabel()
+        {
+            if (_crosshairTargetDagNodeId < 0 || DependencyDag.NodeCount == 0) return;
+            if (!DependencyDag.TryGetNode(_crosshairTargetDagNodeId, out BlueprintDagNode node)) return;
+
+            int labelHash = (node.NodeId << 10) ^
+                            ((int)node.Layer << 5) ^
+                            ((int)node.State << 2) ^
+                            (_crosshairTargetIsToolMatch ? 2 : 0) ^
+                            (_hasObservedHeldTool ? ((int)_lastObservedHeldTool << 18) : 0);
+
+            if (labelHash != _lastCrosshairLabelHash)
+            {
+                _lastCrosshairLabelHash = labelHash;
+                _uiSb.Clear();
+                if (node.Layer == DagLayer.L0_FoundationPit)
+                {
+                    _uiSb.Append("Temel Çukuru (Kaz >= 0.45m) [Kürek]");
+                }
+                else if (node.Layer == DagLayer.L1_Post && node.State == DagNodeState.Built &&
+                         _hasObservedHeldTool && _lastObservedHeldTool == DagRequiredTool.AxeCarpentry)
+                {
+                    _uiSb.Append("Direk Oluk / Zıvana Aç [Balta]");
+                }
+                else
+                {
+                    _uiSb.Append(GetDagLayerTurkishLabel(node.Layer))
+                        .Append(" (").Append(node.TargetLengthM.ToString("F2")).Append("m)");
+                    if (node.Layer == DagLayer.L3_FloorDeckOrStair || node.Layer == DagLayer.L4b_RoofPlank)
+                    {
+                        _uiSb.Append(" × 0.24m [Kalas]");
+                    }
+                    else if (node.Layer == DagLayer.L4c_RidgeCap)
+                    {
+                        _uiSb.Append(" × 0.32m [Kalas]");
+                    }
+                    else
+                    {
+                        _uiSb.Append(" [Kütük]");
+                    }
+                }
+                _crosshairTargetContent.text = _uiSb.ToString();
+            }
+
+            float w = Mathf.Clamp(_crosshairTargetContent.text.Length * 7.6f + 24f, 180f, 380f);
+            Rect r = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.5f + 26f, w, 26f);
+            GUI.backgroundColor = _crosshairTargetIsToolMatch
+                ? new Color(0.52f, 0.38f, 0.04f, 0.88f)
+                : new Color(0.06f, 0.14f, 0.18f, 0.84f);
+            GUI.Box(r, _crosshairTargetContent, _tooltipBoxStyle!);
+            GUI.backgroundColor = Color.white;
+        }
+
+        private static string GetModularToolShortName(ModularPlannerTool tool) => tool switch
+        {
+            ModularPlannerTool.RoomDrag => "[1] Oda Sürükle",
+            ModularPlannerTool.WallLine => "[2] Duvar Çiz",
+            ModularPlannerTool.OpeningOrStair => "[3] Açıklık/Kapı",
+            ModularPlannerTool.StarterPreset => "[4] Hazır Başlangıç",
+            _ => "Silgi"
+        };
+
+        private static string GetStarterPresetTurkishName(StarterPresetKind preset) => preset switch
+        {
+            StarterPresetKind.HunterCabin1Story => "Avcı Kulübesi (1-Kat)",
+            StarterPresetKind.FamilyHouse2Story => "Aile Evi (2-Kat)",
+            StarterPresetKind.LManor2Story => "L-Konak (2-Kat)",
+            StarterPresetKind.TWorkshop2Story => "T-Atölye (2-Kat)",
+            _ => "Hazır Plan"
+        };
+
+        private static string GetRoofStyleTurkishName(RoofStylePreset style) => style switch
+        {
+            RoofStylePreset.Gable => "Beşik",
+            RoofStylePreset.Hip => "Kırma",
+            RoofStylePreset.Shed => "Tek Eğim",
+            RoofStylePreset.FlatTerrace => "Teras",
+            _ => "Beşik"
+        };
+
+        private static string GetOpeningTurkishLabel(WallOpeningKind opening) => opening switch
+        {
+            WallOpeningKind.Solid => "Dolu Duvar",
+            WallOpeningKind.Door => "Kapı",
+            WallOpeningKind.SingleWindow => "1 Pencere",
+            WallOpeningKind.DoubleWindow => "2 Pencere",
+            WallOpeningKind.WideArchPortal => "Geniş Geçit",
+            _ => "Dolu"
+        };
+
+        private static string GetDir4Label(byte dir4) => (dir4 & 3) switch
+        {
+            0 => "+Z (Kuzey)",
+            1 => "+X (Doğu)",
+            2 => "-Z (Güney)",
+            _ => "-X (Batı)"
+        };
+
+        private static string GetValidationIssueTurkish(byte issueCode) => issueCode switch
+        {
+            1 => "Su veya lav üzerinde temel kurulamaz!",
+            2 => "Dik uçurumda temel kurulamaz!",
+            3 => "Kaya / kırılmaz engel üzerinde temel kurulamaz!",
+            4 => "Üst kat çıkması (>1.60m) alt desteksiz!",
+            5 => "Önce en az 3.2m × 3.2m bir oda çizin.",
+            _ => "Plan zemine uygun değil."
+        };
+
+        private static string GetDagLayerTurkishLabel(DagLayer layer) => layer switch
+        {
+            DagLayer.L0_FoundationPit => "Temel Çukuru",
+            DagLayer.L1_Post => "Ana Direk",
+            DagLayer.L2a_WallLog => "Duvar Kütüğü",
+            DagLayer.L2b_FloorBeamOrPlate => "Kat Kirişi / Üst Yastık",
+            DagLayer.L3_FloorDeckOrStair => "Döşeme Kalası",
+            DagLayer.L4a_RidgeAndRafter => "Mertek / Mahya",
+            DagLayer.L4b_RoofPlank => "Çatı Tahtası",
+            DagLayer.L4c_RidgeCap => "Mahya Kapağı",
+            _ => "Yapı Parçası"
+        };
     }
 }
 #endif
