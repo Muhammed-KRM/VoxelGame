@@ -139,6 +139,9 @@ namespace Stratocraft.Core.Construction
         public InteriorLayoutPreset InteriorLayout { get; private set; } = InteriorLayoutPreset.EmptyOpenHall;
         public BuildingSchoolPlanKind School { get; set; } = BuildingSchoolPlanKind.LogPostAndFill;
 
+        public bool IsFreePolygonMode { get; set; }
+        public bool IsPolygonClosed { get; private set; }
+
         public float BaseGroundY { get; private set; }
         public float StoryHeightM { get; private set; } = DefaultStoryHeightM;
         public int StoryCount { get; private set; } = 1;
@@ -179,6 +182,333 @@ namespace Stratocraft.Core.Construction
             RoofRidgeBeams.Clear();
             RoofRafters.Clear();
             RoofGablePosts.Clear();
+            IsPolygonClosed = false;
+            BoundsMinXZ = Vector2.Zero;
+            BoundsMaxXZ = Vector2.Zero;
+            CentroidXZ = Vector2.Zero;
+        }
+
+        public void StartFreePolygon(
+            Vector2 firstVertexXZ,
+            float baseGroundY = 0f,
+            int storyCount = 1,
+            RoofStylePreset roofStyle = RoofStylePreset.Gable)
+        {
+            Clear();
+            Preset = FootprintPreset.FreePolygon;
+            IsFreePolygonMode = true;
+            IsPolygonClosed = false;
+            BaseGroundY = baseGroundY;
+            StoryCount = storyCount < 1 ? 1 : (storyCount > 4 ? 4 : storyCount);
+            RoofStyle = roofStyle;
+            PrimaryYawRad = 0f;
+            AddVertex(firstVertexXZ);
+            RebuildOpenPolygonLayout();
+        }
+
+        public bool TryAppendFreeVertex(Vector2 pointXZ, float closeSnapRadiusM, out bool closedLoop)
+        {
+            closedLoop = false;
+            if (IsPolygonClosed) return false;
+
+            if (Vertices.Count == 0)
+            {
+                Preset = FootprintPreset.FreePolygon;
+                IsFreePolygonMode = true;
+                AddVertex(pointXZ);
+                RebuildOpenPolygonLayout();
+                return true;
+            }
+
+            float snapR = MathF.Max(0.15f, closeSnapRadiusM);
+            if (Vertices.Count >= 3 && Vector2.Distance(pointXZ, Vertices[0].Position) <= snapR)
+            {
+                if (Vector2.Distance(Vertices[Vertices.Count - 1].Position, Vertices[0].Position) < 0.40f)
+                {
+                    return false;
+                }
+                IsPolygonClosed = true;
+                closedLoop = true;
+                BuildDefaultExteriorEdges();
+                RebuildDerivedLayout();
+                return true;
+            }
+
+            Vector2 lastPos = Vertices[Vertices.Count - 1].Position;
+            if (Vector2.Distance(pointXZ, lastPos) < 0.80f)
+            {
+                return false;
+            }
+
+            int prevIdx = Vertices.Count - 1;
+            int newIdx = Vertices.Count;
+            AddVertex(pointXZ);
+            float segLen = Vector2.Distance(lastPos, pointXZ);
+            bool isFirstEdge = ExteriorEdges.Count == 0;
+            ExteriorEdges.Add(new PlanWallEdge
+            {
+                VertexA = prevIdx,
+                VertexB = newIdx,
+                IsExterior = true,
+                IsBuiltLocked = false,
+                HasDoor = isFirstEdge,
+                DoorWidthM = 1.95f,
+                WindowCount = (!isFirstEdge && segLen >= 3.0f) ? (segLen >= 7.5f ? 2 : 1) : 0,
+                IsGableEnd = false
+            });
+            RebuildOpenPolygonLayout();
+            return true;
+        }
+
+        public bool TryUndoLastFreeVertex()
+        {
+            if (Vertices.Count == 0) return false;
+
+            if (IsPolygonClosed && IsFreePolygonMode)
+            {
+                IsPolygonClosed = false;
+                int lastIdx = Vertices.Count - 1;
+                int closingEdgeIdx = -1;
+                for (int i = ExteriorEdges.Count - 1; i >= 0; i--)
+                {
+                    var e = ExteriorEdges[i];
+                    if ((e.VertexA == lastIdx && e.VertexB == 0) || (e.VertexA == 0 && e.VertexB == lastIdx))
+                    {
+                        closingEdgeIdx = i;
+                        break;
+                    }
+                }
+                if (closingEdgeIdx >= 0)
+                {
+                    ExteriorEdges.RemoveAt(closingEdgeIdx);
+                }
+                else if (ExteriorEdges.Count > 0)
+                {
+                    ExteriorEdges.RemoveAt(ExteriorEdges.Count - 1);
+                }
+                RebuildOpenPolygonLayout();
+                return true;
+            }
+
+            int removedIdx = Vertices.Count - 1;
+            Vertices.RemoveAt(removedIdx);
+            for (int i = ExteriorEdges.Count - 1; i >= 0; i--)
+            {
+                if (ExteriorEdges[i].VertexA == removedIdx || ExteriorEdges[i].VertexB == removedIdx)
+                {
+                    ExteriorEdges.RemoveAt(i);
+                }
+            }
+            IsPolygonClosed = false;
+
+            if (Vertices.Count == 0)
+            {
+                bool keepFree = IsFreePolygonMode;
+                Clear();
+                IsFreePolygonMode = keepFree;
+            }
+            else
+            {
+                RebuildOpenPolygonLayout();
+            }
+            return true;
+        }
+
+        public bool TryConnectVertices(int vertexA, int vertexB)
+        {
+            if (vertexA < 0 || vertexA >= Vertices.Count || vertexB < 0 || vertexB >= Vertices.Count || vertexA == vertexB)
+            {
+                return false;
+            }
+
+            Vector2 posA = Vertices[vertexA].Position;
+            Vector2 posB = Vertices[vertexB].Position;
+            float len = Vector2.Distance(posA, posB);
+            if (len < 0.40f) return false;
+
+            for (int i = 0; i < ExteriorEdges.Count; i++)
+            {
+                var e = ExteriorEdges[i];
+                if ((e.VertexA == vertexA && e.VertexB == vertexB) ||
+                    (e.VertexA == vertexB && e.VertexB == vertexA))
+                {
+                    return false;
+                }
+            }
+
+            for (int i = 0; i < ManualInteriorWalls.Count; i++)
+            {
+                var mw = ManualInteriorWalls[i];
+                if (mw.StoryIndex != 0) continue;
+                bool sameDir = Vector2.Distance(mw.Start, posA) < 0.15f && Vector2.Distance(mw.End, posB) < 0.15f;
+                bool revDir = Vector2.Distance(mw.Start, posB) < 0.15f && Vector2.Distance(mw.End, posA) < 0.15f;
+                if (sameDir || revDir) return false;
+            }
+
+            if (!IsPolygonClosed)
+            {
+                bool isFirstEdge = ExteriorEdges.Count == 0;
+                ExteriorEdges.Add(new PlanWallEdge
+                {
+                    VertexA = vertexA,
+                    VertexB = vertexB,
+                    IsExterior = true,
+                    IsBuiltLocked = false,
+                    HasDoor = isFirstEdge,
+                    DoorWidthM = 1.95f,
+                    WindowCount = (!isFirstEdge && len >= 3.0f) ? (len >= 7.5f ? 2 : 1) : 0,
+                    IsGableEnd = false
+                });
+
+                if (Vertices.Count >= 3 && FormsSingleClosedLoop())
+                {
+                    IsPolygonClosed = true;
+                    RebuildDerivedLayout();
+                }
+                else
+                {
+                    RebuildOpenPolygonLayout();
+                }
+                return true;
+            }
+
+            // Kapali poligonda iki koseyi baglamak ic bolme duvari ekler
+            for (int s = 0; s < StoryCount; s++)
+            {
+                ManualInteriorWalls.Add(new PlanInteriorWall
+                {
+                    Start = posA,
+                    End = posB,
+                    StoryIndex = s,
+                    HasDoor = s == 0 && len >= 2.0f,
+                    DoorWidthM = 1.65f
+                });
+            }
+            RebuildDerivedLayout();
+            return true;
+        }
+
+        public bool TryDeleteWallEdge(int edgeIndex)
+        {
+            if (edgeIndex < 0) return false;
+
+            if (edgeIndex < ExteriorEdges.Count)
+            {
+                if (ExteriorEdges[edgeIndex].IsBuiltLocked) return false;
+                ExteriorEdges.RemoveAt(edgeIndex);
+                IsPolygonClosed = false;
+                RebuildOpenPolygonLayout();
+                return true;
+            }
+
+            int interiorIdx = edgeIndex - ExteriorEdges.Count;
+            if (interiorIdx < ManualInteriorWalls.Count)
+            {
+                ManualInteriorWalls.RemoveAt(interiorIdx);
+                if (IsPolygonClosed && Vertices.Count >= 3)
+                    RebuildDerivedLayout();
+                else
+                    RebuildOpenPolygonLayout();
+                return true;
+            }
+
+            if (interiorIdx < InteriorWalls.Count)
+            {
+                InteriorWalls.RemoveAt(interiorIdx);
+                return true;
+            }
+
+            return false;
+        }
+
+        public bool ScaleUniformAroundCentroid(
+            float uniformScaleFactor,
+            float minExtentM = 2.4f,
+            float maxExtentM = 28.0f)
+        {
+            if (Vertices.Count < 2 || !float.IsFinite(uniformScaleFactor) || uniformScaleFactor <= 0.05f)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < Vertices.Count; i++)
+            {
+                if (Vertices[i].IsLocked) return false;
+            }
+
+            ComputeBoundsAndCentroid();
+            float spanX = BoundsMaxXZ.X - BoundsMinXZ.X;
+            float spanZ = BoundsMaxXZ.Y - BoundsMinXZ.Y;
+            float maxSpan = MathF.Max(spanX, spanZ);
+            float minSpan = MathF.Min(spanX, spanZ);
+            if (maxSpan < 0.05f) return false;
+
+            float scale = uniformScaleFactor;
+            if (minSpan > 0.10f && minSpan * scale < minExtentM)
+            {
+                scale = minExtentM / minSpan;
+            }
+            else if (minSpan <= 0.10f && maxSpan * scale < minExtentM)
+            {
+                scale = minExtentM / maxSpan;
+            }
+
+            if (maxSpan * scale > maxExtentM)
+            {
+                scale = maxExtentM / maxSpan;
+            }
+
+            if (scale <= 0.05f || MathF.Abs(scale - 1f) < 1e-5f)
+            {
+                return false;
+            }
+
+            Vector2 pivot = CentroidXZ;
+            for (int i = 0; i < Vertices.Count; i++)
+            {
+                var v = Vertices[i];
+                v.Position = pivot + (v.Position - pivot) * scale;
+                Vertices[i] = v;
+            }
+
+            for (int i = 0; i < ManualInteriorWalls.Count; i++)
+            {
+                var mw = ManualInteriorWalls[i];
+                mw.Start = pivot + (mw.Start - pivot) * scale;
+                mw.End = pivot + (mw.End - pivot) * scale;
+                ManualInteriorWalls[i] = mw;
+            }
+
+            if (IsPolygonClosed && Vertices.Count >= 3)
+            {
+                RebuildDerivedLayout();
+            }
+            else
+            {
+                RebuildOpenPolygonLayout();
+            }
+            return true;
+        }
+
+        public bool ScaleUniformFromCornerDrag(
+            int vertexIndex,
+            Vector2 targetPointXZ,
+            float minExtentM = 2.4f,
+            float maxExtentM = 28.0f)
+        {
+            if (vertexIndex < 0 || vertexIndex >= Vertices.Count) return false;
+            if (Vertices[vertexIndex].IsLocked) return false;
+
+            ComputeBoundsAndCentroid();
+            Vector2 pivot = CentroidXZ;
+            float oldRadius = Vector2.Distance(Vertices[vertexIndex].Position, pivot);
+            if (oldRadius < 0.15f) return false;
+
+            float newRadius = Vector2.Distance(targetPointXZ, pivot);
+            if (newRadius < 0.20f) newRadius = 0.20f;
+
+            float scaleFactor = newRadius / oldRadius;
+            return ScaleUniformAroundCentroid(scaleFactor, minExtentM, maxExtentM);
         }
 
         public void CreateFromTwoCorners(
@@ -211,6 +541,8 @@ namespace Stratocraft.Core.Construction
         {
             Clear();
             Preset = preset;
+            IsFreePolygonMode = preset == FootprintPreset.FreePolygon;
+            IsPolygonClosed = true;
             BaseGroundY = baseGroundY;
             PrimaryYawRad = yawRad;
 
@@ -369,36 +701,58 @@ namespace Stratocraft.Core.Construction
             if (vertexIdx < 0 || vertexIdx >= Vertices.Count) return false;
             if (Vertices[vertexIdx].IsLocked) return false;
 
-            int n = Vertices.Count;
-            int prevIdx = (vertexIdx - 1 + n) % n;
-            int nextIdx = (vertexIdx + 1) % n;
-
-            Vector2 prevPos = Vertices[prevIdx].Position;
-            Vector2 nextPos = Vertices[nextIdx].Position;
-
-            if (orthoSnap)
+            int firstNeighbor = -1;
+            int secondNeighbor = -1;
+            for (int e = 0; e < ExteriorEdges.Count; e++)
             {
-                Vector2 f = new Vector2(MathF.Sin(PrimaryYawRad), MathF.Cos(PrimaryYawRad));
-                Vector2 r = new Vector2(f.Y, -f.X);
-                Vector2 dPrev = newPosXZ - prevPos;
-                float pF = Vector2.Dot(dPrev, f);
-                float pR = Vector2.Dot(dPrev, r);
-                if (MathF.Abs(pF) >= MathF.Abs(pR))
-                    newPosXZ = prevPos + f * pF;
-                else
-                    newPosXZ = prevPos + r * pR;
+                var edge = ExteriorEdges[e];
+                int other = -1;
+                if (edge.VertexA == vertexIdx) other = edge.VertexB;
+                else if (edge.VertexB == vertexIdx) other = edge.VertexA;
+                if (other < 0 || other >= Vertices.Count) continue;
+                if (firstNeighbor < 0) firstNeighbor = other;
+                else if (secondNeighbor < 0 && other != firstNeighbor) secondNeighbor = other;
             }
 
-            if (Vector2.Distance(newPosXZ, prevPos) < MinEdgeLengthM ||
-                Vector2.Distance(newPosXZ, nextPos) < MinEdgeLengthM)
+            if (orthoSnap && firstNeighbor >= 0)
             {
-                return false;
+                Vector2 refPos = Vertices[firstNeighbor].Position;
+                Vector2 f = new Vector2(MathF.Sin(PrimaryYawRad), MathF.Cos(PrimaryYawRad));
+                Vector2 r = new Vector2(f.Y, -f.X);
+                Vector2 dRef = newPosXZ - refPos;
+                float pF = Vector2.Dot(dRef, f);
+                float pR = Vector2.Dot(dRef, r);
+                if (MathF.Abs(pF) >= MathF.Abs(pR))
+                    newPosXZ = refPos + f * pF;
+                else
+                    newPosXZ = refPos + r * pR;
+            }
+
+            float minSeg = (IsFreePolygonMode && !IsPolygonClosed) ? 0.80f : MinEdgeLengthM;
+            for (int e = 0; e < ExteriorEdges.Count; e++)
+            {
+                var edge = ExteriorEdges[e];
+                int other = -1;
+                if (edge.VertexA == vertexIdx) other = edge.VertexB;
+                else if (edge.VertexB == vertexIdx) other = edge.VertexA;
+                if (other < 0 || other >= Vertices.Count) continue;
+                if (Vector2.Distance(newPosXZ, Vertices[other].Position) < minSeg)
+                {
+                    return false;
+                }
             }
 
             var v = Vertices[vertexIdx];
             v.Position = newPosXZ;
             Vertices[vertexIdx] = v;
-            RebuildDerivedLayout();
+            if (IsPolygonClosed && Vertices.Count >= 3)
+            {
+                RebuildDerivedLayout();
+            }
+            else
+            {
+                RebuildOpenPolygonLayout();
+            }
             return true;
         }
 
@@ -410,6 +764,7 @@ namespace Stratocraft.Core.Construction
 
             int iA = edge.VertexA;
             int iB = edge.VertexB;
+            if (iA < 0 || iA >= Vertices.Count || iB < 0 || iB >= Vertices.Count) return false;
             if (Vertices[iA].IsLocked || Vertices[iB].IsLocked) return false;
 
             Vector2 a = Vertices[iA].Position;
@@ -421,18 +776,38 @@ namespace Stratocraft.Core.Construction
             dir /= len;
             // CCW cokgende dis normal = (dir.Y, -dir.X)
             Vector2 outwardNormal = new Vector2(dir.Y, -dir.X);
-            Vector2 shift = outwardNormal * normalDeltaM;
+            ComputeBoundsAndCentroid();
+            Vector2 mid = (a + b) * 0.5f;
+            if (!IsPolygonClosed && Vector2.Dot(mid - CentroidXZ, outwardNormal) < 0f)
+            {
+                outwardNormal = -outwardNormal;
+            }
 
+            if (preserveParallel)
+            {
+                float edgeDist = MathF.Abs(Vector2.Dot(mid - CentroidXZ, outwardNormal));
+                if (edgeDist < 0.25f)
+                {
+                    edgeDist = MathF.Max(0.25f, Vector2.Distance(mid, CentroidXZ));
+                }
+                float scale = (edgeDist + normalDeltaM) / MathF.Max(0.25f, edgeDist);
+                if (scale <= 0.10f) return false;
+                return ScaleUniformAroundCentroid(scale);
+            }
+
+            Vector2 shift = outwardNormal * normalDeltaM;
             Vector2 candA = a + shift;
             Vector2 candB = b + shift;
 
-            int n = Vertices.Count;
-            int prevIdx = (iA - 1 + n) % n;
-            int nextIdx = (iB + 1) % n;
-            if (Vector2.Distance(candA, Vertices[prevIdx].Position) < MinEdgeLengthM ||
-                Vector2.Distance(candB, Vertices[nextIdx].Position) < MinEdgeLengthM)
+            float minSeg = (IsFreePolygonMode && !IsPolygonClosed) ? 0.80f : MinEdgeLengthM;
+            for (int e = 0; e < ExteriorEdges.Count; e++)
             {
-                return false;
+                if (e == edgeIdx) continue;
+                var oe = ExteriorEdges[e];
+                if (oe.VertexA == iA && oe.VertexB != iB && Vector2.Distance(candA, Vertices[oe.VertexB].Position) < minSeg) return false;
+                if (oe.VertexB == iA && oe.VertexA != iB && Vector2.Distance(candA, Vertices[oe.VertexA].Position) < minSeg) return false;
+                if (oe.VertexA == iB && oe.VertexB != iA && Vector2.Distance(candB, Vertices[oe.VertexB].Position) < minSeg) return false;
+                if (oe.VertexB == iB && oe.VertexA != iA && Vector2.Distance(candB, Vertices[oe.VertexA].Position) < minSeg) return false;
             }
 
             Vector2 prevA = a, prevB = b;
@@ -443,17 +818,24 @@ namespace Stratocraft.Core.Construction
             Vertices[iA] = vA;
             Vertices[iB] = vB;
 
-            RebuildDerivedLayout();
-            float spanX = BoundsMaxXZ.X - BoundsMinXZ.X;
-            float spanZ = BoundsMaxXZ.Y - BoundsMinXZ.Y;
-            if (spanX < MinPolygonExtentM || spanZ < MinPolygonExtentM)
+            if (IsPolygonClosed && Vertices.Count >= 3)
             {
-                vA.Position = prevA;
-                vB.Position = prevB;
-                Vertices[iA] = vA;
-                Vertices[iB] = vB;
                 RebuildDerivedLayout();
-                return false;
+                float spanX = BoundsMaxXZ.X - BoundsMinXZ.X;
+                float spanZ = BoundsMaxXZ.Y - BoundsMinXZ.Y;
+                if (spanX < MinPolygonExtentM || spanZ < MinPolygonExtentM)
+                {
+                    vA.Position = prevA;
+                    vB.Position = prevB;
+                    Vertices[iA] = vA;
+                    Vertices[iB] = vB;
+                    RebuildDerivedLayout();
+                    return false;
+                }
+            }
+            else
+            {
+                RebuildOpenPolygonLayout();
             }
             return true;
         }
@@ -606,6 +988,7 @@ namespace Stratocraft.Core.Construction
             }
 
             if (Vertices.Count < 3) return false;
+            IsPolygonClosed = true;
             EnsureCounterClockwise();
             for (int i = 0; i < Vertices.Count; i++)
             {
@@ -743,6 +1126,7 @@ namespace Stratocraft.Core.Construction
             }
 
             Preset = FootprintPreset.FreePolygon;
+            IsPolygonClosed = true;
             BuildDefaultExteriorEdges();
             RebuildDerivedLayout();
             return true;
@@ -750,7 +1134,11 @@ namespace Stratocraft.Core.Construction
 
         public void RebuildDerivedLayout()
         {
-            if (Vertices.Count < 3) return;
+            if (Vertices.Count < 3 || !IsPolygonClosed)
+            {
+                RebuildOpenPolygonLayout();
+                return;
+            }
             EnsureCounterClockwise();
             ComputeBoundsAndCentroid();
             ComputePrimaryYawFromLongestEdge();
@@ -780,6 +1168,94 @@ namespace Stratocraft.Core.Construction
             FireplacePosXZ = diag;
         }
 
+        private void RebuildOpenPolygonLayout()
+        {
+            InteriorWalls.Clear();
+            for (int i = 0; i < ManualInteriorWalls.Count; i++)
+            {
+                if (ManualInteriorWalls[i].StoryIndex < StoryCount)
+                {
+                    InteriorWalls.Add(ManualInteriorWalls[i]);
+                }
+            }
+            Stairwells.Clear();
+            Rooms.Clear();
+            RoofFaces.Clear();
+            RoofRidgeBeams.Clear();
+            RoofRafters.Clear();
+            RoofGablePosts.Clear();
+
+            if (Vertices.Count == 0)
+            {
+                Columns.Clear();
+                BoundsMinXZ = Vector2.Zero;
+                BoundsMaxXZ = Vector2.Zero;
+                CentroidXZ = Vector2.Zero;
+                return;
+            }
+
+            ComputeBoundsAndCentroid();
+            if (ExteriorEdges.Count > 0)
+            {
+                ComputePrimaryYawFromLongestEdge();
+            }
+            RebuildColumns();
+        }
+
+        private bool FormsSingleClosedLoop()
+        {
+            int n = Vertices.Count;
+            if (n < 3 || ExteriorEdges.Count != n) return false;
+            int[] deg = new int[n];
+            for (int i = 0; i < ExteriorEdges.Count; i++)
+            {
+                int a = ExteriorEdges[i].VertexA;
+                int b = ExteriorEdges[i].VertexB;
+                if (a < 0 || a >= n || b < 0 || b >= n || a == b) return false;
+                deg[a]++;
+                deg[b]++;
+            }
+            for (int i = 0; i < n; i++)
+            {
+                if (deg[i] != 2) return false;
+            }
+
+            // Tek bagli dongu oldugunu dogrula ve koseleri dongu sirasina diz
+            var orderedVerts = new List<PlanVertex2D>(n);
+            bool[] visited = new bool[n];
+            int cur = 0;
+            int prev = -1;
+            for (int step = 0; step < n; step++)
+            {
+                if (visited[cur]) return false;
+                visited[cur] = true;
+                orderedVerts.Add(Vertices[cur]);
+
+                int next = -1;
+                for (int i = 0; i < ExteriorEdges.Count; i++)
+                {
+                    var e = ExteriorEdges[i];
+                    int cand = -1;
+                    if (e.VertexA == cur) cand = e.VertexB;
+                    else if (e.VertexB == cur) cand = e.VertexA;
+                    if (cand >= 0 && cand != prev)
+                    {
+                        next = cand;
+                        break;
+                    }
+                }
+                if (next < 0) return false;
+                prev = cur;
+                cur = next;
+            }
+            if (cur != 0) return false;
+
+            Vertices.Clear();
+            Vertices.AddRange(orderedVerts);
+            BuildDefaultExteriorEdges();
+            return true;
+        }
+
         private void RebuildColumns()
         {
             Columns.Clear();
@@ -789,16 +1265,30 @@ namespace Stratocraft.Core.Construction
             for (int e = 0; e < ExteriorEdges.Count; e++)
             {
                 var edge = ExteriorEdges[e];
+                if (edge.VertexA < 0 || edge.VertexA >= Vertices.Count ||
+                    edge.VertexB < 0 || edge.VertexB >= Vertices.Count) continue;
+
                 Vector2 a = Vertices[edge.VertexA].Position;
                 Vector2 b = Vertices[edge.VertexB].Position;
                 float len = Vector2.Distance(a, b);
                 int bays = System.Math.Max(1, (int)MathF.Ceiling(len / DefaultMaxBaySpanM));
 
-                for (int s = 0; s < bays; s++)
+                for (int s = 0; s <= bays; s++)
                 {
                     Vector2 p = Vector2.Lerp(a, b, (float)s / bays);
                     AddColumnUnique(p, BaseGroundY, eaveY, isPerimeter: true);
                 }
+            }
+
+            // Kenarsiz tek/serbest koseler de temel diregi alsin
+            for (int i = 0; i < Vertices.Count; i++)
+            {
+                AddColumnUnique(Vertices[i].Position, BaseGroundY, eaveY, isPerimeter: true);
+            }
+
+            if (!IsPolygonClosed || Vertices.Count < 3)
+            {
+                return;
             }
 
             // Acikliga bagli otomatik ic destek kolonu:
@@ -808,7 +1298,9 @@ namespace Stratocraft.Core.Construction
             float spanZ = BoundsMaxXZ.Y - BoundsMinXZ.Y;
             if (spanX > InteriorColumnTriggerSpanM && spanZ > InteriorColumnTriggerSpanM)
             {
-                float colTopY = StoryCount >= 2 ? (BaseGroundY + (StoryCount - 1) * StoryHeightM) : eaveY;
+                float colTopY = (StoryCount >= 2 && RoofStyle != RoofStylePreset.FlatTerrace)
+                    ? (BaseGroundY + (StoryCount - 1) * StoryHeightM)
+                    : eaveY;
                 int colsX = System.Math.Max(1, (int)MathF.Ceiling(spanX / 4.2f)) - 1;
                 int colsZ = System.Math.Max(1, (int)MathF.Ceiling(spanZ / 4.2f)) - 1;
                 for (int ix = 1; ix <= colsX; ix++)
@@ -856,6 +1348,15 @@ namespace Stratocraft.Core.Construction
             if (signedArea2 < 0f)
             {
                 Vertices.Reverse();
+                for (int i = 0; i < ExteriorEdges.Count; i++)
+                {
+                    var e = ExteriorEdges[i];
+                    int oldA = e.VertexA;
+                    int oldB = e.VertexB;
+                    e.VertexA = (n - 1) - oldB;
+                    e.VertexB = (n - 1) - oldA;
+                    ExteriorEdges[i] = e;
+                }
             }
         }
 
@@ -883,16 +1384,34 @@ namespace Stratocraft.Core.Construction
             if (Vertices.Count < 2) return;
             float maxLenSq = -1f;
             Vector2 bestDir = new Vector2(0f, 1f);
-            for (int i = 0; i < Vertices.Count; i++)
+            if (ExteriorEdges.Count > 0)
             {
-                Vector2 a = Vertices[i].Position;
-                Vector2 b = Vertices[(i + 1) % Vertices.Count].Position;
-                Vector2 d = b - a;
-                float lsq = d.LengthSquared();
-                if (lsq > maxLenSq && lsq > 1e-4f)
+                for (int i = 0; i < ExteriorEdges.Count; i++)
                 {
-                    maxLenSq = lsq;
-                    bestDir = d / MathF.Sqrt(lsq);
+                    var e = ExteriorEdges[i];
+                    if (e.VertexA < 0 || e.VertexA >= Vertices.Count || e.VertexB < 0 || e.VertexB >= Vertices.Count) continue;
+                    Vector2 d = Vertices[e.VertexB].Position - Vertices[e.VertexA].Position;
+                    float lsq = d.LengthSquared();
+                    if (lsq > maxLenSq && lsq > 1e-4f)
+                    {
+                        maxLenSq = lsq;
+                        bestDir = d / MathF.Sqrt(lsq);
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < Vertices.Count; i++)
+                {
+                    Vector2 a = Vertices[i].Position;
+                    Vector2 b = Vertices[(i + 1) % Vertices.Count].Position;
+                    Vector2 d = b - a;
+                    float lsq = d.LengthSquared();
+                    if (lsq > maxLenSq && lsq > 1e-4f)
+                    {
+                        maxLenSq = lsq;
+                        bestDir = d / MathF.Sqrt(lsq);
+                    }
                 }
             }
             PrimaryYawRad = MathF.Atan2(bestDir.X, bestDir.Y);
