@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace Stratocraft.Physics.RigidTimber
 {
@@ -73,8 +75,19 @@ namespace Stratocraft.Physics.RigidTimber
         public BlueprintFailureReason PrimaryFailure;
     }
 
+    public struct BlueprintFailureDiagnostic
+    {
+        public uint NodeId;
+        public BlueprintPieceKind Kind;
+        public BlueprintFailureReason Reason;
+        public int HopDistance;
+        public float EffectiveSpanM;
+        public float StressRatio01;
+        public float PredictedSagMm;
+    }
+
     /// <summary>
-    /// Insa oncesi 3B Mimari Plan (Blueprint) Yapisal Dayaniklilik Simulatörü.
+    /// Insa oncesi 3B Mimari Plan (Blueprint) Yapisal Dayaniklilik Simulatörü (0 B steady-state GC, O(N) uzamsal hash + CSR BFS).
     /// Gercek TimberStaticEquilibriumSolver + WoodSpeciesPhysicsLut + Ground-Anchor BFS uzerinden
     /// her planlanan parcanin ayakta kalip kalmayacagini, gerilme oranini ve sehimini (mm) hesaplar.
     /// </summary>
@@ -84,7 +97,83 @@ namespace Stratocraft.Physics.RigidTimber
         public const float MaxSafeUnsupportedSpanM = 4.20f;
         public const float CautionUnsupportedSpanM = 3.40f;
 
+        private const float SpatialCellSizeM = 2.0f;
+        private const float InvSpatialCellSize = 1.0f / SpatialCellSizeM;
+        private const int GridBucketCount = 4096;
+        private const int GridBucketMask = GridBucketCount - 1;
+        private const float MaxContactExpandM = 0.56f;
+        private const int MaxStoredFailureDiagnostics = 64;
+
         private static readonly TimberStaticEquilibriumSolver _solver = new();
+
+        [ThreadStatic] private static RigidStructurePiece[]? _tlsSimPieces;
+        [ThreadStatic] private static SoilEmbedProfile[]? _tlsSoilList;
+        [ThreadStatic] private static CornerBond4Interface[]? _tlsBonds;
+        [ThreadStatic] private static int[]? _tlsHopDist;
+        [ThreadStatic] private static int[]? _tlsQueue;
+        [ThreadStatic] private static int[]? _tlsPostIndices;
+        [ThreadStatic] private static Vector3[]? _tlsAabbMin;
+        [ThreadStatic] private static Vector3[]? _tlsAabbMax;
+        [ThreadStatic] private static Vector3[]? _tlsAxisY;
+        [ThreadStatic] private static Quaternion[]? _tlsInvRot;
+        [ThreadStatic] private static byte[]? _tlsIsThinPanel;
+
+        // CSR / linked adjacency list for O(V + E) Ground-Anchor BFS
+        [ThreadStatic] private static int[]? _tlsAdjHead;
+        [ThreadStatic] private static int[]? _tlsAdjTo;
+        [ThreadStatic] private static int[]? _tlsAdjNext;
+        [ThreadStatic] private static byte[]? _tlsAdjLoadBearing;
+
+        // O(N) 3D spatial hash grid scratch (zero allocation after warm-up)
+        [ThreadStatic] private static int[]? _tlsGridHead;
+        [ThreadStatic] private static int[]? _tlsGridStamp;
+        [ThreadStatic] private static int _tlsGridGen;
+        [ThreadStatic] private static int[]? _tlsGridNext;
+        [ThreadStatic] private static int[]? _tlsGridNode;
+        [ThreadStatic] private static int[]? _tlsPairStamp;
+        [ThreadStatic] private static int _tlsPairGen;
+
+        // Son analizde coken dugumlerin tanilama ozeti
+        [ThreadStatic] private static BlueprintFailureDiagnostic[]? _tlsFailureDiags;
+        [ThreadStatic] private static int _tlsFailureDiagCount;
+
+        public static int GetLastFailureDiagnostics(Span<BlueprintFailureDiagnostic> outDiagnostics)
+        {
+            if (_tlsFailureDiags == null || _tlsFailureDiagCount <= 0 || outDiagnostics.Length == 0)
+            {
+                return 0;
+            }
+            int count = Math.Min(_tlsFailureDiagCount, outDiagnostics.Length);
+            _tlsFailureDiags.AsSpan(0, count).CopyTo(outDiagnostics);
+            return count;
+        }
+
+        public static string FormatLastFailureSummary(int maxEntries = 8)
+        {
+            if (_tlsFailureDiags == null || _tlsFailureDiagCount <= 0)
+            {
+                return "OK (0 failures)";
+            }
+            int count = Math.Min(_tlsFailureDiagCount, Math.Max(1, maxEntries));
+            var sb = new StringBuilder(count * 64);
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0) sb.Append("; ");
+                ref readonly var d = ref _tlsFailureDiags[i];
+                sb.Append('#').Append(d.NodeId)
+                  .Append('(').Append(d.Kind)
+                  .Append(',').Append(d.Reason)
+                  .Append(",hop=").Append(d.HopDistance)
+                  .Append(",span=").Append(d.EffectiveSpanM.ToString("F2"))
+                  .Append("m,stress=").Append(d.StressRatio01.ToString("F2"))
+                  .Append(')');
+            }
+            if (_tlsFailureDiagCount > count)
+            {
+                sb.Append(" +").Append(_tlsFailureDiagCount - count).Append(" more");
+            }
+            return sb.ToString();
+        }
 
         public static BlueprintPlanSummary AnalyzePlan(
             ReadOnlySpan<BlueprintNodeSpec> nodes,
@@ -93,35 +182,59 @@ namespace Stratocraft.Physics.RigidTimber
             int n = nodes.Length;
             BlueprintPlanSummary summary = default;
             summary.TotalPieces = n;
+            _tlsFailureDiagCount = 0;
+
             if (n == 0 || outEvals.Length < n)
             {
                 return summary;
             }
 
-            // 1) Gecici gercek RigidStructurePiece + SoilEmbedProfile + CornerBond4Interface dizilerini kur
-            var simPieces = new RigidStructurePiece[n];
-            var soilList = new SoilEmbedProfile[n];
-            int soilCount = 0;
+            EnsureNodeBuffers(n);
+            RigidStructurePiece[] simPieces = _tlsSimPieces!;
+            SoilEmbedProfile[] soilList = _tlsSoilList!;
+            int[] hopDist = _tlsHopDist!;
+            int[] queue = _tlsQueue!;
+            int[] postIndices = _tlsPostIndices!;
+            Vector3[] aabbMin = _tlsAabbMin!;
+            Vector3[] aabbMax = _tlsAabbMax!;
+            Vector3[] axisY = _tlsAxisY!;
+            Quaternion[] invRot = _tlsInvRot!;
+            byte[] isThinPanel = _tlsIsThinPanel!;
+            int[] adjHead = _tlsAdjHead!;
 
+            int soilCount = 0;
+            int postCount = 0;
             bool hasRidgeOrTie = false;
             int roofCount = 0;
 
+            // 1) Tek O(N) geciste simPieces, soilList, world AABB, invRot ve postIndices hazirla
             for (int i = 0; i < n; i++)
             {
                 ref readonly BlueprintNodeSpec nd = ref nodes[i];
                 if (nd.IsBuilt) summary.BuiltPieces++;
                 if (nd.Kind == BlueprintPieceKind.RidgeOrTieBeam) hasRidgeOrTie = true;
                 if (nd.Kind == BlueprintPieceKind.RoofSlope) roofCount++;
+                if (nd.Kind == BlueprintPieceKind.Post) postIndices[postCount++] = i;
 
-                RigidTimberPieceKind rKind = MapToRigidKind(nd.Kind, in nd);
+                bool thin = IsThinPanelNode(in nd);
+                isThinPanel[i] = thin ? (byte)1 : (byte)0;
+
+                RigidTimberPieceKind rKind = MapToRigidKind(nd.Kind, in nd, thin);
                 float diam = MathF.Max(0.16f, nd.DiameterM);
                 float len = MathF.Max(0.50f, nd.LengthM);
                 Vector3 he = nd.HalfExtents.LengthSquared() > 1e-4f
                     ? nd.HalfExtents
                     : new Vector3(diam * 0.5f, len * 0.5f, diam * 0.5f);
 
+                Quaternion normRot = nd.Rotation.LengthSquared() > 1e-6f
+                    ? Quaternion.Normalize(nd.Rotation)
+                    : Quaternion.Identity;
+                invRot[i] = Quaternion.Inverse(normRot);
+                Vector3 ay = Vector3.Transform(Vector3.UnitY, normRot);
+                axisY[i] = ay.LengthSquared() > 1e-6f ? Vector3.Normalize(ay) : Vector3.UnitY;
+
                 WoodSpeciesSpec spec = WoodSpeciesPhysicsLut.Get(nd.Species);
-                float massKg = rKind is RigidTimberPieceKind.Plank or RigidTimberPieceKind.Rafter
+                float massKg = rKind is RigidTimberPieceKind.Plank or RigidTimberPieceKind.RoofSheathing or RigidTimberPieceKind.Rafter
                     ? MathF.Max(14f, (he.X * 2f) * (he.Y * 2f) * (he.Z * 2f) * spec.DryDensityKgPerM3 * 0.65f)
                     : WoodSpeciesPhysicsLut.ComputeCylinderMassKg(nd.Species, len, diam);
 
@@ -138,13 +251,17 @@ namespace Stratocraft.Physics.RigidTimber
                     Species = nd.Species,
                     State = RigidTimberState.StaticAnchored,
                     Position = nd.Position,
-                    Rotation = nd.Rotation,
+                    Rotation = normRot,
                     LengthM = len,
                     DiameterM = diam,
                     HalfExtents = he,
                     MassKg = massKg,
                     Flags = validGround ? (byte)2 : (byte)0
                 };
+
+                ComputeWorldAabb(nd.Position, normRot, he, out aabbMin[i], out aabbMax[i]);
+                adjHead[i] = -1;
+                hopDist[i] = -1;
 
                 if (nd.Kind == BlueprintPieceKind.Post && nd.IsGrounded)
                 {
@@ -181,43 +298,157 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
 
-            // 2) Blueprint parcalari arasindaki fiziksel temas/baglantilari otomatik cikar
-            int maxBonds = Math.Max(128, n * 48);
-            var bondBuf = new CornerBond4Interface[maxBonds];
-            int bondCount = 0;
+            // 2) O(N) 3B Uzamsal Hash Izgarasi ile temas/baglanti cikarma + CSR komsuluk listesi
+            ResetSpatialGrid();
+            int gridEntryCount = 0;
 
             for (int i = 0; i < n; i++)
             {
-                for (int j = i + 1; j < n; j++)
-                {
-                    if (bondCount >= maxBonds) break;
-                    if (!AreBlueprintPiecesConnected(in nodes[i], in nodes[j], out Vector3 contactPt, out TimberJoineryKind joinery))
-                        continue;
+                int minCx = FloorCell(aabbMin[i].X);
+                int maxCx = FloorCell(aabbMax[i].X);
+                int minCy = FloorCell(aabbMin[i].Y);
+                int maxCy = FloorCell(aabbMax[i].Y);
+                int minCz = FloorCell(aabbMin[i].Z);
+                int maxCz = FloorCell(aabbMax[i].Z);
 
-                    float contactW = MathF.Min(simPieces[i].DiameterM, simPieces[j].DiameterM);
-                    bondBuf[bondCount++] = new CornerBond4Interface
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    for (int cy = minCy; cy <= maxCy; cy++)
                     {
-                        BondId = (uint)(bondCount + 1),
-                        PieceA = simPieces[i].PieceId,
-                        PieceB = simPieces[j].PieceId,
-                        Joinery = joinery,
-                        ContactAreaM2 = contactW * contactW,
-                        LocalA0 = contactPt - simPieces[i].Position,
-                        LocalA2 = contactPt - simPieces[i].Position,
-                        LocalB0 = contactPt - simPieces[j].Position,
-                        LocalB2 = contactPt - simPieces[j].Position,
-                        CornerBrokenMask = 0,
-                        IsActive = 1
-                    };
+                        for (int cz = minCz; cz <= maxCz; cz++)
+                        {
+                            InsertGridEntry(HashCell(cx, cy, cz), i, ref gridEntryCount);
+                        }
+                    }
                 }
             }
 
-            // 3) Ground-Anchor BFS (zeminden kac adimda destek aliyor?)
-            int[] hopDist = new int[n];
-            int[] queue = new int[n];
-            for (int i = 0; i < n; i++) hopDist[i] = -1;
-            int qHead = 0, qTail = 0;
+            int bondCount = 0;
+            int adjEdgeCount = 0;
+            int[] gridHead = _tlsGridHead!;
+            int[] gridStamp = _tlsGridStamp!;
+            int gridGen = _tlsGridGen;
+            int[] gridNext = _tlsGridNext!;
+            int[] gridNode = _tlsGridNode!;
+            int[] pairStamp = _tlsPairStamp!;
 
+            for (int i = 0; i < n; i++)
+            {
+                int curPairGen = NextPairStampGen();
+                Vector3 qMin = aabbMin[i] - new Vector3(MaxContactExpandM);
+                Vector3 qMax = aabbMax[i] + new Vector3(MaxContactExpandM);
+
+                int minCx = FloorCell(qMin.X);
+                int maxCx = FloorCell(qMax.X);
+                int minCy = FloorCell(qMin.Y);
+                int maxCy = FloorCell(qMax.Y);
+                int minCz = FloorCell(qMin.Z);
+                int maxCz = FloorCell(qMax.Z);
+
+                for (int cx = minCx; cx <= maxCx; cx++)
+                {
+                    for (int cy = minCy; cy <= maxCy; cy++)
+                    {
+                        for (int cz = minCz; cz <= maxCz; cz++)
+                        {
+                            int bucket = HashCell(cx, cy, cz);
+                            if (gridStamp[bucket] != gridGen) continue;
+
+                            for (int e = gridHead[bucket]; e >= 0; e = gridNext[e])
+                            {
+                                int j = gridNode[e];
+                                if (j <= i) continue;
+                                if (pairStamp[j] == curPairGen) continue;
+                                pairStamp[j] = curPairGen;
+
+                                // Yanal dikis (kalas<->kalas, kaplama<->kaplama, ayni sira kutuk<->kutuk) dikey yuk veya BFS tasimaz -> O(1) ele!
+                                if (isThinPanel[i] != 0 && isThinPanel[j] != 0)
+                                {
+                                    continue;
+                                }
+                                if (nodes[i].Kind == BlueprintPieceKind.WallLog &&
+                                    nodes[j].Kind == BlueprintPieceKind.WallLog &&
+                                    MathF.Abs(nodes[i].Position.Y - nodes[j].Position.Y) < 0.14f)
+                                {
+                                    continue;
+                                }
+
+                                // Hizli AABB elemesi
+                                if (aabbMax[j].X < qMin.X || aabbMin[j].X > qMax.X ||
+                                    aabbMax[j].Y < qMin.Y || aabbMin[j].Y > qMax.Y ||
+                                    aabbMax[j].Z < qMin.Z || aabbMin[j].Z > qMax.Z)
+                                {
+                                    continue;
+                                }
+
+                                if (!AreBlueprintPiecesConnected(
+                                        in nodes[i], isThinPanel[i] != 0, axisY[i], invRot[i],
+                                        in nodes[j], isThinPanel[j] != 0, axisY[j], invRot[j],
+                                        out Vector3 contactPt, out TimberJoineryKind joinery))
+                                {
+                                    continue;
+                                }
+
+                                StructuralBondLoadRole loadRole = ClassifyBondLoadRole(
+                                    in simPieces[i], in simPieces[j], contactPt);
+                                if (loadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat)
+                                {
+                                    continue;
+                                }
+
+                                EnsureBondCapacity(bondCount + 1);
+                                CornerBond4Interface[] bondBuf = _tlsBonds!;
+
+                                // Gercek parca-yerel temas koordinatlari (TimberStaticEquilibriumSolver longProj icin kritik!)
+                                Vector3 localA = Vector3.Transform(contactPt - simPieces[i].Position, invRot[i]);
+                                Vector3 localB = Vector3.Transform(contactPt - simPieces[j].Position, invRot[j]);
+                                float contactW = MathF.Min(simPieces[i].DiameterM, simPieces[j].DiameterM);
+
+                                bondBuf[bondCount++] = new CornerBond4Interface
+                                {
+                                    BondId = (uint)bondCount,
+                                    PieceA = simPieces[i].PieceId,
+                                    PieceB = simPieces[j].PieceId,
+                                    Joinery = joinery,
+                                    LoadRole = loadRole,
+                                    ContactAreaM2 = contactW * contactW,
+                                    LocalA0 = localA,
+                                    LocalA1 = localA,
+                                    LocalA2 = localA,
+                                    LocalA3 = localA,
+                                    LocalB0 = localB,
+                                    LocalB1 = localB,
+                                    LocalB2 = localB,
+                                    LocalB3 = localB,
+                                    CornerBrokenMask = 0,
+                                    IsActive = 1
+                                };
+
+                                byte lb = loadRole == StructuralBondLoadRole.LoadBearingVerticalOrSeat ? (byte)1 : (byte)0;
+                                EnsureAdjEdgeCapacity(adjEdgeCount + 2);
+                                int[] aTo = _tlsAdjTo!;
+                                int[] aNext = _tlsAdjNext!;
+                                byte[] aLb = _tlsAdjLoadBearing!;
+
+                                int ea = adjEdgeCount++;
+                                aTo[ea] = j;
+                                aLb[ea] = lb;
+                                aNext[ea] = adjHead[i];
+                                adjHead[i] = ea;
+
+                                int eb = adjEdgeCount++;
+                                aTo[eb] = i;
+                                aLb[eb] = lb;
+                                aNext[eb] = adjHead[j];
+                                adjHead[j] = eb;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3) O(V + E) Ground-Anchor BFS (yalnizca LoadBearingVerticalOrSeat baglari uzerinden!)
+            int qHead = 0, qTail = 0;
             for (int i = 0; i < n; i++)
             {
                 if ((simPieces[i].Flags & 2) != 0)
@@ -227,38 +458,41 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
 
+            int[] adjToArr = _tlsAdjTo!;
+            int[] adjNextArr = _tlsAdjNext!;
+            byte[] adjLbArr = _tlsAdjLoadBearing!;
+
             while (qHead < qTail)
             {
                 int cur = queue[qHead++];
-                uint curId = simPieces[cur].PieceId;
                 int nextHop = hopDist[cur] + 1;
+                bool curIsDeck = simPieces[cur].Kind == RigidTimberPieceKind.Plank ||
+                                 simPieces[cur].Kind == RigidTimberPieceKind.RoofSheathing;
 
-                for (int b = 0; b < bondCount; b++)
+                for (int e = adjHead[cur]; e >= 0; e = adjNextArr[e])
                 {
-                    uint otherId = 0;
-                    if (bondBuf[b].PieceA == curId) otherId = bondBuf[b].PieceB;
-                    else if (bondBuf[b].PieceB == curId) otherId = bondBuf[b].PieceA;
-                    else continue;
-
-                    for (int k = 0; k < n; k++)
+                    if (adjLbArr[e] == 0) continue;
+                    int other = adjToArr[e];
+                    if (hopDist[other] >= 0) continue;
+                    if (curIsDeck && simPieces[other].Position.Y < simPieces[cur].Position.Y - 0.08f)
                     {
-                        if (simPieces[k].PieceId == otherId && hopDist[k] < 0)
-                        {
-                            hopDist[k] = nextHop;
-                            queue[qTail++] = k;
-                            break;
-                        }
+                        continue;
                     }
+                    hopDist[other] = nextHop;
+                    queue[qTail++] = other;
                 }
             }
 
             // 4) Gercek TimberStaticEquilibriumSolver ile tum plan adasini simule et!
+            var simSpan = simPieces.AsSpan(0, n);
             var soilSpan = soilList.AsSpan(0, soilCount);
-            var bondSpan = bondBuf.AsSpan(0, bondCount);
-            _solver.EvaluateDirtyIsland(1, simPieces, soilSpan, bondSpan, Vector3.Zero, 1L, traceSink: null);
+            var bondSpan = bondCount > 0 ? _tlsBonds!.AsSpan(0, bondCount) : Span<CornerBond4Interface>.Empty;
+            _solver.EvaluateDirtyIsland(1, simSpan, soilSpan, bondSpan, Vector3.Zero, 1L, traceSink: null);
 
             // 5) Her parca icin Valheim + Muhendislik Gerilme Haritasi (Mavi/Yesil/Sari/Kirmizi) olustur
             long stabilitySum = 0;
+            BlueprintFailureDiagnostic[] diagBuf = _tlsFailureDiags!;
+
             for (int i = 0; i < n; i++)
             {
                 ref readonly BlueprintNodeSpec nd = ref nodes[i];
@@ -272,8 +506,9 @@ namespace Stratocraft.Physics.RigidTimber
                     WillCollapse = false,
                     Reason = BlueprintFailureReason.None
                 };
+                float measuredSpanM = nd.LengthM;
 
-                // A) Kök direk çukur derinliği kontrolü
+                // A) Kok direk cukur derinligi kontrolu
                 if (nd.Kind == BlueprintPieceKind.Post && nd.IsGrounded && nd.PlannedEmbedDepthM < MinSafePostEmbedDepthM)
                 {
                     ev.Tier = BlueprintStabilityTier.CriticalRed;
@@ -282,7 +517,7 @@ namespace Stratocraft.Physics.RigidTimber
                     ev.WillCollapse = true;
                     ev.Reason = BlueprintFailureReason.ShallowSoilEmbed;
                 }
-                // B) Zemine bağlantı yolu yoksa kesin çöker!
+                // B) Zemine baglanti yolu yoksa kesin coker!
                 else if (hopDist[i] < 0)
                 {
                     ev.Tier = BlueprintStabilityTier.CriticalRed;
@@ -293,15 +528,20 @@ namespace Stratocraft.Physics.RigidTimber
                 }
                 else
                 {
-                    // Yatay elemanlarda desteksiz açıklık ve eğilme momenti kontrolü
-                    if (nd.Kind is BlueprintPieceKind.WallLog or BlueprintPieceKind.FloorBeam or BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope)
+                    // Yatay/egimli elemanlarda desteksiz aciklik ve egilme momenti kontrolu
+                    if (nd.Kind is BlueprintPieceKind.WallLog or BlueprintPieceKind.FloorBeam
+                        or BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope
+                        or BlueprintPieceKind.RidgeOrTieBeam)
                     {
-                        float clearSpan = EstimateEffectiveSpanMeters(i, nodes);
+                        float clearSpan = EstimateEffectiveSpanMeters(
+                            i, nodes, isThinPanel[i] != 0, postIndices, postCount);
+                        measuredSpanM = clearSpan;
+
                         double wDist = (sp.MassKg * WoodSpeciesPhysicsLut.GravityMps2) / Math.Max(0.5, clearSpan);
                         double sagM = TimberStaticEquilibriumSolver.ComputeBeamMidpointSagMeters(
                             nd.Species, clearSpan, sp.DiameterM, wDist, centerPointLoadN: 0.0);
                         double mMax = (wDist * clearSpan * clearSpan) / 8.0;
-                        double panelFactor = nd.Kind is BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope ? 2.2 : 1.0;
+                        double panelFactor = (nd.Kind == BlueprintPieceKind.FloorDeck || isThinPanel[i] != 0) ? 2.2 : 1.0;
                         double mYield = Math.Max(1.0, WoodSpeciesPhysicsLut.ComputeYieldMomentNm(nd.Species, sp.DiameterM) * panelFactor);
                         float stress = (float)Math.Clamp(mMax / mYield, 0.0, 1.5);
 
@@ -330,12 +570,12 @@ namespace Stratocraft.Physics.RigidTimber
                         }
                         else
                         {
-                            int hopPenalty = Math.Min(30, hopDist[i] * 6);
+                            int hopPenalty = Math.Min(30, hopDist[i] * 5);
                             ev.Tier = BlueprintStabilityTier.SafeGreen;
                             ev.StabilityPct = Math.Clamp(96 - hopPenalty - (int)(stress * 25f), 72, 98);
                         }
 
-                        // Çatı dışa itme kontrolü (mahya/gergi kirişi yoksa uyar)
+                        // Cati disa itme kontrolu (mahya/gergi kirisi yoksa uyar)
                         if (!ev.WillCollapse && nd.Kind == BlueprintPieceKind.RoofSlope && roofCount >= 2 && !hasRidgeOrTie)
                         {
                             if (ev.Tier == BlueprintStabilityTier.SafeGreen)
@@ -354,12 +594,12 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                     else
                     {
-                        int hopPenalty = Math.Min(28, hopDist[i] * 6);
-                        ev.Tier = hopDist[i] <= 3 ? BlueprintStabilityTier.SafeGreen : BlueprintStabilityTier.CautionYellow;
+                        int hopPenalty = Math.Min(28, hopDist[i] * 5);
+                        ev.Tier = hopDist[i] <= 4 ? BlueprintStabilityTier.SafeGreen : BlueprintStabilityTier.CautionYellow;
                         ev.StabilityPct = Math.Clamp(96 - hopPenalty, 55, 96);
                     }
 
-                    // Gerçek statik çözücü bu parçayı uyandırdıysa (yıkıldıysa) kesin Kırmızı!
+                    // Gercek statik cozucu bu parcayi uyandirdiysa (yikildiysa) kesin Kirmizi!
                     if (sp.State != RigidTimberState.StaticAnchored)
                     {
                         ev.Tier = BlueprintStabilityTier.CriticalRed;
@@ -391,6 +631,20 @@ namespace Stratocraft.Physics.RigidTimber
                     summary.CollapseCount++;
                     if (summary.PrimaryFailure == BlueprintFailureReason.None)
                         summary.PrimaryFailure = ev.Reason;
+
+                    if (_tlsFailureDiagCount < MaxStoredFailureDiagnostics)
+                    {
+                        diagBuf[_tlsFailureDiagCount++] = new BlueprintFailureDiagnostic
+                        {
+                            NodeId = sp.PieceId,
+                            Kind = nd.Kind,
+                            Reason = ev.Reason,
+                            HopDistance = hopDist[i],
+                            EffectiveSpanM = measuredSpanM,
+                            StressRatio01 = ev.StressRatio01,
+                            PredictedSagMm = ev.PredictedSagMm
+                        };
+                    }
                 }
                 else if (ev.Tier == BlueprintStabilityTier.CautionYellow)
                 {
@@ -422,25 +676,85 @@ namespace Stratocraft.Physics.RigidTimber
             _ => "Yapı dengeli ve ayakta kalır."
         };
 
-        private static RigidTimberPieceKind MapToRigidKind(BlueprintPieceKind kind, in BlueprintNodeSpec nd = default) => kind switch
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsThinPanelNode(in BlueprintNodeSpec nd)
+        {
+            if (nd.Kind == BlueprintPieceKind.FloorDeck) return true;
+            if (nd.Kind == BlueprintPieceKind.RoofSlope)
+            {
+                // Mertekler yerel Y boyunca uzundur (HalfExtents.Y > max(X,Z));
+                // cati kaplama tahtalari ise yerel Y'de ince (<= 0.12m) duz panellerdir!
+                float maxXZ = MathF.Max(nd.HalfExtents.X, nd.HalfExtents.Z);
+                return nd.HalfExtents.Y <= 0.12f && maxXZ > nd.HalfExtents.Y * 1.8f;
+            }
+            return false;
+        }
+
+        private static RigidTimberPieceKind MapToRigidKind(
+            BlueprintPieceKind kind,
+            in BlueprintNodeSpec nd,
+            bool isThinPanel) => kind switch
         {
             BlueprintPieceKind.Post => RigidTimberPieceKind.Post,
             BlueprintPieceKind.WallLog => RigidTimberPieceKind.Log,
             BlueprintPieceKind.FloorBeam => RigidTimberPieceKind.Beam,
             BlueprintPieceKind.FloorDeck => RigidTimberPieceKind.Plank,
-            BlueprintPieceKind.RoofSlope => RigidTimberPieceKind.Rafter,
+            BlueprintPieceKind.RoofSlope => isThinPanel ? RigidTimberPieceKind.RoofSheathing : RigidTimberPieceKind.Rafter,
             BlueprintPieceKind.RidgeOrTieBeam => (nd.DiameterM <= 0.24f ? RigidTimberPieceKind.TieBeam : RigidTimberPieceKind.RidgeBeam),
             _ => RigidTimberPieceKind.Log
         };
 
-        private static float EstimateEffectiveSpanMeters(int idx, ReadOnlySpan<BlueprintNodeSpec> nodes)
+        private static StructuralBondLoadRole ClassifyBondLoadRole(
+            in RigidStructurePiece a,
+            in RigidStructurePiece b,
+            Vector3 contactPt)
+        {
+            bool aDeck = a.Kind == RigidTimberPieceKind.Plank || a.Kind == RigidTimberPieceKind.RoofSheathing;
+            bool bDeck = b.Kind == RigidTimberPieceKind.Plank || b.Kind == RigidTimberPieceKind.RoofSheathing;
+
+            // Kalas<->Kalas veya Kaplama<->Kaplama yanal dikis: asla dikey yuk tasimaz veya BFS aktarmaz!
+            if (aDeck && bDeck)
+            {
+                return StructuralBondLoadRole.LateralStitchOnly;
+            }
+
+            // Ayni siradaki yan yana duvar kutukleri birbirini havada tutamaz; yalnizca dikey istif yuk tasir
+            if (a.Kind == RigidTimberPieceKind.Log && b.Kind == RigidTimberPieceKind.Log)
+            {
+                if (MathF.Abs(a.Position.Y - b.Position.Y) < 0.14f)
+                {
+                    return StructuralBondLoadRole.LateralStitchOnly;
+                }
+            }
+
+            // Yan yana paralel mertekler yanal temas ederse yalnizca uc/mahya birlesimi yuk tasir
+            if (a.Kind == RigidTimberPieceKind.Rafter && b.Kind == RigidTimberPieceKind.Rafter)
+            {
+                float dA = Vector3.Distance(contactPt, a.Position);
+                float dB = Vector3.Distance(contactPt, b.Position);
+                if (dA < a.LengthM * 0.25f && dB < b.LengthM * 0.25f)
+                {
+                    return StructuralBondLoadRole.LateralStitchOnly;
+                }
+            }
+
+            return StructuralBondLoadRole.LoadBearingVerticalOrSeat;
+        }
+
+        private static float EstimateEffectiveSpanMeters(
+            int idx,
+            ReadOnlySpan<BlueprintNodeSpec> nodes,
+            bool isThinPanel,
+            int[] postIndices,
+            int postCount)
         {
             ref readonly BlueprintNodeSpec cur = ref nodes[idx];
             float len = MathF.Max(0.6f, cur.LengthM);
             Vector3 axis = Vector3.Transform(Vector3.UnitY, cur.Rotation);
-            if (cur.Kind is BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope)
+
+            if (isThinPanel)
             {
-                // Tabliye ve cati panelleri kisa kenar boyunca desteklenir (2-yonlu destek kurali)
+                // Tabliye ve cati kaplama panelleri kisa kenar boyunca desteklenir (2-yonlu destek kurali)
                 float spanX = cur.HalfExtents.X * 2f;
                 float spanZ = cur.HalfExtents.Z * 2f;
                 if (spanX <= spanZ)
@@ -455,25 +769,27 @@ namespace Stratocraft.Physics.RigidTimber
                 }
                 if (cur.Kind == BlueprintPieceKind.FloorDeck)
                 {
-                    // 4 taraftan duvar/kiris ile cevrilen doseme efektif acikligi 0.75 katsayisiyla paylasir
                     len *= 0.75f;
                 }
             }
+
             if (axis.LengthSquared() < 1e-4f) axis = Vector3.UnitX;
             axis = Vector3.Normalize(axis);
 
             // Eger elemanin orta bolgesinin altinda ara direk varsa efektif aciklik yariya iner!
             float halfL = len * 0.5f;
             float bestMidSupportDist = float.MaxValue;
-            for (int j = 0; j < nodes.Length; j++)
+            for (int pi = 0; pi < postCount; pi++)
             {
-                if (j == idx || nodes[j].Kind != BlueprintPieceKind.Post) continue;
-                Vector3 d = nodes[j].Position - cur.Position;
+                int j = postIndices[pi];
+                if (j == idx) continue;
+                ref readonly BlueprintNodeSpec post = ref nodes[j];
+                Vector3 d = post.Position - cur.Position;
                 float proj = Vector3.Dot(d, axis);
-                if (MathF.Abs(proj) >= halfL - 0.55f) continue; // Uç direk değil, orta destek arıyoruz
+                if (MathF.Abs(proj) >= halfL - 0.55f) continue;
                 Vector3 perp = d - axis * proj;
-                float perpXZ = MathF.Sqrt(perp.X * perp.X + perp.Z * perp.Z);
-                if (perpXZ <= 0.70f && nodes[j].Position.Y + nodes[j].LengthM * 0.5f >= cur.Position.Y - 0.60f)
+                float perpXZSq = perp.X * perp.X + perp.Z * perp.Z;
+                if (perpXZSq <= 0.49f && post.Position.Y + post.LengthM * 0.5f >= cur.Position.Y - 0.60f)
                 {
                     float splitSpan = MathF.Max(halfL + proj, halfL - proj);
                     if (splitSpan < bestMidSupportDist) bestMidSupportDist = splitSpan;
@@ -485,55 +801,363 @@ namespace Stratocraft.Physics.RigidTimber
 
         private static bool AreBlueprintPiecesConnected(
             in BlueprintNodeSpec a,
+            bool aThinPanel,
+            Vector3 axisYA,
+            Quaternion invRotA,
             in BlueprintNodeSpec b,
+            bool bThinPanel,
+            Vector3 axisYB,
+            Quaternion invRotB,
             out Vector3 contactPt,
             out TimberJoineryKind joinery)
         {
             contactPt = (a.Position + b.Position) * 0.5f;
             joinery = TimberJoineryKind.GroovedChannel;
 
-            // İki parçanın yönelimli yarı-eksenlerinden yaklaşım mesafesi (basit ama güvenilir OBB/segment yaklaşımı)
-            Vector3 pa = ClosestPointOnPieceSegment(in a, b.Position);
-            Vector3 pb = ClosestPointOnPieceSegment(in b, pa);
-            pa = ClosestPointOnPieceSegment(in a, pb);
+            Vector3 pa;
+            Vector3 pb;
 
-            float dist = Vector3.Distance(pa, pb);
-            float radA = a.Kind is BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope
-                ? 0.24f
-                : MathF.Max(0.22f, a.DiameterM * 0.55f);
-            float radB = b.Kind is BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope
-                ? 0.24f
-                : MathF.Max(0.22f, b.DiameterM * 0.55f);
+            if (!aThinPanel && !bThinPanel)
+            {
+                float halfA = MathF.Max(0.25f, a.LengthM * 0.5f);
+                float halfB = MathF.Max(0.25f, b.LengthM * 0.5f);
+                ClosestPointsSegmentSegment(
+                    a.Position - axisYA * halfA, a.Position + axisYA * halfA,
+                    b.Position - axisYB * halfB, b.Position + axisYB * halfB,
+                    out pa, out pb);
+            }
+            else if (aThinPanel && !bThinPanel)
+            {
+                float halfB = MathF.Max(0.25f, b.LengthM * 0.5f);
+                ClosestPointsPanelToSegment(
+                    in a, invRotA,
+                    b.Position - axisYB * halfB, b.Position + axisYB * halfB,
+                    out pa, out pb);
+            }
+            else if (!aThinPanel && bThinPanel)
+            {
+                float halfA = MathF.Max(0.25f, a.LengthM * 0.5f);
+                ClosestPointsPanelToSegment(
+                    in b, invRotB,
+                    a.Position - axisYA * halfA, a.Position + axisYA * halfA,
+                    out pb, out pa);
+            }
+            else
+            {
+                return false;
+            }
 
-            float tol = radA + radB + 0.28f;
-            if (dist > tol) return false;
+            float distSq = Vector3.DistanceSquared(pa, pb);
+            float radA = aThinPanel ? MathF.Max(0.03f, a.HalfExtents.Y) : MathF.Max(0.10f, a.DiameterM * 0.50f);
+            float radB = bThinPanel ? MathF.Max(0.03f, b.HalfExtents.Y) : MathF.Max(0.10f, b.DiameterM * 0.50f);
+
+            // Gercek fiziksel temas payi:
+            // - Kutuk<->Kutuk yalnizca bitisik siraya (<= 0.36m) baglanir; sira atlayip (0.56m) ustel yuk biriktirmez!
+            // - Direk/Kiris/Mertek birlesimlerinde marangozluk yuva payi (+0.14m), kaplama-kiris temasinda (+0.12m).
+            float clearance = (a.Kind == BlueprintPieceKind.WallLog && b.Kind == BlueprintPieceKind.WallLog)
+                ? 0.08f
+                : ((aThinPanel || bThinPanel) ? 0.12f : 0.16f);
+            float tol = radA + radB + clearance;
+            if (distSq > tol * tol) return false;
 
             contactPt = (pa + pb) * 0.5f;
-            joinery = (a.Kind == BlueprintPieceKind.Post || b.Kind == BlueprintPieceKind.Post)
-                ? TimberJoineryKind.GroovedChannel
-                : TimberJoineryKind.Pegged;
+            if (aThinPanel || bThinPanel)
+            {
+                joinery = TimberJoineryKind.IronNailed;
+            }
+            else if (a.Kind == BlueprintPieceKind.Post || b.Kind == BlueprintPieceKind.Post)
+            {
+                joinery = TimberJoineryKind.GroovedChannel;
+            }
+            else
+            {
+                joinery = TimberJoineryKind.Pegged;
+            }
             return true;
         }
 
-        private static Vector3 ClosestPointOnPieceSegment(in BlueprintNodeSpec nd, Vector3 target)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ClosestPointsSegmentSegment(
+            Vector3 p1, Vector3 q1,
+            Vector3 p2, Vector3 q2,
+            out Vector3 c1, out Vector3 c2)
         {
-            if (nd.Kind is BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope)
+            Vector3 d1 = q1 - p1;
+            Vector3 d2 = q2 - p2;
+            Vector3 r = p1 - p2;
+            float a = Vector3.Dot(d1, d1);
+            float e = Vector3.Dot(d2, d2);
+            float f = Vector3.Dot(d2, r);
+
+            float s, t;
+            if (a <= 1e-6f && e <= 1e-6f)
             {
-                Quaternion inv = Quaternion.Inverse(nd.Rotation);
-                Vector3 loc = Vector3.Transform(target - nd.Position, inv);
-                Vector3 clamped = new Vector3(
-                    Math.Clamp(loc.X, -nd.HalfExtents.X, nd.HalfExtents.X),
-                    Math.Clamp(loc.Y, -nd.HalfExtents.Y, nd.HalfExtents.Y),
-                    Math.Clamp(loc.Z, -nd.HalfExtents.Z, nd.HalfExtents.Z));
-                return nd.Position + Vector3.Transform(clamped, nd.Rotation);
+                s = 0f;
+                t = 0f;
+            }
+            else if (a <= 1e-6f)
+            {
+                s = 0f;
+                t = Math.Clamp(f / e, 0f, 1f);
+            }
+            else
+            {
+                float c = Vector3.Dot(d1, r);
+                if (e <= 1e-6f)
+                {
+                    t = 0f;
+                    s = Math.Clamp(-c / a, 0f, 1f);
+                }
+                else
+                {
+                    float b = Vector3.Dot(d1, d2);
+                    float denom = a * e - b * b;
+                    s = denom > 1e-6f ? Math.Clamp((b * f - c * e) / denom, 0f, 1f) : 0f;
+                    t = (b * s + f) / e;
+                    if (t < 0f)
+                    {
+                        t = 0f;
+                        s = Math.Clamp(-c / a, 0f, 1f);
+                    }
+                    else if (t > 1f)
+                    {
+                        t = 1f;
+                        s = Math.Clamp((b - c) / a, 0f, 1f);
+                    }
+                }
             }
 
-            Vector3 axis = Vector3.Transform(Vector3.UnitY, nd.Rotation);
-            if (axis.LengthSquared() < 1e-4f) axis = Vector3.UnitY;
-            axis = Vector3.Normalize(axis);
-            float halfL = MathF.Max(0.25f, nd.LengthM * 0.5f);
-            float t = Math.Clamp(Vector3.Dot(target - nd.Position, axis), -halfL, halfL);
-            return nd.Position + axis * t;
+            c1 = p1 + d1 * s;
+            c2 = p2 + d2 * t;
+        }
+
+        private static void ClosestPointsPanelToSegment(
+            in BlueprintNodeSpec panel,
+            Quaternion invPanelRot,
+            Vector3 segA,
+            Vector3 segB,
+            out Vector3 onPanelWorld,
+            out Vector3 onSegWorld)
+        {
+            Vector3 he = panel.HalfExtents;
+            Vector3 lp0 = Vector3.Transform(segA - panel.Position, invPanelRot);
+            Vector3 lp1 = Vector3.Transform(segB - panel.Position, invPanelRot);
+            Vector3 ld = lp1 - lp0;
+
+            // 1) Once 2D XZ kesim araligini bul (kiris/mertek panelin altindan geciyorsa tam temas noktasini verir)
+            float tMin = 0f;
+            float tMax = 1f;
+            bool overlapsXZ = ClipAxisInterval(lp0.X, ld.X, -he.X, he.X, ref tMin, ref tMax) &&
+                              ClipAxisInterval(lp0.Z, ld.Z, -he.Z, he.Z, ref tMin, ref tMax);
+
+            Vector3 bestSegLoc;
+            Vector3 bestBoxLoc;
+
+            if (overlapsXZ)
+            {
+                float tMid = 0.5f * (tMin + tMax);
+                bestSegLoc = lp0 + ld * tMid;
+                bestBoxLoc = ClampToBox(bestSegLoc, he);
+            }
+            else
+            {
+                // Disarida kalan segment icin en yakin nokta (t=0, t=1 ve kutu merkezine izdusumden iyilestir)
+                float dLenSq = ld.LengthSquared();
+                float tCent = dLenSq > 1e-6f ? Math.Clamp(-Vector3.Dot(lp0, ld) / dLenSq, 0f, 1f) : 0.5f;
+
+                Vector3 s0 = lp0;
+                Vector3 b0 = ClampToBox(s0, he);
+                float d0 = Vector3.DistanceSquared(s0, b0);
+
+                Vector3 s1 = lp1;
+                Vector3 b1 = ClampToBox(s1, he);
+                float d1 = Vector3.DistanceSquared(s1, b1);
+
+                Vector3 sc = lp0 + ld * tCent;
+                Vector3 bc = ClampToBox(sc, he);
+                float dc = Vector3.DistanceSquared(sc, bc);
+
+                bestSegLoc = s0; bestBoxLoc = b0;
+                float bestD = d0;
+                if (d1 < bestD) { bestD = d1; bestSegLoc = s1; bestBoxLoc = b1; }
+                if (dc < bestD) { bestSegLoc = sc; bestBoxLoc = bc; }
+
+                // 2 adim rafine et
+                if (dLenSq > 1e-6f)
+                {
+                    for (int iter = 0; iter < 2; iter++)
+                    {
+                        float t = Math.Clamp(Vector3.Dot(bestBoxLoc - lp0, ld) / dLenSq, 0f, 1f);
+                        bestSegLoc = lp0 + ld * t;
+                        bestBoxLoc = ClampToBox(bestSegLoc, he);
+                    }
+                }
+            }
+
+            onPanelWorld = panel.Position + Vector3.Transform(bestBoxLoc, panel.Rotation);
+            onSegWorld = panel.Position + Vector3.Transform(bestSegLoc, panel.Rotation);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool ClipAxisInterval(float p, float d, float minB, float maxB, ref float tMin, ref float tMax)
+        {
+            if (MathF.Abs(d) < 1e-6f)
+            {
+                return p >= minB && p <= maxB;
+            }
+            float invD = 1f / d;
+            float t0 = (minB - p) * invD;
+            float t1 = (maxB - p) * invD;
+            if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; }
+            if (t0 > tMin) tMin = t0;
+            if (t1 < tMax) tMax = t1;
+            return tMin <= tMax;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static Vector3 ClampToBox(Vector3 p, Vector3 he) => new Vector3(
+            Math.Clamp(p.X, -he.X, he.X),
+            Math.Clamp(p.Y, -he.Y, he.Y),
+            Math.Clamp(p.Z, -he.Z, he.Z));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ComputeWorldAabb(
+            Vector3 pos,
+            Quaternion rot,
+            Vector3 he,
+            out Vector3 min,
+            out Vector3 max)
+        {
+            Vector3 ax = Vector3.Transform(Vector3.UnitX, rot);
+            Vector3 ay = Vector3.Transform(Vector3.UnitY, rot);
+            Vector3 az = Vector3.Transform(Vector3.UnitZ, rot);
+            float ex = MathF.Abs(ax.X) * he.X + MathF.Abs(ay.X) * he.Y + MathF.Abs(az.X) * he.Z;
+            float ey = MathF.Abs(ax.Y) * he.X + MathF.Abs(ay.Y) * he.Y + MathF.Abs(az.Y) * he.Z;
+            float ez = MathF.Abs(ax.Z) * he.X + MathF.Abs(ay.Z) * he.Y + MathF.Abs(az.Z) * he.Z;
+            Vector3 ext = new Vector3(ex, ey, ez);
+            min = pos - ext;
+            max = pos + ext;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int FloorCell(float coord) => (int)MathF.Floor(coord * InvSpatialCellSize);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int HashCell(int cx, int cy, int cz)
+        {
+            unchecked
+            {
+                int h = (cx * 73856093) ^ (cy * 19349663) ^ (cz * 83492791);
+                return h & GridBucketMask;
+            }
+        }
+
+        private static void ResetSpatialGrid()
+        {
+            if (_tlsGridHead == null)
+            {
+                _tlsGridHead = new int[GridBucketCount];
+                _tlsGridStamp = new int[GridBucketCount];
+                _tlsGridGen = 0;
+            }
+            _tlsGridGen++;
+            if (_tlsGridGen <= 0)
+            {
+                Array.Clear(_tlsGridStamp!, 0, GridBucketCount);
+                _tlsGridGen = 1;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void InsertGridEntry(int bucket, int nodeIdx, ref int entryCount)
+        {
+            if (_tlsGridNext == null || entryCount >= _tlsGridNext.Length)
+            {
+                int newCap = _tlsGridNext == null ? 4096 : _tlsGridNext.Length * 2;
+                Array.Resize(ref _tlsGridNext, newCap);
+                Array.Resize(ref _tlsGridNode, newCap);
+            }
+            int[] head = _tlsGridHead!;
+            int[] stamp = _tlsGridStamp!;
+            int gen = _tlsGridGen;
+            if (stamp[bucket] != gen)
+            {
+                stamp[bucket] = gen;
+                head[bucket] = -1;
+            }
+            int e = entryCount++;
+            _tlsGridNode![e] = nodeIdx;
+            _tlsGridNext![e] = head[bucket];
+            head[bucket] = e;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int NextPairStampGen()
+        {
+            _tlsPairGen++;
+            if (_tlsPairGen <= 0)
+            {
+                Array.Clear(_tlsPairStamp!, 0, _tlsPairStamp!.Length);
+                _tlsPairGen = 1;
+            }
+            return _tlsPairGen;
+        }
+
+        private static void EnsureNodeBuffers(int n)
+        {
+            int cap = Math.Max(256, n);
+            if (_tlsSimPieces == null || _tlsSimPieces.Length < n)
+            {
+                int newCap = _tlsSimPieces == null ? cap : Math.Max(cap, _tlsSimPieces.Length * 2);
+                _tlsSimPieces = new RigidStructurePiece[newCap];
+                _tlsSoilList = new SoilEmbedProfile[newCap];
+                _tlsHopDist = new int[newCap];
+                _tlsQueue = new int[newCap];
+                _tlsPostIndices = new int[newCap];
+                _tlsAabbMin = new Vector3[newCap];
+                _tlsAabbMax = new Vector3[newCap];
+                _tlsAxisY = new Vector3[newCap];
+                _tlsInvRot = new Quaternion[newCap];
+                _tlsIsThinPanel = new byte[newCap];
+                _tlsAdjHead = new int[newCap];
+                _tlsPairStamp = new int[newCap];
+                _tlsPairGen = 0;
+            }
+            if (_tlsFailureDiags == null)
+            {
+                _tlsFailureDiags = new BlueprintFailureDiagnostic[MaxStoredFailureDiagnostics];
+            }
+            if (_tlsBonds == null)
+            {
+                _tlsBonds = new CornerBond4Interface[Math.Max(1024, n * 8)];
+            }
+            if (_tlsAdjTo == null)
+            {
+                int edgeCap = Math.Max(2048, n * 16);
+                _tlsAdjTo = new int[edgeCap];
+                _tlsAdjNext = new int[edgeCap];
+                _tlsAdjLoadBearing = new byte[edgeCap];
+            }
+        }
+
+        private static void EnsureBondCapacity(int needed)
+        {
+            if (_tlsBonds == null || _tlsBonds.Length < needed)
+            {
+                int newCap = _tlsBonds == null ? Math.Max(1024, needed) : Math.Max(needed, _tlsBonds.Length * 2);
+                Array.Resize(ref _tlsBonds, newCap);
+            }
+        }
+
+        private static void EnsureAdjEdgeCapacity(int needed)
+        {
+            if (_tlsAdjTo == null || _tlsAdjTo.Length < needed)
+            {
+                int newCap = _tlsAdjTo == null ? Math.Max(2048, needed) : Math.Max(needed, _tlsAdjTo.Length * 2);
+                Array.Resize(ref _tlsAdjTo, newCap);
+                Array.Resize(ref _tlsAdjNext, newCap);
+                Array.Resize(ref _tlsAdjLoadBearing, newCap);
+            }
         }
     }
 }
