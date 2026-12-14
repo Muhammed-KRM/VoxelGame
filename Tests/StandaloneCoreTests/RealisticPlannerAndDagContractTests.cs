@@ -1408,6 +1408,125 @@ namespace Stratocraft.StandaloneCoreTests
                 $"100 full steady-state pipeline cycles allocated {allocatedBytes} bytes (expected strictly 0 B).");
         }
 
+        [Test]
+        public void ModularGrid_RoofStyle_TrySetRoofStyle_UndoRedo_ZeroGc()
+        {
+            var graph = new ModularBuildingPlanGraph();
+            var flat = new FlatTerrainProbeSource(0f);
+
+            // 1) Hazir baslangic sablonu duz zeminde onaylanabilir ve varsayilan Besik (Gable) cati ile gelir
+            graph.StampStarterPreset(StarterPresetKind.LManor2Story, Vector2.Zero, 0f, in flat);
+            Assert.That(graph.RoofStyle, Is.EqualTo(RoofStylePreset.Gable));
+            Assert.That(graph.Validation.InvalidTerrainCellCount, Is.EqualTo(0));
+            Assert.That(graph.Validation.IsValidForConfirm, Is.True);
+
+            // Ayni stili tekrar secmek yeni undo adimi eklemez
+            Assert.That(graph.TrySetRoofStyle(RoofStylePreset.Gable), Is.False);
+
+            // Gable -> Hip -> Shed gecisleri 32 adimli undo halkasina kaydedilir
+            Assert.That(graph.TrySetRoofStyle(RoofStylePreset.Hip), Is.True);
+            Assert.That(graph.RoofStyle, Is.EqualTo(RoofStylePreset.Hip));
+            Assert.That(graph.TrySetRoofStyle(RoofStylePreset.Shed), Is.True);
+            Assert.That(graph.RoofStyle, Is.EqualTo(RoofStylePreset.Shed));
+
+            // JIT isinmasi
+            Assert.That(graph.TryUndo(), Is.True);
+            Assert.That(graph.TryRedo(), Is.True);
+
+            // Kararli durum: 2x Undo (Shed -> Hip -> Gable) + 2x Redo (Gable -> Hip -> Shed) => 0 B GC!
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            bool u1 = graph.TryUndo();
+            RoofStylePreset rAfterU1 = graph.RoofStyle;
+            bool u2 = graph.TryUndo();
+            RoofStylePreset rAfterU2 = graph.RoofStyle;
+            bool rd1 = graph.TryRedo();
+            RoofStylePreset rAfterRd1 = graph.RoofStyle;
+            bool rd2 = graph.TryRedo();
+            RoofStylePreset rAfterRd2 = graph.RoofStyle;
+            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+
+            Assert.That(u1 && u2 && rd1 && rd2, Is.True);
+            Assert.That(rAfterU1, Is.EqualTo(RoofStylePreset.Hip), "Undo 1 must restore Hip roof.");
+            Assert.That(rAfterU2, Is.EqualTo(RoofStylePreset.Gable), "Undo 2 must restore Gable roof.");
+            Assert.That(rAfterRd1, Is.EqualTo(RoofStylePreset.Hip), "Redo 1 must restore Hip roof.");
+            Assert.That(rAfterRd2, Is.EqualTo(RoofStylePreset.Shed), "Redo 2 must restore Shed roof.");
+            Assert.That(allocAfter - allocBefore, Is.EqualTo(0),
+                $"RoofStyle Undo/Redo allocated {allocAfter - allocBefore} bytes (expected 0 B).");
+
+            // 2) S-10: Hazir sablon su/gecersiz zemine degiyorsa InvalidTerrainCellCount > 0 ve IsValidForConfirm == false
+            var waterRim = new WaterBoundaryTerrainProbeSource(1.5f);
+            graph.StampStarterPreset(StarterPresetKind.LManor2Story, Vector2.Zero, 0f, in waterRim);
+            Assert.That(graph.Validation.InvalidTerrainCellCount, Is.GreaterThan(0));
+            Assert.That(graph.Validation.IsValidForConfirm, Is.False);
+        }
+
+        [Test]
+        public void StructuralAnalyzer_GableToHipGrowth_ZeroMidSessionReallocGc()
+        {
+            var graph = new ModularBuildingPlanGraph();
+            var flat = new FlatTerrainProbeSource(0f);
+            var roofSolver = new ModularRoofFramingSolver();
+            var roofResult = new ModularRoofFramingResult();
+            var emitter = new PostAndFillLogCabinEmitter();
+
+            var elements = new List<PlanElementEmit>(1024);
+            var zones = new List<PlanCoverageZoneSpec>(32);
+            var openings = new List<PlanOpeningEmit>(32);
+            var macroVolumes = new List<PlannerMacroVolume>(1024);
+            var dagEmits = new List<StructuredPlanEmit>(1024);
+            var dagEdges = new List<DagEdgePair>(2048);
+
+            // Gable dugumlerini hazirla (~665 parca)
+            graph.StampStarterPreset(StarterPresetKind.LManor2Story, Vector2.Zero, 0f, in flat);
+            emitter.EmitModular(graph, roofSolver, roofResult, elements, zones, openings, macroVolumes, dagEmits, dagEdges);
+            var gableNodes = new BlueprintNodeSpec[1024];
+            var evals = new BlueprintNodeEvaluation[1024];
+            int gableCount = FillBlueprintNodes(elements, ref gableNodes, ref evals);
+
+            // Hip dugumlerini hazirla (~675 parca > gableCount)
+            Assert.That(graph.TrySetRoofStyle(RoofStylePreset.Hip), Is.True);
+            emitter.EmitModular(graph, roofSolver, roofResult, elements, zones, openings, macroVolumes, dagEmits, dagEdges);
+            var hipNodes = new BlueprintNodeSpec[1024];
+            int hipCount = FillBlueprintNodes(elements, ref hipNodes, ref evals);
+
+            Assert.That(gableCount, Is.GreaterThan(512));
+            Assert.That(hipCount, Is.GreaterThan(gableCount), "Hip roof should emit more nodes than Gable.");
+
+            // Ana is parcaciginda JIT isinmasi
+            _ = TimberBlueprintStructuralAnalyzer.AnalyzePlan(gableNodes.AsSpan(0, gableCount), evals.AsSpan(0, gableCount));
+            _ = TimberBlueprintStructuralAnalyzer.AnalyzePlan(hipNodes.AsSpan(0, hipCount), evals.AsSpan(0, hipCount));
+
+            // Taze is parcacigi uzerinde bos [ThreadStatic] tamponlarla: once Gable kur, sonra Hip buyumesi 0 B olmali!
+            long hipGrowthAllocBytes = -1;
+            BlueprintPlanSummary hipSummary = default;
+            Exception? threadEx = null;
+            var worker = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    var localEvals = new BlueprintNodeEvaluation[1024];
+                    _ = TimberBlueprintStructuralAnalyzer.AnalyzePlan(gableNodes.AsSpan(0, gableCount), localEvals.AsSpan(0, gableCount));
+
+                    long b0 = GC.GetAllocatedBytesForCurrentThread();
+                    hipSummary = TimberBlueprintStructuralAnalyzer.AnalyzePlan(hipNodes.AsSpan(0, hipCount), localEvals.AsSpan(0, hipCount));
+                    long b1 = GC.GetAllocatedBytesForCurrentThread();
+                    hipGrowthAllocBytes = b1 - b0;
+                }
+                catch (Exception ex)
+                {
+                    threadEx = ex;
+                }
+            });
+            worker.Start();
+            worker.Join();
+
+            Assert.That(threadEx, Is.Null);
+            Assert.That(hipSummary.WillStand, Is.True);
+            Assert.That(hipSummary.CollapseCount, Is.EqualTo(0));
+            Assert.That(hipGrowthAllocBytes, Is.EqualTo(0),
+                $"Growing structural analysis from {gableCount} (Gable) to {hipCount} (Hip) allocated {hipGrowthAllocBytes} bytes (expected 0 B).");
+        }
+
         // =========================================================================
         // PRIVATE TEST HELPERS (0-GC / DETERMINISTIC)
         // =========================================================================

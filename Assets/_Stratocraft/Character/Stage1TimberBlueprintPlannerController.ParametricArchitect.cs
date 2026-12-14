@@ -35,7 +35,7 @@ namespace Stratocraft.Character
 
         // Faz R2/R3/R4 Kanonik Moduler Planlayici, Cati Cozucu & Reaktif CSR DAG (on-tahsisli, 0-GC)
         public ModularBuildingPlanGraph ModularPlanGraph { get; } = new();
-        public BlueprintDependencyDag DependencyDag { get; } = new(512, 1024);
+        public BlueprintDependencyDag DependencyDag { get; } = new(2048, 4096);
 
         private readonly PostAndFillLogCabinEmitter _postAndFillEmitter = new();
         private readonly ModularRoofFramingSolver _modularRoofSolver = new();
@@ -357,6 +357,7 @@ namespace Stratocraft.Character
             {
                 _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
                 _selectedRoofStyle = ModularPlanGraph.RoofStyle;
+                _lastRoofBtnStyle = -1;
                 _plannerYawDeg = ModularPlanGraph.PrimaryYawRad * Mathf.Rad2Deg;
             }
 
@@ -384,6 +385,7 @@ namespace Stratocraft.Character
 
             _activeModularTool = ModularPlannerTool.RoomDrag;
             _selectedRoofStyle = RoofStylePreset.Gable;
+            _lastRoofBtnStyle = -1;
             _lastPresetLogName = "Custom";
             _hoveredWallBayId = -1;
             _selectedWallBayId = -1;
@@ -447,7 +449,8 @@ namespace Stratocraft.Character
                 new NumVec2(centerWorld.x, centerWorld.z),
                 yawDeg * Mathf.Deg2Rad,
                 in probe);
-            ModularPlanGraph.RoofStyle = _selectedRoofStyle;
+            _selectedRoofStyle = ModularPlanGraph.RoofStyle;
+            _lastRoofBtnStyle = -1;
             _activeStoryIndex = Math.Max(0, ModularPlanGraph.StoryCount - 1);
             _selectedWallBayId = -1;
             _selectedWallEdgeIndex = -1;
@@ -824,6 +827,8 @@ namespace Stratocraft.Character
                 if (ModularPlanGraph.TryUndo())
                 {
                     _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                    _selectedRoofStyle = ModularPlanGraph.RoofStyle;
+                    _lastRoofBtnStyle = -1;
                     ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
                     miningCtrl.LastFeedbackText = "Son plan adımı geri alındı (Ctrl+Z).";
                 }
@@ -839,6 +844,8 @@ namespace Stratocraft.Character
                 if (ModularPlanGraph.TryRedo())
                 {
                     _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                    _selectedRoofStyle = ModularPlanGraph.RoofStyle;
+                    _lastRoofBtnStyle = -1;
                     ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
                     miningCtrl.LastFeedbackText = "Plan adımı ileri alındı (Ctrl+Y).";
                 }
@@ -1635,6 +1642,7 @@ namespace Stratocraft.Character
                 alignment = TextAnchor.MiddleCenter,
                 padding = new RectOffset(8, 8, 3, 3)
             };
+            _tooltipBoxStyle.normal.textColor = Color.white;
         }
 
         private void RegisterPlannerUiRect(Rect r, Vector2 guiMouse, EventType evType)
@@ -1797,6 +1805,8 @@ namespace Stratocraft.Character
                 if (ModularPlanGraph.TryUndo())
                 {
                     _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                    _selectedRoofStyle = ModularPlanGraph.RoofStyle;
+                    _lastRoofBtnStyle = -1;
                     ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
                 }
             }
@@ -1812,6 +1822,8 @@ namespace Stratocraft.Character
                 if (ModularPlanGraph.TryRedo())
                 {
                     _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                    _selectedRoofStyle = ModularPlanGraph.RoofStyle;
+                    _lastRoofBtnStyle = -1;
                     ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
                 }
             }
@@ -1942,7 +1954,8 @@ namespace Stratocraft.Character
                 ConsumedClickThisFrame = true;
                 int nextIdx = ((int)ModularPlanGraph.RoofStyle + 1) % RoofStyleOrder.Length;
                 _selectedRoofStyle = RoofStyleOrder[nextIdx];
-                ModularPlanGraph.RoofStyle = _selectedRoofStyle;
+                ModularPlanGraph.TrySetRoofStyle(_selectedRoofStyle);
+                _lastRoofBtnStyle = -1;
                 if (hasPlan)
                 {
                     ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);

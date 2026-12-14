@@ -85,20 +85,23 @@ namespace Stratocraft.Character
         private const float StandardPlankThicknessM = 0.045f;
         private const float StandardPlankLengthM = 2.20f;
 
-        private readonly List<PlacedBlueprintNode> _nodes = new(512);
-        private readonly List<PlacedBlueprintNode> _nodePool = new(512);
+        private readonly List<PlacedBlueprintNode> _nodes = new(1024);
+        private readonly List<PlacedBlueprintNode> _nodePool = new(1024);
         private readonly List<OpeningMarkerVisual> _openingMarkers = new(32);
         private readonly List<OpeningMarkerVisual> _openingMarkerPool = new(32);
         private readonly List<BlueprintUndoSnapshot> _undoStack = new(24);
         private readonly List<PreviewNodeItem> _previewItems = new(64);
-        private BlueprintNodeSpec[] _analyzeSpecsBuf = new BlueprintNodeSpec[512];
-        private BlueprintNodeEvaluation[] _analyzeEvalsBuf = new BlueprintNodeEvaluation[512];
+        private BlueprintNodeSpec[] _analyzeSpecsBuf = new BlueprintNodeSpec[1024];
+        private BlueprintNodeEvaluation[] _analyzeEvalsBuf = new BlueprintNodeEvaluation[1024];
         private readonly StringBuilder _fpsHudSb = new(256);
         private readonly GUIContent _fpsHudStatusContent = new();
         private readonly GUIContent _fpsHudDiagContent = new();
         private readonly GUIContent _fpsHudCountsContent = new();
-        private static readonly GUIContent _fpsHudLegendContent = new("Altın Halka: Kaz | Zümrüt: Hazır | Altın: Alet Eşleşti | [N] Plan");
+        private static readonly GUIContent _fpsHudLegendContent = new("Altın: Kaz/Alet | Zümrüt: Hazır | [N] Plan");
         private static readonly GUIContent _fpsHudClearContent = new("Planı Temizle");
+        private int _cachedShovelHintMode = -1;
+        private int _cachedShovelHintDistTenths = -1;
+        private string _cachedShovelHintText = string.Empty;
         private int _fpsHudCachedNodeCount = -1;
         private int _fpsHudCachedBuilt = -1;
         private int _fpsHudCachedStability = -1;
@@ -356,7 +359,30 @@ namespace Stratocraft.Character
             }
             else
             {
-                if (ModularPlanGraph.OccupiedCells.Count > 0 && _nodes.Count == 0 && _cachedBridgeForUi != null)
+                bool hasPlan = ModularPlanGraph.OccupiedCells.Count > 0 || ModularPlanGraph.WallBays.Count > 0;
+                if (hasPlan && !ModularPlanGraph.Validation.IsValidForConfirm)
+                {
+                    IsDrawingModeActive = true;
+                    if (!architectCam.IsActive)
+                    {
+                        float startYaw = cam != null ? cam.transform.eulerAngles.y : playerTr.eulerAngles.y;
+                        architectCam.Enter(playerTr.position, startYaw);
+                    }
+                    else if (!architectCam.IsOverheadActive)
+                    {
+                        architectCam.ToggleFpsPreview();
+                    }
+                    PlanValidationReport val = ModularPlanGraph.Validation;
+                    miningCtrl.LastFeedbackText = val.InvalidTerrainCellCount > 0
+                        ? $"İnşa Engeli: {GetValidationIssueTurkish(val.PrimaryIssueCode)} ({val.InvalidTerrainCellCount} hücre) — planı düz zemine taşı veya [ESC] ile çık."
+                        : $"İnşa Engeli: {GetValidationIssueTurkish(val.PrimaryIssueCode)} — planı düz zemine taşı veya [ESC] ile çık.";
+                    _uiRectsDirty = true;
+                    _lastValidationBannerHash = int.MinValue;
+                    Debug.Log($"[PLANNER-CONTRACT][TOGGLE] ConfirmBlocked issue={val.PrimaryIssueCode} invalidCells={val.InvalidTerrainCellCount}");
+                    return;
+                }
+
+                if (hasPlan && _nodes.Count == 0 && _cachedBridgeForUi != null)
                 {
                     ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
                 }
@@ -561,11 +587,23 @@ namespace Stratocraft.Character
                 }
                 else
                 {
-                    IsDrawingModeActive = !IsDrawingModeActive;
-                    _hasAnchor = false;
-                    _hasFpsPreviewVisual = false;
-                    _hasOpeningPreviewVisual = false;
-                    _hologramDirty = true;
+                    bool hasPlan = ModularPlanGraph.OccupiedCells.Count > 0 || ModularPlanGraph.WallBays.Count > 0;
+                    if (IsDrawingModeActive && hasPlan && !ModularPlanGraph.Validation.IsValidForConfirm)
+                    {
+                        PlanValidationReport val = ModularPlanGraph.Validation;
+                        miningCtrl.LastFeedbackText = val.InvalidTerrainCellCount > 0
+                            ? $"İnşa Engeli: {GetValidationIssueTurkish(val.PrimaryIssueCode)} ({val.InvalidTerrainCellCount} hücre) — planı düz zemine taşı veya [ESC] ile çık."
+                            : $"İnşa Engeli: {GetValidationIssueTurkish(val.PrimaryIssueCode)} — planı düz zemine taşı veya [ESC] ile çık.";
+                        Debug.Log($"[PLANNER-CONTRACT][TOGGLE] ConfirmBlocked issue={val.PrimaryIssueCode} invalidCells={val.InvalidTerrainCellCount}");
+                    }
+                    else
+                    {
+                        IsDrawingModeActive = !IsDrawingModeActive;
+                        _hasAnchor = false;
+                        _hasFpsPreviewVisual = false;
+                        _hasOpeningPreviewVisual = false;
+                        _hologramDirty = true;
+                    }
                 }
             }
 
@@ -633,7 +671,7 @@ namespace Stratocraft.Character
                         TryFindBestReadyDigPit(playerTr.position, cam != null ? cam.transform.forward : playerTr.forward, 4.5f, out _, out Vector3 pitPos, out _))
                     {
                         float pitDistM = Vector2.Distance(new Vector2(playerTr.position.x, playerTr.position.z), new Vector2(pitPos.x, pitPos.z));
-                        LastHudHint = $"TEMEL ÇUKURU ({pitDistM:F1}m yakında) — [Sol Tık] ile altın halkanın içini >= 0.45m kaz!";
+                        LastHudHint = GetCachedShovelPitHint(0, pitDistM);
                     }
                 }
                 else if (_nodes.Count > 0)
@@ -642,7 +680,7 @@ namespace Stratocraft.Character
                     if (!active.IsEmpty && active.Kind == InventoryItemKind.ToolShovel &&
                         TryFindNearestUnbuiltPost(playerTr.position, 4.5f, out _, out float distM))
                     {
-                        LastHudHint = $"PLANLI DİREK ÇUKURU ({distM:F1}m yakında) — [Sol Tık] ile altın halkanın içini kaz!";
+                        LastHudHint = GetCachedShovelPitHint(1, distM);
                     }
                 }
                 return;
@@ -2293,7 +2331,7 @@ namespace Stratocraft.Character
                 ? Event.current.mousePosition
                 : new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
 
-            float w = 455f;
+            float w = 480f;
             float h = 108f;
             float x = Screen.width - w - 16f;
             float y = 156f;
@@ -2385,6 +2423,31 @@ namespace Stratocraft.Character
                 ConsumedClickThisFrame = true;
                 ClearAllNodes(keepUndoHistory: false);
             }
+        }
+
+        private string GetCachedShovelPitHint(int mode, float distM)
+        {
+            int pitDistTenths = Mathf.Max(0, Mathf.RoundToInt(distM * 10f));
+            if (_cachedShovelHintMode != mode || _cachedShovelHintDistTenths != pitDistTenths)
+            {
+                _cachedShovelHintMode = mode;
+                _cachedShovelHintDistTenths = pitDistTenths;
+                int whole = pitDistTenths / 10;
+                int frac = pitDistTenths % 10;
+                _fpsHudSb.Clear();
+                if (mode == 0)
+                {
+                    _fpsHudSb.Append("TEMEL ÇUKURU (").Append(whole).Append('.').Append(frac)
+                        .Append("m yakında) — [Sol Tık] ile altın halkanın içini >= 0.45m kaz!");
+                }
+                else
+                {
+                    _fpsHudSb.Append("PLANLI DİREK ÇUKURU (").Append(whole).Append('.').Append(frac)
+                        .Append("m yakında) — [Sol Tık] ile altın halkanın içini kaz!");
+                }
+                _cachedShovelHintText = _fpsHudSb.ToString();
+            }
+            return _cachedShovelHintText;
         }
 
         private Vector3 ComputeSnappedEndPoint(
@@ -4250,7 +4313,7 @@ namespace Stratocraft.Character
                 for (int m = 0; m < _openingMarkers.Count; m++)
                 {
                     var om = _openingMarkers[m];
-                    Color32 col = om.IsWindow ? new Color32(45, 232, 255, 190) : new Color32(255, 206, 48, 205);
+                    Color32 col = om.IsWindow ? new Color32(45, 232, 255, 42) : new Color32(255, 206, 48, 42);
                     EmitOpeningFrameLines(om.BayBase, om.BayRot, om.BaySpan, om.IsWindow, col);
                 }
             }
@@ -4463,23 +4526,24 @@ namespace Stratocraft.Character
                 Quaternion lRot = ToUnity(lockedSpec.Rotation);
                 Vector3 lHe = ResolveSpecHalfExtents(in lockedSpec);
 
-                // Locked makro siluet: yalnizca silindir iskelet -> 1 DrawCall (0.08 buz-mavisi dolgu + 0.18 kontur)
+                // Locked makro siluet: yalnizca silindir iskelet -> 1 DrawCall (0.055 buz-mavisi dolgu + hafif kontur)
                 _cylBuckets[(int)HologramBucket.LockedGhost].Add(Matrix4x4.TRS(lPos, lRot, lHe * 2f));
-                EmitOctCylinderOutlineLines(lPos, lRot, lHe, new Color32(115, 208, 244, 46));
+                EmitOctCylinderOutlineLines(lPos, lRot, lHe, new Color32(115, 208, 244, 30));
             }
 
-            // Locked makro duvar silueti (yalnizca hafif 0.18 dis kontur, 0 ek solid DrawCall!)
+            // Locked makro duvar silueti (yalnizca ust/alt yatay kontur halkalari; direkler uzerinde dikey yigilma yok, 0 ek solid DrawCall!)
+            Color32 lockedWallCol = new Color32(115, 208, 244, 28);
             for (int i = 0; i < _macroVolumes.Count; i++)
             {
                 PlannerMacroVolume vol = _macroVolumes[i];
-                if (vol.Kind != PlanElementKind.WallLog) continue;
+                if (vol.Kind != PlanElementKind.WallLog || vol.IsCylinder) continue;
                 Vector3 pos = new Vector3(vol.Position.X, vol.Position.Y, vol.Position.Z);
                 Quaternion rot = new Quaternion(vol.Rotation.X, vol.Rotation.Y, vol.Rotation.Z, vol.Rotation.W);
                 Vector3 he = new Vector3(
                     Mathf.Max(0.02f, vol.HalfExtents.X),
                     Mathf.Max(0.02f, vol.HalfExtents.Y),
                     Mathf.Max(0.02f, vol.HalfExtents.Z));
-                EmitBoxOutlineLines(pos, rot, he, new Color32(115, 208, 244, 46));
+                EmitBoxHorizontalLoopsOnly(pos, rot, he, lockedWallCol);
             }
 
             // 2) ReadyList (ReadyToDig: cift altin zemin halkasi | ReadyToBuild: 0.28 zumrut / ToolMatch: 0.42+-0.08 altin nabiz!)
@@ -4843,6 +4907,33 @@ namespace Stratocraft.Character
             AddLineSegment(c010, c011, col);
         }
 
+        private void EmitBoxHorizontalLoopsOnly(Vector3 center, Quaternion rot, Vector3 he, Color32 col)
+        {
+            Vector3 ax = rot * new Vector3(he.x, 0f, 0f);
+            Vector3 ay = rot * new Vector3(0f, he.y, 0f);
+            Vector3 az = rot * new Vector3(0f, 0f, he.z);
+
+            Vector3 b0 = center - ax - ay - az;
+            Vector3 b1 = center + ax - ay - az;
+            Vector3 b2 = center + ax - ay + az;
+            Vector3 b3 = center - ax - ay + az;
+
+            AddLineSegment(b0, b1, col);
+            AddLineSegment(b1, b2, col);
+            AddLineSegment(b2, b3, col);
+            AddLineSegment(b3, b0, col);
+
+            Vector3 t0 = center - ax + ay - az;
+            Vector3 t1 = center + ax + ay - az;
+            Vector3 t2 = center + ax + ay + az;
+            Vector3 t3 = center - ax + ay + az;
+
+            AddLineSegment(t0, t1, col);
+            AddLineSegment(t1, t2, col);
+            AddLineSegment(t2, t3, col);
+            AddLineSegment(t3, t0, col);
+        }
+
         private void EmitOctCylinderOutlineLines(Vector3 center, Quaternion rot, Vector3 he, Color32 col)
         {
             const int sides = 8;
@@ -4949,7 +5040,7 @@ namespace Stratocraft.Character
 
         private static Color GetSolidColorForBucket(HologramBucket bucket, float goldPulseAlpha) => bucket switch
         {
-            HologramBucket.LockedGhost => new Color(0.32f, 0.78f, 0.96f, 0.08f),
+            HologramBucket.LockedGhost => new Color(0.32f, 0.78f, 0.96f, 0.055f),
             HologramBucket.ReadyEmerald => new Color(0.16f, 0.90f, 0.62f, 0.28f),
             HologramBucket.ToolMatchGold => new Color(1.00f, 0.84f, 0.18f, goldPulseAlpha),
             HologramBucket.InvalidRed => new Color(0.96f, 0.22f, 0.18f, 0.38f),
