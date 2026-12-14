@@ -1,10 +1,12 @@
-#if UNITY_5_3_OR_NEWER
 #nullable enable
 using System;
+using System.Runtime.CompilerServices;
+using Stratocraft.Core.Construction;
+using Stratocraft.Physics.RigidTimber;
+#if UNITY_5_3_OR_NEWER
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
 using Stratocraft.Physics.Diagnostics;
-using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
 using Stratocraft.WorldGen.Generators;
@@ -12,7 +14,54 @@ using Unity.Jobs;
 using UnityEngine;
 using SysVec3 = System.Numerics.Vector3;
 using SysQuat = System.Numerics.Quaternion;
+#endif
 
+namespace Stratocraft.Character
+{
+    public sealed partial class Stage1RigidTimberBridge
+    {
+        /// <summary>
+        /// Bir ahsap yapi parcasi yeni StaticAnchored durumuna yerlestirildiginde veya kilitlendiginde 0-GC tetiklenir.
+        /// Parametreler: (worldX, worldY, worldZ, blueprintKind).
+        /// </summary>
+        public event Action<float, float, float, BlueprintPieceKind>? WorldPieceAnchored;
+
+        /// <summary>
+        /// StaticAnchored durumundaki bir parca sokuldugunde, kesildiginde veya dinamik dusmeye gectiginde 0-GC tetiklenir.
+        /// Parametreler: (worldX, worldY, worldZ, blueprintKind).
+        /// </summary>
+        public event Action<float, float, float, BlueprintPieceKind>? WorldPieceDemolished;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static BlueprintPieceKind MapRigidKindToBlueprintKind(RigidTimberPieceKind kind) => kind switch
+        {
+            RigidTimberPieceKind.Post => BlueprintPieceKind.Post,
+            RigidTimberPieceKind.Log => BlueprintPieceKind.WallLog,
+            RigidTimberPieceKind.Beam => BlueprintPieceKind.FloorBeam,
+            RigidTimberPieceKind.Plank => BlueprintPieceKind.FloorDeck,
+            RigidTimberPieceKind.Rafter => BlueprintPieceKind.RoofSlope,
+            RigidTimberPieceKind.RoofSheathing => BlueprintPieceKind.RoofSlope,
+            RigidTimberPieceKind.TieBeam => BlueprintPieceKind.RidgeOrTieBeam,
+            RigidTimberPieceKind.RidgeBeam => BlueprintPieceKind.RidgeOrTieBeam,
+            RigidTimberPieceKind.Brace => BlueprintPieceKind.FloorBeam,
+            _ => BlueprintPieceKind.WallLog
+        };
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void RaiseWorldPieceAnchored(float worldX, float worldY, float worldZ, RigidTimberPieceKind rigidKind)
+        {
+            WorldPieceAnchored?.Invoke(worldX, worldY, worldZ, MapRigidKindToBlueprintKind(rigidKind));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void RaiseWorldPieceDemolished(float worldX, float worldY, float worldZ, RigidTimberPieceKind rigidKind)
+        {
+            WorldPieceDemolished?.Invoke(worldX, worldY, worldZ, MapRigidKindToBlueprintKind(rigidKind));
+        }
+    }
+}
+
+#if UNITY_5_3_OR_NEWER
 namespace Stratocraft.Character
 {
     /// <summary>
@@ -240,6 +289,7 @@ namespace Stratocraft.Character
         private byte[] _pieceMaterialIds = new byte[128];
         private float[] _prevVerticalVel = new float[128];
         private byte[] _pieceRemoved = new byte[128];
+        private byte[] _pieceAnchoredNotified = new byte[128];
         private byte[] _gablePieceRole = new byte[128]; // 1=BevelLog, 2=BoardAndBatten, 3=WattleGable, 4=Bargeboard, 5=HipRoofTri
         private byte[] _gableWattleState = new byte[128]; // 0=Yok, 1=Ham Orgu, 2=Kil/Kirec Sivali
         private byte[] _wallPlasterStage = new byte[128]; // 0=Ciplak, 1=Yosun, 2=IslakSamanKil, 3=KurumusSiva, 4=KirecBadana
@@ -492,6 +542,7 @@ namespace Stratocraft.Character
             _hasDynamicPieces = false;
             _activeDynamicPieceIndices.Clear();
             Array.Fill(_activeDynamicSlotOfPiece, -1);
+            Array.Clear(_pieceAnchoredNotified, 0, _pieceAnchoredNotified.Length);
             _freePieceSlots.Clear();
             _unloadedPieceIdsScratch.Clear();
             _unloadIslandIdsScratch.Clear();
@@ -568,6 +619,7 @@ namespace Stratocraft.Character
             Array.Resize(ref _pieceMaterialIds, newCap);
             Array.Resize(ref _prevVerticalVel, newCap);
             Array.Resize(ref _pieceRemoved, newCap);
+            Array.Resize(ref _pieceAnchoredNotified, newCap);
             Array.Resize(ref _gablePieceRole, newCap);
             Array.Resize(ref _gableWattleState, newCap);
             Array.Resize(ref _wallPlasterStage, newCap);
@@ -844,6 +896,7 @@ namespace Stratocraft.Character
             // uzerine ev insa etmeden once [E] veya Tas/Toprak ile gomulup sikistirilmalidir!
             _pieces[idx].Flags |= 2;
             ApplyTemporaryOpenHoleProfile(idx, eval.HoleDepthMeters);
+            SyncPieceAnchoredNotification(idx);
 
             float actualHoleD = _soilProfiles[idx].EmbedDepthM;
             float tempRimResistNm = _soilProfiles[idx].LastEffectiveResistMomentNm;
@@ -1126,6 +1179,15 @@ namespace Stratocraft.Character
             locked.LastEffectiveResistMomentNm = minDirResistNm;
             _soilProfiles[bestIdx] = locked;
             MarkIslandDirty(_pieces[bestIdx].IslandId);
+            if (_pieceAnchoredNotified[bestIdx] == 0)
+            {
+                SyncPieceAnchoredNotification(bestIdx);
+            }
+            else
+            {
+                SysVec3 wedgedPos = _pieces[bestIdx].Position;
+                RaiseWorldPieceAnchored(wedgedPos.X, wedgedPos.Y, wedgedPos.Z, _pieces[bestIdx].Kind);
+            }
 
             string capacityGrade = minDirResistNm >= 25000f
                 ? "✅ 2-3 Katlı Ağır Ev Taşır"
@@ -2236,7 +2298,8 @@ namespace Stratocraft.Character
             float realLen = Mathf.Clamp(lengthM, 1.5f, 16.0f);
             float realDiam = Mathf.Clamp(diameterM, 0.36f, 0.62f);
             Quaternion qHoriz = Quaternion.Euler(0f, yawDeg, 0f) * Quaternion.Euler(0f, 0f, 90f);
-            AddCylinderPieceInternal(RigidTimberPieceKind.Log, species, realLen, realDiam, ToSysVec3(targetPos), ToSysQuat(qHoriz), _nextIslandId++, MaterialIdCatalog.ChinkedLogBlock, sharedVoxelMat);
+            int fallbackIdx = AddCylinderPieceInternal(RigidTimberPieceKind.Log, species, realLen, realDiam, ToSysVec3(targetPos), ToSysQuat(qHoriz), _nextIslandId++, MaterialIdCatalog.ChinkedLogBlock, sharedVoxelMat);
+            SyncPieceAnchoredNotification(fallbackIdx);
             feedback = $"🪵 Kütük ({realLen:F1}m) bırakıldı.";
             return true;
         }
@@ -2465,7 +2528,7 @@ namespace Stratocraft.Character
             out string statusHint,
             bool isThatchRoof = false,
             float manualTiltDeg = 0f,
-            float availablePlankLengthM = 2.20f,
+            float availablePlankLengthM = CanonicalCarpentrySpec.CanonicalPlankLengthM,
             Vector3 rayOrigin = default,
             Vector3 rayDir = default,
             int directHitPieceIdx = -1,
@@ -2516,11 +2579,11 @@ namespace Stratocraft.Character
                     manualPinCount);
             }
 
-            float boardWidth = isThatchRoof ? 0.65f : 0.24f;
-            float boardThick = isThatchRoof ? 0.09f : 0.045f;
+            float boardWidth = isThatchRoof ? 0.65f : CanonicalCarpentrySpec.PlankWidthM;
+            float boardThick = isThatchRoof ? 0.09f : CanonicalCarpentrySpec.PlankThicknessM;
             float boardLen = isThatchRoof
                 ? 1.75f
-                : Mathf.Clamp(availablePlankLengthM > 0.10f ? availablePlankLengthM : 2.20f, 0.90f, 3.60f);
+                : Mathf.Clamp(availablePlankLengthM > 0.10f ? availablePlankLengthM : CanonicalCarpentrySpec.CanonicalPlankLengthM, 0.90f, 3.60f);
 
             previewPos = targetPos;
             previewRot = Quaternion.Euler(0f, manualYawDeg, 0f);
@@ -3856,13 +3919,13 @@ namespace Stratocraft.Character
                 }
                 for (int layer = 0; layer < 2; layer++)
                 {
-                    float py = 0.08f + (layer + 0.5f) * 0.045f;
+                    float py = 0.08f + (layer + 0.5f) * CanonicalCarpentrySpec.PlankThicknessM;
                     for (int col = -1; col <= 1; col++)
                     {
                         int stPlank = AddBoxPieceInternal(
                             RigidTimberPieceKind.Plank,
                             TimberWoodSpecies.Pine,
-                            new Vector3(0.24f, 0.045f, 2.20f),
+                            new Vector3(CanonicalCarpentrySpec.PlankWidthM, CanonicalCarpentrySpec.PlankThicknessM, CanonicalCarpentrySpec.CanonicalPlankLengthM),
                             ToSysVec3(ToStackWorld(new Vector3(stackCenterX + col * 0.26f, py, stackCenterZ))),
                             qYaw,
                             islandId: 0,
@@ -3894,10 +3957,10 @@ namespace Stratocraft.Character
             const float postDiam = 0.54f;
             const float wallDiam = 0.46f;
             const float beamDiam = 0.36f;
-            const float canonicalPlankW = 0.24f;
-            const float canonicalPlankThick = 0.045f;
-            const float canonicalPlankLen = 2.20f;
-            const float plankPitch = 0.242f;
+            const float canonicalPlankW = CanonicalCarpentrySpec.PlankWidthM;
+            const float canonicalPlankThick = CanonicalCarpentrySpec.PlankThicknessM;
+            const float canonicalPlankLen = CanonicalCarpentrySpec.CanonicalPlankLengthM;
+            const float plankPitch = CanonicalCarpentrySpec.FloorRowPitchM;
 
             void EnsureExcavatedCobblestonePit(Vector3 wp)
             {
@@ -4203,7 +4266,7 @@ namespace Stratocraft.Character
                 AddBondInternalWithRole(bMidBeam, stairTrimmerJoist, TimberJoineryKind.Pegged, 0.26f, ToSysVec3(ToWorld(new Vector3(1.10f, secondFloorBeamY, halfZ))), SysVec3.UnitY, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
 
                 float eaveY = storyH * 2f;
-                const float rafDiam = 0.22f;
+                const float rafDiam = CanonicalCarpentrySpec.RafterDiameterM;
                 frontEaveBeam = AddCylinderPieceInternal(RigidTimberPieceKind.Beam, TimberWoodSpecies.Oak, spanX + 0.50f, beamDiam, ToSysVec3(ToWorld(new Vector3(0f, eaveY, -halfZ))), qAxisX, islandId, MaterialIdCatalog.TreatedTimberBeam, sharedVoxelMat);
                 backEaveBeam = AddCylinderPieceInternal(RigidTimberPieceKind.Beam, TimberWoodSpecies.Oak, spanX + 0.50f, beamDiam, ToSysVec3(ToWorld(new Vector3(0f, eaveY, halfZ))), qAxisX, islandId, MaterialIdCatalog.TreatedTimberBeam, sharedVoxelMat);
                 AddBondInternalWithRole(postIdx[0], frontEaveBeam, TimberJoineryKind.SaddleNotch, beamDiam, ToSysVec3(ToWorld(new Vector3(-halfX, eaveY, -halfZ))), SysVec3.UnitY, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
@@ -4350,25 +4413,38 @@ namespace Stratocraft.Character
                 const int deckRows = 19;
                 float startRowZ = -((deckRows - 1) * 0.5f) * plankPitch;
 
+                CanonicalCarpentrySpec.ComputeClampedBayPlankInterval(
+                    -3.219f, -1.013f, isFirstBay: false, isLastBay: false, outerOverhangM: 0f,
+                    seamGapM: CanonicalCarpentrySpec.FloorBaySeamGapM,
+                    out float fBay0Cx, out float fBay0Len, out _, out _);
+                CanonicalCarpentrySpec.ComputeClampedBayPlankInterval(
+                    -1.013f, 1.193f, isFirstBay: false, isLastBay: false, outerOverhangM: 0f,
+                    seamGapM: CanonicalCarpentrySpec.FloorBaySeamGapM,
+                    out float fBay1Cx, out float fBay1Len, out _, out _);
+                CanonicalCarpentrySpec.ComputeClampedBayPlankInterval(
+                    1.193f, 3.219f, isFirstBay: false, isLastBay: false, outerOverhangM: 0f,
+                    seamGapM: CanonicalCarpentrySpec.FloorBaySeamGapM,
+                    out float fBay2Cx, out float fBay2Len, out _, out _);
+
                 for (int r = 0; r < deckRows; r++)
                 {
                     float lz = startRowZ + r * plankPitch;
 
-                    SpawnNailedHorizontalFloorPlank(-2.12f, f1CenterY, lz, canonicalPlankLen, sillJoists[0], -3.14f, sillJoists[1], -1.60f);
-                    SpawnNailedHorizontalFloorPlank( 0.09f, f1CenterY, lz, canonicalPlankLen, sillJoists[2],  0.00f, sillAux,        1.10f);
-                    SpawnNailedHorizontalFloorPlank( 2.21f, f1CenterY, lz, 2.02f,             sillJoists[3],  1.60f, sillJoists[4],  3.14f);
+                    SpawnNailedHorizontalFloorPlank(fBay0Cx, f1CenterY, lz, fBay0Len, sillJoists[0], -3.14f, sillJoists[1], -1.60f);
+                    SpawnNailedHorizontalFloorPlank(fBay1Cx, f1CenterY, lz, fBay1Len, sillJoists[2],  0.00f, sillAux,        1.10f);
+                    SpawnNailedHorizontalFloorPlank(fBay2Cx, f1CenterY, lz, fBay2Len, sillJoists[3],  1.60f, sillJoists[4],  3.14f);
 
-                    bool inChimneyZ = lz >= 0.98f && lz <= 1.98f;
+                    bool inChimneyZ = lz >= 0.99f && lz <= 1.98f;
                     if (!inChimneyZ)
                     {
-                        SpawnNailedHorizontalFloorPlank(-2.12f, f2CenterY, lz, canonicalPlankLen, floorJoists[0], -3.14f, floorJoists[1], -1.60f);
+                        SpawnNailedHorizontalFloorPlank(fBay0Cx, f2CenterY, lz, fBay0Len, floorJoists[0], -3.14f, floorJoists[1], -1.60f);
                     }
 
-                    SpawnNailedHorizontalFloorPlank(0.09f, f2CenterY, lz, canonicalPlankLen, floorJoists[2], 0.00f, stairTrimmerJoist, 1.10f);
+                    SpawnNailedHorizontalFloorPlank(fBay1Cx, f2CenterY, lz, fBay1Len, floorJoists[2], 0.00f, stairTrimmerJoist, 1.10f);
 
                     if (lz >= 1.30f)
                     {
-                        SpawnNailedHorizontalFloorPlank(2.21f, f2CenterY, lz, 2.02f, floorJoists[3], 1.60f, floorJoists[4], 3.14f);
+                        SpawnNailedHorizontalFloorPlank(fBay2Cx, f2CenterY, lz, fBay2Len, floorJoists[3], 1.60f, floorJoists[4], 3.14f);
                     }
                 }
 
@@ -4435,7 +4511,7 @@ namespace Stratocraft.Character
             if (stage >= 7 && frontEaveBeam >= 0 && backEaveBeam >= 0 && ridgeBeam >= 0)
             {
                 float eaveY = storyH * 2f;
-                const float rafDiam = 0.22f;
+                const float rafDiam = CanonicalCarpentrySpec.RafterDiameterM;
                 float seatOffset = beamDiam * 0.46f + rafDiam * 0.46f;
 
                 Vector3 fEaveBase = new Vector3(0f, eaveY + seatOffset, -halfZ);
@@ -4457,8 +4533,8 @@ namespace Stratocraft.Character
                 SysVec3 sysFrontNormal = ToSysVec3(rotY * fNormalLocal);
                 SysVec3 sysBackNormal = ToSysVec3(rotY * bNormalLocal);
 
-                const float minSlopeRowGapM = 0.006f;
-                float slopeRowPitch = canonicalPlankW + minSlopeRowGapM;
+                const float minSlopeRowGapM = CanonicalCarpentrySpec.RoofRowSeamGapM;
+                const float slopeRowPitch = CanonicalCarpentrySpec.RoofRowPitchM;
                 Vector3 fStartBase = fEaveBase - fDirLocal * 0.32f;
                 Vector3 bStartBase = bEaveBase - bDirLocal * 0.32f;
                 float slopeSpan = Vector3.Distance(fStartBase, fRidgeBase);
@@ -4535,10 +4611,17 @@ namespace Stratocraft.Character
                         {
                             float segLen = x1 - x0;
                             if (segLen < 0.14f) return;
-                            float boardLen = Mathf.Max(0.10f, segLen - 0.008f);
-                            float cx = (x0 + x1) * 0.5f;
-                            float curSegMinX = cx - boardLen * 0.5f;
-                            float curSegMaxX = cx + boardLen * 0.5f;
+                            CanonicalCarpentrySpec.ComputeClampedBayPlankInterval(
+                                x0,
+                                x1,
+                                isFirstBay: false,
+                                isLastBay: false,
+                                outerOverhangM: 0f,
+                                seamGapM: CanonicalCarpentrySpec.RoofBaySeamGapM,
+                                out float cx,
+                                out float boardLen,
+                                out float curSegMinX,
+                                out float curSegMaxX);
                             if (hasPrevBaySeg)
                             {
                                 float bayGapM = curSegMinX - prevSegMaxX;
@@ -4611,12 +4694,22 @@ namespace Stratocraft.Character
                 {
                     float x0 = bayStartXs[b];
                     float x1 = bayEndXs[b];
-                    float capLen = x1 - x0;
-                    Vector3 capCenterW = ToWorld(new Vector3((x0 + x1) * 0.5f, ridgeCapY, 0f));
+                    CanonicalCarpentrySpec.ComputeClampedBayPlankInterval(
+                        x0,
+                        x1,
+                        isFirstBay: false,
+                        isLastBay: false,
+                        outerOverhangM: 0f,
+                        seamGapM: CanonicalCarpentrySpec.RidgeCapSeamGapM,
+                        out float capCx,
+                        out float clampedCapLen,
+                        out _,
+                        out _);
+                    Vector3 capCenterW = ToWorld(new Vector3(capCx, ridgeCapY, 0f));
                     int capIdx = AddBoxPieceInternal(
                         RigidTimberPieceKind.RoofSheathing,
                         TimberWoodSpecies.Pine,
-                        new Vector3(0.32f, ridgeCapThick, capLen - 0.012f),
+                        new Vector3(CanonicalCarpentrySpec.RidgeCapWidthM, ridgeCapThick, clampedCapLen),
                         ToSysVec3(capCenterW),
                         sysQRidgeCap,
                         islandId,
@@ -4743,7 +4836,7 @@ namespace Stratocraft.Character
                 const float boardFaceZ = partZ - 0.095f;
                 for (int row = 0; row < 8; row++)
                 {
-                    float by = studBaseY + 0.14f + row * 0.245f;
+                    float by = studBaseY + 0.14f + row * CanonicalCarpentrySpec.FloorRowPitchM;
                     Vector3 bPosW = ToWorld(new Vector3(-1.77f, by, boardFaceZ));
                     int wb = AddBoxPieceInternal(
                         RigidTimberPieceKind.Plank,
@@ -6131,6 +6224,8 @@ namespace Stratocraft.Character
                 MarkStructureDirty();
                 RigidTimberPhysicsTraceRecorder.Shared.FlushToJsonl(System.IO.Path.Combine(Application.dataPath, "..", "Logs"));
             }
+
+            SyncAllPieceAnchoredNotifications();
         }
 
         private int AddCylinderPieceInternal(
@@ -6162,6 +6257,7 @@ namespace Stratocraft.Character
             _pieceSettleAccumSec[idx] = 0f;
             _pieceDynamicAgeSec[idx] = 0f;
             _pieceRemoved[idx] = 0;
+            _pieceAnchoredNotified[idx] = 0;
             _pieceSettlementFlags[idx] = 0;
             _activeDynamicSlotOfPiece[idx] = -1;
             _gablePieceRole[idx] = 0;
@@ -6211,6 +6307,7 @@ namespace Stratocraft.Character
             _pieceSettleAccumSec[idx] = 0f;
             _pieceDynamicAgeSec[idx] = 0f;
             _pieceRemoved[idx] = 0;
+            _pieceAnchoredNotified[idx] = 0;
             _pieceSettlementFlags[idx] = 0;
             _activeDynamicSlotOfPiece[idx] = -1;
             _gablePieceRole[idx] = 0;
@@ -6914,6 +7011,7 @@ namespace Stratocraft.Character
             _pieceSettleAccumSec[idx] = 0f;
             _pieceDynamicAgeSec[idx] = 0f;
             _pieceRemoved[idx] = 0;
+            _pieceAnchoredNotified[idx] = 0;
             _pieceSettlementFlags[idx] = 0;
             _activeDynamicSlotOfPiece[idx] = -1;
             _gablePieceRole[idx] = gableRole;
@@ -9427,6 +9525,11 @@ namespace Stratocraft.Character
         {
             if ((uint)idx >= (uint)_pieceCount) return;
             bool wasLive = _pieceRemoved[idx] == 0;
+            bool wasNotifiedAnchored = _pieceAnchoredNotified[idx] != 0;
+            bool wasPlayerModifiedSettlementAnchored = (_pieceSettlementFlags[idx] & 2) != 0 && _pieces[idx].State == RigidTimberState.StaticAnchored;
+            SysVec3 prevPos = _pieces[idx].Position;
+            RigidTimberPieceKind prevKind = _pieces[idx].Kind;
+            _pieceAnchoredNotified[idx] = 0;
             SpatialIndex.RemovePiece(idx);
             UnregisterActiveDynamicPiece(idx);
             _pieceIdToIdx.Remove(_pieces[idx].PieceId);
@@ -9461,6 +9564,54 @@ namespace Stratocraft.Character
             {
                 if (_livePieceCount > 0) _livePieceCount--;
                 _freePieceSlots.Push(idx);
+                if (wasNotifiedAnchored || wasPlayerModifiedSettlementAnchored)
+                {
+                    RaiseWorldPieceDemolished(prevPos.X, prevPos.Y, prevPos.Z, prevKind);
+                }
+            }
+        }
+
+        private void SyncPieceAnchoredNotification(int idx)
+        {
+            if ((uint)idx >= (uint)_pieceCount) return;
+            if (_pieceRemoved[idx] != 0)
+            {
+                if (_pieceAnchoredNotified[idx] != 0)
+                {
+                    _pieceAnchoredNotified[idx] = 0;
+                    SysVec3 p = _pieces[idx].Position;
+                    RaiseWorldPieceDemolished(p.X, p.Y, p.Z, _pieces[idx].Kind);
+                }
+                return;
+            }
+
+            bool isUntouchedSettlement = (_pieceSettlementFlags[idx] & 1) != 0 && (_pieceSettlementFlags[idx] & 2) == 0;
+            bool isAnchored = _pieces[idx].State == RigidTimberState.StaticAnchored;
+            if (isAnchored && _pieceAnchoredNotified[idx] == 0)
+            {
+                if (!isUntouchedSettlement)
+                {
+                    _pieceAnchoredNotified[idx] = 1;
+                    SysVec3 p = _pieces[idx].Position;
+                    RaiseWorldPieceAnchored(p.X, p.Y, p.Z, _pieces[idx].Kind);
+                }
+            }
+            else if (!isAnchored && _pieceAnchoredNotified[idx] != 0)
+            {
+                _pieceAnchoredNotified[idx] = 0;
+                SysVec3 p = _pieces[idx].Position;
+                RaiseWorldPieceDemolished(p.X, p.Y, p.Z, _pieces[idx].Kind);
+            }
+        }
+
+        private void SyncAllPieceAnchoredNotifications()
+        {
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0) continue;
+                bool isUntouchedSettlement = (_pieceSettlementFlags[i] & 1) != 0 && (_pieceSettlementFlags[i] & 2) == 0;
+                if (isUntouchedSettlement && _pieceAnchoredNotified[i] == 0) continue;
+                SyncPieceAnchoredNotification(i);
             }
         }
 
@@ -11008,6 +11159,7 @@ namespace Stratocraft.Character
                 {
                     RegisterActiveDynamicPiece(i);
                 }
+                _pieceAnchoredNotified[i] = (byte)(p.State == RigidTimberState.StaticAnchored ? 1 : 0);
 
                 byte hasCustomMesh = br.ReadByte();
                 if (hasCustomMesh != 0)
