@@ -514,6 +514,17 @@ namespace Stratocraft.Core.Construction
             StoryCount = storyCount < 1 ? 1 : (storyCount > MaxStories ? MaxStories : storyCount);
         }
 
+        public bool TrySetRoofStyle(RoofStylePreset style)
+        {
+            if (RoofStyle == style) return false;
+            RoofStyle = style;
+            if (OccupiedCells.Count > 0 || WallBays.Count > 0)
+            {
+                PushUndoSnapshot();
+            }
+            return true;
+        }
+
         public void Clear()
         {
             Array.Clear(_cells, 0, TotalCells);

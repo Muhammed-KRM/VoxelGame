@@ -1239,40 +1239,52 @@ namespace Stratocraft.Physics.RigidTimber
             return false;
         }
 
+        private static int NextPowerOfTwo(int value, int minCap)
+        {
+            int cap = minCap;
+            while (cap < value && cap < (1 << 30))
+            {
+                cap <<= 1;
+            }
+            return cap < value ? value : cap;
+        }
+
         private static void EnsureScratchBuffers(int n, int bondCount)
         {
-            if (_tlsQueue == null || _tlsQueue.Length < n) _tlsQueue = new int[Math.Max(n, 256)];
-            if (_tlsVisited == null || _tlsVisited.Length < n) _tlsVisited = new byte[Math.Max(n, 256)];
-            if (_tlsAccumLoadKg == null || _tlsAccumLoadKg.Length < n) _tlsAccumLoadKg = new double[Math.Max(n, 256)];
-            if (_tlsAccumLateralN == null || _tlsAccumLateralN.Length < n) _tlsAccumLateralN = new Vector3[Math.Max(n, 256)];
-            if (_tlsIslandPieces == null || _tlsIslandPieces.Length < n) _tlsIslandPieces = new int[Math.Max(n, 256)];
-            if (_tlsAdjHead == null || _tlsAdjHead.Length < n) _tlsAdjHead = new int[Math.Max(n, 256)];
+            int nodeCap = NextPowerOfTwo(n, 1024);
+            if (_tlsQueue == null || _tlsQueue.Length < n) _tlsQueue = new int[nodeCap];
+            if (_tlsVisited == null || _tlsVisited.Length < n) _tlsVisited = new byte[nodeCap];
+            if (_tlsAccumLoadKg == null || _tlsAccumLoadKg.Length < n) _tlsAccumLoadKg = new double[nodeCap];
+            if (_tlsAccumLateralN == null || _tlsAccumLateralN.Length < n) _tlsAccumLateralN = new Vector3[nodeCap];
+            if (_tlsIslandPieces == null || _tlsIslandPieces.Length < n) _tlsIslandPieces = new int[nodeCap];
+            if (_tlsAdjHead == null || _tlsAdjHead.Length < n) _tlsAdjHead = new int[nodeCap];
 
-            int reqHashCap = Math.Max(64, n * 2);
+            int reqHashCap = Math.Max(1024, n * 2);
             if (_tlsHashKeys == null || _tlsHashKeys.Length < reqHashCap)
             {
-                int cap = _tlsHashKeys != null ? Math.Max(64, _tlsHashKeys.Length) : 1024;
-                while (cap < reqHashCap) cap <<= 1;
+                int cap = NextPowerOfTwo(reqHashCap, 2048);
                 _tlsHashKeys = new uint[cap];
                 _tlsHashVals = new int[cap];
                 _tlsHashStamps = new int[cap];
                 _tlsHashGen = 0;
             }
 
-            int reqBonds = Math.Max(256, bondCount);
+            int reqBonds = Math.Max(1024, bondCount);
             if (_tlsIslandBondIdx == null || _tlsIslandBondIdx.Length < reqBonds)
             {
-                _tlsIslandBondIdx = new int[reqBonds];
-                _tlsIslandBondIdxA = new int[reqBonds];
-                _tlsIslandBondIdxB = new int[reqBonds];
+                int bondCap = NextPowerOfTwo(reqBonds, 1024);
+                _tlsIslandBondIdx = new int[bondCap];
+                _tlsIslandBondIdxA = new int[bondCap];
+                _tlsIslandBondIdxB = new int[bondCap];
             }
 
             int reqEdges = reqBonds * 2;
             if (_tlsAdjNext == null || _tlsAdjNext.Length < reqEdges)
             {
-                _tlsAdjNext = new int[reqEdges];
-                _tlsAdjTo = new int[reqEdges];
-                _tlsAdjBondIdx = new int[reqEdges];
+                int edgeCap = NextPowerOfTwo(reqEdges, 2048);
+                _tlsAdjNext = new int[edgeCap];
+                _tlsAdjTo = new int[edgeCap];
+                _tlsAdjBondIdx = new int[edgeCap];
             }
         }
     }

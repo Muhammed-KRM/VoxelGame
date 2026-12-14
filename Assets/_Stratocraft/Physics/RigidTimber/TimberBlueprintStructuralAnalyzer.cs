@@ -1103,12 +1103,25 @@ namespace Stratocraft.Physics.RigidTimber
             return _tlsPairGen;
         }
 
+        private static int NextPowerOfTwo(int value, int minCap)
+        {
+            int cap = minCap;
+            while (cap < value && cap < (1 << 30))
+            {
+                cap <<= 1;
+            }
+            return cap < value ? value : cap;
+        }
+
         private static void EnsureNodeBuffers(int n)
         {
-            int cap = Math.Max(256, n);
+            int cap = NextPowerOfTwo(n, 1024);
             if (_tlsSimPieces == null || _tlsSimPieces.Length < n)
             {
-                int newCap = _tlsSimPieces == null ? cap : Math.Max(cap, _tlsSimPieces.Length * 2);
+                int doubled = _tlsSimPieces != null && _tlsSimPieces.Length <= (1 << 29)
+                    ? _tlsSimPieces.Length * 2
+                    : cap;
+                int newCap = _tlsSimPieces == null ? cap : NextPowerOfTwo(Math.Max(cap, doubled), 1024);
                 _tlsSimPieces = new RigidStructurePiece[newCap];
                 _tlsSoilList = new SoilEmbedProfile[newCap];
                 _tlsHopDist = new int[newCap];
@@ -1129,11 +1142,11 @@ namespace Stratocraft.Physics.RigidTimber
             }
             if (_tlsBonds == null)
             {
-                _tlsBonds = new CornerBond4Interface[Math.Max(1024, n * 8)];
+                _tlsBonds = new CornerBond4Interface[NextPowerOfTwo(n * 8, 2048)];
             }
             if (_tlsAdjTo == null)
             {
-                int edgeCap = Math.Max(2048, n * 16);
+                int edgeCap = NextPowerOfTwo(n * 16, 4096);
                 _tlsAdjTo = new int[edgeCap];
                 _tlsAdjNext = new int[edgeCap];
                 _tlsAdjLoadBearing = new byte[edgeCap];
@@ -1144,7 +1157,10 @@ namespace Stratocraft.Physics.RigidTimber
         {
             if (_tlsBonds == null || _tlsBonds.Length < needed)
             {
-                int newCap = _tlsBonds == null ? Math.Max(1024, needed) : Math.Max(needed, _tlsBonds.Length * 2);
+                int doubled = _tlsBonds != null && _tlsBonds.Length <= (1 << 29)
+                    ? _tlsBonds.Length * 2
+                    : needed;
+                int newCap = NextPowerOfTwo(Math.Max(needed, doubled), 2048);
                 Array.Resize(ref _tlsBonds, newCap);
             }
         }
@@ -1153,7 +1169,10 @@ namespace Stratocraft.Physics.RigidTimber
         {
             if (_tlsAdjTo == null || _tlsAdjTo.Length < needed)
             {
-                int newCap = _tlsAdjTo == null ? Math.Max(2048, needed) : Math.Max(needed, _tlsAdjTo.Length * 2);
+                int doubled = _tlsAdjTo != null && _tlsAdjTo.Length <= (1 << 29)
+                    ? _tlsAdjTo.Length * 2
+                    : needed;
+                int newCap = NextPowerOfTwo(Math.Max(needed, doubled), 4096);
                 Array.Resize(ref _tlsAdjTo, newCap);
                 Array.Resize(ref _tlsAdjNext, newCap);
                 Array.Resize(ref _tlsAdjLoadBearing, newCap);
