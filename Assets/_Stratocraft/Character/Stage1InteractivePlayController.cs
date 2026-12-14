@@ -4036,7 +4036,7 @@ namespace Stratocraft.Character
 
             // [N] 3B Mimari Ev Plani: [N] gecisini ve Mimar Kamerasini Step() ONCESINDE isle (0. kare FPS WallLine sizintisini onler!)
             bool plannerInputBlocked = menuOpen || _unifiedRadialWheel.IsBlockingWorldInput;
-            if (!plannerInputBlocked && !_miningCtrl.IsCrystalActive && Input.GetKeyDown(KeyCode.N))
+            if (!plannerInputBlocked && !_miningCtrl.IsCrystalActive && StratocraftDualInput.ConsumeKeyDown(KeyCode.N))
             {
                 _blueprintPlannerCtrl.ToggleIsometricPlannerMode(transform, PlayerCamera, _miningCtrl, _architectSiteCamera);
             }
@@ -5635,6 +5635,11 @@ namespace Stratocraft.Character
             // PT-03 & PT-04: Tekil [ESC] oncelik merdiveni (Acik modal pencereler ve aktif insa modu once kapanir; ESC menusune sizmaz!)
             if (Input.GetKeyDown(KeyCode.Escape))
             {
+                if (_blueprintPlannerCtrl.IsDrawingModeActive && !_escapeMenuCtrl.IsMenuOpen)
+                {
+                    // [ESC] kademeli planlayici iptali Step() icinde ConsumeKeyDown(KeyCode.Escape) ile islenir; Pause menusu acilmasin!
+                    return;
+                }
                 if (_modStudioCtrl.IsOpen)
                 {
                     _modStudioCtrl.SetOpen(false);
@@ -9465,6 +9470,31 @@ namespace Stratocraft.Character
                 return true;
             }
 
+            int targetPostIdx = aimedPostIdx;
+            if (targetPostIdx < 0)
+            {
+                RigidStructurePiece[] piecesBuf = _rigidTimberBridge.RawPiecesBuffer;
+                byte[] removedBuf = _rigidTimberBridge.RawPieceRemovedFlags;
+                int pieceCount = _rigidTimberBridge.ActivePieceCount;
+                float bestPostDistSq = 4.2f * 4.2f;
+                for (int i = 0; i < pieceCount; i++)
+                {
+                    if (removedBuf[i] != 0 || piecesBuf[i].Kind != RigidTimberPieceKind.Post) continue;
+                    SysVec3 up = SysVec3.Transform(SysVec3.UnitY, piecesBuf[i].Rotation);
+                    if (up.Y < 0.85f) continue;
+                    if ((piecesBuf[i].Flags & 2) == 0 && piecesBuf[i].State == RigidTimberState.StaticAnchored) continue;
+
+                    float dx = piecesBuf[i].Position.X - transform.position.x;
+                    float dz = piecesBuf[i].Position.Z - transform.position.z;
+                    float dSq = dx * dx + dz * dz;
+                    if (dSq <= bestPostDistSq)
+                    {
+                        bestPostDistSq = dSq;
+                        targetPostIdx = i;
+                    }
+                }
+            }
+
             if (!_rigidTimberBridge.TryWedgeOrTampNearestHolePost(
                     transform.position,
                     isStoneWedge: useStoneWedge,
@@ -9474,6 +9504,47 @@ namespace Stratocraft.Character
                     preferredPostIdx: aimedPostIdx))
             {
                 return false;
+            }
+
+            if (_blueprintPlannerCtrl.DependencyDag.NodeCount > 0)
+            {
+                RigidStructurePiece[] piecesBuf = _rigidTimberBridge.RawPiecesBuffer;
+                byte[] removedBuf = _rigidTimberBridge.RawPieceRemovedFlags;
+                int pieceCount = _rigidTimberBridge.ActivePieceCount;
+                int lockedIdx = -1;
+                if ((uint)targetPostIdx < (uint)pieceCount &&
+                    removedBuf[targetPostIdx] == 0 &&
+                    piecesBuf[targetPostIdx].Kind == RigidTimberPieceKind.Post &&
+                    piecesBuf[targetPostIdx].State == RigidTimberState.StaticAnchored)
+                {
+                    lockedIdx = targetPostIdx;
+                }
+                else
+                {
+                    float bestAnchoredDistSq = 5.2f * 5.2f;
+                    for (int i = 0; i < pieceCount; i++)
+                    {
+                        if (removedBuf[i] != 0 ||
+                            piecesBuf[i].Kind != RigidTimberPieceKind.Post ||
+                            piecesBuf[i].State != RigidTimberState.StaticAnchored) continue;
+
+                        float dx = piecesBuf[i].Position.X - transform.position.x;
+                        float dz = piecesBuf[i].Position.Z - transform.position.z;
+                        float dSq = dx * dx + dz * dz;
+                        if (dSq <= bestAnchoredDistSq)
+                        {
+                            bestAnchoredDistSq = dSq;
+                            lockedIdx = i;
+                        }
+                    }
+                }
+
+                if (lockedIdx >= 0)
+                {
+                    ref readonly RigidStructurePiece lockedPost = ref piecesBuf[lockedIdx];
+                    Vector3 piecePos = new Vector3(lockedPost.Position.X, lockedPost.Position.Y, lockedPost.Position.Z);
+                    _blueprintPlannerCtrl.NotifyWorldPieceBuilt(piecePos, BlueprintPieceKind.Post);
+                }
             }
 
             if (!_holsterCtrl.IsCreativeMode)
@@ -9509,12 +9580,15 @@ namespace Stratocraft.Character
             // Smooth Surface Nets yuzeyinde tam bakilan noktayi veya mavi plan direginin tam merkezini baz al:
             Vector3 probe = _miningCtrl.AimHit.point - _miningCtrl.AimHit.normal * 0.35f;
             bool snappedToPlanPostHole = false;
+            Vector3 snappedPitBase = probe;
             float rimSurfaceY = _rigidTimberBridge.SampleSurroundingRimSurfaceY(probe.x, probe.z, probe.y + 1.8f);
 
-            if (_blueprintPlannerCtrl.NodeCount > 0 &&
-                _blueprintPlannerCtrl.TryFindNearestUnbuiltPost(_miningCtrl.AimHit.point, 1.65f, out Vector3 bpPostBase, out _))
+            Vector3 aimDir = PlayerCamera != null ? PlayerCamera.transform.forward : transform.forward;
+            if ((_blueprintPlannerCtrl.DependencyDag.NodeCount > 0 || _blueprintPlannerCtrl.NodeCount > 0) &&
+                _blueprintPlannerCtrl.TryFindBestReadyDigPit(_miningCtrl.AimHit.point, aimDir, 1.65f, out _, out Vector3 bpPostBase, out _))
             {
                 probe = new Vector3(bpPostBase.x, bpPostBase.y, bpPostBase.z);
+                snappedPitBase = bpPostBase;
                 rimSurfaceY = Mathf.Max(bpPostBase.y, _rigidTimberBridge.SampleSurroundingRimSurfaceY(bpPostBase.x, bpPostBase.z, bpPostBase.y + 1.8f));
                 snappedToPlanPostHole = true;
             }
@@ -9596,6 +9670,13 @@ namespace Stratocraft.Character
 
             RebuildAllDirtyChunks(forceImmediateAll: true);
             _rigidTimberBridge.OnTerrainVoxelChanged(baseWx, targetWy, baseWz, _worldChunks);
+            if (_blueprintPlannerCtrl.DependencyDag.NodeCount > 0)
+            {
+                Vector3 excavatedPitPos = snappedToPlanPostHole
+                    ? snappedPitBase
+                    : new Vector3(baseWx + 0.5f, rimSurfaceY, baseWz + 0.5f);
+                _blueprintPlannerCtrl.OnTerrainPitExcavated(excavatedPitPos, _worldChunks, _rigidTimberBridge);
+            }
 
             InventoryItemKind harvestedKind = sampleDugMat == MaterialIdCatalog.Clay
                 ? InventoryItemKind.ClayLump
