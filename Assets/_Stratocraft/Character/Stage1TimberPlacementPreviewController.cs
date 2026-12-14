@@ -979,7 +979,8 @@ namespace Stratocraft.Character
                 (bestDagPlank.Layer == DagLayer.L3_FloorDeckOrStair ||
                  bestDagPlank.Layer == DagLayer.L4b_RoofPlank ||
                  bestDagPlank.Layer == DagLayer.L4c_RidgeCap) &&
-                bestDagPlank.ElementKind != PlanElementKind.Staircase)
+                (bestDagPlank.ElementKind == PlanElementKind.FloorPlank ||
+                 bestDagPlank.ElementKind == PlanElementKind.RoofSheathing))
             {
                 Vector3 nodePos = new Vector3(
                     bestDagPlank.WorldPosition.X,
