@@ -326,9 +326,62 @@ namespace Stratocraft.WorldGen.Generators
         public const float CanonicalPlankWidthM = 0.24f;
         public const float CanonicalPlankThicknessM = 0.045f;
         public const float CanonicalPlankLengthM = 2.20f;
+        public const float RoofEaveOverhangXM = 0.12f;
+        public const float RoofBaySeamGapM = 0.008f;
+        public const float FloorBaySeamGapM = 0.006f;
+        public const float RidgeCapWidthM = 0.32f;
         public const float MaxStructuralJoistSpacingM = 1.85f;
         public const float StoryHeightMeters = 2.85f;
         public const float PostEmbedDepthMeters = 0.85f;
+
+        /// <summary>
+        /// Opsiyonel kontrat log dinleyicisi (pure .NET testleri ve Unity disi dogrulama icin; Unity'de Debug.Log/LogWarning de cagirilir).
+        /// </summary>
+        public static Action<string, bool>? ContractLogSink;
+
+        /// <summary>
+        /// Tek bir aciklik (bay) icin komsu kalaslarla 0mm es-duzlemli cakismayan
+        /// kirpilmis kalas merkezi, uzunlugu ve [minX, maxX] araligini hesaplar.
+        /// Dis acikliklarda (isFirstBay / isLastBay) yalnizca outerOverhangM kadar sacak tasmasi eklenir.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void ComputeClampedBayPlankInterval(
+            float bayLeftX,
+            float bayRightX,
+            bool isFirstBay,
+            bool isLastBay,
+            float outerOverhangM,
+            float seamGapM,
+            out float centerX,
+            out float lengthM,
+            out float minX,
+            out float maxX)
+        {
+            float x0 = isFirstBay ? (bayLeftX - outerOverhangM) : bayLeftX;
+            float x1 = isLastBay ? (bayRightX + outerOverhangM) : bayRightX;
+            float span = x1 - x0;
+            float clampedGap = MathF.Max(0.004f, seamGapM);
+            float segLen = MathF.Max(0.25f, span - clampedGap);
+            if (span > 0.01f && segLen > span - 0.004f)
+            {
+                segLen = MathF.Max(0.01f, span - MathF.Min(clampedGap, span * 0.1f));
+            }
+            centerX = 0.5f * (x0 + x1);
+            lengthM = segLen;
+            minX = centerX - segLen * 0.5f;
+            maxX = centerX + segLen * 0.5f;
+        }
+
+        private static void EmitRoofContractLog(string message, bool isFail)
+        {
+            ContractLogSink?.Invoke(message, isFail);
+#if UNITY_5_3_OR_NEWER
+            if (isFail)
+                UnityEngine.Debug.LogWarning(message);
+            else
+                UnityEngine.Debug.Log(message);
+#endif
+        }
 
         private struct SpawnedSiteRecord
         {
@@ -894,6 +947,12 @@ namespace Stratocraft.WorldGen.Generators
             }
 
             int primaryFloorPlankIdx = -1;
+            int roofContractViolations = 0;
+            int checkedFloorRows = 0;
+            int checkedRoofRows = 0;
+            float minObservedBayGapM = float.MaxValue;
+            float maxObservedOverlapM = 0f;
+            bool gableClearanceOk = true;
             Span<int> groundJoists = stackalloc int[floorJoistCount];
             Span<int> upperFloorJoists = stackalloc int[floorJoistCount];
             Span<int> storyJoists = stackalloc int[floorJoistCount];
@@ -950,7 +1009,7 @@ namespace Stratocraft.WorldGen.Generators
                         sink.SpawnStructuralBond(bFloorSill, storyJoists[ix], TimberJoineryKind.Pegged, 0.18f, ToWorld(lx, joistY, +halfZ), isLoadBearingVerticalOrSeat: true);
                     }
 
-                    // 0.24 x 0.045 x 2.20 m tekil zemin kalaslari (0 Flags |= 2; 2. katta merdiven deligi acik birakilir)
+                    // Acikliga tam oturan (0mm overlap, 6mm derz) tekil zemin kalaslari (2. katta merdiven deligi acik birakilir)
                     float plankY = joistY + 0.09f + CanonicalPlankThicknessM * 0.5f;
                     int plankRowsZ = System.Math.Max(1, (int)MathF.Floor(spanZ / (CanonicalPlankWidthM + 0.004f)));
                     float zStart = -halfZ + CanonicalPlankWidthM * 0.5f;
@@ -959,6 +1018,11 @@ namespace Stratocraft.WorldGen.Generators
                     {
                         float pz = zStart + rz * (CanonicalPlankWidthM + 0.004f);
                         if (pz > halfZ - CanonicalPlankWidthM * 0.35f) break;
+
+                        bool hasPrevFloorBay = false;
+                        int prevFloorBay = -1;
+                        float prevFloorMaxX = 0f;
+                        checkedFloorRows++;
 
                         for (int bay = 0; bay < floorBayCount; bay++)
                         {
@@ -970,20 +1034,43 @@ namespace Stratocraft.WorldGen.Generators
 
                             float jLeftX = floorJoistXs[bay];
                             float jRightX = floorJoistXs[bay + 1];
-                            float px = 0.5f * (jLeftX + jRightX);
-                            if (bay == 0 && halfX > CanonicalPlankLengthM * 0.5f)
+                            ComputeClampedBayPlankInterval(
+                                jLeftX,
+                                jRightX,
+                                isFirstBay: bay == 0,
+                                isLastBay: bay == floorBayCount - 1,
+                                outerOverhangM: 0f,
+                                seamGapM: FloorBaySeamGapM,
+                                out float px,
+                                out float floorSegLen,
+                                out float curMinX,
+                                out float curMaxX);
+
+                            if (hasPrevFloorBay)
                             {
-                                px = -halfX + CanonicalPlankLengthM * 0.5f;
+                                float gapM = curMinX - prevFloorMaxX;
+                                if (gapM < minObservedBayGapM) minObservedBayGapM = gapM;
+                                float overlapM = prevFloorMaxX - curMinX;
+                                if (overlapM > maxObservedOverlapM) maxObservedOverlapM = overlapM;
+                                if (overlapM > 0.002f)
+                                {
+                                    roofContractViolations++;
+                                    if (roofContractViolations == 1)
+                                    {
+                                        EmitRoofContractLog(
+                                            $"[ROOF-CONTRACT][FAIL] site={siteKey} kind=Floor row={story}:{rz} bay={prevFloorBay}->{bay} expectedGap>=0.004m actualOverlap={overlapM:F3}m (plankLen={floorSegLen:F2}m baySpan={(jRightX - jLeftX):F2}m)",
+                                            isFail: true);
+                                    }
+                                }
                             }
-                            else if (bay == floorBayCount - 1 && halfX > CanonicalPlankLengthM * 0.5f)
-                            {
-                                px = +halfX - CanonicalPlankLengthM * 0.5f;
-                            }
+                            hasPrevFloorBay = true;
+                            prevFloorBay = bay;
+                            prevFloorMaxX = curMaxX;
 
                             int plankIdx = sink.SpawnAnchoredBoxPiece(
                                 RigidTimberPieceKind.Plank,
                                 species,
-                                new Vector3(CanonicalPlankLengthM, CanonicalPlankThicknessM, CanonicalPlankWidthM),
+                                new Vector3(floorSegLen, CanonicalPlankThicknessM, CanonicalPlankWidthM),
                                 ToWorld(px, plankY, pz),
                                 buildingRot,
                                 islandId,
@@ -996,8 +1083,8 @@ namespace Stratocraft.WorldGen.Generators
                                 primaryFloorPlankIdx = plankIdx;
                             }
 
-                            float bLeftX = System.Math.Clamp(jLeftX, px - CanonicalPlankLengthM * 0.46f, px + CanonicalPlankLengthM * 0.46f);
-                            float bRightX = System.Math.Clamp(jRightX, px - CanonicalPlankLengthM * 0.46f, px + CanonicalPlankLengthM * 0.46f);
+                            float bLeftX = System.Math.Clamp(jLeftX, curMinX + 0.04f, curMaxX - 0.04f);
+                            float bRightX = System.Math.Clamp(jRightX, curMinX + 0.04f, curMaxX - 0.04f);
                             sink.SpawnStructuralBond(
                                 storyJoists[bay], plankIdx, TimberJoineryKind.IronNailed,
                                 0.12f, ToWorld(bLeftX, joistY + 0.09f, pz), isLoadBearingVerticalOrSeat: true);
@@ -1288,17 +1375,41 @@ namespace Stratocraft.WorldGen.Generators
                 }
             }
 
-            // 5) Cati mertekleri (<= 1.65m aralik) + Mahya kirisi (RidgeBeam) + Kalkan duvarlari + 0.24x0.045x2.20m RoofSheathing tahtalari
+            // 5) Cati mertekleri (<= 1.65m aralik) + Mahya kirisi (RidgeBeam) + Kalkan duvarlari + Acikliga tam oturan RoofSheathing & RidgeCapBoard
             const float roofPitchRad = 32.0f * (MathF.PI / 180.0f);
-            float roofRise = (halfZ + 0.30f) * MathF.Tan(roofPitchRad);
+            float cosPitch = MathF.Cos(roofPitchRad);
+            float sinPitch = MathF.Sin(roofPitchRad);
+            float tanPitch = MathF.Tan(roofPitchRad);
+            const float eaveOverhangZ = 0.30f;
+            const float rafterDiam = 0.14f;
+            const float ridgeBeamDiam = 0.16f;
+            float horizRunZ = halfZ + eaveOverhangZ;
+            float roofRise = horizRunZ * tanPitch;
             float ridgeY = plateY + roofRise;
-            float rafterLen = MathF.Sqrt((halfZ + 0.35f) * (halfZ + 0.35f) + roofRise * roofRise);
+            float slopeSpanLen = horizRunZ / cosPitch;
+            float ridgeBeamLen = spanX + RoofEaveOverhangXM * 2.0f; // +-(halfX + 0.12m) — 0cm tasma
 
             int ridgeBeam = sink.SpawnAnchoredCylinderPiece(
-                RigidTimberPieceKind.RidgeBeam, species, spanX + 0.40f, 0.16f,
+                RigidTimberPieceKind.RidgeBeam, species, ridgeBeamLen, ridgeBeamDiam,
                 ToWorld(0f, ridgeY, 0f), rotAlongX,
                 islandId, MaterialIdCatalog.TreatedTimberBeam);
             pieceCount++;
+
+            // Kapali evlerde uc mertekleri kalkan kutuklerinden (wallLogDiam=0.22m @ +-halfX) 1cm iceri ofsetle -> 0 kesisim!
+            float endRafterInsetX = !isOpenPavilion
+                ? (wallLogDiam * 0.5f + rafterDiam * 0.5f + 0.01f)
+                : 0f;
+            Span<float> rafterXs = stackalloc float[joistCount];
+            for (int ix = 0; ix < joistCount; ix++)
+            {
+                float rxCoord = postXs[ix];
+                if (!isOpenPavilion)
+                {
+                    if (ix == 0) rxCoord = -halfX + endRafterInsetX;
+                    else if (ix == joistCount - 1) rxCoord = +halfX - endRafterInsetX;
+                }
+                rafterXs[ix] = rxCoord;
+            }
 
             Span<int> frontRafters = stackalloc int[joistCount];
             Span<int> backRafters = stackalloc int[joistCount];
@@ -1307,37 +1418,57 @@ namespace Stratocraft.WorldGen.Generators
 
             for (int ix = 0; ix < joistCount; ix++)
             {
-                float lx = postXs[ix];
-                float midZ = (halfZ + 0.15f) * 0.5f;
+                float lx = rafterXs[ix];
+                float midZ = horizRunZ * 0.5f;
                 float midY = plateY + roofRise * 0.5f;
 
                 int fRaf = sink.SpawnAnchoredCylinderPiece(
-                    RigidTimberPieceKind.Rafter, species, rafterLen, 0.14f,
+                    RigidTimberPieceKind.Rafter, species, slopeSpanLen, rafterDiam,
                     ToWorld(lx, midY, -midZ), frontRafterRot,
                     islandId, MaterialIdCatalog.TreatedTimberBeam);
                 int bRaf = sink.SpawnAnchoredCylinderPiece(
-                    RigidTimberPieceKind.Rafter, species, rafterLen, 0.14f,
+                    RigidTimberPieceKind.Rafter, species, slopeSpanLen, rafterDiam,
                     ToWorld(lx, midY, +midZ), backRafterRot,
                     islandId, MaterialIdCatalog.TreatedTimberBeam);
                 frontRafters[ix] = fRaf;
                 backRafters[ix] = bRaf;
                 pieceCount += 2;
 
-                sink.SpawnStructuralBond(frontPlate, fRaf, TimberJoineryKind.IronNailed, 0.14f, ToWorld(lx, plateY, -halfZ), true);
-                sink.SpawnStructuralBond(backPlate, bRaf, TimberJoineryKind.IronNailed, 0.14f, ToWorld(lx, plateY, +halfZ), true);
-                sink.SpawnStructuralBond(fRaf, ridgeBeam, TimberJoineryKind.IronNailed, 0.14f, ToWorld(lx, ridgeY, 0f), true);
-                sink.SpawnStructuralBond(bRaf, ridgeBeam, TimberJoineryKind.IronNailed, 0.14f, ToWorld(lx, ridgeY, 0f), true);
+                sink.SpawnStructuralBond(frontPlate, fRaf, TimberJoineryKind.IronNailed, rafterDiam, ToWorld(lx, plateY, -halfZ), true);
+                sink.SpawnStructuralBond(backPlate, bRaf, TimberJoineryKind.IronNailed, rafterDiam, ToWorld(lx, plateY, +halfZ), true);
+                sink.SpawnStructuralBond(fRaf, ridgeBeam, TimberJoineryKind.IronNailed, rafterDiam, ToWorld(lx, ridgeY, 0f), true);
+                sink.SpawnStructuralBond(bRaf, ridgeBeam, TimberJoineryKind.IronNailed, rafterDiam, ToWorld(lx, ridgeY, 0f), true);
             }
 
-            // Kapali yapilarda sol (-halfX) ve sag (+halfX) ucgen kalkan duvarlari (egimli cati alti boslugu kapatir)
+            // Analitik cati kaplama alt duzlemi: sheathingBottomY(|z|) = ridgeY + (rafterDiam*0.5)/cos(32) - |z|*tan(32)
+            float sheathingBottomAtRidgeY = ridgeY + (rafterDiam * 0.5f) / cosPitch;
+
+            // Kapali yapilarda sol (-halfX) ve sag (+halfX) ucgen kalkan duvarlari
+            // Her kalkan kutugu ust yuzu y_top <= sheathingBottomY(z_end) - 0.015f ve mahya altina <= ridgeY - ridgeBeamDiam*0.5 - 0.015f kirpilir
             if (!isOpenPavilion)
             {
-                float gableSpanDenom = MathF.Max(0.25f, roofRise);
-                for (float gy = plateY + 0.18f; gy <= ridgeY - 0.14f; gy += wallCoursePitch)
+                float logRadius = wallLogDiam * 0.5f;
+                float maxGableCenterY = ridgeY - ridgeBeamDiam * 0.5f - 0.015f - logRadius;
+                for (float gy = plateY + 0.18f; gy <= maxGableCenterY; gy += wallCoursePitch)
                 {
-                    float t = System.Math.Clamp((gy - plateY) / gableSpanDenom, 0f, 1f);
-                    float gableLenZ = spanZ * (1.0f - t);
+                    float yTop = gy + logRadius;
+                    float maxHalfLenZ = (sheathingBottomAtRidgeY - 0.015f - yTop) / tanPitch;
+                    float gableLenZ = MathF.Min(spanZ - 0.08f, maxHalfLenZ * 2.0f);
                     if (gableLenZ < 0.45f) break;
+
+                    float zEnd = gableLenZ * 0.5f;
+                    float allowedTopY = sheathingBottomAtRidgeY - zEnd * tanPitch - 0.015f;
+                    if (yTop > allowedTopY + 1e-3f)
+                    {
+                        gableClearanceOk = false;
+                        roofContractViolations++;
+                        if (roofContractViolations == 1)
+                        {
+                            EmitRoofContractLog(
+                                $"[ROOF-CONTRACT][FAIL] site={siteKey} kind=GableLog row=0 bay=0->0 expectedYTop<={allowedTopY:F3}m actualYTop={yTop:F3}m",
+                                isFail: true);
+                        }
+                    }
 
                     float halfGableZ = gableLenZ * 0.45f;
                     int leftGable = sink.SpawnAnchoredCylinderPiece(
@@ -1357,33 +1488,70 @@ namespace Stratocraft.WorldGen.Generators
                 }
             }
 
-            // 0.24 x 0.045 x 2.20 m tekil RoofSheathing cati kaplama tahtalari (on & arka egim, iki mertege simetrik)
-            int roofRows = System.Math.Max(2, (int)MathF.Floor(rafterLen / (CanonicalPlankWidthM + 0.004f)));
+            // Analitik 32.0 deg egimle mertege sifir oturan, her bay'e kirpilmis (8mm derz, 0mm overlap) RoofSheathing tahtalari
+            const float roofRowSeamGapM = 0.006f;
+            float roofRowPitch = CanonicalPlankWidthM + roofRowSeamGapM;
+            int roofRows = System.Math.Max(2, (int)MathF.Round(slopeSpanLen / roofRowPitch));
+            float sheathingLift = rafterDiam * 0.5f + CanonicalPlankThicknessM * 0.5f;
             Quaternion frontRoofPlankRot = LocalRot(Quaternion.CreateFromAxisAngle(Vector3.UnitX, -roofPitchRad));
             Quaternion backRoofPlankRot = LocalRot(Quaternion.CreateFromAxisAngle(Vector3.UnitX, +roofPitchRad));
 
             for (int side = -1; side <= 1; side += 2)
             {
                 Quaternion slopeRot = side < 0 ? frontRoofPlankRot : backRoofPlankRot;
+                float upSlopeY = sinPitch;
+                float upSlopeZ = -side * cosPitch;
+                float normY = cosPitch;
+                float normZ = side * sinPitch;
+
                 for (int r = 0; r < roofRows; r++)
                 {
-                    float t = (r + 0.5f) / roofRows;
-                    float sz = side * ((halfZ + 0.25f) * (1.0f - t));
-                    float sy = plateY + roofRise * t + 0.09f;
+                    // Ust sira mahya duzlemine tam oturur, alt siralar 6mm temiz derzle sacaga dogru iner (0 egim kaymasi!)
+                    float dAlongSlope = slopeSpanLen - CanonicalPlankWidthM * 0.5f - (roofRows - 1 - r) * roofRowPitch;
+                    float sy = plateY + upSlopeY * dAlongSlope + normY * sheathingLift;
+                    float sz = side * horizRunZ + upSlopeZ * dAlongSlope + normZ * sheathingLift;
+
+                    bool hasPrevRoofBay = false;
+                    int prevRoofBay = -1;
+                    float prevRoofMaxX = 0f;
+                    checkedRoofRows++;
 
                     for (int bay = 0; bay < bayCountX; bay++)
                     {
                         float rLeftX = postXs[bay];
                         float rRightX = postXs[bay + 1];
-                        float rx = 0.5f * (rLeftX + rRightX);
-                        if (bay == 0 && halfX > CanonicalPlankLengthM * 0.5f)
+                        ComputeClampedBayPlankInterval(
+                            rLeftX,
+                            rRightX,
+                            isFirstBay: bay == 0,
+                            isLastBay: bay == bayCountX - 1,
+                            outerOverhangM: RoofEaveOverhangXM,
+                            seamGapM: RoofBaySeamGapM,
+                            out float rx,
+                            out float roofSegLen,
+                            out float curMinX,
+                            out float curMaxX);
+
+                        if (hasPrevRoofBay)
                         {
-                            rx = -halfX - 0.12f + CanonicalPlankLengthM * 0.5f;
+                            float gapM = curMinX - prevRoofMaxX;
+                            if (gapM < minObservedBayGapM) minObservedBayGapM = gapM;
+                            float overlapM = prevRoofMaxX - curMinX;
+                            if (overlapM > maxObservedOverlapM) maxObservedOverlapM = overlapM;
+                            if (overlapM > 0.002f)
+                            {
+                                roofContractViolations++;
+                                if (roofContractViolations == 1)
+                                {
+                                    EmitRoofContractLog(
+                                        $"[ROOF-CONTRACT][FAIL] site={siteKey} kind=Roof row={side}:{r} bay={prevRoofBay}->{bay} expectedGap>=0.004m actualOverlap={overlapM:F3}m (plankLen={roofSegLen:F2}m baySpan={(rRightX - rLeftX):F2}m)",
+                                        isFail: true);
+                                }
+                            }
                         }
-                        else if (bay == bayCountX - 1 && halfX > CanonicalPlankLengthM * 0.5f)
-                        {
-                            rx = +halfX + 0.12f - CanonicalPlankLengthM * 0.5f;
-                        }
+                        hasPrevRoofBay = true;
+                        prevRoofBay = bay;
+                        prevRoofMaxX = curMaxX;
 
                         byte roofBoardMat = ((r * 3 + bay) & 3) == 0
                             ? MaterialIdCatalog.OakWood
@@ -1391,7 +1559,7 @@ namespace Stratocraft.WorldGen.Generators
                         int roofPlankIdx = sink.SpawnAnchoredBoxPiece(
                             RigidTimberPieceKind.RoofSheathing,
                             species,
-                            new Vector3(CanonicalPlankLengthM, CanonicalPlankThicknessM, CanonicalPlankWidthM),
+                            new Vector3(roofSegLen, CanonicalPlankThicknessM, CanonicalPlankWidthM),
                             ToWorld(rx, sy, sz),
                             slopeRot,
                             islandId,
@@ -1401,16 +1569,91 @@ namespace Stratocraft.WorldGen.Generators
 
                         int rafLeft = side < 0 ? frontRafters[bay] : backRafters[bay];
                         int rafRight = side < 0 ? frontRafters[bay + 1] : backRafters[bay + 1];
-                        float bLeftX = System.Math.Clamp(rLeftX, rx - CanonicalPlankLengthM * 0.46f, rx + CanonicalPlankLengthM * 0.46f);
-                        float bRightX = System.Math.Clamp(rRightX, rx - CanonicalPlankLengthM * 0.46f, rx + CanonicalPlankLengthM * 0.46f);
+                        float seatY = sy - normY * (CanonicalPlankThicknessM * 0.5f);
+                        float seatZ = sz - normZ * (CanonicalPlankThicknessM * 0.5f);
+                        float bLeftX = System.Math.Clamp(rafterXs[bay], curMinX + 0.04f, curMaxX - 0.04f);
+                        float bRightX = System.Math.Clamp(rafterXs[bay + 1], curMinX + 0.04f, curMaxX - 0.04f);
                         sink.SpawnStructuralBond(
                             rafLeft, roofPlankIdx, TimberJoineryKind.IronNailed,
-                            0.12f, ToWorld(bLeftX, sy - 0.03f, sz), isLoadBearingVerticalOrSeat: true);
+                            0.12f, ToWorld(bLeftX, seatY, seatZ), isLoadBearingVerticalOrSeat: true);
                         sink.SpawnStructuralBond(
                             rafRight, roofPlankIdx, TimberJoineryKind.IronNailed,
-                            0.12f, ToWorld(bRightX, sy - 0.03f, sz), isLoadBearingVerticalOrSeat: true);
+                            0.12f, ToWorld(bRightX, seatY, seatZ), isLoadBearingVerticalOrSeat: true);
                     }
                 }
+            }
+
+            // Mahya ustunu +-(halfX + 0.12m) boyunca kapatan yatay RidgeCapBoard (0 V-bosluk, 0 overlap)
+            float ridgeCapY = ridgeY + cosPitch * (rafterDiam * 0.5f + CanonicalPlankThicknessM) + CanonicalPlankThicknessM * 0.5f + 0.004f;
+            {
+                bool hasPrevCapBay = false;
+                int prevCapBay = -1;
+                float prevCapMaxX = 0f;
+                for (int bay = 0; bay < bayCountX; bay++)
+                {
+                    float rLeftX = postXs[bay];
+                    float rRightX = postXs[bay + 1];
+                    ComputeClampedBayPlankInterval(
+                        rLeftX,
+                        rRightX,
+                        isFirstBay: bay == 0,
+                        isLastBay: bay == bayCountX - 1,
+                        outerOverhangM: RoofEaveOverhangXM,
+                        seamGapM: RoofBaySeamGapM,
+                        out float capX,
+                        out float capLen,
+                        out float capMinX,
+                        out float capMaxX);
+
+                    if (hasPrevCapBay)
+                    {
+                        float gapM = capMinX - prevCapMaxX;
+                        if (gapM < minObservedBayGapM) minObservedBayGapM = gapM;
+                        float overlapM = prevCapMaxX - capMinX;
+                        if (overlapM > maxObservedOverlapM) maxObservedOverlapM = overlapM;
+                        if (overlapM > 0.002f)
+                        {
+                            roofContractViolations++;
+                            if (roofContractViolations == 1)
+                            {
+                                EmitRoofContractLog(
+                                    $"[ROOF-CONTRACT][FAIL] site={siteKey} kind=RidgeCap row=0 bay={prevCapBay}->{bay} expectedGap>=0.004m actualOverlap={overlapM:F3}m (plankLen={capLen:F2}m baySpan={(rRightX - rLeftX):F2}m)",
+                                    isFail: true);
+                            }
+                        }
+                    }
+                    hasPrevCapBay = true;
+                    prevCapBay = bay;
+                    prevCapMaxX = capMaxX;
+
+                    int capIdx = sink.SpawnAnchoredBoxPiece(
+                        RigidTimberPieceKind.RoofSheathing,
+                        species,
+                        new Vector3(capLen, CanonicalPlankThicknessM, RidgeCapWidthM),
+                        ToWorld(capX, ridgeCapY, 0f),
+                        buildingRot,
+                        islandId,
+                        MaterialIdCatalog.OakWood,
+                        visibleNailPairs: 2);
+                    pieceCount++;
+
+                    float bLeftX = System.Math.Clamp(rafterXs[bay], capMinX + 0.04f, capMaxX - 0.04f);
+                    float bRightX = System.Math.Clamp(rafterXs[bay + 1], capMinX + 0.04f, capMaxX - 0.04f);
+                    sink.SpawnStructuralBond(
+                        ridgeBeam, capIdx, TimberJoineryKind.IronNailed,
+                        0.14f, ToWorld(bLeftX, ridgeCapY - CanonicalPlankThicknessM * 0.5f, 0f), isLoadBearingVerticalOrSeat: true);
+                    sink.SpawnStructuralBond(
+                        ridgeBeam, capIdx, TimberJoineryKind.IronNailed,
+                        0.14f, ToWorld(bRightX, ridgeCapY - CanonicalPlankThicknessM * 0.5f, 0f), isLoadBearingVerticalOrSeat: true);
+                }
+            }
+
+            if (roofContractViolations == 0)
+            {
+                float reportedMinGap = minObservedBayGapM == float.MaxValue ? 0f : minObservedBayGapM;
+                EmitRoofContractLog(
+                    $"[ROOF-CONTRACT][PASS] site={siteKey} archetype={site.Archetype} floorRows={checkedFloorRows} roofRows={checkedRoofRows} minBayGap={reportedMinGap:F3}m maxOverlap={maxObservedOverlapM:F3}m gableClear={(gableClearanceOk ? "OK" : "FAIL")} ridgeLen={ridgeBeamLen:F2}m",
+                    isFail: false);
             }
 
             int floorRef = primaryFloorPlankIdx >= 0 ? primaryFloorPlankIdx : frontPosts[0];

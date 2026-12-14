@@ -252,6 +252,62 @@ namespace Stratocraft.Physics.RigidTimber
             _indexedPieceCount--;
         }
 
+        /// <summary>
+        /// Hedef (cx, cz) chunk kovasindaki tam parca sayisini dondurur (O(1), 0 B GC).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int GetSingleChunkBucketCount(int cx, int cz)
+        {
+            return _chunks.TryGetValue(PackChunkKey(cx, cz), out ChunkBucket? bucket) && bucket != null
+                ? bucket.Count
+                : 0;
+        }
+
+        /// <summary>
+        /// Yalnizca hedef (cx, cz) chunk kovasindaki parca indekslerini dondurur (komsu 8 chunk taranmaz, 0 B GC).
+        /// </summary>
+        public int QuerySingleChunk(int cx, int cz, Span<int> outPieceIndices)
+        {
+            if (_chunks.Count == 0 || outPieceIndices.Length == 0)
+                return 0;
+
+            if (!_chunks.TryGetValue(PackChunkKey(cx, cz), out ChunkBucket? bucket) || bucket == null)
+                return 0;
+
+            int count = bucket.Count;
+            int copyCount = count <= outPieceIndices.Length ? count : outPieceIndices.Length;
+            int[] indices = bucket.Indices;
+            for (int i = 0; i < copyCount; i++)
+            {
+                outPieceIndices[i] = indices[i];
+            }
+            return copyCount;
+        }
+
+        /// <summary>
+        /// Yalnizca hedef (cx, cz) chunk kovasindaki parca indekslerini verilen listeye yazar (komsu 8 chunk taranmaz).
+        /// </summary>
+        public int QuerySingleChunk(int cx, int cz, List<int> outIndices)
+        {
+            if (outIndices == null)
+                throw new ArgumentNullException(nameof(outIndices));
+
+            outIndices.Clear();
+            if (_chunks.Count == 0)
+                return 0;
+
+            if (!_chunks.TryGetValue(PackChunkKey(cx, cz), out ChunkBucket? bucket) || bucket == null)
+                return 0;
+
+            int count = bucket.Count;
+            int[] indices = bucket.Indices;
+            for (int i = 0; i < count; i++)
+            {
+                outIndices.Add(indices[i]);
+            }
+            return count;
+        }
+
         public int QueryAabbXZ(
             float minX,
             float minZ,

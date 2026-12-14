@@ -2065,16 +2065,31 @@ namespace Stratocraft.Character
                 Vector3 upN = worldRot * Vector3.up;
                 Vector3 rAx = worldRot * Vector3.right;
                 Vector3 fAx = worldRot * Vector3.forward;
-                float hx = fullSize.x * 0.32f;
-                float hy = fullSize.y * 0.5f;
-                float hz = Mathf.Max(0.08f, fullSize.z * 0.5f - 0.14f);
+                bool xIsLongAxis = fullSize.x >= fullSize.z;
+                Vector3 longAx = xIsLongAxis ? rAx : fAx;
+                Vector3 shortAx = xIsLongAxis ? fAx : rAx;
+                float halfLong = (xIsLongAxis ? fullSize.x : fullSize.z) * 0.5f;
+                float halfShort = (xIsLongAxis ? fullSize.z : fullSize.x) * 0.5f;
+                // Ust yuzeye sifir (+2mm) -> local y = he.y + 0.002f >= he.y - 0.002f
+                float hy = fullSize.y * 0.5f + 0.002f;
+                // Uzun eksen boyunca destek uclarina yakin, yari-uzantilar icinde (strictly inside half-extents)
+                float longOffset = Mathf.Clamp(halfLong - 0.08f, 0f, Mathf.Max(0f, halfLong - 0.03f));
+                float shortOffset = Mathf.Clamp(halfShort * 0.55f, 0f, Mathf.Max(0f, halfShort - 0.035f));
+
                 int pairs = System.Math.Clamp(visibleNailPairs, 1, 2);
                 for (int p = 0; p < pairs; p++)
                 {
-                    float zSign = p == 0 ? -1f : 1f;
-                    Vector3 baseHead = worldPos + upN * hy + fAx * (zSign * hz);
-                    AttachFlushIronNailVisualOnPiece(idx, baseHead - rAx * hx, upN, sharedVoxelMat);
-                    AttachFlushIronNailVisualOnPiece(idx, baseHead + rAx * hx, upN, sharedVoxelMat);
+                    float endSign = pairs == 1 ? 0f : (p == 0 ? -1f : 1f);
+                    Vector3 baseHead = worldPos + upN * hy + longAx * (endSign * longOffset);
+                    if (shortOffset > 0.015f)
+                    {
+                        AttachFlushIronNailVisualOnPiece(idx, baseHead - shortAx * shortOffset, upN, sharedVoxelMat);
+                        AttachFlushIronNailVisualOnPiece(idx, baseHead + shortAx * shortOffset, upN, sharedVoxelMat);
+                    }
+                    else
+                    {
+                        AttachFlushIronNailVisualOnPiece(idx, baseHead, upN, sharedVoxelMat);
+                    }
                 }
             }
             return idx;

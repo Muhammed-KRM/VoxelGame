@@ -139,9 +139,18 @@ namespace Stratocraft.StandaloneCoreTests
 
                         Assert.That(p.Flags & 2, Is.EqualTo(0),
                             $"Plank/RoofSheathing piece {p.PieceId} must NEVER use Flags |= 2 fake ground anchor!");
-                        Assert.That(p.HalfExtents.X * 2f, Is.EqualTo(UnifiedSettlementStructureSpawner.CanonicalPlankLengthM).Within(0.005f));
-                        Assert.That(p.HalfExtents.Y * 2f, Is.EqualTo(UnifiedSettlementStructureSpawner.CanonicalPlankThicknessM).Within(0.005f));
-                        Assert.That(p.HalfExtents.Z * 2f, Is.EqualTo(UnifiedSettlementStructureSpawner.CanonicalPlankWidthM).Within(0.005f));
+                        float plankLen = p.HalfExtents.X * 2f;
+                        float plankThick = p.HalfExtents.Y * 2f;
+                        float plankWidth = p.HalfExtents.Z * 2f;
+                        Assert.That(plankLen, Is.InRange(0.25f, UnifiedSettlementStructureSpawner.CanonicalPlankLengthM + 0.005f),
+                            $"Bay-clamped plank length must be within [0.25, {UnifiedSettlementStructureSpawner.CanonicalPlankLengthM}]m to prevent coplanar Z-fighting.");
+                        Assert.That(plankThick, Is.EqualTo(UnifiedSettlementStructureSpawner.CanonicalPlankThicknessM).Within(0.005f));
+                        bool isCanonicalOrRidgeCapWidth =
+                            MathF.Abs(plankWidth - UnifiedSettlementStructureSpawner.CanonicalPlankWidthM) <= 0.005f ||
+                            (p.Kind == RigidTimberPieceKind.RoofSheathing &&
+                             MathF.Abs(plankWidth - UnifiedSettlementStructureSpawner.RidgeCapWidthM) <= 0.005f);
+                        Assert.That(isCanonicalOrRidgeCapWidth, Is.True,
+                            $"Unexpected plank/sheathing width {plankWidth:F3}m (expected {UnifiedSettlementStructureSpawner.CanonicalPlankWidthM:F3}m or ridge cap {UnifiedSettlementStructureSpawner.RidgeCapWidthM:F3}m).");
                         if (sink.BoxNailPairCounts[i] >= 2) nailedPlanks++;
                         break;
                 }

@@ -118,6 +118,7 @@ namespace Stratocraft.Character
         private readonly List<FacetedVoxelTriangle> _meshScratch = new(512);
         private readonly List<FacetedVoxelTriangle> _joineryHardwareScratch = new(64);
         private readonly List<FacetedVoxelTriangle> _chunkBakeTriScratch = new(8192);
+        private readonly List<FacetedVoxelTriangle> _chunkBakeColliderTriScratch = new(8192);
         private readonly List<FacetedVoxelTriangle> _pieceLocalTriScratch = new(512);
 
         private sealed class BakedTimberChunkVisual
@@ -129,7 +130,10 @@ namespace Stratocraft.Character
             public MeshRenderer? Renderer;
             public MeshCollider? Collider;
             public Mesh? SharedMesh;
+            public Mesh? ColliderMesh;
             public int BakedPieceCount;
+            public bool BakedSettlementPinsIncluded;
+            public bool HasSettlementPiecesWithPins;
         }
 
         private struct PieceFastenerPinRecord
@@ -450,6 +454,10 @@ namespace Stratocraft.Character
                 BakedTimberChunkVisual b = kv.Value;
                 if (b.Collider != null) b.Collider.sharedMesh = null;
                 if (b.Filter != null) b.Filter.sharedMesh = null;
+                if (b.ColliderMesh != null && b.ColliderMesh != b.SharedMesh)
+                {
+                    DestroyUnityObjectSafe(b.ColliderMesh);
+                }
                 DestroyUnityObjectSafe(b.SharedMesh);
                 if (b.ChunkGo != null)
                 {
@@ -458,6 +466,8 @@ namespace Stratocraft.Character
                 }
             }
             _bakedChunks.Clear();
+            _lastTimberShadowCullCx = int.MinValue;
+            _lastTimberShadowCullCz = int.MinValue;
             _dirtyBakedChunks.Clear();
             _dirtyBakedChunkStampSec.Clear();
             _dirtyBakedChunksScratch.Clear();
@@ -515,6 +525,7 @@ namespace Stratocraft.Character
                     b.ChunkGo.transform.SetParent(targetParent, worldPositionStays: true);
                     b.ChunkGo = null;
                     b.SharedMesh = null;
+                    b.ColliderMesh = null;
                     b.Filter = null;
                     b.Renderer = null;
                     b.Collider = null;
@@ -4458,8 +4469,13 @@ namespace Stratocraft.Character
                 float[] bayEndXs   = { -1.60f,  0.00f,  1.60f,  3.38f };
                 const float chimMinX = -2.39f;
                 const float chimMaxX = -1.51f;
+                int f2RoofViolations = 0;
+                int f2RoofRowsChecked = 0;
+                float f2MinBayGapM = float.MaxValue;
+                float f2MinSlopeRowGapM = float.MaxValue;
 
                 void EmitSlopeSheathingRows(
+                    string slopeTag,
                     Vector3 slopeStart,
                     Vector3 upSlopeDir,
                     Vector3 slopeNormalLocal,
@@ -4470,17 +4486,73 @@ namespace Stratocraft.Character
                     bool hasChimneyOnThisSlope)
                 {
                     Vector3 worldNormal = (qBoardWorld * Vector3.up).normalized;
+                    float slopeTopEdgeLimit = maxSlopeRowDist + canonicalPlankW * 0.5f;
+                    float prevRowTopEdge = float.NegativeInfinity;
+                    const float minSlopeRowGapM = 0.006f;
+
                     for (int sr = 0; sr < slopeRowCount; sr++)
                     {
-                        float distAlongSlope = Mathf.Min((sr + 0.5f) * plankPitch, maxSlopeRowDist);
+                        float rawCenter = (sr + 0.5f) * plankPitch;
+                        float rowWidth = canonicalPlankW;
+                        float distAlongSlope = rawCenter;
+
+                        if (rawCenter > maxSlopeRowDist)
+                        {
+                            // Son sira (orn. sr=12) bir onceki sira ile es-duzlemli cakismamasi icin kalan egim genisligine kirpilir (>= 6mm derz)
+                            float remainStart = sr > 0 ? (prevRowTopEdge + minSlopeRowGapM) : 0f;
+                            float remainW = slopeTopEdgeLimit - remainStart;
+                            if (remainW < 0.06f)
+                            {
+                                break;
+                            }
+                            rowWidth = Mathf.Min(canonicalPlankW, remainW);
+                            distAlongSlope = remainStart + rowWidth * 0.5f;
+                        }
+
+                        float curRowBottomEdge = distAlongSlope - rowWidth * 0.5f;
+                        if (sr > 0)
+                        {
+                            float rowGapM = curRowBottomEdge - prevRowTopEdge;
+                            if (rowGapM < f2MinSlopeRowGapM) f2MinSlopeRowGapM = rowGapM;
+                            if (rowGapM < 0.004f - 1e-4f)
+                            {
+                                float overlapM = prevRowTopEdge - curRowBottomEdge;
+                                f2RoofViolations++;
+                                Debug.LogWarning($"[ROOF-CONTRACT][FAIL] site=F2_{islandId} kind=RoofSlopeRow({slopeTag}) row={sr - 1}->{sr} bay=0->0 expectedGap>=0.004m actualOverlap={overlapM:F3}m");
+                            }
+                        }
+                        prevRowTopEdge = distAlongSlope + rowWidth * 0.5f;
+                        f2RoofRowsChecked++;
+
                         Vector3 rowSpineLocal = slopeStart + upSlopeDir * distAlongSlope + slopeNormalLocal * boardLift;
                         bool inChimneyRow = hasChimneyOnThisSlope && rowSpineLocal.z >= 0.96f && rowSpineLocal.z <= 2.00f;
+                        bool hasPrevBaySeg = false;
+                        int prevBayIdx = -1;
+                        float prevSegMaxX = 0f;
 
                         void EmitSheathingSegment(int bayIndex, float x0, float x1)
                         {
                             float segLen = x1 - x0;
                             if (segLen < 0.14f) return;
+                            float boardLen = Mathf.Max(0.10f, segLen - 0.008f);
                             float cx = (x0 + x1) * 0.5f;
+                            float curSegMinX = cx - boardLen * 0.5f;
+                            float curSegMaxX = cx + boardLen * 0.5f;
+                            if (hasPrevBaySeg)
+                            {
+                                float bayGapM = curSegMinX - prevSegMaxX;
+                                if (bayGapM < f2MinBayGapM) f2MinBayGapM = bayGapM;
+                                float overlapM = prevSegMaxX - curSegMinX;
+                                if (overlapM > 0.002f)
+                                {
+                                    f2RoofViolations++;
+                                    Debug.LogWarning($"[ROOF-CONTRACT][FAIL] site=F2_{islandId} kind=Roof({slopeTag}) row={sr} bay={prevBayIdx}->{bayIndex} expectedGap>=0.004m actualOverlap={overlapM:F3}m (plankLen={boardLen:F2}m baySpan={segLen:F2}m)");
+                                }
+                            }
+                            hasPrevBaySeg = true;
+                            prevBayIdx = bayIndex;
+                            prevSegMaxX = curSegMaxX;
+
                             Vector3 boardCenterW = ToWorld(new Vector3(cx, rowSpineLocal.y, rowSpineLocal.z));
                             byte plankMatId = ((sr * 3 + bayIndex) & 3) == 0
                                 ? MaterialIdCatalog.OakWood
@@ -4489,7 +4561,7 @@ namespace Stratocraft.Character
                             int shIdx = AddBoxPieceInternal(
                                 RigidTimberPieceKind.RoofSheathing,
                                 TimberWoodSpecies.Pine,
-                                new Vector3(canonicalPlankW, canonicalPlankThick, segLen - 0.008f),
+                                new Vector3(rowWidth, canonicalPlankThick, boardLen),
                                 ToSysVec3(boardCenterW),
                                 sysBoardRot,
                                 islandId,
@@ -4527,11 +4599,12 @@ namespace Stratocraft.Character
                     }
                 }
 
-                EmitSlopeSheathingRows(fStartBase, fDirLocal, fNormalLocal, qRoofFront, sysQRoofFront, sysFrontNormal, frontRafters, hasChimneyOnThisSlope: false);
-                EmitSlopeSheathingRows(bStartBase, bDirLocal, bNormalLocal, qRoofBack, sysQRoofBack, sysBackNormal, backRafters, hasChimneyOnThisSlope: true);
+                EmitSlopeSheathingRows("Front", fStartBase, fDirLocal, fNormalLocal, qRoofFront, sysQRoofFront, sysFrontNormal, frontRafters, hasChimneyOnThisSlope: false);
+                EmitSlopeSheathingRows("Back", bStartBase, bDirLocal, bNormalLocal, qRoofBack, sysQRoofBack, sysBackNormal, backRafters, hasChimneyOnThisSlope: true);
 
-                // Mahya tepesini tek parca kapatan yatay RidgeCapBoard seridi (0 V-bosluk)
+                // Mahya tepesini tek parca kapatan yatay RidgeCapBoard seridi (0 V-bosluk + gorunur demir civiler)
                 SysQuat sysQRidgeCap = ToSysQuat(rotY * Quaternion.LookRotation(Vector3.right, Vector3.up));
+                float ridgeCapThick = canonicalPlankThick * 1.25f;
                 float ridgeCapY = ridgeY + seatOffset + rafDiam * 0.5f + canonicalPlankThick * 1.35f;
                 for (int b = 0; b < 4; b++)
                 {
@@ -4542,16 +4615,30 @@ namespace Stratocraft.Character
                     int capIdx = AddBoxPieceInternal(
                         RigidTimberPieceKind.RoofSheathing,
                         TimberWoodSpecies.Pine,
-                        new Vector3(0.32f, canonicalPlankThick * 1.25f, capLen - 0.012f),
+                        new Vector3(0.32f, ridgeCapThick, capLen - 0.012f),
                         ToSysVec3(capCenterW),
                         sysQRidgeCap,
                         islandId,
                         MaterialIdCatalog.OakWood,
                         sharedVoxelMat);
-                    Vector3 seatA = ToWorld(new Vector3(Mathf.Clamp(joistXs[b], x0 + 0.06f, x1 - 0.06f), ridgeCapY - canonicalPlankThick * 0.5f, 0f));
-                    Vector3 seatB = ToWorld(new Vector3(Mathf.Clamp(joistXs[b + 1], x0 + 0.06f, x1 - 0.06f), ridgeCapY - canonicalPlankThick * 0.5f, 0f));
+                    float capNailAx = Mathf.Clamp(joistXs[b], x0 + 0.06f, x1 - 0.06f);
+                    float capNailBx = Mathf.Clamp(joistXs[b + 1], x0 + 0.06f, x1 - 0.06f);
+                    Vector3 seatA = ToWorld(new Vector3(capNailAx, ridgeCapY - ridgeCapThick * 0.5f, 0f));
+                    Vector3 seatB = ToWorld(new Vector3(capNailBx, ridgeCapY - ridgeCapThick * 0.5f, 0f));
                     AddBondInternalWithRole(ridgeBeam, capIdx, TimberJoineryKind.IronNailed, 0.18f, ToSysVec3(seatA), SysVec3.UnitY, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
                     AddBondInternalWithRole(ridgeBeam, capIdx, TimberJoineryKind.IronNailed, 0.18f, ToSysVec3(seatB), SysVec3.UnitY, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
+
+                    Vector3 capHeadA = ToWorld(new Vector3(capNailAx, ridgeCapY + ridgeCapThick * 0.5f + 0.002f, 0f));
+                    Vector3 capHeadB = ToWorld(new Vector3(capNailBx, ridgeCapY + ridgeCapThick * 0.5f + 0.002f, 0f));
+                    AttachFlushIronNailVisualOnPiece(capIdx, capHeadA, Vector3.up, sharedVoxelMat);
+                    AttachFlushIronNailVisualOnPiece(capIdx, capHeadB, Vector3.up, sharedVoxelMat);
+                }
+
+                if (f2RoofViolations == 0)
+                {
+                    float repBayGap = f2MinBayGapM == float.MaxValue ? 0f : f2MinBayGapM;
+                    float repRowGap = f2MinSlopeRowGapM == float.MaxValue ? 0f : f2MinSlopeRowGapM;
+                    Debug.Log($"[ROOF-CONTRACT][PASS] site=F2_{islandId} archetype=StagedTwoStoryHouse roofRows={f2RoofRowsChecked} minBayGap={repBayGap:F3}m minSlopeRowGap={repRowGap:F3}m ridgeCapNails=8");
                 }
 
                 for (int sideIdx = 0; sideIdx < 2; sideIdx++)
@@ -5563,9 +5650,10 @@ namespace Stratocraft.Character
                             bool nearCollider = cheb <= 1 && withinRenderRange;
                             if (nearCollider)
                             {
-                                if (c.sharedMesh == null && b.SharedMesh != null)
+                                Mesh? targetColMesh = b.ColliderMesh != null ? b.ColliderMesh : b.SharedMesh;
+                                if (c.sharedMesh == null && targetColMesh != null)
                                 {
-                                    ScheduleAsyncTimberColliderBake(kv.Key.cx, kv.Key.cz, b, b.SharedMesh);
+                                    ScheduleAsyncTimberColliderBake(kv.Key.cx, kv.Key.cz, b, targetColMesh);
                                 }
                                 else if (c.sharedMesh != null && !c.enabled)
                                 {
@@ -5575,6 +5663,17 @@ namespace Stratocraft.Character
                             else if (c.enabled)
                             {
                                 c.enabled = false;
+                            }
+                        }
+
+                        // Yerlesim civi baslarini oyuncuya yakin (<= 2 chunk / <= 32m) chunk'larda ac;
+                        // sinir titresimini onlemek icin yalnizca >= 4 chunk uzaklasinca kapat (histerezis).
+                        if (b.HasSettlementPiecesWithPins)
+                        {
+                            bool wantSettlementPins = cheb <= 2;
+                            if (wantSettlementPins != b.BakedSettlementPinsIncluded && (wantSettlementPins || cheb >= 4))
+                            {
+                                MarkBakedChunkDirty(kv.Key.cx, kv.Key.cz);
                             }
                         }
                     }
@@ -9046,7 +9145,11 @@ namespace Stratocraft.Character
             }
         }
 
-        private static void EmitFastenerPinPinLocalTriangles(FastenerKind fastener, byte primaryMatId, List<FacetedVoxelTriangle> dst)
+        private static void EmitFastenerPinPinLocalTriangles(
+            FastenerKind fastener,
+            byte primaryMatId,
+            List<FacetedVoxelTriangle> dst,
+            bool isSunk = false)
         {
             byte mat = primaryMatId != 0 ? primaryMatId : fastener switch
             {
@@ -9067,12 +9170,24 @@ namespace Stratocraft.Character
             }
             else if (fastener == FastenerKind.WroughtIronNail)
             {
-                EmitBox(dst, new Vector3(-0.005f, -0.040f, -0.005f), new Vector3(0.005f, 0.004f, 0.005f), mat);
+                // Optimizasyon C: Ahsap icine gomulmus (SunkFlag != 0) civilerde gorunmeyen sap kutusunu atla,
+                // yalnizca yuzey ustundeki +6..13mm gorunur demir civi basini uret (%50 ucgen tasarrufu).
+                if (!isSunk)
+                {
+                    EmitBox(dst, new Vector3(-0.005f, -0.040f, -0.005f), new Vector3(0.005f, 0.004f, 0.005f), mat);
+                }
                 EmitBox(dst, new Vector3(-0.014f, 0.004f, -0.014f), new Vector3(0.014f, 0.011f, 0.014f), MaterialIdCatalog.IronOre);
             }
             else
             {
-                EmitBox(dst, new Vector3(-0.009f, -0.040f, -0.009f), new Vector3(0.009f, 0.012f, 0.009f), mat);
+                if (!isSunk)
+                {
+                    EmitBox(dst, new Vector3(-0.009f, -0.040f, -0.009f), new Vector3(0.009f, 0.012f, 0.009f), mat);
+                }
+                else
+                {
+                    EmitBox(dst, new Vector3(-0.010f, 0.000f, -0.010f), new Vector3(0.010f, 0.012f, 0.010f), mat);
+                }
             }
         }
 
@@ -9086,12 +9201,13 @@ namespace Stratocraft.Character
             {
                 PieceFastenerPinRecord pin = pinSet.Get(p);
                 Vector3 locNrm = pin.LocalNormal.sqrMagnitude > 1e-6f ? pin.LocalNormal.normalized : Vector3.up;
-                float protrusion = pin.SunkFlag != 0 ? 0f : WorldTargetDualHandIkSequencer.DefaultInitialProtrusionMeters;
+                bool isSunk = pin.SunkFlag != 0;
+                float protrusion = isSunk ? 0f : WorldTargetDualHandIkSequencer.DefaultInitialProtrusionMeters;
                 Vector3 pinOriginLocal = pin.LocalHeadPos + locNrm * protrusion;
                 Quaternion pinRotLocal = Quaternion.FromToRotation(Vector3.up, locNrm);
 
                 _joineryHardwareScratch.Clear();
-                EmitFastenerPinPinLocalTriangles((FastenerKind)pin.FastenerKindByte, pin.MaterialId, _joineryHardwareScratch);
+                EmitFastenerPinPinLocalTriangles((FastenerKind)pin.FastenerKindByte, pin.MaterialId, _joineryHardwareScratch, isSunk: isSunk);
                 AppendTransformedTriangles(_joineryHardwareScratch, pinOriginLocal, pinRotLocal, dst);
             }
         }
@@ -9267,9 +9383,10 @@ namespace Stratocraft.Character
                 _pendingTimberColliderBakes.Remove(key);
                 pending.Handle.Complete();
 
+                Mesh? expectedColMesh = pending.Bucket.ColliderMesh != null ? pending.Bucket.ColliderMesh : pending.Bucket.SharedMesh;
                 if (pending.Bucket.Collider != null &&
                     pending.Bucket.ChunkGo != null &&
-                    pending.Bucket.SharedMesh == pending.Mesh &&
+                    expectedColMesh == pending.Mesh &&
                     pending.Mesh != null)
                 {
                     bool nearPlayer = !hasPlayer || (Mathf.Abs(key.cx - pCx) <= 1 && Mathf.Abs(key.cz - pCz) <= 1);
@@ -9588,38 +9705,74 @@ namespace Stratocraft.Character
         private void RebuildSingleBakedTimberChunk(int cx, int cz, Material? useMat)
         {
             _chunkBakeTriScratch.Clear();
+            _chunkBakeColliderTriScratch.Clear();
             int bakedPiecesInChunk = 0;
             Vector3 chunkOrigin = new Vector3(cx * 16f, 0f, cz * 16f);
 
-            int spatialCandCount = -1;
+            // Hata A duzeltmesi: 3x3=9 chunk tarayan +-0.5f QueryAabbXZ yerine YALNIZCA hedef (cx, cz) kovasini cek
+            int singleChunkCand = -1;
+            bool useSpatial = false;
             if (SpatialIndex.IndexedPieceCount > 0)
             {
-                int maxScratchCap = Math.Max(65536, _pieceCount + 1);
-                while (true)
+                int bucketCount = SpatialIndex.GetSingleChunkBucketCount(cx, cz);
+                if (bucketCount > _bakeChunkSpatialScratch.Length)
                 {
-                    spatialCandCount = SpatialIndex.QueryAabbXZ(
-                        cx * 16f - 0.5f,
-                        cz * 16f - 0.5f,
-                        (cx + 1) * 16f + 0.5f,
-                        (cz + 1) * 16f + 0.5f,
-                        _bakeChunkSpatialScratch,
-                        _spatialVisitStampScratch,
-                        ref _spatialVisitStampCounter);
-                    if (spatialCandCount < _bakeChunkSpatialScratch.Length || _bakeChunkSpatialScratch.Length >= maxScratchCap)
-                    {
-                        break;
-                    }
-                    Array.Resize(ref _bakeChunkSpatialScratch, _bakeChunkSpatialScratch.Length * 2);
+                    int newCap = _bakeChunkSpatialScratch.Length;
+                    while (newCap < bucketCount) newCap *= 2;
+                    Array.Resize(ref _bakeChunkSpatialScratch, newCap);
                 }
+                singleChunkCand = SpatialIndex.QuerySingleChunk(cx, cz, _bakeChunkSpatialScratch);
+                useSpatial = true;
             }
-            bool useSpatial = spatialCandCount >= 0 && spatialCandCount < _bakeChunkSpatialScratch.Length;
-            int bakeLoopLimit = useSpatial ? spatialCandCount : _pieceCount;
-            bool includePins = (useSpatial ? spatialCandCount : _pieceCount) <= 600;
+            int bakeLoopLimit = useSpatial ? singleChunkCand : _pieceCount;
+
+            Transform? viewRef = PlayerTransformRef != null
+                ? PlayerTransformRef
+                : (Camera.main != null ? Camera.main.transform : null);
+            bool hasPlayer = viewRef != null;
+            int pCx = 0, pCz = 0;
+            if (hasPlayer)
+            {
+                Vector3 pPos = viewRef!.position;
+                pCx = Mathf.FloorToInt(pPos.x / 16f);
+                pCz = Mathf.FloorToInt(pPos.z / 16f);
+            }
+            // Hata B duzeltmesi: Global <= 600 esigi kaldirildi.
+            // Oyuncu/santiye parcalari HER ZAMAN civi & donanim uretir; yerlesim parcalari <= 2 chunk (<= 32m) icinde uretir.
+            bool isNearPlayerForSettlementPins = !hasPlayer || (Mathf.Abs(cx - pCx) <= 2 && Mathf.Abs(cz - pCz) <= 2);
+
+            float chunkMinX = cx * 16f;
+            float chunkMaxX = (cx + 1) * 16f;
+            float chunkMinZ = cz * 16f;
+            float chunkMaxZ = (cz + 1) * 16f;
+
+            int outOfChunkSpatialIndices = 0;
+            int playerPieces = 0;
+            int expectedPlayerPins = 0;
+            int emittedPlayerPins = 0;
+            int expectedTotalPins = 0;
+            int emittedTotalPins = 0;
+            int emittedRafterHwPieces = 0;
+            bool hasSettlementPiecesWithPins = false;
 
             for (int k = 0; k < bakeLoopLimit; k++)
             {
                 int i = useSpatial ? _bakeChunkSpatialScratch[k] : k;
                 if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0) continue;
+
+                if (useSpatial)
+                {
+                    // Mekansal kova tutarlilik kontrolu: donen her parca AABB'si gercekten bu (cx, cz) chunk'ina temas etmeli
+                    ref readonly RigidStructurePiece sp = ref _pieces[i];
+                    Vector3 he = _pieceHalfExtents[i];
+                    float maxExt = Mathf.Max(he.x, Mathf.Max(he.y, he.z)) * 1.75f + 0.05f;
+                    if ((sp.Position.X + maxExt) < chunkMinX || (sp.Position.X - maxExt) > chunkMaxX ||
+                        (sp.Position.Z + maxExt) < chunkMinZ || (sp.Position.Z - maxExt) > chunkMaxZ)
+                    {
+                        outOfChunkSpatialIndices++;
+                    }
+                }
+
                 if (ShouldPieceUseIndividualDynamicVisual(i)) continue;
                 (int pcx, int pcz) = ComputeBakedChunkCoord(_pieces[i].Position);
                 if (pcx != cx || pcz != cz) continue;
@@ -9628,12 +9781,73 @@ namespace Stratocraft.Character
                 _pieceBakedChunkCz[i] = cz;
                 _pieceIsInBakedChunk[i] = 1;
 
+                bool isSettlementPiece = (_pieceSettlementFlags[i] & 1) != 0;
+                bool pieceIncludePins = !isSettlementPiece || isNearPlayerForSettlementPins;
+                int piecePinCount = _pieceFastenerPins[i].Count;
+                bool pieceHasRafterHw = _pieceRafterHardware[i].HasHardware != 0;
+
+                if (!isSettlementPiece)
+                {
+                    playerPieces++;
+                    expectedPlayerPins += piecePinCount;
+                }
+                else if (piecePinCount > 0 || pieceHasRafterHw)
+                {
+                    hasSettlementPiecesWithPins = true;
+                }
+                expectedTotalPins += piecePinCount;
+
+                // Govde ucgenlerini hem gorsel mesh'e hem de temiz/hafif collider mesh'e ekle
                 _pieceLocalTriScratch.Clear();
-                EmitPieceCompleteLocalTriangles(i, _pieceLocalTriScratch, includeHardwareAndPins: includePins);
+                EmitPieceCompleteLocalTriangles(i, _pieceLocalTriScratch, includeHardwareAndPins: false);
                 Vector3 localOffset = ToUnityVec3(_pieces[i].Position) - chunkOrigin;
                 Quaternion pieceRot = ToUnityQuat(_pieces[i].Rotation);
                 AppendTransformedTriangles(_pieceLocalTriScratch, localOffset, pieceRot, _chunkBakeTriScratch);
+                AppendTransformedTriangles(_pieceLocalTriScratch, localOffset, pieceRot, _chunkBakeColliderTriScratch);
+
+                // Demir civi baslari ve mertek donanimini yalnizca gorsel mesh'e ekle (collider temiz kalir!)
+                if (pieceIncludePins && (pieceHasRafterHw || piecePinCount > 0))
+                {
+                    _pieceLocalTriScratch.Clear();
+                    if (pieceHasRafterHw)
+                    {
+                        EmitPieceRafterHardwareLocalTriangles(i, _pieceLocalTriScratch);
+                        emittedRafterHwPieces++;
+                    }
+                    if (piecePinCount > 0)
+                    {
+                        EmitPieceFastenerPinsLocalTriangles(i, _pieceLocalTriScratch);
+                        emittedTotalPins += piecePinCount;
+                        if (!isSettlementPiece)
+                        {
+                            emittedPlayerPins += piecePinCount;
+                        }
+                    }
+                    AppendTransformedTriangles(_pieceLocalTriScratch, localOffset, pieceRot, _chunkBakeTriScratch);
+                }
+
                 bakedPiecesInChunk++;
+            }
+
+            bool nailContractFailed =
+                (playerPieces > 0 && emittedPlayerPins < expectedPlayerPins) ||
+                (isNearPlayerForSettlementPins && emittedTotalPins < expectedTotalPins) ||
+                outOfChunkSpatialIndices > 0;
+            if (nailContractFailed)
+            {
+                Debug.LogWarning(
+                    $"[NAIL-CONTRACT][FAIL] chunk=({cx},{cz}) piecesInChunk={bakedPiecesInChunk} singleChunkCand={(useSpatial ? singleChunkCand : bakedPiecesInChunk)} " +
+                    $"outOfChunkSpatial={outOfChunkSpatialIndices} playerPieces={playerPieces} nearPlayer={isNearPlayerForSettlementPins} " +
+                    $"expectedPlayerPins={expectedPlayerPins} emittedPlayerPins={emittedPlayerPins} " +
+                    $"expectedTotalPins={expectedTotalPins} emittedTotalPins={emittedTotalPins}");
+            }
+            else if (bakedPiecesInChunk > 0 && (playerPieces > 0 || (isNearPlayerForSettlementPins && expectedTotalPins > 0)))
+            {
+                Debug.Log(
+                    $"[NAIL-CONTRACT][PASS] chunk=({cx},{cz}) piecesInChunk={bakedPiecesInChunk} singleChunkCand={(useSpatial ? singleChunkCand : bakedPiecesInChunk)} " +
+                    $"playerPieces={playerPieces} nearPlayer={isNearPlayerForSettlementPins} " +
+                    $"expectedPlayerPins={expectedPlayerPins} emittedPlayerPins={emittedPlayerPins} " +
+                    $"expectedTotalPins={expectedTotalPins} emittedTotalPins={emittedTotalPins}");
             }
 
             if (bakedPiecesInChunk == 0 || _chunkBakeTriScratch.Count == 0)
@@ -9674,7 +9888,10 @@ namespace Stratocraft.Character
                     Renderer = mr,
                     Collider = mc,
                     SharedMesh = null,
-                    BakedPieceCount = 0
+                    ColliderMesh = null,
+                    BakedPieceCount = 0,
+                    BakedSettlementPinsIncluded = false,
+                    HasSettlementPiecesWithPins = false
                 };
                 _bakedChunks[(cx, cz)] = bucket;
             }
@@ -9684,15 +9901,31 @@ namespace Stratocraft.Character
             Mesh sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_chunkBakeTriScratch, meshName, bucket.SharedMesh);
             bucket.SharedMesh = sharedMesh;
             bucket.BakedPieceCount = bakedPiecesInChunk;
+            bucket.BakedSettlementPinsIncluded = isNearPlayerForSettlementPins;
+            bucket.HasSettlementPiecesWithPins = hasSettlementPiecesWithPins;
 
-            bool hasPlayer = PlayerTransformRef != null;
-            int pCx = 0, pCz = 0;
-            if (hasPlayer)
+            Mesh colliderTargetMesh = sharedMesh;
+            bool hasSeparatePinsOrHw = (emittedTotalPins > 0 || emittedRafterHwPieces > 0) && _chunkBakeColliderTriScratch.Count > 0;
+            if (hasSeparatePinsOrHw)
             {
-                Vector3 pPos = PlayerTransformRef!.position;
-                pCx = Mathf.FloorToInt(pPos.x / 16f);
-                pCz = Mathf.FloorToInt(pPos.z / 16f);
+                string colMeshName = bucket.ColliderMesh != null ? bucket.ColliderMesh.name : $"BakedTimberChunkCol_{cx}_{cz}";
+                Mesh colMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_chunkBakeColliderTriScratch, colMeshName, bucket.ColliderMesh);
+                bucket.ColliderMesh = colMesh;
+                colliderTargetMesh = colMesh;
             }
+            else if (bucket.ColliderMesh != null)
+            {
+                if (bucket.ColliderMesh != bucket.SharedMesh)
+                {
+                    if (bucket.Collider != null && bucket.Collider.sharedMesh == bucket.ColliderMesh)
+                    {
+                        bucket.Collider.sharedMesh = null;
+                    }
+                    DestroyUnityObjectSafe(bucket.ColliderMesh);
+                }
+                bucket.ColliderMesh = null;
+            }
+
             if (bucket.Filter != null)
             {
                 bucket.Filter.sharedMesh = sharedMesh;
@@ -9706,7 +9939,7 @@ namespace Stratocraft.Character
                 bool withinRenderRange = true;
                 if (hasPlayer)
                 {
-                    Vector3 pPosR = PlayerTransformRef!.position;
+                    Vector3 pPosR = viewRef!.position;
                     float rdx = (cx + 0.5f) * 16f - pPosR.x;
                     float rdz = (cz + 0.5f) * 16f - pPosR.z;
                     withinRenderRange = (rdx * rdx + rdz * rdz) <= (BakedChunkActiveRenderRadiusM * BakedChunkActiveRenderRadiusM);
@@ -9728,8 +9961,8 @@ namespace Stratocraft.Character
                 bool nearPlayer = !hasPlayer || (Mathf.Abs(cx - pCx) <= 1 && Mathf.Abs(cz - pCz) <= 1);
                 if (nearPlayer)
                 {
-                    // Faz M2: Ana thread senkron PhysX BVH pisirmesini kaldir — arka plan Burst BakeMesh job'a ver!
-                    ScheduleAsyncTimberColliderBake(cx, cz, bucket, sharedMesh);
+                    // Faz M2: Ana thread senkron PhysX BVH pisirmesini kaldir — arka plan Burst BakeMesh job'a ver (pinsiz temiz collider mesh)!
+                    ScheduleAsyncTimberColliderBake(cx, cz, bucket, colliderTargetMesh);
                 }
                 else
                 {
@@ -9818,28 +10051,20 @@ namespace Stratocraft.Character
             int removed = 0;
 
             int candCount = -1;
+            bool useSpatial = false;
             if (SpatialIndex.IndexedPieceCount > 0)
             {
-                int maxScratchCap = Math.Max(65536, _pieceCount + 1);
-                while (true)
+                int bucketCount = SpatialIndex.GetSingleChunkBucketCount(cx, cz);
+                if (bucketCount > _bakeChunkSpatialScratch.Length)
                 {
-                    candCount = SpatialIndex.QueryAabbXZ(
-                        cx * 16f - 0.5f,
-                        cz * 16f - 0.5f,
-                        (cx + 1) * 16f + 0.5f,
-                        (cz + 1) * 16f + 0.5f,
-                        _bakeChunkSpatialScratch,
-                        _spatialVisitStampScratch,
-                        ref _spatialVisitStampCounter);
-                    if (candCount < _bakeChunkSpatialScratch.Length || _bakeChunkSpatialScratch.Length >= maxScratchCap)
-                    {
-                        break;
-                    }
-                    Array.Resize(ref _bakeChunkSpatialScratch, _bakeChunkSpatialScratch.Length * 2);
+                    int newCap = _bakeChunkSpatialScratch.Length;
+                    while (newCap < bucketCount) newCap *= 2;
+                    Array.Resize(ref _bakeChunkSpatialScratch, newCap);
                 }
+                candCount = SpatialIndex.QuerySingleChunk(cx, cz, _bakeChunkSpatialScratch);
+                useSpatial = true;
             }
 
-            bool useSpatial = candCount >= 0 && candCount < _bakeChunkSpatialScratch.Length;
             int loopLimit = useSpatial ? candCount : _pieceCount;
             for (int k = 0; k < loopLimit; k++)
             {
@@ -10073,6 +10298,10 @@ namespace Stratocraft.Character
                 _bakedChunks.Remove((cx, cz));
                 if (oldBucket.Collider != null) oldBucket.Collider.sharedMesh = null;
                 if (oldBucket.Filter != null) oldBucket.Filter.sharedMesh = null;
+                if (oldBucket.ColliderMesh != null && oldBucket.ColliderMesh != oldBucket.SharedMesh)
+                {
+                    DestroyUnityObjectSafe(oldBucket.ColliderMesh);
+                }
                 DestroyUnityObjectSafe(oldBucket.SharedMesh);
                 if (oldBucket.ChunkGo != null)
                 {
