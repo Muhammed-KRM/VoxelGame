@@ -49,10 +49,21 @@ namespace Stratocraft.Core.Construction
         public bool IsWindow;
     }
 
+    public struct PlannerMacroVolume
+    {
+        public Vector3 Position;
+        public Quaternion Rotation;
+        public Vector3 HalfExtents;
+        public PlanElementKind Kind;
+        public PlanBuildStage Stage;
+        public int StoryIndex;
+        public bool IsCylinder;
+    }
+
     /// <summary>
-    /// Ortak cokgen plan grafini (HousePlanGraph) ilgili yapi ekolunun fiziksel parcalarina ceviren arayuz.
+    /// Ortak plan grafini (HousePlanGraph veya ModularBuildingPlanGraph) ilgili yapi ekolunun
+    /// fiziksel parcalarina, izometrik makro hacimlerine ve insa bagimlilik DAG dugumlerine ceviren arayuz.
     /// Ilk tam gerceklestirim: PostAndFillLogCabinEmitter (Sutunlu Kutuk Ev).
-    /// Sonraki adimlarda Yigma Kutuk, Tas ve Beton ekolleri bu arayuzle hizla baglanacaktir.
     /// </summary>
     public interface IBuildingSchoolPlanEmitter
     {
@@ -63,5 +74,16 @@ namespace Stratocraft.Core.Construction
             List<PlanElementEmit> outElements,
             List<PlanCoverageZoneSpec> outCoverageZones,
             List<PlanOpeningEmit> outOpenings);
+
+        void EmitModular(
+            ModularBuildingPlanGraph graph,
+            ModularRoofFramingSolver roofSolver,
+            ModularRoofFramingResult roofResult,
+            List<PlanElementEmit> outElements,
+            List<PlanCoverageZoneSpec> outCoverageZones,
+            List<PlanOpeningEmit> outOpenings,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges);
     }
 }

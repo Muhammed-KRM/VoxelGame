@@ -5,37 +5,93 @@ using System.Numerics;
 
 namespace Stratocraft.Core.Construction
 {
-    public struct PlannerMacroVolume
-    {
-        public Vector3 Position;
-        public Quaternion Rotation;
-        public Vector3 HalfExtents;
-        public PlanElementKind Kind;
-        public PlanBuildStage Stage;
-        public int StoryIndex;
-        public bool IsCylinder;
-    }
-
     /// <summary>
     /// 1. Ekol: Sutunlu &amp; Oluklu Kutuk Ev (LogPostAndFill) plan ureticisi.
-    /// HousePlanGraph uzerindeki her turlu 4/5/6/8-gen, L veya serbest cokgeni 4 katmanli
-    /// (Direk -> Duvar -> Kiris/Doseme -> Mertek/Cati) plan ogelerine, OBB kapsama bolgelerine
-    /// ve izometrik mimar modu makro onizleme hacimlerine donusturur.
+    /// Hem yeni ModularBuildingPlanGraph + ModularRoofFramingSolver + BlueprintDependencyDag (EmitModular)
+    /// hem de geriye donuk uyumlu HousePlanGraph (Emit / EmitMacroPreviewVolumes) akislarini destekler.
     /// </summary>
     public sealed class PostAndFillLogCabinEmitter : IBuildingSchoolPlanEmitter
     {
-        public const float DefaultPostDiameterM = 0.34f;
-        public const float DefaultBeamDiameterM = 0.30f;
-        public const float DefaultTieBeamDiameterM = 0.22f;
-        public const float DefaultWallLogDiameterM = 0.28f;
-        public const float DefaultRafterDiameterM = 0.22f;
+        public const float DefaultPostDiameterM = CanonicalCarpentrySpec.PostDiameterM;
+        public const float DefaultBeamDiameterM = CanonicalCarpentrySpec.BeamDiameterM;
+        public const float DefaultTieBeamDiameterM = CanonicalCarpentrySpec.TieBeamDiameterM;
+        public const float DefaultWallLogDiameterM = CanonicalCarpentrySpec.WallLogDiameterM;
+        public const float DefaultRafterDiameterM = CanonicalCarpentrySpec.RafterDiameterM;
         public const float DefaultPostEmbedM = 0.50f;
-        public const float CanonicalPlankWidthM = 0.24f;
-        public const float CanonicalPlankThickM = 0.045f;
+        public const float CanonicalPlankWidthM = CanonicalCarpentrySpec.PlankWidthM;
+        public const float CanonicalPlankThickM = CanonicalCarpentrySpec.PlankThicknessM;
         public const float CanonicalPlankPitchM = 0.242f;
-        public const float CanonicalPlankLengthM = 2.20f;
+        public const float CanonicalPlankLengthM = CanonicalCarpentrySpec.CanonicalPlankLengthM;
+
+        private const int GridDim = ModularBuildingPlanGraph.GridDim;
+        private const int VertexDim = ModularBuildingPlanGraph.VertexDim;
+        private const int CellsPerStory = GridDim * GridDim;
+        private const int HorizEdgesPerStory = GridDim * VertexDim;
+        private const int VertEdgesPerStory = VertexDim * GridDim;
+        private const int VerticesPerStory = VertexDim * VertexDim;
+        private const int StairStepCount = 13;
 
         public BuildingSchoolPlanKind School => BuildingSchoolPlanKind.LogPostAndFill;
+
+        // ==================== EMITMODULAR 0-GC ON-TAHSISLI TAMPONLAR ====================
+        private int[] _postDagIds = new int[128];
+        private int[] _postPitDagIds = new int[128];
+        private int[] _bayPlateDagIds = new int[512];
+        private int[] _gableLastCourseDagByBay = new int[512];
+        private int[] _gableLastCourseDagRightByBay = new int[512];
+        private int[] _kingPostDagIds = new int[64];
+        private int[] _ridgeDagIds = new int[64];
+        private int[] _rafterDagIds = new int[512];
+        private int[] _roofPlankDagIds = new int[2048];
+
+        private readonly byte[] _floorCellMask = new byte[CellsPerStory];
+        private readonly CornerChamferMask[] _floorCellChamfer = new CornerChamferMask[CellsPerStory];
+        private readonly byte[] _stairCutMask = new byte[CellsPerStory];
+        private readonly int[] _horizBeamDag = new int[HorizEdgesPerStory];
+        private readonly int[] _vertBeamDag = new int[VertEdgesPerStory];
+        private readonly byte[] _horizBeamBlockedByStair = new byte[HorizEdgesPerStory];
+        private readonly byte[] _vertBeamBlockedByStair = new byte[VertEdgesPerStory];
+        private readonly int[] _vertPostDag = new int[VerticesPerStory];
+
+        private readonly float[] _prevWallSegT0 = new float[16];
+        private readonly float[] _prevWallSegT1 = new float[16];
+        private readonly int[] _prevWallSegDag = new int[16];
+        private readonly float[] _curWallSegT0 = new float[16];
+        private readonly float[] _curWallSegT1 = new float[16];
+        private readonly int[] _curWallSegDag = new int[16];
+
+        private BeamRecord[] _storyBeams = new BeamRecord[512];
+        private int _storyBeamCount;
+        private RidgeSegmentRecord[] _ridgeSegs = new RidgeSegmentRecord[128];
+        private int _ridgeSegCount;
+        private RafterSegmentRecord[] _rafterSegs = new RafterSegmentRecord[1024];
+        private int _rafterSegCount;
+
+        private struct BeamRecord
+        {
+            public int StoryIndex;
+            public int WallBayId;
+            public int DagId;
+            public Vector2 LocalA;
+            public Vector2 LocalB;
+            public float Y;
+        }
+
+        private struct RidgeSegmentRecord
+        {
+            public int RidgeId;
+            public int DagId;
+            public Vector3 StartLocal;
+            public Vector3 EndLocal;
+        }
+
+        private struct RafterSegmentRecord
+        {
+            public int RafterId;
+            public int DagId;
+            public Vector3 BottomLocal;
+            public Vector3 TopLocal;
+        }
 
         [ThreadStatic] private static List<(Vector2 A, Vector2 B)>? _tsClippedSegs;
         [ThreadStatic] private static List<(float t0, float t1)>? _tsWallHoles;
@@ -1731,6 +1787,2492 @@ namespace Stratocraft.Core.Construction
             Vector3 x = Vector3.Cross(up, z);
             x = x.LengthSquared() > 1e-6f ? Vector3.Normalize(x) : Vector3.UnitX;
             Vector3 y = Vector3.Cross(z, x);
+
+            float m00 = x.X, m01 = y.X, m02 = z.X;
+            float m10 = x.Y, m11 = y.Y, m12 = z.Y;
+            float m20 = x.Z, m21 = y.Z, m22 = z.Z;
+
+            float trace = m00 + m11 + m22;
+            Quaternion q;
+            if (trace > 0f)
+            {
+                float s = MathF.Sqrt(trace + 1f) * 2f;
+                q.W = 0.25f * s;
+                q.X = (m21 - m12) / s;
+                q.Y = (m02 - m20) / s;
+                q.Z = (m10 - m01) / s;
+            }
+            else if (m00 > m11 && m00 > m22)
+            {
+                float s = MathF.Sqrt(1f + m00 - m11 - m22) * 2f;
+                q.W = (m21 - m12) / s;
+                q.X = 0.25f * s;
+                q.Y = (m01 + m10) / s;
+                q.Z = (m02 + m20) / s;
+            }
+            else if (m11 > m22)
+            {
+                float s = MathF.Sqrt(1f + m11 - m00 - m22) * 2f;
+                q.W = (m02 - m20) / s;
+                q.X = (m01 + m10) / s;
+                q.Y = 0.25f * s;
+                q.Z = (m12 + m21) / s;
+            }
+            else
+            {
+                float s = MathF.Sqrt(1f + m22 - m00 - m11) * 2f;
+                q.W = (m10 - m01) / s;
+                q.X = (m02 + m20) / s;
+                q.Y = (m12 + m21) / s;
+                q.Z = 0.25f * s;
+            }
+            return Quaternion.Normalize(q);
+        }
+
+        // =========================================================================
+        // KANONIK MODULER YAPI URETICISI (FAZ R2/R3/R4 — 0-GC, TEK GECIS, TAM DAG)
+        // =========================================================================
+
+        public void EmitModular(
+            ModularBuildingPlanGraph graph,
+            ModularRoofFramingSolver roofSolver,
+            ModularRoofFramingResult roofResult,
+            List<PlanElementEmit> outElements,
+            List<PlanCoverageZoneSpec> outCoverageZones,
+            List<PlanOpeningEmit> outOpenings,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            outElements.Clear();
+            outCoverageZones.Clear();
+            outOpenings.Clear();
+            outMacroVolumes.Clear();
+            outDagEmits.Clear();
+            outDagEdges.Clear();
+
+            if (graph == null)
+            {
+                roofResult?.Clear();
+                return;
+            }
+
+            if (graph.Posts.Count == 0 && graph.WallBays.Count == 0)
+            {
+                roofResult?.Clear();
+                return;
+            }
+
+            // 0) Cati cercevesini coz (yalnizca dolu hucre varsa)
+            bool hasOccupiedRoom = graph.OccupiedCells.Count > 0;
+            if (hasOccupiedRoom && roofSolver != null && roofResult != null)
+            {
+                roofSolver.Solve(graph, roofResult);
+            }
+            else
+            {
+                roofResult?.Clear();
+            }
+
+            Quaternion qYaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, graph.PrimaryYawRad);
+            _storyBeamCount = 0;
+            _ridgeSegCount = 0;
+            _rafterSegCount = 0;
+
+            int postCount = graph.Posts.Count;
+            EnsureIntCapacity(ref _postDagIds, postCount);
+            EnsureIntCapacity(ref _postPitDagIds, postCount);
+
+            int maxBayId = graph.WallBays.Count;
+            for (int i = 0; i < graph.WallBays.Count; i++)
+            {
+                if (graph.WallBays[i].BayId > maxBayId) maxBayId = graph.WallBays[i].BayId;
+            }
+            EnsureIntCapacity(ref _bayPlateDagIds, maxBayId + 1);
+            EnsureIntCapacity(ref _gableLastCourseDagByBay, maxBayId + 1);
+            EnsureIntCapacity(ref _gableLastCourseDagRightByBay, maxBayId + 1);
+            Array.Fill(_bayPlateDagIds, -1, 0, maxBayId + 1);
+            Array.Fill(_gableLastCourseDagByBay, -1, 0, maxBayId + 1);
+            Array.Fill(_gableLastCourseDagRightByBay, -1, 0, maxBayId + 1);
+
+            // =========================================================================
+            // ASAMA 1: TEK GECISLI DIREKLER (L0_FoundationPit + L1_Post — YALNIZCA graph.Posts!)
+            // =========================================================================
+            for (int i = 0; i < postCount; i++)
+            {
+                ModularPostSpec post = graph.Posts[i];
+                float diam = ResolveModularPostDiameter(post.Roles);
+                float totalH = MathF.Max(0.40f, post.TopY - post.BaseY);
+                float cy = post.BaseY + totalH * 0.5f;
+                Vector3 worldPos = new Vector3(post.WorldXZ.X, cy, post.WorldXZ.Y);
+                Vector3 halfExt = new Vector3(diam * 0.5f, totalH * 0.5f, diam * 0.5f);
+
+                int pitDagId = -1;
+                if (post.IsGrounded)
+                {
+                    float embed = post.PlannedEmbedDepthM > 0f
+                        ? post.PlannedEmbedDepthM
+                        : CanonicalCarpentrySpec.DefaultPostEmbedDepthM;
+                    Vector3 pitWorldPos = new Vector3(post.WorldXZ.X, post.GroundY, post.WorldXZ.Y);
+                    pitDagId = AppendVirtualDagNode(
+                        outDagEmits,
+                        DagLayer.L0_FoundationPit,
+                        PlanElementKind.Post,
+                        DagRequiredTool.Shovel,
+                        storyIndex: 0,
+                        wallBayId: 0,
+                        courseIndex: 0,
+                        worldPosition: pitWorldPos,
+                        targetLengthM: embed,
+                        plannedEmbedDepthM: embed,
+                        needsPostGrooveOrMortise: false);
+                }
+                _postPitDagIds[i] = pitDagId;
+
+                int postDagId = AppendPhysicalElementAndDag(
+                    outElements,
+                    outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.Post,
+                        Stage = PlanBuildStage.Stage1_Posts,
+                        StoryIndex = post.MinStory,
+                        WallBayId = 0,
+                        Position = worldPos,
+                        Rotation = Quaternion.Identity,
+                        LengthM = totalH,
+                        DiameterM = diam,
+                        HalfExtents = halfExt,
+                        IsGrounded = post.IsGrounded,
+                        IsBuiltLocked = post.IsBuiltLocked
+                    },
+                    DagLayer.L1_Post,
+                    DagRequiredTool.TimberLog,
+                    courseIndex: 0,
+                    plannedEmbedDepthM: post.IsGrounded ? post.PlannedEmbedDepthM : 0f,
+                    needsPostGrooveOrMortise: true);
+                _postDagIds[i] = postDagId;
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = worldPos,
+                    Rotation = Quaternion.Identity,
+                    HalfExtents = halfExt,
+                    Kind = PlanElementKind.Post,
+                    Stage = PlanBuildStage.Stage1_Posts,
+                    StoryIndex = post.MinStory,
+                    IsCylinder = true
+                });
+
+                if (pitDagId >= 0)
+                {
+                    AddDagEdge(outDagEdges, pitDagId, postDagId);
+                }
+            }
+
+            // =========================================================================
+            // ASAMA 2: DUVAR UST YASTIKLARI (L2b_FloorBeamOrPlate) & DUVAR KUTUKLERI (L2a_WallLog)
+            // AK-15: WallPlate yalnizca [PostA, PostB]'ye baglidir; WallLog'a ASLA bagli degildir!
+            // =========================================================================
+            float beamDiam = CanonicalCarpentrySpec.BeamDiameterM;
+            float beamRadius = beamDiam * 0.5f;
+
+            for (int i = 0; i < graph.WallBays.Count; i++)
+            {
+                ModularWallBay bay = graph.WallBays[i];
+                if (bay.SpanM < 0.30f) continue;
+
+                int postDagA = (uint)bay.PostIndexA < (uint)postCount ? _postDagIds[bay.PostIndexA] : -1;
+                int postDagB = (uint)bay.PostIndexB < (uint)postCount ? _postDagIds[bay.PostIndexB] : -1;
+
+                float storyBaseY = graph.BaseGroundY + bay.StoryIndex * graph.StoryHeightM;
+                float topBeamY = storyBaseY + graph.StoryHeightM;
+
+                Vector2 deltaW = bay.WorldB - bay.WorldA;
+                float lenW = deltaW.Length();
+                if (lenW < 0.25f) continue;
+                Vector2 dirW = deltaW / lenW;
+                Vector3 dirW3 = new Vector3(dirW.X, 0f, dirW.Y);
+                Quaternion cylRot = CreateFromToUp(dirW3);
+
+                // 2A) Duvar ust yastigi / kat kirisi (L2b_FloorBeamOrPlate)
+                Vector2 midW = (bay.WorldA + bay.WorldB) * 0.5f;
+                Vector3 platePos = new Vector3(midW.X, topBeamY, midW.Y);
+                Vector3 plateHe = new Vector3(beamRadius, lenW * 0.5f, beamRadius);
+
+                int plateDagId = AppendPhysicalElementAndDag(
+                    outElements,
+                    outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.FloorBeam,
+                        Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                        StoryIndex = bay.StoryIndex,
+                        WallBayId = bay.BayId,
+                        Position = platePos,
+                        Rotation = cylRot,
+                        LengthM = lenW,
+                        DiameterM = beamDiam,
+                        HalfExtents = plateHe,
+                        IsGrounded = false,
+                        IsBuiltLocked = bay.IsBuiltLocked
+                    },
+                    DagLayer.L2b_FloorBeamOrPlate,
+                    DagRequiredTool.TimberLog,
+                    courseIndex: 0,
+                    plannedEmbedDepthM: 0f,
+                    needsPostGrooveOrMortise: false);
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = platePos,
+                    Rotation = cylRot,
+                    HalfExtents = plateHe,
+                    Kind = PlanElementKind.FloorBeam,
+                    Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                    StoryIndex = bay.StoryIndex,
+                    IsCylinder = true
+                });
+
+                AddDagEdge(outDagEdges, postDagA, plateDagId);
+                AddDagEdge(outDagEdges, postDagB, plateDagId);
+
+                if ((uint)bay.BayId < (uint)_bayPlateDagIds.Length)
+                {
+                    _bayPlateDagIds[bay.BayId] = plateDagId;
+                }
+                RecordStoryBeam(bay.StoryIndex, bay.BayId, plateDagId, bay.LocalA, bay.LocalB, topBeamY);
+
+                // 2B) Acikliklara gore bolunmus duvar kutukleri (L2a_WallLog) + makro duvar panelleri + acikliklar
+                EmitModularWallBayCourses(
+                    graph,
+                    in bay,
+                    storyBaseY,
+                    postDagA,
+                    postDagB,
+                    dirW3,
+                    cylRot,
+                    outElements,
+                    outOpenings,
+                    outMacroVolumes,
+                    outDagEmits,
+                    outDagEdges);
+            }
+
+            // =========================================================================
+            // ASAMA 3: KAT DOSEME KIRISLERI (L2b), GERCEK 0.24m x 0.045m DOSEME KALASLARI
+            //          VE 13-BASAMAKLI MERDIVEN KUYUSU (L3_FloorDeckOrStair)
+            // =========================================================================
+            if (hasOccupiedRoom && graph.StoryCount >= 2)
+            {
+                for (int deckStory = 1; deckStory < graph.StoryCount; deckStory++)
+                {
+                    EmitModularStoryFloorDeckAndStairs(
+                        graph,
+                        deckStory,
+                        qYaw,
+                        outElements,
+                        outCoverageZones,
+                        outMacroVolumes,
+                        outDagEmits,
+                        outDagEdges);
+                }
+            }
+
+            // =========================================================================
+            // ASAMA 4: ZEMINE GOMULU OLMAYAN UST KAT DIREKLERINI (JETTY VB.) ALT KIRISE BAGLA
+            // =========================================================================
+            for (int i = 0; i < postCount; i++)
+            {
+                ModularPostSpec post = graph.Posts[i];
+                if (post.IsGrounded || post.MinStory == 0) continue;
+
+                int supportBeamDag = FindSupportingStoryBeamDag(post.MinStory - 1, post.LocalXZ, 0.55f);
+                if (supportBeamDag < 0)
+                {
+                    supportBeamDag = FindAnyNearestStoryBeamDag(post.MinStory - 1, post.LocalXZ);
+                }
+                AddDagEdge(outDagEdges, supportBeamDag, _postDagIds[i]);
+            }
+
+            // =========================================================================
+            // ASAMA 5: KANONIK CATI CERCEVESI (GableKingPost -> GableLogs -> Ridge -> Rafter -> 0.24m RoofPlank -> RidgeCap)
+            // =========================================================================
+            if (hasOccupiedRoom && roofResult != null)
+            {
+                EmitModularRoofFraming(
+                    graph,
+                    roofResult,
+                    qYaw,
+                    outElements,
+                    outCoverageZones,
+                    outMacroVolumes,
+                    outDagEmits,
+                    outDagEdges);
+            }
+        }
+
+        private void EmitModularWallBayCourses(
+            ModularBuildingPlanGraph graph,
+            in ModularWallBay bay,
+            float storyBaseY,
+            int postDagA,
+            int postDagB,
+            Vector3 dirW3,
+            Quaternion cylRot,
+            List<PlanElementEmit> outElements,
+            List<PlanOpeningEmit> outOpenings,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            float spanM = bay.SpanM;
+            float storyH = graph.StoryHeightM;
+            float logDiam = CanonicalCarpentrySpec.WallLogDiameterM;
+            float logRadius = logDiam * 0.5f;
+            float coursePitch = CanonicalCarpentrySpec.WallCoursePitchM;
+            float beamRadius = CanonicalCarpentrySpec.BeamDiameterM * 0.5f;
+
+            WallOpeningKind opening = bay.Opening;
+            if (bay.EdgeKind == ModularEdgeKind.OpenPortal)
+            {
+                opening = WallOpeningKind.WideArchPortal;
+            }
+
+            bool hasOpening = opening != WallOpeningKind.Solid;
+            bool hasSeparateJambs = false;
+            int jambDagL = postDagA;
+            int jambDagR = postDagB;
+            float openT0 = 0f;
+            float openT1 = 1f;
+            float openSpanM = MathF.Max(0.60f, spanM - CanonicalCarpentrySpec.PostDiameterM);
+
+            if (opening == WallOpeningKind.Door ||
+                opening == WallOpeningKind.SingleWindow ||
+                opening == WallOpeningKind.DoubleWindow)
+            {
+                float halfW = opening == WallOpeningKind.DoubleWindow ? 1.00f : 0.62f;
+                if (spanM >= 2.20f && (spanM * 0.5f - halfW > ModularBuildingPlanGraph.PostMergeToleranceM + 0.05f))
+                {
+                    Vector2 dirLocal = (bay.LocalB - bay.LocalA) / spanM;
+                    Vector2 midLocal = (bay.LocalA + bay.LocalB) * 0.5f;
+                    int jIdxL = FindPostIndexNearLocalXZ(graph, midLocal - dirLocal * halfW, 0.28f);
+                    int jIdxR = FindPostIndexNearLocalXZ(graph, midLocal + dirLocal * halfW, 0.28f);
+                    if (jIdxL >= 0 && jIdxR >= 0 && jIdxL != bay.PostIndexA && jIdxR != bay.PostIndexB)
+                    {
+                        hasSeparateJambs = true;
+                        jambDagL = _postDagIds[jIdxL];
+                        jambDagR = _postDagIds[jIdxR];
+                        openT0 = 0.5f - halfW / spanM;
+                        openT1 = 0.5f + halfW / spanM;
+                        openSpanM = halfW * 2f;
+                    }
+                }
+            }
+
+            // PlanOpeningEmit yayimi
+            if (hasOpening)
+            {
+                Vector2 midW = (bay.WorldA + bay.WorldB) * 0.5f;
+                bool isWin = opening == WallOpeningKind.SingleWindow || opening == WallOpeningKind.DoubleWindow;
+                float baseY = isWin ? (storyBaseY + 0.85f) : storyBaseY;
+                outOpenings.Add(new PlanOpeningEmit
+                {
+                    WallBayId = bay.BayId,
+                    StoryIndex = bay.StoryIndex,
+                    BaseCenter = new Vector3(midW.X, baseY, midW.Y),
+                    Rotation = cylRot,
+                    SpanM = openSpanM,
+                    IsWindow = isWin
+                });
+            }
+
+            // Makro duvar panelleri (acikliklara tam uyan temiz izometrik duvar hacimleri)
+            EmitModularMacroWallPanels(
+                in bay,
+                storyBaseY,
+                storyH,
+                dirW3,
+                opening,
+                hasSeparateJambs,
+                openT0,
+                openT1,
+                outMacroVolumes);
+
+            // Yatay duvar kutuk siralari (L2a_WallLog) — ASLA ara direk uretmez!
+            float maxLogCenterY = storyBaseY + storyH - beamRadius - logRadius * 0.85f;
+            int prevCount = 0;
+            int courseIdx = 0;
+
+            for (float logY = storyBaseY + 0.16f; logY <= maxLogCenterY + 1e-4f; logY += coursePitch, courseIdx++)
+            {
+                float relY = logY - storyBaseY;
+                bool inDoorHole = opening == WallOpeningKind.Door && relY < 2.02f;
+                bool inPortalHole = opening == WallOpeningKind.WideArchPortal && relY < 2.15f;
+                bool inWinHole = (opening == WallOpeningKind.SingleWindow || opening == WallOpeningKind.DoubleWindow) &&
+                                 relY >= 0.85f && relY <= 1.85f;
+
+                int curCount = 0;
+
+                if (hasSeparateJambs)
+                {
+                    // Sol sove bolmesi [0 .. openT0]
+                    EmitWallCourseSegment(
+                        in bay, logY, cylRot, courseIdx,
+                        0f, openT0, postDagA, jambDagL,
+                        prevCount, ref curCount,
+                        outElements, outDagEmits, outDagEdges);
+
+                    // Orta aciklik bolmesi [openT0 .. openT1] (yalnizca parapet veya lento sirasinda!)
+                    if (!inDoorHole && !inWinHole)
+                    {
+                        EmitWallCourseSegment(
+                            in bay, logY, cylRot, courseIdx,
+                            openT0, openT1, jambDagL, jambDagR,
+                            prevCount, ref curCount,
+                            outElements, outDagEmits, outDagEdges);
+                    }
+
+                    // Sag sove bolmesi [openT1 .. 1]
+                    EmitWallCourseSegment(
+                        in bay, logY, cylRot, courseIdx,
+                        openT1, 1f, jambDagR, postDagB,
+                        prevCount, ref curCount,
+                        outElements, outDagEmits, outDagEdges);
+                }
+                else
+                {
+                    // Tek parca bolme [0 .. 1] (kapi/pencere/kemer boslugu haricinde tam boy)
+                    if (!inDoorHole && !inWinHole && !inPortalHole)
+                    {
+                        EmitWallCourseSegment(
+                            in bay, logY, cylRot, courseIdx,
+                            0f, 1f, postDagA, postDagB,
+                            prevCount, ref curCount,
+                            outElements, outDagEmits, outDagEdges);
+                    }
+                }
+
+                // Bir sonraki sira icin onceki sira segmentlerini kopyala (0-GC)
+                for (int s = 0; s < curCount; s++)
+                {
+                    _prevWallSegT0[s] = _curWallSegT0[s];
+                    _prevWallSegT1[s] = _curWallSegT1[s];
+                    _prevWallSegDag[s] = _curWallSegDag[s];
+                }
+                prevCount = curCount;
+            }
+        }
+
+        private void EmitWallCourseSegment(
+            in ModularWallBay bay,
+            float logY,
+            Quaternion cylRot,
+            int courseIdx,
+            float t0,
+            float t1,
+            int leftPostDagId,
+            int rightPostDagId,
+            int prevCount,
+            ref int curCount,
+            List<PlanElementEmit> outElements,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            float segLen = (t1 - t0) * bay.SpanM;
+            if (segLen < 0.25f) return;
+
+            float logDiam = CanonicalCarpentrySpec.WallLogDiameterM;
+            float logRadius = logDiam * 0.5f;
+            Vector2 midW = Vector2.Lerp(bay.WorldA, bay.WorldB, 0.5f * (t0 + t1));
+            Vector3 worldPos = new Vector3(midW.X, logY, midW.Y);
+
+            int dagId = AppendPhysicalElementAndDag(
+                outElements,
+                outDagEmits,
+                new PlanElementEmit
+                {
+                    Kind = PlanElementKind.WallLog,
+                    Stage = PlanBuildStage.Stage2_Walls,
+                    StoryIndex = bay.StoryIndex,
+                    WallBayId = bay.BayId,
+                    Position = worldPos,
+                    Rotation = cylRot,
+                    LengthM = segLen,
+                    DiameterM = logDiam,
+                    HalfExtents = new Vector3(logRadius, segLen * 0.5f, logRadius),
+                    IsGrounded = false,
+                    IsBuiltLocked = bay.IsBuiltLocked
+                },
+                DagLayer.L2a_WallLog,
+                DagRequiredTool.TimberLog,
+                courseIndex: courseIdx,
+                plannedEmbedDepthM: 0f,
+                needsPostGrooveOrMortise: false);
+
+            // DAG bagimliliklari:
+            // - course == 0 ise [leftPostDag, rightPostDag]
+            // - course > 0 ise altindaki ortusen WallLog(course-1) segmentleri;
+            //   aciklik ustundeki ilk lento ise (altinda segment yoksa) [leftJamb/Post, rightJamb/Post]!
+            bool linkedPrevCourse = false;
+            if (courseIdx > 0 && prevCount > 0)
+            {
+                for (int p = 0; p < prevCount; p++)
+                {
+                    float ov0 = MathF.Max(t0, _prevWallSegT0[p]);
+                    float ov1 = MathF.Min(t1, _prevWallSegT1[p]);
+                    if (ov1 - ov0 > 0.04f)
+                    {
+                        AddDagEdge(outDagEdges, _prevWallSegDag[p], dagId);
+                        linkedPrevCourse = true;
+                    }
+                }
+            }
+
+            if (!linkedPrevCourse)
+            {
+                AddDagEdge(outDagEdges, leftPostDagId, dagId);
+                AddDagEdge(outDagEdges, rightPostDagId, dagId);
+            }
+
+            if (curCount < _curWallSegDag.Length)
+            {
+                _curWallSegT0[curCount] = t0;
+                _curWallSegT1[curCount] = t1;
+                _curWallSegDag[curCount] = dagId;
+                curCount++;
+            }
+        }
+
+        private static void EmitModularMacroWallPanels(
+            in ModularWallBay bay,
+            float storyBaseY,
+            float storyH,
+            Vector3 dirW3,
+            WallOpeningKind opening,
+            bool hasSeparateJambs,
+            float openT0,
+            float openT1,
+            List<PlannerMacroVolume> outMacroVolumes)
+        {
+            Quaternion panelRot = CreateLookRotation(dirW3, Vector3.UnitY);
+            float halfThick = CanonicalCarpentrySpec.WallLogDiameterM * 0.48f;
+
+            if (opening == WallOpeningKind.Solid)
+            {
+                AddMacroWallBox(in bay, 0f, 1f, storyBaseY, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+                return;
+            }
+
+            if (opening == WallOpeningKind.WideArchPortal)
+            {
+                AddMacroWallBox(in bay, 0f, 1f, storyBaseY + 2.15f, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+                return;
+            }
+
+            if (hasSeparateJambs)
+            {
+                AddMacroWallBox(in bay, 0f, openT0, storyBaseY, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT1, 1f, storyBaseY, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+            }
+
+            if (opening == WallOpeningKind.Door)
+            {
+                AddMacroWallBox(in bay, openT0, openT1, storyBaseY + 2.02f, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+            }
+            else // SingleWindow / DoubleWindow
+            {
+                AddMacroWallBox(in bay, openT0, openT1, storyBaseY, storyBaseY + 0.85f, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT0, openT1, storyBaseY + 1.85f, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+            }
+        }
+
+        private static void AddMacroWallBox(
+            in ModularWallBay bay,
+            float t0,
+            float t1,
+            float y0,
+            float y1,
+            Quaternion panelRot,
+            float halfThick,
+            List<PlannerMacroVolume> outMacroVolumes)
+        {
+            float segLen = (t1 - t0) * bay.SpanM;
+            float h = y1 - y0;
+            if (segLen < 0.18f || h < 0.12f) return;
+
+            Vector2 midW = Vector2.Lerp(bay.WorldA, bay.WorldB, 0.5f * (t0 + t1));
+            outMacroVolumes.Add(new PlannerMacroVolume
+            {
+                Position = new Vector3(midW.X, 0.5f * (y0 + y1), midW.Y),
+                Rotation = panelRot,
+                HalfExtents = new Vector3(halfThick, h * 0.5f, segLen * 0.5f),
+                Kind = PlanElementKind.WallLog,
+                Stage = PlanBuildStage.Stage2_Walls,
+                StoryIndex = bay.StoryIndex,
+                IsCylinder = false
+            });
+        }
+
+        private void EmitModularStoryFloorDeckAndStairs(
+            ModularBuildingPlanGraph graph,
+            int deckStory,
+            Quaternion qYaw,
+            List<PlanElementEmit> outElements,
+            List<PlanCoverageZoneSpec> outCoverageZones,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            int supportStory = deckStory - 1;
+            float deckY = graph.BaseGroundY + deckStory * graph.StoryHeightM;
+            float cellM = ModularBuildingPlanGraph.HalfModuleM;
+
+            Array.Clear(_floorCellMask, 0, CellsPerStory);
+            Array.Clear(_floorCellChamfer, 0, CellsPerStory);
+            Array.Clear(_stairCutMask, 0, CellsPerStory);
+            Array.Fill(_horizBeamDag, -1, 0, HorizEdgesPerStory);
+            Array.Fill(_vertBeamDag, -1, 0, VertEdgesPerStory);
+            Array.Clear(_horizBeamBlockedByStair, 0, HorizEdgesPerStory);
+            Array.Clear(_vertBeamBlockedByStair, 0, VertEdgesPerStory);
+            Array.Fill(_vertPostDag, -1, 0, VerticesPerStory);
+
+            int minGx = GridDim, maxGx = -1, minGz = GridDim, maxGz = -1;
+            for (int gz = 0; gz < GridDim; gz++)
+            {
+                for (int gx = 0; gx < GridDim; gx++)
+                {
+                    bool occCur = graph.IsCellOccupiedLocalIndex(deckStory, gx, gz);
+                    bool occBelow = graph.IsCellOccupiedLocalIndex(supportStory, gx, gz);
+                    if (!occCur && !occBelow) continue;
+
+                    int cIdx = gz * GridDim + gx;
+                    _floorCellMask[cIdx] = 1;
+                    CornerChamferMask chCur = occCur ? graph.GetCellChamferLocalIndex(deckStory, gx, gz) : CornerChamferMask.None;
+                    CornerChamferMask chBelow = occBelow ? graph.GetCellChamferLocalIndex(supportStory, gx, gz) : CornerChamferMask.None;
+                    if (occCur && occBelow)
+                    {
+                        _floorCellChamfer[cIdx] = (chCur == chBelow) ? chCur : CornerChamferMask.None;
+                    }
+                    else
+                    {
+                        _floorCellChamfer[cIdx] = occCur ? chCur : chBelow;
+                    }
+
+                    if (gx < minGx) minGx = gx;
+                    if (gx > maxGx) maxGx = gx;
+                    if (gz < minGz) minGz = gz;
+                    if (gz > maxGz) maxGz = gz;
+                }
+            }
+
+            if (maxGx < minGx) return;
+
+            // Merdiven kuyularini isaretle (1.60m x 3.20m = 2 bitisik hucre) + kuyunun icindeki kirisi engelle
+            for (int i = 0; i < graph.Stairwells.Count; i++)
+            {
+                ModularStairwellSpec st = graph.Stairwells[i];
+                if (!st.IsValid || st.FromStory != supportStory) continue;
+
+                CellCoord c0 = st.OriginCell;
+                CellCoord c1 = ModularBuildingPlanGraph.StepCellDir4(c0, st.Direction4);
+                int gx0 = c0.X - graph.GridOriginX;
+                int gz0 = c0.Z - graph.GridOriginZ;
+                int gx1 = c1.X - graph.GridOriginX;
+                int gz1 = c1.Z - graph.GridOriginZ;
+
+                if ((uint)gx0 < GridDim && (uint)gz0 < GridDim) _stairCutMask[gz0 * GridDim + gx0] = 1;
+                if ((uint)gx1 < GridDim && (uint)gz1 < GridDim) _stairCutMask[gz1 * GridDim + gx1] = 1;
+
+                if (gx0 == gx1)
+                {
+                    int sharedVz = gz0 > gz1 ? gz0 : gz1;
+                    if ((uint)gx0 < GridDim && (uint)sharedVz < VertexDim)
+                    {
+                        _horizBeamBlockedByStair[sharedVz * GridDim + gx0] = 1;
+                    }
+                }
+                else if (gz0 == gz1)
+                {
+                    int sharedVx = gx0 > gx1 ? gx0 : gx1;
+                    if ((uint)sharedVx < VertexDim && (uint)gz0 < GridDim)
+                    {
+                        _vertBeamBlockedByStair[gz0 * VertexDim + sharedVx] = 1;
+                    }
+                }
+            }
+
+            // Alt kat direklerinin (deckY'ye ulasan) izgara dugum haritasini doldur
+            for (int i = 0; i < graph.Posts.Count; i++)
+            {
+                ModularPostSpec p = graph.Posts[i];
+                if (p.MinStory > supportStory || p.TopY < deckY - 0.15f) continue;
+
+                float fx = p.LocalXZ.X / cellM - graph.GridOriginX;
+                float fz = p.LocalXZ.Y / cellM - graph.GridOriginZ;
+                int vx = (int)MathF.Round(fx);
+                int vz = (int)MathF.Round(fz);
+                if (MathF.Abs(fx - vx) <= 0.08f && MathF.Abs(fz - vz) <= 0.08f &&
+                    (uint)vx < VertexDim && (uint)vz < VertexDim)
+                {
+                    _vertPostDag[vz * VertexDim + vx] = _postDagIds[i];
+                }
+            }
+
+            // 1) Alt kattan zaten uretilmis ortogonal WallPlate kirislerini izgara haritasina isle (sifir duplike!)
+            for (int i = 0; i < graph.WallBays.Count; i++)
+            {
+                ModularWallBay bay = graph.WallBays[i];
+                if (bay.StoryIndex != supportStory || bay.EdgeKind == ModularEdgeKind.ChamferExterior45) continue;
+                int plateDag = (uint)bay.BayId < (uint)_bayPlateDagIds.Length ? _bayPlateDagIds[bay.BayId] : -1;
+                if (plateDag < 0) continue;
+
+                int vxA = (int)MathF.Round(bay.LocalA.X / cellM - graph.GridOriginX);
+                int vzA = (int)MathF.Round(bay.LocalA.Y / cellM - graph.GridOriginZ);
+                int vxB = (int)MathF.Round(bay.LocalB.X / cellM - graph.GridOriginX);
+                int vzB = (int)MathF.Round(bay.LocalB.Y / cellM - graph.GridOriginZ);
+
+                if (vzA == vzB && (uint)vzA < VertexDim)
+                {
+                    int x0 = vxA < vxB ? vxA : vxB;
+                    int x1 = vxA < vxB ? vxB : vxA;
+                    for (int gx = x0; gx < x1; gx++)
+                    {
+                        if ((uint)gx < GridDim) _horizBeamDag[vzA * GridDim + gx] = plateDag;
+                    }
+                }
+                else if (vxA == vxB && (uint)vxA < VertexDim)
+                {
+                    int z0 = vzA < vzB ? vzA : vzB;
+                    int z1 = vzA < vzB ? vzB : vzA;
+                    for (int gz = z0; gz < z1; gz++)
+                    {
+                        if ((uint)gz < GridDim) _vertBeamDag[gz * VertexDim + vxA] = plateDag;
+                    }
+                }
+            }
+
+            // 2) Yatay ana kirisler / kuyu baslik kirisleri (X boyunca, <= 3.20m) — L2b_FloorBeamOrPlate
+            for (int vz = minGz; vz <= maxGz + 1; vz++)
+            {
+                bool isRegularGirderLine = ((vz - minGz) & 1) == 0 || vz == maxGz + 1;
+                int gx = minGx;
+                while (gx <= maxGx)
+                {
+                    bool southOcc = vz > 0 && _floorCellMask[(vz - 1) * GridDim + gx] != 0;
+                    bool northOcc = vz < GridDim && _floorCellMask[vz * GridDim + gx] != 0;
+                    bool isBoundary = southOcc != northOcc;
+                    bool isStairEdge = (vz > 0 && _stairCutMask[(vz - 1) * GridDim + gx] != 0) ||
+                                       (vz < GridDim && _stairCutMask[vz * GridDim + gx] != 0);
+                    bool cutByChamfer =
+                        (southOcc && !northOcc && IsChamferCuttingNorth(_floorCellChamfer[(vz - 1) * GridDim + gx])) ||
+                        (northOcc && !southOcc && IsChamferCuttingSouth(_floorCellChamfer[vz * GridDim + gx]));
+
+                    bool needHoriz = (southOcc || northOcc) &&
+                                     !cutByChamfer &&
+                                     _horizBeamDag[vz * GridDim + gx] < 0 &&
+                                     _horizBeamBlockedByStair[vz * GridDim + gx] == 0 &&
+                                     (isBoundary || isRegularGirderLine || isStairEdge);
+
+                    if (!needHoriz)
+                    {
+                        gx++;
+                        continue;
+                    }
+
+                    int runStart = gx;
+                    gx++;
+                    while (gx <= maxGx)
+                    {
+                        bool sO = vz > 0 && _floorCellMask[(vz - 1) * GridDim + gx] != 0;
+                        bool nO = vz < GridDim && _floorCellMask[vz * GridDim + gx] != 0;
+                        bool bnd = sO != nO;
+                        bool stE = (vz > 0 && _stairCutMask[(vz - 1) * GridDim + gx] != 0) ||
+                                   (vz < GridDim && _stairCutMask[vz * GridDim + gx] != 0);
+                        bool chCut =
+                            (sO && !nO && IsChamferCuttingNorth(_floorCellChamfer[(vz - 1) * GridDim + gx])) ||
+                            (nO && !sO && IsChamferCuttingSouth(_floorCellChamfer[vz * GridDim + gx]));
+
+                        bool needNext = (sO || nO) && !chCut &&
+                                        _horizBeamDag[vz * GridDim + gx] < 0 &&
+                                        _horizBeamBlockedByStair[vz * GridDim + gx] == 0 &&
+                                        (bnd || isRegularGirderLine || stE);
+                        if (!needNext) break;
+                        gx++;
+                    }
+                    int runEnd = gx;
+
+                    int segA = runStart;
+                    while (segA < runEnd)
+                    {
+                        int segB = segA + 1;
+                        while (segB < runEnd && (segB - segA) < 2)
+                        {
+                            if (_vertPostDag[vz * VertexDim + segB] >= 0) break;
+                            segB++;
+                        }
+
+                        Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                        Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+
+                        int parentA = ResolveGridVertexFloorBeamParent(supportStory, segA, vz, locA, allowHoriz: false);
+                        int parentB = ResolveGridVertexFloorBeamParent(supportStory, segB, vz, locB, allowHoriz: false);
+
+                        int girderDag = EmitModularFloorBeamSegment(
+                            graph, supportStory, deckY, locA, locB,
+                            parentA, parentB,
+                            outElements, outMacroVolumes, outDagEmits, outDagEdges);
+
+                        for (int k = segA; k < segB; k++)
+                        {
+                            _horizBeamDag[vz * GridDim + k] = girderDag;
+                        }
+                        segA = segB;
+                    }
+                }
+            }
+
+            // 3) Dikey doseme kirisleri / kuyu yan kirisleri (Z boyunca her 1.60m'de, <= 3.20m) — L2b_FloorBeamOrPlate
+            for (int vx = minGx; vx <= maxGx + 1; vx++)
+            {
+                int gz = minGz;
+                while (gz <= maxGz)
+                {
+                    bool westOcc = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                    bool eastOcc = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                    bool cutByChamfer =
+                        (westOcc && !eastOcc && IsChamferCuttingEast(_floorCellChamfer[gz * GridDim + (vx - 1)])) ||
+                        (eastOcc && !westOcc && IsChamferCuttingWest(_floorCellChamfer[gz * GridDim + vx]));
+
+                    bool needVert = (westOcc || eastOcc) &&
+                                    !cutByChamfer &&
+                                    _vertBeamDag[gz * VertexDim + vx] < 0 &&
+                                    _vertBeamBlockedByStair[gz * VertexDim + vx] == 0;
+                    if (!needVert)
+                    {
+                        gz++;
+                        continue;
+                    }
+
+                    int runStart = gz;
+                    gz++;
+                    while (gz <= maxGz)
+                    {
+                        bool wO = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                        bool eO = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                        bool chCut =
+                            (wO && !eO && IsChamferCuttingEast(_floorCellChamfer[gz * GridDim + (vx - 1)])) ||
+                            (eO && !wO && IsChamferCuttingWest(_floorCellChamfer[gz * GridDim + vx]));
+                        if (!(wO || eO) || chCut ||
+                            _vertBeamDag[gz * VertexDim + vx] >= 0 ||
+                            _vertBeamBlockedByStair[gz * VertexDim + vx] != 0)
+                        {
+                            break;
+                        }
+                        gz++;
+                    }
+                    int runEnd = gz;
+
+                    int segA = runStart;
+                    while (segA < runEnd)
+                    {
+                        int segB = segA + 1;
+                        while (segB < runEnd && (segB - segA) < 2)
+                        {
+                            if (_vertPostDag[segB * VertexDim + vx] >= 0 || HasHorizBeamTouchingVertex(vx, segB))
+                            {
+                                break;
+                            }
+                            segB++;
+                        }
+
+                        Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
+                        Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
+
+                        int parentA = ResolveGridVertexFloorBeamParent(supportStory, vx, segA, locA, allowHoriz: true);
+                        int parentB = ResolveGridVertexFloorBeamParent(supportStory, vx, segB, locB, allowHoriz: true);
+
+                        int joistDag = EmitModularFloorBeamSegment(
+                            graph, supportStory, deckY, locA, locB,
+                            parentA, parentB,
+                            outElements, outMacroVolumes, outDagEmits, outDagEdges);
+
+                        for (int k = segA; k < segB; k++)
+                        {
+                            _vertBeamDag[k * VertexDim + vx] = joistDag;
+                        }
+                        segA = segB;
+                    }
+                }
+            }
+
+            // 4) Kat doseme kapsama bolgesi
+            float xOrigin = (minGx + graph.GridOriginX) * cellM;
+            float zOrigin = (minGz + graph.GridOriginZ) * cellM;
+            float spanX = (maxGx - minGx + 1) * cellM;
+            float spanZ = (maxGz - minGz + 1) * cellM;
+            Vector3 zoneCenterW = graph.LocalToWorld3D(new Vector3(xOrigin + spanX * 0.5f, deckY + 0.16f, zOrigin + spanZ * 0.5f));
+            outCoverageZones.Add(new PlanCoverageZoneSpec
+            {
+                Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                ElementKind = PlanElementKind.FloorPlank,
+                Center = zoneCenterW,
+                Rotation = qYaw,
+                HalfExtents = new Vector3(spanX * 0.48f, 0.25f, spanZ * 0.48f)
+            });
+
+            // 5) Gercek 0.24m x 0.045m doseme kalaslari (FloorRowPitchM=0.246m, FloorBaySeamGapM=0.006m, AK-16)
+            float plankWidth = CanonicalCarpentrySpec.PlankWidthM;
+            float plankThick = CanonicalCarpentrySpec.PlankThicknessM;
+            float rowPitch = CanonicalCarpentrySpec.FloorRowPitchM;
+            float bayGap = CanonicalCarpentrySpec.FloorBaySeamGapM;
+            float plankY = deckY + CanonicalCarpentrySpec.BeamDiameterM * 0.5f + plankThick * 0.5f;
+
+            for (int row = 0; ; row++)
+            {
+                float sStart = row * rowPitch;
+                float remain = spanZ - sStart;
+                if (remain < 0.04f) break;
+
+                float rowW = remain >= plankWidth ? plankWidth : remain;
+                float zLo = zOrigin + sStart;
+                float zHi = zLo + rowW;
+                float zMid = zLo + rowW * 0.5f;
+
+                int gzLo = System.Math.Clamp(minGz + (int)MathF.Floor((sStart + 1e-4f) / cellM), minGz, maxGz);
+                int gzHi = System.Math.Clamp(minGz + (int)MathF.Floor((sStart + rowW - 1e-4f) / cellM), minGz, maxGz);
+                int gzMid = System.Math.Clamp(minGz + (int)MathF.Floor((sStart + rowW * 0.5f) / cellM), minGz, maxGz);
+
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    int cLo = gzLo * GridDim + gx;
+                    int cHi = gzHi * GridDim + gx;
+                    if (_floorCellMask[cLo] == 0 || _floorCellMask[cHi] == 0) continue;
+                    if (_stairCutMask[cLo] != 0 || _stairCutMask[cHi] != 0) continue;
+
+                    float bayLeftX = (gx + graph.GridOriginX) * cellM;
+                    float bayRightX = bayLeftX + cellM;
+
+                    ClipFloorCellForChamfer(
+                        _floorCellChamfer[cLo], gzLo, graph.GridOriginZ, cellM, zLo, zHi,
+                        ref bayLeftX, ref bayRightX);
+                    if (gzHi != gzLo)
+                    {
+                        ClipFloorCellForChamfer(
+                            _floorCellChamfer[cHi], gzHi, graph.GridOriginZ, cellM, zLo, zHi,
+                            ref bayLeftX, ref bayRightX);
+                    }
+
+                    if (bayRightX - bayLeftX < 0.14f) continue;
+
+                    CanonicalCarpentrySpec.ComputeClampedBayPlankInterval(
+                        bayLeftX,
+                        bayRightX,
+                        isFirstBay: false,
+                        isLastBay: false,
+                        outerOverhangM: 0f,
+                        seamGapM: bayGap,
+                        out float centerX,
+                        out float plankLen,
+                        out _,
+                        out _);
+
+                    if (plankLen < 0.08f) continue;
+
+                    int leftBeamDag = _vertBeamDag[gzMid * VertexDim + gx];
+                    int rightBeamDag = _vertBeamDag[gzMid * VertexDim + (gx + 1)];
+                    if (leftBeamDag < 0)
+                    {
+                        leftBeamDag = FindSupportingStoryBeamDag(supportStory, new Vector2(bayLeftX, zMid), 0.75f);
+                    }
+                    if (rightBeamDag < 0)
+                    {
+                        rightBeamDag = FindSupportingStoryBeamDag(supportStory, new Vector2(bayRightX, zMid), 0.75f);
+                    }
+                    if (leftBeamDag < 0) leftBeamDag = _horizBeamDag[gzMid * GridDim + gx];
+                    if (rightBeamDag < 0) rightBeamDag = _horizBeamDag[(gzMid + 1) * GridDim + gx];
+                    if (leftBeamDag < 0) leftBeamDag = FindAnyNearestStoryBeamDag(supportStory, new Vector2(centerX, zMid));
+                    if (rightBeamDag < 0) rightBeamDag = leftBeamDag;
+
+                    Vector3 worldPos = graph.LocalToWorld3D(new Vector3(centerX, plankY, zMid));
+                    Vector3 halfExt = new Vector3(plankLen * 0.5f, plankThick * 0.5f, rowW * 0.5f);
+
+                    int plankDag = AppendPhysicalElementAndDag(
+                        outElements,
+                        outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.FloorPlank,
+                            Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                            StoryIndex = deckStory,
+                            WallBayId = 0,
+                            Position = worldPos,
+                            Rotation = qYaw,
+                            LengthM = plankLen,
+                            DiameterM = rowW,
+                            HalfExtents = halfExt,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        },
+                        DagLayer.L3_FloorDeckOrStair,
+                        DagRequiredTool.TimberPlank,
+                        courseIndex: row,
+                        plannedEmbedDepthM: 0f,
+                        needsPostGrooveOrMortise: false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = worldPos,
+                        Rotation = qYaw,
+                        HalfExtents = halfExt,
+                        Kind = PlanElementKind.FloorPlank,
+                        Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                        StoryIndex = deckStory,
+                        IsCylinder = false
+                    });
+
+                    AddDagEdge(outDagEdges, leftBeamDag, plankDag);
+                    AddDagEdge(outDagEdges, rightBeamDag, plankDag);
+                }
+            }
+
+            // 6) 13-basamakli merdiven uretimi (L3_FloorDeckOrStair)
+            for (int i = 0; i < graph.Stairwells.Count; i++)
+            {
+                ModularStairwellSpec st = graph.Stairwells[i];
+                if (!st.IsValid || st.FromStory != supportStory) continue;
+
+                EmitModularStaircase13Step(
+                    graph,
+                    in st,
+                    deckY,
+                    qYaw,
+                    outElements,
+                    outMacroVolumes,
+                    outDagEmits,
+                    outDagEdges);
+            }
+        }
+
+        private int EmitModularFloorBeamSegment(
+            ModularBuildingPlanGraph graph,
+            int storyIndex,
+            float deckY,
+            Vector2 localA,
+            Vector2 localB,
+            int parentDagA,
+            int parentDagB,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            Vector2 worldA = graph.LocalToWorldXZ(localA);
+            Vector2 worldB = graph.LocalToWorldXZ(localB);
+            Vector2 deltaW = worldB - worldA;
+            float len = deltaW.Length();
+            Vector3 dirW3 = len > 1e-4f ? new Vector3(deltaW.X / len, 0f, deltaW.Y / len) : Vector3.UnitX;
+            Quaternion rot = CreateFromToUp(dirW3);
+
+            float diam = CanonicalCarpentrySpec.BeamDiameterM;
+            float rad = diam * 0.5f;
+            Vector2 midW = (worldA + worldB) * 0.5f;
+            Vector3 worldPos = new Vector3(midW.X, deckY, midW.Y);
+            Vector3 he = new Vector3(rad, len * 0.5f, rad);
+
+            int beamDag = AppendPhysicalElementAndDag(
+                outElements,
+                outDagEmits,
+                new PlanElementEmit
+                {
+                    Kind = PlanElementKind.FloorBeam,
+                    Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                    StoryIndex = storyIndex,
+                    WallBayId = 0,
+                    Position = worldPos,
+                    Rotation = rot,
+                    LengthM = len,
+                    DiameterM = diam,
+                    HalfExtents = he,
+                    IsGrounded = false,
+                    IsBuiltLocked = false
+                },
+                DagLayer.L2b_FloorBeamOrPlate,
+                DagRequiredTool.TimberLog,
+                courseIndex: 0,
+                plannedEmbedDepthM: 0f,
+                needsPostGrooveOrMortise: false);
+
+            outMacroVolumes.Add(new PlannerMacroVolume
+            {
+                Position = worldPos,
+                Rotation = rot,
+                HalfExtents = he,
+                Kind = PlanElementKind.FloorBeam,
+                Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                StoryIndex = storyIndex,
+                IsCylinder = true
+            });
+
+            AddDagEdge(outDagEdges, parentDagA, beamDag);
+            AddDagEdge(outDagEdges, parentDagB, beamDag);
+            RecordStoryBeam(storyIndex, wallBayId: 0, beamDag, localA, localB, deckY);
+            return beamDag;
+        }
+
+        private void EmitModularStaircase13Step(
+            ModularBuildingPlanGraph graph,
+            in ModularStairwellSpec st,
+            float upperDeckY,
+            Quaternion qYaw,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            CellCoord c0 = st.OriginCell;
+            CellCoord c1 = ModularBuildingPlanGraph.StepCellDir4(c0, st.Direction4);
+            Vector2 c0Mid = ModularBuildingPlanGraph.CellToLocalCenterXZ(c0);
+            Vector2 c1Mid = ModularBuildingPlanGraph.CellToLocalCenterXZ(c1);
+
+            Vector2 flight2 = c1Mid - c0Mid;
+            float fLen = flight2.Length();
+            if (fLen < 0.5f) return;
+            flight2 /= fLen;
+            Vector2 side2 = new Vector2(flight2.Y, -flight2.X);
+
+            float lowerBaseY = graph.BaseGroundY + st.FromStory * graph.StoryHeightM;
+            Vector2 botXZ = c0Mid - flight2 * 0.22f;
+            Vector2 topXZ = c1Mid + flight2 * 0.62f;
+            Vector3 botLocal = new Vector3(botXZ.X, lowerBaseY + 0.16f, botXZ.Y);
+            Vector3 topLocal = new Vector3(topXZ.X, upperDeckY - 0.04f, topXZ.Y);
+
+            // Ust merdiven baslik kirisini (ve ust kat ise alt kat destegini) bul
+            Vector2 headerMidLocal = c1Mid + flight2 * (ModularBuildingPlanGraph.HalfModuleM * 0.5f);
+            int headerBeamDag = FindSupportingStoryBeamDag(st.FromStory, headerMidLocal, 0.75f);
+            if (headerBeamDag < 0)
+            {
+                headerBeamDag = FindAnyNearestStoryBeamDag(st.FromStory, headerMidLocal);
+            }
+
+            int lowerSupportDag = -1;
+            if (st.FromStory > 0)
+            {
+                lowerSupportDag = FindSupportingStoryBeamDag(st.FromStory - 1, botXZ, 1.20f);
+                if (lowerSupportDag < 0) lowerSupportDag = FindAnyNearestStoryBeamDag(st.FromStory - 1, botXZ);
+            }
+
+            // Zemin katta baslangic ankraj taban basamagi (TimberBlueprintStructuralAnalyzer'da cift uclu mesnet!)
+            Vector3 sideW3 = Vector3.Transform(new Vector3(side2.X, 0f, side2.Y), qYaw);
+            Quaternion treadRot = CreateBasisRotation(sideW3, Vector3.UnitY, Vector3.Cross(sideW3, Vector3.UnitY));
+
+            Vector3 strDeltaLocal = topLocal - botLocal;
+            Vector3 strDeltaW = Vector3.Transform(strDeltaLocal, qYaw);
+            float stringerLen = strDeltaW.Length();
+            Quaternion stringerRot = CreateFromToUp(strDeltaW / MathF.Max(1e-4f, stringerLen));
+            float stringerDiam = CanonicalCarpentrySpec.BeamDiameterM;
+            const float stringerHalfOffset = 0.44f;
+
+            // 2 yan merdiven limonu (stringer) — 0.36m duvar/kuyu bosluguyla yan duvar yuku cekmez!
+            int leftStringerDag = -1;
+            int rightStringerDag = -1;
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                Vector3 offLocal = new Vector3(side2.X * (side * stringerHalfOffset), 0f, side2.Y * (side * stringerHalfOffset));
+                Vector3 midWorld = graph.LocalToWorld3D((botLocal + topLocal) * 0.5f + offLocal);
+                Vector3 he = new Vector3(stringerDiam * 0.5f, stringerLen * 0.5f, stringerDiam * 0.5f);
+
+                int strDag = AppendPhysicalElementAndDag(
+                    outElements,
+                    outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.FloorBeam,
+                        Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                        StoryIndex = st.FromStory,
+                        WallBayId = 0,
+                        Position = midWorld,
+                        Rotation = stringerRot,
+                        LengthM = stringerLen,
+                        DiameterM = stringerDiam,
+                        HalfExtents = he,
+                        IsGrounded = false,
+                        IsBuiltLocked = false
+                    },
+                    DagLayer.L3_FloorDeckOrStair,
+                    DagRequiredTool.TimberLog,
+                    courseIndex: side < 0 ? 0 : 1,
+                    plannedEmbedDepthM: 0f,
+                    needsPostGrooveOrMortise: false);
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = midWorld,
+                    Rotation = stringerRot,
+                    HalfExtents = he,
+                    Kind = PlanElementKind.FloorBeam,
+                    Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                    StoryIndex = st.FromStory,
+                    IsCylinder = true
+                });
+
+                AddDagEdge(outDagEdges, headerBeamDag, strDag);
+                if (lowerSupportDag >= 0) AddDagEdge(outDagEdges, lowerSupportDag, strDag);
+
+                if (side < 0) leftStringerDag = strDag;
+                else rightStringerDag = strDag;
+            }
+
+            // 13 basamak (0.24m derinlik x 0.045m kalinlik x 1.20m genislik)
+            const float treadWidthM = 1.20f;
+            float treadDepthM = CanonicalCarpentrySpec.PlankWidthM;
+            float treadThickM = CanonicalCarpentrySpec.PlankThicknessM;
+            Vector3 treadHe = new Vector3(treadWidthM * 0.5f, treadThickM * 0.5f, treadDepthM * 0.5f);
+
+            for (int step = 0; step < StairStepCount; step++)
+            {
+                float t = (step + 0.5f) / StairStepCount;
+                Vector3 posLocal = Vector3.Lerp(botLocal, topLocal, t) + Vector3.UnitY * 0.05f;
+                Vector3 posWorld = graph.LocalToWorld3D(posLocal);
+                bool groundedStarter = step == 0 && st.FromStory == 0;
+
+                int treadDag = AppendPhysicalElementAndDag(
+                    outElements,
+                    outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.FloorPlank,
+                        Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                        StoryIndex = st.FromStory,
+                        WallBayId = 0,
+                        Position = posWorld,
+                        Rotation = treadRot,
+                        LengthM = treadWidthM,
+                        DiameterM = treadDepthM,
+                        HalfExtents = treadHe,
+                        IsGrounded = groundedStarter,
+                        IsBuiltLocked = false
+                    },
+                    DagLayer.L3_FloorDeckOrStair,
+                    DagRequiredTool.TimberPlank,
+                    courseIndex: step,
+                    plannedEmbedDepthM: 0f,
+                    needsPostGrooveOrMortise: false);
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = posWorld,
+                    Rotation = treadRot,
+                    HalfExtents = treadHe,
+                    Kind = PlanElementKind.FloorPlank,
+                    Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                    StoryIndex = st.FromStory,
+                    IsCylinder = false
+                });
+
+                AddDagEdge(outDagEdges, leftStringerDag, treadDag);
+                AddDagEdge(outDagEdges, rightStringerDag, treadDag);
+            }
+        }
+
+        private void EmitModularRoofFraming(
+            ModularBuildingPlanGraph graph,
+            ModularRoofFramingResult roofResult,
+            Quaternion qYaw,
+            List<PlanElementEmit> outElements,
+            List<PlanCoverageZoneSpec> outCoverageZones,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            int topStory = FindTopOccupiedStoryIndex(graph);
+            if (topStory < 0) return;
+
+            // 5.0) Cati kati gergi kirisleri (TieBeam, DiameterM = 0.22m <= 0.24m -> cati disa itmesini dengeler!)
+            if (roofResult.SolvedStyle != RoofStylePreset.FlatTerrace)
+            {
+                EmitModularAtticTieBeams(
+                    graph,
+                    topStory,
+                    roofResult.EaveY,
+                    outElements,
+                    outMacroVolumes,
+                    outDagEmits,
+                    outDagEdges);
+            }
+
+            int kingCount = roofResult.GableKingPosts.Count;
+            int ridgeCount = roofResult.Ridges.Count;
+            int rafterCount = roofResult.Rafters.Count;
+            int plankCount = roofResult.Planks.Count;
+
+            EnsureIntCapacity(ref _kingPostDagIds, kingCount);
+            EnsureIntCapacity(ref _ridgeDagIds, ridgeCount);
+            EnsureIntCapacity(ref _rafterDagIds, rafterCount);
+            EnsureIntCapacity(ref _roofPlankDagIds, plankCount);
+            Array.Fill(_kingPostDagIds, -1, 0, kingCount);
+            Array.Fill(_ridgeDagIds, -1, 0, ridgeCount);
+            Array.Fill(_rafterDagIds, -1, 0, rafterCount);
+            Array.Fill(_roofPlankDagIds, -1, 0, plankCount);
+
+            // 5A) GableKingPost (EG-2 kok duzeltmesi: IsGrounded=false, L0_FoundationPit ASLA yok,
+            //     ebeveyn yalnizca alttaki WallPlate / TieBeam!)
+            for (int i = 0; i < kingCount; i++)
+            {
+                GableKingPostSpec kp = roofResult.GableKingPosts[i];
+                if (kp.IsGrounded || kp.SupportWallBayId < 0) continue;
+                float h = kp.TopY - kp.BaseY;
+                if (h < 0.20f) continue;
+
+                int supportPlateDag = GetBayPlateDagId(kp.SupportWallBayId);
+                if (supportPlateDag < 0)
+                {
+                    supportPlateDag = FindSupportingStoryBeamDag(topStory, kp.PositionLocalXZ, 0.55f);
+                }
+                if (supportPlateDag < 0) continue;
+
+                float diam = kp.DiameterM > 0.05f ? kp.DiameterM : 0.24f;
+                Vector3 worldPos = graph.LocalToWorld3D(new Vector3(kp.PositionLocalXZ.X, kp.BaseY + h * 0.5f, kp.PositionLocalXZ.Y));
+                Vector3 he = new Vector3(diam * 0.5f, h * 0.5f, diam * 0.5f);
+
+                int kingDag = AppendPhysicalElementAndDag(
+                    outElements,
+                    outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.Post,
+                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                        StoryIndex = topStory,
+                        WallBayId = kp.SupportWallBayId,
+                        Position = worldPos,
+                        Rotation = Quaternion.Identity,
+                        LengthM = h,
+                        DiameterM = diam,
+                        HalfExtents = he,
+                        IsGrounded = false,
+                        IsBuiltLocked = false
+                    },
+                    DagLayer.L1_Post,
+                    DagRequiredTool.TimberLog,
+                    courseIndex: 0,
+                    plannedEmbedDepthM: 0f,
+                    needsPostGrooveOrMortise: true);
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = worldPos,
+                    Rotation = Quaternion.Identity,
+                    HalfExtents = he,
+                    Kind = PlanElementKind.Post,
+                    Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                    StoryIndex = topStory,
+                    IsCylinder = true
+                });
+
+                AddDagEdge(outDagEdges, supportPlateDag, kingDag);
+                if ((uint)kp.KingPostId < (uint)_kingPostDagIds.Length)
+                {
+                    _kingPostDagIds[kp.KingPostId] = kingDag;
+                }
+            }
+
+            // 5B) Kalkan ucgen kutukleri (GableTriangleLogs -> L2a_WallLog, > 3.60m ise kalkan babasindan 2 yarim bolme!)
+            for (int i = 0; i < roofResult.GableTriangleLogs.Count; i++)
+            {
+                GableTriangleLogSpec glog = roofResult.GableTriangleLogs[i];
+                if (glog.LengthM < 0.25f) continue;
+
+                int plateDag = GetBayPlateDagId(glog.WallBayId);
+                if (plateDag < 0)
+                {
+                    plateDag = FindSupportingStoryBeamDag(topStory, new Vector2(glog.CenterLocal.X, glog.CenterLocal.Z), 0.75f);
+                }
+                if (plateDag < 0)
+                {
+                    plateDag = FindAnyNearestStoryBeamDag(topStory, new Vector2(glog.CenterLocal.X, glog.CenterLocal.Z));
+                }
+
+                float diam = glog.DiameterM > 0.05f ? glog.DiameterM : CanonicalCarpentrySpec.WallLogDiameterM;
+                Quaternion worldRot = Quaternion.Normalize(qYaw * glog.RotationLocal);
+                bool hasBaySlot = (uint)glog.WallBayId < (uint)_gableLastCourseDagByBay.Length;
+
+                if (glog.LengthM > 3.60f)
+                {
+                    float halfLen = glog.LengthM * 0.5f;
+                    Vector3 axisLocal = Vector3.Normalize(Vector3.Transform(Vector3.UnitY, glog.RotationLocal));
+                    Vector3 heHalf = new Vector3(diam * 0.5f, halfLen * 0.5f, diam * 0.5f);
+
+                    Vector3 leftW = graph.LocalToWorld3D(glog.CenterLocal - axisLocal * (halfLen * 0.5f));
+                    int leftDag = AppendPhysicalElementAndDag(
+                        outElements, outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.WallLog,
+                            Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                            StoryIndex = topStory,
+                            WallBayId = glog.WallBayId,
+                            Position = leftW,
+                            Rotation = worldRot,
+                            LengthM = halfLen,
+                            DiameterM = diam,
+                            HalfExtents = heHalf,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        },
+                        DagLayer.L2a_WallLog, DagRequiredTool.TimberLog, glog.CourseIndex, 0f, false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = leftW,
+                        Rotation = worldRot,
+                        HalfExtents = heHalf,
+                        Kind = PlanElementKind.WallLog,
+                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                        StoryIndex = topStory,
+                        IsCylinder = true
+                    });
+
+                    int prevLeft = (glog.CourseIndex > 0 && hasBaySlot) ? _gableLastCourseDagByBay[glog.WallBayId] : -1;
+                    AddDagEdge(outDagEdges, prevLeft >= 0 ? prevLeft : plateDag, leftDag);
+
+                    Vector3 rightW = graph.LocalToWorld3D(glog.CenterLocal + axisLocal * (halfLen * 0.5f));
+                    int rightDag = AppendPhysicalElementAndDag(
+                        outElements, outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.WallLog,
+                            Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                            StoryIndex = topStory,
+                            WallBayId = glog.WallBayId,
+                            Position = rightW,
+                            Rotation = worldRot,
+                            LengthM = halfLen,
+                            DiameterM = diam,
+                            HalfExtents = heHalf,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        },
+                        DagLayer.L2a_WallLog, DagRequiredTool.TimberLog, glog.CourseIndex, 0f, false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = rightW,
+                        Rotation = worldRot,
+                        HalfExtents = heHalf,
+                        Kind = PlanElementKind.WallLog,
+                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                        StoryIndex = topStory,
+                        IsCylinder = true
+                    });
+
+                    int prevRight = (glog.CourseIndex > 0 && hasBaySlot) ? _gableLastCourseDagRightByBay[glog.WallBayId] : -1;
+                    if (prevRight < 0) prevRight = prevLeft;
+                    AddDagEdge(outDagEdges, prevRight >= 0 ? prevRight : plateDag, rightDag);
+
+                    if (hasBaySlot)
+                    {
+                        _gableLastCourseDagByBay[glog.WallBayId] = leftDag;
+                        _gableLastCourseDagRightByBay[glog.WallBayId] = rightDag;
+                    }
+                }
+                else
+                {
+                    Vector3 worldPos = graph.LocalToWorld3D(glog.CenterLocal);
+                    Vector3 he = new Vector3(diam * 0.5f, glog.LengthM * 0.5f, diam * 0.5f);
+
+                    int gDag = AppendPhysicalElementAndDag(
+                        outElements, outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.WallLog,
+                            Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                            StoryIndex = topStory,
+                            WallBayId = glog.WallBayId,
+                            Position = worldPos,
+                            Rotation = worldRot,
+                            LengthM = glog.LengthM,
+                            DiameterM = diam,
+                            HalfExtents = he,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        },
+                        DagLayer.L2a_WallLog, DagRequiredTool.TimberLog, glog.CourseIndex, 0f, false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = worldPos,
+                        Rotation = worldRot,
+                        HalfExtents = he,
+                        Kind = PlanElementKind.WallLog,
+                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                        StoryIndex = topStory,
+                        IsCylinder = true
+                    });
+
+                    int prevL = (glog.CourseIndex > 0 && hasBaySlot) ? _gableLastCourseDagByBay[glog.WallBayId] : -1;
+                    int prevR = (glog.CourseIndex > 0 && hasBaySlot) ? _gableLastCourseDagRightByBay[glog.WallBayId] : -1;
+                    if (prevL >= 0)
+                    {
+                        AddDagEdge(outDagEdges, prevL, gDag);
+                        if (prevR >= 0 && prevR != prevL) AddDagEdge(outDagEdges, prevR, gDag);
+                    }
+                    else
+                    {
+                        AddDagEdge(outDagEdges, plateDag, gDag);
+                    }
+
+                    if (hasBaySlot)
+                    {
+                        _gableLastCourseDagByBay[glog.WallBayId] = gDag;
+                        _gableLastCourseDagRightByBay[glog.WallBayId] = gDag;
+                    }
+                }
+            }
+
+            // 5C) Mahya kirisleri (Ridges -> L4a_RidgeAndRafter, <= 3.60m segmentli)
+            for (int i = 0; i < ridgeCount; i++)
+            {
+                RoofRidgeSpec ridge = roofResult.Ridges[i];
+                Vector3 deltaLocal = ridge.EndLocal - ridge.StartLocal;
+                float len = deltaLocal.Length();
+                if (len < 0.20f) continue;
+
+                int parentA = (uint)ridge.SupportKingPostIdA < (uint)kingCount
+                    ? _kingPostDagIds[ridge.SupportKingPostIdA]
+                    : -1;
+                int parentB = (uint)ridge.SupportKingPostIdB < (uint)kingCount
+                    ? _kingPostDagIds[ridge.SupportKingPostIdB]
+                    : -1;
+
+                if (parentA < 0)
+                {
+                    parentA = FindAnyNearestStoryBeamDag(topStory, new Vector2(ridge.StartLocal.X, ridge.StartLocal.Z));
+                }
+                if (parentB < 0)
+                {
+                    parentB = FindAnyNearestStoryBeamDag(topStory, new Vector2(ridge.EndLocal.X, ridge.EndLocal.Z));
+                }
+
+                float diam = ridge.DiameterM > 0.05f ? ridge.DiameterM : CanonicalCarpentrySpec.RidgeBeamDiameterM;
+                Vector3 dirW = Vector3.Normalize(Vector3.Transform(deltaLocal / len, qYaw));
+                Quaternion rotW = CreateFromToUp(dirW);
+
+                int segs = len > 3.60f ? System.Math.Max(2, (int)MathF.Ceiling(len / ModularBuildingPlanGraph.FullBayM)) : 1;
+                float segLen = len / segs;
+                Vector3 he = new Vector3(diam * 0.5f, segLen * 0.5f, diam * 0.5f);
+
+                for (int s = 0; s < segs; s++)
+                {
+                    Vector3 segStartL = Vector3.Lerp(ridge.StartLocal, ridge.EndLocal, (float)s / segs);
+                    Vector3 segEndL = Vector3.Lerp(ridge.StartLocal, ridge.EndLocal, (float)(s + 1) / segs);
+                    Vector3 midW = graph.LocalToWorld3D((segStartL + segEndL) * 0.5f);
+
+                    int ridgeDag = AppendPhysicalElementAndDag(
+                        outElements, outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.RidgeOrTieBeam,
+                            Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                            StoryIndex = graph.StoryCount,
+                            WallBayId = 0,
+                            Position = midW,
+                            Rotation = rotW,
+                            LengthM = segLen,
+                            DiameterM = diam,
+                            HalfExtents = he,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        },
+                        DagLayer.L4a_RidgeAndRafter, DagRequiredTool.TimberLog, s, 0f, false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = midW,
+                        Rotation = rotW,
+                        HalfExtents = he,
+                        Kind = PlanElementKind.RidgeOrTieBeam,
+                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                        StoryIndex = graph.StoryCount,
+                        IsCylinder = true
+                    });
+
+                    AddDagEdge(outDagEdges, parentA, ridgeDag);
+                    AddDagEdge(outDagEdges, parentB, ridgeDag);
+
+                    if (s == 0 && (uint)ridge.RidgeId < (uint)_ridgeDagIds.Length)
+                    {
+                        _ridgeDagIds[ridge.RidgeId] = ridgeDag;
+                    }
+                    RecordRidgeSegment(ridge.RidgeId, ridgeDag, segStartL, segEndL);
+                }
+            }
+
+            // 5D) Mertekler (L4a_RidgeAndRafter):
+            //     1. Gecis: Hip & Valley diyagonal mertekler (Jack merteklere ebeveyn olabilsin -> 0 dongu!)
+            //     2. Gecis: Common & Jack mertekler
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int i = 0; i < rafterCount; i++)
+                {
+                    RoofRafterSpec raf = roofResult.Rafters[i];
+                    bool isDiag = raf.Role == RoofRafterRole.Hip || raf.Role == RoofRafterRole.Valley;
+                    if ((pass == 0 && !isDiag) || (pass == 1 && isDiag)) continue;
+
+                    Vector3 deltaL = raf.TopLocal - raf.BottomLocal;
+                    float len = deltaL.Length();
+                    if (len < 0.20f) continue;
+
+                    int plateDag = GetBayPlateDagId(raf.SupportPlateBayId);
+                    if (plateDag < 0)
+                    {
+                        plateDag = FindSupportingStoryBeamDag(topStory, new Vector2(raf.BottomLocal.X, raf.BottomLocal.Z), 0.75f);
+                    }
+                    if (plateDag < 0)
+                    {
+                        plateDag = FindAnyNearestStoryBeamDag(topStory, new Vector2(raf.BottomLocal.X, raf.BottomLocal.Z));
+                    }
+
+                    int upperParentDag = ResolveRafterUpperParentDag(roofResult, in raf, topStory);
+
+                    float diam = raf.DiameterM > 0.05f ? raf.DiameterM : CanonicalCarpentrySpec.RafterDiameterM;
+                    Vector3 dirW = Vector3.Normalize(Vector3.Transform(deltaL / len, qYaw));
+                    Quaternion rotW = CreateFromToUp(dirW);
+
+                    int segs = len > 4.00f ? System.Math.Max(2, (int)MathF.Ceiling(len / ModularBuildingPlanGraph.FullBayM)) : 1;
+                    float segLen = len / segs;
+                    Vector3 he = new Vector3(diam * 0.5f, segLen * 0.5f, diam * 0.5f);
+
+                    for (int s = 0; s < segs; s++)
+                    {
+                        Vector3 segBotL = Vector3.Lerp(raf.BottomLocal, raf.TopLocal, (float)s / segs);
+                        Vector3 segTopL = Vector3.Lerp(raf.BottomLocal, raf.TopLocal, (float)(s + 1) / segs);
+                        Vector3 midW = graph.LocalToWorld3D((segBotL + segTopL) * 0.5f);
+
+                        int rafDag = AppendPhysicalElementAndDag(
+                            outElements, outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.Rafter,
+                                Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                                StoryIndex = graph.StoryCount,
+                                WallBayId = raf.FacetId,
+                                Position = midW,
+                                Rotation = rotW,
+                                LengthM = segLen,
+                                DiameterM = diam,
+                                HalfExtents = he,
+                                IsGrounded = false,
+                                IsBuiltLocked = false
+                            },
+                            DagLayer.L4a_RidgeAndRafter, DagRequiredTool.TimberLog, s, 0f, false);
+
+                        outMacroVolumes.Add(new PlannerMacroVolume
+                        {
+                            Position = midW,
+                            Rotation = rotW,
+                            HalfExtents = he,
+                            Kind = PlanElementKind.Rafter,
+                            Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                            StoryIndex = graph.StoryCount,
+                            IsCylinder = true
+                        });
+
+                        AddDagEdge(outDagEdges, plateDag, rafDag);
+                        AddDagEdge(outDagEdges, upperParentDag, rafDag);
+
+                        if (s == 0 && (uint)raf.RafterId < (uint)_rafterDagIds.Length)
+                        {
+                            _rafterDagIds[raf.RafterId] = rafDag;
+                        }
+                        RecordRafterSegment(raf.RafterId, rafDag, segBotL, segTopL);
+                    }
+                }
+            }
+
+            // 5E) Cati yuzey kapsama bolgeleri (PlanCoverageZoneSpec)
+            float pitchRad = roofResult.PitchDeg * (MathF.PI / 180f);
+            float cosPitch = MathF.Max(0.25f, MathF.Cos(pitchRad));
+            for (int f = 0; f < roofResult.Facets.Count; f++)
+            {
+                RoofFacetSpec facet = roofResult.Facets[f];
+                float slopeSpanLen = facet.SlopeRunM / cosPitch;
+                if (facet.EaveLengthM < 0.25f || slopeSpanLen < 0.25f) continue;
+
+                Vector3 centerLocal =
+                    facet.EaveOriginLocal +
+                    facet.EaveDirLocal * (facet.EaveLengthM * 0.5f) +
+                    facet.UpSlopeDirLocal * (slopeSpanLen * 0.5f) +
+                    facet.SlopeNormalLocal * 0.13f;
+                Quaternion qLocal = CreateBasisRotation(
+                    facet.EaveDirLocal,
+                    facet.SlopeNormalLocal,
+                    Vector3.Cross(facet.EaveDirLocal, facet.SlopeNormalLocal));
+
+                outCoverageZones.Add(new PlanCoverageZoneSpec
+                {
+                    Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                    ElementKind = PlanElementKind.RoofSheathing,
+                    Center = graph.LocalToWorld3D(centerLocal),
+                    Rotation = Quaternion.Normalize(qYaw * qLocal),
+                    HalfExtents = new Vector3(facet.EaveLengthM * 0.48f, 0.25f, slopeSpanLen * 0.48f)
+                });
+            }
+
+            // 5F) Gercek 0.24m x 0.045m cati tahtalari (L4b_RoofPlank — AK-16: [LeftRafter, RightRafter])
+            for (int i = 0; i < plankCount; i++)
+            {
+                RoofPlankSpec rp = roofResult.Planks[i];
+                if (rp.LengthM < 0.05f || rp.WidthM < 0.02f) continue;
+
+                Vector3 worldPos = graph.LocalToWorld3D(rp.CenterLocal);
+                Quaternion worldRot = Quaternion.Normalize(qYaw * rp.RotationLocal);
+                Vector3 halfExt = new Vector3(rp.LengthM * 0.5f, rp.ThicknessM * 0.5f, rp.WidthM * 0.5f);
+
+                int plankDag = AppendPhysicalElementAndDag(
+                    outElements, outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.RoofSheathing,
+                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                        StoryIndex = graph.StoryCount,
+                        WallBayId = rp.FacetId,
+                        Position = worldPos,
+                        Rotation = worldRot,
+                        LengthM = rp.LengthM,
+                        DiameterM = rp.WidthM,
+                        HalfExtents = halfExt,
+                        IsGrounded = false,
+                        IsBuiltLocked = false
+                    },
+                    DagLayer.L4b_RoofPlank,
+                    DagRequiredTool.TimberPlank,
+                    courseIndex: rp.RowIndex,
+                    plannedEmbedDepthM: 0f,
+                    needsPostGrooveOrMortise: false);
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = worldPos,
+                    Rotation = worldRot,
+                    HalfExtents = halfExt,
+                    Kind = PlanElementKind.RoofSheathing,
+                    Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                    StoryIndex = graph.StoryCount,
+                    IsCylinder = false
+                });
+
+                int leftRafDag = ResolveRafterSegmentDagNear(rp.LeftRafterId, rp.CenterLocal);
+                int rightRafDag = ResolveRafterSegmentDagNear(rp.RightRafterId, rp.CenterLocal);
+                if (leftRafDag < 0 && rightRafDag < 0)
+                {
+                    int fallbackPlate = (uint)rp.FacetId < (uint)roofResult.Facets.Count
+                        ? GetBayPlateDagId(roofResult.Facets[rp.FacetId].LinkedWallPlateBayId)
+                        : -1;
+                    if (fallbackPlate < 0)
+                    {
+                        fallbackPlate = FindAnyNearestStoryBeamDag(topStory, new Vector2(rp.CenterLocal.X, rp.CenterLocal.Z));
+                    }
+                    AddDagEdge(outDagEdges, fallbackPlate, plankDag);
+                }
+                else
+                {
+                    AddDagEdge(outDagEdges, leftRafDag, plankDag);
+                    AddDagEdge(outDagEdges, rightRafDag, plankDag);
+                }
+
+                if ((uint)rp.PlankId < (uint)_roofPlankDagIds.Length)
+                {
+                    _roofPlankDagIds[rp.PlankId] = plankDag;
+                }
+            }
+
+            // 5G) Mahya kapak tahtalari (L4c_RidgeCap — 0.32m x 0.045m, 0.012m derz, [LeftTopPlank, RightTopPlank])
+            for (int i = 0; i < roofResult.RidgeCaps.Count; i++)
+            {
+                RidgeCapSpec cap = roofResult.RidgeCaps[i];
+                if (cap.LengthM < 0.05f) continue;
+
+                Vector3 worldPos = graph.LocalToWorld3D(cap.CenterLocal);
+                Quaternion worldRot = Quaternion.Normalize(qYaw * cap.RotationLocal);
+                Vector3 halfExt = new Vector3(cap.LengthM * 0.5f, cap.ThicknessM * 0.5f, cap.WidthM * 0.5f);
+
+                int capDag = AppendPhysicalElementAndDag(
+                    outElements, outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.RoofSheathing,
+                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                        StoryIndex = graph.StoryCount,
+                        WallBayId = cap.RidgeId,
+                        Position = worldPos,
+                        Rotation = worldRot,
+                        LengthM = cap.LengthM,
+                        DiameterM = cap.WidthM,
+                        HalfExtents = halfExt,
+                        IsGrounded = false,
+                        IsBuiltLocked = false
+                    },
+                    DagLayer.L4c_RidgeCap,
+                    DagRequiredTool.TimberPlank,
+                    courseIndex: 0,
+                    plannedEmbedDepthM: 0f,
+                    needsPostGrooveOrMortise: false);
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = worldPos,
+                    Rotation = worldRot,
+                    HalfExtents = halfExt,
+                    Kind = PlanElementKind.RoofSheathing,
+                    Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                    StoryIndex = graph.StoryCount,
+                    IsCylinder = false
+                });
+
+                int leftTopDag = (uint)cap.LeftTopPlankId < (uint)_roofPlankDagIds.Length
+                    ? _roofPlankDagIds[cap.LeftTopPlankId]
+                    : -1;
+                int rightTopDag = (uint)cap.RightTopPlankId < (uint)_roofPlankDagIds.Length
+                    ? _roofPlankDagIds[cap.RightTopPlankId]
+                    : -1;
+
+                if (leftTopDag >= 0 || rightTopDag >= 0)
+                {
+                    AddDagEdge(outDagEdges, leftTopDag, capDag);
+                    AddDagEdge(outDagEdges, rightTopDag, capDag);
+                }
+                else
+                {
+                    int ridgeDag = ResolveRidgeSegmentDagNear(cap.RidgeId, cap.CenterLocal);
+                    AddDagEdge(outDagEdges, ridgeDag, capDag);
+                }
+            }
+        }
+
+        private void EmitModularAtticTieBeams(
+            ModularBuildingPlanGraph graph,
+            int topStory,
+            float eaveY,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            float cellM = ModularBuildingPlanGraph.HalfModuleM;
+            float tieDiam = CanonicalCarpentrySpec.TieBeamDiameterM;
+            float tieRad = tieDiam * 0.5f;
+
+            Array.Clear(_floorCellMask, 0, CellsPerStory);
+            Array.Fill(_horizBeamDag, -1, 0, HorizEdgesPerStory);
+            Array.Fill(_vertBeamDag, -1, 0, VertEdgesPerStory);
+            Array.Fill(_vertPostDag, -1, 0, VerticesPerStory);
+
+            int minGx = GridDim, maxGx = -1, minGz = GridDim, maxGz = -1;
+            for (int gz = 0; gz < GridDim; gz++)
+            {
+                for (int gx = 0; gx < GridDim; gx++)
+                {
+                    if (!graph.IsCellOccupiedLocalIndex(topStory, gx, gz)) continue;
+                    _floorCellMask[gz * GridDim + gx] = 1;
+                    if (gx < minGx) minGx = gx;
+                    if (gx > maxGx) maxGx = gx;
+                    if (gz < minGz) minGz = gz;
+                    if (gz > maxGz) maxGz = gz;
+                }
+            }
+            if (maxGx < minGx) return;
+
+            for (int i = 0; i < graph.Posts.Count; i++)
+            {
+                ModularPostSpec p = graph.Posts[i];
+                if (p.TopY < eaveY - 0.15f) continue;
+                float fx = p.LocalXZ.X / cellM - graph.GridOriginX;
+                float fz = p.LocalXZ.Y / cellM - graph.GridOriginZ;
+                int vx = (int)MathF.Round(fx);
+                int vz = (int)MathF.Round(fz);
+                if (MathF.Abs(fx - vx) <= 0.08f && MathF.Abs(fz - vz) <= 0.08f &&
+                    (uint)vx < VertexDim && (uint)vz < VertexDim)
+                {
+                    _vertPostDag[vz * VertexDim + vx] = _postDagIds[i];
+                }
+            }
+
+            // Ust kat mevcut duvar yastiklarini isaretle (duplike gergi basma)
+            for (int i = 0; i < graph.WallBays.Count; i++)
+            {
+                ModularWallBay bay = graph.WallBays[i];
+                if (bay.StoryIndex != topStory || bay.EdgeKind == ModularEdgeKind.ChamferExterior45) continue;
+                int plateDag = GetBayPlateDagId(bay.BayId);
+                if (plateDag < 0) continue;
+
+                int vxA = (int)MathF.Round(bay.LocalA.X / cellM - graph.GridOriginX);
+                int vzA = (int)MathF.Round(bay.LocalA.Y / cellM - graph.GridOriginZ);
+                int vxB = (int)MathF.Round(bay.LocalB.X / cellM - graph.GridOriginX);
+                int vzB = (int)MathF.Round(bay.LocalB.Y / cellM - graph.GridOriginZ);
+
+                if (vzA == vzB && (uint)vzA < VertexDim)
+                {
+                    int x0 = vxA < vxB ? vxA : vxB;
+                    int x1 = vxA < vxB ? vxB : vxA;
+                    for (int gx = x0; gx < x1; gx++)
+                    {
+                        if ((uint)gx < GridDim) _horizBeamDag[vzA * GridDim + gx] = plateDag;
+                    }
+                }
+                else if (vxA == vxB && (uint)vxA < VertexDim)
+                {
+                    int z0 = vzA < vzB ? vzA : vzB;
+                    int z1 = vzA < vzB ? vzB : vzA;
+                    for (int gz = z0; gz < z1; gz++)
+                    {
+                        if ((uint)gz < GridDim) _vertBeamDag[gz * VertexDim + vxA] = plateDag;
+                    }
+                }
+            }
+
+            // Ic 3.20m akslarinda yatay (X) ve dikey (Z) cati gergi kirisleri (TieBeam)
+            for (int vz = minGz + 1; vz <= maxGz; vz++)
+            {
+                if (((vz - minGz) & 1) != 0) continue;
+                int gx = minGx;
+                while (gx <= maxGx)
+                {
+                    bool interior = _floorCellMask[(vz - 1) * GridDim + gx] != 0 && _floorCellMask[vz * GridDim + gx] != 0;
+                    if (!interior || _horizBeamDag[vz * GridDim + gx] >= 0) { gx++; continue; }
+
+                    int runStart = gx;
+                    while (gx <= maxGx &&
+                           _floorCellMask[(vz - 1) * GridDim + gx] != 0 &&
+                           _floorCellMask[vz * GridDim + gx] != 0 &&
+                           _horizBeamDag[vz * GridDim + gx] < 0)
+                    {
+                        gx++;
+                    }
+                    int runEnd = gx;
+
+                    int segA = runStart;
+                    while (segA < runEnd)
+                    {
+                        int segB = segA + 1;
+                        while (segB < runEnd && (segB - segA) < 2)
+                        {
+                            if (_vertPostDag[vz * VertexDim + segB] >= 0) break;
+                            segB++;
+                        }
+
+                        Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                        Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                        int parentA = ResolveGridVertexFloorBeamParent(topStory, segA, vz, locA, allowHoriz: false);
+                        int parentB = ResolveGridVertexFloorBeamParent(topStory, segB, vz, locB, allowHoriz: false);
+
+                        Vector2 wA = graph.LocalToWorldXZ(locA);
+                        Vector2 wB = graph.LocalToWorldXZ(locB);
+                        Vector2 dW = wB - wA;
+                        float len = dW.Length();
+                        if (len >= 0.30f)
+                        {
+                            Quaternion rot = CreateFromToUp(new Vector3(dW.X / len, 0f, dW.Y / len));
+                            Vector3 pos = new Vector3((wA.X + wB.X) * 0.5f, eaveY, (wA.Y + wB.Y) * 0.5f);
+                            Vector3 he = new Vector3(tieRad, len * 0.5f, tieRad);
+
+                            int tieDag = AppendPhysicalElementAndDag(
+                                outElements, outDagEmits,
+                                new PlanElementEmit
+                                {
+                                    Kind = PlanElementKind.RidgeOrTieBeam,
+                                    Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                                    StoryIndex = topStory,
+                                    WallBayId = 0,
+                                    Position = pos,
+                                    Rotation = rot,
+                                    LengthM = len,
+                                    DiameterM = tieDiam,
+                                    HalfExtents = he,
+                                    IsGrounded = false,
+                                    IsBuiltLocked = false
+                                },
+                                DagLayer.L2b_FloorBeamOrPlate, DagRequiredTool.TimberLog, 0, 0f, false);
+
+                            outMacroVolumes.Add(new PlannerMacroVolume
+                            {
+                                Position = pos,
+                                Rotation = rot,
+                                HalfExtents = he,
+                                Kind = PlanElementKind.RidgeOrTieBeam,
+                                Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                                StoryIndex = topStory,
+                                IsCylinder = true
+                            });
+
+                            AddDagEdge(outDagEdges, parentA, tieDag);
+                            AddDagEdge(outDagEdges, parentB, tieDag);
+                            RecordStoryBeam(topStory, 0, tieDag, locA, locB, eaveY);
+                            for (int k = segA; k < segB; k++) _horizBeamDag[vz * GridDim + k] = tieDag;
+                        }
+                        segA = segB;
+                    }
+                }
+            }
+
+            for (int vx = minGx + 1; vx <= maxGx; vx++)
+            {
+                if (((vx - minGx) & 1) != 0) continue;
+                int gz = minGz;
+                while (gz <= maxGz)
+                {
+                    bool interior = _floorCellMask[gz * GridDim + (vx - 1)] != 0 && _floorCellMask[gz * GridDim + vx] != 0;
+                    if (!interior || _vertBeamDag[gz * VertexDim + vx] >= 0) { gz++; continue; }
+
+                    int runStart = gz;
+                    while (gz <= maxGz &&
+                           _floorCellMask[gz * GridDim + (vx - 1)] != 0 &&
+                           _floorCellMask[gz * GridDim + vx] != 0 &&
+                           _vertBeamDag[gz * VertexDim + vx] < 0)
+                    {
+                        gz++;
+                    }
+                    int runEnd = gz;
+
+                    int segA = runStart;
+                    while (segA < runEnd)
+                    {
+                        int segB = segA + 1;
+                        while (segB < runEnd && (segB - segA) < 2)
+                        {
+                            if (_vertPostDag[segB * VertexDim + vx] >= 0 || HasHorizBeamTouchingVertex(vx, segB)) break;
+                            segB++;
+                        }
+
+                        Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
+                        Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
+                        int parentA = ResolveGridVertexFloorBeamParent(topStory, vx, segA, locA, allowHoriz: true);
+                        int parentB = ResolveGridVertexFloorBeamParent(topStory, vx, segB, locB, allowHoriz: true);
+
+                        Vector2 wA = graph.LocalToWorldXZ(locA);
+                        Vector2 wB = graph.LocalToWorldXZ(locB);
+                        Vector2 dW = wB - wA;
+                        float len = dW.Length();
+                        if (len >= 0.30f)
+                        {
+                            Quaternion rot = CreateFromToUp(new Vector3(dW.X / len, 0f, dW.Y / len));
+                            Vector3 pos = new Vector3((wA.X + wB.X) * 0.5f, eaveY, (wA.Y + wB.Y) * 0.5f);
+                            Vector3 he = new Vector3(tieRad, len * 0.5f, tieRad);
+
+                            int tieDag = AppendPhysicalElementAndDag(
+                                outElements, outDagEmits,
+                                new PlanElementEmit
+                                {
+                                    Kind = PlanElementKind.RidgeOrTieBeam,
+                                    Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                                    StoryIndex = topStory,
+                                    WallBayId = 0,
+                                    Position = pos,
+                                    Rotation = rot,
+                                    LengthM = len,
+                                    DiameterM = tieDiam,
+                                    HalfExtents = he,
+                                    IsGrounded = false,
+                                    IsBuiltLocked = false
+                                },
+                                DagLayer.L2b_FloorBeamOrPlate, DagRequiredTool.TimberLog, 0, 0f, false);
+
+                            outMacroVolumes.Add(new PlannerMacroVolume
+                            {
+                                Position = pos,
+                                Rotation = rot,
+                                HalfExtents = he,
+                                Kind = PlanElementKind.RidgeOrTieBeam,
+                                Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                                StoryIndex = topStory,
+                                IsCylinder = true
+                            });
+
+                            AddDagEdge(outDagEdges, parentA, tieDag);
+                            AddDagEdge(outDagEdges, parentB, tieDag);
+                            RecordStoryBeam(topStory, 0, tieDag, locA, locB, eaveY);
+                            for (int k = segA; k < segB; k++) _vertBeamDag[k * VertexDim + vx] = tieDag;
+                        }
+                        segA = segB;
+                    }
+                }
+            }
+        }
+
+        // ==================== EMITMODULAR YARDIMCILARI (0-GC) ====================
+
+        private static float ResolveModularPostDiameter(PostRoleFlags roles)
+        {
+            if (roles == PostRoleFlags.OpeningJamb) return 0.24f;
+            return CanonicalCarpentrySpec.PostDiameterM;
+        }
+
+        private static int AppendVirtualDagNode(
+            List<StructuredPlanEmit> outDagEmits,
+            DagLayer layer,
+            PlanElementKind elementKind,
+            DagRequiredTool primaryTool,
+            int storyIndex,
+            int wallBayId,
+            int courseIndex,
+            Vector3 worldPosition,
+            float targetLengthM,
+            float plannedEmbedDepthM,
+            bool needsPostGrooveOrMortise)
+        {
+            int nodeId = outDagEmits.Count;
+            outDagEmits.Add(new StructuredPlanEmit
+            {
+                NodeId = nodeId,
+                BlueprintNodeIndex = -1,
+                SpecId = 0u,
+                Layer = layer,
+                ElementKind = elementKind,
+                PrimaryTool = primaryTool,
+                StoryIndex = storyIndex,
+                WallBayId = wallBayId,
+                CourseIndex = courseIndex,
+                WorldPosition = worldPosition,
+                TargetLengthM = targetLengthM,
+                PlannedEmbedDepthM = plannedEmbedDepthM,
+                NeedsPostGrooveOrMortise = needsPostGrooveOrMortise
+            });
+            return nodeId;
+        }
+
+        private static int AppendPhysicalElementAndDag(
+            List<PlanElementEmit> outElements,
+            List<StructuredPlanEmit> outDagEmits,
+            in PlanElementEmit element,
+            DagLayer layer,
+            DagRequiredTool primaryTool,
+            int courseIndex,
+            float plannedEmbedDepthM,
+            bool needsPostGrooveOrMortise)
+        {
+            int bpIdx = outElements.Count;
+            outElements.Add(element);
+
+            int nodeId = outDagEmits.Count;
+            outDagEmits.Add(new StructuredPlanEmit
+            {
+                NodeId = nodeId,
+                BlueprintNodeIndex = bpIdx,
+                SpecId = (uint)(bpIdx + 1),
+                Layer = layer,
+                ElementKind = element.Kind,
+                PrimaryTool = primaryTool,
+                StoryIndex = element.StoryIndex,
+                WallBayId = element.WallBayId,
+                CourseIndex = courseIndex,
+                WorldPosition = element.Position,
+                TargetLengthM = element.LengthM,
+                PlannedEmbedDepthM = plannedEmbedDepthM,
+                NeedsPostGrooveOrMortise = needsPostGrooveOrMortise
+            });
+            return nodeId;
+        }
+
+        private static void AddDagEdge(List<DagEdgePair> edges, int parentNodeId, int childNodeId)
+        {
+            if (parentNodeId >= 0 && childNodeId >= 0 && parentNodeId != childNodeId)
+            {
+                edges.Add(new DagEdgePair(parentNodeId, childNodeId));
+            }
+        }
+
+        private static int FindPostIndexNearLocalXZ(ModularBuildingPlanGraph graph, Vector2 localXZ, float maxDistM)
+        {
+            float bestSq = maxDistM * maxDistM;
+            int bestIdx = -1;
+            for (int i = 0; i < graph.Posts.Count; i++)
+            {
+                float dSq = Vector2.DistanceSquared(graph.Posts[i].LocalXZ, localXZ);
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+
+        private static int FindTopOccupiedStoryIndex(ModularBuildingPlanGraph graph)
+        {
+            for (int s = graph.StoryCount - 1; s >= 0; s--)
+            {
+                if (graph.GetOccupiedCellCount(s) > 0) return s;
+            }
+            for (int s = ModularBuildingPlanGraph.MaxStories - 1; s >= 0; s--)
+            {
+                if (graph.GetOccupiedCellCount(s) > 0) return s;
+            }
+            return -1;
+        }
+
+        private int GetBayPlateDagId(int bayId)
+        {
+            return (uint)bayId < (uint)_bayPlateDagIds.Length ? _bayPlateDagIds[bayId] : -1;
+        }
+
+        private void RecordStoryBeam(int storyIndex, int wallBayId, int dagId, Vector2 localA, Vector2 localB, float y)
+        {
+            if (_storyBeamCount >= _storyBeams.Length)
+            {
+                Array.Resize(ref _storyBeams, _storyBeams.Length * 2);
+            }
+            _storyBeams[_storyBeamCount++] = new BeamRecord
+            {
+                StoryIndex = storyIndex,
+                WallBayId = wallBayId,
+                DagId = dagId,
+                LocalA = localA,
+                LocalB = localB,
+                Y = y
+            };
+        }
+
+        private void RecordRidgeSegment(int ridgeId, int dagId, Vector3 startLocal, Vector3 endLocal)
+        {
+            if (_ridgeSegCount >= _ridgeSegs.Length)
+            {
+                Array.Resize(ref _ridgeSegs, _ridgeSegs.Length * 2);
+            }
+            _ridgeSegs[_ridgeSegCount++] = new RidgeSegmentRecord
+            {
+                RidgeId = ridgeId,
+                DagId = dagId,
+                StartLocal = startLocal,
+                EndLocal = endLocal
+            };
+        }
+
+        private void RecordRafterSegment(int rafterId, int dagId, Vector3 botLocal, Vector3 topLocal)
+        {
+            if (_rafterSegCount >= _rafterSegs.Length)
+            {
+                Array.Resize(ref _rafterSegs, _rafterSegs.Length * 2);
+            }
+            _rafterSegs[_rafterSegCount++] = new RafterSegmentRecord
+            {
+                RafterId = rafterId,
+                DagId = dagId,
+                BottomLocal = botLocal,
+                TopLocal = topLocal
+            };
+        }
+
+        private int FindSupportingStoryBeamDag(int storyIndex, Vector2 localXZ, float maxDistM)
+        {
+            float bestSq = maxDistM * maxDistM;
+            int bestDag = -1;
+            for (int i = 0; i < _storyBeamCount; i++)
+            {
+                ref readonly BeamRecord rec = ref _storyBeams[i];
+                if (rec.StoryIndex != storyIndex) continue;
+                float dSq = DistancePointToSegment2DSq(localXZ, rec.LocalA, rec.LocalB);
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    bestDag = rec.DagId;
+                }
+            }
+            return bestDag;
+        }
+
+        private int FindAnyNearestStoryBeamDag(int storyIndex, Vector2 localXZ)
+        {
+            float bestSq = float.MaxValue;
+            int bestDag = -1;
+            for (int i = 0; i < _storyBeamCount; i++)
+            {
+                ref readonly BeamRecord rec = ref _storyBeams[i];
+                if (rec.StoryIndex != storyIndex) continue;
+                float dSq = DistancePointToSegment2DSq(localXZ, rec.LocalA, rec.LocalB);
+                if (dSq < bestSq)
+                {
+                    bestSq = dSq;
+                    bestDag = rec.DagId;
+                }
+            }
+            return bestDag;
+        }
+
+        private int ResolveGridVertexFloorBeamParent(int supportStory, int vx, int vz, Vector2 localXZ, bool allowHoriz)
+        {
+            if ((uint)vx < VertexDim && (uint)vz < VertexDim)
+            {
+                int postDag = _vertPostDag[vz * VertexDim + vx];
+                if (postDag >= 0) return postDag;
+            }
+
+            if (allowHoriz)
+            {
+                if (vx > 0 && _horizBeamDag[vz * GridDim + (vx - 1)] >= 0)
+                    return _horizBeamDag[vz * GridDim + (vx - 1)];
+                if (vx < GridDim && _horizBeamDag[vz * GridDim + vx] >= 0)
+                    return _horizBeamDag[vz * GridDim + vx];
+            }
+
+            if (vz > 0 && _vertBeamDag[(vz - 1) * VertexDim + vx] >= 0)
+                return _vertBeamDag[(vz - 1) * VertexDim + vx];
+            if (vz < GridDim && _vertBeamDag[vz * VertexDim + vx] >= 0)
+                return _vertBeamDag[vz * VertexDim + vx];
+
+            return FindAnyNearestStoryBeamDag(supportStory, localXZ);
+        }
+
+        private bool HasHorizBeamTouchingVertex(int vx, int vz)
+        {
+            if ((uint)vz >= VertexDim) return false;
+            if (vx > 0 && _horizBeamDag[vz * GridDim + (vx - 1)] >= 0) return true;
+            if (vx < GridDim && _horizBeamDag[vz * GridDim + vx] >= 0) return true;
+            return false;
+        }
+
+        private int ResolveRafterUpperParentDag(ModularRoofFramingResult roofResult, in RoofRafterSpec raf, int topStory)
+        {
+            int id = raf.SupportRidgeOrDiagId;
+
+            if (raf.Role == RoofRafterRole.Jack)
+            {
+                if ((uint)id < (uint)roofResult.Rafters.Count)
+                {
+                    RoofRafterSpec cand = roofResult.Rafters[id];
+                    if (cand.Role == RoofRafterRole.Hip || cand.Role == RoofRafterRole.Valley)
+                    {
+                        float dTop = DistancePointToSegment3DSq(raf.TopLocal, cand.BottomLocal, cand.TopLocal);
+                        float dBot = DistancePointToSegment3DSq(raf.BottomLocal, cand.BottomLocal, cand.TopLocal);
+                        if (MathF.Min(dTop, dBot) <= 1.25f)
+                        {
+                            int diagDag = ResolveRafterSegmentDagNear(id, dTop <= dBot ? raf.TopLocal : raf.BottomLocal);
+                            if (diagDag >= 0) return diagDag;
+                        }
+                    }
+                }
+            }
+
+            if ((uint)id < (uint)roofResult.Ridges.Count)
+            {
+                int ridgeDag = ResolveRidgeSegmentDagNear(id, raf.TopLocal);
+                if (ridgeDag >= 0) return ridgeDag;
+            }
+
+            // Shed / FlatTerrace / piramit Hip: ust uctaki en yakin duvar ust yastigina bagla
+            int topPlate = FindSupportingStoryBeamDag(topStory, new Vector2(raf.TopLocal.X, raf.TopLocal.Z), 0.85f);
+            if (topPlate >= 0) return topPlate;
+            return FindAnyNearestStoryBeamDag(topStory, new Vector2(raf.TopLocal.X, raf.TopLocal.Z));
+        }
+
+        private int ResolveRidgeSegmentDagNear(int ridgeId, Vector3 localPt)
+        {
+            float bestSq = float.MaxValue;
+            int bestDag = -1;
+            for (int i = 0; i < _ridgeSegCount; i++)
+            {
+                ref readonly RidgeSegmentRecord rec = ref _ridgeSegs[i];
+                if (rec.RidgeId != ridgeId) continue;
+                float dSq = DistancePointToSegment3DSq(localPt, rec.StartLocal, rec.EndLocal);
+                if (dSq < bestSq)
+                {
+                    bestSq = dSq;
+                    bestDag = rec.DagId;
+                }
+            }
+            if (bestDag >= 0) return bestDag;
+            return (uint)ridgeId < (uint)_ridgeDagIds.Length ? _ridgeDagIds[ridgeId] : -1;
+        }
+
+        private int ResolveRafterSegmentDagNear(int rafterId, Vector3 localPt)
+        {
+            if (rafterId < 0) return -1;
+            float bestSq = float.MaxValue;
+            int bestDag = -1;
+            for (int i = 0; i < _rafterSegCount; i++)
+            {
+                ref readonly RafterSegmentRecord rec = ref _rafterSegs[i];
+                if (rec.RafterId != rafterId) continue;
+                float dSq = DistancePointToSegment3DSq(localPt, rec.BottomLocal, rec.TopLocal);
+                if (dSq < bestSq)
+                {
+                    bestSq = dSq;
+                    bestDag = rec.DagId;
+                }
+            }
+            if (bestDag >= 0) return bestDag;
+            return (uint)rafterId < (uint)_rafterDagIds.Length ? _rafterDagIds[rafterId] : -1;
+        }
+
+        private static void ClipFloorCellForChamfer(
+            CornerChamferMask ch,
+            int gz,
+            int gridOriginZ,
+            float cellM,
+            float zLo,
+            float zHi,
+            ref float xLo,
+            ref float xHi)
+        {
+            if (ch == CornerChamferMask.None) return;
+            float cellZ0 = (gz + gridOriginZ) * cellM;
+            float fracLo = HousePlanGraph.Clamp((zLo - cellZ0) / cellM, 0f, 1f);
+            float fracHi = HousePlanGraph.Clamp((zHi - cellZ0) / cellM, 0f, 1f);
+            float cX0 = xLo;
+            float cX1 = xHi;
+
+            if (ch == CornerChamferMask.CutNorthEast) xHi = MathF.Min(xHi, cX1 - fracHi * cellM);
+            else if (ch == CornerChamferMask.CutNorthWest) xLo = MathF.Max(xLo, cX0 + fracHi * cellM);
+            else if (ch == CornerChamferMask.CutSouthEast) xHi = MathF.Min(xHi, cX0 + fracLo * cellM);
+            else if (ch == CornerChamferMask.CutSouthWest) xLo = MathF.Max(xLo, cX1 - fracLo * cellM);
+        }
+
+        private static bool IsChamferCuttingNorth(CornerChamferMask ch)
+            => ch == CornerChamferMask.CutNorthEast || ch == CornerChamferMask.CutNorthWest;
+
+        private static bool IsChamferCuttingSouth(CornerChamferMask ch)
+            => ch == CornerChamferMask.CutSouthEast || ch == CornerChamferMask.CutSouthWest;
+
+        private static bool IsChamferCuttingEast(CornerChamferMask ch)
+            => ch == CornerChamferMask.CutNorthEast || ch == CornerChamferMask.CutSouthEast;
+
+        private static bool IsChamferCuttingWest(CornerChamferMask ch)
+            => ch == CornerChamferMask.CutNorthWest || ch == CornerChamferMask.CutSouthWest;
+
+        private static float DistancePointToSegment2DSq(Vector2 p, Vector2 a, Vector2 b)
+        {
+            Vector2 ab = b - a;
+            float lenSq = ab.LengthSquared();
+            if (lenSq < 1e-6f) return Vector2.DistanceSquared(p, a);
+            float t = HousePlanGraph.Clamp(Vector2.Dot(p - a, ab) / lenSq, 0f, 1f);
+            Vector2 proj = a + ab * t;
+            return Vector2.DistanceSquared(p, proj);
+        }
+
+        private static float DistancePointToSegment3DSq(Vector3 p, Vector3 a, Vector3 b)
+        {
+            Vector3 ab = b - a;
+            float lenSq = ab.LengthSquared();
+            if (lenSq < 1e-6f) return Vector3.DistanceSquared(p, a);
+            float t = HousePlanGraph.Clamp(Vector3.Dot(p - a, ab) / lenSq, 0f, 1f);
+            Vector3 proj = a + ab * t;
+            return Vector3.DistanceSquared(p, proj);
+        }
+
+        private static void EnsureIntCapacity(ref int[] buf, int needed)
+        {
+            if (buf.Length < needed)
+            {
+                int newCap = buf.Length;
+                while (newCap < needed) newCap *= 2;
+                buf = new int[newCap];
+            }
+        }
+
+        private static Quaternion CreateBasisRotation(Vector3 rightX, Vector3 upY, Vector3 forwardZ)
+        {
+            Vector3 x = rightX.LengthSquared() > 1e-6f ? Vector3.Normalize(rightX) : Vector3.UnitX;
+            Vector3 y = upY.LengthSquared() > 1e-6f ? Vector3.Normalize(upY) : Vector3.UnitY;
+            Vector3 z = forwardZ.LengthSquared() > 1e-6f ? Vector3.Normalize(forwardZ) : Vector3.UnitZ;
 
             float m00 = x.X, m01 = y.X, m02 = z.X;
             float m10 = x.Y, m11 = y.Y, m12 = z.Y;
