@@ -1758,6 +1758,7 @@ namespace Stratocraft.Character
             _skyDayNightCtrl.Dispose();
             BiomeVisualPaletteCatalog.ResetGlobalBiomePaletteUniforms();
             _recipeBookPreviewRenderer.Dispose();
+            _blueprintPlannerCtrl.Dispose();
             _organicTreeCanopySystem.ClearAllTrees();
             Shader.SetGlobalVector(ShaderSwimmerPosId, Vector4.zero);
             Shader.SetGlobalVector(ShaderSwimmerVelId, Vector4.zero);
@@ -1992,6 +1993,7 @@ namespace Stratocraft.Character
             {
                 _architectSiteCamera.ApplyToCamera(activeCam, Time.deltaTime);
             }
+            _blueprintPlannerCtrl.RenderHologramInLateUpdate(activeCam, _architectSiteCamera);
             long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             // [B] tarif kitabi / yaratici katalog 3B onizlemeleri (kare basina en fazla 1 kucuk cizim)
             _recipeBookPreviewRenderer.Step();
@@ -4031,27 +4033,25 @@ namespace Stratocraft.Character
             StepUnifiedRadialWheelAndTrigger(menuOpen);
             RecordMoveSubSpan(0, mt0, out long mt1);
 
-            // [N] 3B Mimari Ev Plani Cizim & Canli Yapisal Dayaniklilik Simulatörü (Valheim + SOTF + Gercek Statik Cozucu):
-            _blueprintPlannerCtrl.Step(
-                menuOpen || _unifiedRadialWheel.IsBlockingWorldInput,
-                PlayerCamera,
-                transform,
-                _miningCtrl,
-                _rigidTimberBridge,
-                _holsterCtrl,
-                _worldChunks,
-                _timberInteriorCtrl,
-                _architectSiteCamera);
-            bool nowBlueprintDrawing = _blueprintPlannerCtrl.IsDrawingModeActive && !menuOpen;
-            if (nowBlueprintDrawing != _wasBlueprintDrawingActive)
+            // [N] 3B Mimari Ev Plani: [N] gecisini ve Mimar Kamerasini Step() ONCESINDE isle (0. kare FPS WallLine sizintisini onler!)
+            bool plannerInputBlocked = menuOpen || _unifiedRadialWheel.IsBlockingWorldInput;
+            if (!plannerInputBlocked && !_miningCtrl.IsCrystalActive && Input.GetKeyDown(KeyCode.N))
             {
-                _wasBlueprintDrawingActive = nowBlueprintDrawing;
-                if (nowBlueprintDrawing)
+                _blueprintPlannerCtrl.ToggleIsometricPlannerMode(transform, PlayerCamera, _miningCtrl, _architectSiteCamera);
+            }
+            bool preBlueprintDrawing = _blueprintPlannerCtrl.IsDrawingModeActive && !menuOpen;
+            if (preBlueprintDrawing != _wasBlueprintDrawingActive)
+            {
+                _wasBlueprintDrawingActive = preBlueprintDrawing;
+                if (preBlueprintDrawing)
                 {
-                    float startYaw = PlayerCamera != null ? PlayerCamera.transform.eulerAngles.y : transform.eulerAngles.y;
-                    _architectSiteCamera.Enter(transform.position, startYaw);
+                    if (!_architectSiteCamera.IsActive)
+                    {
+                        float startYaw = PlayerCamera != null ? PlayerCamera.transform.eulerAngles.y : transform.eulerAngles.y;
+                        _architectSiteCamera.Enter(transform.position, startYaw);
+                    }
                 }
-                else
+                else if (_architectSiteCamera.IsActive)
                 {
                     _architectSiteCamera.Exit();
                 }
@@ -4067,6 +4067,34 @@ namespace Stratocraft.Character
                 {
                     moveInput = Vector2.zero;
                     wantSprint = false;
+                }
+            }
+            _blueprintPlannerCtrl.Step(
+                plannerInputBlocked,
+                PlayerCamera,
+                transform,
+                _miningCtrl,
+                _rigidTimberBridge,
+                _holsterCtrl,
+                _worldChunks,
+                _timberInteriorCtrl,
+                _architectSiteCamera,
+                toggleHandledExternally: true);
+            bool nowBlueprintDrawing = _blueprintPlannerCtrl.IsDrawingModeActive && !menuOpen;
+            if (nowBlueprintDrawing != _wasBlueprintDrawingActive)
+            {
+                _wasBlueprintDrawingActive = nowBlueprintDrawing;
+                if (nowBlueprintDrawing)
+                {
+                    if (!_architectSiteCamera.IsActive)
+                    {
+                        float startYaw = PlayerCamera != null ? PlayerCamera.transform.eulerAngles.y : transform.eulerAngles.y;
+                        _architectSiteCamera.Enter(transform.position, startYaw);
+                    }
+                }
+                else if (_architectSiteCamera.IsActive)
+                {
+                    _architectSiteCamera.Exit();
                 }
             }
             RecordMoveSubSpan(1, mt1, out long mt2);
@@ -5230,10 +5258,12 @@ namespace Stratocraft.Character
                                                 _movementBridge.Vitals.CoreBodyTempCelsius < ThermalAndBiologySystem.HypothermiaThresholdCelsius;
             bool crystalAltPaletteOpen = _miningCtrl.IsCrystalActive &&
                                          (Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt));
+            bool isArchitectOverhead = _architectSiteCamera != null && _architectSiteCamera.IsOverheadActive;
             bool anyModalOpen = _holsterCtrl.IsBackpackOpen || _holsterCtrl.InventoryUi.IsChestWindowOpen ||
                                 _escapeMenuCtrl.IsMenuOpen || _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
                                 _stoneKnappingCtrl.IsBusy ||
-                                _recipeBookUi.IsOpen || _modStudioCtrl.IsOpen || _isBodyInspectMode || _unifiedRadialWheel.IsOpen;
+                                _recipeBookUi.IsOpen || _modStudioCtrl.IsOpen || _isBodyInspectMode ||
+                                _unifiedRadialWheel.IsOpen || isArchitectOverhead;
             bool plankNailCursorOpen = _timberPreviewCtrl.IsLockingCameraForPlankNailMode && !anyModalOpen;
             if ((crystalAltPaletteOpen || plankNailCursorOpen) && !anyModalOpen)
             {
@@ -5250,9 +5280,10 @@ namespace Stratocraft.Character
                     Cursor.visible = false;
                 }
             }
-            bool lockCamForUi = anyModalOpen || crystalAltPaletteOpen || plankNailCursorOpen;
+            bool lockCamForUi = anyModalOpen || crystalAltPaletteOpen || plankNailCursorOpen || _blueprintPlannerCtrl.IsPointerOverPlannerUi;
             if (!lockCamForUi && !radialBlockCombatOrAim && !_miningCtrl.IsCrystalActive &&
-                !_holsterCtrl.IsCarryingShoulderLog && !_stationOrBuildConsumedClickThisFrame && !_timberPreviewConsumedClickThisFrame &&
+                !_holsterCtrl.IsCarryingShoulderLog && !_stationOrBuildConsumedClickThisFrame &&
+                !_timberPreviewConsumedClickThisFrame && !_blueprintPlannerCtrl.ConsumedClickThisFrame &&
                 _holsterCtrl.HolsterTransitionRemaining <= 0.01f && Input.GetMouseButtonDown(0))
             {
                 if (slot == 0)
@@ -5288,7 +5319,7 @@ namespace Stratocraft.Character
             bool axeInCarpentryOnlyModeCombat =
                 _holsterCtrl.InventoryUi.GetActiveHotbarSlot().Kind == InventoryItemKind.ToolAxe &&
                 _timberPreviewCtrl.ActiveAxeCarpentryMode != Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop;
-            bool blockCombatMouseThisFrame = lockCamForUi || _stationOrBuildConsumedClickThisFrame || _timberPreviewConsumedClickThisFrame || axeInCarpentryOnlyModeCombat;
+            bool blockCombatMouseThisFrame = lockCamForUi || _stationOrBuildConsumedClickThisFrame || _timberPreviewConsumedClickThisFrame || _blueprintPlannerCtrl.ConsumedClickThisFrame || axeInCarpentryOnlyModeCombat;
             _combatBridge.ExternalSuppressKeyFKick = _timberPreviewCtrl.ConsumedKeyFThisFrame;
             _combatBridge.StepCombatAndCameraInput(
                 mouseX, mouseY,
@@ -10304,7 +10335,10 @@ namespace Stratocraft.Character
                 _unifiedRadialWheel.IsOpen ||
                 _recipeBookUi.IsOpen ||
                 _modStudioCtrl.IsOpen ||
-                _escapeMenuCtrl.IsMenuOpen;
+                _escapeMenuCtrl.IsMenuOpen ||
+                _blueprintPlannerCtrl.IsDrawingModeActive ||
+                (_architectSiteCamera != null && _architectSiteCamera.IsOverheadActive) ||
+                (_blueprintPlannerCtrl.NodeCount > 0 && Cursor.lockState == CursorLockMode.None);
             if (!anyInteractiveModalOpen && Event.current != null && Event.current.type != EventType.Repaint)
             {
                 return;
@@ -10655,14 +10689,14 @@ namespace Stratocraft.Character
             _windmillCtrl.DrawGui(
                 _showAllHud && !hudInteractionBlocked, PlayerCamera, transform);
             DrawWeatherInstrumentCrosshairPromptGui(_showAllHud, hudInteractionBlocked);
-            if (!string.IsNullOrEmpty(_lastTimberPreviewHudHint) && !_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen)
+            if (!string.IsNullOrEmpty(_lastTimberPreviewHudHint) && !_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && !_architectSiteCamera.IsOverheadActive)
             {
                 float bw = Mathf.Min(Screen.width - 40f, 920f);
                 GUI.Box(new Rect((Screen.width - bw) * 0.5f, 118f, bw, 30f), _lastTimberPreviewHudHint);
             }
             if (!_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && _showAllHud)
             {
-                _blueprintPlannerCtrl.DrawBlueprintStabilityHud();
+                _blueprintPlannerCtrl.DrawBlueprintStabilityHud(_architectSiteCamera, PlayerCamera);
             }
             DrawTimeScaleBadgeAndCalendarHudGui(_showAllHud, hudInteractionBlocked, refreshPeriodicStrings);
 
@@ -13395,6 +13429,10 @@ namespace Stratocraft.Character
 
         private void OpenContextWheelForKeyV()
         {
+            if (_architectSiteCamera != null && _architectSiteCamera.IsOverheadActive)
+            {
+                return;
+            }
             if (_blueprintPlannerCtrl.IsDrawingModeActive)
             {
                 _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.BlueprintPlanner, "📐 EV PLANI\nÇARKI", w =>
