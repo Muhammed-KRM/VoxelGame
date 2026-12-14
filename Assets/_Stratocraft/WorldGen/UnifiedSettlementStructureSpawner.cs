@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Construction;
 using Stratocraft.Physics.RigidTimber;
 
 namespace Stratocraft.WorldGen.Generators
@@ -323,13 +324,13 @@ namespace Stratocraft.WorldGen.Generators
         public const float DefaultUnloadRadiusMeters = 112.0f;
         public const int MaxActiveLivePiecesBudget = 10500;
 
-        public const float CanonicalPlankWidthM = 0.24f;
-        public const float CanonicalPlankThicknessM = 0.045f;
-        public const float CanonicalPlankLengthM = 2.20f;
-        public const float RoofEaveOverhangXM = 0.12f;
-        public const float RoofBaySeamGapM = 0.008f;
-        public const float FloorBaySeamGapM = 0.006f;
-        public const float RidgeCapWidthM = 0.32f;
+        public const float CanonicalPlankWidthM = CanonicalCarpentrySpec.PlankWidthM;
+        public const float CanonicalPlankThicknessM = CanonicalCarpentrySpec.PlankThicknessM;
+        public const float CanonicalPlankLengthM = CanonicalCarpentrySpec.CanonicalPlankLengthM;
+        public const float RoofEaveOverhangXM = CanonicalCarpentrySpec.RoofEaveOverhangM;
+        public const float RoofBaySeamGapM = CanonicalCarpentrySpec.RoofBaySeamGapM;
+        public const float FloorBaySeamGapM = CanonicalCarpentrySpec.FloorBaySeamGapM;
+        public const float RidgeCapWidthM = CanonicalCarpentrySpec.RidgeCapWidthM;
         public const float MaxStructuralJoistSpacingM = 1.85f;
         public const float StoryHeightMeters = 2.85f;
         public const float PostEmbedDepthMeters = 0.85f;
@@ -342,7 +343,7 @@ namespace Stratocraft.WorldGen.Generators
         /// <summary>
         /// Tek bir aciklik (bay) icin komsu kalaslarla 0mm es-duzlemli cakismayan
         /// kirpilmis kalas merkezi, uzunlugu ve [minX, maxX] araligini hesaplar.
-        /// Dis acikliklarda (isFirstBay / isLastBay) yalnizca outerOverhangM kadar sacak tasmasi eklenir.
+        /// Ortak cekirdek CanonicalCarpentrySpec.ComputeClampedBayPlankInterval uzerinden calisir.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void ComputeClampedBayPlankInterval(
@@ -357,19 +358,17 @@ namespace Stratocraft.WorldGen.Generators
             out float minX,
             out float maxX)
         {
-            float x0 = isFirstBay ? (bayLeftX - outerOverhangM) : bayLeftX;
-            float x1 = isLastBay ? (bayRightX + outerOverhangM) : bayRightX;
-            float span = x1 - x0;
-            float clampedGap = MathF.Max(0.004f, seamGapM);
-            float segLen = MathF.Max(0.25f, span - clampedGap);
-            if (span > 0.01f && segLen > span - 0.004f)
-            {
-                segLen = MathF.Max(0.01f, span - MathF.Min(clampedGap, span * 0.1f));
-            }
-            centerX = 0.5f * (x0 + x1);
-            lengthM = segLen;
-            minX = centerX - segLen * 0.5f;
-            maxX = centerX + segLen * 0.5f;
+            CanonicalCarpentrySpec.ComputeClampedBayPlankInterval(
+                bayLeftX,
+                bayRightX,
+                isFirstBay,
+                isLastBay,
+                outerOverhangM,
+                seamGapM,
+                out centerX,
+                out lengthM,
+                out minX,
+                out maxX);
         }
 
         private static void EmitRoofContractLog(string message, bool isFail)
@@ -1376,7 +1375,7 @@ namespace Stratocraft.WorldGen.Generators
             }
 
             // 5) Cati mertekleri (<= 1.65m aralik) + Mahya kirisi (RidgeBeam) + Kalkan duvarlari + Acikliga tam oturan RoofSheathing & RidgeCapBoard
-            const float roofPitchRad = 32.0f * (MathF.PI / 180.0f);
+            const float roofPitchRad = CanonicalCarpentrySpec.DefaultRoofPitchDeg * (MathF.PI / 180.0f);
             float cosPitch = MathF.Cos(roofPitchRad);
             float sinPitch = MathF.Sin(roofPitchRad);
             float tanPitch = MathF.Tan(roofPitchRad);
@@ -1489,8 +1488,7 @@ namespace Stratocraft.WorldGen.Generators
             }
 
             // Analitik 32.0 deg egimle mertege sifir oturan, her bay'e kirpilmis (8mm derz, 0mm overlap) RoofSheathing tahtalari
-            const float roofRowSeamGapM = 0.006f;
-            float roofRowPitch = CanonicalPlankWidthM + roofRowSeamGapM;
+            const float roofRowPitch = CanonicalCarpentrySpec.RoofRowPitchM;
             int roofRows = System.Math.Max(2, (int)MathF.Round(slopeSpanLen / roofRowPitch));
             float sheathingLift = rafterDiam * 0.5f + CanonicalPlankThicknessM * 0.5f;
             Quaternion frontRoofPlankRot = LocalRot(Quaternion.CreateFromAxisAngle(Vector3.UnitX, -roofPitchRad));
