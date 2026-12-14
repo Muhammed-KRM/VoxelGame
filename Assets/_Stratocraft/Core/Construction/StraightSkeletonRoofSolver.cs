@@ -41,6 +41,8 @@ namespace Stratocraft.Core.Construction
     /// </summary>
     public static class StraightSkeletonRoofSolver
     {
+        public const float DefaultRafterBaySpanM = 1.80f;
+
         public static void Solve(
             HousePlanGraph graph,
             float eaveY,
@@ -190,7 +192,7 @@ namespace Stratocraft.Core.Construction
                     IsGableWallFace = false
                 });
 
-                int rafters = System.Math.Max(2, (int)MathF.Ceiling(eLen / 1.80f) + 1);
+                int rafters = System.Math.Max(2, (int)MathF.Ceiling(eLen / DefaultRafterBaySpanM) + 1);
                 for (int r = 0; r < rafters; r++)
                 {
                     float t = (float)r / (rafters - 1);
@@ -261,7 +263,7 @@ namespace Stratocraft.Core.Construction
             }
 
             float lenF = Vector2.Distance(lowA2, lowB2);
-            int rafters = System.Math.Max(2, (int)MathF.Ceiling(lenF / 1.80f) + 1);
+            int rafters = System.Math.Max(2, (int)MathF.Ceiling(lenF / DefaultRafterBaySpanM) + 1);
             for (int r = 0; r < rafters; r++)
             {
                 float t = (float)r / (rafters - 1);
@@ -384,7 +386,7 @@ namespace Stratocraft.Core.Construction
 
                 // Ara mertekler
                 float edgeLen = Vector2.Distance(eA2, eB2);
-                int innerSteps = System.Math.Max(1, (int)MathF.Ceiling(edgeLen / 1.85f));
+                int innerSteps = System.Math.Max(1, (int)MathF.Ceiling(edgeLen / DefaultRafterBaySpanM));
                 for (int s = 1; s < innerSteps; s++)
                 {
                     float t = (float)s / innerSteps;

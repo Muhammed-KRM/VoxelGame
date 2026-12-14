@@ -28,6 +28,7 @@ using Stratocraft.Voxel.Jobs;
 using Stratocraft.Voxel.Systems;
 using Stratocraft.WorldGen;
 using Stratocraft.WorldGen.Generators;
+using Input = Stratocraft.Character.StratocraftDualInput;
 using UnityEngine;
 using UnityEngine.Rendering;
 using SysVec3 = System.Numerics.Vector3;
@@ -10475,7 +10476,8 @@ namespace Stratocraft.Character
                 _nextHudStringRefreshTime = nowUnscaled + 0.10f;
             }
 
-            if (!_holsterCtrl.IsBackpackOpen && !_escapeMenuCtrl.IsMenuOpen && !_holsterCtrl.InventoryUi.IsCreativeCatalogOpen && !_stoneKnappingCtrl.IsBusy && !_recipeBookUi.IsOpen)
+            bool isArchitectOverhead = _architectSiteCamera != null && _architectSiteCamera.IsOverheadActive;
+            if (!isArchitectOverhead && !_holsterCtrl.IsBackpackOpen && !_escapeMenuCtrl.IsMenuOpen && !_holsterCtrl.InventoryUi.IsCreativeCatalogOpen && !_stoneKnappingCtrl.IsBusy && !_recipeBookUi.IsOpen)
             {
                 string reticle;
                 if (_miningCtrl.IsCrystalActive)
@@ -10580,25 +10582,28 @@ namespace Stratocraft.Character
             }
 
             // Paket 1: Minecraft/ARK Tarzi 9'lu Kare Hotbar + 24-Slot Envanter ([I]/Tab) + 16-Slot Sandik ([E]) + Canli Vitals HUD Barlari
-            _applySelectedHotbarSlotCached ??= ApplySelectedHotbarSlotCallback;
-            _holsterCtrl.InventoryUi.DrawHotbarAndInventoryOnGui(
-                _holsterCtrl.IsBackpackOpen,
-                _miningCtrl,
-                _combatBridge,
-                _applySelectedHotbarSlotCached,
-                currentHp: _movementBridge.Vitals.CurrentHp,
-                maxHp: _movementBridge.Vitals.MaxHp,
-                stamina: _movementBridge.Vitals.Stamina,
-                maxStamina: _movementBridge.Vitals.MaxStamina,
-                isExhaustedLock: _movementBridge.MovementState.IsExhaustedStaminaLock != 0,
-                lungOxygenPercent: _movementBridge.Vitals.LungOxygenPercent,
-                isSubmerged: _movementBridge.Vitals.SubmergedDepthMeters > 0.1f,
-                coreBodyTemp: _movementBridge.Vitals.CoreBodyTempCelsius,
-                showDebugHints: _showDebugHudText,
-                isCreativeMode: _holsterCtrl.IsCreativeMode,
-                hungerKcal: _movementBridge.Vitals.HungerKcal,
-                thirstHydration: _movementBridge.Vitals.ThirstHydration,
-                f3RightPanelBottomY: _cachedF3RightPanelBottomY);
+            if (!isArchitectOverhead)
+            {
+                _applySelectedHotbarSlotCached ??= ApplySelectedHotbarSlotCallback;
+                _holsterCtrl.InventoryUi.DrawHotbarAndInventoryOnGui(
+                    _holsterCtrl.IsBackpackOpen,
+                    _miningCtrl,
+                    _combatBridge,
+                    _applySelectedHotbarSlotCached,
+                    currentHp: _movementBridge.Vitals.CurrentHp,
+                    maxHp: _movementBridge.Vitals.MaxHp,
+                    stamina: _movementBridge.Vitals.Stamina,
+                    maxStamina: _movementBridge.Vitals.MaxStamina,
+                    isExhaustedLock: _movementBridge.MovementState.IsExhaustedStaminaLock != 0,
+                    lungOxygenPercent: _movementBridge.Vitals.LungOxygenPercent,
+                    isSubmerged: _movementBridge.Vitals.SubmergedDepthMeters > 0.1f,
+                    coreBodyTemp: _movementBridge.Vitals.CoreBodyTempCelsius,
+                    showDebugHints: _showDebugHudText,
+                    isCreativeMode: _holsterCtrl.IsCreativeMode,
+                    hungerKcal: _movementBridge.Vitals.HungerKcal,
+                    thirstHydration: _movementBridge.Vitals.ThirstHydration,
+                    f3RightPanelBottomY: _cachedF3RightPanelBottomY);
+            }
 
             // Faz A.4: BleedOutCrawl kenar kirmizi vinyeti ve F3'ten tamamen ayri alt-orta uyari karti
             if (!_holsterCtrl.IsCreativeMode && _movementBridge.Vitals.IsDownedBleedOut && !_isPlayerDeathScreenOpen)
@@ -10658,7 +10663,7 @@ namespace Stratocraft.Character
                 DrawDiegeticBodyInspectionOverlayGui(cx);
             }
 
-            if (_holsterCtrl.IsCreativeMode)
+            if (_holsterCtrl.IsCreativeMode && !isArchitectOverhead)
             {
                 GUI.Box(
                     new Rect(cx - 275f, 8f, 550f, 24f),
@@ -10675,7 +10680,8 @@ namespace Stratocraft.Character
                 _stoneKnappingCtrl.DrawOnGui(_miningCtrl, _holsterCtrl, _combatBridge);
             }
 
-            bool hudInteractionBlocked = _holsterCtrl.IsBackpackOpen ||
+            bool hudInteractionBlocked = isArchitectOverhead ||
+                                         _holsterCtrl.IsBackpackOpen ||
                                          _escapeMenuCtrl.IsMenuOpen ||
                                          _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
                                          _stoneKnappingCtrl.IsBusy ||
@@ -10689,7 +10695,7 @@ namespace Stratocraft.Character
             _windmillCtrl.DrawGui(
                 _showAllHud && !hudInteractionBlocked, PlayerCamera, transform);
             DrawWeatherInstrumentCrosshairPromptGui(_showAllHud, hudInteractionBlocked);
-            if (!string.IsNullOrEmpty(_lastTimberPreviewHudHint) && !_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && !_architectSiteCamera.IsOverheadActive)
+            if (!string.IsNullOrEmpty(_lastTimberPreviewHudHint) && !_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && (_architectSiteCamera == null || !_architectSiteCamera.IsOverheadActive))
             {
                 float bw = Mathf.Min(Screen.width - 40f, 920f);
                 GUI.Box(new Rect((Screen.width - bw) * 0.5f, 118f, bw, 30f), _lastTimberPreviewHudHint);
@@ -10698,7 +10704,10 @@ namespace Stratocraft.Character
             {
                 _blueprintPlannerCtrl.DrawBlueprintStabilityHud(_architectSiteCamera, PlayerCamera);
             }
-            DrawTimeScaleBadgeAndCalendarHudGui(_showAllHud, hudInteractionBlocked, refreshPeriodicStrings);
+            if (!isArchitectOverhead)
+            {
+                DrawTimeScaleBadgeAndCalendarHudGui(_showAllHud, hudInteractionBlocked, refreshPeriodicStrings);
+            }
 
             if (_showDebugHudText)
             {

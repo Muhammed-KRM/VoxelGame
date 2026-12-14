@@ -37,6 +37,16 @@ namespace Stratocraft.Core.Construction
 
         public BuildingSchoolPlanKind School => BuildingSchoolPlanKind.LogPostAndFill;
 
+        [ThreadStatic] private static List<(Vector2 A, Vector2 B)>? _tsClippedSegs;
+        [ThreadStatic] private static List<(float t0, float t1)>? _tsWallHoles;
+        [ThreadStatic] private static List<float>? _tsClipHits;
+        [ThreadStatic] private static List<float>? _tsClipUniq;
+
+        private static List<(Vector2 A, Vector2 B)> AcquireClippedSegs() => _tsClippedSegs ??= new List<(Vector2 A, Vector2 B)>(8);
+        private static List<(float t0, float t1)> AcquireWallHoles() => _tsWallHoles ??= new List<(float t0, float t1)>(8);
+        private static List<float> AcquireClipHits() => _tsClipHits ??= new List<float>(16);
+        private static List<float> AcquireClipUniq() => _tsClipUniq ??= new List<float>(16);
+
         /// <summary>
         /// Izometrik planlama modu icin ~35-110 temiz mimari hacim uretir (0-GC instanced hologram cizimi icin).
         /// Hem acik serbest poligonlar hem de kapali evler icin calisir.
@@ -120,7 +130,8 @@ namespace Stratocraft.Core.Construction
             float spanF = MathF.Max(0.5f, maxF - minF);
             Quaternion slabRot = CreateLookRotation(new Vector3(rAxis.X, 0f, rAxis.Y), Vector3.UnitY);
 
-            var clippedSegs = new List<(Vector2 A, Vector2 B)>(4);
+            var clippedSegs = AcquireClippedSegs();
+            clippedSegs.Clear();
             int bandCount = graph.Preset == FootprintPreset.Rectangle4 ? 1 : 3;
             float bandStepF = spanF / bandCount;
 
@@ -563,7 +574,8 @@ namespace Stratocraft.Core.Construction
 
             // Yatay duvar kutuk siralari (0.28m adim)
             int courses = System.Math.Max(1, (int)MathF.Floor((storyHeightM - 0.25f) / DefaultWallLogDiameterM));
-            var holes = new List<(float t0, float t1)>(4);
+            var holes = AcquireWallHoles();
+            holes.Clear();
             for (int c = 0; c < courses; c++)
             {
                 float logY = storyBaseY + 0.16f + c * DefaultWallLogDiameterM;
@@ -597,8 +609,11 @@ namespace Stratocraft.Core.Construction
                             logY,
                             wallRot,
                             storyIndex,
+                            storyBaseY,
+                            storyTopY,
                             thisBay,
                             isLocked,
+                            emittedPosts,
                             outElements);
                     }
                     if (hi < holes.Count && holes[hi].t1 > cursorT)
@@ -615,14 +630,29 @@ namespace Stratocraft.Core.Construction
             float y,
             Quaternion wallRot,
             int storyIndex,
+            float storyBaseY,
+            float storyTopY,
             int bayId,
             bool isLocked,
+            List<(Vector2 XZ, float BaseY, float TopY)> emittedPosts,
             List<PlanElementEmit> outElements)
         {
             float len = Vector2.Distance(a, b);
             if (len < 0.30f) return;
             int segs = System.Math.Max(1, (int)MathF.Ceiling(len / HousePlanGraph.DefaultMaxBaySpanM));
             float segLen = len / segs;
+            if (segs >= 2)
+            {
+                // Uzun alt/ara duvar bolmesi (>3.2m) 2+ segmente ayrilirsa ek yerlerine tasiyici dikme dik (tek-tarafli konsolu onler!)
+                for (int s = 1; s < segs; s++)
+                {
+                    Vector2 jointXZ = Vector2.Lerp(a, b, (float)s / segs);
+                    EmitUniqueVerticalPost(
+                        jointXZ, storyBaseY, storyTopY, 0.22f,
+                        PlanBuildStage.Stage1_Posts, storyIndex, isGrounded: storyIndex == 0,
+                        emittedPosts, outElements);
+                }
+            }
             for (int s = 0; s < segs; s++)
             {
                 Vector2 mid = Vector2.Lerp(a, b, (s + 0.5f) / segs);
@@ -734,7 +764,8 @@ namespace Stratocraft.Core.Construction
                 new Vector3(fAxis.X, 0f, fAxis.Y),
                 Vector3.UnitY);
 
-            var clippedSegs = new List<(Vector2 A, Vector2 B)>(4);
+            var clippedSegs = AcquireClippedSegs();
+            clippedSegs.Clear();
 
             for (int s = startStory; s <= endStory; s++)
             {
@@ -870,7 +901,8 @@ namespace Stratocraft.Core.Construction
             float spanR = maxR - minR;
             float eaveY = graph.BaseGroundY + graph.StoryCount * graph.StoryHeightM;
 
-            var clippedSegs = new List<(Vector2 A, Vector2 B)>(4);
+            var clippedSegs = AcquireClippedSegs();
+            clippedSegs.Clear();
             var tieStationsF = new List<float>(12);
 
             void AddTieStationUnique(float pf)
@@ -1086,7 +1118,7 @@ namespace Stratocraft.Core.Construction
                     HalfExtents = new Vector3(slopeLen * 0.48f, 0.25f, eaveLen * 0.48f)
                 });
 
-                int rafterBays = System.Math.Max(1, (int)MathF.Ceiling(eaveLen / 1.85f));
+                int rafterBays = System.Math.Max(1, (int)MathF.Ceiling(eaveLen / StraightSkeletonRoofSolver.DefaultRafterBaySpanM));
                 int rows = System.Math.Max(1, (int)MathF.Ceiling(slopeLen / (CanonicalPlankPitchM * 2f)));
                 float rowStepSlope = slopeLen / rows;
 
@@ -1193,7 +1225,8 @@ namespace Stratocraft.Core.Construction
             }
 
             // 2. Ara asik kirisleri (purlins) — mertek acikligini her zaman <= 3.0m tutar!
-            var clippedSegs = new List<(Vector2 A, Vector2 B)>(4);
+            var clippedSegs = AcquireClippedSegs();
+            clippedSegs.Clear();
             float totalSlopeLen = MathF.Sqrt(spanR * spanR + ridgeRise * ridgeRise);
             int purlinBays = System.Math.Max(1, (int)MathF.Ceiling(totalSlopeLen / 2.90f));
             float purlinStepR = spanR / purlinBays;
@@ -1613,7 +1646,8 @@ namespace Stratocraft.Core.Construction
             int n = graph.Vertices.Count;
             if (n < 3) return;
 
-            var hits = new List<float>(8);
+            var hits = AcquireClipHits();
+            hits.Clear();
             for (int i = 0; i < n; i++)
             {
                 Vector2 vA = graph.Vertices[i].Position;
@@ -1645,7 +1679,8 @@ namespace Stratocraft.Core.Construction
             hits.Sort();
 
             // Yakin kose kesisimlerini tekillestir
-            var uniq = new List<float>(hits.Count);
+            var uniq = AcquireClipUniq();
+            uniq.Clear();
             for (int i = 0; i < hits.Count; i++)
             {
                 if (uniq.Count == 0 || MathF.Abs(hits[i] - uniq[uniq.Count - 1]) > 1e-3f)

@@ -1,6 +1,7 @@
 #nullable enable
 #if UNITY_5_3_OR_NEWER
 using UnityEngine;
+using Input = Stratocraft.Character.StratocraftDualInput;
 
 namespace Stratocraft.Character
 {

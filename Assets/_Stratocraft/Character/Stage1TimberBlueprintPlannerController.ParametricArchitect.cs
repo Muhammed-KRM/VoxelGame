@@ -9,6 +9,7 @@ using Stratocraft.Core.Constants;
 using Stratocraft.Physics.RigidTimber;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
+using Input = Stratocraft.Character.StratocraftDualInput;
 using NumVec2 = System.Numerics.Vector2;
 using NumVec3 = System.Numerics.Vector3;
 using NumQuat = System.Numerics.Quaternion;
@@ -23,7 +24,7 @@ namespace Stratocraft.Character
         private readonly List<PlanElementEmit> _emittedElements = new(512);
         private readonly List<PlanCoverageZoneSpec> _emittedCoverageZones = new(16);
         private readonly List<PlanOpeningEmit> _emittedOpenings = new(16);
-        private readonly List<PostAndFillLogCabinEmitter.PlannerMacroVolume> _macroVolumes = new(128);
+        private readonly List<PlannerMacroVolume> _macroVolumes = new(128);
 
         private FootprintPreset _selectedFootprint = FootprintPreset.Rectangle4;
         private RoofStylePreset _selectedRoofStyle = RoofStylePreset.Gable;
@@ -493,10 +494,12 @@ namespace Stratocraft.Character
             }
 
             // PlayTest/gercek imlec hizli tiklamalari icin Update icinde de aktif UI rect kontrolu yap!
+            bool isActiveDrag = _draggingVertexIndex >= 0 || _draggingEdgeIndex >= 0;
             Vector2 currentGuiMouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
-            if (IsPointerOverPlannerUi || IsPointInActivePlannerUiRects(currentGuiMouse))
+            bool overUiNow = IsPointInActivePlannerUiRects(currentGuiMouse);
+            IsPointerOverPlannerUi = overUiNow;
+            if (!isActiveDrag && overUiNow)
             {
-                IsPointerOverPlannerUi = true;
                 if (Input.GetMouseButtonDown(0) || Input.GetMouseButton(0) || Input.GetMouseButtonUp(0) ||
                     Input.GetMouseButtonDown(1) || Input.GetMouseButton(1))
                 {
@@ -760,10 +763,57 @@ namespace Stratocraft.Character
                 return true;
             }
 
-            // Sol Tik Birakma: Surukleme bitir (tam rebuild + Ctrl scale kontrat logu) veya kose-kose bagla
+            // Sol Tik Birakma: Surukleme bitir (hizli/simule up dahil son delta + Ctrl scale kontrat logu) veya kose-kose bagla
             if (Input.GetMouseButtonUp(0) && (_draggingVertexIndex >= 0 || _draggingEdgeIndex >= 0))
             {
                 ConsumedClickThisFrame = true;
+                if (!_didMoveDuringDrag && (Input.mousePosition - _dragStartScreenPos).sqrMagnitude >= 25f)
+                {
+                    _didMoveDuringDrag = true;
+                    _connectStartVertexIndex = -1;
+                }
+                if (_didMoveDuringDrag)
+                {
+                    Vector2 finalDeltaXZ = hitXZ - _dragLastGroundXZ;
+                    if (finalDeltaXZ.sqrMagnitude >= 0.0036f)
+                    {
+                        _dragLastGroundXZ = hitXZ;
+                        bool useCtrlScale = ctrlHeld || _dragStartedWithCtrlScale;
+                        bool finalChanged = false;
+                        if (_draggingVertexIndex >= 0)
+                        {
+                            if (useCtrlScale)
+                            {
+                                _dragStartedWithCtrlScale = true;
+                                finalChanged = ActivePlanGraph.ScaleUniformFromCornerDrag(_draggingVertexIndex, hitN);
+                            }
+                            else
+                            {
+                                finalChanged = ActivePlanGraph.MoveVertex(_draggingVertexIndex, hitN, orthoSnap: false);
+                            }
+                        }
+                        else if (_draggingEdgeIndex >= 0 && _draggingEdgeIndex < ActivePlanGraph.ExteriorEdges.Count)
+                        {
+                            var edge = ActivePlanGraph.ExteriorEdges[_draggingEdgeIndex];
+                            NumVec2 a = ActivePlanGraph.Vertices[edge.VertexA].Position;
+                            NumVec2 b = ActivePlanGraph.Vertices[edge.VertexB].Position;
+                            NumVec2 ed = b - a;
+                            float eLen = ed.Length();
+                            if (eLen > 0.1f)
+                            {
+                                NumVec2 outward = new NumVec2(ed.Y / eLen, -ed.X / eLen);
+                                float normalDelta = finalDeltaXZ.x * outward.X + finalDeltaXZ.y * outward.Y;
+                                if (useCtrlScale) _dragStartedWithCtrlScale = true;
+                                finalChanged = ActivePlanGraph.DragWallEdgeNormal(_draggingEdgeIndex, normalDelta, preserveParallel: useCtrlScale);
+                            }
+                        }
+                        if (finalChanged)
+                        {
+                            RebuildMacroHologramOnly();
+                            _pendingDeferredFullRebuild = true;
+                        }
+                    }
+                }
                 int releasedVert = _draggingVertexIndex;
                 bool wasDrag = _didMoveDuringDrag;
                 bool wasCtrlScale = _dragStartedWithCtrlScale;
@@ -1049,9 +1099,7 @@ namespace Stratocraft.Character
 
             Event? ev = Event.current;
             EventType evType = ev != null ? ev.type : EventType.Repaint;
-            Vector2 guiMouse = ev != null
-                ? ev.mousePosition
-                : new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
+            Vector2 guiMouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
 
             // 1. FPS Insaat Modu (Plan Modu kapaliyken): Kompakt 4-Asama Katman Cubugu (0-GC)
             if (!IsDrawingModeActive)
@@ -1076,7 +1124,7 @@ namespace Stratocraft.Character
                     GUIContent lbl = m == 0 ? _stageOtoContent : FpsStageContents[m];
                     bool active = _layerDisplayMode == m;
                     GUI.backgroundColor = active ? new Color(0.24f, 0.86f, 0.46f) : new Color(0.86f, 0.90f, 0.94f);
-                    if (GUI.Button(new Rect(bx, by, 71f, 24f), lbl, _btnNormalStyle!))
+                    if (StratocraftDualInput.DualGuiButton(new Rect(bx, by, 71f, 24f), lbl, _btnNormalStyle!))
                     {
                         ConsumedClickThisFrame = true;
                         _layerDisplayMode = m;
@@ -1142,7 +1190,7 @@ namespace Stratocraft.Character
             Rect freeBtnRect = new Rect(cx, cy, 138f, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("freeBtn", freeBtnRect);
             GUI.backgroundColor = isFreeMode ? new Color(0.20f, 0.86f, 0.48f) : new Color(0.75f, 0.82f, 0.88f);
-            if (GUI.Button(freeBtnRect, ContentModeFree, _btnNormalStyle!))
+            if (StratocraftDualInput.DualGuiButton(freeBtnRect, ContentModeFree, _btnNormalStyle!))
             {
                 ConsumedClickThisFrame = true;
                 SwitchArchitectMode(freePolygon: true, miningCtrl: null);
@@ -1153,7 +1201,7 @@ namespace Stratocraft.Character
             Rect quickBtnRect = new Rect(cx, cy, 114f, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("quickBtn", quickBtnRect);
             GUI.backgroundColor = !isFreeMode ? new Color(0.20f, 0.86f, 0.48f) : new Color(0.75f, 0.82f, 0.88f);
-            if (GUI.Button(quickBtnRect, ContentModeQuick, _btnNormalStyle!))
+            if (StratocraftDualInput.DualGuiButton(quickBtnRect, ContentModeQuick, _btnNormalStyle!))
             {
                 ConsumedClickThisFrame = true;
                 SwitchArchitectMode(freePolygon: false, miningCtrl: null);
@@ -1164,7 +1212,7 @@ namespace Stratocraft.Character
             Rect fpsBtnRect = new Rect(cx, cy, 122f, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("fpsBtn", fpsBtnRect);
             GUI.backgroundColor = isFpsPreview ? new Color(0.28f, 0.78f, 0.98f) : new Color(0.80f, 0.86f, 0.92f);
-            if (GUI.Button(fpsBtnRect, isFpsPreview ? ContentFpsReturn : ContentFpsEnter, _btnNormalStyle!))
+            if (StratocraftDualInput.DualGuiButton(fpsBtnRect, isFpsPreview ? ContentFpsReturn : ContentFpsEnter, _btnNormalStyle!))
             {
                 ConsumedClickThisFrame = true;
                 if (architectCam != null)
@@ -1180,7 +1228,7 @@ namespace Stratocraft.Character
             Rect clearBtnRect = new Rect(cx, cy, 80f, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("clearBtn", clearBtnRect);
             GUI.backgroundColor = new Color(0.95f, 0.36f, 0.32f);
-            if (GUI.Button(clearBtnRect, ContentClear, _btnDangerStyle!))
+            if (StratocraftDualInput.DualGuiButton(clearBtnRect, ContentClear, _btnDangerStyle!))
             {
                 ConsumedClickThisFrame = true;
                 ClearAllNodes(keepUndoHistory: false);
@@ -1192,7 +1240,7 @@ namespace Stratocraft.Character
             Rect confirmBtnRect = new Rect(cx, cy, 144f, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("confirmBtn", confirmBtnRect);
             GUI.backgroundColor = new Color(0.22f, 0.88f, 0.48f);
-            if (GUI.Button(confirmBtnRect, ContentConfirm, _btnConfirmStyle!))
+            if (StratocraftDualInput.DualGuiButton(confirmBtnRect, ContentConfirm, _btnConfirmStyle!))
             {
                 ConsumedClickThisFrame = true;
                 ExitDrawingMode(architectCam);
@@ -1226,7 +1274,7 @@ namespace Stratocraft.Character
                     GUI.backgroundColor = _selectedFootprint == QuickFootprintPresets[i]
                         ? new Color(0.22f, 0.86f, 0.48f)
                         : new Color(0.80f, 0.86f, 0.90f);
-                    if (GUI.Button(r, QuickFootprintContents[i], _btnNormalStyle!))
+                    if (StratocraftDualInput.DualGuiButton(r, QuickFootprintContents[i], _btnNormalStyle!))
                     {
                         ConsumedClickThisFrame = true;
                         _selectedFootprint = QuickFootprintPresets[i];
@@ -1276,7 +1324,7 @@ namespace Stratocraft.Character
                             .Append(Mathf.RoundToInt(Screen.height - r.center.y)).Append(')');
                     }
                     GUI.backgroundColor = _selectedStoryCount == st ? new Color(0.22f, 0.86f, 0.48f) : new Color(0.80f, 0.86f, 0.90f);
-                    if (GUI.Button(r, StoryContents[st - 1], _btnNormalStyle!))
+                    if (StratocraftDualInput.DualGuiButton(r, StoryContents[st - 1], _btnNormalStyle!))
                     {
                         ConsumedClickThisFrame = true;
                         _selectedStoryCount = st;
@@ -1299,7 +1347,7 @@ namespace Stratocraft.Character
                     Rect r = new Rect(ux, uy, rw, 24f);
                     if (shouldLogUiRects) AppendButtonCenterForLog(RoofLogKeys[i], r);
                     GUI.backgroundColor = _selectedRoofStyle == RoofPresets[i] ? new Color(0.22f, 0.86f, 0.48f) : new Color(0.80f, 0.86f, 0.90f);
-                    if (GUI.Button(r, RoofContents[i], _btnNormalStyle!))
+                    if (StratocraftDualInput.DualGuiButton(r, RoofContents[i], _btnNormalStyle!))
                     {
                         ConsumedClickThisFrame = true;
                         _selectedRoofStyle = RoofPresets[i];
@@ -1321,7 +1369,7 @@ namespace Stratocraft.Character
                     Rect r = new Rect(ux, uy, iw, 24f);
                     if (shouldLogUiRects) AppendButtonCenterForLog(RoomLogKeys[i], r);
                     GUI.backgroundColor = _selectedInteriorLayout == RoomPresets[i] ? new Color(0.22f, 0.86f, 0.48f) : new Color(0.80f, 0.86f, 0.90f);
-                    if (GUI.Button(r, RoomContents[i], _btnNormalStyle!))
+                    if (StratocraftDualInput.DualGuiButton(r, RoomContents[i], _btnNormalStyle!))
                     {
                         ConsumedClickThisFrame = true;
                         _selectedInteriorLayout = RoomPresets[i];
@@ -1337,7 +1385,7 @@ namespace Stratocraft.Character
                 Rect cutRect = new Rect(ux, uy, 100f, 24f);
                 if (shouldLogUiRects) AppendButtonCenterForLog("cutawayBtn", cutRect);
                 GUI.backgroundColor = _enableFloorCutaway ? new Color(0.32f, 0.78f, 0.98f) : new Color(0.80f, 0.86f, 0.90f);
-                if (GUI.Button(cutRect, _enableFloorCutaway ? ContentCutawayOn : ContentCutawayOff, _btnNormalStyle!))
+                if (StratocraftDualInput.DualGuiButton(cutRect, _enableFloorCutaway ? ContentCutawayOn : ContentCutawayOff, _btnNormalStyle!))
                 {
                     ConsumedClickThisFrame = true;
                     _enableFloorCutaway = !_enableFloorCutaway;
@@ -1387,7 +1435,7 @@ namespace Stratocraft.Character
 
                 Rect wMinusR = new Rect(bx, by, 54f, 24f);
                 if (shouldLogUiRects) AppendButtonCenterForLog("wallMinus", wMinusR);
-                if (GUI.Button(wMinusR, ContentWallMinus, _btnNormalStyle!))
+                if (StratocraftDualInput.DualGuiButton(wMinusR, ContentWallMinus, _btnNormalStyle!))
                 {
                     ConsumedClickThisFrame = true;
                     if (ActivePlanGraph.SetWallEdgeLength(_selectedWallEdgeIndex, edgeLen - 0.5f) && _cachedBridgeForUi != null)
@@ -1397,7 +1445,7 @@ namespace Stratocraft.Character
 
                 Rect wPlusR = new Rect(bx, by, 54f, 24f);
                 if (shouldLogUiRects) AppendButtonCenterForLog("wallPlus", wPlusR);
-                if (GUI.Button(wPlusR, ContentWallPlus, _btnNormalStyle!))
+                if (StratocraftDualInput.DualGuiButton(wPlusR, ContentWallPlus, _btnNormalStyle!))
                 {
                     ConsumedClickThisFrame = true;
                     if (ActivePlanGraph.SetWallEdgeLength(_selectedWallEdgeIndex, edgeLen + 0.5f) && _cachedBridgeForUi != null)
@@ -1407,7 +1455,7 @@ namespace Stratocraft.Character
 
                 Rect wDoorR = new Rect(bx, by, 82f, 24f);
                 if (shouldLogUiRects) AppendButtonCenterForLog("wallDoor", wDoorR);
-                if (GUI.Button(wDoorR, edge.HasDoor ? ContentWallDoorOn : ContentWallDoorOff, _btnNormalStyle!))
+                if (StratocraftDualInput.DualGuiButton(wDoorR, edge.HasDoor ? ContentWallDoorOn : ContentWallDoorOff, _btnNormalStyle!))
                 {
                     ConsumedClickThisFrame = true;
                     ActivePlanGraph.SetWallEdgeOpenings(_selectedWallEdgeIndex, !edge.HasDoor, edge.WindowCount, edge.IsGableEnd);
@@ -1417,7 +1465,7 @@ namespace Stratocraft.Character
 
                 Rect wWinR = new Rect(bx, by, 80f, 24f);
                 if (shouldLogUiRects) AppendButtonCenterForLog("wallWin", wWinR);
-                if (GUI.Button(wWinR, _wallWinContent, _btnNormalStyle!))
+                if (StratocraftDualInput.DualGuiButton(wWinR, _wallWinContent, _btnNormalStyle!))
                 {
                     ConsumedClickThisFrame = true;
                     int nextW = (edge.WindowCount + 1) % 3;
@@ -1428,7 +1476,7 @@ namespace Stratocraft.Character
 
                 Rect wGableR = new Rect(bx, by, 62f, 24f);
                 if (shouldLogUiRects) AppendButtonCenterForLog("wallGable", wGableR);
-                if (GUI.Button(wGableR, edge.IsGableEnd ? ContentWallGableOn : ContentWallGableOff, _btnNormalStyle!))
+                if (StratocraftDualInput.DualGuiButton(wGableR, edge.IsGableEnd ? ContentWallGableOn : ContentWallGableOff, _btnNormalStyle!))
                 {
                     ConsumedClickThisFrame = true;
                     ActivePlanGraph.SetWallEdgeOpenings(_selectedWallEdgeIndex, edge.HasDoor, edge.WindowCount, !edge.IsGableEnd);
@@ -1439,7 +1487,7 @@ namespace Stratocraft.Character
                 Rect wDelR = new Rect(bx, by, 76f, 24f);
                 if (shouldLogUiRects) AppendButtonCenterForLog("wallDelete", wDelR);
                 GUI.backgroundColor = new Color(0.95f, 0.36f, 0.32f);
-                if (GUI.Button(wDelR, ContentWallDelete, _btnDangerStyle!))
+                if (StratocraftDualInput.DualGuiButton(wDelR, ContentWallDelete, _btnDangerStyle!))
                 {
                     ConsumedClickThisFrame = true;
                     TryDeleteEdgeAndRefresh(_selectedWallEdgeIndex, _cachedBridgeForUi, _cachedChunksForUi, null);

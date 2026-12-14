@@ -13,6 +13,7 @@ using Stratocraft.Voxel.Jobs;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Debug = UnityEngine.Debug;
+using Input = Stratocraft.Character.StratocraftDualInput;
 using SysVec3 = System.Numerics.Vector3;
 using SysQuat = System.Numerics.Quaternion;
 
@@ -1057,13 +1058,13 @@ namespace Stratocraft.Character
             EmitWallRunItems(wDoorL, wDoorR, 0, worldChunks, _previewItems, ref bayId);
             EmitWallRunItems(wDoorR, w10, 0, worldChunks, _previewItems, ref bayId);
             EmitWallRunItems(w10, w11, 0, worldChunks, _previewItems, ref bayId);
-            EmitWallRunItems(w11, w01, 0, worldChunks, _previewItems, ref bayId);
+            EmitWallRunItems(w11, w01, 0, worldChunks, _previewItems, ref bayId, forceSingleSpan: true);
             EmitWallRunItems(w01, w00, 0, worldChunks, _previewItems, ref bayId);
 
-            // 2. Kat duvarlari
-            EmitWallRunItems(w00, w10, 1, worldChunks, _previewItems, ref bayId);
+            // 2. Kat duvarlari (arka ve on cephe gercek F2 eviyle 1:1 tam aciklik — orta direk yok)
+            EmitWallRunItems(w00, w10, 1, worldChunks, _previewItems, ref bayId, forceSingleSpan: true);
             EmitWallRunItems(w10, w11, 1, worldChunks, _previewItems, ref bayId);
-            EmitWallRunItems(w11, w01, 1, worldChunks, _previewItems, ref bayId);
+            EmitWallRunItems(w11, w01, 1, worldChunks, _previewItems, ref bayId, forceSingleSpan: true);
             EmitWallRunItems(w01, w00, 1, worldChunks, _previewItems, ref bayId);
 
             // 2. Kat (~2x2m) moduler ahsap doseme kareleri + gercek merdiven boslugu (sag-on & sag-orta acik, sag-arka sahanlik!)
@@ -1459,7 +1460,7 @@ namespace Stratocraft.Character
             GUI.Label(new Rect(x + 10f, y + 30f, w - 20f, 22f), _fpsHudDiagContent);
             GUI.Label(new Rect(x + 10f, y + 54f, w - 20f, 22f), _fpsHudCountsContent);
             GUI.Label(new Rect(x + 10f, y + 76f, w - 135f, 22f), _fpsHudLegendContent);
-            if (GUI.Button(new Rect(x + w - 122f, y + 74f, 112f, 22f), _fpsHudClearContent))
+            if (StratocraftDualInput.DualGuiButton(new Rect(x + w - 122f, y + 74f, 112f, 22f), _fpsHudClearContent))
             {
                 ConsumedClickThisFrame = true;
                 ClearAllNodes(keepUndoHistory: false);
@@ -1949,14 +1950,14 @@ namespace Stratocraft.Character
         private void EmitWallRunItems(
             Vector3 a, Vector3 b, int storyIndex,
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
-            List<PreviewNodeItem> dst, ref int bayIdCounter)
+            List<PreviewNodeItem> dst, ref int bayIdCounter, bool forceSingleSpan = false)
         {
             Vector2 a2 = new Vector2(a.x, a.z);
             Vector2 b2 = new Vector2(b.x, b.z);
             float dist = Vector2.Distance(a2, b2);
             if (dist < 0.8f) return;
 
-            int bays = _autoIntermediatePosts ? Mathf.Max(1, Mathf.CeilToInt(dist / MaxAutoBaySpanM)) : 1;
+            int bays = (!forceSingleSpan && _autoIntermediatePosts) ? Mathf.Max(1, Mathf.CeilToInt(dist / MaxAutoBaySpanM)) : 1;
             float yaw = Mathf.Atan2(b2.x - a2.x, b2.y - a2.y) * Mathf.Rad2Deg;
             Quaternion qHoriz = Quaternion.Euler(0f, yaw, 0f) * Quaternion.Euler(90f, 0f, 0f);
             float storyBaseOffset = storyIndex * StoryHeightM;
@@ -3228,11 +3229,11 @@ namespace Stratocraft.Character
             // 1) Izometrik / Planlama Modu: Makro Hacimler + 3B Tutamaclar + Lastik Bant
             if (IsDrawingModeActive)
             {
-                if (ActivePlanGraph.IsPolygonClosed && _macroVolumes.Count > 0)
+                if (_macroVolumes.Count > 0)
                 {
                     for (int i = 0; i < _macroVolumes.Count; i++)
                     {
-                        PostAndFillLogCabinEmitter.PlannerMacroVolume vol = _macroVolumes[i];
+                        PlannerMacroVolume vol = _macroVolumes[i];
                         if (_enableFloorCutaway && vol.StoryIndex > _activeStoryIndex)
                         {
                             continue;
@@ -3315,7 +3316,7 @@ namespace Stratocraft.Character
                 Color32 pLineCol = GetLineColorForBucket(pb, 240);
                 for (int i = 0; i < _previewItems.Count; i++)
                 {
-                    ref readonly BlueprintNodeSpec sp = ref _previewItems[i].Spec;
+                    BlueprintNodeSpec sp = _previewItems[i].Spec;
                     Vector3 pos = ToUnity(sp.Position);
                     Quaternion rot = ToUnity(sp.Rotation);
                     Vector3 he = ResolveSpecHalfExtents(in sp);
@@ -3397,7 +3398,7 @@ namespace Stratocraft.Character
             }
         }
 
-        private HologramBucket ResolveMacroVolumeBucket(in PostAndFillLogCabinEmitter.PlannerMacroVolume vol, Vector3 worldPos)
+        private HologramBucket ResolveMacroVolumeBucket(in PlannerMacroVolume vol, Vector3 worldPos)
         {
             if (vol.Kind == PlanElementKind.WallLog)
             {

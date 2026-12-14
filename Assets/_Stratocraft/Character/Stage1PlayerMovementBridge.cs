@@ -13,6 +13,7 @@ using Stratocraft.Voxel.Jobs;
 using Stratocraft.WorldGen;
 #if UNITY_5_3_OR_NEWER
 using UnityEngine;
+using Input = Stratocraft.Character.StratocraftDualInput;
 #endif
 
 namespace Stratocraft.Character

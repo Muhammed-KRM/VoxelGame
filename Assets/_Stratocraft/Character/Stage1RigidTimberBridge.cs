@@ -4457,10 +4457,12 @@ namespace Stratocraft.Character
                 SysVec3 sysFrontNormal = ToSysVec3(rotY * fNormalLocal);
                 SysVec3 sysBackNormal = ToSysVec3(rotY * bNormalLocal);
 
+                const float minSlopeRowGapM = 0.006f;
+                float slopeRowPitch = canonicalPlankW + minSlopeRowGapM;
                 Vector3 fStartBase = fEaveBase - fDirLocal * 0.32f;
                 Vector3 bStartBase = bEaveBase - bDirLocal * 0.32f;
                 float slopeSpan = Vector3.Distance(fStartBase, fRidgeBase);
-                int slopeRowCount = Mathf.Max(1, Mathf.CeilToInt(slopeSpan / plankPitch));
+                int slopeRowCount = Mathf.Max(1, Mathf.CeilToInt(slopeSpan / slopeRowPitch));
                 float maxSlopeRowDist = Mathf.Max(canonicalPlankW * 0.5f, slopeSpan - canonicalPlankW * 0.42f);
                 float boardLift = rafDiam * 0.5f + canonicalPlankThick * 0.5f;
 
@@ -4488,11 +4490,10 @@ namespace Stratocraft.Character
                     Vector3 worldNormal = (qBoardWorld * Vector3.up).normalized;
                     float slopeTopEdgeLimit = maxSlopeRowDist + canonicalPlankW * 0.5f;
                     float prevRowTopEdge = float.NegativeInfinity;
-                    const float minSlopeRowGapM = 0.006f;
 
                     for (int sr = 0; sr < slopeRowCount; sr++)
                     {
-                        float rawCenter = (sr + 0.5f) * plankPitch;
+                        float rawCenter = (sr + 0.5f) * slopeRowPitch;
                         float rowWidth = canonicalPlankW;
                         float distAlongSlope = rawCenter;
 
@@ -9728,7 +9729,7 @@ namespace Stratocraft.Character
 
             Transform? viewRef = PlayerTransformRef != null
                 ? PlayerTransformRef
-                : (Camera.main != null ? Camera.main.transform : null);
+                : (UnityEngine.Camera.main != null ? UnityEngine.Camera.main.transform : null);
             bool hasPlayer = viewRef != null;
             int pCx = 0, pCz = 0;
             if (hasPlayer)

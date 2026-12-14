@@ -427,5 +427,45 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(volumes.Count, Is.GreaterThan(0));
             Assert.That(volumes.Count, Is.LessThanOrEqualTo(40));
         }
+
+        [Test]
+        public void WideFreePolygon_11_1x8_1_TwoStoryGable_StandsWithZeroCollapses()
+        {
+            var graph = new HousePlanGraph();
+            graph.StartFreePolygon(new Vector2(-5.55f, -4.05f), 0f, 2, RoofStylePreset.Gable);
+            Assert.That(graph.TryAppendFreeVertex(new Vector2(5.55f, -4.05f), 0.90f, out bool c1), Is.True);
+            Assert.That(c1, Is.False);
+            Assert.That(graph.TryAppendFreeVertex(new Vector2(5.55f, 4.05f), 0.90f, out bool c2), Is.True);
+            Assert.That(c2, Is.False);
+            Assert.That(graph.TryAppendFreeVertex(new Vector2(-5.55f, 4.05f), 0.90f, out bool c3), Is.True);
+            Assert.That(c3, Is.False);
+            Assert.That(graph.TryAppendFreeVertex(new Vector2(-5.55f, -4.05f), 0.90f, out bool closed), Is.True);
+            Assert.That(closed, Is.True);
+
+            graph.SetStoryCount(2);
+            graph.SetRoofStyle(RoofStylePreset.Gable, 30f);
+
+            var emitter = new PostAndFillLogCabinEmitter();
+            var elements = new List<PlanElementEmit>(512);
+            var zones = new List<PlanCoverageZoneSpec>(16);
+            var openings = new List<PlanOpeningEmit>(16);
+            emitter.Emit(graph, elements, zones, openings);
+
+            var nodes = new BlueprintNodeSpec[elements.Count];
+            var evals = new BlueprintNodeEvaluation[elements.Count];
+            int count = FillBlueprintNodes(elements, ref nodes, ref evals);
+
+            BlueprintPlanSummary summary = TimberBlueprintStructuralAnalyzer.AnalyzePlan(
+                nodes.AsSpan(0, count),
+                evals.AsSpan(0, count));
+
+            string diag = summary.CollapseCount > 0
+                ? TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary(5)
+                : string.Empty;
+
+            Assert.That(summary.CollapseCount, Is.EqualTo(0),
+                $"Wide 11.1x8.1m FreePolygon (2-story Gable) collapsed {summary.CollapseCount} pieces ({summary.PrimaryFailure}): {diag}");
+            Assert.That(summary.WillStand, Is.True);
+        }
     }
 }
