@@ -8,6 +8,7 @@ using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Voxel.Data;
+using Input = Stratocraft.Character.StratocraftDualInput;
 using UnityEngine;
 
 namespace Stratocraft.Character
@@ -6618,6 +6619,18 @@ namespace Stratocraft.Character
             "🏛️ 9-Ekol Mimari & İç Mekân (78)"
         };
 
+        private static readonly GUIContent[] CreativeCategoryContents = CreateCreativeCategoryContents();
+
+        private static GUIContent[] CreateCreativeCategoryContents()
+        {
+            var contents = new GUIContent[CreativeCategoryNames.Length];
+            for (int i = 0; i < CreativeCategoryNames.Length; i++)
+            {
+                contents[i] = new GUIContent(CreativeCategoryNames[i]);
+            }
+            return contents;
+        }
+
         public const int CreativeWeatherCategoryIndex = 5;
         public const int CreativeArchitectureCategoryIndex = 6;
 
@@ -6944,7 +6957,7 @@ namespace Stratocraft.Character
             GUI.Label(new Rect(winX + 16f, winY + 12f, winW - 140f, 26f),
                 "<b>[YARATICI TEST MODU — FİZİKSEL EŞYA VE BLOK KATALOĞU (F4 / TAB)]</b>", _windowTitleStyle!);
 
-            if (GUI.Button(new Rect(winX + winW - 120f, winY + 10f, 106f, 26f), "[KAPAT - ESC]"))
+            if (StratocraftDualInput.DualGuiButton(new Rect(winX + winW - 120f, winY + 10f, 106f, 26f), "[KAPAT - ESC]"))
             {
                 IsCreativeCatalogOpen = false;
                 return;
@@ -6958,7 +6971,7 @@ namespace Stratocraft.Character
                 bool isSelected = CreativeCategoryIndex == c;
                 Rect tabRect = new Rect(tabX + c * tabW, tabY, tabW - 4f, 28f);
                 GUI.DrawTexture(tabRect, isSelected ? _slotSelectedBgTex! : _slotBgTex!);
-                if (GUI.Button(tabRect, CreativeCategoryNames[c], _keyBadgeStyle!))
+                if (StratocraftDualInput.DualGuiButton(tabRect, CreativeCategoryContents[c], _keyBadgeStyle!))
                 {
                     CreativeCategoryIndex = c;
                     _creativeScrollPos = Vector2.zero;
@@ -6992,6 +7005,8 @@ namespace Stratocraft.Character
             Rect scrollViewRect = new Rect(viewX, viewY, viewW, viewH);
             Rect contentRect = new Rect(0f, 0f, viewW - 20f, Mathf.Max(viewH, totalRows * cellH + 6f));
 
+            bool shiftFullStack = (Event.current != null && Event.current.shift) ||
+                                  Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             _creativeScrollPos = GUI.BeginScrollView(scrollViewRect, _creativeScrollPos, contentRect);
             for (int i = 0; i < items.Length; i++)
             {
@@ -7020,13 +7035,43 @@ namespace Stratocraft.Character
 
                 string name = GetShortSlotBadgeLabel(in testSlot);
                 GUI.Label(new Rect(cellRect.x + 42f, cellRect.y + 5f, cellRect.width - 44f, 18f), name, _keyBadgeStyle!);
-                bool shiftFullStack = Event.current != null && Event.current.shift;
-                int grantCount = shiftFullStack ? maxStack : 1;
                 GUI.Label(new Rect(cellRect.x + 42f, cellRect.y + 24f, cellRect.width - 44f, 16f),
                     shiftFullStack ? $"+{maxStack} (Yığın)" : $"+1 (Shift:x{maxStack})", _countLabelStyle!);
+            }
+            GUI.EndScrollView();
 
-                if (GUI.Button(cellRect, GUIContent.none, GUIStyle.none))
+            // Ekran-uzayi IMGUI buton hit testi: hem gercek OS tiklamasi hem de Unity.InputSystem
+            // simule tiklamasi (CheckSimulatedGuiHit) icin BeginScrollView disinda gorunur alana kirpilmis dikdortgen kullanilir.
+            float visibleMaxX = viewX + viewW - 18f;
+            float visibleMaxY = viewY + viewH;
+            for (int i = 0; i < items.Length; i++)
+            {
+                int col = i % cols;
+                int row = i / cols;
+                float sx = viewX + col * cellW - _creativeScrollPos.x;
+                float sy = viewY + row * cellH - _creativeScrollPos.y;
+                float clipXMin = Mathf.Max(sx, viewX);
+                float clipYMin = Mathf.Max(sy, viewY);
+                float clipXMax = Mathf.Min(sx + cellW - 6f, visibleMaxX);
+                float clipYMax = Mathf.Min(sy + cellH - 6f, visibleMaxY);
+                Rect screenCellRect = (clipXMax > clipXMin && clipYMax > clipYMin)
+                    ? Rect.MinMaxRect(clipXMin, clipYMin, clipXMax, clipYMax)
+                    : Rect.zero;
+
+                if (StratocraftDualInput.DualGuiButton(screenCellRect, GUIContent.none, GUIStyle.none))
                 {
+                    var entry = items[i];
+                    int maxStack = GetMaxStackCount(entry.kind, entry.subId);
+                    int grantCount = shiftFullStack ? maxStack : 1;
+                    var clickedSlot = new VisualInventorySlot
+                    {
+                        Kind = entry.kind,
+                        SubId = entry.subId,
+                        Count = 1,
+                        Durability01 = 1f,
+                        ShapeDna = PhysicalItemShapeDna.CreateNatural(0xA51000u + (uint)i, 100)
+                    };
+
                     // Karar A3: Yalnızca ham doğal arazi maddeleri ([C] Kristal ile şekillendirilebilir, IsCraftedItemBlockMaterial == false)
                     // [C] Madde Kristali deposuna yüklenir; işlenmiş mimari bloklar (120..199, 126..136) ASLA [C] Kristale yüklenmez,
                     // doğrudan fiziksel envantere eklenir!
@@ -7045,7 +7090,7 @@ namespace Stratocraft.Character
                     }
                     else if (TryAddOrMergeItem(entry.kind, entry.subId, grantCount, miningCtrl))
                     {
-                        miningCtrl.LastFeedbackText = $"KREATİF KATALOG: +{grantCount}x {GetSlotDisplayName(in testSlot)} elinize/çantanıza eklendi!";
+                        miningCtrl.LastFeedbackText = $"KREATİF KATALOG: +{grantCount}x {GetSlotDisplayName(in clickedSlot)} elinize/çantanıza eklendi!";
                     }
                     else
                     {
@@ -7053,7 +7098,6 @@ namespace Stratocraft.Character
                     }
                 }
             }
-            GUI.EndScrollView();
 
             GUI.Label(new Rect(winX + 16f, winY + winH - 26f, winW - 32f, 20f),
                 "İpucu: [Sol Tık] = +1 Tekil Eşya ( Benzersiz 3B Şekil Tohumlu ) | [Shift + Sol Tık] = +Tam Yığın | [TAB / ESC] Kapat", _keyBadgeStyle!);
@@ -7110,7 +7154,7 @@ namespace Stratocraft.Character
                 GUI.Label(new Rect(textX, cellRect.y + 26f, textW, 28f), entry.hint, _creativeWeatherHintStyle);
                 GUI.Label(new Rect(textX, cellRect.y + 56f, textW, 18f), "Tıkla -> ele al -> [Sağ Tık] koy", _creativeWeatherHintStyle);
 
-                if (GUI.Button(cellRect, GUIContent.none, GUIStyle.none))
+                if (StratocraftDualInput.DualGuiButton(cellRect, GUIContent.none, GUIStyle.none))
                 {
                     if (OnCreativeWeatherInstrumentRequested != null)
                     {
