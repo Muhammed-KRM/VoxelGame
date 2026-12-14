@@ -5246,8 +5246,10 @@ namespace Stratocraft.Character
             }
 
             int slot = _holsterCtrl.ActiveHolsterSlot;
+            bool isBlueprintDrawingActive = _blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive;
             bool radialBlockCombatOrAim = _unifiedRadialWheel.IsOpen || Time.frameCount <= _unifiedRadialWheel.SuppressMouseActionUntilFrame;
-            bool canCombat = !_miningCtrl.IsCrystalActive &&
+            bool canCombat = !isBlueprintDrawingActive &&
+                             !_miningCtrl.IsCrystalActive &&
                              !_holsterCtrl.IsBackpackOpen && !_escapeMenuCtrl.IsMenuOpen &&
                              !_recipeBookUi.IsOpen && !_holsterCtrl.IsCarryingShoulderLog &&
                              !_isBodyInspectMode && !radialBlockCombatOrAim &&
@@ -5282,7 +5284,7 @@ namespace Stratocraft.Character
                 }
             }
             bool lockCamForUi = anyModalOpen || crystalAltPaletteOpen || plankNailCursorOpen || _blueprintPlannerCtrl.IsPointerOverPlannerUi;
-            if (!lockCamForUi && !radialBlockCombatOrAim && !_miningCtrl.IsCrystalActive &&
+            if (!lockCamForUi && !isBlueprintDrawingActive && !radialBlockCombatOrAim && !_miningCtrl.IsCrystalActive &&
                 !_holsterCtrl.IsCarryingShoulderLog && !_stationOrBuildConsumedClickThisFrame &&
                 !_timberPreviewConsumedClickThisFrame && !_blueprintPlannerCtrl.ConsumedClickThisFrame &&
                 _holsterCtrl.HolsterTransitionRemaining <= 0.01f && Input.GetMouseButtonDown(0))
@@ -5320,8 +5322,8 @@ namespace Stratocraft.Character
             bool axeInCarpentryOnlyModeCombat =
                 _holsterCtrl.InventoryUi.GetActiveHotbarSlot().Kind == InventoryItemKind.ToolAxe &&
                 _timberPreviewCtrl.ActiveAxeCarpentryMode != Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop;
-            bool blockCombatMouseThisFrame = lockCamForUi || _stationOrBuildConsumedClickThisFrame || _timberPreviewConsumedClickThisFrame || _blueprintPlannerCtrl.ConsumedClickThisFrame || axeInCarpentryOnlyModeCombat;
-            _combatBridge.ExternalSuppressKeyFKick = _timberPreviewCtrl.ConsumedKeyFThisFrame;
+            bool blockCombatMouseThisFrame = lockCamForUi || isBlueprintDrawingActive || _stationOrBuildConsumedClickThisFrame || _timberPreviewConsumedClickThisFrame || _blueprintPlannerCtrl.ConsumedClickThisFrame || axeInCarpentryOnlyModeCombat;
+            _combatBridge.ExternalSuppressKeyFKick = _timberPreviewCtrl.ConsumedKeyFThisFrame || isBlueprintDrawingActive;
             _combatBridge.StepCombatAndCameraInput(
                 mouseX, mouseY,
                 !blockCombatMouseThisFrame && Input.GetMouseButton(0), !blockCombatMouseThisFrame && Input.GetMouseButton(1), !lockCamForUi && Input.GetMouseButtonUp(0),
@@ -10418,6 +10420,8 @@ namespace Stratocraft.Character
                 _recipeBookUi.IsOpen ||
                 _modStudioCtrl.IsOpen ||
                 _escapeMenuCtrl.IsMenuOpen ||
+                _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
+                _holsterCtrl.IsBackpackOpen ||
                 _blueprintPlannerCtrl.IsDrawingModeActive ||
                 (_architectSiteCamera != null && _architectSiteCamera.IsOverheadActive) ||
                 (_blueprintPlannerCtrl.NodeCount > 0 && Cursor.lockState == CursorLockMode.None);
@@ -10558,7 +10562,8 @@ namespace Stratocraft.Character
             }
 
             bool isArchitectOverhead = _architectSiteCamera != null && _architectSiteCamera.IsOverheadActive;
-            if (!isArchitectOverhead && !_holsterCtrl.IsBackpackOpen && !_escapeMenuCtrl.IsMenuOpen && !_holsterCtrl.InventoryUi.IsCreativeCatalogOpen && !_stoneKnappingCtrl.IsBusy && !_recipeBookUi.IsOpen)
+            bool isArchitectPlannerHud = isArchitectOverhead || (_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive);
+            if (!isArchitectPlannerHud && !_holsterCtrl.IsBackpackOpen && !_escapeMenuCtrl.IsMenuOpen && !_holsterCtrl.InventoryUi.IsCreativeCatalogOpen && !_stoneKnappingCtrl.IsBusy && !_recipeBookUi.IsOpen)
             {
                 string reticle;
                 if (_miningCtrl.IsCrystalActive)
@@ -10663,7 +10668,7 @@ namespace Stratocraft.Character
             }
 
             // Paket 1: Minecraft/ARK Tarzi 9'lu Kare Hotbar + 24-Slot Envanter ([I]/Tab) + 16-Slot Sandik ([E]) + Canli Vitals HUD Barlari
-            if (!isArchitectOverhead)
+            if (!isArchitectPlannerHud)
             {
                 _applySelectedHotbarSlotCached ??= ApplySelectedHotbarSlotCallback;
                 _holsterCtrl.InventoryUi.DrawHotbarAndInventoryOnGui(
@@ -10744,7 +10749,7 @@ namespace Stratocraft.Character
                 DrawDiegeticBodyInspectionOverlayGui(cx);
             }
 
-            if (_holsterCtrl.IsCreativeMode && !isArchitectOverhead)
+            if (_holsterCtrl.IsCreativeMode && !isArchitectPlannerHud)
             {
                 GUI.Box(
                     new Rect(cx - 275f, 8f, 550f, 24f),
@@ -10761,7 +10766,7 @@ namespace Stratocraft.Character
                 _stoneKnappingCtrl.DrawOnGui(_miningCtrl, _holsterCtrl, _combatBridge);
             }
 
-            bool hudInteractionBlocked = isArchitectOverhead ||
+            bool hudInteractionBlocked = isArchitectPlannerHud ||
                                          _holsterCtrl.IsBackpackOpen ||
                                          _escapeMenuCtrl.IsMenuOpen ||
                                          _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
@@ -10776,7 +10781,7 @@ namespace Stratocraft.Character
             _windmillCtrl.DrawGui(
                 _showAllHud && !hudInteractionBlocked, PlayerCamera, transform);
             DrawWeatherInstrumentCrosshairPromptGui(_showAllHud, hudInteractionBlocked);
-            if (!string.IsNullOrEmpty(_lastTimberPreviewHudHint) && !_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && (_architectSiteCamera == null || !_architectSiteCamera.IsOverheadActive))
+            if (!string.IsNullOrEmpty(_lastTimberPreviewHudHint) && !_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && !isArchitectPlannerHud)
             {
                 float bw = Mathf.Min(Screen.width - 40f, 920f);
                 GUI.Box(new Rect((Screen.width - bw) * 0.5f, 118f, bw, 30f), _lastTimberPreviewHudHint);
@@ -10785,7 +10790,7 @@ namespace Stratocraft.Character
             {
                 _blueprintPlannerCtrl.DrawBlueprintStabilityHud(_architectSiteCamera, PlayerCamera);
             }
-            if (!isArchitectOverhead)
+            if (!isArchitectPlannerHud)
             {
                 DrawTimeScaleBadgeAndCalendarHudGui(_showAllHud, hudInteractionBlocked, refreshPeriodicStrings);
             }
@@ -10796,6 +10801,7 @@ namespace Stratocraft.Character
             }
 
             if (_combatBridge.StatusBannerHighlightTimer > 0f &&
+                !isArchitectPlannerHud &&
                 _holsterCtrl.ActiveHolsterSlot == 1 &&
                 !_holsterCtrl.IsBackpackOpen &&
                 !_escapeMenuCtrl.IsMenuOpen)

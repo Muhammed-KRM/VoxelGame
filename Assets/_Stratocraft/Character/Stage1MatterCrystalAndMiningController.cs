@@ -15,6 +15,7 @@ using Stratocraft.Physics.Systems;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
 using Stratocraft.WorldGen.Generators;
+using Input = Stratocraft.Character.StratocraftDualInput;
 using UnityEngine;
 using SysVec3 = System.Numerics.Vector3;
 

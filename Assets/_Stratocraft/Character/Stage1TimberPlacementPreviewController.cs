@@ -8,6 +8,7 @@ using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
+using Input = Stratocraft.Character.StratocraftDualInput;
 using UnityEngine;
 using SysVec3 = System.Numerics.Vector3;
 
