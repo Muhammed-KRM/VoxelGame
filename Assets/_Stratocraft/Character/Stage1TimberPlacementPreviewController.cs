@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Construction;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
@@ -107,12 +108,27 @@ namespace Stratocraft.Character
         private bool _heldPlankIsThatch;
         private float _heldPlankAvailLenM;
         private bool _heldPlankFromShoulder;
+        private bool _heldPlankDagSnapped;
+        private DagLayer _heldPlankDagLayer;
         private float _heldPlankAxialOffsetFrac;
         private float _heldPlankLateralOffsetFrac;
         private float _holdLmbDurationSec;
         private int _plankGripPresetIndex;
         private static readonly float[] s_GripPresetFractions = { 0f, -0.86f, 0.86f, -0.45f, 0.45f };
         private static readonly string[] s_GripPresetLabels = { "Orta", "Ön Uç (%14)", "Arka Uç (%14)", "Ön Çeyrek", "Arka Çeyrek" };
+        private static readonly string[] s_ManualPinHudHints =
+        {
+            "🔨 HASSAS MOD (Kamera Kilitli): [F] Hızlı Oto-Çak | [Fare + Sağ Tık] Çivi Yeri Seç | [Tekerlek] Uca Kaydır | [ESC] İptal",
+            "🎯 HASSAS ÇİVİ (1/4 Seçildi): [Sağ Tık] Çivi Ekle/Sil | [Tekerlek] Kaydır | [F veya Sol Tık Bırak] ÇAK! | [ESC] İptal",
+            "🎯 HASSAS ÇİVİ (2/4 Seçildi): [Sağ Tık] Çivi Ekle/Sil | [Tekerlek] Kaydır | [F veya Sol Tık Bırak] ÇAK! | [ESC] İptal",
+            "🎯 HASSAS ÇİVİ (3/4 Seçildi): [Sağ Tık] Çivi Ekle/Sil | [Tekerlek] Kaydır | [F veya Sol Tık Bırak] ÇAK! | [ESC] İptal",
+            "🎯 HASSAS ÇİVİ (4/4 Seçildi): [Sağ Tık] Çivi Ekle/Sil | [Tekerlek] Kaydır | [F veya Sol Tık Bırak] ÇAK! | [ESC] İptal"
+        };
+        private string _lastRawPlankHudHint = string.Empty;
+        private int _lastPlankHudGripIdx = -1;
+        private bool _lastPlankHudDagSnapped;
+        private DagLayer _lastPlankHudDagLayer;
+        private string _cachedPlankHudHint = string.Empty;
         private readonly SupportContactPoint[] _manualPins = new SupportContactPoint[WorldTargetDualHandIkSequencer.MaxQueuedContacts];
         private int _manualPinCount;
         private Vector3 _lastRmbSweepPinWorld = new(99999f, 99999f, 99999f);
@@ -169,6 +185,11 @@ namespace Stratocraft.Character
         private float _lastBeaconLenM;
         private float _lastBeaconThickM;
         private float _lastLogGlowLenM;
+        private int _lastGuidedDagNodeId = -1;
+        private DagLayer _lastGuidedDagLayer;
+        private bool _lastGuidedDagToolMatch;
+        private float _lastGuidedDagLenM = -1f;
+        private string _cachedGuidedDagHint = string.Empty;
 
         public bool AxeAutoAssistEnabled => _axeAutoAssistEnabled;
         public void SetAxeAutoAssist(bool enabled) => _axeAutoAssistEnabled = enabled;
@@ -913,16 +934,17 @@ namespace Stratocraft.Character
             UnityEngine.Camera? cam,
             Vector3 liveTargetPos,
             int liveHitTimberIdx,
+            bool hitAnySurfaceInRange,
             bool shiftHeld,
             Stage1MatterCrystalAndMiningController miningCtrl,
             Stage1RigidTimberBridge rigidTimberBridge,
             Stage1HolsterAndBackpackController holsterCtrl,
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
             Material? sharedVoxelMat,
+            Stage1TimberBlueprintPlannerController? blueprintPlanner,
             out string hudHint)
         {
             hudHint = string.Empty;
-            EnsurePlankNailHelperVisuals();
             var activeSlot = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
             bool carryingShoulderPlanks = holsterCtrl.IsCarryingLongPlanks && activeSlot.IsEmpty;
             bool isThatchRoof = !carryingShoulderPlanks && activeSlot.Kind == InventoryItemKind.ThatchBundle;
@@ -930,11 +952,82 @@ namespace Stratocraft.Character
                 ? 1.75f
                 : (carryingShoulderPlanks && holsterCtrl.ShoulderPlankCount > 0
                     ? holsterCtrl.ShoulderPlankLengths[holsterCtrl.ShoulderPlankCount - 1]
-                    : 2.20f);
+                    : CanonicalCarpentrySpec.CanonicalPlankLengthM);
 
             bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             Vector3 rayOrig = cam != null ? cam.transform.position : liveTargetPos + Vector3.up * 2.5f;
             Vector3 rayDir = cam != null ? cam.transform.forward : Vector3.down;
+
+            // Wave 4 DAG Kalas Kilidi: Elde TimberPlank varken bakilan ReadyToBuild FloorPlank/RoofPlank/RidgeCap
+            // yuvasini oncelikli snap ipucu olarak coz (0-GC; [Q] pivot + 0.22s civi modu + IK 100% korunur).
+            bool hasDagPlankSnap = false;
+            Vector3 dagPlankAnchor = liveTargetPos;
+            Vector3 dagPlankRayDir = rayDir;
+            float dagPlankSnapYaw = _previewYawDeg;
+            float dagPlankLen = availPlankLen;
+            DagLayer dagPlankLayer = DagLayer.L3_FloorDeckOrStair;
+
+            if (!_isHoldingPlankAtTarget &&
+                !isThatchRoof &&
+                blueprintPlanner != null &&
+                blueprintPlanner.DependencyDag.NodeCount > 0 &&
+                blueprintPlanner.TrySelectBestReadyTarget(
+                    rayOrig, rayDir, liveTargetPos, DagRequiredTool.TimberPlank,
+                    out BlueprintDagNode bestDagPlank, out bool isDagPlankMatch) &&
+                isDagPlankMatch &&
+                bestDagPlank.State == DagNodeState.ReadyToBuild &&
+                (bestDagPlank.Layer == DagLayer.L3_FloorDeckOrStair ||
+                 bestDagPlank.Layer == DagLayer.L4b_RoofPlank ||
+                 bestDagPlank.Layer == DagLayer.L4c_RidgeCap) &&
+                bestDagPlank.ElementKind != PlanElementKind.Staircase)
+            {
+                Vector3 nodePos = new Vector3(
+                    bestDagPlank.WorldPosition.X,
+                    bestDagPlank.WorldPosition.Y,
+                    bestDagPlank.WorldPosition.Z);
+                Vector3 toNode = nodePos - rayOrig;
+                float distFromCamSq = toNode.sqrMagnitude;
+                float distFromTargetSq = (nodePos - liveTargetPos).sqrMagnitude;
+                if (distFromCamSq <= 8.5f * 8.5f &&
+                    (distFromTargetSq <= 2.35f * 2.35f || !hitAnySurfaceInRange))
+                {
+                    hasDagPlankSnap = true;
+                    dagPlankAnchor = nodePos;
+                    dagPlankLayer = bestDagPlank.Layer;
+                    if (distFromCamSq > 1e-4f)
+                    {
+                        dagPlankRayDir = toNode / Mathf.Sqrt(distFromCamSq);
+                    }
+                    if (bestDagPlank.TargetLengthM >= 0.45f)
+                    {
+                        dagPlankLen = Mathf.Clamp(
+                            bestDagPlank.TargetLengthM,
+                            0.90f,
+                            Mathf.Max(0.90f, availPlankLen));
+                    }
+                    if (TryResolveDagNodeSpanAxis(blueprintPlanner.DependencyDag, in bestDagPlank, out Vector3 spanAxis))
+                    {
+                        Vector3 flatAxis = new Vector3(spanAxis.x, 0f, spanAxis.z);
+                        if (flatAxis.sqrMagnitude > 1e-4f)
+                        {
+                            dagPlankSnapYaw = Mathf.Atan2(flatAxis.x, flatAxis.z) * Mathf.Rad2Deg;
+                        }
+                    }
+                }
+            }
+
+            if (!_isHoldingPlankAtTarget && !hitAnySurfaceInRange && !hasDagPlankSnap)
+            {
+                if (_ghostGo != null) _ghostGo.SetActive(false);
+                HidePlankNailHelperVisuals();
+                return false;
+            }
+
+            EnsurePlankNailHelperVisuals();
+            Vector3 effectiveLiveTarget = hasDagPlankSnap ? dagPlankAnchor : liveTargetPos;
+            Vector3 effectiveLiveRayDir = hasDagPlankSnap ? dagPlankRayDir : rayDir;
+            float effectiveLiveYaw = hasDagPlankSnap ? dagPlankSnapYaw : _previewYawDeg;
+            float effectiveLiveLen = hasDagPlankSnap ? dagPlankLen : availPlankLen;
 
             QueryPlayerFastenerAndToolAvailability(
                 holsterCtrl, out var availFasteners, out var availTools, out var preferredFastener);
@@ -960,15 +1053,21 @@ namespace Stratocraft.Character
             {
                 _isHoldingPlankAtTarget = true;
                 _isHoldingPlankFastenedAlready = false;
-                _heldPlankTargetPos = liveTargetPos;
+                _heldPlankTargetPos = effectiveLiveTarget;
                 _heldPlankRayOrigin = rayOrig;
-                _heldPlankRayDir = rayDir;
+                _heldPlankRayDir = effectiveLiveRayDir;
                 _heldPlankHitTimberIdx = liveHitTimberIdx;
-                _heldPlankYawDeg = _previewYawDeg;
+                if (hasDagPlankSnap)
+                {
+                    _previewYawDeg = effectiveLiveYaw;
+                }
+                _heldPlankYawDeg = effectiveLiveYaw;
                 _heldPlankTiltDeg = _plankTiltDeg;
                 _heldPlankIsThatch = isThatchRoof;
-                _heldPlankAvailLenM = availPlankLen;
+                _heldPlankAvailLenM = effectiveLiveLen;
                 _heldPlankFromShoulder = carryingShoulderPlanks;
+                _heldPlankDagSnapped = hasDagPlankSnap;
+                _heldPlankDagLayer = dagPlankLayer;
                 _heldPlankAxialOffsetFrac = s_GripPresetFractions[_plankGripPresetIndex];
                 _heldPlankLateralOffsetFrac = 0f;
                 _holdLmbDurationSec = 0f;
@@ -1017,14 +1116,17 @@ namespace Stratocraft.Character
                 }
             }
 
-            Vector3 evalTarget = _isHoldingPlankAtTarget ? _heldPlankTargetPos : liveTargetPos;
+            Vector3 evalTarget = _isHoldingPlankAtTarget ? _heldPlankTargetPos : effectiveLiveTarget;
             Vector3 evalOrigin = _isHoldingPlankAtTarget ? _heldPlankRayOrigin : rayOrig;
-            Vector3 evalDir = _isHoldingPlankAtTarget ? _heldPlankRayDir : rayDir;
+            Vector3 evalDir = _isHoldingPlankAtTarget ? _heldPlankRayDir : effectiveLiveRayDir;
             int evalHitIdx = _isHoldingPlankAtTarget ? _heldPlankHitTimberIdx : liveHitTimberIdx;
-            float evalYaw = _isHoldingPlankAtTarget ? _heldPlankYawDeg : _previewYawDeg;
+            float evalYaw = _isHoldingPlankAtTarget ? _heldPlankYawDeg : effectiveLiveYaw;
             float evalTilt = _isHoldingPlankAtTarget ? _heldPlankTiltDeg : _plankTiltDeg;
             bool evalThatch = _isHoldingPlankAtTarget ? _heldPlankIsThatch : isThatchRoof;
-            float evalLen = _isHoldingPlankAtTarget ? _heldPlankAvailLenM : availPlankLen;
+            float evalLen = _isHoldingPlankAtTarget ? _heldPlankAvailLenM : effectiveLiveLen;
+            bool activeDagPlankSnap = _isHoldingPlankAtTarget ? _heldPlankDagSnapped : hasDagPlankSnap;
+            DagLayer activeDagPlankLayer = _isHoldingPlankAtTarget ? _heldPlankDagLayer : dagPlankLayer;
+            bool effectiveCtrlSnap = ctrlHeld || activeDagPlankSnap;
             float activeAxialFrac = _isHoldingPlankAtTarget ? _heldPlankAxialOffsetFrac : s_GripPresetFractions[_plankGripPresetIndex];
             float activeLatFrac = _isHoldingPlankAtTarget ? _heldPlankLateralOffsetFrac : 0f;
 
@@ -1045,7 +1147,7 @@ namespace Stratocraft.Character
                 rayOrigin: evalOrigin,
                 rayDir: evalDir,
                 directHitPieceIdx: evalHitIdx,
-                ctrlSnapHeld: ctrlHeld,
+                ctrlSnapHeld: effectiveCtrlSnap,
                 unfastenedOnly: true,
                 availFasteners: availFasteners,
                 availTools: availTools,
@@ -1179,9 +1281,8 @@ namespace Stratocraft.Character
                     SetHelperMarkerState(_manualCursorNailGo, _manualCursorNailMat, Vector3.zero, Vector3.up, Color.white, false);
                 }
 
-                hudHint = _manualPinCount > 0
-                    ? $"🎯 HASSAS ÇİVİ ({_manualPinCount}/4 Seçildi): [Sağ Tık] Çivi Ekle/Sil | [Tekerlek] Kaydır | [F veya Sol Tık Bırak] ÇAK! | [ESC] İptal"
-                    : "🔨 HASSAS MOD (Kamera Kilitli): [F] Hızlı Oto-Çak | [Fare + Sağ Tık] Çivi Yeri Seç | [Tekerlek] Uca Kaydır | [ESC] İptal";
+                int clampedPins = Mathf.Clamp(_manualPinCount, 0, s_ManualPinHudHints.Length - 1);
+                hudHint = s_ManualPinHudHints[clampedPins];
             }
             else
             {
@@ -1192,7 +1293,25 @@ namespace Stratocraft.Character
                 }
                 else
                 {
-                    hudHint = $"{hudHint} | [Q] Tutuş: {s_GripPresetLabels[_plankGripPresetIndex]}";
+                    if (!string.Equals(hudHint, _lastRawPlankHudHint, StringComparison.Ordinal) ||
+                        _lastPlankHudGripIdx != _plankGripPresetIndex ||
+                        _lastPlankHudDagSnapped != activeDagPlankSnap ||
+                        _lastPlankHudDagLayer != activeDagPlankLayer)
+                    {
+                        _lastRawPlankHudHint = hudHint;
+                        _lastPlankHudGripIdx = _plankGripPresetIndex;
+                        _lastPlankHudDagSnapped = activeDagPlankSnap;
+                        _lastPlankHudDagLayer = activeDagPlankLayer;
+                        string dagPrefix = activeDagPlankSnap
+                            ? (activeDagPlankLayer == DagLayer.L4c_RidgeCap
+                                ? "🎯 PLAN MAHYA KAPAĞI | "
+                                : (activeDagPlankLayer == DagLayer.L4b_RoofPlank
+                                    ? "🎯 PLAN ÇATI TAHTASI (0.24m) | "
+                                    : "🎯 PLAN DÖŞEME KALASI (0.24m) | "))
+                            : string.Empty;
+                        _cachedPlankHudHint = $"{dagPrefix}{hudHint} | [Q] Tutuş: {s_GripPresetLabels[_plankGripPresetIndex]}";
+                    }
+                    hudHint = _cachedPlankHudHint;
                 }
             }
 
@@ -1291,7 +1410,7 @@ namespace Stratocraft.Character
                     executePlace: true,
                     sharedVoxelMat,
                     worldChunks,
-                    out _,
+                    out Vector3 placedPlankPos,
                     out _,
                     out _,
                     out string fastMsg,
@@ -1301,7 +1420,7 @@ namespace Stratocraft.Character
                     rayOrigin: evalOrigin,
                     rayDir: evalDir,
                     directHitPieceIdx: evalHitIdx,
-                    ctrlSnapHeld: ctrlHeld,
+                    ctrlSnapHeld: effectiveCtrlSnap,
                     unfastenedOnly: false,
                     availFasteners: availFasteners,
                     availTools: availTools,
@@ -1324,6 +1443,16 @@ namespace Stratocraft.Character
                         HidePlankNailHelperVisuals();
                     }
                     return true;
+                }
+
+                if (blueprintPlanner != null && blueprintPlanner.DependencyDag.NodeCount > 0)
+                {
+                    BlueprintPieceKind placedBpKind = activeDagPlankSnap && activeDagPlankLayer == DagLayer.L3_FloorDeckOrStair
+                        ? BlueprintPieceKind.FloorDeck
+                        : (evalThatch || (activeDagPlankSnap && (activeDagPlankLayer == DagLayer.L4b_RoofPlank || activeDagPlankLayer == DagLayer.L4c_RidgeCap))
+                            ? BlueprintPieceKind.RoofSlope
+                            : BlueprintPieceKind.FloorDeck);
+                    blueprintPlanner.NotifyWorldPieceBuilt(placedPlankPos, placedBpKind);
                 }
 
                 // Gercek temas sayisinca civi/kavela + 1 kalas tuket
@@ -1433,7 +1562,7 @@ namespace Stratocraft.Character
                     rayOrigin: evalOrigin,
                     rayDir: evalDir,
                     directHitPieceIdx: evalHitIdx,
-                    ctrlSnapHeld: ctrlHeld,
+                    ctrlSnapHeld: effectiveCtrlSnap,
                     unfastenedOnly: true,
                     availFasteners: availFasteners,
                     availTools: availTools,
@@ -1691,16 +1820,19 @@ namespace Stratocraft.Character
                 return false;
             }
 
-            // 3B Parlayan Insaat & Cati Hedefi + Yerdeki Uygun Kutuk Isik Rehberi (0-GC)
-            string guidedHudHint = string.Empty;
-            UpdateGuidedTargetAndLogGlow(playerTr, rigidTimberBridge, collapseBridge, blueprintPlanner, out Vector3? guidedBeamTargetPos, out guidedHudHint);
-
             // 3 Kaynakli Gercek Kutuk Kontrolu: 1) El Arabasi, 2) Omuzda Kutuk (<=4.25m), 3) Rampa/Vinc Tepe Askisi!
             bool hasRealLog = TryPeekAvailableRealLog(
                 playerTr, logCartCtrl, holsterCtrl, siteRigCtrl,
                 out int logSourceKind, out float availLogLen, out float availLogDiam, out byte availWoodMat, out byte availLogTenonMask);
 
             VisualInventorySlot activeSlot = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+
+            // 3B Parlayan Insaat & Cati Hedefi + Yerdeki Uygun Kutuk Isik Rehberi (Wave 4 DAG + 0-GC)
+            string guidedHudHint = string.Empty;
+            UpdateGuidedTargetAndLogGlow(
+                cam, playerTr, miningCtrl, holsterCtrl, hasRealLog, in activeSlot,
+                rigidTimberBridge, collapseBridge, blueprintPlanner,
+                out Vector3? guidedBeamTargetPos, out guidedHudHint);
             bool holdingPlank = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.TimberPlank;
             bool holdingStairKit = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.StairKit;
             bool holdingThatch = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ThatchBundle;
@@ -1831,7 +1963,7 @@ namespace Stratocraft.Character
                 if (holdingAxe && cam != null)
                 {
                     bool axeAct = StepAxeCarpentryModesAndHologram(
-                        cam, shiftHeld, miningCtrl, holsterCtrl, rigidTimberBridge, collapseBridge, worldChunks, guidedBeamTargetPos, out hudHint);
+                        cam, shiftHeld, miningCtrl, holsterCtrl, rigidTimberBridge, collapseBridge, worldChunks, guidedBeamTargetPos, blueprintPlanner, out hudHint);
                     if (string.IsNullOrEmpty(hudHint) && !string.IsNullOrEmpty(guidedHudHint)) hudHint = guidedHudHint;
                     return axeAct;
                 }
@@ -1915,7 +2047,9 @@ namespace Stratocraft.Character
             }
             else if (_plankCarpentryMode != 1)
             {
-                if (!_isHoldingPlankAtTarget && !hitTimber && !hitTerrainInRange)
+                bool hitAnySurface = hitTimber || hitTerrainInRange;
+                bool hasActiveDag = blueprintPlanner != null && blueprintPlanner.DependencyDag.NodeCount > 0;
+                if (!_isHoldingPlankAtTarget && !hitAnySurface && !hasActiveDag)
                 {
                     if (_ghostGo != null) _ghostGo.SetActive(false);
                     HidePlankNailHelperVisuals();
@@ -1923,8 +2057,8 @@ namespace Stratocraft.Character
                     return false;
                 }
                 return StepUniversalPlankCarpentryPreviewAndFastening(
-                    cam, targetPos, usedHitTimberIdx, shiftHeld, miningCtrl, rigidTimberBridge, holsterCtrl,
-                    worldChunks, sharedVoxelMat, out hudHint);
+                    cam, targetPos, usedHitTimberIdx, hitAnySurface, shiftHeld, miningCtrl, rigidTimberBridge, holsterCtrl,
+                    worldChunks, sharedVoxelMat, blueprintPlanner, out hudHint);
             }
             else
             {
@@ -2214,9 +2348,9 @@ namespace Stratocraft.Character
             }
             else if (effectiveKind == TimberBuildPreviewKind.RealLogFromCart && _logAutoOrientMode && logSourceKind != 3)
             {
-                // Akilli Otomatik Yon: Mavi plan diregine yakinsa Dikey Direk; iki direk/tepe besigi/kiris arasindaysa Yatay/Egimli!
+                // Akilli Otomatik Yon: Wave 4 DAG aktifken YALNIZCA cukuru kazilmis ReadyToBuild direge dikey kilitlenir!
                 if (blueprintPlanner != null &&
-                    blueprintPlanner.TryFindNearestUnbuiltPost(targetPos, 1.45f, out Vector3 bpPostBase, out _))
+                    blueprintPlanner.TryFindBestReadyPost(targetPos, 1.45f, out Vector3 bpPostBase, out _, out _))
                 {
                     effectiveVertical = true;
                     targetPos = bpPostBase;
@@ -2234,7 +2368,7 @@ namespace Stratocraft.Character
 
             if (!snappedToOpeningFrame && !snappedToBlueprintPost && effectiveKind == TimberBuildPreviewKind.RealLogFromCart && effectiveVertical &&
                 blueprintPlanner != null &&
-                blueprintPlanner.TryFindNearestUnbuiltPost(targetPos, 1.45f, out Vector3 bpPostBase2, out _))
+                blueprintPlanner.TryFindBestReadyPost(targetPos, 1.45f, out Vector3 bpPostBase2, out _, out _))
             {
                 targetPos = bpPostBase2;
                 snappedToBlueprintPost = true;
@@ -2687,8 +2821,170 @@ namespace Stratocraft.Character
             _ => "🪓 AĞAÇ & YERDEKİ KÜTÜK KESİMİ (Yapı Korumalı 🛡️)"
         };
 
+        private static DagRequiredTool ResolveHeldDagTool(
+            in VisualInventorySlot activeSlot,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            bool hasRealLog)
+        {
+            if (holsterCtrl.IsCarryingRoundLog)
+            {
+                return DagRequiredTool.TimberLog;
+            }
+            if (holsterCtrl.IsCarryingLongPlanks)
+            {
+                return DagRequiredTool.TimberPlank;
+            }
+            if (!activeSlot.IsEmpty)
+            {
+                switch (activeSlot.Kind)
+                {
+                    case InventoryItemKind.ToolShovel:
+                        return DagRequiredTool.Shovel;
+                    case InventoryItemKind.ToolAxe:
+                    case InventoryItemKind.ToolAdze:
+                    case InventoryItemKind.ToolHandSaw:
+                        return DagRequiredTool.AxeCarpentry;
+                    case InventoryItemKind.TimberPlank:
+                    case InventoryItemKind.StairKit:
+                    case InventoryItemKind.WattlePanel:
+                    case InventoryItemKind.ThatchBundle:
+                    case InventoryItemKind.RoofTile:
+                    case InventoryItemKind.WoodShingle:
+                    case InventoryItemKind.PlywoodSheathingPanel:
+                        return DagRequiredTool.TimberPlank;
+                    case InventoryItemKind.LogDebarked:
+                    case InventoryItemKind.TimberBeam:
+                    case InventoryItemKind.GroovedTimberPost:
+                        return DagRequiredTool.TimberLog;
+                }
+            }
+            if (hasRealLog)
+            {
+                return DagRequiredTool.TimberLog;
+            }
+            return DagRequiredTool.TimberLog;
+        }
+
+        private static BlueprintPieceKind MapDagNodeToBlueprintKind(in BlueprintDagNode node)
+        {
+            return node.Layer switch
+            {
+                DagLayer.L0_FoundationPit => BlueprintPieceKind.Post,
+                DagLayer.L1_Post => BlueprintPieceKind.Post,
+                DagLayer.L2a_WallLog => BlueprintPieceKind.WallLog,
+                DagLayer.L2b_FloorBeamOrPlate => node.ElementKind == PlanElementKind.RidgeOrTieBeam
+                    ? BlueprintPieceKind.RidgeOrTieBeam
+                    : BlueprintPieceKind.FloorBeam,
+                DagLayer.L3_FloorDeckOrStair => BlueprintPieceKind.FloorDeck,
+                DagLayer.L4a_RidgeAndRafter => node.ElementKind == PlanElementKind.RidgeOrTieBeam
+                    ? BlueprintPieceKind.RidgeOrTieBeam
+                    : BlueprintPieceKind.RoofSlope,
+                DagLayer.L4b_RoofPlank or DagLayer.L4c_RidgeCap => BlueprintPieceKind.RoofSlope,
+                _ => BlueprintPieceKind.WallLog
+            };
+        }
+
+        private static bool TryResolveDagNodeSpanAxis(
+            BlueprintDependencyDag dag,
+            in BlueprintDagNode node,
+            out Vector3 spanAxis)
+        {
+            spanAxis = Vector3.up;
+            if (node.Layer == DagLayer.L0_FoundationPit || node.Layer == DagLayer.L1_Post)
+            {
+                return true;
+            }
+
+            int probeId = node.NodeId;
+            for (int hop = 0; hop < 12; hop++)
+            {
+                ReadOnlySpan<int> prereqs = dag.GetPrerequisites(probeId);
+                if (prereqs.Length >= 2)
+                {
+                    ref readonly BlueprintDagNode pA = ref dag.GetNode(prereqs[0]);
+                    ref readonly BlueprintDagNode pB = ref dag.GetNode(prereqs[1]);
+                    Vector3 delta = new Vector3(
+                        pB.WorldPosition.X - pA.WorldPosition.X,
+                        pB.WorldPosition.Y - pA.WorldPosition.Y,
+                        pB.WorldPosition.Z - pA.WorldPosition.Z);
+                    if (node.Layer == DagLayer.L4c_RidgeCap)
+                    {
+                        Vector3 flatDelta = new Vector3(delta.x, 0f, delta.z);
+                        Vector3 alongRidge = Vector3.Cross(Vector3.up, flatDelta);
+                        if (alongRidge.sqrMagnitude > 1e-4f)
+                        {
+                            spanAxis = alongRidge.normalized;
+                            return true;
+                        }
+                    }
+                    else if (delta.sqrMagnitude > 1e-4f)
+                    {
+                        spanAxis = delta.normalized;
+                        return true;
+                    }
+                    break;
+                }
+
+                if (prereqs.Length == 1)
+                {
+                    ref readonly BlueprintDagNode parent = ref dag.GetNode(prereqs[0]);
+                    if (parent.Layer == DagLayer.L2a_WallLog)
+                    {
+                        probeId = parent.NodeId;
+                        continue;
+                    }
+                }
+                break;
+            }
+            return false;
+        }
+
+        private string GetCachedGuidedDagHint(in BlueprintDagNode node, bool isToolMatch)
+        {
+            if (_lastGuidedDagNodeId == node.NodeId &&
+                _lastGuidedDagLayer == node.Layer &&
+                _lastGuidedDagToolMatch == isToolMatch &&
+                Mathf.Abs(_lastGuidedDagLenM - node.TargetLengthM) <= 0.01f)
+            {
+                return _cachedGuidedDagHint;
+            }
+
+            _lastGuidedDagNodeId = node.NodeId;
+            _lastGuidedDagLayer = node.Layer;
+            _lastGuidedDagToolMatch = isToolMatch;
+            _lastGuidedDagLenM = node.TargetLengthM;
+
+            float lenM = node.TargetLengthM;
+            _cachedGuidedDagHint = node.Layer switch
+            {
+                DagLayer.L0_FoundationPit =>
+                    "HAZIR HEDEF: Kürekle parlayan altın halkanın içini >= 0.45m kaz!",
+                DagLayer.L1_Post =>
+                    $"HAZIR HEDEF: Kazılı çukura {lenM:F2}m Ana Direk dik ([E] kilitle)!",
+                DagLayer.L2a_WallLog =>
+                    $"HAZIR HEDEF: Duvar Kütüğü ({lenM:F2}m) — dikili iki direk arasına sür!",
+                DagLayer.L2b_FloorBeamOrPlate =>
+                    $"HAZIR HEDEF: Kat Kirişi / Üst Yastık ({lenM:F2}m) — [2] Balta ile zıvana açıp oturt!",
+                DagLayer.L3_FloorDeckOrStair =>
+                    $"HAZIR HEDEF: Döşeme Kalası ({lenM:F2}m × 0.24m) — kalas alıp kirişlere çivile!",
+                DagLayer.L4a_RidgeAndRafter =>
+                    $"HAZIR HEDEF: Mahya / Mertek ({lenM:F2}m) — kütüğü çatı eksenine oturt!",
+                DagLayer.L4b_RoofPlank =>
+                    $"HAZIR HEDEF: Çatı Tahtası ({lenM:F2}m × 0.24m) — iki mertek arasına çivile!",
+                DagLayer.L4c_RidgeCap =>
+                    $"HAZIR HEDEF: Mahya Kapağı ({lenM:F2}m × 0.32m) — tepe birleşimini kapat!",
+                _ => "Parlayan hazır hedefi inşa et!"
+            };
+            return _cachedGuidedDagHint;
+        }
+
         private void UpdateGuidedTargetAndLogGlow(
+            UnityEngine.Camera? cam,
             Transform playerTr,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            bool hasRealLog,
+            in VisualInventorySlot activeSlot,
             Stage1RigidTimberBridge rigidTimberBridge,
             Stage1StructuralCollapseBridge collapseBridge,
             Stage1TimberBlueprintPlannerController? blueprintPlanner,
@@ -2698,40 +2994,109 @@ namespace Stratocraft.Character
             guidedBeamTargetPos = null;
             guidedHint = string.Empty;
 
-            if (blueprintPlanner == null ||
-                !blueprintPlanner.TryGetNextGuidedBuildStep(
-                    playerTr.position,
-                    out BlueprintPieceKind stepKind,
-                    out Vector3 stepPos,
-                    out Quaternion stepRot,
-                    out float stepLenM,
-                    out _,
-                    out guidedHint))
+            if (blueprintPlanner == null)
             {
                 if (_guidedBeaconGo != null) _guidedBeaconGo.SetActive(false);
                 if (_guidedLogGlowGo != null) _guidedLogGlowGo.SetActive(false);
                 return;
             }
 
-            if (stepKind == BlueprintPieceKind.FloorBeam || stepKind == BlueprintPieceKind.RidgeOrTieBeam)
+            BlueprintPieceKind stepKind;
+            Vector3 stepPos;
+            Quaternion stepRot = Quaternion.identity;
+            float stepLenM;
+            bool isDagActive = blueprintPlanner.DependencyDag.NodeCount > 0;
+            bool isDagPit = false;
+            bool isDagTimberLogNeed = false;
+            bool isDagPost = false;
+            bool isDagWallLog = false;
+            bool isDagPlankBox = false;
+            bool isDagToolMatch = false;
+
+            if (isDagActive)
             {
-                guidedBeamTargetPos = stepPos;
+                Vector3 camPos = cam != null ? cam.transform.position : playerTr.position + Vector3.up * 1.55f;
+                Vector3 camFwd = cam != null ? cam.transform.forward : playerTr.forward;
+                Vector3 aimHit = miningCtrl.HasAimHit && miningCtrl.AimHit.distance <= 14.0f
+                    ? miningCtrl.AimHit.point
+                    : camPos + camFwd * 5.0f;
+                DagRequiredTool heldDagTool = ResolveHeldDagTool(in activeSlot, holsterCtrl, hasRealLog);
+
+                if (!blueprintPlanner.TrySelectBestReadyTarget(
+                        camPos, camFwd, aimHit, heldDagTool,
+                        out BlueprintDagNode bestDagNode, out isDagToolMatch))
+                {
+                    if (_guidedBeaconGo != null) _guidedBeaconGo.SetActive(false);
+                    if (_guidedLogGlowGo != null) _guidedLogGlowGo.SetActive(false);
+                    return;
+                }
+
+                stepKind = MapDagNodeToBlueprintKind(in bestDagNode);
+                stepPos = new Vector3(bestDagNode.WorldPosition.X, bestDagNode.WorldPosition.Y, bestDagNode.WorldPosition.Z);
+                stepLenM = bestDagNode.TargetLengthM;
+                isDagPit = bestDagNode.Layer == DagLayer.L0_FoundationPit;
+                isDagPost = bestDagNode.Layer == DagLayer.L1_Post;
+                isDagWallLog = bestDagNode.Layer == DagLayer.L2a_WallLog;
+                isDagPlankBox = bestDagNode.Layer is DagLayer.L3_FloorDeckOrStair or DagLayer.L4b_RoofPlank or DagLayer.L4c_RidgeCap;
+                isDagTimberLogNeed = bestDagNode.Layer is DagLayer.L1_Post or DagLayer.L2a_WallLog or DagLayer.L2b_FloorBeamOrPlate or DagLayer.L4a_RidgeAndRafter;
+
+                if (!isDagPit && !isDagPost && TryResolveDagNodeSpanAxis(blueprintPlanner.DependencyDag, in bestDagNode, out Vector3 spanAxis))
+                {
+                    stepRot = Quaternion.FromToRotation(Vector3.up, spanAxis);
+                }
+
+                if (bestDagNode.Layer == DagLayer.L2b_FloorBeamOrPlate ||
+                    bestDagNode.Layer == DagLayer.L4a_RidgeAndRafter ||
+                    bestDagNode.ElementKind == PlanElementKind.FloorBeam ||
+                    bestDagNode.ElementKind == PlanElementKind.RidgeOrTieBeam)
+                {
+                    guidedBeamTargetPos = stepPos;
+                }
+
+                guidedHint = GetCachedGuidedDagHint(in bestDagNode, isDagToolMatch);
+            }
+            else
+            {
+                if (!blueprintPlanner.TryGetNextGuidedBuildStep(
+                        playerTr.position,
+                        out stepKind,
+                        out stepPos,
+                        out stepRot,
+                        out stepLenM,
+                        out _,
+                        out guidedHint))
+                {
+                    if (_guidedBeaconGo != null) _guidedBeaconGo.SetActive(false);
+                    if (_guidedLogGlowGo != null) _guidedLogGlowGo.SetActive(false);
+                    return;
+                }
+
+                if (stepKind == BlueprintPieceKind.FloorBeam || stepKind == BlueprintPieceKind.RidgeOrTieBeam)
+                {
+                    guidedBeamTargetPos = stepPos;
+                }
             }
 
             // Hedef parcayi parlat (Nabizli Altin-Turkuaz 3B Cerceve)
             EnsureGuidedGlowMaterial();
             float pulse = 0.45f + 0.45f * Mathf.PingPong(Time.unscaledTime * 2.8f, 1.0f);
-            Color glowCol = stepKind is BlueprintPieceKind.FloorBeam or BlueprintPieceKind.RidgeOrTieBeam or BlueprintPieceKind.RoofSlope
-                ? new Color(0.18f, 0.96f, 1.00f, pulse)
-                : new Color(1.00f, 0.86f, 0.20f, pulse);
+            Color glowCol = isDagActive
+                ? (isDagToolMatch
+                    ? new Color(1.00f, 0.86f, 0.20f, pulse)
+                    : new Color(0.18f, 0.96f, 1.00f, pulse))
+                : (stepKind is BlueprintPieceKind.FloorBeam or BlueprintPieceKind.RidgeOrTieBeam or BlueprintPieceKind.RoofSlope
+                    ? new Color(0.18f, 0.96f, 1.00f, pulse)
+                    : new Color(1.00f, 0.86f, 0.20f, pulse));
             if (_guidedGlowMat != null)
             {
                 _guidedGlowMat.color = glowCol;
                 if (_guidedGlowMat.HasProperty("_BaseColor")) _guidedGlowMat.SetColor("_BaseColor", glowCol);
             }
 
-            float targetLen = Mathf.Max(0.8f, stepLenM);
-            float targetThick = stepKind == BlueprintPieceKind.RoofSlope ? 0.24f : 0.48f;
+            float targetLen = isDagPit ? 0.35f : Mathf.Max(0.8f, stepLenM);
+            float targetThick = isDagPit
+                ? 0.90f
+                : (isDagPlankBox || stepKind == BlueprintPieceKind.RoofSlope ? 0.24f : 0.48f);
             if (_guidedBeaconGo == null || Mathf.Abs(_lastBeaconLenM - targetLen) > 0.15f || Mathf.Abs(_lastBeaconThickM - targetThick) > 0.08f)
             {
                 if (_guidedBeaconGo != null) UnityEngine.Object.Destroy(_guidedBeaconGo);
@@ -2745,7 +3110,7 @@ namespace Stratocraft.Character
                 _meshScratch.Clear();
                 float ht = targetThick * 0.5f;
                 float hl = targetLen * 0.5f;
-                Vector3 halfBox = stepKind == BlueprintPieceKind.RoofSlope
+                Vector3 halfBox = (!isDagActive && stepKind == BlueprintPieceKind.RoofSlope)
                     ? new Vector3(hl, ht, 1.4f)
                     : new Vector3(ht, hl, ht);
                 EmitWireframeBox(_meshScratch, -halfBox, halfBox, 0.040f, MaterialIdCatalog.OakWood);
@@ -2757,17 +3122,21 @@ namespace Stratocraft.Character
             _guidedBeaconGo.transform.SetPositionAndRotation(stepPos, stepRot);
             _guidedBeaconGo.SetActive(true);
 
-            // Direk/Kiris/Duvar adimiysa yerdeki uygun kutugu parlat + otomatik olcuyu oner!
-            bool needsTimberLog = stepKind is BlueprintPieceKind.Post or BlueprintPieceKind.FloorBeam or BlueprintPieceKind.RidgeOrTieBeam or BlueprintPieceKind.WallLog;
+            // Direk/Kiris/Duvar/Mertek adimiysa yerdeki uygun kutugu parlat + otomatik olcuyu oner!
+            bool needsTimberLog = isDagActive
+                ? isDagTimberLogNeed
+                : stepKind is BlueprintPieceKind.Post or BlueprintPieceKind.FloorBeam or BlueprintPieceKind.RidgeOrTieBeam or BlueprintPieceKind.WallLog;
             if (needsTimberLog && stepLenM >= 0.8f)
             {
-                if (!_hasManualMeasuredCut && stepKind != BlueprintPieceKind.Post)
+                bool isPostStep = isDagActive ? isDagPost : stepKind == BlueprintPieceKind.Post;
+                bool isWallLogStep = isDagActive ? isDagWallLog : stepKind == BlueprintPieceKind.WallLog;
+                if (!_hasManualMeasuredCut && !isPostStep)
                 {
-                    float reqCut = Mathf.Clamp(stepLenM + (stepKind == BlueprintPieceKind.WallLog ? 0.14f : 0.0f), 0.85f, 16.0f);
+                    float reqCut = Mathf.Clamp(stepLenM + (isWallLogStep ? 0.14f : 0.0f), 0.85f, 16.0f);
                     SavedCarpentryCutLengthM = reqCut;
                 }
 
-                float minSearchLen = stepKind == BlueprintPieceKind.Post ? Mathf.Max(2.2f, stepLenM - 0.5f) : stepLenM;
+                float minSearchLen = isPostStep ? Mathf.Max(2.2f, stepLenM - 0.5f) : stepLenM;
                 if (collapseBridge.TryFindBestFallenLogForTargetLength(
                         playerTr.position, 28.0f, minSearchLen,
                         out Vector3 logCenter, out Vector3 logAxis, out float foundLogLen, out float foundLogDiam, out _))
@@ -2826,6 +3195,7 @@ namespace Stratocraft.Character
             Stage1StructuralCollapseBridge collapseBridge,
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
             Vector3? guidedBeamTargetPos,
+            Stage1TimberBlueprintPlannerController? blueprintPlanner,
             out string hudHint)
         {
             hudHint = string.Empty;
@@ -2842,12 +3212,74 @@ namespace Stratocraft.Character
                 {
                     targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop;
                 }
-                else if (rigidTimberBridge.TryInspectPostForAutoAxeMode(cam.transform.position, cam.transform.forward, 4.25f, guidedBeamTargetPos, out bool useMortise, out bool useTrim, out bool useTopSaddle))
+                else
                 {
-                    if (useTrim) targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.StructuralTrimAndCut;
-                    else if (useTopSaddle) targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.TopBeamSaddle;
-                    else if (useMortise) targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.SideMortiseAndNotch;
-                    else targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.VerticalWallGroove;
+                    // Wave 4 DAG Balta Asistani: Dikili direge bakarken once hazir DAG cocuklarina sor (0-GC)!
+                    Vector3? effectiveBeamHintPos = guidedBeamTargetPos;
+                    bool resolvedByDagHint = false;
+                    if (blueprintPlanner != null &&
+                        blueprintPlanner.DependencyDag.NodeCount > 0 &&
+                        rigidTimberBridge.TryRaycastAnyPiece(
+                            cam.transform.position, cam.transform.forward, 4.25f,
+                            out int aimedPieceIdx, out Vector3 aimedHitPt, out _, out _) &&
+                        (uint)aimedPieceIdx < (uint)rigidTimberBridge.ActivePieceCount &&
+                        rigidTimberBridge.RawPieceRemovedFlags[aimedPieceIdx] == 0)
+                    {
+                        ref readonly RigidStructurePiece aimedPiece = ref rigidTimberBridge.RawPiecesBuffer[aimedPieceIdx];
+                        if (aimedPiece.Kind == RigidTimberPieceKind.Post &&
+                            aimedPiece.State == RigidTimberState.StaticAnchored)
+                        {
+                            Vector3 postWorldPos = new Vector3(aimedPiece.Position.X, aimedPiece.Position.Y, aimedPiece.Position.Z);
+                            if (blueprintPlanner.TryGetReadyCarpentryHintForPost(
+                                    postWorldPos,
+                                    out bool needsWallGroove,
+                                    out bool needsBeamMortise,
+                                    out float suggestedHeightY))
+                            {
+                                float postTopY = postWorldPos.y + aimedPiece.LengthM * 0.5f;
+                                if (needsBeamMortise && !needsWallGroove)
+                                {
+                                    effectiveBeamHintPos = new Vector3(postWorldPos.x, suggestedHeightY, postWorldPos.z);
+                                    targetAutoMode = (suggestedHeightY >= postTopY - 0.48f || aimedHitPt.y >= postTopY - 0.42f)
+                                        ? Stage1RigidTimberBridge.AxeCarpentryToolMode.TopBeamSaddle
+                                        : Stage1RigidTimberBridge.AxeCarpentryToolMode.SideMortiseAndNotch;
+                                    resolvedByDagHint = true;
+                                }
+                                else if (needsWallGroove && !needsBeamMortise)
+                                {
+                                    targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.VerticalWallGroove;
+                                    resolvedByDagHint = true;
+                                }
+                                else if (needsWallGroove && needsBeamMortise)
+                                {
+                                    if (aimedHitPt.y >= postTopY - 0.42f)
+                                    {
+                                        targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.TopBeamSaddle;
+                                    }
+                                    else if (aimedHitPt.y >= suggestedHeightY + 1.85f)
+                                    {
+                                        targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.SideMortiseAndNotch;
+                                    }
+                                    else
+                                    {
+                                        targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.VerticalWallGroove;
+                                    }
+                                    resolvedByDagHint = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!resolvedByDagHint &&
+                        rigidTimberBridge.TryInspectPostForAutoAxeMode(
+                            cam.transform.position, cam.transform.forward, 4.25f, effectiveBeamHintPos,
+                            out bool useMortise, out bool useTrim, out bool useTopSaddle))
+                    {
+                        if (useTrim) targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.StructuralTrimAndCut;
+                        else if (useTopSaddle) targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.TopBeamSaddle;
+                        else if (useMortise) targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.SideMortiseAndNotch;
+                        else targetAutoMode = Stage1RigidTimberBridge.AxeCarpentryToolMode.VerticalWallGroove;
+                    }
                 }
 
                 if (targetAutoMode != _lastAutoSwitchedMode)
