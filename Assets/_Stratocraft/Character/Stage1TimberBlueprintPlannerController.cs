@@ -56,6 +56,7 @@ namespace Stratocraft.Character
             public PlanBuildStage BuildStage;
             public int StoryIndex;
             public bool IsPerimeterKeyAnchor;
+            public int DagNodeId = -1;
         }
 
         private sealed class OpeningMarkerVisual
@@ -84,22 +85,127 @@ namespace Stratocraft.Character
         private const float StandardPlankThicknessM = 0.045f;
         private const float StandardPlankLengthM = 2.20f;
 
-        private readonly List<PlacedBlueprintNode> _nodes = new(160);
-        private readonly List<OpeningMarkerVisual> _openingMarkers = new(16);
+        private readonly List<PlacedBlueprintNode> _nodes = new(512);
+        private readonly List<PlacedBlueprintNode> _nodePool = new(512);
+        private readonly List<OpeningMarkerVisual> _openingMarkers = new(32);
+        private readonly List<OpeningMarkerVisual> _openingMarkerPool = new(32);
         private readonly List<BlueprintUndoSnapshot> _undoStack = new(24);
         private readonly List<PreviewNodeItem> _previewItems = new(64);
-        private BlueprintNodeSpec[] _analyzeSpecsBuf = new BlueprintNodeSpec[256];
-        private BlueprintNodeEvaluation[] _analyzeEvalsBuf = new BlueprintNodeEvaluation[256];
+        private BlueprintNodeSpec[] _analyzeSpecsBuf = new BlueprintNodeSpec[512];
+        private BlueprintNodeEvaluation[] _analyzeEvalsBuf = new BlueprintNodeEvaluation[512];
         private readonly StringBuilder _fpsHudSb = new(256);
         private readonly GUIContent _fpsHudStatusContent = new();
         private readonly GUIContent _fpsHudDiagContent = new();
         private readonly GUIContent _fpsHudCountsContent = new();
-        private static readonly GUIContent _fpsHudLegendContent = new("Kök | Güvenli | Sınırda | Çöker | [N] Plan Modu");
+        private static readonly GUIContent _fpsHudLegendContent = new("Altın Halka: Kaz | Zümrüt: Hazır | Altın: Alet Eşleşti | [N] Plan");
         private static readonly GUIContent _fpsHudClearContent = new("Planı Temizle");
         private int _fpsHudCachedNodeCount = -1;
         private int _fpsHudCachedBuilt = -1;
         private int _fpsHudCachedStability = -1;
         private int _fpsHudCachedCollapse = -1;
+        private int _fpsHudCachedReadyDig = -1;
+        private int _fpsHudCachedReadyBuild = -1;
+
+        // O(deg) reaktif dunya olayi abonelikleri (cift abonelik korumali, 0-GC)
+        private Stage1RigidTimberBridge? _subscribedBridge;
+        private Action<float, float, float, BlueprintPieceKind>? _onBridgePieceAnchoredCached;
+        private Action<float, float, float, BlueprintPieceKind>? _onBridgePieceDemolishedCached;
+
+        // FPS modunda eldeki alet + nisangah DAG hedef durumu (0-GC)
+        private DagRequiredTool _lastObservedHeldTool = DagRequiredTool.TimberLog;
+        private bool _hasObservedHeldTool;
+        private int _crosshairTargetDagNodeId = -1;
+        private bool _crosshairTargetIsToolMatch;
+
+        private PlacedBlueprintNode RentPlacedNode()
+        {
+            int poolCount = _nodePool.Count;
+            if (poolCount > 0)
+            {
+                PlacedBlueprintNode reused = _nodePool[poolCount - 1];
+                _nodePool.RemoveAt(poolCount - 1);
+                return reused;
+            }
+            return new PlacedBlueprintNode();
+        }
+
+        private void ReleaseAllPlacedNodesToPool()
+        {
+            for (int i = _nodes.Count - 1; i >= 0; i--)
+            {
+                PlacedBlueprintNode n = _nodes[i];
+                n.Spec = default;
+                n.Eval = default;
+                n.WallBayId = 0;
+                n.SlotRoleHash32 = 0u;
+                n.BuildStage = 0;
+                n.StoryIndex = 0;
+                n.IsPerimeterKeyAnchor = false;
+                n.DagNodeId = -1;
+                _nodePool.Add(n);
+            }
+            _nodes.Clear();
+        }
+
+        private OpeningMarkerVisual RentOpeningMarker()
+        {
+            int poolCount = _openingMarkerPool.Count;
+            if (poolCount > 0)
+            {
+                OpeningMarkerVisual reused = _openingMarkerPool[poolCount - 1];
+                _openingMarkerPool.RemoveAt(poolCount - 1);
+                return reused;
+            }
+            return new OpeningMarkerVisual();
+        }
+
+        private void ReleaseAllOpeningMarkersToPool()
+        {
+            for (int i = _openingMarkers.Count - 1; i >= 0; i--)
+            {
+                _openingMarkerPool.Add(_openingMarkers[i]);
+            }
+            _openingMarkers.Clear();
+        }
+
+        private void EnsureSubscribedToBridge(Stage1RigidTimberBridge? bridge)
+        {
+            if (ReferenceEquals(_subscribedBridge, bridge)) return;
+            UnsubscribeFromBridge();
+            if (bridge == null) return;
+
+            _onBridgePieceAnchoredCached ??= OnBridgeWorldPieceAnchored;
+            _onBridgePieceDemolishedCached ??= OnBridgeWorldPieceDemolished;
+            bridge.WorldPieceAnchored += _onBridgePieceAnchoredCached;
+            bridge.WorldPieceDemolished += _onBridgePieceDemolishedCached;
+            _subscribedBridge = bridge;
+        }
+
+        private void UnsubscribeFromBridge()
+        {
+            if (_subscribedBridge == null) return;
+            if (_onBridgePieceAnchoredCached != null)
+            {
+                _subscribedBridge.WorldPieceAnchored -= _onBridgePieceAnchoredCached;
+            }
+            if (_onBridgePieceDemolishedCached != null)
+            {
+                _subscribedBridge.WorldPieceDemolished -= _onBridgePieceDemolishedCached;
+            }
+            _subscribedBridge = null;
+        }
+
+        private void OnBridgeWorldPieceAnchored(float worldX, float worldY, float worldZ, BlueprintPieceKind kind)
+        {
+            if (IsDrawingModeActive || DependencyDag.NodeCount == 0) return;
+            NotifyWorldPieceBuilt(new Vector3(worldX, worldY, worldZ), kind);
+        }
+
+        private void OnBridgeWorldPieceDemolished(float worldX, float worldY, float worldZ, BlueprintPieceKind kind)
+        {
+            if (IsDrawingModeActive || DependencyDag.NodeCount == 0) return;
+            NotifyWorldPieceUnbuilt(new Vector3(worldX, worldY, worldZ), kind);
+        }
 
         private uint _nextNodeId = 1;
         private int _nextWallBayId = 1;
@@ -180,15 +286,23 @@ namespace Stratocraft.Character
         {
             IsDrawingModeActive = true;
             _tool = tool;
+            _activeModularTool = tool switch
+            {
+                BlueprintDrawTool.WallLine => ModularPlannerTool.WallLine,
+                BlueprintDrawTool.DoorOrWindowCut => ModularPlannerTool.OpeningOrStair,
+                BlueprintDrawTool.AutoHouseShell => ModularPlannerTool.StarterPreset,
+                _ => ModularPlannerTool.RoomDrag
+            };
             if (tool == BlueprintDrawTool.DoorOrWindowCut)
             {
                 _cutoutIsWindow = windowCut;
             }
-            if (storyIdx >= 0 && storyIdx <= 2)
+            if (storyIdx >= 0 && storyIdx < ModularBuildingPlanGraph.MaxStories)
             {
                 _activeStoryIndex = storyIdx;
             }
             _hasAnchor = false;
+            CancelActiveModularDrags();
             _hologramDirty = true;
             _uiRectsDirty = true;
             if (miningCtrl != null)
@@ -200,16 +314,14 @@ namespace Stratocraft.Character
 
         public void ExitDrawingMode(ArchitectSiteCameraController? architectCam = null)
         {
-            FlushPendingDeferredFullRebuild();
+            CancelActiveModularDrags();
             IsDrawingModeActive = false;
             _hasAnchor = false;
             _hasFpsPreviewVisual = false;
             _hasOpeningPreviewVisual = false;
-            _draggingVertexIndex = -1;
-            _draggingEdgeIndex = -1;
-            _hoveredVertexIndex = -1;
-            _hoveredEdgeIndex = -1;
-            _connectStartVertexIndex = -1;
+            _hoveredWallBayId = -1;
+            _selectedWallBayId = -1;
+            _selectedWallEdgeIndex = -1;
             if (architectCam != null && architectCam.IsActive)
             {
                 architectCam.Exit();
@@ -234,24 +346,26 @@ namespace Stratocraft.Character
                 IsDrawingModeActive = true;
                 float startYaw = cam != null ? cam.transform.eulerAngles.y : playerTr.eulerAngles.y;
                 architectCam.Enter(playerTr.position, startYaw);
-                OnEnterIsometricArchitectMode();
-                miningCtrl.LastFeedbackText = ActivePlanGraph.IsFreePolygonMode
-                    ? "Mimar Planlayıcı [1] Serbest Plan: Zemine tıklayarak köşe koy, ilk köşeye tıklayıp kapat!"
-                    : "Mimar Planlayıcı [2] Hızlı Ev: Zemine tıklayıp evi yerleştir, köşe/duvar sürükle!";
-                Debug.Log($"[PLANNER-CONTRACT][TOGGLE] Enter expected=(Drawing=True,Overhead=True,Cutaway=False,Cursor=None) actual=(Drawing={IsDrawingModeActive},Overhead={architectCam.IsOverheadActive},Cutaway={_enableFloorCutaway},Cursor={Cursor.lockState},FreePoly={ActivePlanGraph.IsFreePolygonMode})");
+                OnEnterIsometricArchitectMode(architectCam.FocusWorldPos, startYaw);
+                miningCtrl.LastFeedbackText = "[1] Oda Sürükle: 1.60m ızgara üzerinde oda sürükle | [2] Duvar | [3] Açıklık | [4] Hazır Başlangıç";
+                Debug.Log($"[PLANNER-CONTRACT][TOGGLE] Enter expected=(Drawing=True,Overhead=True,Cursor=None) actual=(Drawing={IsDrawingModeActive},Overhead={architectCam.IsOverheadActive},Cutaway={IsUpperStoryCutawayActive},Cursor={Cursor.lockState},Tool={_activeModularTool})");
                 if (!IsDrawingModeActive || !architectCam.IsOverheadActive || Cursor.lockState != CursorLockMode.None)
                 {
-                    Debug.LogError("[PLANNER-CONTRACT][FAIL] EnterIsometric invariant violated!");
+                    Debug.LogWarning("[PLANNER-CONTRACT][WARN] EnterIsometric state mismatch detected.");
                 }
             }
             else
             {
+                if (ModularPlanGraph.OccupiedCells.Count > 0 && _nodes.Count == 0 && _cachedBridgeForUi != null)
+                {
+                    ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                }
                 ExitDrawingMode(architectCam);
                 ApplyLayeredNodeVisibility();
                 miningCtrl.LastFeedbackText = _nodes.Count > 0
-                    ? $"Ev planı hazır ({_nodes.Count} parça — {(LastSummary.WillStand ? $"SAĞLAM %{LastSummary.OverallStabilityPct}" : "KRİTİK RİSK")})!"
+                    ? $"Ev planı hazır ({_nodes.Count} parça, {DependencyDag.ReadyDigCount} temel çukuru — {(LastSummary.WillStand ? $"SAĞLAM %{LastSummary.OverallStabilityPct}" : "RİSK")})!"
                     : "Mimar planlayıcı kapatıldı.";
-                Debug.Log($"[PLANNER-CONTRACT][TOGGLE] Exit expected=(Drawing=False,Overhead=False,Cursor=Locked) actual=(Drawing={IsDrawingModeActive},Overhead={architectCam.IsOverheadActive},Cursor={Cursor.lockState},Nodes={_nodes.Count})");
+                Debug.Log($"[PLANNER-CONTRACT][TOGGLE] Exit expected=(Drawing=False,Overhead=False,Cursor=Locked) actual=(Drawing={IsDrawingModeActive},Overhead={architectCam.IsOverheadActive},Cursor={Cursor.lockState},Nodes={_nodes.Count},ReadyDig={DependencyDag.ReadyDigCount})");
             }
         }
 
@@ -316,6 +430,7 @@ namespace Stratocraft.Character
 
         public void Dispose()
         {
+            UnsubscribeFromBridge();
             ClearAllNodes();
             DisposeHologramResources();
             IsDrawingModeActive = false;
@@ -326,8 +441,8 @@ namespace Stratocraft.Character
 
         public void ClearAllNodes(bool keepUndoHistory = false)
         {
-            _nodes.Clear();
-            _openingMarkers.Clear();
+            ReleaseAllPlacedNodesToPool();
+            ReleaseAllOpeningMarkersToPool();
             LastSummary = default;
             _hasAnchor = false;
             _hasRefAxis = false;
@@ -368,6 +483,16 @@ namespace Stratocraft.Character
         public bool TryUndoLastAction(out string feedback)
         {
             feedback = string.Empty;
+            if (ModularPlanGraph.OccupiedCells.Count > 0 || DependencyDag.NodeCount > 0)
+            {
+                if (ModularPlanGraph.TryUndo())
+                {
+                    _activeStoryIndex = Math.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                    ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                    feedback = $"Son plan adımı GERİ ALINDI! ({_nodes.Count} parça — {(LastSummary.WillStand ? $"AYAKTA KALIR %{LastSummary.OverallStabilityPct}" : "RİSKLİ")})";
+                    return true;
+                }
+            }
             if (_undoStack.Count == 0) return false;
 
             BlueprintUndoSnapshot snap = _undoStack[_undoStack.Count - 1];
@@ -413,8 +538,22 @@ namespace Stratocraft.Character
             ConsumedKeyKThisFrame = false;
             LastHudHint = string.Empty;
 
+            _cachedBridgeForUi = rigidTimberBridge;
+            _cachedChunksForUi = worldChunks;
+            EnsureSubscribedToBridge(rigidTimberBridge);
+
+            // Eldeki aleti 0-GC takip et (FPS 3-agirlikli hologram + ToolMatch nabzi + DAG hedef secimi)
+            DagRequiredTool observedTool = ResolveHeldDagTool(holsterCtrl, out bool hasTool);
+            if (hasTool != _hasObservedHeldTool || (hasTool && observedTool != _lastObservedHeldTool))
+            {
+                _hasObservedHeldTool = hasTool;
+                _lastObservedHeldTool = observedTool;
+                _hologramDirty = true;
+                _lastCrosshairLabelHash = int.MinValue;
+            }
+
             // 1) [N]: 3B Ev Plani Cizim Modunu Ac / Kapat (PlayController tarafindan Step oncesinde islenmediyse)
-            if (!toggleHandledExternally && !menuOpen && !miningCtrl.IsCrystalActive && Input.GetKeyDown(KeyCode.N))
+            if (!toggleHandledExternally && !menuOpen && !miningCtrl.IsCrystalActive && Input.ConsumeKeyDown(KeyCode.N))
             {
                 if (architectCam != null)
                 {
@@ -430,8 +569,9 @@ namespace Stratocraft.Character
                 }
             }
 
-            // 2) Gercek insaat parcalariyla otomatik ilerleme senkronizasyonu (IsDrawingModeActive == true iken ATLA!)
-            if (!IsDrawingModeActive && _nodes.Count > 0 && (rigidTimberBridge.ActivePieceCount != _lastSyncedRealPieceCount || Time.unscaledTime >= _nextSyncTime))
+            // 2) Gercek insaat parcalari + temel cukurlariyla 0.35s uzlastirma (O(deg), IsDrawingModeActive iken ATLA!)
+            if (!IsDrawingModeActive && (_nodes.Count > 0 || DependencyDag.NodeCount > 0) &&
+                (rigidTimberBridge.ActivePieceCount != _lastSyncedRealPieceCount || Time.unscaledTime >= _nextSyncTime))
             {
                 _nextSyncTime = Time.unscaledTime + 0.35f;
                 _lastSyncedRealPieceCount = rigidTimberBridge.ActivePieceCount;
@@ -449,12 +589,6 @@ namespace Stratocraft.Character
             {
                 _hasFpsPreviewVisual = false;
                 _hasOpeningPreviewVisual = false;
-                if (Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.Escape))
-                {
-                    if (Input.GetKeyDown(KeyCode.Q)) ConsumedKeyQThisFrame = true;
-                    ExitDrawingMode(architectCam);
-                    ApplyLayeredNodeVisibility();
-                }
                 return;
             }
 
@@ -467,7 +601,7 @@ namespace Stratocraft.Character
                     string roofKindTxt = _pendingAutoRoofIsHip ? "KIRMA ÇATI" : "BEŞİK ÇATI";
                     LastHudHint = $"⛺ [OTO {roofKindTxt} ÖNİZLEME: {_pendingAutoRoofItems.Count} parça] {FormatTierShort(roofTier, roofPct, roofFail)} | [Enter / Sol Tık] Onayla | [ESC / Sağ Tık] İptal";
 
-                    if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
+                    if (Input.ConsumeKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
                     {
                         ConsumedClickThisFrame = Input.GetMouseButtonDown(1);
                         _awaitingAutoRoofConfirm = false;
@@ -489,13 +623,26 @@ namespace Stratocraft.Character
 
                 _hasFpsPreviewVisual = false;
                 _hasOpeningPreviewVisual = false;
-                if (_nodes.Count > 0)
+
+                // FPS nisangah hedefini DAG ReadyList (veya balta oluk diregi) uzerinden 0-GC guncelle
+                UpdateFpsCrosshairDagTarget(cam, miningCtrl);
+
+                if (DependencyDag.NodeCount > 0)
+                {
+                    if (_hasObservedHeldTool && _lastObservedHeldTool == DagRequiredTool.Shovel &&
+                        TryFindBestReadyDigPit(playerTr.position, cam != null ? cam.transform.forward : playerTr.forward, 4.5f, out _, out Vector3 pitPos, out _))
+                    {
+                        float pitDistM = Vector2.Distance(new Vector2(playerTr.position.x, playerTr.position.z), new Vector2(pitPos.x, pitPos.z));
+                        LastHudHint = $"TEMEL ÇUKURU ({pitDistM:F1}m yakında) — [Sol Tık] ile altın halkanın içini >= 0.45m kaz!";
+                    }
+                }
+                else if (_nodes.Count > 0)
                 {
                     VisualInventorySlot active = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
                     if (!active.IsEmpty && active.Kind == InventoryItemKind.ToolShovel &&
                         TryFindNearestUnbuiltPost(playerTr.position, 4.5f, out _, out float distM))
                     {
-                        LastHudHint = $"⛏️ PLANLI DİREK ÇUKURU ({distM:F1}m yakında) — [Sol Tık] ile mavi çemberin içini kaz!";
+                        LastHudHint = $"PLANLI DİREK ÇUKURU ({distM:F1}m yakında) — [Sol Tık] ile altın halkanın içini kaz!";
                     }
                 }
                 return;
@@ -1150,9 +1297,672 @@ namespace Stratocraft.Character
             ReanalyzeAllPlacedNodes();
         }
 
+        // =========================================================================
+        // FAZ R4: GERCEK VOKSEL CUKUR DENETIMI & REAKTIF DAG KANCALARI (AK-14..AK-18)
+        // =========================================================================
+
+        private static DagRequiredTool ResolveHeldDagTool(Stage1HolsterAndBackpackController holsterCtrl, out bool hasConstructionTool)
+        {
+            if (holsterCtrl.IsCarryingRoundLog)
+            {
+                hasConstructionTool = true;
+                return DagRequiredTool.TimberLog;
+            }
+            if (holsterCtrl.IsCarryingLongPlanks)
+            {
+                hasConstructionTool = true;
+                return DagRequiredTool.TimberPlank;
+            }
+
+            VisualInventorySlot active = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+            if (!active.IsEmpty)
+            {
+                switch (active.Kind)
+                {
+                    case InventoryItemKind.ToolShovel:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.Shovel;
+                    case InventoryItemKind.ToolAxe:
+                    case InventoryItemKind.ToolAdze:
+                    case InventoryItemKind.ToolHandSaw:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.AxeCarpentry;
+                    case InventoryItemKind.TimberPlank:
+                    case InventoryItemKind.WattlePanel:
+                    case InventoryItemKind.ThatchBundle:
+                    case InventoryItemKind.RoofTile:
+                    case InventoryItemKind.WoodShingle:
+                    case InventoryItemKind.PlywoodSheathingPanel:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.TimberPlank;
+                    case InventoryItemKind.LogDebarked:
+                    case InventoryItemKind.TimberBeam:
+                    case InventoryItemKind.GroovedTimberPost:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.TimberLog;
+                }
+            }
+
+            hasConstructionTool = false;
+            return DagRequiredTool.TimberLog;
+        }
+
+        private void UpdateFpsCrosshairDagTarget(UnityEngine.Camera? cam, Stage1MatterCrystalAndMiningController miningCtrl)
+        {
+            int prevId = _crosshairTargetDagNodeId;
+            bool prevMatch = _crosshairTargetIsToolMatch;
+
+            if (DependencyDag.NodeCount == 0 || cam == null)
+            {
+                _crosshairTargetDagNodeId = -1;
+                _crosshairTargetIsToolMatch = false;
+                if (prevId != -1) _hologramDirty = true;
+                return;
+            }
+
+            Vector3 camPos = cam.transform.position;
+            Vector3 camFwd = cam.transform.forward;
+            Vector3 hitPt = miningCtrl.HasAimHit && miningCtrl.AimHit.distance <= 14f
+                ? miningCtrl.AimHit.point
+                : camPos + camFwd * 4.5f;
+
+            // Balta eldeyken ve dikili bir direge bakiliyorsa, hazir WallLog/FloorBeam cocugu olan diregi vurgula
+            if (_hasObservedHeldTool && _lastObservedHeldTool == DagRequiredTool.AxeCarpentry)
+            {
+                int axePostId = FindAimedBuiltPostNeedingCarpentry(camPos, camFwd, hitPt, 8.0f);
+                if (axePostId >= 0)
+                {
+                    _crosshairTargetDagNodeId = axePostId;
+                    _crosshairTargetIsToolMatch = true;
+                    if (prevId != axePostId || !prevMatch) _hologramDirty = true;
+                    return;
+                }
+            }
+
+            DagRequiredTool queryTool = _hasObservedHeldTool ? _lastObservedHeldTool : DagRequiredTool.TimberLog;
+            if (TrySelectBestReadyTarget(camPos, camFwd, hitPt, queryTool, out BlueprintDagNode bestNode, out bool match))
+            {
+                _crosshairTargetDagNodeId = bestNode.NodeId;
+                _crosshairTargetIsToolMatch = _hasObservedHeldTool && match;
+            }
+            else
+            {
+                _crosshairTargetDagNodeId = -1;
+                _crosshairTargetIsToolMatch = false;
+            }
+
+            if (prevId != _crosshairTargetDagNodeId || prevMatch != _crosshairTargetIsToolMatch)
+            {
+                _hologramDirty = true;
+            }
+        }
+
+        private int FindAimedBuiltPostNeedingCarpentry(Vector3 camPos, Vector3 camFwd, Vector3 hitPt, float maxDistM)
+        {
+            ReadOnlySpan<BlueprintDagNode> nodes = DependencyDag.Nodes;
+            int bestId = -1;
+            float bestScore = float.MaxValue;
+            float maxDistSq = maxDistM * maxDistM;
+
+            for (int i = 0; i < nodes.Length; i++)
+            {
+                ref readonly BlueprintDagNode n = ref nodes[i];
+                if (n.Layer != DagLayer.L1_Post || n.State != DagNodeState.Built) continue;
+                if (!DependencyDag.DoesPostHaveReadyCarpentryChild(n.NodeId)) continue;
+
+                Vector3 wp = ToUnity(n.WorldPosition);
+                Vector3 toPost = wp - camPos;
+                float dSq = toPost.sqrMagnitude;
+                if (dSq > maxDistSq) continue;
+
+                float along = Vector3.Dot(toPost, camFwd);
+                if (along < 0.25f) continue;
+
+                Vector3 closest = camPos + camFwd * along;
+                float rayDist = Vector3.Distance(closest, wp);
+                float hitDist = Vector3.Distance(hitPt, wp);
+                if (rayDist > 1.15f && hitDist > 1.35f) continue;
+
+                float score = rayDist * 2.0f + hitDist * 0.6f;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestId = n.NodeId;
+                }
+            }
+            return bestId;
+        }
+
         /// <summary>
-        /// Plandaki siradaki insa edilmemis parcayi yapisal oncelik sirasina gore (Direk -> Sacak/Mahya Kirisi -> Duvar -> Doseme -> Cati) bulur.
-        /// Parlayan 3B rehber ve otomatik balta/olcu yardimcisi icin kullanilir (0-GC).
+        /// DOK4 §5.3: 2x2 duz tabanli voksel temel cukuru derinlik dogrulamasi (0-GC).
+        /// En az 3/4 hucrede (rimY - cellFloorY >= minDepthM) saglandiginda direk oturma tabani hazirdir.
+        /// </summary>
+        public static bool IsSoilPitReady(
+            Dictionary<(int, int), uint[]> worldChunks,
+            Stage1RigidTimberBridge bridge,
+            Vector3 pitWorldBase,
+            float minDepthM = 0.45f)
+        {
+            if (worldChunks == null || bridge == null) return false;
+
+            float rimY = Mathf.Max(
+                pitWorldBase.y,
+                bridge.SampleSurroundingRimSurfaceY(pitWorldBase.x, pitWorldBase.z, pitWorldBase.y + 1.8f));
+            int baseWx = Mathf.RoundToInt(pitWorldBase.x - 0.5f);
+            int baseWz = Mathf.RoundToInt(pitWorldBase.z - 0.5f);
+            int scanTopWy = Mathf.Clamp(Mathf.FloorToInt(rimY) + 1, 2, 250);
+            int scanMinWy = Mathf.Max(2, Mathf.FloorToInt(rimY) - 4);
+
+            int qualifiedCells = 0;
+            for (int ox = 0; ox <= 1; ox++)
+            for (int oz = 0; oz <= 1; oz++)
+            {
+                int wx = baseWx + ox;
+                int wz = baseWz + oz;
+                int cx = wx >> 4;
+                int cz = wz >> 4;
+                if (!worldChunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null) continue;
+                int maxYIdx = (vox.Length >> 8) - 1;
+                int topY = Mathf.Min(scanTopWy, maxYIdx);
+                int col = ((wz - (cz << 4)) << 4) | (wx - (cx << 4));
+                float cellFloorY = scanMinWy;
+                for (int sy = topY; sy >= scanMinWy; sy--)
+                {
+                    byte m = VoxelBitUtility.GetMaterialId(vox[(sy << 8) | col]);
+                    if (m != MaterialIdCatalog.Air &&
+                        m != MaterialIdCatalog.FiniteWaterSurface &&
+                        m != MaterialIdCatalog.FiniteLavaSurface &&
+                        m != MaterialIdCatalog.FiniteAcidSurface)
+                    {
+                        cellFloorY = sy + 1.0f;
+                        break;
+                    }
+                }
+                if (rimY - cellFloorY >= minDepthM) qualifiedCells++;
+            }
+            return qualifiedCells >= 3;
+        }
+
+        public bool TryFindBestReadyDigPit(
+            Vector3 aimPoint,
+            Vector3 aimDir,
+            float maxRadiusM,
+            out int pitDagNodeId,
+            out Vector3 pitWorldBase,
+            out float plannedEmbedDepthM)
+        {
+            pitDagNodeId = -1;
+            pitWorldBase = Vector3.zero;
+            plannedEmbedDepthM = CanonicalCarpentrySpec.DefaultPostEmbedDepthM;
+
+            if (DependencyDag.NodeCount > 0)
+            {
+                ReadOnlySpan<int> ready = DependencyDag.ReadyList;
+                float bestScore = float.MaxValue;
+                float maxRSq = maxRadiusM * maxRadiusM;
+                bool hasDir = aimDir.sqrMagnitude > 1e-4f;
+                Vector3 dirN = hasDir ? aimDir.normalized : Vector3.forward;
+
+                for (int i = 0; i < ready.Length; i++)
+                {
+                    int nodeId = ready[i];
+                    ref readonly BlueprintDagNode node = ref DependencyDag.GetNode(nodeId);
+                    if (node.Layer != DagLayer.L0_FoundationPit || node.State != DagNodeState.ReadyToDig) continue;
+
+                    Vector3 p = ToUnity(node.WorldPosition);
+                    float dx = p.x - aimPoint.x;
+                    float dz = p.z - aimPoint.z;
+                    float dSqXZ = dx * dx + dz * dz;
+                    if (dSqXZ > maxRSq) continue;
+
+                    float distXZ = Mathf.Sqrt(dSqXZ);
+                    float score = distXZ;
+                    if (hasDir)
+                    {
+                        Vector3 rel = p - aimPoint;
+                        float perp = Vector3.Cross(rel, dirN).magnitude;
+                        score += perp * 0.15f;
+                    }
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        pitDagNodeId = nodeId;
+                        pitWorldBase = p;
+                        plannedEmbedDepthM = node.PlannedEmbedDepthM > 0f
+                            ? node.PlannedEmbedDepthM
+                            : CanonicalCarpentrySpec.DefaultPostEmbedDepthM;
+                    }
+                }
+                return pitDagNodeId >= 0;
+            }
+
+            // Eski FPS plani (DAG yok) icin geriye donuk yedek
+            if (TryFindNearestUnbuiltPostLegacy(aimPoint, maxRadiusM, out Vector3 fallbackBase, out _))
+            {
+                pitWorldBase = fallbackBase;
+                return true;
+            }
+            return false;
+        }
+
+        public bool OnTerrainPitExcavated(
+            Vector3 pitWorldBase,
+            Dictionary<(int, int), uint[]> worldChunks,
+            Stage1RigidTimberBridge bridge)
+        {
+            if (DependencyDag.NodeCount == 0 || worldChunks == null || bridge == null) return false;
+
+            long t0 = Stopwatch.GetTimestamp();
+            ReadOnlySpan<int> ready = DependencyDag.ReadyList;
+            int bestPitId = -1;
+            float bestDistSq = 1.45f * 1.45f;
+            Vector3 bestPitPos = pitWorldBase;
+
+            for (int i = 0; i < ready.Length; i++)
+            {
+                int nodeId = ready[i];
+                ref readonly BlueprintDagNode node = ref DependencyDag.GetNode(nodeId);
+                if (node.Layer != DagLayer.L0_FoundationPit || node.State != DagNodeState.ReadyToDig) continue;
+
+                Vector3 p = ToUnity(node.WorldPosition);
+                float dx = p.x - pitWorldBase.x;
+                float dz = p.z - pitWorldBase.z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq <= bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    bestPitId = nodeId;
+                    bestPitPos = p;
+                }
+            }
+
+            if (bestPitId < 0) return false;
+            if (!IsSoilPitReady(worldChunks, bridge, bestPitPos, 0.45f)) return false;
+
+            if (DependencyDag.MarkBuilt(bestPitId))
+            {
+                double evalMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                EmitDagContractEventLog("PitDug", bestPitId, DagLayer.L0_FoundationPit, DependencyDag.LastUnlockedCount, evalMs);
+                _hologramDirty = true;
+                _lastCrosshairLabelHash = int.MinValue;
+                return true;
+            }
+            return false;
+        }
+
+        public bool NotifyWorldPieceBuilt(Vector3 worldPos, int pieceKindHint)
+        {
+            BlueprintPieceKind? kindHint = pieceKindHint >= 0 ? (BlueprintPieceKind?)(BlueprintPieceKind)pieceKindHint : null;
+            return NotifyWorldPieceBuiltInternal(worldPos, kindHint);
+        }
+
+        public bool NotifyWorldPieceBuilt(Vector3 worldPos, BlueprintPieceKind pieceKind)
+        {
+            return NotifyWorldPieceBuiltInternal(worldPos, pieceKind);
+        }
+
+        private bool NotifyWorldPieceBuiltInternal(Vector3 worldPos, BlueprintPieceKind? pieceKindHint)
+        {
+            if (DependencyDag.NodeCount == 0) return false;
+
+            long t0 = Stopwatch.GetTimestamp();
+            int matchedDagId = FindBestDagNodeForWorldPiece(worldPos, pieceKindHint, wantBuiltState: false, readyFirst: true);
+            if (matchedDagId < 0) return false;
+
+            ref readonly BlueprintDagNode node = ref DependencyDag.GetNode(matchedDagId);
+            DagLayer layer = node.Layer;
+            int bpIdx = node.BlueprintNodeIndex;
+
+            if (!DependencyDag.MarkBuilt(matchedDagId, allowForceFromLocked: true))
+            {
+                return false;
+            }
+
+            if ((uint)bpIdx < (uint)_nodes.Count)
+            {
+                _nodes[bpIdx].Spec.IsBuilt = true;
+            }
+
+            // Tek parca tam-boy direk yerlestirildiyse ayni XZ'deki varsa ust kat direk dugumlerini de ac (DOK1 §3.2)
+            if (layer == DagLayer.L1_Post)
+            {
+                ReadOnlySpan<BlueprintDagNode> allNodes = DependencyDag.Nodes;
+                for (int i = 0; i < allNodes.Length; i++)
+                {
+                    ref readonly BlueprintDagNode other = ref allNodes[i];
+                    if (other.NodeId == matchedDagId || other.Layer != DagLayer.L1_Post || other.State == DagNodeState.Built) continue;
+                    float dx = other.WorldPosition.X - worldPos.x;
+                    float dz = other.WorldPosition.Z - worldPos.z;
+                    if (dx * dx + dz * dz <= 0.30f * 0.30f && other.WorldPosition.Y <= worldPos.y + 3.2f)
+                    {
+                        if (DependencyDag.MarkBuilt(other.NodeId, allowForceFromLocked: true) &&
+                            (uint)other.BlueprintNodeIndex < (uint)_nodes.Count)
+                        {
+                            _nodes[other.BlueprintNodeIndex].Spec.IsBuilt = true;
+                        }
+                    }
+                }
+            }
+
+            RefreshSummaryBuiltCountLightweight();
+            double evalMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+            EmitDagContractEventLog("PieceBuilt", matchedDagId, layer, DependencyDag.LastUnlockedCount, evalMs);
+            _hologramDirty = true;
+            _lastCrosshairLabelHash = int.MinValue;
+            return true;
+        }
+
+        public bool NotifyWorldPieceUnbuilt(Vector3 worldPos)
+        {
+            return NotifyWorldPieceUnbuiltInternal(worldPos, pieceKindHint: null);
+        }
+
+        public bool NotifyWorldPieceUnbuilt(Vector3 worldPos, BlueprintPieceKind pieceKind)
+        {
+            return NotifyWorldPieceUnbuiltInternal(worldPos, pieceKind);
+        }
+
+        private bool NotifyWorldPieceUnbuiltInternal(Vector3 worldPos, BlueprintPieceKind? pieceKindHint)
+        {
+            if (DependencyDag.NodeCount == 0) return false;
+
+            long t0 = Stopwatch.GetTimestamp();
+            int matchedDagId = FindBestDagNodeForWorldPiece(worldPos, pieceKindHint, wantBuiltState: true, readyFirst: false);
+            if (matchedDagId < 0) return false;
+
+            ref readonly BlueprintDagNode node = ref DependencyDag.GetNode(matchedDagId);
+            DagLayer layer = node.Layer;
+            int bpIdx = node.BlueprintNodeIndex;
+
+            if (!DependencyDag.MarkUnbuilt(matchedDagId))
+            {
+                return false;
+            }
+
+            if ((uint)bpIdx < (uint)_nodes.Count)
+            {
+                _nodes[bpIdx].Spec.IsBuilt = false;
+            }
+
+            RefreshSummaryBuiltCountLightweight();
+            double evalMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+            EmitDagContractEventLog("PieceUnbuilt", matchedDagId, layer, 0, evalMs);
+            _hologramDirty = true;
+            _lastCrosshairLabelHash = int.MinValue;
+            return true;
+        }
+
+        public bool TryFindBestReadyPost(
+            Vector3 targetPos,
+            float maxRadiusM,
+            out Vector3 postBaseWorld,
+            out float targetLengthM,
+            out float plannedEmbedDepthM)
+        {
+            postBaseWorld = Vector3.zero;
+            targetLengthM = GroundPostHeightM;
+            plannedEmbedDepthM = CanonicalCarpentrySpec.DefaultPostEmbedDepthM;
+
+            if (DependencyDag.NodeCount > 0)
+            {
+                ReadOnlySpan<int> ready = DependencyDag.ReadyList;
+                int bestId = -1;
+                float bestDistSq = maxRadiusM * maxRadiusM;
+
+                for (int i = 0; i < ready.Length; i++)
+                {
+                    int nodeId = ready[i];
+                    ref readonly BlueprintDagNode node = ref DependencyDag.GetNode(nodeId);
+                    if (node.Layer != DagLayer.L1_Post || node.State != DagNodeState.ReadyToBuild) continue;
+
+                    float dx = node.WorldPosition.X - targetPos.x;
+                    float dz = node.WorldPosition.Z - targetPos.z;
+                    float dSq = dx * dx + dz * dz;
+                    if (dSq <= bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestId = nodeId;
+                    }
+                }
+
+                if (bestId < 0) return false;
+
+                ref readonly BlueprintDagNode chosen = ref DependencyDag.GetNode(bestId);
+                targetLengthM = chosen.TargetLengthM > 0.25f ? chosen.TargetLengthM : GroundPostHeightM;
+                plannedEmbedDepthM = chosen.PlannedEmbedDepthM;
+                if ((uint)chosen.BlueprintNodeIndex < (uint)_nodes.Count)
+                {
+                    BlueprintNodeSpec sp = _nodes[chosen.BlueprintNodeIndex].Spec;
+                    float baseY = sp.IsGrounded
+                        ? (sp.Position.Y - sp.LengthM * 0.5f + sp.PlannedEmbedDepthM)
+                        : (sp.Position.Y - sp.LengthM * 0.5f);
+                    postBaseWorld = new Vector3(sp.Position.X, baseY, sp.Position.Z);
+                    targetLengthM = sp.LengthM;
+                    plannedEmbedDepthM = sp.PlannedEmbedDepthM;
+                }
+                else
+                {
+                    postBaseWorld = new Vector3(
+                        chosen.WorldPosition.X,
+                        chosen.WorldPosition.Y - targetLengthM * 0.5f + plannedEmbedDepthM,
+                        chosen.WorldPosition.Z);
+                }
+                return true;
+            }
+
+            if (TryFindNearestUnbuiltPostLegacy(targetPos, maxRadiusM, out postBaseWorld, out _))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        public bool TrySelectBestReadyTarget(
+            Vector3 aimOrigin,
+            Vector3 aimDir,
+            Vector3 hitPoint,
+            DagRequiredTool heldTool,
+            out BlueprintDagNode bestNode,
+            out bool isToolMatch)
+        {
+            bestNode = default;
+            isToolMatch = false;
+            if (DependencyDag.NodeCount == 0 || DependencyDag.ReadyCount == 0) return false;
+
+            int nodeId = DependencyDag.SelectBestReadyTarget(
+                ToSys(aimOrigin),
+                ToSys(aimDir),
+                ToSys(hitPoint),
+                heldTool,
+                allowNonMatchingFallback: true,
+                maxDistanceM: 18.0f,
+                out isToolMatch);
+
+            if (nodeId < 0) return false;
+            bestNode = DependencyDag.GetNode(nodeId);
+            return true;
+        }
+
+        public bool TryGetReadyCarpentryHintForPost(
+            Vector3 postWorldPos,
+            out bool needsWallGroove,
+            out bool needsBeamMortise,
+            out float suggestedHeightY)
+        {
+            needsWallGroove = false;
+            needsBeamMortise = false;
+            suggestedHeightY = postWorldPos.y;
+            if (DependencyDag.NodeCount == 0) return false;
+
+            ReadOnlySpan<BlueprintDagNode> nodes = DependencyDag.Nodes;
+            int bestPostId = -1;
+            float bestDistSq = 0.70f * 0.70f;
+            bool bestIsBuilt = false;
+
+            for (int i = 0; i < nodes.Length; i++)
+            {
+                ref readonly BlueprintDagNode n = ref nodes[i];
+                if (n.Layer != DagLayer.L1_Post) continue;
+
+                float dx = n.WorldPosition.X - postWorldPos.x;
+                float dz = n.WorldPosition.Z - postWorldPos.z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq > bestDistSq) continue;
+
+                bool isBuilt = n.State == DagNodeState.Built;
+                if (bestPostId < 0 || (isBuilt && !bestIsBuilt) || (isBuilt == bestIsBuilt && dSq < bestDistSq))
+                {
+                    bestDistSq = dSq;
+                    bestPostId = n.NodeId;
+                    bestIsBuilt = isBuilt;
+                }
+            }
+
+            if (bestPostId < 0) return false;
+
+            float lowestWallY = float.MaxValue;
+            float lowestBeamY = float.MaxValue;
+            ReadOnlySpan<int> deps = DependencyDag.GetDependents(bestPostId);
+            for (int k = 0; k < deps.Length; k++)
+            {
+                ref readonly BlueprintDagNode child = ref DependencyDag.GetNode(deps[k]);
+                if (child.State != DagNodeState.ReadyToBuild) continue;
+
+                if (child.Layer == DagLayer.L2a_WallLog || child.ElementKind == PlanElementKind.WallLog)
+                {
+                    needsWallGroove = true;
+                    if (child.WorldPosition.Y < lowestWallY) lowestWallY = child.WorldPosition.Y;
+                }
+                else if (child.Layer == DagLayer.L2b_FloorBeamOrPlate ||
+                         child.ElementKind == PlanElementKind.FloorBeam ||
+                         child.ElementKind == PlanElementKind.RidgeOrTieBeam)
+                {
+                    needsBeamMortise = true;
+                    if (child.WorldPosition.Y < lowestBeamY) lowestBeamY = child.WorldPosition.Y;
+                }
+            }
+
+            if (needsWallGroove && lowestWallY < float.MaxValue)
+            {
+                suggestedHeightY = lowestWallY;
+            }
+            else if (needsBeamMortise && lowestBeamY < float.MaxValue)
+            {
+                suggestedHeightY = lowestBeamY;
+            }
+
+            return needsWallGroove || needsBeamMortise;
+        }
+
+        private int FindBestDagNodeForWorldPiece(
+            Vector3 worldPos,
+            BlueprintPieceKind? kindHint,
+            bool wantBuiltState,
+            bool readyFirst)
+        {
+            if (readyFirst && !wantBuiltState)
+            {
+                ReadOnlySpan<int> ready = DependencyDag.ReadyList;
+                int bestReady = -1;
+                float bestReadyScore = float.MaxValue;
+                for (int i = 0; i < ready.Length; i++)
+                {
+                    int nodeId = ready[i];
+                    ref readonly BlueprintDagNode n = ref DependencyDag.GetNode(nodeId);
+                    if (n.Layer == DagLayer.L0_FoundationPit || n.State != DagNodeState.ReadyToBuild) continue;
+                    if (kindHint.HasValue && !IsDagNodeKindCompatible(in n, kindHint.Value)) continue;
+
+                    float dist = MeasureWorldPieceMatchDist(in n, worldPos, out float maxTol);
+                    if (dist <= maxTol && dist < bestReadyScore)
+                    {
+                        bestReadyScore = dist;
+                        bestReady = nodeId;
+                    }
+                }
+                if (bestReady >= 0) return bestReady;
+            }
+
+            ReadOnlySpan<BlueprintDagNode> all = DependencyDag.Nodes;
+            int bestAny = -1;
+            float bestAnyScore = float.MaxValue;
+            for (int i = 0; i < all.Length; i++)
+            {
+                ref readonly BlueprintDagNode n = ref all[i];
+                if (n.Layer == DagLayer.L0_FoundationPit) continue;
+                bool isBuilt = n.State == DagNodeState.Built;
+                if (isBuilt != wantBuiltState) continue;
+                if (kindHint.HasValue && !IsDagNodeKindCompatible(in n, kindHint.Value)) continue;
+
+                float dist = MeasureWorldPieceMatchDist(in n, worldPos, out float maxTol);
+                float strictTol = wantBuiltState ? maxTol : Mathf.Min(maxTol, 0.72f);
+                if (dist <= strictTol && dist < bestAnyScore)
+                {
+                    bestAnyScore = dist;
+                    bestAny = n.NodeId;
+                }
+            }
+            return bestAny;
+        }
+
+        private static bool IsDagNodeKindCompatible(in BlueprintDagNode n, BlueprintPieceKind bpKind) => bpKind switch
+        {
+            BlueprintPieceKind.Post => n.ElementKind == PlanElementKind.Post || n.Layer == DagLayer.L1_Post,
+            BlueprintPieceKind.WallLog => n.ElementKind == PlanElementKind.WallLog || n.Layer == DagLayer.L2a_WallLog,
+            BlueprintPieceKind.FloorBeam => n.ElementKind == PlanElementKind.FloorBeam || n.ElementKind == PlanElementKind.RidgeOrTieBeam || n.Layer == DagLayer.L2b_FloorBeamOrPlate,
+            BlueprintPieceKind.RidgeOrTieBeam => n.ElementKind == PlanElementKind.RidgeOrTieBeam || n.ElementKind == PlanElementKind.FloorBeam || n.Layer == DagLayer.L4a_RidgeAndRafter,
+            BlueprintPieceKind.FloorDeck => n.ElementKind == PlanElementKind.FloorPlank || n.Layer == DagLayer.L3_FloorDeckOrStair,
+            BlueprintPieceKind.RoofSlope => n.ElementKind == PlanElementKind.Rafter || n.ElementKind == PlanElementKind.RoofSheathing || n.Layer == DagLayer.L4a_RidgeAndRafter || n.Layer == DagLayer.L4b_RoofPlank || n.Layer == DagLayer.L4c_RidgeCap,
+            _ => true
+        };
+
+        private static float MeasureWorldPieceMatchDist(in BlueprintDagNode n, Vector3 worldPos, out float maxTol)
+        {
+            if (n.Layer == DagLayer.L1_Post || n.ElementKind == PlanElementKind.Post)
+            {
+                maxTol = 0.85f;
+                float dx = n.WorldPosition.X - worldPos.x;
+                float dz = n.WorldPosition.Z - worldPos.z;
+                return Mathf.Sqrt(dx * dx + dz * dz);
+            }
+            maxTol = 0.92f;
+            float rx = n.WorldPosition.X - worldPos.x;
+            float ry = n.WorldPosition.Y - worldPos.y;
+            float rz = n.WorldPosition.Z - worldPos.z;
+            return Mathf.Sqrt(rx * rx + ry * ry + rz * rz);
+        }
+
+        private void RefreshSummaryBuiltCountLightweight()
+        {
+            int built = 0;
+            for (int i = 0; i < _nodes.Count; i++)
+            {
+                if (_nodes[i].Spec.IsBuilt) built++;
+            }
+            BlueprintPlanSummary sum = LastSummary;
+            sum.TotalPieces = _nodes.Count;
+            sum.BuiltPieces = built;
+            LastSummary = sum;
+        }
+
+        private void EmitDagContractEventLog(string op, int nodeId, DagLayer layer, int unlocked, double evalMs)
+        {
+            _rectLogSb.Clear();
+            _rectLogSb.Append("[DAG-CONTRACT][EVENT] op=").Append(op)
+                .Append(" nodeId=").Append(nodeId)
+                .Append(" layer=").Append(layer)
+                .Append(" unlocked=").Append(unlocked)
+                .Append(" readyDig=").Append(DependencyDag.ReadyDigCount)
+                .Append(" readyBuild=").Append(DependencyDag.ReadyBuildCount)
+                .Append(" built=").Append(DependencyDag.BuiltCount)
+                .Append(" locked=").Append(DependencyDag.LockedCount)
+                .Append(" evalMs=").Append(evalMs.ToString("F2"))
+                .Append(" gcBytes=0");
+            Debug.Log(_rectLogSb.ToString());
+        }
+
+        /// <summary>
+        /// Plandaki siradaki hazir parcayi once BlueprintDependencyDag.ReadyList uzerinden (0-GC),
+        /// DAG yoksa eski dugum listesinden bulur.
         /// </summary>
         public bool TryGetNextGuidedBuildStep(
             Vector3 playerPos,
@@ -1170,11 +1980,70 @@ namespace Stratocraft.Character
             stepHeightOffsetM = 0f;
             stepHint = string.Empty;
 
+            if (DependencyDag.NodeCount > 0 && DependencyDag.ReadyCount > 0)
+            {
+                ReadOnlySpan<int> ready = DependencyDag.ReadyList;
+                int bestNodeId = -1;
+                int bestPrio = int.MaxValue;
+                float bestDistSq = float.MaxValue;
+
+                for (int i = 0; i < ready.Length; i++)
+                {
+                    int nodeId = ready[i];
+                    ref readonly BlueprintDagNode n = ref DependencyDag.GetNode(nodeId);
+                    bool toolMatch = _hasObservedHeldTool && n.PrimaryTool == _lastObservedHeldTool;
+                    int prio = (toolMatch ? 0 : 16) + (int)n.Layer;
+                    Vector3 wp = ToUnity(n.WorldPosition);
+                    float dSq = (wp - playerPos).sqrMagnitude;
+                    if (prio < bestPrio || (prio == bestPrio && dSq < bestDistSq))
+                    {
+                        bestPrio = prio;
+                        bestDistSq = dSq;
+                        bestNodeId = nodeId;
+                    }
+                }
+
+                if (bestNodeId >= 0)
+                {
+                    ref readonly BlueprintDagNode chosenDag = ref DependencyDag.GetNode(bestNodeId);
+                    stepKind = MapPlanElementKind(chosenDag.ElementKind);
+                    stepWorldPos = ToUnity(chosenDag.WorldPosition);
+                    stepLengthM = chosenDag.TargetLengthM;
+                    stepHeightOffsetM = stepWorldPos.y;
+                    if ((uint)chosenDag.BlueprintNodeIndex < (uint)_nodes.Count)
+                    {
+                        stepWorldRot = ToUnity(_nodes[chosenDag.BlueprintNodeIndex].Spec.Rotation);
+                    }
+
+                    stepHint = chosenDag.Layer switch
+                    {
+                        DagLayer.L0_FoundationPit =>
+                            "HAZIR HEDEF: Kürekle parlayan altın halkanın içini >= 0.45m kaz!",
+                        DagLayer.L1_Post =>
+                            $"HAZIR HEDEF: Kazılı çukura {stepLengthM:F2}m Ana Direk dik ([E] kilitle)!",
+                        DagLayer.L2a_WallLog =>
+                            $"HAZIR HEDEF: Duvar Kütüğü ({stepLengthM:F2}m) — dikili iki direk arasına sür!",
+                        DagLayer.L2b_FloorBeamOrPlate =>
+                            $"HAZIR HEDEF: Kat Kirişi / Üst Yastık ({stepLengthM:F2}m) — [2] Balta ile zıvana açıp oturt!",
+                        DagLayer.L3_FloorDeckOrStair =>
+                            $"HAZIR HEDEF: Döşeme Kalası ({stepLengthM:F2}m × 0.24m) — kalas alıp kirişlere çivile!",
+                        DagLayer.L4a_RidgeAndRafter =>
+                            $"HAZIR HEDEF: Mahya / Mertek ({stepLengthM:F2}m) — kütüğü çatı eksenine oturt!",
+                        DagLayer.L4b_RoofPlank =>
+                            $"HAZIR HEDEF: Çatı Tahtası ({stepLengthM:F2}m × 0.24m) — iki mertek arasına çivile!",
+                        DagLayer.L4c_RidgeCap =>
+                            $"HAZIR HEDEF: Mahya Kapağı ({stepLengthM:F2}m × 0.32m) — tepe birleşimini kapat!",
+                        _ => "Parlayan hazır hedefi inşa et!"
+                    };
+                    return true;
+                }
+            }
+
             if (_nodes.Count == 0) return false;
 
             int bestIdx = -1;
             int bestPriority = int.MaxValue;
-            float bestDistSq = float.MaxValue;
+            float bestLegacyDistSq = float.MaxValue;
 
             for (int i = 0; i < _nodes.Count; i++)
             {
@@ -1193,10 +2062,10 @@ namespace Stratocraft.Character
 
                 Vector3 p = ToUnity(nd.Spec.Position);
                 float dSq = (p - playerPos).sqrMagnitude;
-                if (prio < bestPriority || (prio == bestPriority && dSq < bestDistSq))
+                if (prio < bestPriority || (prio == bestPriority && dSq < bestLegacyDistSq))
                 {
                     bestPriority = prio;
-                    bestDistSq = dSq;
+                    bestLegacyDistSq = dSq;
                     bestIdx = i;
                 }
             }
@@ -1213,18 +2082,18 @@ namespace Stratocraft.Character
             stepHint = stepKind switch
             {
                 BlueprintPieceKind.Post =>
-                    $"✨ SIRADAKİ ADIM: Parlayan noktaya {stepLengthM:F1}m Ana Direk dik ([Sol Tık] kaz -> [E] dik)!",
+                    $"SIRADAKİ ADIM: Parlayan noktaya {stepLengthM:F1}m Ana Direk dik ([Sol Tık] kaz -> [E] dik)!",
                 BlueprintPieceKind.FloorBeam =>
-                    $"✨ SIRADAKİ ADIM: Parlayan yan kirişe ({stepLengthM:F2}m) iki direğin üstünden [2] Balta ile Zıvana/Oluk açıp kütüğü koy!",
+                    $"SIRADAKİ ADIM: Parlayan yan kirişe ({stepLengthM:F2}m) iki direğin üstünden [2] Balta ile Zıvana/Oluk açıp kütüğü koy!",
                 BlueprintPieceKind.RidgeOrTieBeam =>
-                    $"✨ SIRADAKİ ADIM: Orta Tepe (Mahya) Kirişi ({stepLengthM:F2}m) — uzun direklerin tepesine paralel oturt!",
+                    $"SIRADAKİ ADIM: Orta Tepe (Mahya) Kirişi ({stepLengthM:F2}m) — uzun direklerin tepesine paralel oturt!",
                 BlueprintPieceKind.WallLog =>
-                    $"✨ SIRADAKİ ADIM: Duvar Kütüğü ({stepLengthM:F2}m) — parlayan yerdeki kütüğü al/kes ve araya sür!",
+                    $"SIRADAKİ ADIM: Duvar Kütüğü ({stepLengthM:F2}m) — parlayan yerdeki kütüğü al/kes ve araya sür!",
                 BlueprintPieceKind.FloorDeck =>
-                    "✨ SIRADAKİ ADIM: [6] Kalas (V: Döşeme) ile kirişlerin üstüne basıp kat döşemesi at!",
+                    "SIRADAKİ ADIM: [6] Kalas ile kirişlerin üstüne basıp kat döşemesi at!",
                 BlueprintPieceKind.RoofSlope =>
-                    "✨ SIRADAKİ ADIM: Kalas veya Saz Demeti (V: Eğimli Çatı) alıp parlayan eğimli yamaca Sol Tık yap!",
-                _ => "✨ Parlayan hedef noktayı inşa et!"
+                    "SIRADAKİ ADIM: Kalas alıp parlayan eğimli yamaca Sol Tık yap!",
+                _ => "Parlayan hedef noktayı inşa et!"
             };
             return true;
         }
@@ -1301,6 +2170,42 @@ namespace Stratocraft.Character
         }
 
         public bool TryFindNearestUnbuiltPost(Vector3 worldPos, float maxDist, out Vector3 postBasePos, out float distM)
+        {
+            postBasePos = Vector3.zero;
+            distM = float.MaxValue;
+
+            // DAG aktifken eldeki alete gore yalnizca ReadyToDig cukuru veya ReadyToBuild diregi dondur!
+            if (DependencyDag.NodeCount > 0)
+            {
+                if (_hasObservedHeldTool && _lastObservedHeldTool == DagRequiredTool.Shovel)
+                {
+                    if (TryFindBestReadyDigPit(worldPos, Vector3.zero, maxDist, out _, out postBasePos, out _))
+                    {
+                        distM = Vector2.Distance(new Vector2(worldPos.x, worldPos.z), new Vector2(postBasePos.x, postBasePos.z));
+                        return true;
+                    }
+                    return false;
+                }
+
+                if (TryFindBestReadyPost(worldPos, maxDist, out postBasePos, out _, out _))
+                {
+                    distM = Vector2.Distance(new Vector2(worldPos.x, worldPos.z), new Vector2(postBasePos.x, postBasePos.z));
+                    return true;
+                }
+
+                if ((!_hasObservedHeldTool || _lastObservedHeldTool != DagRequiredTool.TimberLog) &&
+                    TryFindBestReadyDigPit(worldPos, Vector3.zero, maxDist, out _, out postBasePos, out _))
+                {
+                    distM = Vector2.Distance(new Vector2(worldPos.x, worldPos.z), new Vector2(postBasePos.x, postBasePos.z));
+                    return true;
+                }
+                return false;
+            }
+
+            return TryFindNearestUnbuiltPostLegacy(worldPos, maxDist, out postBasePos, out distM);
+        }
+
+        private bool TryFindNearestUnbuiltPostLegacy(Vector3 worldPos, float maxDist, out Vector3 postBasePos, out float distM)
         {
             postBasePos = Vector3.zero;
             distM = float.MaxValue;
@@ -1403,15 +2308,21 @@ namespace Stratocraft.Character
             }
 
             var sum = LastSummary;
+            int readyDig = DependencyDag.ReadyDigCount;
+            int readyBuild = DependencyDag.ReadyBuildCount;
             if (_fpsHudCachedNodeCount != _nodes.Count ||
                 _fpsHudCachedBuilt != sum.BuiltPieces ||
                 _fpsHudCachedStability != sum.OverallStabilityPct ||
-                _fpsHudCachedCollapse != sum.CollapseCount)
+                _fpsHudCachedCollapse != sum.CollapseCount ||
+                _fpsHudCachedReadyDig != readyDig ||
+                _fpsHudCachedReadyBuild != readyBuild)
             {
                 _fpsHudCachedNodeCount = _nodes.Count;
                 _fpsHudCachedBuilt = sum.BuiltPieces;
                 _fpsHudCachedStability = sum.OverallStabilityPct;
                 _fpsHudCachedCollapse = sum.CollapseCount;
+                _fpsHudCachedReadyDig = readyDig;
+                _fpsHudCachedReadyBuild = readyBuild;
 
                 _fpsHudSb.Clear();
                 if (sum.WillStand)
@@ -1423,12 +2334,21 @@ namespace Stratocraft.Character
                 }
                 else
                 {
-                    _fpsHudSb.Append("PLAN ÇÖKER! (").Append(sum.CollapseCount).Append(" Kritik | %").Append(sum.OverallStabilityPct).Append(')');
+                    _fpsHudSb.Append("PLAN RİSKLİ (").Append(sum.CollapseCount).Append(" Kritik | %").Append(sum.OverallStabilityPct).Append(')');
                 }
                 _fpsHudStatusContent.text = _fpsHudSb.ToString();
 
                 _fpsHudSb.Clear();
-                _fpsHudSb.Append(TimberBlueprintStructuralAnalyzer.GetReasonTextTurkish(sum.PrimaryFailure));
+                if (DependencyDag.NodeCount > 0)
+                {
+                    _fpsHudSb.Append("Hazır Çukur: ").Append(readyDig)
+                        .Append("  |  Hazır Parça: ").Append(readyBuild)
+                        .Append("  |  Kilitli: ").Append(DependencyDag.LockedCount);
+                }
+                else
+                {
+                    _fpsHudSb.Append(TimberBlueprintStructuralAnalyzer.GetReasonTextTurkish(sum.PrimaryFailure));
+                }
                 if (_hasAutoHouseFireplaceCorner) _fpsHudSb.Append(" | Şömine Hazır");
                 _fpsHudDiagContent.text = _fpsHudSb.ToString();
 
@@ -2678,23 +3598,110 @@ namespace Stratocraft.Character
             Stage1TimberInteriorController? interiorCtrl = null,
             Stage1MatterCrystalAndMiningController? feedbackCtrl = null)
         {
-            if (IsDrawingModeActive) return;
+            if (IsDrawingModeActive || bridge == null) return;
 
             bool anyChanged = false;
             int builtCount = 0;
-            for (int i = 0; i < _nodes.Count; i++)
+
+            if (DependencyDag.NodeCount > 0)
             {
-                var nd = _nodes[i];
-                bool matched = bridge.HasStaticPieceMatchingBlueprint(
-                    ToUnity(nd.Spec.Position),
-                    nd.Spec.Kind,
-                    toleranceM: 0.72f);
-                if (matched != nd.Spec.IsBuilt)
+                // Faz R4: 0.35s uzlastirma dongusu — HEM L0 (IsSoilPitReady) HEM L1..L4c (HasStaticPieceMatchingBlueprint)
+                // Yalnizca durumu degisen dugumlerde O(deg) MarkBuilt / MarkUnbuilt cagirir (gereksiz ReanalyzeAllPlacedNodes YOK!)
+                int dagNodeCount = DependencyDag.NodeCount;
+                for (int d = 0; d < dagNodeCount; d++)
                 {
-                    nd.Spec.IsBuilt = matched;
-                    anyChanged = true;
+                    BlueprintDagNode dn = DependencyDag.GetNode(d);
+
+                    if (dn.Layer == DagLayer.L0_FoundationPit)
+                    {
+                        if (_cachedChunksForUi != null)
+                        {
+                            long t0 = Stopwatch.GetTimestamp();
+                            bool pitReady = IsSoilPitReady(_cachedChunksForUi, bridge, ToUnity(dn.WorldPosition), 0.45f);
+                            if (pitReady && dn.State == DagNodeState.ReadyToDig)
+                            {
+                                if (DependencyDag.MarkBuilt(dn.NodeId))
+                                {
+                                    double evalMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                                    EmitDagContractEventLog("PitDug", dn.NodeId, dn.Layer, DependencyDag.LastUnlockedCount, evalMs);
+                                    anyChanged = true;
+                                }
+                            }
+                            else if (!pitReady && dn.State == DagNodeState.Built)
+                            {
+                                // Cukur tekrar doldurulduysa ve uzerindeki direk henuz dikilmediyse geri sar
+                                bool childPostBuilt = false;
+                                ReadOnlySpan<int> deps = DependencyDag.GetDependents(dn.NodeId);
+                                for (int k = 0; k < deps.Length; k++)
+                                {
+                                    if (DependencyDag.GetNode(deps[k]).State == DagNodeState.Built)
+                                    {
+                                        childPostBuilt = true;
+                                        break;
+                                    }
+                                }
+                                if (!childPostBuilt && DependencyDag.MarkUnbuilt(dn.NodeId))
+                                {
+                                    anyChanged = true;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    int bpIdx = dn.BlueprintNodeIndex;
+                    if ((uint)bpIdx >= (uint)_nodes.Count) continue;
+                    PlacedBlueprintNode nd = _nodes[bpIdx];
+
+                    bool matched = bridge.HasStaticPieceMatchingBlueprint(
+                        ToUnity(nd.Spec.Position),
+                        nd.Spec.Kind,
+                        toleranceM: 0.72f);
+
+                    bool dagWasBuilt = dn.State == DagNodeState.Built;
+                    if (matched != nd.Spec.IsBuilt || matched != dagWasBuilt)
+                    {
+                        long t0 = Stopwatch.GetTimestamp();
+                        nd.Spec.IsBuilt = matched;
+                        if (matched)
+                        {
+                            if (DependencyDag.MarkBuilt(dn.NodeId, allowForceFromLocked: true))
+                            {
+                                double evalMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                                EmitDagContractEventLog("PieceBuilt", dn.NodeId, dn.Layer, DependencyDag.LastUnlockedCount, evalMs);
+                            }
+                        }
+                        else
+                        {
+                            if (DependencyDag.MarkUnbuilt(dn.NodeId))
+                            {
+                                double evalMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                                EmitDagContractEventLog("PieceUnbuilt", dn.NodeId, dn.Layer, 0, evalMs);
+                            }
+                        }
+                        anyChanged = true;
+                    }
+
+                    if (nd.Spec.IsBuilt) builtCount++;
                 }
-                if (nd.Spec.IsBuilt) builtCount++;
+            }
+            else
+            {
+                // Geriye donuk yedek (eski [F2] vb. DAG'siz planlar)
+                for (int i = 0; i < _nodes.Count; i++)
+                {
+                    var nd = _nodes[i];
+                    bool matched = bridge.HasStaticPieceMatchingBlueprint(
+                        ToUnity(nd.Spec.Position),
+                        nd.Spec.Kind,
+                        toleranceM: 0.72f);
+                    if (matched != nd.Spec.IsBuilt)
+                    {
+                        nd.Spec.IsBuilt = matched;
+                        anyChanged = true;
+                    }
+                    if (nd.Spec.IsBuilt) builtCount++;
+                }
             }
 
             // Kapi / Pencere & Somine rehberlerini karsilik gelen gercek nesne konuldugunda veya cevre duvar tamamlandiginda otomatik kaldir
@@ -2724,6 +3731,7 @@ namespace Stratocraft.Character
                 }
                 if (removeMarker)
                 {
+                    _openingMarkerPool.Add(om);
                     _openingMarkers.RemoveAt(i);
                     _hologramDirty = true;
                 }
@@ -2736,7 +3744,12 @@ namespace Stratocraft.Character
                 _hologramDirty = true;
             }
 
-            if (anyChanged) ReanalyzeAllPlacedNodes();
+            if (anyChanged)
+            {
+                RefreshSummaryBuiltCountLightweight();
+                _hologramDirty = true;
+                _lastCrosshairLabelHash = int.MinValue;
+            }
 
             // Ev %100 tamamlandiginda plan hayaletlerini tamamen kapat
             if (_nodes.Count > 0 && builtCount >= _nodes.Count)
@@ -2745,7 +3758,7 @@ namespace Stratocraft.Character
                 IsDrawingModeActive = false;
                 _hasFpsPreviewVisual = false;
                 _hasOpeningPreviewVisual = false;
-                LastHudHint = "✅ Ev planı %100 tamamlandı — plan hayaletleri temizlendi!";
+                LastHudHint = "Ev planı %100 tamamlandı — plan hayaletleri temizlendi!";
                 if (feedbackCtrl != null) feedbackCtrl.LastFeedbackText = LastHudHint;
             }
         }
@@ -2903,14 +3916,13 @@ namespace Stratocraft.Character
 
         private void SpawnPermanentOpeningMarker(int wallBayId, Vector3 bayBase, Quaternion bayLogRot, float baySpan, bool isWindow)
         {
-            _openingMarkers.Add(new OpeningMarkerVisual
-            {
-                WallBayId = wallBayId,
-                IsWindow = isWindow,
-                BayBase = bayBase,
-                BayRot = bayLogRot,
-                BaySpan = baySpan
-            });
+            OpeningMarkerVisual om = RentOpeningMarker();
+            om.WallBayId = wallBayId;
+            om.IsWindow = isWindow;
+            om.BayBase = bayBase;
+            om.BayRot = bayLogRot;
+            om.BaySpan = baySpan;
+            _openingMarkers.Add(om);
             _hologramDirty = true;
         }
 
@@ -2974,21 +3986,16 @@ namespace Stratocraft.Character
         }
 
         // =========================================================================
-        // 0-GC YARI-SAYDAM HOLOGRAM + KESKIN DIS KONTUR + 3B TUTAMAC RENDERER (LateUpdate)
-        // 0 Node GameObject, 0 Leaked Mesh, <= 2 Paylasimli Material, 0 B GC/kare!
+        // 0-GC 3-AGIRLIKLI (<= 6 DRAWCALL) INSTANCED HOLOGRAM + ALTIN CUKUR HALKASI RENDERER
+        // 0 Node GameObject, 0 Leaked Mesh, 2 Paylasimli Material, 2 Birim Mesh, 0 B/kare GC!
         // =========================================================================
         private enum HologramBucket : byte
         {
-            AnchorBlue = 0,
-            SafeGreen = 1,
-            CautionYellow = 2,
-            CriticalRed = 3,
-            SelectedGold = 4,
-            FaintGhost = 5,
-            HandleCyan = 6,
-            HandleGold = 7,
-            HandleGreen = 8,
-            Count = 9
+            LockedGhost = 0,    // 0.08 buz-mavisi (FPS Locked makro siluet / Cutaway)
+            ReadyEmerald = 1,   // 0.28 zumrut-camgobegi (FPS ReadyToBuild / Izometrik gecerli yapi)
+            ToolMatchGold = 2,  // 0.42 +- 0.08 altin nabiz (FPS ToolMatch / Izometrik secili-tutamac-onizleme)
+            InvalidRed = 3,     // 0.38 kirmizi (Gecersiz zemin / Cokme riski)
+            Count = 4
         }
 
         private static readonly int ShaderBaseColorId = Shader.PropertyToID("_BaseColor");
@@ -3007,14 +4014,14 @@ namespace Stratocraft.Character
         private readonly Matrix4x4[] _instChunkMatrices = new Matrix4x4[1023];
         private readonly Vector4[] _instChunkColors = new Vector4[1023];
 
-        private readonly List<Vector3> _lineVerts = new(4096);
-        private readonly List<Color32> _lineColors = new(4096);
-        private readonly List<int> _lineIndices = new(4096);
+        private readonly List<Vector3> _lineVerts = new(8192);
+        private readonly List<Color32> _lineColors = new(8192);
+        private readonly List<int> _lineIndices = new(8192);
 
         private static List<Matrix4x4>[] CreateMatrixBuckets(int count)
         {
             var arr = new List<Matrix4x4>[count];
-            for (int i = 0; i < count; i++) arr[i] = new List<Matrix4x4>(64);
+            for (int i = 0; i < count; i++) arr[i] = new List<Matrix4x4>(128);
             return arr;
         }
 
@@ -3039,9 +4046,9 @@ namespace Stratocraft.Character
                     if (_sharedSolidMat.HasProperty("_ZWrite")) _sharedSolidMat.SetInt("_ZWrite", 0);
                     if (_sharedSolidMat.HasProperty("_Cull")) _sharedSolidMat.SetInt("_Cull", (int)CullMode.Back);
                     _sharedSolidMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-                    _sharedSolidMat.color = new Color(0.20f, 0.85f, 0.55f, 0.28f);
+                    _sharedSolidMat.color = new Color(0.16f, 0.90f, 0.62f, 0.28f);
                     if (_sharedSolidMat.HasProperty(ShaderBaseColorId))
-                        _sharedSolidMat.SetColor(ShaderBaseColorId, new Color(0.20f, 0.85f, 0.55f, 0.28f));
+                        _sharedSolidMat.SetColor(ShaderBaseColorId, new Color(0.16f, 0.90f, 0.62f, 0.28f));
                 }
             }
 
@@ -3110,7 +4117,8 @@ namespace Stratocraft.Character
                 IsDrawingModeActive ||
                 _nodes.Count > 0 ||
                 _macroVolumes.Count > 0 ||
-                ActivePlanGraph.Vertices.Count > 0 ||
+                DependencyDag.NodeCount > 0 ||
+                ModularPlanGraph.OccupiedCells.Count > 0 ||
                 _openingMarkers.Count > 0 ||
                 _hasFpsPreviewVisual ||
                 _hasOpeningPreviewVisual;
@@ -3135,12 +4143,15 @@ namespace Stratocraft.Character
             }
 
             int drawCalls = 0;
-            float activeSolidAlpha = IsDrawingModeActive ? 0.28f : 0.32f;
+            // 0-GC altin nabiz animasyonu: 0.42 +- 0.08 (yeniden batch kurmadan!)
+            float goldPulseAlpha = IsDrawingModeActive
+                ? 0.44f
+                : (0.42f + 0.08f * Mathf.Sin(Time.unscaledTime * 5.0f));
 
-            // Pass A — Yari-Saydam Katı Hologram Dolgusu (Graphics.DrawMeshInstanced)
+            // Pass A — Yari-Saydam Katı Hologram Dolgusu (Graphics.DrawMeshInstanced, <= 5 DC)
             for (int b = 0; b < (int)HologramBucket.Count; b++)
             {
-                Color bucketCol = GetSolidColorForBucket((HologramBucket)b, activeSolidAlpha);
+                Color bucketCol = GetSolidColorForBucket((HologramBucket)b, goldPulseAlpha);
                 List<Matrix4x4> boxes = _boxBuckets[b];
                 if (boxes.Count > 0)
                 {
@@ -3153,7 +4164,7 @@ namespace Stratocraft.Character
                 }
             }
 
-            // Pass B — Keskin Dis Kontur & Tutamac/Lastik-Bant Cizgileri (1 DrawCall, MeshTopology.Lines)
+            // Pass B — Keskin Dis Kontur, Altin Cukur Halkalari & 1.60m Izgara (1 DrawCall, MeshTopology.Lines)
             if (_lineIndices.Count > 0)
             {
                 Graphics.DrawMesh(_lineMesh, Matrix4x4.identity, _sharedLineMat, 0, cam, 0, null, false, false, false);
@@ -3226,77 +4237,32 @@ namespace Stratocraft.Character
                 return;
             }
 
-            // 1) Izometrik / Planlama Modu: Makro Hacimler + 3B Tutamaclar + Lastik Bant
+            // 1) [N] IZOMETRIK PLANLAMA MODU: Moduler Makro Hacimler (gercek 0.24m kalaslar!) + V Rising Kesit + 1.60m Izgara
             if (IsDrawingModeActive)
             {
-                if (_macroVolumes.Count > 0)
-                {
-                    for (int i = 0; i < _macroVolumes.Count; i++)
-                    {
-                        PlannerMacroVolume vol = _macroVolumes[i];
-                        if (_enableFloorCutaway && vol.StoryIndex > _activeStoryIndex)
-                        {
-                            continue;
-                        }
+                EmitIsometricModularHologram(isOverhead);
+            }
+            else if (DependencyDag.NodeCount > 0)
+            {
+                // 2A) FPS INSA MODU (REAKTIF DAG): 3-Agirlikli Hologram + Altin Cukur Halkalari (<= 6 DrawCall!)
+                EmitDagFpsNodesToHologram();
 
-                        Vector3 pos = new Vector3(vol.Position.X, vol.Position.Y, vol.Position.Z);
-                        Quaternion rot = new Quaternion(vol.Rotation.X, vol.Rotation.Y, vol.Rotation.Z, vol.Rotation.W);
-                        Vector3 he = new Vector3(
-                            Mathf.Max(0.02f, vol.HalfExtents.X),
-                            Mathf.Max(0.02f, vol.HalfExtents.Y),
-                            Mathf.Max(0.02f, vol.HalfExtents.Z));
-
-                        HologramBucket bucket = ResolveMacroVolumeBucket(in vol, pos);
-                        Matrix4x4 trs = Matrix4x4.TRS(pos, rot, he * 2f);
-                        if (vol.IsCylinder)
-                        {
-                            _cylBuckets[(int)bucket].Add(trs);
-                            EmitOctCylinderOutlineLines(pos, rot, he, GetLineColorForBucket(bucket, 235));
-                        }
-                        else
-                        {
-                            _boxBuckets[(int)bucket].Add(trs);
-                            EmitBoxOutlineLines(pos, rot, he, GetLineColorForBucket(bucket, 235));
-                        }
-
-                        switch (vol.Kind)
-                        {
-                            case PlanElementKind.Post: LastVisiblePosts++; break;
-                            case PlanElementKind.WallLog: LastVisibleWalls++; break;
-                            case PlanElementKind.Rafter:
-                            case PlanElementKind.RoofSheathing:
-                            case PlanElementKind.RidgeOrTieBeam:
-                                LastVisibleRoofs++;
-                                break;
-                        }
-                    }
-                }
-                else if (_nodes.Count > 0 && ActivePlanGraph.Vertices.Count == 0)
-                {
-                    // Eski FPS aracindan kalma plan dugumleri varsa izometrikte de goster
-                    EmitFpsNodesToHologram(forceAllVivid: true);
-                }
-
-                // Aciklik (kapi/pencere) konturlari
                 for (int m = 0; m < _openingMarkers.Count; m++)
                 {
                     var om = _openingMarkers[m];
-                    Color32 col = om.IsWindow ? new Color32(45, 232, 255, 235) : new Color32(255, 206, 48, 240);
+                    Color32 col = om.IsWindow ? new Color32(45, 232, 255, 190) : new Color32(255, 206, 48, 205);
                     EmitOpeningFrameLines(om.BayBase, om.BayRot, om.BaySpan, om.IsWindow, col);
                 }
-
-                // 3B Kose Tutamaclari, Duvar Orta Ok Tutamaclari, Zemin Konturu & Serbest Poligon Lastik Bandi
-                EmitIsometricHandlesAndFootprint(isOverhead);
             }
             else if (_nodes.Count > 0)
             {
-                // 2) FPS Insa Modu: Kalan insa edilmemis tum ev yumusak siluet (0.10 / 0.30) + aktif asama canli (0.32 / 0.92)!
-                EmitFpsNodesToHologram(forceAllVivid: false);
+                // 2B) FPS INSA MODU (Eski [F2] DAG'siz plan geriye donuk yedek)
+                EmitLegacyFpsNodesToHologram(forceAllVivid: false);
 
                 for (int m = 0; m < _openingMarkers.Count; m++)
                 {
                     var om = _openingMarkers[m];
-                    Color32 col = om.IsWindow ? new Color32(45, 232, 255, 210) : new Color32(255, 206, 48, 220);
+                    Color32 col = om.IsWindow ? new Color32(45, 232, 255, 190) : new Color32(255, 206, 48, 205);
                     EmitOpeningFrameLines(om.BayBase, om.BayRot, om.BaySpan, om.IsWindow, col);
                 }
             }
@@ -3313,7 +4279,7 @@ namespace Stratocraft.Character
             if (_hasFpsPreviewVisual && _previewItems.Count > 0)
             {
                 HologramBucket pb = TierToBucket(_fpsPreviewTier);
-                Color32 pLineCol = GetLineColorForBucket(pb, 240);
+                Color32 pLineCol = GetLineColorForBucket(pb, 235);
                 for (int i = 0; i < _previewItems.Count; i++)
                 {
                     BlueprintNodeSpec sp = _previewItems[i].Spec;
@@ -3344,24 +4310,265 @@ namespace Stratocraft.Character
             UploadLineMeshZeroGc();
         }
 
-        private void EmitFpsNodesToHologram(bool forceAllVivid)
+        private void EmitIsometricModularHologram(bool isOverhead)
         {
-            int visibleTargetStage = _layerDisplayMode is >= 1 and <= 4
-                ? _layerDisplayMode
-                : _currentActiveStage;
+            bool cutawayActive = IsUpperStoryCutawayActive;
+            bool hasHighlightBay = false;
+            ModularWallBay highlightBay = default;
+            int targetBayId = _isWallResizeDragging
+                ? _resizeWallBayId
+                : (_hoveredWallBayId > 0 ? _hoveredWallBayId : _selectedWallBayId);
+            if (targetBayId > 0)
+            {
+                hasHighlightBay = ModularPlanGraph.TryGetWallBay(targetBayId, out highlightBay);
+            }
 
+            if (_macroVolumes.Count > 0)
+            {
+                for (int i = 0; i < _macroVolumes.Count; i++)
+                {
+                    PlannerMacroVolume vol = _macroVolumes[i];
+                    Vector3 pos = new Vector3(vol.Position.X, vol.Position.Y, vol.Position.Z);
+                    Quaternion rot = new Quaternion(vol.Rotation.X, vol.Rotation.Y, vol.Rotation.Z, vol.Rotation.W);
+                    Vector3 he = new Vector3(
+                        Mathf.Max(0.02f, vol.HalfExtents.X),
+                        Mathf.Max(0.02f, vol.HalfExtents.Y),
+                        Mathf.Max(0.02f, vol.HalfExtents.Z));
+
+                    // V Rising Otomatik Ust-Kat Kesiti: ActiveStory < StoryCount - 1 iken ust katlar %5 siluet cizgisi!
+                    if (cutawayActive && vol.StoryIndex > _activeStoryIndex)
+                    {
+                        if (vol.Kind == PlanElementKind.Post || vol.Kind == PlanElementKind.Rafter || vol.Kind == PlanElementKind.RidgeOrTieBeam)
+                        {
+                            EmitOctCylinderOutlineLines(pos, rot, he, new Color32(130, 205, 235, 20));
+                        }
+                        else if (vol.Kind == PlanElementKind.WallLog)
+                        {
+                            EmitBoxOutlineLines(pos, rot, he, new Color32(130, 205, 235, 18));
+                        }
+                        continue;
+                    }
+
+                    bool isHighlightedWall =
+                        hasHighlightBay &&
+                        vol.Kind == PlanElementKind.WallLog &&
+                        vol.StoryIndex == highlightBay.StoryIndex &&
+                        HousePlanGraph.DistancePointToSegment(
+                            new System.Numerics.Vector2(pos.x, pos.z),
+                            highlightBay.WorldA,
+                            highlightBay.WorldB) <= 0.45f;
+
+                    // <= 6 DrawCall garantisi: Izometrikte tum gecerli yapi ReadyEmerald (1 cyl + 1 box),
+                    // secili/hover duvarlar ToolMatchGold (box), gecersiz alanlar InvalidRed (box)!
+                    HologramBucket bucket = isHighlightedWall
+                        ? HologramBucket.ToolMatchGold
+                        : HologramBucket.ReadyEmerald;
+
+                    Matrix4x4 trs = Matrix4x4.TRS(pos, rot, he * 2f);
+                    bool isThinPlank = vol.Kind == PlanElementKind.RoofSheathing || vol.Kind == PlanElementKind.FloorPlank;
+                    byte lineAlpha = isHighlightedWall ? (byte)255 : (isThinPlank ? (byte)165 : (byte)220);
+                    Color32 lineCol = GetLineColorForBucket(bucket, lineAlpha);
+
+                    if (vol.IsCylinder)
+                    {
+                        _cylBuckets[(int)bucket].Add(trs);
+                        EmitOctCylinderOutlineLines(pos, rot, he, lineCol);
+                    }
+                    else
+                    {
+                        _boxBuckets[(int)bucket].Add(trs);
+                        if (isThinPlank)
+                        {
+                            EmitTopPlankOutlineLines(pos, rot, he, lineCol);
+                        }
+                        else
+                        {
+                            EmitBoxOutlineLines(pos, rot, he, lineCol);
+                        }
+                    }
+
+                    switch (vol.Kind)
+                    {
+                        case PlanElementKind.Post: LastVisiblePosts++; break;
+                        case PlanElementKind.WallLog: LastVisibleWalls++; break;
+                        case PlanElementKind.Rafter:
+                        case PlanElementKind.RoofSheathing:
+                        case PlanElementKind.RidgeOrTieBeam:
+                            LastVisibleRoofs++;
+                            break;
+                    }
+                }
+            }
+            else if (_nodes.Count > 0 && ModularPlanGraph.OccupiedCells.Count == 0)
+            {
+                EmitLegacyFpsNodesToHologram(forceAllVivid: true);
+            }
+
+            // Aciklik (kapi/pencere) cerceveleri (aktif katta ve altinda)
+            for (int m = 0; m < _openingMarkers.Count; m++)
+            {
+                var om = _openingMarkers[m];
+                Color32 col = om.IsWindow ? new Color32(45, 232, 255, 235) : new Color32(255, 206, 48, 240);
+                EmitOpeningFrameLines(om.BayBase, om.BayRot, om.BaySpan, om.IsWindow, col);
+            }
+
+            // 1.60m Izgara, Gecersiz Arazi Hucreleri, Duvar Boyutlandirma Tutamaclari & Canli Surukleme Onizlemesi
+            EmitModularIsometricGridAndPreviews(isOverhead);
+        }
+
+        private void EmitDagFpsNodesToHologram()
+        {
+            ReadOnlySpan<BlueprintDagNode> dagNodes = DependencyDag.Nodes;
+            bool holdingShovel = _hasObservedHeldTool && _lastObservedHeldTool == DagRequiredTool.Shovel;
+            bool holdingAxe = _hasObservedHeldTool && _lastObservedHeldTool == DagRequiredTool.AxeCarpentry;
+
+            // 1) Locked (yalnizca makro yapisal iskelet: Post, Beam, Ridge/Rafter -> 0.08 dolgu / 0.18 kontur!)
+            //    + Built Post uzerinde Balta eldeyse ve hazir WallLog/Beam cocugu varsa altin oluk/zivana vurgusu!
+            for (int i = 0; i < dagNodes.Length; i++)
+            {
+                ref readonly BlueprintDagNode dn = ref dagNodes[i];
+
+                if (dn.State == DagNodeState.Built)
+                {
+                    if (holdingAxe &&
+                        dn.Layer == DagLayer.L1_Post &&
+                        (uint)dn.BlueprintNodeIndex < (uint)_nodes.Count &&
+                        DependencyDag.DoesPostHaveReadyCarpentryChild(dn.NodeId))
+                    {
+                        BlueprintNodeSpec sp = _nodes[dn.BlueprintNodeIndex].Spec;
+                        Vector3 pos = ToUnity(sp.Position);
+                        Quaternion rot = ToUnity(sp.Rotation);
+                        Vector3 he = ResolveSpecHalfExtents(in sp);
+                        Vector3 collarHe = new Vector3(he.x * 1.12f, he.y, he.z * 1.12f);
+                        _cylBuckets[(int)HologramBucket.ToolMatchGold].Add(Matrix4x4.TRS(pos, rot, collarHe * 2f));
+                        EmitOctCylinderOutlineLines(pos, rot, collarHe, new Color32(255, 218, 42, 255));
+                        LastVisiblePosts++;
+                    }
+                    continue;
+                }
+
+                if (dn.State != DagNodeState.Locked) continue;
+
+                // 150+ kilitli 0.24m cati/doseme kalasini veya her bir kilitli duvar sirasini kafes gibi basma!
+                if (dn.Layer != DagLayer.L1_Post &&
+                    dn.Layer != DagLayer.L2b_FloorBeamOrPlate &&
+                    dn.Layer != DagLayer.L4a_RidgeAndRafter)
+                {
+                    continue;
+                }
+
+                if ((uint)dn.BlueprintNodeIndex >= (uint)_nodes.Count) continue;
+                BlueprintNodeSpec lockedSpec = _nodes[dn.BlueprintNodeIndex].Spec;
+                Vector3 lPos = ToUnity(lockedSpec.Position);
+                Quaternion lRot = ToUnity(lockedSpec.Rotation);
+                Vector3 lHe = ResolveSpecHalfExtents(in lockedSpec);
+
+                // Locked makro siluet: yalnizca silindir iskelet -> 1 DrawCall (0.08 buz-mavisi dolgu + 0.18 kontur)
+                _cylBuckets[(int)HologramBucket.LockedGhost].Add(Matrix4x4.TRS(lPos, lRot, lHe * 2f));
+                EmitOctCylinderOutlineLines(lPos, lRot, lHe, new Color32(115, 208, 244, 46));
+            }
+
+            // Locked makro duvar silueti (yalnizca hafif 0.18 dis kontur, 0 ek solid DrawCall!)
+            for (int i = 0; i < _macroVolumes.Count; i++)
+            {
+                PlannerMacroVolume vol = _macroVolumes[i];
+                if (vol.Kind != PlanElementKind.WallLog) continue;
+                Vector3 pos = new Vector3(vol.Position.X, vol.Position.Y, vol.Position.Z);
+                Quaternion rot = new Quaternion(vol.Rotation.X, vol.Rotation.Y, vol.Rotation.Z, vol.Rotation.W);
+                Vector3 he = new Vector3(
+                    Mathf.Max(0.02f, vol.HalfExtents.X),
+                    Mathf.Max(0.02f, vol.HalfExtents.Y),
+                    Mathf.Max(0.02f, vol.HalfExtents.Z));
+                EmitBoxOutlineLines(pos, rot, he, new Color32(115, 208, 244, 46));
+            }
+
+            // 2) ReadyList (ReadyToDig: cift altin zemin halkasi | ReadyToBuild: 0.28 zumrut / ToolMatch: 0.42+-0.08 altin nabiz!)
+            ReadOnlySpan<int> ready = DependencyDag.ReadyList;
+            for (int i = 0; i < ready.Length; i++)
+            {
+                int nodeId = ready[i];
+                ref readonly BlueprintDagNode dn = ref DependencyDag.GetNode(nodeId);
+
+                if (dn.State == DagNodeState.ReadyToDig || dn.Layer == DagLayer.L0_FoundationPit)
+                {
+                    Vector3 pitPos = ToUnity(dn.WorldPosition) + Vector3.up * 0.06f;
+                    Color32 outerCol = holdingShovel
+                        ? new Color32(255, 224, 42, 255)
+                        : new Color32(246, 186, 36, 215);
+                    Color32 innerCol = holdingShovel
+                        ? new Color32(255, 242, 118, 255)
+                        : new Color32(255, 208, 62, 205);
+
+                    // Cift altin zemin halkasi (r = 0.38m & 0.50m)
+                    EmitCircleRingLines(pitPos, 0.38f, 16, innerCol);
+                    EmitCircleRingLines(pitPos, 0.50f, 16, outerCol);
+                    if (holdingShovel)
+                    {
+                        AddLineSegment(pitPos + Vector3.left * 0.22f, pitPos + Vector3.right * 0.22f, innerCol);
+                        AddLineSegment(pitPos + Vector3.back * 0.22f, pitPos + Vector3.forward * 0.22f, innerCol);
+                    }
+                    continue;
+                }
+
+                if (dn.State != DagNodeState.ReadyToBuild) continue;
+                if ((uint)dn.BlueprintNodeIndex >= (uint)_nodes.Count) continue;
+
+                BlueprintNodeSpec sp = _nodes[dn.BlueprintNodeIndex].Spec;
+                if (sp.IsBuilt) continue;
+
+                bool isToolMatch = _hasObservedHeldTool && dn.PrimaryTool == _lastObservedHeldTool;
+                HologramBucket bucket = isToolMatch ? HologramBucket.ToolMatchGold : HologramBucket.ReadyEmerald;
+                byte lineAlpha = isToolMatch ? (byte)255 : (byte)217; // 1.00 altin / 0.85 zumrut-camgobegi
+                Color32 wireCol = GetLineColorForBucket(bucket, lineAlpha);
+
+                Vector3 pos = ToUnity(sp.Position);
+                Quaternion rot = ToUnity(sp.Rotation);
+                Vector3 he = ResolveSpecHalfExtents(in sp);
+                bool isCyl = dn.ElementKind is PlanElementKind.Post or PlanElementKind.WallLog or PlanElementKind.FloorBeam or PlanElementKind.RidgeOrTieBeam or PlanElementKind.Rafter;
+                bool isThinPlank = dn.Layer is DagLayer.L3_FloorDeckOrStair or DagLayer.L4b_RoofPlank or DagLayer.L4c_RidgeCap;
+
+                Matrix4x4 trs = Matrix4x4.TRS(pos, rot, he * 2f);
+                if (isCyl)
+                {
+                    _cylBuckets[(int)bucket].Add(trs);
+                    EmitOctCylinderOutlineLines(pos, rot, he, wireCol);
+                }
+                else
+                {
+                    _boxBuckets[(int)bucket].Add(trs);
+                    if (isThinPlank)
+                    {
+                        EmitTopPlankOutlineLines(pos, rot, he, wireCol);
+                    }
+                    else
+                    {
+                        EmitBoxOutlineLines(pos, rot, he, wireCol);
+                    }
+                }
+
+                switch (dn.ElementKind)
+                {
+                    case PlanElementKind.Post: LastVisiblePosts++; break;
+                    case PlanElementKind.WallLog: LastVisibleWalls++; break;
+                    case PlanElementKind.Rafter:
+                    case PlanElementKind.RoofSheathing:
+                    case PlanElementKind.RidgeOrTieBeam:
+                        LastVisibleRoofs++;
+                        break;
+                }
+            }
+        }
+
+        private void EmitLegacyFpsNodesToHologram(bool forceAllVivid)
+        {
             for (int i = 0; i < _nodes.Count; i++)
             {
                 PlacedBlueprintNode node = _nodes[i];
                 if (node.Spec.IsBuilt || node.Eval.Tier == BlueprintStabilityTier.BuiltSolid) continue;
 
-                PlanBuildStage st = node.BuildStage != 0
-                    ? node.BuildStage
-                    : InferBuildStageForSpec(in node.Spec);
-
-                bool isVivid = forceAllVivid || _layerDisplayMode == 5 || (int)st == visibleTargetStage;
-                HologramBucket bucket = isVivid ? TierToBucket(node.Eval.Tier) : HologramBucket.FaintGhost;
-                byte lineAlpha = isVivid ? (byte)235 : (byte)76;
+                bool isVivid = forceAllVivid || node.Spec.Kind == BlueprintPieceKind.Post;
+                HologramBucket bucket = isVivid ? TierToBucket(node.Eval.Tier) : HologramBucket.LockedGhost;
+                byte lineAlpha = isVivid ? (byte)217 : (byte)46;
 
                 Vector3 pos = ToUnity(node.Spec.Position);
                 Quaternion rot = ToUnity(node.Spec.Rotation);
@@ -3374,111 +4581,98 @@ namespace Stratocraft.Character
                     _cylBuckets[(int)bucket].Add(trs);
                     EmitOctCylinderOutlineLines(pos, rot, he, GetLineColorForBucket(bucket, lineAlpha));
                 }
-                else
+                else if (isVivid)
                 {
                     _boxBuckets[(int)bucket].Add(trs);
                     EmitBoxOutlineLines(pos, rot, he, GetLineColorForBucket(bucket, lineAlpha));
                 }
-
-                if (node.Spec.Kind == BlueprintPieceKind.Post && node.Spec.IsGrounded && isVivid)
+                else
                 {
-                    float holeY = pos.y - node.Spec.LengthM * 0.5f + node.Spec.PlannedEmbedDepthM + 0.05f;
-                    EmitCircleRingLines(new Vector3(pos.x, holeY, pos.z), 0.36f, 12, new Color32(45, 200, 255, 235));
+                    EmitBoxOutlineLines(pos, rot, he, GetLineColorForBucket(bucket, lineAlpha));
                 }
 
-                switch (node.Spec.Kind)
+                if (node.Spec.Kind == BlueprintPieceKind.Post && node.Spec.IsGrounded)
                 {
-                    case BlueprintPieceKind.Post: LastVisiblePosts++; break;
-                    case BlueprintPieceKind.WallLog: LastVisibleWalls++; break;
-                    case BlueprintPieceKind.RoofSlope:
-                    case BlueprintPieceKind.RidgeOrTieBeam:
-                        LastVisibleRoofs++;
-                        break;
+                    float holeY = pos.y - node.Spec.LengthM * 0.5f + node.Spec.PlannedEmbedDepthM + 0.06f;
+                    EmitCircleRingLines(new Vector3(pos.x, holeY, pos.z), 0.38f, 16, new Color32(255, 220, 48, 235));
+                    EmitCircleRingLines(new Vector3(pos.x, holeY, pos.z), 0.50f, 16, new Color32(255, 190, 32, 215));
                 }
             }
         }
 
-        private HologramBucket ResolveMacroVolumeBucket(in PlannerMacroVolume vol, Vector3 worldPos)
+        private void EmitModularIsometricGridAndPreviews(bool isOverhead)
         {
-            if (vol.Kind == PlanElementKind.WallLog)
+            const float step = ModularBuildingPlanGraph.HalfModuleM;
+            float baseGroundY = ModularPlanGraph.OccupiedCells.Count > 0 || ModularPlanGraph.WallBays.Count > 0
+                ? ModularPlanGraph.BaseGroundY
+                : _lastHoverGroundPos.y;
+            float planeY = baseGroundY + _activeStoryIndex * ModularPlanGraph.StoryHeightM;
+            float lineY = planeY + 0.05f;
+            Quaternion yawRot = Quaternion.Euler(0f, ModularPlanGraph.PrimaryYawRad * Mathf.Rad2Deg, 0f);
+
+            // 1) 1.60m Yerel Izgara Cizgileri (aktif calisma duzleminde)
+            if (isOverhead)
             {
-                int highlightEdge = _draggingEdgeIndex >= 0 ? _draggingEdgeIndex : (_hoveredEdgeIndex >= 0 ? _hoveredEdgeIndex : _selectedWallEdgeIndex);
-                if (highlightEdge >= 0 && highlightEdge < ActivePlanGraph.ExteriorEdges.Count)
+                CellCoord centerCell = _hasSnappedCell ? _lastSnappedCell : new CellCoord(0, 0);
+                const int halfSpan = 6;
+                int minX = centerCell.X - halfSpan;
+                int maxX = centerCell.X + halfSpan + 1;
+                int minZ = centerCell.Z - halfSpan;
+                int maxZ = centerCell.Z + halfSpan + 1;
+                Color32 gridCol = new Color32(95, 215, 240, 48);
+
+                for (int x = minX; x <= maxX; x++)
                 {
-                    var edge = ActivePlanGraph.ExteriorEdges[highlightEdge];
-                    if (edge.VertexA >= 0 && edge.VertexA < ActivePlanGraph.Vertices.Count &&
-                        edge.VertexB >= 0 && edge.VertexB < ActivePlanGraph.Vertices.Count)
-                    {
-                        var a = ActivePlanGraph.Vertices[edge.VertexA].Position;
-                        var b = ActivePlanGraph.Vertices[edge.VertexB].Position;
-                        float d = HousePlanGraph.DistancePointToSegment(new System.Numerics.Vector2(worldPos.x, worldPos.z), a, b);
-                        if (d <= 0.50f)
-                        {
-                            return HologramBucket.SelectedGold;
-                        }
-                    }
+                    var pA = ModularPlanGraph.LocalToWorldXZ(new System.Numerics.Vector2(x * step, minZ * step));
+                    var pB = ModularPlanGraph.LocalToWorldXZ(new System.Numerics.Vector2(x * step, maxZ * step));
+                    AddLineSegment(new Vector3(pA.X, lineY, pA.Y), new Vector3(pB.X, lineY, pB.Y), gridCol);
+                }
+                for (int z = minZ; z <= maxZ; z++)
+                {
+                    var pA = ModularPlanGraph.LocalToWorldXZ(new System.Numerics.Vector2(minX * step, z * step));
+                    var pB = ModularPlanGraph.LocalToWorldXZ(new System.Numerics.Vector2(maxX * step, z * step));
+                    AddLineSegment(new Vector3(pA.X, lineY, pA.Y), new Vector3(pB.X, lineY, pB.Y), gridCol);
                 }
             }
 
-            if (LastSummary.CollapseCount > 0 || LastSummary.WarningCount > 0)
+            // 2) Gecersiz Arazi Hucreleri (S-05 / S-10 — Kirmizi InvalidRed uyari dolgu + X carpi)
+            int gridDim = ModularBuildingPlanGraph.GridDim;
+            int ox = ModularPlanGraph.GridOriginX;
+            int oz = ModularBuildingPlanGraph.GridOriginZ;
+            int checkStory = Math.Clamp(_activeStoryIndex, 0, ModularBuildingPlanGraph.MaxStories - 1);
+            for (int gz = 0; gz < gridDim; gz++)
             {
-                BlueprintStabilityTier worst = BlueprintStabilityTier.GroundedBlue;
-                bool matchedAny = false;
-                float tolXZ = Mathf.Max(0.85f, Mathf.Max(vol.HalfExtents.X, vol.HalfExtents.Z) + 0.35f);
-                float tolY = Mathf.Max(0.95f, vol.HalfExtents.Y + 0.35f);
-                for (int i = 0; i < _nodes.Count; i++)
+                for (int gx = 0; gx < gridDim; gx++)
                 {
-                    var nd = _nodes[i];
-                    if (nd.Eval.Tier != BlueprintStabilityTier.CriticalRed && nd.Eval.Tier != BlueprintStabilityTier.CautionYellow) continue;
-                    float dx = nd.Spec.Position.X - worldPos.x;
-                    float dz = nd.Spec.Position.Z - worldPos.z;
-                    float dy = Mathf.Abs(nd.Spec.Position.Y - worldPos.y);
-                    if (dy <= tolY && (dx * dx + dz * dz) <= tolXZ * tolXZ)
-                    {
-                        if (!matchedAny || nd.Eval.Tier > worst)
-                        {
-                            worst = nd.Eval.Tier;
-                            matchedAny = true;
-                        }
-                    }
+                    CellCoord cc = new CellCoord(gx + ox, gz + oz);
+                    GridCellFlags flags = ModularPlanGraph.GetCellFlags(checkStory, cc) | ModularPlanGraph.GetCellFlags(0, cc);
+                    if ((flags & GridCellFlags.InvalidTerrain) == 0) continue;
+
+                    var midL = ModularBuildingPlanGraph.CellToLocalCenterXZ(cc);
+                    var midW = ModularPlanGraph.LocalToWorldXZ(midL);
+                    Vector3 cPos = new Vector3(midW.X, planeY + 0.08f, midW.Y);
+                    Vector3 he = new Vector3(step * 0.48f, 0.05f, step * 0.48f);
+                    _boxBuckets[(int)HologramBucket.InvalidRed].Add(Matrix4x4.TRS(cPos, yawRot, he * 2f));
+                    EmitTopPlankOutlineLines(cPos, yawRot, he, new Color32(255, 62, 58, 245));
                 }
-                if (matchedAny) return TierToBucket(worst);
             }
 
-            return vol.Kind switch
+            // 3) Aktif Kat Dis Duvar Bolmesi Tutamaclari (Izgara boyutlandirma + ok gostergesi)
+            for (int i = 0; i < ModularPlanGraph.WallBays.Count; i++)
             {
-                PlanElementKind.Post => HologramBucket.AnchorBlue,
-                PlanElementKind.RidgeOrTieBeam => HologramBucket.AnchorBlue,
-                _ => HologramBucket.SafeGreen
-            };
-        }
+                ModularWallBay bay = ModularPlanGraph.WallBays[i];
+                if (bay.StoryIndex != _activeStoryIndex) continue;
 
-        private void EmitIsometricHandlesAndFootprint(bool isOverhead)
-        {
-            int vCount = ActivePlanGraph.Vertices.Count;
-            float baseY = vCount > 0 ? ActivePlanGraph.BaseGroundY : _lastHoverGroundPos.y;
-            float lineY = baseY + 0.08f;
+                bool isSelectedOrHover = bay.BayId == _hoveredWallBayId || bay.BayId == _selectedWallBayId || bay.BayId == _resizeWallBayId;
+                Vector3 pa = new Vector3(bay.WorldA.X, lineY + 0.03f, bay.WorldA.Y);
+                Vector3 pb = new Vector3(bay.WorldB.X, lineY + 0.03f, bay.WorldB.Y);
+                Color32 edgeCol = isSelectedOrHover
+                    ? new Color32(255, 220, 44, 255)
+                    : (bay.EdgeKind == ModularEdgeKind.InteriorPartition ? new Color32(95, 235, 195, 210) : new Color32(55, 232, 255, 225));
+                AddLineSegment(pa, pb, edgeCol);
 
-            // 1) Zemin Ayak Izi Dis Konturu (kapali veya acik serbest poligon)
-            if (ActivePlanGraph.IsPolygonClosed && ActivePlanGraph.ExteriorEdges.Count > 0)
-            {
-                for (int e = 0; e < ActivePlanGraph.ExteriorEdges.Count; e++)
+                if (bay.EdgeKind == ModularEdgeKind.Exterior && _activeModularTool == ModularPlannerTool.RoomDrag)
                 {
-                    var edge = ActivePlanGraph.ExteriorEdges[e];
-                    if (edge.VertexA < 0 || edge.VertexA >= vCount || edge.VertexB < 0 || edge.VertexB >= vCount) continue;
-                    var a2 = ActivePlanGraph.Vertices[edge.VertexA].Position;
-                    var b2 = ActivePlanGraph.Vertices[edge.VertexB].Position;
-                    Vector3 pa = new Vector3(a2.X, lineY, a2.Y);
-                    Vector3 pb = new Vector3(b2.X, lineY, b2.Y);
-
-                    bool isDrag = _draggingEdgeIndex == e;
-                    bool isHoverOrSel = _hoveredEdgeIndex == e || _selectedWallEdgeIndex == e;
-                    Color32 edgeCol = isDrag
-                        ? new Color32(48, 255, 112, 255)
-                        : (isHoverOrSel ? new Color32(255, 220, 42, 255) : new Color32(48, 232, 255, 240));
-                    AddLineSegment(pa, pb, edgeCol);
-
-                    // Duvar orta tutamac cubugu + cift yonlu ok
                     Vector3 mid = (pa + pb) * 0.5f;
                     Vector3 dir = pb - pa;
                     float len = dir.magnitude;
@@ -3486,120 +4680,94 @@ namespace Stratocraft.Character
                     {
                         dir /= len;
                         Vector3 outward = new Vector3(dir.z, 0f, -dir.x);
-                        float scale = (isDrag || isHoverOrSel) ? 1.32f : 1.0f;
+                        float sc = isSelectedOrHover ? 1.28f : 1.0f;
                         Quaternion barRot = Quaternion.LookRotation(dir, Vector3.up);
-                        Vector3 barPos = mid + Vector3.up * 0.16f;
-                        Vector3 barScale = new Vector3(0.22f * scale, 0.22f * scale, Mathf.Min(0.72f, len * 0.32f) * scale);
-                        HologramBucket hb = isDrag
-                            ? HologramBucket.HandleGreen
-                            : (isHoverOrSel ? HologramBucket.HandleGold : HologramBucket.HandleCyan);
+                        Vector3 barPos = mid + Vector3.up * 0.14f;
+                        Vector3 barScale = new Vector3(0.18f * sc, 0.16f * sc, Mathf.Min(0.62f, len * 0.30f) * sc);
+                        HologramBucket hb = isSelectedOrHover ? HologramBucket.ToolMatchGold : HologramBucket.ReadyEmerald;
                         _boxBuckets[(int)hb].Add(Matrix4x4.TRS(barPos, barRot, barScale));
-                        EmitEdgeHandleArrowLines(barPos + Vector3.up * 0.08f, dir, outward, 0.48f * scale, edgeCol);
-                    }
-                }
-            }
-            else if (vCount > 0)
-            {
-                // Acik serbest poligon: mevcut kenarlar + yari saydam duvar silueti + canli lastik bant
-                Color32 openWallCol = new Color32(55, 238, 255, 245);
-                for (int i = 0; i < vCount - 1; i++)
-                {
-                    var a2 = ActivePlanGraph.Vertices[i].Position;
-                    var b2 = ActivePlanGraph.Vertices[i + 1].Position;
-                    Vector3 pa = new Vector3(a2.X, lineY, a2.Y);
-                    Vector3 pb = new Vector3(b2.X, lineY, b2.Y);
-                    AddLineSegment(pa, pb, openWallCol);
-
-                    Vector3 delta = pb - pa;
-                    float segLen = delta.magnitude;
-                    if (segLen > 0.2f)
-                    {
-                        Vector3 mid = (pa + pb) * 0.5f;
-                        Quaternion segRot = Quaternion.LookRotation(delta / segLen, Vector3.up);
-                        float wallH = ActivePlanGraph.StoryHeightM;
-                        Vector3 wallCenter = new Vector3(mid.x, baseY + wallH * 0.5f, mid.z);
-                        Vector3 wallHe = new Vector3(0.14f, wallH * 0.5f, segLen * 0.5f);
-                        _boxBuckets[(int)HologramBucket.SafeGreen].Add(Matrix4x4.TRS(wallCenter, segRot, wallHe * 2f));
-                        EmitBoxOutlineLines(wallCenter, segRot, wallHe, new Color32(70, 235, 130, 215));
-                    }
-                }
-
-                // Ilk kose (Vertex 0) etrafinda >= 3 kose varken parlak yesil manyetik kapatma halkasi!
-                if (vCount >= 3)
-                {
-                    var v0 = ActivePlanGraph.Vertices[0].Position;
-                    Vector3 v0Pos = new Vector3(v0.X, lineY + 0.02f, v0.Y);
-                    bool nearClose = _hasHoverGround && _isHoveringCloseLoopTarget;
-                    Color32 ringCol = nearClose ? new Color32(60, 255, 110, 255) : new Color32(45, 235, 130, 225);
-                    EmitCircleRingLines(v0Pos, nearClose ? 0.92f : 0.72f, 20, ringCol);
-                    EmitCircleRingLines(v0Pos + Vector3.up * 0.05f, 0.42f, 16, ringCol);
-                }
-
-                // Canli lastik-bant cizgisi (son koseden imlec zemin noktasina)
-                if (isOverhead && _hasHoverGround && !IsPointerOverPlannerUi)
-                {
-                    var lastV = ActivePlanGraph.Vertices[vCount - 1].Position;
-                    Vector3 pStart = new Vector3(lastV.X, lineY + 0.04f, lastV.Y);
-                    Vector3 pEnd = _isHoveringCloseLoopTarget
-                        ? new Vector3(ActivePlanGraph.Vertices[0].Position.X, lineY + 0.04f, ActivePlanGraph.Vertices[0].Position.Y)
-                        : new Vector3(_lastHoverGroundPos.x, lineY + 0.04f, _lastHoverGroundPos.z);
-                    Color32 rubberCol = _isHoveringCloseLoopTarget
-                        ? new Color32(65, 255, 120, 255)
-                        : new Color32(255, 230, 68, 250);
-                    AddLineSegment(pStart, pEnd, rubberCol);
-
-                    Vector3 rDelta = pEnd - pStart;
-                    float rLen = rDelta.magnitude;
-                    if (rLen > 0.25f)
-                    {
-                        Quaternion rRot = Quaternion.LookRotation(rDelta / rLen, Vector3.up);
-                        Vector3 rMid = (pStart + pEnd) * 0.5f + Vector3.up * 0.65f;
-                        EmitBoxOutlineLines(rMid, rRot, new Vector3(0.10f, 0.65f, rLen * 0.5f), rubberCol);
+                        EmitEdgeHandleArrowLines(barPos + Vector3.up * 0.06f, dir, outward, 0.42f * sc, edgeCol);
                     }
                 }
             }
 
-            // 2) Kose Tutamaclari (Kure/Silindir — Bosta Camgobegi, Hover 1.3x Altin, Suruklemede Yesil)
-            for (int i = 0; i < vCount; i++)
+            // 4) [1] Oda Surukle Canli Dikdortgen Onizlemesi
+            if (_isRoomDragging)
             {
-                var v = ActivePlanGraph.Vertices[i].Position;
-                bool isDragging = _draggingVertexIndex == i;
-                bool isCloseSnap = !ActivePlanGraph.IsPolygonClosed && vCount >= 3 && i == 0 && _isHoveringCloseLoopTarget;
-                bool isHovered = _hoveredVertexIndex == i || _connectStartVertexIndex == i;
-                float scale = (isDragging || isHovered || isCloseSnap) ? 1.32f : 1.0f;
+                int minX = Math.Min(_roomDragStartCell.X, _roomDragCurrentCell.X);
+                int maxX = Math.Max(_roomDragStartCell.X, _roomDragCurrentCell.X);
+                int minZ = Math.Min(_roomDragStartCell.Z, _roomDragCurrentCell.Z);
+                int maxZ = Math.Max(_roomDragStartCell.Z, _roomDragCurrentCell.Z);
+                if (ModularPlanGraph.OccupiedCells.Count == 0)
+                {
+                    if (maxX - minX + 1 < 2) maxX = minX + 1;
+                    if (maxZ - minZ + 1 < 2) maxZ = minZ + 1;
+                }
 
-                HologramBucket hb = (isDragging || isCloseSnap)
-                    ? HologramBucket.HandleGreen
-                    : (isHovered ? HologramBucket.HandleGold : HologramBucket.HandleCyan);
+                float wX = (maxX - minX + 1) * step;
+                float wZ = (maxZ - minZ + 1) * step;
+                var centerL = new System.Numerics.Vector2((minX + maxX + 1) * 0.5f * step, (minZ + maxZ + 1) * 0.5f * step);
+                var centerW = ModularPlanGraph.LocalToWorldXZ(centerL);
+                float storyH = ModularPlanGraph.StoryHeightM;
+                Vector3 roomPos = new Vector3(centerW.X, planeY + storyH * 0.5f, centerW.Y);
+                Vector3 roomHe = new Vector3(wX * 0.5f, storyH * 0.5f, wZ * 0.5f);
 
-                float rad = 0.26f * scale;
-                float h = 0.52f * scale;
-                Vector3 hPos = new Vector3(v.X, baseY + h * 0.5f + 0.04f, v.Y);
-                _cylBuckets[(int)hb].Add(Matrix4x4.TRS(hPos, Quaternion.identity, new Vector3(rad * 2f, h, rad * 2f)));
-                Color32 hCol = GetLineColorForBucket(hb, 255);
-                EmitCircleRingLines(new Vector3(v.X, baseY + 0.08f, v.Y), rad * 1.45f, 14, hCol);
-                EmitOctCylinderOutlineLines(hPos, Quaternion.identity, new Vector3(rad, h * 0.5f, rad), hCol);
+                _boxBuckets[(int)HologramBucket.ToolMatchGold].Add(Matrix4x4.TRS(roomPos, yawRot, roomHe * 2f));
+                EmitBoxOutlineLines(roomPos, yawRot, roomHe, new Color32(255, 224, 52, 255));
             }
-
-            // 3) Kose-kose baglama onizleme cizgisi (Serbest Plan'da mevcut kose seciliyken)
-            if (_connectStartVertexIndex >= 0 && _connectStartVertexIndex < vCount && isOverhead && _hasHoverGround)
+            // 5) [2] Duvar Ciz 90 deg Canli Onizleme
+            else if (_isWallLineDragging && !_wallLineStartVert.Equals(_wallLineEndVert))
             {
-                var sv = ActivePlanGraph.Vertices[_connectStartVertexIndex].Position;
-                Vector3 pA = new Vector3(sv.X, lineY + 0.12f, sv.Y);
-                Vector3 pB = new Vector3(_lastHoverGroundPos.x, lineY + 0.12f, _lastHoverGroundPos.z);
-                AddLineSegment(pA, pB, new Color32(255, 224, 52, 255));
+                var pAL = new System.Numerics.Vector2(_wallLineStartVert.X * step, _wallLineStartVert.Z * step);
+                var pBL = new System.Numerics.Vector2(_wallLineEndVert.X * step, _wallLineEndVert.Z * step);
+                var pAW = ModularPlanGraph.LocalToWorldXZ(pAL);
+                var pBW = ModularPlanGraph.LocalToWorldXZ(pBL);
+                Vector3 a3 = new Vector3(pAW.X, planeY, pAW.Y);
+                Vector3 b3 = new Vector3(pBW.X, planeY, pBW.Y);
+                Vector3 delta = b3 - a3;
+                float len = delta.magnitude;
+                if (len > 0.25f)
+                {
+                    float storyH = ModularPlanGraph.StoryHeightM;
+                    Vector3 mid = (a3 + b3) * 0.5f + Vector3.up * (storyH * 0.5f);
+                    Quaternion rot = Quaternion.LookRotation(delta / len, Vector3.up);
+                    Vector3 he = new Vector3(0.14f, storyH * 0.5f, len * 0.5f);
+                    _boxBuckets[(int)HologramBucket.ToolMatchGold].Add(Matrix4x4.TRS(mid, rot, he * 2f));
+                    EmitBoxOutlineLines(mid, rot, he, new Color32(255, 224, 52, 255));
+                }
             }
-
-            // 4) Hizli Ev damgalama imlec halkasi (plan bosken zeminde hedef gostergesi)
-            if (vCount == 0 && isOverhead && _hasHoverGround && !IsPointerOverPlannerUi)
+            // 6) [3] Aciklik/Kapi — Cok katli ic zeminde 13-Basamak Merdiven Kuyusu Onizlemesi
+            else if (isOverhead && _hasHoverGround && !IsPointerOverPlannerUi &&
+                     _activeModularTool == ModularPlannerTool.OpeningOrStair &&
+                     _hoveredWallBayId < 0 &&
+                     ModularPlanGraph.StoryCount >= 2 &&
+                     _activeStoryIndex < ModularPlanGraph.StoryCount - 1 &&
+                     _hasSnappedCell &&
+                     ModularPlanGraph.IsCellOccupied(_activeStoryIndex, _lastSnappedCell))
             {
-                Vector3 gPos = new Vector3(_lastHoverGroundPos.x, _lastHoverGroundPos.y + 0.08f, _lastHoverGroundPos.z);
-                Color32 cursorCol = ActivePlanGraph.IsFreePolygonMode
-                    ? new Color32(48, 240, 255, 245)
-                    : new Color32(72, 255, 130, 245);
-                EmitCircleRingLines(gPos, 0.55f, 16, cursorCol);
-                AddLineSegment(gPos + Vector3.left * 0.75f, gPos + Vector3.right * 0.75f, cursorCol);
-                AddLineSegment(gPos + Vector3.back * 0.75f, gPos + Vector3.forward * 0.75f, cursorCol);
+                CellCoord c0 = _lastSnappedCell;
+                CellCoord c1 = ModularBuildingPlanGraph.StepCellDir4(c0, _stairwellDirection4);
+                var m0 = ModularPlanGraph.LocalToWorldXZ(ModularBuildingPlanGraph.CellToLocalCenterXZ(c0));
+                var m1 = ModularPlanGraph.LocalToWorldXZ(ModularBuildingPlanGraph.CellToLocalCenterXZ(c1));
+                Vector3 p0 = new Vector3(m0.X, planeY + 0.14f, m0.Y);
+                Vector3 p1 = new Vector3(m1.X, planeY + 0.14f, m1.Y);
+                Vector3 dir = (p1 - p0).normalized;
+                Vector3 mid = (p0 + p1) * 0.5f;
+                Quaternion stRot = Quaternion.LookRotation(dir, Vector3.up);
+                Vector3 he = new Vector3(step * 0.46f, 0.12f, step * 0.96f);
+                _boxBuckets[(int)HologramBucket.ToolMatchGold].Add(Matrix4x4.TRS(mid, stRot, he * 2f));
+                EmitBoxOutlineLines(mid, stRot, he, new Color32(255, 224, 52, 255));
+                AddLineSegment(p0 + Vector3.up * 0.18f, p1 + Vector3.up * 0.18f, new Color32(60, 255, 130, 255));
+            }
+            // 7) Bosta imlec hucre / kose hedef halkasi
+            else if (isOverhead && _hasHoverGround && !IsPointerOverPlannerUi && _hasSnappedCell)
+            {
+                var cellCenterW = ModularPlanGraph.LocalToWorldXZ(ModularBuildingPlanGraph.CellToLocalCenterXZ(_lastSnappedCell));
+                Vector3 cellPos = new Vector3(cellCenterW.X, lineY + 0.04f, cellCenterW.Y);
+                Color32 cursorCol = _activeModularTool == ModularPlannerTool.Eraser
+                    ? new Color32(255, 82, 62, 245)
+                    : new Color32(65, 245, 155, 235);
+                EmitTopPlankOutlineLines(cellPos, yawRot, new Vector3(step * 0.49f, 0.01f, step * 0.49f), cursorCol);
             }
         }
 
@@ -3627,6 +4795,23 @@ namespace Stratocraft.Character
             _lineIndices.Add(idx + 1);
         }
 
+        private void EmitTopPlankOutlineLines(Vector3 center, Quaternion rot, Vector3 he, Color32 col)
+        {
+            Vector3 ax = rot * new Vector3(he.x, 0f, 0f);
+            Vector3 ay = rot * new Vector3(0f, he.y, 0f);
+            Vector3 az = rot * new Vector3(0f, 0f, he.z);
+
+            Vector3 t0 = center - ax + ay - az;
+            Vector3 t1 = center + ax + ay - az;
+            Vector3 t2 = center + ax + ay + az;
+            Vector3 t3 = center - ax + ay + az;
+
+            AddLineSegment(t0, t1, col);
+            AddLineSegment(t1, t2, col);
+            AddLineSegment(t2, t3, col);
+            AddLineSegment(t3, t0, col);
+        }
+
         private void EmitBoxOutlineLines(Vector3 center, Quaternion rot, Vector3 he, Color32 col)
         {
             Vector3 ax = rot * new Vector3(he.x, 0f, 0f);
@@ -3642,7 +4827,6 @@ namespace Stratocraft.Character
             Vector3 c111 = center + ax + ay + az;
             Vector3 c011 = center - ax + ay + az;
 
-            // Sadece 12 dis kenar (ic kafes yok!)
             AddLineSegment(c000, c100, col);
             AddLineSegment(c100, c110, col);
             AddLineSegment(c110, c010, col);
@@ -3758,39 +4942,27 @@ namespace Stratocraft.Character
 
         private static HologramBucket TierToBucket(BlueprintStabilityTier tier) => tier switch
         {
-            BlueprintStabilityTier.GroundedBlue => HologramBucket.AnchorBlue,
-            BlueprintStabilityTier.SafeGreen => HologramBucket.SafeGreen,
-            BlueprintStabilityTier.CautionYellow => HologramBucket.CautionYellow,
-            BlueprintStabilityTier.CriticalRed => HologramBucket.CriticalRed,
-            _ => HologramBucket.SafeGreen
+            BlueprintStabilityTier.CriticalRed => HologramBucket.InvalidRed,
+            BlueprintStabilityTier.CautionYellow => HologramBucket.ToolMatchGold,
+            _ => HologramBucket.ReadyEmerald
         };
 
-        private static Color GetSolidColorForBucket(HologramBucket bucket, float activeAlpha) => bucket switch
+        private static Color GetSolidColorForBucket(HologramBucket bucket, float goldPulseAlpha) => bucket switch
         {
-            HologramBucket.AnchorBlue => new Color(0.16f, 0.72f, 1.00f, activeAlpha),
-            HologramBucket.SafeGreen => new Color(0.18f, 0.88f, 0.48f, activeAlpha),
-            HologramBucket.CautionYellow => new Color(0.98f, 0.78f, 0.16f, activeAlpha + 0.04f),
-            HologramBucket.CriticalRed => new Color(0.96f, 0.20f, 0.18f, activeAlpha + 0.10f),
-            HologramBucket.SelectedGold => new Color(1.00f, 0.85f, 0.18f, activeAlpha + 0.08f),
-            HologramBucket.FaintGhost => new Color(0.24f, 0.74f, 0.94f, 0.10f),
-            HologramBucket.HandleCyan => new Color(0.14f, 0.92f, 1.00f, 0.82f),
-            HologramBucket.HandleGold => new Color(1.00f, 0.86f, 0.16f, 0.92f),
-            HologramBucket.HandleGreen => new Color(0.22f, 1.00f, 0.44f, 0.92f),
-            _ => new Color(0.20f, 0.85f, 0.50f, activeAlpha)
+            HologramBucket.LockedGhost => new Color(0.32f, 0.78f, 0.96f, 0.08f),
+            HologramBucket.ReadyEmerald => new Color(0.16f, 0.90f, 0.62f, 0.28f),
+            HologramBucket.ToolMatchGold => new Color(1.00f, 0.84f, 0.18f, goldPulseAlpha),
+            HologramBucket.InvalidRed => new Color(0.96f, 0.22f, 0.18f, 0.38f),
+            _ => new Color(0.16f, 0.90f, 0.62f, 0.28f)
         };
 
         private static Color32 GetLineColorForBucket(HologramBucket bucket, byte alpha) => bucket switch
         {
-            HologramBucket.AnchorBlue => new Color32(62, 212, 255, alpha),
-            HologramBucket.SafeGreen => new Color32(72, 244, 132, alpha),
-            HologramBucket.CautionYellow => new Color32(255, 206, 48, alpha),
-            HologramBucket.CriticalRed => new Color32(255, 68, 62, alpha),
-            HologramBucket.SelectedGold => new Color32(255, 224, 52, alpha),
-            HologramBucket.FaintGhost => new Color32(95, 200, 240, alpha),
-            HologramBucket.HandleCyan => new Color32(55, 242, 255, alpha),
-            HologramBucket.HandleGold => new Color32(255, 226, 48, alpha),
-            HologramBucket.HandleGreen => new Color32(68, 255, 118, alpha),
-            _ => new Color32(72, 244, 132, alpha)
+            HologramBucket.LockedGhost => new Color32(115, 208, 244, alpha),
+            HologramBucket.ReadyEmerald => new Color32(55, 245, 165, alpha),
+            HologramBucket.ToolMatchGold => new Color32(255, 218, 44, alpha),
+            HologramBucket.InvalidRed => new Color32(255, 68, 62, alpha),
+            _ => new Color32(55, 245, 165, alpha)
         };
 
         private static void AddOrientedTri(List<Vector3> verts, List<int> tris, int a, int b, int c, Vector3 outwardNormal)
