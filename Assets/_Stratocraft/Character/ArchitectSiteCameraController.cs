@@ -24,6 +24,11 @@ namespace Stratocraft.Character
         private Vector3 _smoothedCamPos;
         private Quaternion _smoothedCamRot = Quaternion.identity;
         private bool _hasSmoothedPose;
+        private Vector3 _rmbDownMousePos;
+        private bool _rmbDraggingOrbit;
+
+        public bool IsRightMouseOrbitDragging => _rmbDraggingOrbit;
+        public bool LastRightMouseUpWasOrbitDrag { get; private set; }
 
         public void Enter(Vector3 playerWorldPos, float playerYawDeg)
         {
@@ -36,9 +41,12 @@ namespace Stratocraft.Character
             PitchDeg = 54f;
             DistanceM = 15f;
             _hasSmoothedPose = false;
+            _rmbDraggingOrbit = false;
+            LastRightMouseUpWasOrbitDrag = false;
 
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
+            Debug.Log($"[PLANNER-CONTRACT][CAM] Enter expected=(Active=True,Overhead=True,Cursor=None) actual=(Active={IsActive},Overhead={IsOverheadActive},Cursor={Cursor.lockState})");
         }
 
         public void Exit()
@@ -46,8 +54,11 @@ namespace Stratocraft.Character
             IsActive = false;
             IsFpsPreviewMode = false;
             _hasSmoothedPose = false;
+            _rmbDraggingOrbit = false;
+            LastRightMouseUpWasOrbitDrag = false;
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
+            Debug.Log($"[PLANNER-CONTRACT][CAM] Exit expected=(Active=False,Overhead=False,Cursor=Locked) actual=(Active={IsActive},Overhead={IsOverheadActive},Cursor={Cursor.lockState})");
         }
 
         public void ToggleFpsPreview()
@@ -55,6 +66,8 @@ namespace Stratocraft.Character
             if (!IsActive) return;
             IsFpsPreviewMode = !IsFpsPreviewMode;
             _hasSmoothedPose = false;
+            _rmbDraggingOrbit = false;
+            LastRightMouseUpWasOrbitDrag = false;
             if (IsFpsPreviewMode)
             {
                 Cursor.lockState = CursorLockMode.Locked;
@@ -65,6 +78,8 @@ namespace Stratocraft.Character
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
             }
+            string expCursor = IsFpsPreviewMode ? "Locked" : "None";
+            Debug.Log($"[PLANNER-CONTRACT][CAM] ToggleFpsPreview expected=(Fps={IsFpsPreviewMode},Overhead={!IsFpsPreviewMode},Cursor={expCursor}) actual=(Fps={IsFpsPreviewMode},Overhead={IsOverheadActive},Cursor={Cursor.lockState})");
         }
 
         public void FocusOnWorldPoint(Vector3 worldPos)
@@ -74,6 +89,7 @@ namespace Stratocraft.Character
 
         public void StepInput(Vector3 playerWorldPos, bool isCreativeMode, float dt, bool pointerOverUi)
         {
+            LastRightMouseUpWasOrbitDrag = false;
             if (!IsActive) return;
 
             if (Input.GetKeyDown(KeyCode.F5))
@@ -90,11 +106,31 @@ namespace Stratocraft.Character
                 Cursor.visible = true;
             }
 
-            // Sağ tık basılı sürükleme: yörünge kamera döndürme
+            // Sag tik basili surukleme (>=5px): yorunge kamera dondurme; hizli tik ise serbest poligonda geri alma icin serbest kalir
+            if (Input.GetMouseButtonDown(1))
+            {
+                _rmbDownMousePos = Input.mousePosition;
+                _rmbDraggingOrbit = false;
+            }
             if (Input.GetMouseButton(1))
             {
-                YawDeg = (YawDeg + Input.GetAxis("Mouse X") * 3.6f) % 360f;
-                PitchDeg = Mathf.Clamp(PitchDeg - Input.GetAxis("Mouse Y") * 3.0f, 32f, 84f);
+                if (!pointerOverUi || _rmbDraggingOrbit)
+                {
+                    if (!_rmbDraggingOrbit && (Input.mousePosition - _rmbDownMousePos).sqrMagnitude >= 25f)
+                    {
+                        _rmbDraggingOrbit = true;
+                    }
+                    if (_rmbDraggingOrbit)
+                    {
+                        YawDeg = (YawDeg + Input.GetAxis("Mouse X") * 3.6f) % 360f;
+                        PitchDeg = Mathf.Clamp(PitchDeg - Input.GetAxis("Mouse Y") * 3.0f, 32f, 84f);
+                    }
+                }
+            }
+            if (Input.GetMouseButtonUp(1))
+            {
+                LastRightMouseUpWasOrbitDrag = _rmbDraggingOrbit;
+                _rmbDraggingOrbit = false;
             }
 
             // Tekerlek: yakınlaştırma / uzaklaştırma

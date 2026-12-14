@@ -2,6 +2,8 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Text;
 using Stratocraft.Core.Construction;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Modding;
@@ -9,6 +11,8 @@ using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
 using UnityEngine;
+using UnityEngine.Rendering;
+using Debug = UnityEngine.Debug;
 using SysVec3 = System.Numerics.Vector3;
 using SysQuat = System.Numerics.Quaternion;
 
@@ -51,8 +55,6 @@ namespace Stratocraft.Character
             public PlanBuildStage BuildStage;
             public int StoryIndex;
             public bool IsPerimeterKeyAnchor;
-            public GameObject? RootGo;
-            public Material? InstanceMat;
         }
 
         private sealed class OpeningMarkerVisual
@@ -62,8 +64,6 @@ namespace Stratocraft.Character
             public Vector3 BayBase;
             public Quaternion BayRot;
             public float BaySpan;
-            public GameObject? RootGo;
-            public Material? Mat;
         }
 
         private sealed class BlueprintUndoSnapshot
@@ -87,7 +87,18 @@ namespace Stratocraft.Character
         private readonly List<OpeningMarkerVisual> _openingMarkers = new(16);
         private readonly List<BlueprintUndoSnapshot> _undoStack = new(24);
         private readonly List<PreviewNodeItem> _previewItems = new(64);
-        private readonly List<FacetedVoxelTriangle> _meshScratch = new(512);
+        private BlueprintNodeSpec[] _analyzeSpecsBuf = new BlueprintNodeSpec[256];
+        private BlueprintNodeEvaluation[] _analyzeEvalsBuf = new BlueprintNodeEvaluation[256];
+        private readonly StringBuilder _fpsHudSb = new(256);
+        private readonly GUIContent _fpsHudStatusContent = new();
+        private readonly GUIContent _fpsHudDiagContent = new();
+        private readonly GUIContent _fpsHudCountsContent = new();
+        private static readonly GUIContent _fpsHudLegendContent = new("Kök | Güvenli | Sınırda | Çöker | [N] Plan Modu");
+        private static readonly GUIContent _fpsHudClearContent = new("Planı Temizle");
+        private int _fpsHudCachedNodeCount = -1;
+        private int _fpsHudCachedBuilt = -1;
+        private int _fpsHudCachedStability = -1;
+        private int _fpsHudCachedCollapse = -1;
 
         private uint _nextNodeId = 1;
         private int _nextWallBayId = 1;
@@ -99,7 +110,6 @@ namespace Stratocraft.Character
         private bool _autoHouseIncludeFireplace = true; // [J]: AutoHouseShell icinde somine/baca kosesi isareti
         private bool _hasAutoHouseFireplaceCorner;
         private Vector3 _autoHouseFireplacePos;
-        private GameObject? _autoHouseHearthGuideGo;
         private readonly List<(Vector3 basePos, Quaternion rot, float span)> _pendingAutoWindows = new(4);
         private int _pendingAutoDoorBayId;
         private Vector3 _pendingAutoDoorBase;
@@ -131,8 +141,14 @@ namespace Stratocraft.Character
         private int _lastSyncedRealPieceCount = -1;
         private float _nextSyncTime;
 
-        private GameObject? _previewGo;
-        private Material? _previewMat;
+        // 0-GC Hayalet Onizleme & Hologram Durumu (0 GameObject, 0 Leaked Mesh!)
+        private bool _hasFpsPreviewVisual;
+        private BlueprintStabilityTier _fpsPreviewTier = BlueprintStabilityTier.SafeGreen;
+        private bool _hasOpeningPreviewVisual;
+        private Vector3 _openingPreviewBase;
+        private Quaternion _openingPreviewRot = Quaternion.identity;
+        private float _openingPreviewSpan;
+        private bool _openingPreviewIsWindow;
 
         public bool IsDrawingModeActive { get; private set; }
         public bool ConsumedClickThisFrame { get; private set; }
@@ -149,6 +165,15 @@ namespace Stratocraft.Character
         public bool HasAutoHouseFireplaceCorner => _hasAutoHouseFireplaceCorner;
         public Vector3 AutoHouseFireplacePos => _autoHouseFireplacePos;
         public bool SuppressDirectKeyVTap { get; set; } = true;
+        public double LastAnalyzeMs { get; private set; }
+        public double LastRebuildMs { get; private set; }
+        public int LastDrawCallCount { get; private set; }
+        public int LastVisiblePosts { get; private set; }
+        public int LastVisibleWalls { get; private set; }
+        public int LastVisibleRoofs { get; private set; }
+        public int PlannerNodeGoCount => 0;
+        public int LeakedMeshCount => 0;
+        public int PlannerMaterialCount => (_sharedSolidMat != null ? 1 : 0) + (_sharedLineMat != null ? 1 : 0);
 
         public void OpenDrawingWithTool(BlueprintDrawTool tool, int storyIdx = -1, bool windowCut = false, Stage1MatterCrystalAndMiningController? miningCtrl = null)
         {
@@ -163,18 +188,70 @@ namespace Stratocraft.Character
                 _activeStoryIndex = storyIdx;
             }
             _hasAnchor = false;
+            _hologramDirty = true;
+            _uiRectsDirty = true;
             if (miningCtrl != null)
             {
-                string label = tool == BlueprintDrawTool.DoorOrWindowCut ? (windowCut ? "🪟 Pencere Boşluğu" : "🚪 Kapı Boşluğu") : GetToolLabel(tool);
-                miningCtrl.LastFeedbackText = $"📐 Plan Modu: {label} ({_activeStoryIndex + 1}. Kat) | [Sol Tık] Çiz | [V] Çark/Araç | [Q/ESC] Çık";
+                string label = tool == BlueprintDrawTool.DoorOrWindowCut ? (windowCut ? "Pencere Boşluğu" : "Kapı Boşluğu") : GetToolLabel(tool);
+                miningCtrl.LastFeedbackText = $"Plan Modu: {label} ({_activeStoryIndex + 1}. Kat)";
             }
         }
 
-        public void ExitDrawingMode()
+        public void ExitDrawingMode(ArchitectSiteCameraController? architectCam = null)
         {
+            FlushPendingDeferredFullRebuild();
             IsDrawingModeActive = false;
             _hasAnchor = false;
-            if (_previewGo != null) _previewGo.SetActive(false);
+            _hasFpsPreviewVisual = false;
+            _hasOpeningPreviewVisual = false;
+            _draggingVertexIndex = -1;
+            _draggingEdgeIndex = -1;
+            _hoveredVertexIndex = -1;
+            _hoveredEdgeIndex = -1;
+            _connectStartVertexIndex = -1;
+            if (architectCam != null && architectCam.IsActive)
+            {
+                architectCam.Exit();
+            }
+            _hologramDirty = true;
+            _uiRectsDirty = true;
+        }
+
+        public void ToggleIsometricPlannerMode(
+            Transform playerTr,
+            UnityEngine.Camera? cam,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            ArchitectSiteCameraController architectCam)
+        {
+            bool entering = !IsDrawingModeActive;
+            _hasAnchor = false;
+            _hasFpsPreviewVisual = false;
+            _hasOpeningPreviewVisual = false;
+
+            if (entering)
+            {
+                IsDrawingModeActive = true;
+                float startYaw = cam != null ? cam.transform.eulerAngles.y : playerTr.eulerAngles.y;
+                architectCam.Enter(playerTr.position, startYaw);
+                OnEnterIsometricArchitectMode();
+                miningCtrl.LastFeedbackText = ActivePlanGraph.IsFreePolygonMode
+                    ? "Mimar Planlayıcı [1] Serbest Plan: Zemine tıklayarak köşe koy, ilk köşeye tıklayıp kapat!"
+                    : "Mimar Planlayıcı [2] Hızlı Ev: Zemine tıklayıp evi yerleştir, köşe/duvar sürükle!";
+                Debug.Log($"[PLANNER-CONTRACT][TOGGLE] Enter expected=(Drawing=True,Overhead=True,Cutaway=False,Cursor=None) actual=(Drawing={IsDrawingModeActive},Overhead={architectCam.IsOverheadActive},Cutaway={_enableFloorCutaway},Cursor={Cursor.lockState},FreePoly={ActivePlanGraph.IsFreePolygonMode})");
+                if (!IsDrawingModeActive || !architectCam.IsOverheadActive || Cursor.lockState != CursorLockMode.None)
+                {
+                    Debug.LogError("[PLANNER-CONTRACT][FAIL] EnterIsometric invariant violated!");
+                }
+            }
+            else
+            {
+                ExitDrawingMode(architectCam);
+                ApplyLayeredNodeVisibility();
+                miningCtrl.LastFeedbackText = _nodes.Count > 0
+                    ? $"Ev planı hazır ({_nodes.Count} parça — {(LastSummary.WillStand ? $"SAĞLAM %{LastSummary.OverallStabilityPct}" : "KRİTİK RİSK")})!"
+                    : "Mimar planlayıcı kapatıldı.";
+                Debug.Log($"[PLANNER-CONTRACT][TOGGLE] Exit expected=(Drawing=False,Overhead=False,Cursor=Locked) actual=(Drawing={IsDrawingModeActive},Overhead={architectCam.IsOverheadActive},Cursor={Cursor.lockState},Nodes={_nodes.Count})");
+            }
         }
 
         public void SetStoryIndex(int storyIdx, Stage1MatterCrystalAndMiningController? miningCtrl = null)
@@ -239,48 +316,31 @@ namespace Stratocraft.Character
         public void Dispose()
         {
             ClearAllNodes();
-            if (_previewGo != null)
-            {
-                UnityEngine.Object.Destroy(_previewGo);
-                _previewGo = null;
-            }
-            if (_previewMat != null)
-            {
-                UnityEngine.Object.Destroy(_previewMat);
-                _previewMat = null;
-            }
+            DisposeHologramResources();
             IsDrawingModeActive = false;
             _hasAnchor = false;
+            _hasFpsPreviewVisual = false;
+            _hasOpeningPreviewVisual = false;
         }
 
         public void ClearAllNodes(bool keepUndoHistory = false)
         {
-            for (int i = 0; i < _nodes.Count; i++)
-            {
-                if (_nodes[i].RootGo != null) UnityEngine.Object.Destroy(_nodes[i].RootGo);
-                if (_nodes[i].InstanceMat != null) UnityEngine.Object.Destroy(_nodes[i].InstanceMat);
-            }
             _nodes.Clear();
-            for (int i = 0; i < _openingMarkers.Count; i++)
-            {
-                if (_openingMarkers[i].RootGo != null) UnityEngine.Object.Destroy(_openingMarkers[i].RootGo);
-                if (_openingMarkers[i].Mat != null) UnityEngine.Object.Destroy(_openingMarkers[i].Mat);
-            }
             _openingMarkers.Clear();
             LastSummary = default;
             _hasAnchor = false;
             _hasRefAxis = false;
             _hasAutoHouseFireplaceCorner = false;
             _hasPendingAutoDoor = false;
+            _hasFpsPreviewVisual = false;
+            _hasOpeningPreviewVisual = false;
             _pendingAutoWindows.Clear();
-            if (_autoHouseHearthGuideGo != null)
-            {
-                UnityEngine.Object.Destroy(_autoHouseHearthGuideGo);
-                _autoHouseHearthGuideGo = null;
-            }
             _activeStoryIndex = 0;
             _lastSyncedRealPieceCount = -1;
             ResetParametricArchitectState();
+            _hologramDirty = true;
+            _uiRectsDirty = true;
+            _handleRectsDirty = true;
             if (!keepUndoHistory) _undoStack.Clear();
         }
 
@@ -322,7 +382,6 @@ namespace Stratocraft.Character
             {
                 var item = snap.Nodes[i];
                 var node = new PlacedBlueprintNode { Spec = item.Spec, WallBayId = item.WallBayId };
-                BuildPlacedNodeVisual(node);
                 _nodes.Add(node);
             }
             for (int i = 0; i < snap.Openings.Count; i++)
@@ -331,6 +390,7 @@ namespace Stratocraft.Character
                 SpawnPermanentOpeningMarker(o.WallBayId, o.BayBase, o.BayRot, o.BaySpan, o.IsWindow);
             }
             ReanalyzeAllPlacedNodes();
+            _hologramDirty = true;
             feedback = $"↩️ Son plan adımı GERİ ALINDI! ({_nodes.Count} parça — {(LastSummary.WillStand ? $"✅ AYAKTA KALIR %{LastSummary.OverallStabilityPct}" : "🔴 ÇÖKME RİSKLİ")})";
             return true;
         }
@@ -344,35 +404,33 @@ namespace Stratocraft.Character
             Stage1HolsterAndBackpackController holsterCtrl,
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
             Stage1TimberInteriorController? interiorCtrl = null,
-            ArchitectSiteCameraController? architectCam = null)
+            ArchitectSiteCameraController? architectCam = null,
+            bool toggleHandledExternally = false)
         {
             ConsumedClickThisFrame = false;
             ConsumedKeyQThisFrame = false;
             ConsumedKeyKThisFrame = false;
             LastHudHint = string.Empty;
 
-            // 1) [N]: 3B Ev Plani Cizim Modunu Ac / Kapat
-            if (!menuOpen && !miningCtrl.IsCrystalActive && Input.GetKeyDown(KeyCode.N))
+            // 1) [N]: 3B Ev Plani Cizim Modunu Ac / Kapat (PlayController tarafindan Step oncesinde islenmediyse)
+            if (!toggleHandledExternally && !menuOpen && !miningCtrl.IsCrystalActive && Input.GetKeyDown(KeyCode.N))
             {
-                IsDrawingModeActive = !IsDrawingModeActive;
-                _hasAnchor = false;
-                if (IsDrawingModeActive)
+                if (architectCam != null)
                 {
-                    miningCtrl.LastFeedbackText =
-                        "🏛️ MİMAR PLANLAYICI ([N]): Soldan Ekol/Şekil/Kat/Oda seç | Köşe veya duvarı tutup sürükle | [WASD/Sağ Tık/Tekerlek] Kamera | [F5] FPS Bakış";
+                    ToggleIsometricPlannerMode(playerTr, cam, miningCtrl, architectCam);
                 }
                 else
                 {
-                    if (_previewGo != null) _previewGo.SetActive(false);
-                    ApplyLayeredNodeVisibility();
-                    miningCtrl.LastFeedbackText = _nodes.Count > 0
-                        ? $"📐 Ev planı hazır ({_nodes.Count} parça — {(LastSummary.WillStand ? $"✅ AYAKTA KALIR %{LastSummary.OverallStabilityPct}" : "🔴 ÇÖKME RİSKİ VAR")})!"
-                        : "📐 Ev planı çizim modu kapatıldı.";
+                    IsDrawingModeActive = !IsDrawingModeActive;
+                    _hasAnchor = false;
+                    _hasFpsPreviewVisual = false;
+                    _hasOpeningPreviewVisual = false;
+                    _hologramDirty = true;
                 }
             }
 
-            // 2) Gercek insaat parcalariyla otomatik ilerleme senkronizasyonu
-            if (_nodes.Count > 0 && (rigidTimberBridge.ActivePieceCount != _lastSyncedRealPieceCount || Time.unscaledTime >= _nextSyncTime))
+            // 2) Gercek insaat parcalariyla otomatik ilerleme senkronizasyonu (IsDrawingModeActive == true iken ATLA!)
+            if (!IsDrawingModeActive && _nodes.Count > 0 && (rigidTimberBridge.ActivePieceCount != _lastSyncedRealPieceCount || Time.unscaledTime >= _nextSyncTime))
             {
                 _nextSyncTime = Time.unscaledTime + 0.35f;
                 _lastSyncedRealPieceCount = rigidTimberBridge.ActivePieceCount;
@@ -381,17 +439,19 @@ namespace Stratocraft.Character
 
             if (menuOpen || miningCtrl.IsCrystalActive)
             {
-                if (_previewGo != null) _previewGo.SetActive(false);
+                _hasFpsPreviewVisual = false;
+                _hasOpeningPreviewVisual = false;
                 return;
             }
 
             if (IsDrawingModeActive && StepParametricArchitectInput(cam, playerTr, miningCtrl, rigidTimberBridge, architectCam, worldChunks))
             {
-                if (_previewGo != null) _previewGo.SetActive(false);
+                _hasFpsPreviewVisual = false;
+                _hasOpeningPreviewVisual = false;
                 if (Input.GetKeyDown(KeyCode.Q) || Input.GetKeyDown(KeyCode.Escape))
                 {
                     if (Input.GetKeyDown(KeyCode.Q)) ConsumedKeyQThisFrame = true;
-                    ExitDrawingMode();
+                    ExitDrawingMode(architectCam);
                     ApplyLayeredNodeVisibility();
                 }
                 return;
@@ -411,7 +471,8 @@ namespace Stratocraft.Character
                         ConsumedClickThisFrame = Input.GetMouseButtonDown(1);
                         _awaitingAutoRoofConfirm = false;
                         _pendingAutoRoofItems.Clear();
-                        if (_previewGo != null) _previewGo.SetActive(false);
+                        _hasFpsPreviewVisual = false;
+                        _hologramDirty = true;
                         miningCtrl.LastFeedbackText = "⛺ Oto Çatı önizlemesi iptal edildi — mevcut plan düğümlerine dokunulmadı.";
                         return;
                     }
@@ -425,7 +486,8 @@ namespace Stratocraft.Character
                     return;
                 }
 
-                if (_previewGo != null) _previewGo.SetActive(false);
+                _hasFpsPreviewVisual = false;
+                _hasOpeningPreviewVisual = false;
                 if (_nodes.Count > 0)
                 {
                     VisualInventorySlot active = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
@@ -447,14 +509,13 @@ namespace Stratocraft.Character
                     _awaitingAutoRoofConfirm = false;
                     _pendingAutoRoofItems.Clear();
                     _hasAnchor = false;
-                    if (_previewGo != null) _previewGo.SetActive(false);
+                    _hasFpsPreviewVisual = false;
+                    _hologramDirty = true;
                     miningCtrl.LastFeedbackText = "📐 Hayalet plan önizlemesi iptal edildi — mevcut plan korunuyor.";
                     return;
                 }
                 if (Input.GetKeyDown(KeyCode.Q)) ConsumedKeyQThisFrame = true;
-                _hasAnchor = false;
-                IsDrawingModeActive = false;
-                if (_previewGo != null) _previewGo.SetActive(false);
+                ExitDrawingMode(architectCam);
                 miningCtrl.LastFeedbackText = "📐 Plan çiziminden çıkıldı — çizili ev planı dünyada rehber olarak kalır.";
                 return;
             }
@@ -584,7 +645,7 @@ namespace Stratocraft.Character
                 }
                 else
                 {
-                    if (_previewGo != null) _previewGo.SetActive(false);
+                    _hasOpeningPreviewVisual = false;
                     LastHudHint = $"📐 [{cutLbl}] Çizili bir duvar bölümüne bak (3B çerçeve belirir) ve [Sol Tık] yap | [J] Kapı/Pencere | [V] Araç";
                 }
                 return;
@@ -916,8 +977,6 @@ namespace Stratocraft.Character
             {
                 var k = _nodes[i].Spec.Kind;
                 if (k != BlueprintPieceKind.RoofSlope && k != BlueprintPieceKind.RidgeOrTieBeam) continue;
-                if (_nodes[i].RootGo != null) UnityEngine.Object.Destroy(_nodes[i].RootGo);
-                if (_nodes[i].InstanceMat != null) UnityEngine.Object.Destroy(_nodes[i].InstanceMat);
                 _nodes.RemoveAt(i);
             }
 
@@ -931,7 +990,8 @@ namespace Stratocraft.Character
 
             _awaitingAutoRoofConfirm = false;
             _pendingAutoRoofItems.Clear();
-            if (_previewGo != null) _previewGo.SetActive(false);
+            _hasFpsPreviewVisual = false;
+            _hologramDirty = true;
 
             feedback = wasHip
                 ? $"⛺ {_activeStoryIndex + 1}. Kat (+{eaveDelta:0.0}m) üstüne 4 EĞİMLİ KIRMA ÇATI PLANI onaylandı ({postCnt} direk)!"
@@ -1226,12 +1286,11 @@ namespace Stratocraft.Character
                 for (int r = 0; r < toRemove.Count; r++)
                 {
                     int idx = toRemove[r];
-                    if (_nodes[idx].RootGo != null) UnityEngine.Object.Destroy(_nodes[idx].RootGo);
-                    if (_nodes[idx].InstanceMat != null) UnityEngine.Object.Destroy(_nodes[idx].InstanceMat);
                     _nodes.RemoveAt(idx);
                 }
                 SpawnPermanentOpeningMarker(wallBayId, new Vector3(bayCenter.x, baseLogY, bayCenter.z), bayRot, baySpan, isWindow);
                 ReanalyzeAllPlacedNodes();
+                _hologramDirty = true;
                 feedback = isWindow
                     ? $"🪟 Duvar Bölümü #{wallBayId} içine 3B PENCERE BOŞLUĞU açıldı!"
                     : $"🚪 Duvar Bölümü #{wallBayId} içine 3B KAPI BOŞLUĞU açıldı!";
@@ -1308,40 +1367,69 @@ namespace Stratocraft.Character
             return true;
         }
 
-        public void DrawBlueprintStabilityHud()
+        public void DrawBlueprintStabilityHud(ArchitectSiteCameraController? architectCam = null, UnityEngine.Camera? cam = null)
         {
-            DrawParametricArchitectHud();
-            if (_nodes.Count == 0 && !IsDrawingModeActive) return;
-            if (!IsDrawingModeActive && _nodes.Count > 0 && LastSummary.TotalPieces > 0 && LastSummary.BuiltPieces >= LastSummary.TotalPieces)
+            DrawParametricArchitectHud(architectCam, cam);
+
+            // Izometrik / Mimar Modunda eski sag-taraf WallLine HUD'unu TAMAMEN gizle!
+            if (IsDrawingModeActive || (architectCam != null && architectCam.IsOverheadActive))
             {
                 return;
             }
 
+            if (_nodes.Count == 0) return;
+            if (LastSummary.TotalPieces > 0 && LastSummary.BuiltPieces >= LastSummary.TotalPieces)
+            {
+                return;
+            }
+
+            Vector2 guiMouse = Event.current != null
+                ? Event.current.mousePosition
+                : new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
+
             float w = 455f;
-            float h = IsDrawingModeActive ? 190f : 114f;
+            float h = 108f;
             float x = Screen.width - w - 16f;
             float y = 156f;
-
-            GUI.Box(new Rect(x, y, w, h), string.Empty);
-            var sum = LastSummary;
-
-            string statusLine;
-            if (_nodes.Count == 0)
-                statusLine = "📐 EV PLANI (BOŞ) — [Sol Tık] ile ilk köşeyi koy ve uzat!";
-            else if (sum.WillStand)
-                statusLine = sum.WarningCount > 0
-                    ? $"🟡 PLAN AYAKTA KALIR (%{sum.OverallStabilityPct}) — {sum.WarningCount} Uyarı"
-                    : $"✅ PLAN SAĞLAM & AYAKTA KALIR (%{sum.OverallStabilityPct})";
-            else
-                statusLine = $"🔴 PLAN ÇÖKER! ({sum.CollapseCount} Kritik Parça | %{sum.OverallStabilityPct})";
-
-            GUI.Label(new Rect(x + 10f, y + 8f, w - 20f, 22f), statusLine);
-
-            if (_nodes.Count > 0)
+            Rect boxRect = new Rect(x, y, w, h);
+            if (boxRect.Contains(guiMouse))
             {
-                string diag = TimberBlueprintStructuralAnalyzer.GetReasonTextTurkish(sum.PrimaryFailure);
-                if (_hasAutoHouseFireplaceCorner) diag += " | 🔥 Şömine Köşesi & Sıva Hazır";
-                GUI.Label(new Rect(x + 10f, y + 30f, w - 20f, 22f), $"🔍 {diag}");
+                IsPointerOverPlannerUi = true;
+                if (Event.current != null && Event.current.type == EventType.MouseDown)
+                {
+                    ConsumedClickThisFrame = true;
+                }
+            }
+
+            var sum = LastSummary;
+            if (_fpsHudCachedNodeCount != _nodes.Count ||
+                _fpsHudCachedBuilt != sum.BuiltPieces ||
+                _fpsHudCachedStability != sum.OverallStabilityPct ||
+                _fpsHudCachedCollapse != sum.CollapseCount)
+            {
+                _fpsHudCachedNodeCount = _nodes.Count;
+                _fpsHudCachedBuilt = sum.BuiltPieces;
+                _fpsHudCachedStability = sum.OverallStabilityPct;
+                _fpsHudCachedCollapse = sum.CollapseCount;
+
+                _fpsHudSb.Clear();
+                if (sum.WillStand)
+                {
+                    if (sum.WarningCount > 0)
+                        _fpsHudSb.Append("PLAN AYAKTA (%").Append(sum.OverallStabilityPct).Append(") — ").Append(sum.WarningCount).Append(" Uyarı");
+                    else
+                        _fpsHudSb.Append("PLAN SAĞLAM (%").Append(sum.OverallStabilityPct).Append(')');
+                }
+                else
+                {
+                    _fpsHudSb.Append("PLAN ÇÖKER! (").Append(sum.CollapseCount).Append(" Kritik | %").Append(sum.OverallStabilityPct).Append(')');
+                }
+                _fpsHudStatusContent.text = _fpsHudSb.ToString();
+
+                _fpsHudSb.Clear();
+                _fpsHudSb.Append(TimberBlueprintStructuralAnalyzer.GetReasonTextTurkish(sum.PrimaryFailure));
+                if (_hasAutoHouseFireplaceCorner) _fpsHudSb.Append(" | Şömine Hazır");
+                _fpsHudDiagContent.text = _fpsHudSb.ToString();
 
                 int posts = 0, walls = 0, beams = 0, decks = 0, roofs = 0;
                 for (int i = 0; i < _nodes.Count; i++)
@@ -1356,33 +1444,25 @@ namespace Stratocraft.Character
                         case BlueprintPieceKind.RoofSlope: roofs++; break;
                     }
                 }
-                GUI.Label(new Rect(x + 10f, y + 54f, w - 20f, 22f),
-                    $"📊 İnşa: {sum.BuiltPieces}/{sum.TotalPieces} | Direk:{posts} Duvar:{walls} Kiriş:{beams} Döş:{decks} Çatı:{roofs}");
-                GUI.Label(new Rect(x + 10f, y + 76f, w - 135f, 22f),
-                    "🔵Kök  🟢Güvenli  🟡Sınırda  🔴Çöker  |  [N] Plan Modu");
-                if (GUI.Button(new Rect(x + w - 122f, y + 74f, 112f, 22f), "✅ Planı Tamamla / Sil"))
-                {
-                    ClearAllNodes(keepUndoHistory: false);
-                }
+                _fpsHudSb.Clear();
+                _fpsHudSb.Append("İnşa: ").Append(sum.BuiltPieces).Append('/').Append(sum.TotalPieces)
+                    .Append(" | Direk:").Append(posts)
+                    .Append(" Duvar:").Append(walls)
+                    .Append(" Kiriş:").Append(beams)
+                    .Append(" Döş:").Append(decks)
+                    .Append(" Çatı:").Append(roofs);
+                _fpsHudCountsContent.text = _fpsHudSb.ToString();
             }
 
-            if (IsDrawingModeActive)
+            GUI.Box(boxRect, GUIContent.none);
+            GUI.Label(new Rect(x + 10f, y + 8f, w - 20f, 22f), _fpsHudStatusContent);
+            GUI.Label(new Rect(x + 10f, y + 30f, w - 20f, 22f), _fpsHudDiagContent);
+            GUI.Label(new Rect(x + 10f, y + 54f, w - 20f, 22f), _fpsHudCountsContent);
+            GUI.Label(new Rect(x + 10f, y + 76f, w - 135f, 22f), _fpsHudLegendContent);
+            if (GUI.Button(new Rect(x + w - 122f, y + 74f, 112f, 22f), _fpsHudClearContent))
             {
-                string jOpt = _tool is BlueprintDrawTool.WallLine or BlueprintDrawTool.RectangleRoom
-                    ? (_autoIntermediatePosts ? "Ara Direk: AÇIK" : "Ara Direk: KAPALI")
-                    : (_tool == BlueprintDrawTool.DoorOrWindowCut
-                        ? (_cutoutIsWindow ? "🪟 Pencere" : "🚪 Kapı")
-                        : (_tool == BlueprintDrawTool.AutoHouseShell
-                            ? (_autoHouseIncludeFireplace ? "🔥 Şömine Köşesi: AÇIK" : "⬜ Şömine Köşesi: KAPALI")
-                            : "Standart"));
-                GUI.Label(new Rect(x + 10f, y + 102f, w - 20f, 20f),
-                    $"🏗️ AKTİF KAT [H / PgUp-Dn]: {_activeStoryIndex + 1}. KAT (+{_activeStoryIndex * StoryHeightM:F1}m)");
-                GUI.Label(new Rect(x + 10f, y + 122f, w - 20f, 20f),
-                    $"✏️ Araç [V]: {GetToolLabel(_tool)}  |  [J] {jOpt}");
-                GUI.Label(new Rect(x + 10f, y + 142f, w - 20f, 20f),
-                    "📐 [Ctrl Basılı]: 90° Tam Düz & Dikdörtgen Hizalama (Bırakınca Serbest)");
-                GUI.Label(new Rect(x + 10f, y + 162f, w - 20f, 20f),
-                    "[Sol Tık] Onayla | [Sağ Tık] Bitir | [K] Kare/Parça Sil (Merdiven Boşluğu) | [Backspace] Geri Al");
+                ConsumedClickThisFrame = true;
+                ClearAllNodes(keepUndoHistory: false);
             }
         }
 
@@ -2544,11 +2624,11 @@ namespace Stratocraft.Character
                 int bayId = batch[i].WallBayId;
                 if (bayId > maxBayUsed) maxBayUsed = bayId;
                 var node = new PlacedBlueprintNode { Spec = spec, WallBayId = bayId, SlotRoleHash32 = batch[i].SlotRoleHash32 };
-                BuildPlacedNodeVisual(node);
                 _nodes.Add(node);
             }
             _nextWallBayId = maxBayUsed + 1;
             ReanalyzeAllPlacedNodes();
+            _hologramDirty = true;
         }
 
         private void ReanalyzeAllPlacedNodes()
@@ -2557,30 +2637,39 @@ namespace Stratocraft.Character
             if (n == 0)
             {
                 LastSummary = default;
+                LastAnalyzeMs = 0.0;
+                _hologramDirty = true;
                 return;
             }
 
-            var specs = new BlueprintNodeSpec[n];
-            for (int i = 0; i < n; i++) specs[i] = _nodes[i].Spec;
-            var evals = new BlueprintNodeEvaluation[n];
-            LastSummary = TimberBlueprintStructuralAnalyzer.AnalyzePlan(specs, evals);
+            long t0 = Stopwatch.GetTimestamp();
+            if (_analyzeSpecsBuf.Length < n)
+            {
+                int nextCap = Math.Max(n, _analyzeSpecsBuf.Length * 2);
+                _analyzeSpecsBuf = new BlueprintNodeSpec[nextCap];
+                _analyzeEvalsBuf = new BlueprintNodeEvaluation[nextCap];
+            }
+            for (int i = 0; i < n; i++) _analyzeSpecsBuf[i] = _nodes[i].Spec;
 
+            LastSummary = TimberBlueprintStructuralAnalyzer.AnalyzePlan(
+                new ReadOnlySpan<BlueprintNodeSpec>(_analyzeSpecsBuf, 0, n),
+                new Span<BlueprintNodeEvaluation>(_analyzeEvalsBuf, 0, n));
+
+            int loggedFails = 0;
             for (int i = 0; i < n; i++)
             {
-                _nodes[i].Eval = evals[i];
-                ApplyTierColorToNode(_nodes[i]);
-            }
-            ApplyLayeredNodeVisibility();
-
-            bool allBuilt = LastSummary.TotalPieces > 0 && LastSummary.BuiltPieces >= LastSummary.TotalPieces;
-            for (int m = 0; m < _openingMarkers.Count; m++)
-            {
-                GameObject? markerRoot = _openingMarkers[m].RootGo;
-                if (markerRoot != null)
+                _nodes[i].Eval = _analyzeEvalsBuf[i];
+                if (_analyzeEvalsBuf[i].WillCollapse && loggedFails < 6)
                 {
-                    markerRoot.SetActive(!allBuilt);
+                    loggedFails++;
+                    var sp = _nodes[i].Spec;
+                    var ev = _analyzeEvalsBuf[i];
+                    Debug.LogWarning($"[PLANNER-CONTRACT][COLLAPSE] Id={sp.Id} Kind={sp.Kind} Reason={ev.Reason} Len={sp.LengthM:F2}m Stress01={ev.StressRatio01:F2}");
                 }
             }
+            LastAnalyzeMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+            ApplyLayeredNodeVisibility();
+            _hologramDirty = true;
         }
 
         public void SyncBuiltNodesFromWorld(
@@ -2588,6 +2677,8 @@ namespace Stratocraft.Character
             Stage1TimberInteriorController? interiorCtrl = null,
             Stage1MatterCrystalAndMiningController? feedbackCtrl = null)
         {
+            if (IsDrawingModeActive) return;
+
             bool anyChanged = false;
             int builtCount = 0;
             for (int i = 0; i < _nodes.Count; i++)
@@ -2632,28 +2723,27 @@ namespace Stratocraft.Character
                 }
                 if (removeMarker)
                 {
-                    if (om.RootGo != null) UnityEngine.Object.Destroy(om.RootGo);
-                    if (om.Mat != null) UnityEngine.Object.Destroy(om.Mat);
                     _openingMarkers.RemoveAt(i);
+                    _hologramDirty = true;
                 }
             }
 
-            if (_autoHouseHearthGuideGo != null && interiorCtrl != null &&
+            if (_hasAutoHouseFireplaceCorner && interiorCtrl != null &&
                 interiorCtrl.HasFixtureNearWorld(_autoHouseFireplacePos, InteriorFixtureKind.StoneFireplaceWithChimney, 1.85f))
             {
-                UnityEngine.Object.Destroy(_autoHouseHearthGuideGo);
-                _autoHouseHearthGuideGo = null;
                 _hasAutoHouseFireplaceCorner = false;
+                _hologramDirty = true;
             }
 
             if (anyChanged) ReanalyzeAllPlacedNodes();
 
-            // Ev %100 tamamlandiginda (veya >= %98 tamamlanip tum tasiyici/duvarlar bittiginde) plan hayaletlerini tamamen kapat
+            // Ev %100 tamamlandiginda plan hayaletlerini tamamen kapat
             if (_nodes.Count > 0 && builtCount >= _nodes.Count)
             {
                 ClearAllNodes(keepUndoHistory: false);
                 IsDrawingModeActive = false;
-                if (_previewGo != null) _previewGo.SetActive(false);
+                _hasFpsPreviewVisual = false;
+                _hasOpeningPreviewVisual = false;
                 LastHudHint = "✅ Ev planı %100 tamamlandı — plan hayaletleri temizlendi!";
                 if (feedbackCtrl != null) feedbackCtrl.LastFeedbackText = LastHudHint;
             }
@@ -2753,22 +2843,20 @@ namespace Stratocraft.Character
                 {
                     if (_nodes[i].WallBayId == bayId && _nodes[i].Spec.Kind != BlueprintPieceKind.Post)
                     {
-                        if (_nodes[i].RootGo != null) UnityEngine.Object.Destroy(_nodes[i].RootGo);
-                        if (_nodes[i].InstanceMat != null) UnityEngine.Object.Destroy(_nodes[i].InstanceMat);
                         _nodes.RemoveAt(i);
                         removed++;
                     }
                 }
                 ReanalyzeAllPlacedNodes();
+                _hologramDirty = true;
                 feedback = $"🗑️ Duvar bölümü #{bayId} ({removed} parça) plandan silindi!";
                 return true;
             }
 
             string lbl = GetKindLabel(_nodes[bestIdx].Spec.Kind);
-            if (_nodes[bestIdx].RootGo != null) UnityEngine.Object.Destroy(_nodes[bestIdx].RootGo);
-            if (_nodes[bestIdx].InstanceMat != null) UnityEngine.Object.Destroy(_nodes[bestIdx].InstanceMat);
             _nodes.RemoveAt(bestIdx);
             ReanalyzeAllPlacedNodes();
+            _hologramDirty = true;
             feedback = $"🗑️ Plandan {lbl} silindi! Kalan: {_nodes.Count} parça";
             return true;
         }
@@ -2804,67 +2892,25 @@ namespace Stratocraft.Character
 
         private void RenderOpeningHighlightPreview(Vector3 bayBase, Quaternion bayLogRot, float baySpan, bool isWindow)
         {
-            EnsurePreviewGo(new Color(0.15f, 0.92f, 1.0f, 0.85f));
-            _previewGo!.SetActive(true);
-            _previewGo.transform.position = Vector3.zero;
-            _previewGo.transform.rotation = Quaternion.identity;
-
-            _meshScratch.Clear();
-            EmitOpeningFrameMesh(bayBase, bayLogRot, baySpan, isWindow, _meshScratch);
-            var mf = _previewGo.GetComponent<MeshFilter>();
-            if (mf.sharedMesh != null) UnityEngine.Object.Destroy(mf.sharedMesh);
-            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, "Mesh_BP_OpeningPreview");
-
-            Color col = isWindow ? new Color(0.20f, 0.92f, 1.0f, 0.85f) : new Color(1.0f, 0.82f, 0.18f, 0.88f);
-            if (_previewMat != null)
-            {
-                _previewMat.color = col;
-                if (_previewMat.HasProperty("_BaseColor")) _previewMat.SetColor("_BaseColor", col);
-            }
+            _hasOpeningPreviewVisual = true;
+            _openingPreviewBase = bayBase;
+            _openingPreviewRot = bayLogRot;
+            _openingPreviewSpan = baySpan;
+            _openingPreviewIsWindow = isWindow;
+            _hologramDirty = true;
         }
 
         private void SpawnPermanentOpeningMarker(int wallBayId, Vector3 bayBase, Quaternion bayLogRot, float baySpan, bool isWindow)
         {
-            GameObject go = new GameObject($"BlueprintOpening_{(isWindow ? "Window" : "Door")}_{wallBayId}");
-            _meshScratch.Clear();
-            EmitOpeningFrameMesh(bayBase, bayLogRot, baySpan, isWindow, _meshScratch);
-            go.AddComponent<MeshFilter>().sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_Open_{wallBayId}");
-            Color col = isWindow ? new Color(0.20f, 0.88f, 1.0f, 0.78f) : new Color(1.0f, 0.78f, 0.18f, 0.82f);
-            Material mat = CreateTransparentBlueprintMat(col);
-            var mr = go.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = mat;
-            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            mr.receiveShadows = false;
             _openingMarkers.Add(new OpeningMarkerVisual
             {
                 WallBayId = wallBayId,
                 IsWindow = isWindow,
                 BayBase = bayBase,
                 BayRot = bayLogRot,
-                BaySpan = baySpan,
-                RootGo = go,
-                Mat = mat
+                BaySpan = baySpan
             });
-        }
-
-        private static void EmitOpeningFrameMesh(Vector3 bayBase, Quaternion bayLogRot, float baySpan, bool isWindow, List<FacetedVoxelTriangle> tris)
-        {
-            // WallLog'un +Y ekseni duvar boyunca uzanir; dikey eksen dunya +Y'dir.
-            Vector3 wallDir = bayLogRot * Vector3.up;
-            wallDir.y = 0f;
-            if (wallDir.sqrMagnitude < 1e-4f) wallDir = Vector3.right;
-            wallDir.Normalize();
-            float yaw = Mathf.Atan2(wallDir.x, wallDir.z) * Mathf.Rad2Deg;
-            Quaternion frameRot = Quaternion.Euler(0f, yaw, 0f);
-
-            float openW = Mathf.Clamp(baySpan - 0.45f, 1.10f, isWindow ? 1.65f : 1.95f);
-            float yBot = isWindow ? 0.80f : 0.05f;
-            float yTop = isWindow ? 1.85f : 2.02f;
-            float midY = (yBot + yTop) * 0.5f;
-            float halfH = (yTop - yBot) * 0.5f;
-
-            Matrix4x4 trs = Matrix4x4.TRS(bayBase + Vector3.up * midY, frameRot, Vector3.one);
-            EmitWireBoxXform(tris, new Vector3(-0.18f, -halfH, -openW * 0.5f), new Vector3(0.18f, halfH, openW * 0.5f), 0.055f, trs);
+            _hologramDirty = true;
         }
 
         private static Vector3 ResolveAimGroundPoint(
@@ -2914,194 +2960,925 @@ namespace Stratocraft.Character
             return refY;
         }
 
-        private void BuildPlacedNodeVisual(PlacedBlueprintNode node)
-        {
-            GameObject go = new GameObject($"BlueprintPlan_{node.Spec.Kind}_{node.Spec.Id}");
-            go.transform.position = ToUnity(node.Spec.Position);
-            go.transform.rotation = ToUnity(node.Spec.Rotation);
-
-            _meshScratch.Clear();
-            EmitSpecWireframeLocal(in node.Spec, Matrix4x4.identity, _meshScratch);
-            Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_BP_{node.Spec.Id}");
-            go.AddComponent<MeshFilter>().sharedMesh = m;
-            var mr = go.AddComponent<MeshRenderer>();
-            Material mat = CreateTransparentBlueprintMat(GetColorForTier(BlueprintStabilityTier.SafeGreen));
-            mr.sharedMaterial = mat;
-            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            mr.receiveShadows = false;
-
-            node.RootGo = go;
-            node.InstanceMat = mat;
-        }
-
         private void RefreshAutoHouseHearthGuideVisual()
         {
-            if (_autoHouseHearthGuideGo != null)
-            {
-                UnityEngine.Object.Destroy(_autoHouseHearthGuideGo);
-                _autoHouseHearthGuideGo = null;
-            }
-            if (!_hasAutoHouseFireplaceCorner) return;
-
-            var go = new GameObject("AutoHouse_HearthGuide3D");
-            go.transform.position = _autoHouseFireplacePos + Vector3.up * 0.04f;
-            go.transform.rotation = Quaternion.Euler(0f, _refAxisYawDeg, 0f);
-            var mf = go.AddComponent<MeshFilter>();
-            var mr = go.AddComponent<MeshRenderer>();
-            var shader = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
-            if (shader != null)
-            {
-                var mat = new Material(shader);
-                mat.color = new Color(1.0f, 0.56f, 0.16f, 0.72f);
-                mr.sharedMaterial = mat;
-            }
-            _meshScratch.Clear();
-            void Bar(Vector3 c, Vector3 s)
-            {
-                Vector3 h = s * 0.5f;
-                Vector3 a = c - h, b = c + h;
-                _meshScratch.Add(new FacetedVoxelTriangle { V0 = new(a.x, b.y, a.z), V1 = new(a.x, b.y, b.z), V2 = new(b.x, b.y, b.z), Normal = new(0, 1, 0), MaterialId = 1, FacetShade = 255, AmbientOcclusion = 255 });
-                _meshScratch.Add(new FacetedVoxelTriangle { V0 = new(a.x, b.y, a.z), V1 = new(b.x, b.y, b.z), V2 = new(b.x, b.y, a.z), Normal = new(0, 1, 0), MaterialId = 1, FacetShade = 255, AmbientOcclusion = 255 });
-            }
-            Bar(new Vector3(0f, 0f, -0.58f), new Vector3(1.50f, 0.04f, 0.10f));
-            Bar(new Vector3(0f, 0f, 0.58f), new Vector3(1.50f, 0.04f, 0.10f));
-            Bar(new Vector3(-0.70f, 0f, 0f), new Vector3(0.10f, 0.04f, 1.26f));
-            Bar(new Vector3(0.70f, 0f, 0f), new Vector3(0.10f, 0.04f, 1.26f));
-            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, "AutoHearthGuideMesh");
-            _autoHouseHearthGuideGo = go;
-        }
-
-        private void EnsurePreviewGo(Color initCol)
-        {
-            if (_previewGo != null) return;
-            _previewGo = new GameObject("BlueprintDragPreviewRoot");
-            _previewGo.AddComponent<MeshFilter>();
-            _previewMat = CreateTransparentBlueprintMat(initCol);
-            var mr = _previewGo.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = _previewMat;
-            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            mr.receiveShadows = false;
+            _hologramDirty = true;
         }
 
         private void RenderPreviewBatch(List<PreviewNodeItem> batch, BlueprintStabilityTier tier)
         {
-            if (batch.Count == 0)
-            {
-                if (_previewGo != null) _previewGo.SetActive(false);
-                return;
-            }
-
-            EnsurePreviewGo(GetColorForTier(tier));
-            _previewGo!.SetActive(true);
-            _previewGo.transform.position = Vector3.zero;
-            _previewGo.transform.rotation = Quaternion.identity;
-
-            _meshScratch.Clear();
-            for (int i = 0; i < batch.Count; i++)
-            {
-                BlueprintNodeSpec sp = batch[i].Spec;
-                Matrix4x4 trs = Matrix4x4.TRS(ToUnity(sp.Position), ToUnity(sp.Rotation), Vector3.one);
-                EmitSpecWireframeLocal(in sp, trs, _meshScratch);
-            }
-
-            var mf = _previewGo.GetComponent<MeshFilter>();
-            if (mf.sharedMesh != null) UnityEngine.Object.Destroy(mf.sharedMesh);
-            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, "Mesh_BP_DragPreview");
-
-            Color col = GetColorForTier(tier);
-            col.a = 0.78f;
-            if (_previewMat != null)
-            {
-                _previewMat.color = col;
-                if (_previewMat.HasProperty("_BaseColor")) _previewMat.SetColor("_BaseColor", col);
-            }
+            _hasFpsPreviewVisual = batch.Count > 0;
+            _fpsPreviewTier = tier;
+            _hologramDirty = true;
         }
 
-        private static void ApplyTierColorToNode(PlacedBlueprintNode node)
+        // =========================================================================
+        // 0-GC YARI-SAYDAM HOLOGRAM + KESKIN DIS KONTUR + 3B TUTAMAC RENDERER (LateUpdate)
+        // 0 Node GameObject, 0 Leaked Mesh, <= 2 Paylasimli Material, 0 B GC/kare!
+        // =========================================================================
+        private enum HologramBucket : byte
         {
-            if (node.RootGo == null || node.InstanceMat == null) return;
-            if (node.Eval.Tier == BlueprintStabilityTier.BuiltSolid)
-            {
-                node.RootGo.SetActive(false);
-                return;
-            }
-            node.RootGo.SetActive(true);
-            Color c = GetColorForTier(node.Eval.Tier);
-            node.InstanceMat.color = c;
-            if (node.InstanceMat.HasProperty("_BaseColor")) node.InstanceMat.SetColor("_BaseColor", c);
+            AnchorBlue = 0,
+            SafeGreen = 1,
+            CautionYellow = 2,
+            CriticalRed = 3,
+            SelectedGold = 4,
+            FaintGhost = 5,
+            HandleCyan = 6,
+            HandleGold = 7,
+            HandleGreen = 8,
+            Count = 9
         }
 
-        private static void EmitSpecWireframeLocal(in BlueprintNodeSpec spec, Matrix4x4 xform, List<FacetedVoxelTriangle> tris)
+        private static readonly int ShaderBaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ShaderColorId = Shader.PropertyToID("_Color");
+
+        private Material? _sharedSolidMat;
+        private Material? _sharedLineMat;
+        private Mesh? _unitBoxMesh;
+        private Mesh? _unitOctCylMesh;
+        private Mesh? _lineMesh;
+        private MaterialPropertyBlock? _hologramMpb;
+        private bool _hologramDirty = true;
+
+        private readonly List<Matrix4x4>[] _boxBuckets = CreateMatrixBuckets((int)HologramBucket.Count);
+        private readonly List<Matrix4x4>[] _cylBuckets = CreateMatrixBuckets((int)HologramBucket.Count);
+        private readonly Matrix4x4[] _instChunkMatrices = new Matrix4x4[1023];
+        private readonly Vector4[] _instChunkColors = new Vector4[1023];
+
+        private readonly List<Vector3> _lineVerts = new(4096);
+        private readonly List<Color32> _lineColors = new(4096);
+        private readonly List<int> _lineIndices = new(4096);
+
+        private static List<Matrix4x4>[] CreateMatrixBuckets(int count)
+        {
+            var arr = new List<Matrix4x4>[count];
+            for (int i = 0; i < count; i++) arr[i] = new List<Matrix4x4>(64);
+            return arr;
+        }
+
+        private void EnsureHologramResources()
+        {
+            if (_sharedSolidMat == null)
+            {
+                Shader? sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+                if (sh != null)
+                {
+                    _sharedSolidMat = new Material(sh)
+                    {
+                        name = "PlannerHologramSolidInstancedMat",
+                        enableInstancing = true,
+                        renderQueue = 3000,
+                        hideFlags = HideFlags.HideAndDontSave
+                    };
+                    if (_sharedSolidMat.HasProperty("_Surface")) _sharedSolidMat.SetFloat("_Surface", 1f);
+                    if (_sharedSolidMat.HasProperty("_Blend")) _sharedSolidMat.SetFloat("_Blend", 0f);
+                    if (_sharedSolidMat.HasProperty("_SrcBlend")) _sharedSolidMat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                    if (_sharedSolidMat.HasProperty("_DstBlend")) _sharedSolidMat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                    if (_sharedSolidMat.HasProperty("_ZWrite")) _sharedSolidMat.SetInt("_ZWrite", 0);
+                    if (_sharedSolidMat.HasProperty("_Cull")) _sharedSolidMat.SetInt("_Cull", (int)CullMode.Back);
+                    _sharedSolidMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                    _sharedSolidMat.color = new Color(0.20f, 0.85f, 0.55f, 0.28f);
+                    if (_sharedSolidMat.HasProperty(ShaderBaseColorId))
+                        _sharedSolidMat.SetColor(ShaderBaseColorId, new Color(0.20f, 0.85f, 0.55f, 0.28f));
+                }
+            }
+
+            if (_sharedLineMat == null)
+            {
+                Shader? lineSh = Shader.Find("Sprites/Default") ?? Shader.Find("Universal Render Pipeline/Unlit");
+                if (lineSh != null)
+                {
+                    _sharedLineMat = new Material(lineSh)
+                    {
+                        name = "PlannerHologramOutlineLinesMat",
+                        color = Color.white,
+                        renderQueue = 3010,
+                        hideFlags = HideFlags.HideAndDontSave
+                    };
+                    if (_sharedLineMat.HasProperty(ShaderBaseColorId))
+                        _sharedLineMat.SetColor(ShaderBaseColorId, Color.white);
+                }
+            }
+
+            if (_unitBoxMesh == null)
+            {
+                _unitBoxMesh = BuildUnitBoxMesh();
+            }
+
+            if (_unitOctCylMesh == null)
+            {
+                _unitOctCylMesh = BuildUnitOctCylinderMesh();
+            }
+
+            if (_lineMesh == null)
+            {
+                _lineMesh = new Mesh
+                {
+                    name = "PlannerHologramContourLines",
+                    indexFormat = IndexFormat.UInt32,
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                _lineMesh.MarkDynamic();
+            }
+
+            _hologramMpb ??= new MaterialPropertyBlock();
+        }
+
+        private void DisposeHologramResources()
+        {
+            if (_sharedSolidMat != null) { UnityEngine.Object.Destroy(_sharedSolidMat); _sharedSolidMat = null; }
+            if (_sharedLineMat != null) { UnityEngine.Object.Destroy(_sharedLineMat); _sharedLineMat = null; }
+            if (_unitBoxMesh != null) { UnityEngine.Object.Destroy(_unitBoxMesh); _unitBoxMesh = null; }
+            if (_unitOctCylMesh != null) { UnityEngine.Object.Destroy(_unitOctCylMesh); _unitOctCylMesh = null; }
+            if (_lineMesh != null) { UnityEngine.Object.Destroy(_lineMesh); _lineMesh = null; }
+            for (int b = 0; b < (int)HologramBucket.Count; b++)
+            {
+                _boxBuckets[b].Clear();
+                _cylBuckets[b].Clear();
+            }
+            _lineVerts.Clear();
+            _lineColors.Clear();
+            _lineIndices.Clear();
+            _hologramDirty = true;
+        }
+
+        public void RenderHologramInLateUpdate(UnityEngine.Camera? cam, ArchitectSiteCameraController? architectCam = null)
+        {
+            bool hasAnything =
+                IsDrawingModeActive ||
+                _nodes.Count > 0 ||
+                _macroVolumes.Count > 0 ||
+                ActivePlanGraph.Vertices.Count > 0 ||
+                _openingMarkers.Count > 0 ||
+                _hasFpsPreviewVisual ||
+                _hasOpeningPreviewVisual;
+
+            if (!hasAnything)
+            {
+                LastDrawCallCount = 0;
+                return;
+            }
+
+            EnsureHologramResources();
+            if (_sharedSolidMat == null || _sharedLineMat == null || _unitBoxMesh == null || _unitOctCylMesh == null || _lineMesh == null || _hologramMpb == null)
+            {
+                return;
+            }
+
+            bool isOverhead = architectCam != null && architectCam.IsOverheadActive;
+            if (_hologramDirty)
+            {
+                _hologramDirty = false;
+                RebuildHologramBatches(isOverhead);
+            }
+
+            int drawCalls = 0;
+            float activeSolidAlpha = IsDrawingModeActive ? 0.28f : 0.32f;
+
+            // Pass A — Yari-Saydam Katı Hologram Dolgusu (Graphics.DrawMeshInstanced)
+            for (int b = 0; b < (int)HologramBucket.Count; b++)
+            {
+                Color bucketCol = GetSolidColorForBucket((HologramBucket)b, activeSolidAlpha);
+                List<Matrix4x4> boxes = _boxBuckets[b];
+                if (boxes.Count > 0)
+                {
+                    drawCalls += DrawBucketInstanced(_unitBoxMesh, boxes, bucketCol);
+                }
+                List<Matrix4x4> cyls = _cylBuckets[b];
+                if (cyls.Count > 0)
+                {
+                    drawCalls += DrawBucketInstanced(_unitOctCylMesh, cyls, bucketCol);
+                }
+            }
+
+            // Pass B — Keskin Dis Kontur & Tutamac/Lastik-Bant Cizgileri (1 DrawCall, MeshTopology.Lines)
+            if (_lineIndices.Count > 0)
+            {
+                Graphics.DrawMesh(_lineMesh, Matrix4x4.identity, _sharedLineMat, 0, cam, 0, null, false, false, false);
+                drawCalls++;
+            }
+
+            LastDrawCallCount = drawCalls;
+
+            // Kamera LateUpdate'de izometrik poza oturduktan sonra PlayTest tutamac ekran koordinatlarini logla
+            if (isOverhead && cam != null && architectCam != null && _handleRectsDirty && Time.unscaledTime >= _nextHandleRectLogAllowedTime)
+            {
+                _handleRectsDirty = false;
+                _nextHandleRectLogAllowedTime = Time.unscaledTime + 0.10f;
+                EmitPlannerHandleRectsLog(cam, architectCam);
+            }
+        }
+
+        private int DrawBucketInstanced(Mesh mesh, List<Matrix4x4> matrices, Color col)
+        {
+            int calls = 0;
+            int total = matrices.Count;
+            Vector4 colV = new Vector4(col.r, col.g, col.b, col.a);
+            int offset = 0;
+            while (offset < total)
+            {
+                int count = Math.Min(1023, total - offset);
+                for (int i = 0; i < count; i++)
+                {
+                    _instChunkMatrices[i] = matrices[offset + i];
+                    _instChunkColors[i] = colV;
+                }
+                _hologramMpb!.Clear();
+                _hologramMpb.SetColor(ShaderBaseColorId, col);
+                _hologramMpb.SetColor(ShaderColorId, col);
+                Graphics.DrawMeshInstanced(
+                    mesh,
+                    0,
+                    _sharedSolidMat!,
+                    _instChunkMatrices,
+                    count,
+                    _hologramMpb,
+                    ShadowCastingMode.Off,
+                    false,
+                    0);
+                offset += count;
+                calls++;
+            }
+            return calls;
+        }
+
+        private void RebuildHologramBatches(bool isOverhead)
+        {
+            for (int b = 0; b < (int)HologramBucket.Count; b++)
+            {
+                _boxBuckets[b].Clear();
+                _cylBuckets[b].Clear();
+            }
+            _lineVerts.Clear();
+            _lineColors.Clear();
+            _lineIndices.Clear();
+
+            LastVisiblePosts = 0;
+            LastVisibleWalls = 0;
+            LastVisibleRoofs = 0;
+
+            bool allBuilt = !IsDrawingModeActive && _nodes.Count > 0 && LastSummary.TotalPieces > 0 && LastSummary.BuiltPieces >= LastSummary.TotalPieces;
+            if (allBuilt)
+            {
+                UploadLineMeshZeroGc();
+                return;
+            }
+
+            // 1) Izometrik / Planlama Modu: Makro Hacimler + 3B Tutamaclar + Lastik Bant
+            if (IsDrawingModeActive)
+            {
+                if (ActivePlanGraph.IsPolygonClosed && _macroVolumes.Count > 0)
+                {
+                    for (int i = 0; i < _macroVolumes.Count; i++)
+                    {
+                        PostAndFillLogCabinEmitter.PlannerMacroVolume vol = _macroVolumes[i];
+                        if (_enableFloorCutaway && vol.StoryIndex > _activeStoryIndex)
+                        {
+                            continue;
+                        }
+
+                        Vector3 pos = new Vector3(vol.Position.X, vol.Position.Y, vol.Position.Z);
+                        Quaternion rot = new Quaternion(vol.Rotation.X, vol.Rotation.Y, vol.Rotation.Z, vol.Rotation.W);
+                        Vector3 he = new Vector3(
+                            Mathf.Max(0.02f, vol.HalfExtents.X),
+                            Mathf.Max(0.02f, vol.HalfExtents.Y),
+                            Mathf.Max(0.02f, vol.HalfExtents.Z));
+
+                        HologramBucket bucket = ResolveMacroVolumeBucket(in vol, pos);
+                        Matrix4x4 trs = Matrix4x4.TRS(pos, rot, he * 2f);
+                        if (vol.IsCylinder)
+                        {
+                            _cylBuckets[(int)bucket].Add(trs);
+                            EmitOctCylinderOutlineLines(pos, rot, he, GetLineColorForBucket(bucket, 235));
+                        }
+                        else
+                        {
+                            _boxBuckets[(int)bucket].Add(trs);
+                            EmitBoxOutlineLines(pos, rot, he, GetLineColorForBucket(bucket, 235));
+                        }
+
+                        switch (vol.Kind)
+                        {
+                            case PlanElementKind.Post: LastVisiblePosts++; break;
+                            case PlanElementKind.WallLog: LastVisibleWalls++; break;
+                            case PlanElementKind.Rafter:
+                            case PlanElementKind.RoofSheathing:
+                            case PlanElementKind.RidgeOrTieBeam:
+                                LastVisibleRoofs++;
+                                break;
+                        }
+                    }
+                }
+                else if (_nodes.Count > 0 && ActivePlanGraph.Vertices.Count == 0)
+                {
+                    // Eski FPS aracindan kalma plan dugumleri varsa izometrikte de goster
+                    EmitFpsNodesToHologram(forceAllVivid: true);
+                }
+
+                // Aciklik (kapi/pencere) konturlari
+                for (int m = 0; m < _openingMarkers.Count; m++)
+                {
+                    var om = _openingMarkers[m];
+                    Color32 col = om.IsWindow ? new Color32(45, 232, 255, 235) : new Color32(255, 206, 48, 240);
+                    EmitOpeningFrameLines(om.BayBase, om.BayRot, om.BaySpan, om.IsWindow, col);
+                }
+
+                // 3B Kose Tutamaclari, Duvar Orta Ok Tutamaclari, Zemin Konturu & Serbest Poligon Lastik Bandi
+                EmitIsometricHandlesAndFootprint(isOverhead);
+            }
+            else if (_nodes.Count > 0)
+            {
+                // 2) FPS Insa Modu: Kalan insa edilmemis tum ev yumusak siluet (0.10 / 0.30) + aktif asama canli (0.32 / 0.92)!
+                EmitFpsNodesToHologram(forceAllVivid: false);
+
+                for (int m = 0; m < _openingMarkers.Count; m++)
+                {
+                    var om = _openingMarkers[m];
+                    Color32 col = om.IsWindow ? new Color32(45, 232, 255, 210) : new Color32(255, 206, 48, 220);
+                    EmitOpeningFrameLines(om.BayBase, om.BayRot, om.BaySpan, om.IsWindow, col);
+                }
+            }
+
+            // 3) Somine kosesi yer rehberi
+            if (_hasAutoHouseFireplaceCorner)
+            {
+                Vector3 fpCenter = _autoHouseFireplacePos + Vector3.up * 0.06f;
+                Quaternion fpRot = Quaternion.Euler(0f, _refAxisYawDeg, 0f);
+                EmitBoxOutlineLines(fpCenter, fpRot, new Vector3(0.74f, 0.03f, 0.62f), new Color32(255, 146, 42, 230));
+            }
+
+            // 4) Bekleyen FPS onizleme (Oto Cati onayi vb.)
+            if (_hasFpsPreviewVisual && _previewItems.Count > 0)
+            {
+                HologramBucket pb = TierToBucket(_fpsPreviewTier);
+                Color32 pLineCol = GetLineColorForBucket(pb, 240);
+                for (int i = 0; i < _previewItems.Count; i++)
+                {
+                    ref readonly BlueprintNodeSpec sp = ref _previewItems[i].Spec;
+                    Vector3 pos = ToUnity(sp.Position);
+                    Quaternion rot = ToUnity(sp.Rotation);
+                    Vector3 he = ResolveSpecHalfExtents(in sp);
+                    bool isCyl = sp.Kind is BlueprintPieceKind.Post or BlueprintPieceKind.WallLog or BlueprintPieceKind.FloorBeam or BlueprintPieceKind.RidgeOrTieBeam;
+                    Matrix4x4 trs = Matrix4x4.TRS(pos, rot, he * 2f);
+                    if (isCyl)
+                    {
+                        _cylBuckets[(int)pb].Add(trs);
+                        EmitOctCylinderOutlineLines(pos, rot, he, pLineCol);
+                    }
+                    else
+                    {
+                        _boxBuckets[(int)pb].Add(trs);
+                        EmitBoxOutlineLines(pos, rot, he, pLineCol);
+                    }
+                }
+            }
+
+            if (_hasOpeningPreviewVisual)
+            {
+                Color32 col = _openingPreviewIsWindow ? new Color32(50, 238, 255, 245) : new Color32(255, 214, 48, 245);
+                EmitOpeningFrameLines(_openingPreviewBase, _openingPreviewRot, _openingPreviewSpan, _openingPreviewIsWindow, col);
+            }
+
+            UploadLineMeshZeroGc();
+        }
+
+        private void EmitFpsNodesToHologram(bool forceAllVivid)
+        {
+            int visibleTargetStage = _layerDisplayMode is >= 1 and <= 4
+                ? _layerDisplayMode
+                : _currentActiveStage;
+
+            for (int i = 0; i < _nodes.Count; i++)
+            {
+                PlacedBlueprintNode node = _nodes[i];
+                if (node.Spec.IsBuilt || node.Eval.Tier == BlueprintStabilityTier.BuiltSolid) continue;
+
+                PlanBuildStage st = node.BuildStage != 0
+                    ? node.BuildStage
+                    : InferBuildStageForSpec(in node.Spec);
+
+                bool isVivid = forceAllVivid || _layerDisplayMode == 5 || (int)st == visibleTargetStage;
+                HologramBucket bucket = isVivid ? TierToBucket(node.Eval.Tier) : HologramBucket.FaintGhost;
+                byte lineAlpha = isVivid ? (byte)235 : (byte)76;
+
+                Vector3 pos = ToUnity(node.Spec.Position);
+                Quaternion rot = ToUnity(node.Spec.Rotation);
+                Vector3 he = ResolveSpecHalfExtents(in node.Spec);
+                bool isCyl = node.Spec.Kind is BlueprintPieceKind.Post or BlueprintPieceKind.WallLog or BlueprintPieceKind.FloorBeam or BlueprintPieceKind.RidgeOrTieBeam;
+
+                Matrix4x4 trs = Matrix4x4.TRS(pos, rot, he * 2f);
+                if (isCyl)
+                {
+                    _cylBuckets[(int)bucket].Add(trs);
+                    EmitOctCylinderOutlineLines(pos, rot, he, GetLineColorForBucket(bucket, lineAlpha));
+                }
+                else
+                {
+                    _boxBuckets[(int)bucket].Add(trs);
+                    EmitBoxOutlineLines(pos, rot, he, GetLineColorForBucket(bucket, lineAlpha));
+                }
+
+                if (node.Spec.Kind == BlueprintPieceKind.Post && node.Spec.IsGrounded && isVivid)
+                {
+                    float holeY = pos.y - node.Spec.LengthM * 0.5f + node.Spec.PlannedEmbedDepthM + 0.05f;
+                    EmitCircleRingLines(new Vector3(pos.x, holeY, pos.z), 0.36f, 12, new Color32(45, 200, 255, 235));
+                }
+
+                switch (node.Spec.Kind)
+                {
+                    case BlueprintPieceKind.Post: LastVisiblePosts++; break;
+                    case BlueprintPieceKind.WallLog: LastVisibleWalls++; break;
+                    case BlueprintPieceKind.RoofSlope:
+                    case BlueprintPieceKind.RidgeOrTieBeam:
+                        LastVisibleRoofs++;
+                        break;
+                }
+            }
+        }
+
+        private HologramBucket ResolveMacroVolumeBucket(in PostAndFillLogCabinEmitter.PlannerMacroVolume vol, Vector3 worldPos)
+        {
+            if (vol.Kind == PlanElementKind.WallLog)
+            {
+                int highlightEdge = _draggingEdgeIndex >= 0 ? _draggingEdgeIndex : (_hoveredEdgeIndex >= 0 ? _hoveredEdgeIndex : _selectedWallEdgeIndex);
+                if (highlightEdge >= 0 && highlightEdge < ActivePlanGraph.ExteriorEdges.Count)
+                {
+                    var edge = ActivePlanGraph.ExteriorEdges[highlightEdge];
+                    if (edge.VertexA >= 0 && edge.VertexA < ActivePlanGraph.Vertices.Count &&
+                        edge.VertexB >= 0 && edge.VertexB < ActivePlanGraph.Vertices.Count)
+                    {
+                        var a = ActivePlanGraph.Vertices[edge.VertexA].Position;
+                        var b = ActivePlanGraph.Vertices[edge.VertexB].Position;
+                        float d = HousePlanGraph.DistancePointToSegment(new System.Numerics.Vector2(worldPos.x, worldPos.z), a, b);
+                        if (d <= 0.50f)
+                        {
+                            return HologramBucket.SelectedGold;
+                        }
+                    }
+                }
+            }
+
+            if (LastSummary.CollapseCount > 0 || LastSummary.WarningCount > 0)
+            {
+                BlueprintStabilityTier worst = BlueprintStabilityTier.GroundedBlue;
+                bool matchedAny = false;
+                float tolXZ = Mathf.Max(0.85f, Mathf.Max(vol.HalfExtents.X, vol.HalfExtents.Z) + 0.35f);
+                float tolY = Mathf.Max(0.95f, vol.HalfExtents.Y + 0.35f);
+                for (int i = 0; i < _nodes.Count; i++)
+                {
+                    var nd = _nodes[i];
+                    if (nd.Eval.Tier != BlueprintStabilityTier.CriticalRed && nd.Eval.Tier != BlueprintStabilityTier.CautionYellow) continue;
+                    float dx = nd.Spec.Position.X - worldPos.x;
+                    float dz = nd.Spec.Position.Z - worldPos.z;
+                    float dy = Mathf.Abs(nd.Spec.Position.Y - worldPos.y);
+                    if (dy <= tolY && (dx * dx + dz * dz) <= tolXZ * tolXZ)
+                    {
+                        if (!matchedAny || nd.Eval.Tier > worst)
+                        {
+                            worst = nd.Eval.Tier;
+                            matchedAny = true;
+                        }
+                    }
+                }
+                if (matchedAny) return TierToBucket(worst);
+            }
+
+            return vol.Kind switch
+            {
+                PlanElementKind.Post => HologramBucket.AnchorBlue,
+                PlanElementKind.RidgeOrTieBeam => HologramBucket.AnchorBlue,
+                _ => HologramBucket.SafeGreen
+            };
+        }
+
+        private void EmitIsometricHandlesAndFootprint(bool isOverhead)
+        {
+            int vCount = ActivePlanGraph.Vertices.Count;
+            float baseY = vCount > 0 ? ActivePlanGraph.BaseGroundY : _lastHoverGroundPos.y;
+            float lineY = baseY + 0.08f;
+
+            // 1) Zemin Ayak Izi Dis Konturu (kapali veya acik serbest poligon)
+            if (ActivePlanGraph.IsPolygonClosed && ActivePlanGraph.ExteriorEdges.Count > 0)
+            {
+                for (int e = 0; e < ActivePlanGraph.ExteriorEdges.Count; e++)
+                {
+                    var edge = ActivePlanGraph.ExteriorEdges[e];
+                    if (edge.VertexA < 0 || edge.VertexA >= vCount || edge.VertexB < 0 || edge.VertexB >= vCount) continue;
+                    var a2 = ActivePlanGraph.Vertices[edge.VertexA].Position;
+                    var b2 = ActivePlanGraph.Vertices[edge.VertexB].Position;
+                    Vector3 pa = new Vector3(a2.X, lineY, a2.Y);
+                    Vector3 pb = new Vector3(b2.X, lineY, b2.Y);
+
+                    bool isDrag = _draggingEdgeIndex == e;
+                    bool isHoverOrSel = _hoveredEdgeIndex == e || _selectedWallEdgeIndex == e;
+                    Color32 edgeCol = isDrag
+                        ? new Color32(48, 255, 112, 255)
+                        : (isHoverOrSel ? new Color32(255, 220, 42, 255) : new Color32(48, 232, 255, 240));
+                    AddLineSegment(pa, pb, edgeCol);
+
+                    // Duvar orta tutamac cubugu + cift yonlu ok
+                    Vector3 mid = (pa + pb) * 0.5f;
+                    Vector3 dir = pb - pa;
+                    float len = dir.magnitude;
+                    if (len > 0.35f)
+                    {
+                        dir /= len;
+                        Vector3 outward = new Vector3(dir.z, 0f, -dir.x);
+                        float scale = (isDrag || isHoverOrSel) ? 1.32f : 1.0f;
+                        Quaternion barRot = Quaternion.LookRotation(dir, Vector3.up);
+                        Vector3 barPos = mid + Vector3.up * 0.16f;
+                        Vector3 barScale = new Vector3(0.22f * scale, 0.22f * scale, Mathf.Min(0.72f, len * 0.32f) * scale);
+                        HologramBucket hb = isDrag
+                            ? HologramBucket.HandleGreen
+                            : (isHoverOrSel ? HologramBucket.HandleGold : HologramBucket.HandleCyan);
+                        _boxBuckets[(int)hb].Add(Matrix4x4.TRS(barPos, barRot, barScale));
+                        EmitEdgeHandleArrowLines(barPos + Vector3.up * 0.08f, dir, outward, 0.48f * scale, edgeCol);
+                    }
+                }
+            }
+            else if (vCount > 0)
+            {
+                // Acik serbest poligon: mevcut kenarlar + yari saydam duvar silueti + canli lastik bant
+                Color32 openWallCol = new Color32(55, 238, 255, 245);
+                for (int i = 0; i < vCount - 1; i++)
+                {
+                    var a2 = ActivePlanGraph.Vertices[i].Position;
+                    var b2 = ActivePlanGraph.Vertices[i + 1].Position;
+                    Vector3 pa = new Vector3(a2.X, lineY, a2.Y);
+                    Vector3 pb = new Vector3(b2.X, lineY, b2.Y);
+                    AddLineSegment(pa, pb, openWallCol);
+
+                    Vector3 delta = pb - pa;
+                    float segLen = delta.magnitude;
+                    if (segLen > 0.2f)
+                    {
+                        Vector3 mid = (pa + pb) * 0.5f;
+                        Quaternion segRot = Quaternion.LookRotation(delta / segLen, Vector3.up);
+                        float wallH = ActivePlanGraph.StoryHeightM;
+                        Vector3 wallCenter = new Vector3(mid.x, baseY + wallH * 0.5f, mid.z);
+                        Vector3 wallHe = new Vector3(0.14f, wallH * 0.5f, segLen * 0.5f);
+                        _boxBuckets[(int)HologramBucket.SafeGreen].Add(Matrix4x4.TRS(wallCenter, segRot, wallHe * 2f));
+                        EmitBoxOutlineLines(wallCenter, segRot, wallHe, new Color32(70, 235, 130, 215));
+                    }
+                }
+
+                // Ilk kose (Vertex 0) etrafinda >= 3 kose varken parlak yesil manyetik kapatma halkasi!
+                if (vCount >= 3)
+                {
+                    var v0 = ActivePlanGraph.Vertices[0].Position;
+                    Vector3 v0Pos = new Vector3(v0.X, lineY + 0.02f, v0.Y);
+                    bool nearClose = _hasHoverGround && _isHoveringCloseLoopTarget;
+                    Color32 ringCol = nearClose ? new Color32(60, 255, 110, 255) : new Color32(45, 235, 130, 225);
+                    EmitCircleRingLines(v0Pos, nearClose ? 0.92f : 0.72f, 20, ringCol);
+                    EmitCircleRingLines(v0Pos + Vector3.up * 0.05f, 0.42f, 16, ringCol);
+                }
+
+                // Canli lastik-bant cizgisi (son koseden imlec zemin noktasina)
+                if (isOverhead && _hasHoverGround && !IsPointerOverPlannerUi)
+                {
+                    var lastV = ActivePlanGraph.Vertices[vCount - 1].Position;
+                    Vector3 pStart = new Vector3(lastV.X, lineY + 0.04f, lastV.Y);
+                    Vector3 pEnd = _isHoveringCloseLoopTarget
+                        ? new Vector3(ActivePlanGraph.Vertices[0].Position.X, lineY + 0.04f, ActivePlanGraph.Vertices[0].Position.Y)
+                        : new Vector3(_lastHoverGroundPos.x, lineY + 0.04f, _lastHoverGroundPos.z);
+                    Color32 rubberCol = _isHoveringCloseLoopTarget
+                        ? new Color32(65, 255, 120, 255)
+                        : new Color32(255, 230, 68, 250);
+                    AddLineSegment(pStart, pEnd, rubberCol);
+
+                    Vector3 rDelta = pEnd - pStart;
+                    float rLen = rDelta.magnitude;
+                    if (rLen > 0.25f)
+                    {
+                        Quaternion rRot = Quaternion.LookRotation(rDelta / rLen, Vector3.up);
+                        Vector3 rMid = (pStart + pEnd) * 0.5f + Vector3.up * 0.65f;
+                        EmitBoxOutlineLines(rMid, rRot, new Vector3(0.10f, 0.65f, rLen * 0.5f), rubberCol);
+                    }
+                }
+            }
+
+            // 2) Kose Tutamaclari (Kure/Silindir — Bosta Camgobegi, Hover 1.3x Altin, Suruklemede Yesil)
+            for (int i = 0; i < vCount; i++)
+            {
+                var v = ActivePlanGraph.Vertices[i].Position;
+                bool isDragging = _draggingVertexIndex == i;
+                bool isCloseSnap = !ActivePlanGraph.IsPolygonClosed && vCount >= 3 && i == 0 && _isHoveringCloseLoopTarget;
+                bool isHovered = _hoveredVertexIndex == i || _connectStartVertexIndex == i;
+                float scale = (isDragging || isHovered || isCloseSnap) ? 1.32f : 1.0f;
+
+                HologramBucket hb = (isDragging || isCloseSnap)
+                    ? HologramBucket.HandleGreen
+                    : (isHovered ? HologramBucket.HandleGold : HologramBucket.HandleCyan);
+
+                float rad = 0.26f * scale;
+                float h = 0.52f * scale;
+                Vector3 hPos = new Vector3(v.X, baseY + h * 0.5f + 0.04f, v.Y);
+                _cylBuckets[(int)hb].Add(Matrix4x4.TRS(hPos, Quaternion.identity, new Vector3(rad * 2f, h, rad * 2f)));
+                Color32 hCol = GetLineColorForBucket(hb, 255);
+                EmitCircleRingLines(new Vector3(v.X, baseY + 0.08f, v.Y), rad * 1.45f, 14, hCol);
+                EmitOctCylinderOutlineLines(hPos, Quaternion.identity, new Vector3(rad, h * 0.5f, rad), hCol);
+            }
+
+            // 3) Kose-kose baglama onizleme cizgisi (Serbest Plan'da mevcut kose seciliyken)
+            if (_connectStartVertexIndex >= 0 && _connectStartVertexIndex < vCount && isOverhead && _hasHoverGround)
+            {
+                var sv = ActivePlanGraph.Vertices[_connectStartVertexIndex].Position;
+                Vector3 pA = new Vector3(sv.X, lineY + 0.12f, sv.Y);
+                Vector3 pB = new Vector3(_lastHoverGroundPos.x, lineY + 0.12f, _lastHoverGroundPos.z);
+                AddLineSegment(pA, pB, new Color32(255, 224, 52, 255));
+            }
+
+            // 4) Hizli Ev damgalama imlec halkasi (plan bosken zeminde hedef gostergesi)
+            if (vCount == 0 && isOverhead && _hasHoverGround && !IsPointerOverPlannerUi)
+            {
+                Vector3 gPos = new Vector3(_lastHoverGroundPos.x, _lastHoverGroundPos.y + 0.08f, _lastHoverGroundPos.z);
+                Color32 cursorCol = ActivePlanGraph.IsFreePolygonMode
+                    ? new Color32(48, 240, 255, 245)
+                    : new Color32(72, 255, 130, 245);
+                EmitCircleRingLines(gPos, 0.55f, 16, cursorCol);
+                AddLineSegment(gPos + Vector3.left * 0.75f, gPos + Vector3.right * 0.75f, cursorCol);
+                AddLineSegment(gPos + Vector3.back * 0.75f, gPos + Vector3.forward * 0.75f, cursorCol);
+            }
+        }
+
+        private void UploadLineMeshZeroGc()
+        {
+            if (_lineMesh == null) return;
+            _lineMesh.Clear(false);
+            if (_lineVerts.Count > 0 && _lineIndices.Count > 0)
+            {
+                _lineMesh.SetVertices(_lineVerts);
+                _lineMesh.SetColors(_lineColors);
+                _lineMesh.SetIndices(_lineIndices, MeshTopology.Lines, 0, true);
+                _lineMesh.RecalculateBounds();
+            }
+        }
+
+        private void AddLineSegment(Vector3 a, Vector3 b, Color32 col)
+        {
+            int idx = _lineVerts.Count;
+            _lineVerts.Add(a);
+            _lineVerts.Add(b);
+            _lineColors.Add(col);
+            _lineColors.Add(col);
+            _lineIndices.Add(idx);
+            _lineIndices.Add(idx + 1);
+        }
+
+        private void EmitBoxOutlineLines(Vector3 center, Quaternion rot, Vector3 he, Color32 col)
+        {
+            Vector3 ax = rot * new Vector3(he.x, 0f, 0f);
+            Vector3 ay = rot * new Vector3(0f, he.y, 0f);
+            Vector3 az = rot * new Vector3(0f, 0f, he.z);
+
+            Vector3 c000 = center - ax - ay - az;
+            Vector3 c100 = center + ax - ay - az;
+            Vector3 c110 = center + ax + ay - az;
+            Vector3 c010 = center - ax + ay - az;
+            Vector3 c001 = center - ax - ay + az;
+            Vector3 c101 = center + ax - ay + az;
+            Vector3 c111 = center + ax + ay + az;
+            Vector3 c011 = center - ax + ay + az;
+
+            // Sadece 12 dis kenar (ic kafes yok!)
+            AddLineSegment(c000, c100, col);
+            AddLineSegment(c100, c110, col);
+            AddLineSegment(c110, c010, col);
+            AddLineSegment(c010, c000, col);
+
+            AddLineSegment(c001, c101, col);
+            AddLineSegment(c101, c111, col);
+            AddLineSegment(c111, c011, col);
+            AddLineSegment(c011, c001, col);
+
+            AddLineSegment(c000, c001, col);
+            AddLineSegment(c100, c101, col);
+            AddLineSegment(c110, c111, col);
+            AddLineSegment(c010, c011, col);
+        }
+
+        private void EmitOctCylinderOutlineLines(Vector3 center, Quaternion rot, Vector3 he, Color32 col)
+        {
+            const int sides = 8;
+            Vector3 ax = rot * new Vector3(he.x, 0f, 0f);
+            Vector3 ay = rot * new Vector3(0f, he.y, 0f);
+            Vector3 az = rot * new Vector3(0f, 0f, he.z);
+
+            Vector3 prevBot = Vector3.zero;
+            Vector3 prevTop = Vector3.zero;
+            Vector3 firstBot = Vector3.zero;
+            Vector3 firstTop = Vector3.zero;
+
+            for (int i = 0; i < sides; i++)
+            {
+                float ang = i * (Mathf.PI * 2f / sides);
+                float ca = Mathf.Cos(ang);
+                float sa = Mathf.Sin(ang);
+                Vector3 radial = ax * ca + az * sa;
+                Vector3 bot = center - ay + radial;
+                Vector3 top = center + ay + radial;
+                if (i == 0)
+                {
+                    firstBot = bot;
+                    firstTop = top;
+                }
+                else
+                {
+                    AddLineSegment(prevBot, bot, col);
+                    AddLineSegment(prevTop, top, col);
+                }
+                if ((i & 1) == 0)
+                {
+                    AddLineSegment(bot, top, col);
+                }
+                prevBot = bot;
+                prevTop = top;
+            }
+            AddLineSegment(prevBot, firstBot, col);
+            AddLineSegment(prevTop, firstTop, col);
+        }
+
+        private void EmitCircleRingLines(Vector3 center, float radius, int segments, Color32 col)
+        {
+            Vector3 first = Vector3.zero;
+            Vector3 prev = Vector3.zero;
+            for (int i = 0; i < segments; i++)
+            {
+                float a = i * (Mathf.PI * 2f / segments);
+                Vector3 pt = new Vector3(center.x + Mathf.Cos(a) * radius, center.y, center.z + Mathf.Sin(a) * radius);
+                if (i == 0) first = pt;
+                else AddLineSegment(prev, pt, col);
+                prev = pt;
+            }
+            AddLineSegment(prev, first, col);
+        }
+
+        private void EmitEdgeHandleArrowLines(Vector3 origin, Vector3 along, Vector3 outward, float armLen, Color32 col)
+        {
+            Vector3 pOut = origin + outward * armLen;
+            Vector3 pIn = origin - outward * armLen;
+            AddLineSegment(pIn, pOut, col);
+
+            float head = armLen * 0.36f;
+            AddLineSegment(pOut, pOut - outward * head + along * (head * 0.7f), col);
+            AddLineSegment(pOut, pOut - outward * head - along * (head * 0.7f), col);
+            AddLineSegment(pIn, pIn + outward * head + along * (head * 0.7f), col);
+            AddLineSegment(pIn, pIn + outward * head - along * (head * 0.7f), col);
+        }
+
+        private void EmitOpeningFrameLines(Vector3 bayBase, Quaternion bayLogRot, float baySpan, bool isWindow, Color32 col)
+        {
+            Vector3 wallDir = bayLogRot * Vector3.up;
+            wallDir.y = 0f;
+            if (wallDir.sqrMagnitude < 1e-4f) wallDir = Vector3.right;
+            wallDir.Normalize();
+            float yaw = Mathf.Atan2(wallDir.x, wallDir.z) * Mathf.Rad2Deg;
+            Quaternion frameRot = Quaternion.Euler(0f, yaw, 0f);
+
+            float openW = Mathf.Clamp(baySpan - 0.45f, 1.10f, isWindow ? 1.65f : 1.95f);
+            float yBot = isWindow ? 0.80f : 0.05f;
+            float yTop = isWindow ? 1.85f : 2.02f;
+            float midY = (yBot + yTop) * 0.5f;
+            float halfH = (yTop - yBot) * 0.5f;
+
+            EmitBoxOutlineLines(bayBase + Vector3.up * midY, frameRot, new Vector3(0.18f, halfH, openW * 0.5f), col);
+        }
+
+        private static Vector3 ResolveSpecHalfExtents(in BlueprintNodeSpec spec)
         {
             Vector3 he = new Vector3(spec.HalfExtents.X, spec.HalfExtents.Y, spec.HalfExtents.Z);
-            if (he.sqrMagnitude < 1e-4f) he = new Vector3(spec.DiameterM * 0.5f, spec.LengthM * 0.5f, spec.DiameterM * 0.5f);
-            EmitWireBoxXform(tris, -he, he, 0.032f, xform);
-
-            if (spec.Kind == BlueprintPieceKind.Post && spec.IsGrounded)
+            if (he.sqrMagnitude < 1e-4f)
             {
-                float holeY = -spec.LengthM * 0.5f + spec.PlannedEmbedDepthM + 0.04f;
-                EmitWireBoxXform(tris, new Vector3(-0.34f, holeY - 0.02f, -0.34f), new Vector3(0.34f, holeY + 0.04f, 0.34f), 0.038f, xform);
+                he = new Vector3(Mathf.Max(0.08f, spec.DiameterM * 0.5f), Mathf.Max(0.08f, spec.LengthM * 0.5f), Mathf.Max(0.08f, spec.DiameterM * 0.5f));
+            }
+            return he;
+        }
+
+        private static HologramBucket TierToBucket(BlueprintStabilityTier tier) => tier switch
+        {
+            BlueprintStabilityTier.GroundedBlue => HologramBucket.AnchorBlue,
+            BlueprintStabilityTier.SafeGreen => HologramBucket.SafeGreen,
+            BlueprintStabilityTier.CautionYellow => HologramBucket.CautionYellow,
+            BlueprintStabilityTier.CriticalRed => HologramBucket.CriticalRed,
+            _ => HologramBucket.SafeGreen
+        };
+
+        private static Color GetSolidColorForBucket(HologramBucket bucket, float activeAlpha) => bucket switch
+        {
+            HologramBucket.AnchorBlue => new Color(0.16f, 0.72f, 1.00f, activeAlpha),
+            HologramBucket.SafeGreen => new Color(0.18f, 0.88f, 0.48f, activeAlpha),
+            HologramBucket.CautionYellow => new Color(0.98f, 0.78f, 0.16f, activeAlpha + 0.04f),
+            HologramBucket.CriticalRed => new Color(0.96f, 0.20f, 0.18f, activeAlpha + 0.10f),
+            HologramBucket.SelectedGold => new Color(1.00f, 0.85f, 0.18f, activeAlpha + 0.08f),
+            HologramBucket.FaintGhost => new Color(0.24f, 0.74f, 0.94f, 0.10f),
+            HologramBucket.HandleCyan => new Color(0.14f, 0.92f, 1.00f, 0.82f),
+            HologramBucket.HandleGold => new Color(1.00f, 0.86f, 0.16f, 0.92f),
+            HologramBucket.HandleGreen => new Color(0.22f, 1.00f, 0.44f, 0.92f),
+            _ => new Color(0.20f, 0.85f, 0.50f, activeAlpha)
+        };
+
+        private static Color32 GetLineColorForBucket(HologramBucket bucket, byte alpha) => bucket switch
+        {
+            HologramBucket.AnchorBlue => new Color32(62, 212, 255, alpha),
+            HologramBucket.SafeGreen => new Color32(72, 244, 132, alpha),
+            HologramBucket.CautionYellow => new Color32(255, 206, 48, alpha),
+            HologramBucket.CriticalRed => new Color32(255, 68, 62, alpha),
+            HologramBucket.SelectedGold => new Color32(255, 224, 52, alpha),
+            HologramBucket.FaintGhost => new Color32(95, 200, 240, alpha),
+            HologramBucket.HandleCyan => new Color32(55, 242, 255, alpha),
+            HologramBucket.HandleGold => new Color32(255, 226, 48, alpha),
+            HologramBucket.HandleGreen => new Color32(68, 255, 118, alpha),
+            _ => new Color32(72, 244, 132, alpha)
+        };
+
+        private static void AddOrientedTri(List<Vector3> verts, List<int> tris, int a, int b, int c, Vector3 outwardNormal)
+        {
+            Vector3 n = Vector3.Cross(verts[b] - verts[a], verts[c] - verts[a]);
+            if (Vector3.Dot(n, outwardNormal) >= 0f)
+            {
+                tris.Add(a); tris.Add(b); tris.Add(c);
+            }
+            else
+            {
+                tris.Add(a); tris.Add(c); tris.Add(b);
             }
         }
 
-        private static void EmitWireBoxXform(List<FacetedVoxelTriangle> tris, Vector3 min, Vector3 max, float t, Matrix4x4 m)
+        private static Mesh BuildUnitBoxMesh()
         {
-            float x0 = min.x, x1 = max.x, y0 = min.y, y1 = max.y, z0 = min.z, z1 = max.z;
-            EmitBoxXform(tris, new Vector3(x0, y0, z0), new Vector3(x1, y0 + t, z0 + t), m);
-            EmitBoxXform(tris, new Vector3(x0, y0, z1 - t), new Vector3(x1, y0 + t, z1), m);
-            EmitBoxXform(tris, new Vector3(x0, y1 - t, z0), new Vector3(x1, y1, z0 + t), m);
-            EmitBoxXform(tris, new Vector3(x0, y1 - t, z1 - t), new Vector3(x1, y1, z1), m);
+            var verts = new List<Vector3>(8)
+            {
+                new(-0.5f, -0.5f, -0.5f),
+                new( 0.5f, -0.5f, -0.5f),
+                new( 0.5f,  0.5f, -0.5f),
+                new(-0.5f,  0.5f, -0.5f),
+                new(-0.5f, -0.5f,  0.5f),
+                new( 0.5f, -0.5f,  0.5f),
+                new( 0.5f,  0.5f,  0.5f),
+                new(-0.5f,  0.5f,  0.5f)
+            };
+            var tris = new List<int>(36);
+            void Quad(int a, int b, int c, int d, Vector3 n)
+            {
+                AddOrientedTri(verts, tris, a, b, c, n);
+                AddOrientedTri(verts, tris, a, c, d, n);
+            }
+            Quad(4, 5, 6, 7, Vector3.forward);
+            Quad(1, 0, 3, 2, Vector3.back);
+            Quad(0, 4, 7, 3, Vector3.left);
+            Quad(5, 1, 2, 6, Vector3.right);
+            Quad(3, 7, 6, 2, Vector3.up);
+            Quad(0, 1, 5, 4, Vector3.down);
 
-            EmitBoxXform(tris, new Vector3(x0, y0, z0), new Vector3(x0 + t, y0 + t, z1), m);
-            EmitBoxXform(tris, new Vector3(x1 - t, y0, z0), new Vector3(x1, y0 + t, z1), m);
-            EmitBoxXform(tris, new Vector3(x0, y1 - t, z0), new Vector3(x0 + t, y1, z1), m);
-            EmitBoxXform(tris, new Vector3(x1 - t, y1 - t, z0), new Vector3(x1, y1, z1), m);
-
-            EmitBoxXform(tris, new Vector3(x0, y0, z0), new Vector3(x0 + t, y1, z0 + t), m);
-            EmitBoxXform(tris, new Vector3(x1 - t, y0, z0), new Vector3(x1, y1, z0 + t), m);
-            EmitBoxXform(tris, new Vector3(x0, y0, z1 - t), new Vector3(x0 + t, y1, z1), m);
-            EmitBoxXform(tris, new Vector3(x1 - t, y0, z1 - t), new Vector3(x1, y1, z1), m);
+            var mesh = new Mesh { name = "PlannerUnitBox12Tri", hideFlags = HideFlags.HideAndDontSave };
+            mesh.SetVertices(verts);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
         }
 
-        private static void EmitBoxXform(List<FacetedVoxelTriangle> tris, Vector3 bMin, Vector3 bMax, Matrix4x4 m)
+        private static Mesh BuildUnitOctCylinderMesh()
         {
-            SysVec3 v000 = ToSys(m.MultiplyPoint3x4(new Vector3(bMin.x, bMin.y, bMin.z)));
-            SysVec3 v100 = ToSys(m.MultiplyPoint3x4(new Vector3(bMax.x, bMin.y, bMin.z)));
-            SysVec3 v110 = ToSys(m.MultiplyPoint3x4(new Vector3(bMax.x, bMax.y, bMin.z)));
-            SysVec3 v010 = ToSys(m.MultiplyPoint3x4(new Vector3(bMin.x, bMax.y, bMin.z)));
-            SysVec3 v001 = ToSys(m.MultiplyPoint3x4(new Vector3(bMin.x, bMin.y, bMax.z)));
-            SysVec3 v101 = ToSys(m.MultiplyPoint3x4(new Vector3(bMax.x, bMin.y, bMax.z)));
-            SysVec3 v111 = ToSys(m.MultiplyPoint3x4(new Vector3(bMax.x, bMax.y, bMax.z)));
-            SysVec3 v011 = ToSys(m.MultiplyPoint3x4(new Vector3(bMin.x, bMax.y, bMax.z)));
+            const int sides = 8;
+            var verts = new List<Vector3>(sides * 2 + 2);
+            var tris = new List<int>(sides * 12); // 16 side + 8 top + 8 bottom = 32 tris
 
-            EmitQuad(tris, v001, v101, v111, v011, SysVec3.UnitZ);
-            EmitQuad(tris, v100, v000, v010, v110, -SysVec3.UnitZ);
-            EmitQuad(tris, v000, v001, v011, v010, -SysVec3.UnitX);
-            EmitQuad(tris, v101, v100, v110, v111, SysVec3.UnitX);
-            EmitQuad(tris, v011, v111, v110, v010, SysVec3.UnitY);
-            EmitQuad(tris, v000, v100, v101, v001, -SysVec3.UnitY);
-        }
+            for (int i = 0; i < sides; i++)
+            {
+                float a = i * (Mathf.PI * 2f / sides);
+                float x = Mathf.Cos(a) * 0.5f;
+                float z = Mathf.Sin(a) * 0.5f;
+                verts.Add(new Vector3(x, -0.5f, z)); // 2*i: bottom
+                verts.Add(new Vector3(x,  0.5f, z)); // 2*i+1: top
+            }
+            int botCenter = verts.Count;
+            verts.Add(new Vector3(0f, -0.5f, 0f));
+            int topCenter = verts.Count;
+            verts.Add(new Vector3(0f, 0.5f, 0f));
 
-        private static void EmitQuad(List<FacetedVoxelTriangle> tris, SysVec3 a, SysVec3 b, SysVec3 c, SysVec3 d, SysVec3 n)
-        {
-            tris.Add(new FacetedVoxelTriangle { V0 = a, V1 = b, V2 = c, Normal = n, MaterialId = MaterialIdCatalog.Marble });
-            tris.Add(new FacetedVoxelTriangle { V0 = a, V1 = c, V2 = d, Normal = n, MaterialId = MaterialIdCatalog.Marble });
-        }
+            for (int i = 0; i < sides; i++)
+            {
+                int next = (i + 1) % sides;
+                int b0 = i * 2;
+                int t0 = i * 2 + 1;
+                int b1 = next * 2;
+                int t1 = next * 2 + 1;
 
-        private static Material CreateTransparentBlueprintMat(Color col)
-        {
-            Shader? sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
-            var mat = new Material(sh);
-            mat.color = col;
-            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
-            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
-            if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-            if (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 0);
-            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            mat.renderQueue = 3260;
-            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", col);
-            return mat;
+                Vector3 outN = new Vector3((verts[b0].x + verts[b1].x), 0f, (verts[b0].z + verts[b1].z)).normalized;
+                AddOrientedTri(verts, tris, b0, b1, t1, outN);
+                AddOrientedTri(verts, tris, b0, t1, t0, outN);
+                AddOrientedTri(verts, tris, topCenter, t0, t1, Vector3.up);
+                AddOrientedTri(verts, tris, botCenter, b1, b0, Vector3.down);
+            }
+
+            var mesh = new Mesh { name = "PlannerUnitOctCyl32Tri", hideFlags = HideFlags.HideAndDontSave };
+            mesh.SetVertices(verts);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
         }
 
         private string FormatCommitFeedback(string what) => LastSummary.WillStand
@@ -3114,15 +3891,6 @@ namespace Stratocraft.Character
             BlueprintStabilityTier.SafeGreen => $"🟢 AYAKTA KALIR (%{pct})",
             BlueprintStabilityTier.CautionYellow => $"🟡 SINIRDA (%{pct} — {TimberBlueprintStructuralAnalyzer.GetReasonTextTurkish(reason)})",
             _ => $"🔴 ÇÖKER! ({TimberBlueprintStructuralAnalyzer.GetReasonTextTurkish(reason)})"
-        };
-
-        private static Color GetColorForTier(BlueprintStabilityTier tier) => tier switch
-        {
-            BlueprintStabilityTier.GroundedBlue => new Color(0.20f, 0.65f, 1.00f, 0.62f),
-            BlueprintStabilityTier.SafeGreen => new Color(0.22f, 0.92f, 0.44f, 0.56f),
-            BlueprintStabilityTier.CautionYellow => new Color(0.98f, 0.78f, 0.16f, 0.64f),
-            BlueprintStabilityTier.CriticalRed => new Color(0.96f, 0.20f, 0.18f, 0.74f),
-            _ => new Color(0.60f, 0.90f, 0.70f, 0.30f)
         };
 
         public static string GetToolLabel(BlueprintDrawTool tool) => tool switch
@@ -3232,7 +4000,6 @@ namespace Stratocraft.Character
                 };
                 int bayId = br.ReadInt32();
                 var node = new PlacedBlueprintNode { Spec = sp, WallBayId = bayId };
-                BuildPlacedNodeVisual(node);
                 _nodes.Add(node);
             }
 
