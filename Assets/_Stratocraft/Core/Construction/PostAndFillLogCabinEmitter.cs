@@ -3089,18 +3089,15 @@ namespace Stratocraft.Core.Construction
             int topStory = FindTopOccupiedStoryIndex(graph);
             if (topStory < 0) return;
 
-            // 5.0) Cati kati gergi kirisleri (TieBeam, DiameterM = 0.22m <= 0.24m -> cati disa itmesini dengeler!)
-            if (roofResult.SolvedStyle != RoofStylePreset.FlatTerrace)
-            {
-                EmitModularAtticTieBeams(
-                    graph,
-                    topStory,
-                    roofResult.EaveY,
-                    outElements,
-                    outMacroVolumes,
-                    outDagEmits,
-                    outDagEdges);
-            }
+            // 5.0) Cati kati tasiyici ve gergi kirisleri (FlatTerrace dahil tum catilarda ic aciklik tasimasi ve yan itme dengesi)
+            EmitModularAtticTieBeams(
+                graph,
+                topStory,
+                roofResult.EaveY,
+                outElements,
+                outMacroVolumes,
+                outDagEmits,
+                outDagEdges);
 
             int kingCount = roofResult.GableKingPosts.Count;
             int ridgeCount = roofResult.Ridges.Count;

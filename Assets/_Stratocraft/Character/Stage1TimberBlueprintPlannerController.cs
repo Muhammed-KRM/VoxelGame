@@ -4638,7 +4638,7 @@ namespace Stratocraft.Character
             // 2) Gecersiz Arazi Hucreleri (S-05 / S-10 — Kirmizi InvalidRed uyari dolgu + X carpi)
             int gridDim = ModularBuildingPlanGraph.GridDim;
             int ox = ModularPlanGraph.GridOriginX;
-            int oz = ModularBuildingPlanGraph.GridOriginZ;
+            int oz = ModularPlanGraph.GridOriginZ;
             int checkStory = Math.Clamp(_activeStoryIndex, 0, ModularBuildingPlanGraph.MaxStories - 1);
             for (int gz = 0; gz < gridDim; gz++)
             {
