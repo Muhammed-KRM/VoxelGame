@@ -62,6 +62,12 @@ namespace Stratocraft.Character
         private static bool _hasLegacyInit;
         private static bool _useSimMousePos;
         private static int _lastSimEdgeFrame = -1;
+        private static bool _hasSimMousePosInit;
+        private static bool _wasCursorLockedForSimDelta;
+        private static Vector2 _pendingSimMouseDelta;
+        private static bool _hasPendingSimMouseDelta;
+        private static Vector2 _activeSimMouseDelta;
+        private static int _activeSimMouseDeltaFrame = -1;
         private static Vector2 _pendingScrollDelta;
         private static bool _hasPendingScroll;
         private static Vector2 _activeScrollDelta;
@@ -93,9 +99,17 @@ namespace Stratocraft.Character
         {
             _coalescer.Reset();
             _promotedUnityFrame = -1;
+            _lastLegacyMousePos = Vector3.zero;
+            _lastSimMousePos = Vector2.zero;
             _hasLegacyInit = false;
             _useSimMousePos = false;
             _lastSimEdgeFrame = -1;
+            _hasSimMousePosInit = false;
+            _wasCursorLockedForSimDelta = false;
+            _pendingSimMouseDelta = Vector2.zero;
+            _hasPendingSimMouseDelta = false;
+            _activeSimMouseDelta = Vector2.zero;
+            _activeSimMouseDeltaFrame = -1;
             _pendingScrollDelta = Vector2.zero;
             _hasPendingScroll = false;
             _activeScrollDelta = Vector2.zero;
@@ -176,13 +190,23 @@ namespace Stratocraft.Character
                 }
 
                 Vector2 simPos = mouse.position.ReadValue();
+                Vector2 rawPosDelta = _hasSimMousePosInit ? (simPos - _lastSimMousePos) : Vector2.zero;
+                if (_hasSimMousePosInit &&
+                    _wasCursorLockedForSimDelta &&
+                    Cursor.lockState == CursorLockMode.Locked &&
+                    rawPosDelta.sqrMagnitude > 0.01f)
+                {
+                    _pendingSimMouseDelta += rawPosDelta;
+                    _hasPendingSimMouseDelta = true;
+                }
                 bool anyMouseBtnEdge =
                     mouse.leftButton.wasPressedThisFrame || mouse.leftButton.wasReleasedThisFrame ||
                     mouse.rightButton.wasPressedThisFrame || mouse.rightButton.wasReleasedThisFrame ||
                     mouse.middleButton.wasPressedThisFrame || mouse.middleButton.wasReleasedThisFrame;
-                if (anyMouseBtnEdge || (simPos - _lastSimMousePos).sqrMagnitude > 0.01f)
+                if (anyMouseBtnEdge || !_hasSimMousePosInit || rawPosDelta.sqrMagnitude > 0.01f)
                 {
                     _lastSimMousePos = simPos;
+                    _hasSimMousePosInit = true;
                     _useSimMousePos = true;
                     _lastSimEdgeFrame = frameIndex;
                 }
@@ -216,6 +240,29 @@ namespace Stratocraft.Character
                 _activeScrollDelta = _pendingScrollDelta;
                 _activeScrollFrame = f;
             }
+
+            bool lockedNow = Cursor.lockState == CursorLockMode.Locked;
+            if (!lockedNow || !_wasCursorLockedForSimDelta)
+            {
+                _pendingSimMouseDelta = Vector2.zero;
+                _hasPendingSimMouseDelta = false;
+                Mouse? mNow = Mouse.current;
+                if (mNow != null)
+                {
+                    _lastSimMousePos = mNow.position.ReadValue();
+                    _hasSimMousePosInit = true;
+                }
+            }
+            else if (_hasPendingSimMouseDelta)
+            {
+                _activeSimMouseDelta = new Vector2(
+                    Mathf.Clamp(_pendingSimMouseDelta.x, -180f, 180f),
+                    Mathf.Clamp(_pendingSimMouseDelta.y, -180f, 180f));
+                _activeSimMouseDeltaFrame = f;
+                _pendingSimMouseDelta = Vector2.zero;
+                _hasPendingSimMouseDelta = false;
+            }
+            _wasCursorLockedForSimDelta = lockedNow;
         }
 
         public static Vector3 mousePosition
@@ -540,9 +587,23 @@ namespace Stratocraft.Character
                     if (GetKey(KeyCode.S) || GetKey(KeyCode.DownArrow)) vz -= 1f;
                     return vz;
                 case "Mouse X":
-                    return Mouse.current != null ? Mouse.current.delta.ReadValue().x * 0.1f : 0f;
+                {
+                    float d = Mouse.current != null ? Mouse.current.delta.ReadValue().x : 0f;
+                    if (Mathf.Abs(d) <= 1e-4f && _activeSimMouseDeltaFrame == Time.frameCount)
+                    {
+                        d = _activeSimMouseDelta.x;
+                    }
+                    return d * 0.1f;
+                }
                 case "Mouse Y":
-                    return Mouse.current != null ? Mouse.current.delta.ReadValue().y * 0.1f : 0f;
+                {
+                    float d = Mouse.current != null ? Mouse.current.delta.ReadValue().y : 0f;
+                    if (Mathf.Abs(d) <= 1e-4f && _activeSimMouseDeltaFrame == Time.frameCount)
+                    {
+                        d = _activeSimMouseDelta.y;
+                    }
+                    return d * 0.1f;
+                }
                 case "Mouse ScrollWheel":
                     return mouseScrollDelta.y * 0.1f;
                 default:

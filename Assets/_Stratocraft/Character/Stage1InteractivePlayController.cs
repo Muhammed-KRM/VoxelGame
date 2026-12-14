@@ -5392,6 +5392,11 @@ namespace Stratocraft.Character
             UnityEngine.Camera? rigCam = (_stoneKnappingCtrl.IsBusy && _stoneKnappingCtrl.Phase != Stage1StoneKnappingController.KnappingSessionPhase.RadialTemplateMenu)
                 ? null
                 : PlayerCamera;
+            bool hideFpsPlannerArms = _blueprintPlannerCtrl != null &&
+                                      _blueprintPlannerCtrl.IsDrawingModeActive &&
+                                      _architectSiteCamera != null &&
+                                      _architectSiteCamera.IsFpsPreviewMode;
+            _rigAnimator.HideFirstPersonArmsAndTools = hideFpsPlannerArms;
             _rigAnimator.StepRigAnimation(
                 transform, PlayerBodyRoot, rigCam, LeftWristCrystalTransform,
                 in _movementBridge.MovementState, _isFirstPersonMode, _miningCtrl.IsCrystalActive, _cameraPitch,
@@ -5417,6 +5422,10 @@ namespace Stratocraft.Character
                     : (slot == 1 ? WeaponPivot : null));
             _combatBridge.ApplyInertialWeaponTransform(
                 combatTool, PlayerCamera, _weaponBaseLocalPos, _weaponBaseLocalRot, _isFirstPersonMode, _worldChunks, slot);
+            if (hideFpsPlannerArms && combatTool != null)
+            {
+                combatTool.position = new Vector3(0f, -500f, 0f);
+            }
 
             Transform? activeHeldForRig = combatTool != null
                 ? combatTool

@@ -86,7 +86,11 @@ namespace Stratocraft.Character
         private bool _shadowModeInitialized;
         private bool _lastFirstPersonShadowState;
         private bool _lastProneShadowState;
+        private bool _lastHideArmsShadowState;
         private int _lastBodyChildCount = -1;
+
+        /// <summary>[F5] izometrik-FPS onizleme gibi modlarda birinci sahis kollarini, ellerini ve eldeki aleti gizler.</summary>
+        public bool HideFirstPersonArmsAndTools { get; set; }
         private readonly List<Renderer> _cachedBodyRenderers = new(32);
         private bool _checkedStrayBackpack;
         private GameObject? _cachedStrayBackpackGo;
@@ -298,6 +302,7 @@ namespace Stratocraft.Character
                 if (!_shadowModeInitialized ||
                     _lastFirstPersonShadowState != effectiveFpsVisuals ||
                     _lastProneShadowState != isProne ||
+                    _lastHideArmsShadowState != HideFirstPersonArmsAndTools ||
                     _lastBodyChildCount != playerBodyRoot.transform.childCount)
                 {
                     ApplyFirstPersonShadowPolicy(playerBodyRoot.transform, effectiveFpsVisuals, isProne);
@@ -400,6 +405,7 @@ namespace Stratocraft.Character
             _shadowModeInitialized = true;
             _lastFirstPersonShadowState = isFirstPersonMode;
             _lastProneShadowState = isProne;
+            _lastHideArmsShadowState = HideFirstPersonArmsAndTools;
             _lastBodyChildCount = playerBodyRoot.childCount;
 
             _cachedBodyRenderers.Clear();
@@ -430,6 +436,13 @@ namespace Stratocraft.Character
         {
             if ((_headCounterPitchPivot != null && rt.IsChildOf(_headCounterPitchPivot)) ||
                 (_neckPivot != null && rt.IsChildOf(_neckPivot)))
+            {
+                return true;
+            }
+
+            if (HideFirstPersonArmsAndTools &&
+                ((_rightArmShoulderPivot != null && rt.IsChildOf(_rightArmShoulderPivot)) ||
+                 (_leftArmShoulderPivot != null && rt.IsChildOf(_leftArmShoulderPivot))))
             {
                 return true;
             }
@@ -1510,7 +1523,7 @@ namespace Stratocraft.Character
                 (localSocketRotOffset.x == 0f && localSocketRotOffset.y == 0f && localSocketRotOffset.z == 0f && localSocketRotOffset.w == 0f)
                     ? Quaternion.identity
                     : localSocketRotOffset;
-            SetSocketFallbackItemActive(true);
+            SetSocketFallbackItemActive(!HideFirstPersonArmsAndTools);
 
             Stratocraft.Inventory.Data.PhysicalItemArchetype physArch = slot.MapToPhysicalArchetype();
             if (physArch != Stratocraft.Inventory.Data.PhysicalItemArchetype.None &&
