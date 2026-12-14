@@ -12,6 +12,13 @@ namespace Stratocraft.Character
     public sealed class ArchitectSiteCameraController
     {
         public const float DefaultSiteRadiusLimitM = 30f;
+        public const float RightMouseOrbitDragThresholdPx = 6.0f;
+        public const float ShortRightClickMaxDurationSec = 0.20f;
+        public const float MinZoomDistanceM = 6.0f;
+        public const float MaxZoomDistanceM = 48.0f;
+
+        private const float RightMouseOrbitDragThresholdSqrPx =
+            RightMouseOrbitDragThresholdPx * RightMouseOrbitDragThresholdPx;
 
         public bool IsActive { get; private set; }
         public bool IsFpsPreviewMode { get; private set; }
@@ -26,10 +33,14 @@ namespace Stratocraft.Character
         private Quaternion _smoothedCamRot = Quaternion.identity;
         private bool _hasSmoothedPose;
         private Vector3 _rmbDownMousePos;
+        private float _rmbDownTime;
+        private float _rmbMaxMoveSqrPx;
+        private bool _rmbPressed;
         private bool _rmbDraggingOrbit;
 
         public bool IsRightMouseOrbitDragging => _rmbDraggingOrbit;
         public bool LastRightMouseUpWasOrbitDrag { get; private set; }
+        public bool WasShortRightClickThisFrame { get; private set; }
 
         public void Enter(Vector3 playerWorldPos, float playerYawDeg)
         {
@@ -40,10 +51,13 @@ namespace Stratocraft.Character
             FocusWorldPos = playerWorldPos + ahead;
             YawDeg = playerYawDeg;
             PitchDeg = 54f;
-            DistanceM = 15f;
+            DistanceM = Mathf.Clamp(15f, MinZoomDistanceM, MaxZoomDistanceM);
             _hasSmoothedPose = false;
+            _rmbPressed = false;
+            _rmbMaxMoveSqrPx = 0f;
             _rmbDraggingOrbit = false;
             LastRightMouseUpWasOrbitDrag = false;
+            WasShortRightClickThisFrame = false;
 
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
@@ -55,8 +69,11 @@ namespace Stratocraft.Character
             IsActive = false;
             IsFpsPreviewMode = false;
             _hasSmoothedPose = false;
+            _rmbPressed = false;
+            _rmbMaxMoveSqrPx = 0f;
             _rmbDraggingOrbit = false;
             LastRightMouseUpWasOrbitDrag = false;
+            WasShortRightClickThisFrame = false;
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
             Debug.Log($"[PLANNER-CONTRACT][CAM] Exit expected=(Active=False,Overhead=False,Cursor=Locked) actual=(Active={IsActive},Overhead={IsOverheadActive},Cursor={Cursor.lockState})");
@@ -67,8 +84,11 @@ namespace Stratocraft.Character
             if (!IsActive) return;
             IsFpsPreviewMode = !IsFpsPreviewMode;
             _hasSmoothedPose = false;
+            _rmbPressed = false;
+            _rmbMaxMoveSqrPx = 0f;
             _rmbDraggingOrbit = false;
             LastRightMouseUpWasOrbitDrag = false;
+            WasShortRightClickThisFrame = false;
             if (IsFpsPreviewMode)
             {
                 Cursor.lockState = CursorLockMode.Locked;
@@ -91,9 +111,10 @@ namespace Stratocraft.Character
         public void StepInput(Vector3 playerWorldPos, bool isCreativeMode, float dt, bool pointerOverUi)
         {
             LastRightMouseUpWasOrbitDrag = false;
+            WasShortRightClickThisFrame = false;
             if (!IsActive) return;
 
-            if (Input.GetKeyDown(KeyCode.F5))
+            if (Input.ConsumeKeyDown(KeyCode.F5))
             {
                 ToggleFpsPreview();
                 return;
@@ -107,17 +128,35 @@ namespace Stratocraft.Character
                 Cursor.visible = true;
             }
 
-            // Sag tik basili surukleme (>=5px): yorunge kamera dondurme; hizli tik ise serbest poligonda geri alma icin serbest kalir
+            // Sag tik basili surukleme (>= 6 px): yorunge kamera dondurme;
+            // < 6 px hareket ve < 0.20 s kisa tik ise iptal/silme icin WasShortRightClickThisFrame = true verir.
             if (Input.GetMouseButtonDown(1))
             {
+                _rmbPressed = true;
                 _rmbDownMousePos = Input.mousePosition;
+                _rmbDownTime = Time.unscaledTime;
+                _rmbMaxMoveSqrPx = 0f;
                 _rmbDraggingOrbit = false;
             }
             if (Input.GetMouseButton(1))
             {
+                if (!_rmbPressed)
+                {
+                    _rmbPressed = true;
+                    _rmbDownMousePos = Input.mousePosition;
+                    _rmbDownTime = Time.unscaledTime;
+                    _rmbMaxMoveSqrPx = 0f;
+                }
+
+                float moveSqr = (Input.mousePosition - _rmbDownMousePos).sqrMagnitude;
+                if (moveSqr > _rmbMaxMoveSqrPx)
+                {
+                    _rmbMaxMoveSqrPx = moveSqr;
+                }
+
                 if (!pointerOverUi || _rmbDraggingOrbit)
                 {
-                    if (!_rmbDraggingOrbit && (Input.mousePosition - _rmbDownMousePos).sqrMagnitude >= 25f)
+                    if (!_rmbDraggingOrbit && _rmbMaxMoveSqrPx >= RightMouseOrbitDragThresholdSqrPx)
                     {
                         _rmbDraggingOrbit = true;
                     }
@@ -130,17 +169,31 @@ namespace Stratocraft.Character
             }
             if (Input.GetMouseButtonUp(1))
             {
+                float releaseMoveSqr = (Input.mousePosition - _rmbDownMousePos).sqrMagnitude;
+                if (releaseMoveSqr > _rmbMaxMoveSqrPx)
+                {
+                    _rmbMaxMoveSqrPx = releaseMoveSqr;
+                }
+
+                float holdSec = Time.unscaledTime - _rmbDownTime;
                 LastRightMouseUpWasOrbitDrag = _rmbDraggingOrbit;
+                WasShortRightClickThisFrame =
+                    _rmbPressed &&
+                    !_rmbDraggingOrbit &&
+                    _rmbMaxMoveSqrPx < RightMouseOrbitDragThresholdSqrPx &&
+                    holdSec < ShortRightClickMaxDurationSec;
                 _rmbDraggingOrbit = false;
+                _rmbPressed = false;
+                _rmbMaxMoveSqrPx = 0f;
             }
 
-            // Tekerlek: yakınlaştırma / uzaklaştırma
+            // Tekerlek: yakınlaştırma / uzaklaştırma (6.0m .. 48.0m)
             if (!pointerOverUi)
             {
                 float scroll = Input.GetAxis("Mouse ScrollWheel");
                 if (Mathf.Abs(scroll) > 0.001f)
                 {
-                    DistanceM = Mathf.Clamp(DistanceM - scroll * 9.5f, 6.0f, 30.0f);
+                    DistanceM = Mathf.Clamp(DistanceM - scroll * 9.5f, MinZoomDistanceM, MaxZoomDistanceM);
                 }
             }
 
@@ -152,7 +205,7 @@ namespace Stratocraft.Character
                 float yawRad = YawDeg * Mathf.Deg2Rad;
                 Vector3 fwdFlat = new Vector3(Mathf.Sin(yawRad), 0f, Mathf.Cos(yawRad));
                 Vector3 rightFlat = new Vector3(fwdFlat.z, 0f, -fwdFlat.x);
-                float panSpeed = Mathf.Lerp(8f, 20f, (DistanceM - 6f) / 24f);
+                float panSpeed = Mathf.Lerp(8f, 26f, Mathf.InverseLerp(MinZoomDistanceM, MaxZoomDistanceM, DistanceM));
                 Vector3 nextFocus = FocusWorldPos + (fwdFlat * v + rightFlat * h).normalized * (panSpeed * dt);
 
                 if (!isCreativeMode)

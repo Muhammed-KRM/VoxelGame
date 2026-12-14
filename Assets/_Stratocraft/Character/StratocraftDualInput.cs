@@ -1,34 +1,39 @@
 #if UNITY_5_3_OR_NEWER
 #nullable enable
 using System;
+using Stratocraft.Core.Construction;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.Controls;
+using UnityEngine.InputSystem.LowLevel;
 
 namespace Stratocraft.Character
 {
     /// <summary>
     /// 0-GC cift kaynakli giris koprusu: hem Legacy UnityEngine.Input (gercek donanim)
     /// hem de Unity.InputSystem (Keyboard.current / Mouse.current, or. Unity MCP simule edilmis tus/fare)
-    /// olaylarini yakalar. Iki kare arasinda tetiklenen InputSystem darbelerini sonraki PlayerLoop karesinin
-    /// tamami (Update + LateUpdate + OnGUI) boyunca aktif tutar ve asla cift tetiklemez.
+    /// olaylarini DualInputCoalescerState uzerinden birlestirir.
+    /// F..F+2 capraz arka-uc yankilarini bastirir, tekil tuketim (ConsumeKeyDown/ConsumeMouseButtonDown)
+    /// saglar ve DualGuiButton icinde gercek OS fare tiklamasini simule fareden kesin izole eder.
     /// </summary>
     public static class StratocraftDualInput
     {
-        private const int MaxKeyEnum = 512;
+        private const int MaxKeyEnum = DualInputCoalescerState.MaxKeyCode;
+        private const int GuiToggleWindowFrames = 6;
+
+        private readonly struct UnityLegacyInputSource : ILegacyInputSource
+        {
+            public bool GetKeyDown(int keyCode) => UnityEngine.Input.GetKeyDown((KeyCode)keyCode);
+            public bool GetKey(int keyCode) => UnityEngine.Input.GetKey((KeyCode)keyCode);
+            public bool GetMouseButtonDown(int button) => UnityEngine.Input.GetMouseButtonDown(button);
+            public bool GetMouseButton(int button) => UnityEngine.Input.GetMouseButton(button);
+        }
+
+        private static readonly UnityLegacyInputSource _unityLegacySource = default;
+        private static readonly DualInputCoalescerState _coalescer = new DualInputCoalescerState();
 
         private static bool _hooked;
         private static int _promotedUnityFrame = -1;
-
-        private static readonly bool[] _pendingKeyDown = new bool[MaxKeyEnum];
-        private static readonly bool[] _pendingKeyUp = new bool[MaxKeyEnum];
-        private static readonly int[] _activeKeyDownFrame = new int[MaxKeyEnum];
-        private static readonly int[] _activeKeyUpFrame = new int[MaxKeyEnum];
-
-        private static readonly bool[] _pendingMouseDown = new bool[3];
-        private static readonly bool[] _pendingMouseUp = new bool[3];
-        private static readonly int[] _activeMouseDownFrame = new int[3];
-        private static readonly int[] _activeMouseUpFrame = new int[3];
 
         private static readonly KeyCode[] _trackedKeyCodes =
         {
@@ -48,6 +53,10 @@ namespace Stratocraft.Character
             KeyCode.BackQuote, KeyCode.Minus, KeyCode.Equals, KeyCode.LeftBracket, KeyCode.RightBracket
         };
 
+        private static readonly int[] _trackedKeyIndices;
+        private static readonly bool[] _isTrackedKey = new bool[MaxKeyEnum];
+        private static readonly int[] _lastLoggedEdgeFrame = new int[MaxKeyEnum];
+
         private static Vector3 _lastLegacyMousePos;
         private static Vector2 _lastSimMousePos;
         private static bool _hasLegacyInit;
@@ -57,11 +66,44 @@ namespace Stratocraft.Character
         private static bool _hasPendingScroll;
         private static Vector2 _activeScrollDelta;
         private static int _activeScrollFrame = -1;
-        private static int _lastGuiButtonConsumedFrame = -1;
+        private static int _guiToggleWindowStartFrame = -1000;
+        private static int _guiTogglesInWindow;
+
+        public static int KeyToggleBounceCount => _coalescer.KeyToggleBounceCount;
 
         static StratocraftDualInput()
         {
+            _trackedKeyIndices = new int[_trackedKeyCodes.Length];
+            for (int i = 0; i < _trackedKeyCodes.Length; i++)
+            {
+                int idx = (int)_trackedKeyCodes[i];
+                _trackedKeyIndices[i] = idx;
+                if ((uint)idx < MaxKeyEnum)
+                {
+                    _isTrackedKey[idx] = true;
+                }
+            }
+
+            ResetState();
             EnsureHooked();
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetState()
+        {
+            _coalescer.Reset();
+            _promotedUnityFrame = -1;
+            _hasLegacyInit = false;
+            _useSimMousePos = false;
+            _lastSimEdgeFrame = -1;
+            _pendingScrollDelta = Vector2.zero;
+            _hasPendingScroll = false;
+            _activeScrollDelta = Vector2.zero;
+            _activeScrollFrame = -1;
+            _guiToggleWindowStartFrame = -1000;
+            _guiTogglesInWindow = 0;
+            Array.Fill(_lastLoggedEdgeFrame, -1);
+            _hooked = false;
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -75,6 +117,16 @@ namespace Stratocraft.Character
 
         private static void OnInputSystemAfterUpdate()
         {
+            // Yalnizca Dynamic (ve acikca tetiklenen Manual) guncelleme fazlarini kabul et;
+            // Fixed / BeforeRender / Editor alt-guncelleme yankilarini yoksay.
+            InputUpdateType updateType = InputState.currentUpdateType;
+            if (updateType != InputUpdateType.Dynamic && updateType != InputUpdateType.Manual)
+            {
+                return;
+            }
+
+            int frameIndex = Time.frameCount;
+
             Keyboard? kb = Keyboard.current;
             if (kb != null)
             {
@@ -83,21 +135,45 @@ namespace Stratocraft.Character
                     KeyCode kc = _trackedKeyCodes[i];
                     KeyControl? ctrl = ResolveKeyControl(kc);
                     if (ctrl == null) continue;
-                    int idx = (int)kc;
-                    if (ctrl.wasPressedThisFrame) _pendingKeyDown[idx] = true;
-                    if (ctrl.wasReleasedThisFrame) _pendingKeyUp[idx] = true;
+                    int idx = _trackedKeyIndices[i];
+                    if (ctrl.wasPressedThisFrame)
+                    {
+                        _coalescer.RecordInputSystemKeyPress(idx, frameIndex, isFromRealHardwareDevice: false);
+                    }
+                    if (ctrl.wasReleasedThisFrame)
+                    {
+                        _coalescer.RecordInputSystemKeyRelease(idx, frameIndex);
+                    }
                 }
             }
 
             Mouse? mouse = Mouse.current;
             if (mouse != null)
             {
-                if (mouse.leftButton.wasPressedThisFrame) _pendingMouseDown[0] = true;
-                if (mouse.leftButton.wasReleasedThisFrame) _pendingMouseUp[0] = true;
-                if (mouse.rightButton.wasPressedThisFrame) _pendingMouseDown[1] = true;
-                if (mouse.rightButton.wasReleasedThisFrame) _pendingMouseUp[1] = true;
-                if (mouse.middleButton.wasPressedThisFrame) _pendingMouseDown[2] = true;
-                if (mouse.middleButton.wasReleasedThisFrame) _pendingMouseUp[2] = true;
+                if (mouse.leftButton.wasPressedThisFrame)
+                {
+                    _coalescer.RecordInputSystemMousePress(0, frameIndex, isFromRealHardwareDevice: false);
+                }
+                if (mouse.leftButton.wasReleasedThisFrame)
+                {
+                    _coalescer.RecordInputSystemMouseRelease(0, frameIndex);
+                }
+                if (mouse.rightButton.wasPressedThisFrame)
+                {
+                    _coalescer.RecordInputSystemMousePress(1, frameIndex, isFromRealHardwareDevice: false);
+                }
+                if (mouse.rightButton.wasReleasedThisFrame)
+                {
+                    _coalescer.RecordInputSystemMouseRelease(1, frameIndex);
+                }
+                if (mouse.middleButton.wasPressedThisFrame)
+                {
+                    _coalescer.RecordInputSystemMousePress(2, frameIndex, isFromRealHardwareDevice: false);
+                }
+                if (mouse.middleButton.wasReleasedThisFrame)
+                {
+                    _coalescer.RecordInputSystemMouseRelease(2, frameIndex);
+                }
 
                 Vector2 simPos = mouse.position.ReadValue();
                 bool anyMouseBtnEdge =
@@ -108,7 +184,7 @@ namespace Stratocraft.Character
                 {
                     _lastSimMousePos = simPos;
                     _useSimMousePos = true;
-                    _lastSimEdgeFrame = Time.frameCount;
+                    _lastSimEdgeFrame = frameIndex;
                 }
 
                 Vector2 scroll = mouse.scroll.ReadValue();
@@ -122,9 +198,8 @@ namespace Stratocraft.Character
 
         /// <summary>
         /// Yeni Unity karesi basladiginda (Update icindeki ilk DualInput erisiminde),
-        /// bir onceki PlayerLoop disinda veya EarlyUpdate icinde yakalanan InputSystem kenarlarini
-        /// bu karenin TAMAMI boyunca gecerli olacak sekilde terfi ettirir.
-        /// Eger ayni anda hem Down hem Up geldiyse, Up bir sonraki kareye ertelenir ki tek tik/press asla yutulmasin.
+        /// Legacy donanim durumunu DualInputCoalescerState'e isler, capraz yankilari bastirir
+        /// ve yalnizca saf InputSystem kenarlarini bu kareye terfi ettirir.
         /// </summary>
         private static void PromotePendingForFrame()
         {
@@ -133,34 +208,7 @@ namespace Stratocraft.Character
             if (_promotedUnityFrame == f) return;
             _promotedUnityFrame = f;
 
-            for (int i = 0; i < _trackedKeyCodes.Length; i++)
-            {
-                int idx = (int)_trackedKeyCodes[i];
-                if (_pendingKeyDown[idx])
-                {
-                    _pendingKeyDown[idx] = false;
-                    _activeKeyDownFrame[idx] = f;
-                }
-                else if (_pendingKeyUp[idx])
-                {
-                    _pendingKeyUp[idx] = false;
-                    _activeKeyUpFrame[idx] = f;
-                }
-            }
-
-            for (int b = 0; b < 3; b++)
-            {
-                if (_pendingMouseDown[b])
-                {
-                    _pendingMouseDown[b] = false;
-                    _activeMouseDownFrame[b] = f;
-                }
-                else if (_pendingMouseUp[b])
-                {
-                    _pendingMouseUp[b] = false;
-                    _activeMouseUpFrame[b] = f;
-                }
-            }
+            _coalescer.BeginFrame(f, _trackedKeyIndices, in _unityLegacySource);
 
             if (_hasPendingScroll)
             {
@@ -231,13 +279,14 @@ namespace Stratocraft.Character
             {
                 PromotePendingForFrame();
                 if (UnityEngine.Input.anyKeyDown) return true;
-                int f = Time.frameCount;
-                for (int i = 0; i < _trackedKeyCodes.Length; i++)
+                for (int i = 0; i < _trackedKeyIndices.Length; i++)
                 {
-                    if (_activeKeyDownFrame[(int)_trackedKeyCodes[i]] == f) return true;
+                    if (_coalescer.QueryKeyDown(_trackedKeyIndices[i], out _))
+                    {
+                        return true;
+                    }
                 }
-                Keyboard? kb = Keyboard.current;
-                return kb != null && kb.anyKey.wasPressedThisFrame;
+                return false;
             }
         }
 
@@ -246,11 +295,52 @@ namespace Stratocraft.Character
         public static bool GetKeyDown(KeyCode key)
         {
             PromotePendingForFrame();
-            if (UnityEngine.Input.GetKeyDown(key)) return true;
             int idx = (int)key;
-            if ((uint)idx < MaxKeyEnum && _activeKeyDownFrame[idx] == Time.frameCount) return true;
-            KeyControl? ctrl = ResolveKeyControl(key);
-            return ctrl != null && ctrl.wasPressedThisFrame;
+            if ((uint)idx >= MaxKeyEnum || !_isTrackedKey[idx])
+            {
+                return UnityEngine.Input.GetKeyDown(key);
+            }
+
+            if (!_coalescer.QueryKeyDown(idx, out DualInputSource source))
+            {
+                return false;
+            }
+
+            if ((key == KeyCode.N || key == KeyCode.F5 || key == KeyCode.Escape) &&
+                _lastLoggedEdgeFrame[idx] != Time.frameCount)
+            {
+                _lastLoggedEdgeFrame[idx] = Time.frameCount;
+                Debug.Log($"[INPUT-CONTRACT][EDGE] key={key} frame={Time.frameCount} source={source} consumed=False bounces={_coalescer.KeyToggleBounceCount}");
+            }
+
+            return true;
+        }
+
+        public static bool ConsumeKeyDown(KeyCode key)
+        {
+            return ConsumeKeyDown(key, out _);
+        }
+
+        public static bool ConsumeKeyDown(KeyCode key, out DualInputSource source)
+        {
+            PromotePendingForFrame();
+            int idx = (int)key;
+            if ((uint)idx >= MaxKeyEnum || !_isTrackedKey[idx])
+            {
+                bool legacyDown = UnityEngine.Input.GetKeyDown(key);
+                source = legacyDown ? DualInputSource.LegacyHardware : DualInputSource.None;
+                return legacyDown;
+            }
+
+            if (!_coalescer.ConsumeKeyDown(idx, out source))
+            {
+                return false;
+            }
+
+            int f = Time.frameCount;
+            _lastLoggedEdgeFrame[idx] = f;
+            Debug.Log($"[INPUT-CONTRACT][EDGE] key={key} frame={f} source={source} consumed=True bounces={_coalescer.KeyToggleBounceCount}");
+            return true;
         }
 
         public static bool GetKey(KeyCode key)
@@ -259,7 +349,7 @@ namespace Stratocraft.Character
             if (UnityEngine.Input.GetKey(key)) return true;
             int idx = (int)key;
             // Hizli press darbesinde Down karesi boyunca da isPressed true gibi davransin
-            if ((uint)idx < MaxKeyEnum && _activeKeyDownFrame[idx] == Time.frameCount) return true;
+            if ((uint)idx < MaxKeyEnum && _coalescer.QueryKeyDown(idx, out _)) return true;
             KeyControl? ctrl = ResolveKeyControl(key);
             return ctrl != null && ctrl.isPressed;
         }
@@ -269,25 +359,41 @@ namespace Stratocraft.Character
             PromotePendingForFrame();
             if (UnityEngine.Input.GetKeyUp(key)) return true;
             int idx = (int)key;
-            if ((uint)idx < MaxKeyEnum && _activeKeyUpFrame[idx] == Time.frameCount) return true;
-            KeyControl? ctrl = ResolveKeyControl(key);
-            return ctrl != null && ctrl.wasReleasedThisFrame;
+            return (uint)idx < MaxKeyEnum && _coalescer.QueryKeyUp(idx);
         }
 
         public static bool GetMouseButtonDown(int button)
         {
             PromotePendingForFrame();
-            if (UnityEngine.Input.GetMouseButtonDown(button)) return true;
-            if ((uint)button < 3 && _activeMouseDownFrame[button] == Time.frameCount) return true;
-            ButtonControl? bc = ResolveMouseButton(button);
-            return bc != null && bc.wasPressedThisFrame;
+            if ((uint)button >= DualInputCoalescerState.MaxMouseButtons)
+            {
+                return UnityEngine.Input.GetMouseButtonDown(button);
+            }
+            return _coalescer.QueryMouseDown(button, out _);
+        }
+
+        public static bool ConsumeMouseButtonDown(int button)
+        {
+            return ConsumeMouseButtonDown(button, out _);
+        }
+
+        public static bool ConsumeMouseButtonDown(int button, out DualInputSource source)
+        {
+            PromotePendingForFrame();
+            if ((uint)button >= DualInputCoalescerState.MaxMouseButtons)
+            {
+                bool legacyDown = UnityEngine.Input.GetMouseButtonDown(button);
+                source = legacyDown ? DualInputSource.LegacyHardware : DualInputSource.None;
+                return legacyDown;
+            }
+            return _coalescer.ConsumeMouseDown(button, out source);
         }
 
         public static bool GetMouseButton(int button)
         {
             PromotePendingForFrame();
             if (UnityEngine.Input.GetMouseButton(button)) return true;
-            if ((uint)button < 3 && _activeMouseDownFrame[button] == Time.frameCount) return true;
+            if ((uint)button < DualInputCoalescerState.MaxMouseButtons && _coalescer.QueryMouseDown(button, out _)) return true;
             ButtonControl? bc = ResolveMouseButton(button);
             return bc != null && bc.isPressed;
         }
@@ -296,69 +402,121 @@ namespace Stratocraft.Character
         {
             PromotePendingForFrame();
             if (UnityEngine.Input.GetMouseButtonUp(button)) return true;
-            if ((uint)button < 3 && _activeMouseUpFrame[button] == Time.frameCount) return true;
-            ButtonControl? bc = ResolveMouseButton(button);
-            return bc != null && bc.wasReleasedThisFrame;
+            return (uint)button < DualInputCoalescerState.MaxMouseButtons && _coalescer.QueryMouseUp(button);
         }
 
         public static bool WasSimulatedMousePressedThisFrame(int button)
         {
             PromotePendingForFrame();
-            if (UnityEngine.Input.GetMouseButtonDown(button)) return false;
-            if ((uint)button < 3 && _activeMouseDownFrame[button] == Time.frameCount) return true;
-            ButtonControl? bc = ResolveMouseButton(button);
-            return bc != null && bc.wasPressedThisFrame;
+            if ((uint)button >= DualInputCoalescerState.MaxMouseButtons) return false;
+
+            bool osHeld = UnityEngine.Input.GetMouseButton(button);
+            bool osDown = UnityEngine.Input.GetMouseButtonDown(button);
+            bool simDown = _coalescer.QueryMouseDown(button, out DualInputSource src) &&
+                           src == DualInputSource.InputSystemSimulated;
+            return _coalescer.CanTriggerSimulatedGuiHit(button, osHeld, osDown, simDown);
         }
 
         /// <summary>
-        /// Gercek donanim tiklamasini GUI.Button uzerinden, Unity.InputSystem simulasyon tiklamasini ise
+        /// Gercek donanim tiklamasini GUI.Button uzerinden, saf Unity.InputSystem simulasyon tiklamasini ise
         /// Repaint sirasinda Bottom-Left -> IMGUI Top-Left koordinat eslemesi ile cift tetikleme olmadan isler.
+        /// Gercek OS fare oturumu aktifken simule yol kesinlikle bastirilir.
         /// </summary>
         public static bool DualGuiButton(Rect rect, GUIContent content, GUIStyle style)
         {
+            PromotePendingForFrame();
             if (GUI.Button(rect, content, style))
             {
-                _lastGuiButtonConsumedFrame = Time.frameCount;
+                int f = Time.frameCount;
+                _coalescer.MarkGuiButtonConsumed(f, wasSimulated: false);
+                LogGuiContract(content?.text, f, "GuiButton", simSuppressed: true);
                 return true;
             }
-            return CheckSimulatedGuiHit(rect);
+            return CheckSimulatedGuiHit(rect, content?.text);
         }
 
         public static bool DualGuiButton(Rect rect, GUIContent content)
         {
+            PromotePendingForFrame();
             if (GUI.Button(rect, content))
             {
-                _lastGuiButtonConsumedFrame = Time.frameCount;
+                int f = Time.frameCount;
+                _coalescer.MarkGuiButtonConsumed(f, wasSimulated: false);
+                LogGuiContract(content?.text, f, "GuiButton", simSuppressed: true);
                 return true;
             }
-            return CheckSimulatedGuiHit(rect);
+            return CheckSimulatedGuiHit(rect, content?.text);
         }
 
         public static bool DualGuiButton(Rect rect, string text)
         {
+            PromotePendingForFrame();
             if (GUI.Button(rect, text))
             {
-                _lastGuiButtonConsumedFrame = Time.frameCount;
+                int f = Time.frameCount;
+                _coalescer.MarkGuiButtonConsumed(f, wasSimulated: false);
+                LogGuiContract(text, f, "GuiButton", simSuppressed: true);
                 return true;
             }
-            return CheckSimulatedGuiHit(rect);
+            return CheckSimulatedGuiHit(rect, text);
         }
 
-        private static bool CheckSimulatedGuiHit(Rect rect)
+        private static bool CheckSimulatedGuiHit(Rect rect, string? buttonLabel)
         {
             Event? ev = Event.current;
             if (ev == null || ev.type != EventType.Repaint) return false;
+
             int f = Time.frameCount;
-            if (_lastGuiButtonConsumedFrame == f) return false;
-            if (!WasSimulatedMousePressedThisFrame(0)) return false;
+            bool osHeld = UnityEngine.Input.GetMouseButton(0);
+            bool osDown = UnityEngine.Input.GetMouseButtonDown(0);
+            bool simDown = _coalescer.QueryMouseDown(0, out DualInputSource src) &&
+                           src == DualInputSource.InputSystemSimulated;
+
+            if (!_coalescer.CanTriggerSimulatedGuiHit(0, osHeld, osDown, simDown))
+            {
+                return false;
+            }
 
             Mouse? m = Mouse.current;
             Vector2 mp = m != null ? m.position.ReadValue() : (Vector2)mousePosition;
             Vector2 guiPos = new Vector2(mp.x, Screen.height - mp.y);
             if (!rect.Contains(guiPos)) return false;
 
-            _lastGuiButtonConsumedFrame = f;
+            _coalescer.ConsumeMouseDown(0, out _);
+            _coalescer.MarkGuiButtonConsumed(f, wasSimulated: true);
+            LogGuiContract(buttonLabel, f, "InputSystemSimulated", simSuppressed: false);
             return true;
+        }
+
+        private static void LogGuiContract(string? rawLabel, int frame, string source, bool simSuppressed)
+        {
+            if (frame - _guiToggleWindowStartFrame > GuiToggleWindowFrames || frame < _guiToggleWindowStartFrame)
+            {
+                _guiToggleWindowStartFrame = frame;
+                _guiTogglesInWindow = 1;
+            }
+            else
+            {
+                _guiTogglesInWindow++;
+            }
+
+            string label = SanitizeButtonLabel(rawLabel);
+            Debug.Log($"[INPUT-CONTRACT][GUI] btn={label} frame={frame} source={source} simSuppressed={simSuppressed} togglesInWindow={_guiTogglesInWindow}");
+        }
+
+        private static string SanitizeButtonLabel(string? rawLabel)
+        {
+            if (string.IsNullOrWhiteSpace(rawLabel))
+            {
+                return "GuiButton";
+            }
+
+            string trimmed = rawLabel.Trim();
+            if (trimmed.IndexOf('\n') >= 0 || trimmed.IndexOf('\r') >= 0)
+            {
+                trimmed = trimmed.Replace('\r', ' ').Replace('\n', ' ');
+            }
+            return trimmed;
         }
 
         public static float GetAxis(string axisName) => GetAxisRaw(axisName);
