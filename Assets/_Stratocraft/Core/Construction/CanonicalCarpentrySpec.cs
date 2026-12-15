@@ -14,6 +14,7 @@ namespace Stratocraft.Core.Construction
         // Ana tasiyici ve duvar kutugu caplari (m)
         public const float PostDiameterM = 0.34f;
         public const float WallLogDiameterM = 0.28f;
+        public const float ModularWallLogDiameterM = 0.36f;
         public const float BeamDiameterM = 0.30f;
         public const float TieBeamDiameterM = 0.22f;
         public const float RidgeBeamDiameterM = 0.28f;
@@ -42,7 +43,7 @@ namespace Stratocraft.Core.Construction
         public const float MaxRafterBaySpanM = 1.80f;
         public const float DefaultStoryHeightM = 2.95f;
         public const float DefaultPostEmbedDepthM = 0.65f;
-        public const float WallCoursePitchM = 0.265f;
+        public const float WallCoursePitchM = 0.345f;
 
         /// <summary>
         /// Tek bir aciklik (bay) icin komsu kalaslarla 0.000m es-duzlemli cakismayan

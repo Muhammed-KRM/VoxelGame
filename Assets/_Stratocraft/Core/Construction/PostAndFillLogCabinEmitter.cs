@@ -59,6 +59,7 @@ namespace Stratocraft.Core.Construction
         private readonly float[] _curWallSegT0 = new float[16];
         private readonly float[] _curWallSegT1 = new float[16];
         private readonly int[] _curWallSegDag = new int[16];
+        private readonly int[] _ridgeJointDagScratch = new int[32];
 
         private BeamRecord[] _storyBeams = new BeamRecord[512];
         private int _storyBeamCount;
@@ -2128,10 +2129,33 @@ namespace Stratocraft.Core.Construction
         {
             float spanM = bay.SpanM;
             float storyH = graph.StoryHeightM;
-            float logDiam = CanonicalCarpentrySpec.WallLogDiameterM;
+            float storyTopY = storyBaseY + storyH;
+            float logDiam = CanonicalCarpentrySpec.ModularWallLogDiameterM;
             float logRadius = logDiam * 0.5f;
             float coursePitch = CanonicalCarpentrySpec.WallCoursePitchM;
             float beamRadius = CanonicalCarpentrySpec.BeamDiameterM * 0.5f;
+
+            // Zemin kat (StoryIndex == 0) dis/ic bolmeleri yamacta kendi yerel zemin kotuna oturur (1.0m havada kalmaz);
+            // ust katlar (>= 1) yatay kat doseme kotuna (BaseGroundY + StoryIndex * StoryHeightM) hizalanir.
+            float bayBaseY = storyBaseY;
+            float postRadiusA = CanonicalCarpentrySpec.PostDiameterM * 0.5f;
+            float postRadiusB = CanonicalCarpentrySpec.PostDiameterM * 0.5f;
+            if ((uint)bay.PostIndexA < (uint)graph.Posts.Count)
+            {
+                postRadiusA = ResolveModularPostDiameter(graph.Posts[bay.PostIndexA].Roles) * 0.5f;
+            }
+            if ((uint)bay.PostIndexB < (uint)graph.Posts.Count)
+            {
+                postRadiusB = ResolveModularPostDiameter(graph.Posts[bay.PostIndexB].Roles) * 0.5f;
+            }
+            if (bay.StoryIndex == 0 &&
+                (uint)bay.PostIndexA < (uint)graph.Posts.Count &&
+                (uint)bay.PostIndexB < (uint)graph.Posts.Count)
+            {
+                float localGroundY = MathF.Max(graph.Posts[bay.PostIndexA].GroundY, graph.Posts[bay.PostIndexB].GroundY);
+                bayBaseY = HousePlanGraph.Clamp(localGroundY, graph.BaseGroundY - 1.60f, graph.BaseGroundY + 0.20f);
+            }
+            float bayWallH = MathF.Max(0.40f, storyTopY - bayBaseY);
 
             WallOpeningKind opening = bay.Opening;
             if (bay.EdgeKind == ModularEdgeKind.OpenPortal)
@@ -2143,9 +2167,11 @@ namespace Stratocraft.Core.Construction
             bool hasSeparateJambs = false;
             int jambDagL = postDagA;
             int jambDagR = postDagB;
+            float jambRadiusL = postRadiusA;
+            float jambRadiusR = postRadiusB;
             float openT0 = 0f;
             float openT1 = 1f;
-            float openSpanM = MathF.Max(0.60f, spanM - CanonicalCarpentrySpec.PostDiameterM);
+            float openSpanM = MathF.Max(0.60f, spanM - (postRadiusA + postRadiusB));
 
             if (opening == WallOpeningKind.Door ||
                 opening == WallOpeningKind.SingleWindow ||
@@ -2163,6 +2189,8 @@ namespace Stratocraft.Core.Construction
                         hasSeparateJambs = true;
                         jambDagL = _postDagIds[jIdxL];
                         jambDagR = _postDagIds[jIdxR];
+                        jambRadiusL = ResolveModularPostDiameter(graph.Posts[jIdxL].Roles) * 0.5f;
+                        jambRadiusR = ResolveModularPostDiameter(graph.Posts[jIdxR].Roles) * 0.5f;
                         openT0 = 0.5f - halfW / spanM;
                         openT1 = 0.5f + halfW / spanM;
                         openSpanM = halfW * 2f;
@@ -2175,7 +2203,7 @@ namespace Stratocraft.Core.Construction
             {
                 Vector2 midW = (bay.WorldA + bay.WorldB) * 0.5f;
                 bool isWin = opening == WallOpeningKind.SingleWindow || opening == WallOpeningKind.DoubleWindow;
-                float baseY = isWin ? (storyBaseY + 0.85f) : storyBaseY;
+                float baseY = isWin ? (bayBaseY + 0.85f) : bayBaseY;
                 outOpenings.Add(new PlanOpeningEmit
                 {
                     WallBayId = bay.BayId,
@@ -2187,11 +2215,11 @@ namespace Stratocraft.Core.Construction
                 });
             }
 
-            // Makro duvar panelleri (acikliklara tam uyan temiz izometrik duvar hacimleri)
+            // Makro duvar panelleri (acikliklara ve yamac zemin kotuna tam uyan temiz izometrik duvar hacimleri)
             EmitModularMacroWallPanels(
                 in bay,
-                storyBaseY,
-                storyH,
+                bayBaseY,
+                bayWallH,
                 dirW3,
                 opening,
                 hasSeparateJambs,
@@ -2200,13 +2228,14 @@ namespace Stratocraft.Core.Construction
                 outMacroVolumes);
 
             // Yatay duvar kutuk siralari (L2a_WallLog) — ASLA ara direk uretmez!
-            float maxLogCenterY = storyBaseY + storyH - beamRadius - logRadius * 0.85f;
+            float maxLogCenterY = storyTopY - beamRadius - logRadius * 0.85f;
+            float firstCourseOffsetY = MathF.Max(0.16f, logRadius * 0.96f);
             int prevCount = 0;
             int courseIdx = 0;
 
-            for (float logY = storyBaseY + 0.16f; logY <= maxLogCenterY + 1e-4f; logY += coursePitch, courseIdx++)
+            for (float logY = bayBaseY + firstCourseOffsetY; logY <= maxLogCenterY + 1e-4f; logY += coursePitch, courseIdx++)
             {
-                float relY = logY - storyBaseY;
+                float relY = logY - bayBaseY;
                 bool inDoorHole = opening == WallOpeningKind.Door && relY < 2.02f;
                 bool inPortalHole = opening == WallOpeningKind.WideArchPortal && relY < 2.15f;
                 bool inWinHole = (opening == WallOpeningKind.SingleWindow || opening == WallOpeningKind.DoubleWindow) &&
@@ -2219,7 +2248,7 @@ namespace Stratocraft.Core.Construction
                     // Sol sove bolmesi [0 .. openT0]
                     EmitWallCourseSegment(
                         in bay, logY, cylRot, courseIdx,
-                        0f, openT0, postDagA, jambDagL,
+                        0f, openT0, postDagA, jambDagL, postRadiusA, jambRadiusL,
                         prevCount, ref curCount,
                         outElements, outDagEmits, outDagEdges);
 
@@ -2228,7 +2257,7 @@ namespace Stratocraft.Core.Construction
                     {
                         EmitWallCourseSegment(
                             in bay, logY, cylRot, courseIdx,
-                            openT0, openT1, jambDagL, jambDagR,
+                            openT0, openT1, jambDagL, jambDagR, jambRadiusL, jambRadiusR,
                             prevCount, ref curCount,
                             outElements, outDagEmits, outDagEdges);
                     }
@@ -2236,7 +2265,7 @@ namespace Stratocraft.Core.Construction
                     // Sag sove bolmesi [openT1 .. 1]
                     EmitWallCourseSegment(
                         in bay, logY, cylRot, courseIdx,
-                        openT1, 1f, jambDagR, postDagB,
+                        openT1, 1f, jambDagR, postDagB, jambRadiusR, postRadiusB,
                         prevCount, ref curCount,
                         outElements, outDagEmits, outDagEdges);
                 }
@@ -2247,7 +2276,7 @@ namespace Stratocraft.Core.Construction
                     {
                         EmitWallCourseSegment(
                             in bay, logY, cylRot, courseIdx,
-                            0f, 1f, postDagA, postDagB,
+                            0f, 1f, postDagA, postDagB, postRadiusA, postRadiusB,
                             prevCount, ref curCount,
                             outElements, outDagEmits, outDagEdges);
                     }
@@ -2273,6 +2302,8 @@ namespace Stratocraft.Core.Construction
             float t1,
             int leftPostDagId,
             int rightPostDagId,
+            float leftPostRadiusM,
+            float rightPostRadiusM,
             int prevCount,
             ref int curCount,
             List<PlanElementEmit> outElements,
@@ -2282,10 +2313,15 @@ namespace Stratocraft.Core.Construction
             float segLen = (t1 - t0) * bay.SpanM;
             if (segLen < 0.25f) return;
 
-            float logDiam = CanonicalCarpentrySpec.WallLogDiameterM;
+            float logDiam = CanonicalCarpentrySpec.ModularWallLogDiameterM;
             float logRadius = logDiam * 0.5f;
             Vector2 midW = Vector2.Lerp(bay.WorldA, bay.WorldB, 0.5f * (t0 + t1));
             Vector3 worldPos = new Vector3(midW.X, logY, midW.Y);
+
+            // Stage1RigidTimberBridge gercek oluklu zivana kesim boyu: clearLen + 0.14m (orn. 3.20m -> 2.86 + 0.14 = 3.00m)
+            float postTrimSumM = leftPostRadiusM + rightPostRadiusM;
+            if (postTrimSumM <= 0.01f) postTrimSumM = CanonicalCarpentrySpec.PostDiameterM;
+            float netCutLengthM = MathF.Max(0.45f, segLen - postTrimSumM + 0.14f);
 
             int dagId = AppendPhysicalElementAndDag(
                 outElements,
@@ -2308,7 +2344,8 @@ namespace Stratocraft.Core.Construction
                 DagRequiredTool.TimberLog,
                 courseIndex: courseIdx,
                 plannedEmbedDepthM: 0f,
-                needsPostGrooveOrMortise: false);
+                needsPostGrooveOrMortise: false,
+                targetLengthOverrideM: netCutLengthM);
 
             // DAG bagimliliklari:
             // - course == 0 ise [leftPostDag, rightPostDag]
@@ -2356,7 +2393,7 @@ namespace Stratocraft.Core.Construction
             List<PlannerMacroVolume> outMacroVolumes)
         {
             Quaternion panelRot = CreateLookRotation(dirW3, Vector3.UnitY);
-            float halfThick = CanonicalCarpentrySpec.WallLogDiameterM * 0.48f;
+            float halfThick = CanonicalCarpentrySpec.ModularWallLogDiameterM * 0.48f;
 
             if (opening == WallOpeningKind.Solid)
             {
@@ -3359,6 +3396,78 @@ namespace Stratocraft.Core.Construction
                 float segLen = len / segs;
                 Vector3 he = new Vector3(diam * 0.5f, segLen * 0.5f, diam * 0.5f);
 
+                int jointCap = System.Math.Min(segs, _ridgeJointDagScratch.Length - 1);
+                _ridgeJointDagScratch[0] = parentA;
+                _ridgeJointDagScratch[jointCap] = parentB;
+
+                // Uzun mahya ek yerlerinde (> 3.60m, orn. 1 katli 6.4m x 6.4m orta direksiz acik kabin)
+                // alttaki surekli makas gergi kirisinin (RidgeOrTieBeam) tam uzerine oturan cati arasi King-Post dikmesi uret!
+                for (int k = 1; k < jointCap; k++)
+                {
+                    Vector3 jointLocal = Vector3.Lerp(ridge.StartLocal, ridge.EndLocal, (float)k / segs);
+                    Vector2 jointXZ = new Vector2(jointLocal.X, jointLocal.Z);
+                    int jointSupportDag = -1;
+
+                    for (int kpIdx = 0; kpIdx < kingCount; kpIdx++)
+                    {
+                        if (Vector2.DistanceSquared(roofResult.GableKingPosts[kpIdx].PositionLocalXZ, jointXZ) <= 0.12f)
+                        {
+                            jointSupportDag = _kingPostDagIds[kpIdx];
+                            break;
+                        }
+                    }
+
+                    float kingH = jointLocal.Y - roofResult.EaveY;
+                    if (jointSupportDag < 0 && kingH >= 0.20f)
+                    {
+                        int supportTieDag = FindSupportingStoryBeamDag(topStory, jointXZ, 0.55f);
+                        if (supportTieDag >= 0)
+                        {
+                            const float trussKingDiam = 0.24f;
+                            Vector3 kingWorldPos = graph.LocalToWorld3D(new Vector3(jointXZ.X, roofResult.EaveY + kingH * 0.5f, jointXZ.Y));
+                            Vector3 kingHe = new Vector3(trussKingDiam * 0.5f, kingH * 0.5f, trussKingDiam * 0.5f);
+
+                            jointSupportDag = AppendPhysicalElementAndDag(
+                                outElements,
+                                outDagEmits,
+                                new PlanElementEmit
+                                {
+                                    Kind = PlanElementKind.Post,
+                                    Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                                    StoryIndex = topStory,
+                                    WallBayId = 0,
+                                    Position = kingWorldPos,
+                                    Rotation = Quaternion.Identity,
+                                    LengthM = kingH,
+                                    DiameterM = trussKingDiam,
+                                    HalfExtents = kingHe,
+                                    IsGrounded = false,
+                                    IsBuiltLocked = false
+                                },
+                                DagLayer.L1_Post,
+                                DagRequiredTool.TimberLog,
+                                courseIndex: 0,
+                                plannedEmbedDepthM: 0f,
+                                needsPostGrooveOrMortise: true);
+
+                            outMacroVolumes.Add(new PlannerMacroVolume
+                            {
+                                Position = kingWorldPos,
+                                Rotation = Quaternion.Identity,
+                                HalfExtents = kingHe,
+                                Kind = PlanElementKind.Post,
+                                Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                                StoryIndex = topStory,
+                                IsCylinder = true
+                            });
+
+                            AddDagEdge(outDagEdges, supportTieDag, jointSupportDag);
+                        }
+                    }
+
+                    _ridgeJointDagScratch[k] = jointSupportDag;
+                }
+
                 for (int s = 0; s < segs; s++)
                 {
                     Vector3 segStartL = Vector3.Lerp(ridge.StartLocal, ridge.EndLocal, (float)s / segs);
@@ -3394,8 +3503,10 @@ namespace Stratocraft.Core.Construction
                         IsCylinder = true
                     });
 
-                    AddDagEdge(outDagEdges, parentA, ridgeDag);
-                    AddDagEdge(outDagEdges, parentB, ridgeDag);
+                    int segParentA = s < jointCap && _ridgeJointDagScratch[s] >= 0 ? _ridgeJointDagScratch[s] : parentA;
+                    int segParentB = (s + 1) <= jointCap && _ridgeJointDagScratch[s + 1] >= 0 ? _ridgeJointDagScratch[s + 1] : parentB;
+                    AddDagEdge(outDagEdges, segParentA, ridgeDag);
+                    AddDagEdge(outDagEdges, segParentB, ridgeDag);
 
                     if (s == 0 && (uint)ridge.RidgeId < (uint)_ridgeDagIds.Length)
                     {
@@ -3728,169 +3839,248 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
-            // Ic 3.20m akslarinda yatay (X) ve dikey (Z) cati gergi kirisleri (TieBeam)
-            for (int vz = minGz + 1; vz <= maxGz; vz++)
+            // Ic 3.20m akslarinda yatay (X) ve dikey (Z) cati gergi kirisleri (TieBeam):
+            // - Tek katli (StoryCount == 1) orta direksiz acik odalarda (<= 6.40m / 4 hucre):
+            //   1. geciste sacak-duvarindan sacak-duvarina kesintisiz King-Post Truss alt gergi kirisleri (<= 6.40m) uretilir,
+            //   2. geciste uzunlamasina baglanti gergileri bu ana makas kirislerine bolunerek oturur.
+            if (graph.StoryCount <= 1)
             {
-                if (((vz - minGz) & 1) != 0) continue;
-                int gx = minGx;
-                while (gx <= maxGx)
+                bool emitZTrussFirst = (maxGx - minGx) >= (maxGz - minGz);
+                if (emitZTrussFirst)
                 {
-                    bool interior = _floorCellMask[(vz - 1) * GridDim + gx] != 0 && _floorCellMask[vz * GridDim + gx] != 0;
-                    if (!interior || _horizBeamDag[vz * GridDim + gx] >= 0) { gx++; continue; }
+                    EmitAtticTieBeamAxisPass(
+                        graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad,
+                        alongZ: true, maxRunCellsFilter: 4, maxSegCells: 4,
+                        outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                    EmitAtticTieBeamAxisPass(
+                        graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad,
+                        alongZ: false, maxRunCellsFilter: 4, maxSegCells: 4,
+                        outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                }
+                else
+                {
+                    EmitAtticTieBeamAxisPass(
+                        graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad,
+                        alongZ: false, maxRunCellsFilter: 4, maxSegCells: 4,
+                        outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                    EmitAtticTieBeamAxisPass(
+                        graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad,
+                        alongZ: true, maxRunCellsFilter: 4, maxSegCells: 4,
+                        outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                }
 
-                    int runStart = gx;
-                    while (gx <= maxGx &&
-                           _floorCellMask[(vz - 1) * GridDim + gx] != 0 &&
-                           _floorCellMask[vz * GridDim + gx] != 0 &&
-                           _horizBeamDag[vz * GridDim + gx] < 0)
-                    {
-                        gx++;
-                    }
-                    int runEnd = gx;
+                // > 6.40m kalan uzunlamasina hatlari <= 3.20m bolerek tamamla
+                EmitAtticTieBeamAxisPass(
+                    graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad,
+                    alongZ: false, maxRunCellsFilter: int.MaxValue, maxSegCells: 2,
+                    outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                EmitAtticTieBeamAxisPass(
+                    graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad,
+                    alongZ: true, maxRunCellsFilter: int.MaxValue, maxSegCells: 2,
+                    outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            }
+            else
+            {
+                EmitAtticTieBeamAxisPass(
+                    graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad,
+                    alongZ: false, maxRunCellsFilter: int.MaxValue, maxSegCells: 2,
+                    outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                EmitAtticTieBeamAxisPass(
+                    graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad,
+                    alongZ: true, maxRunCellsFilter: int.MaxValue, maxSegCells: 2,
+                    outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            }
+        }
 
-                    int segA = runStart;
-                    while (segA < runEnd)
+        private void EmitAtticTieBeamAxisPass(
+            ModularBuildingPlanGraph graph,
+            int topStory,
+            float eaveY,
+            int minGx,
+            int maxGx,
+            int minGz,
+            int maxGz,
+            float tieDiam,
+            float tieRad,
+            bool alongZ,
+            int maxRunCellsFilter,
+            int maxSegCells,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            float cellM = ModularBuildingPlanGraph.HalfModuleM;
+
+            if (!alongZ)
+            {
+                for (int vz = minGz + 1; vz <= maxGz; vz++)
+                {
+                    if (((vz - minGz) & 1) != 0) continue;
+                    int gx = minGx;
+                    while (gx <= maxGx)
                     {
-                        int segB = segA + 1;
-                        while (segB < runEnd && (segB - segA) < 2)
+                        bool interior = _floorCellMask[(vz - 1) * GridDim + gx] != 0 && _floorCellMask[vz * GridDim + gx] != 0;
+                        if (!interior || _horizBeamDag[vz * GridDim + gx] >= 0) { gx++; continue; }
+
+                        int runStart = gx;
+                        while (gx <= maxGx &&
+                               _floorCellMask[(vz - 1) * GridDim + gx] != 0 &&
+                               _floorCellMask[vz * GridDim + gx] != 0 &&
+                               _horizBeamDag[vz * GridDim + gx] < 0)
                         {
-                            if (_vertPostDag[vz * VertexDim + segB] >= 0) break;
-                            segB++;
+                            gx++;
                         }
+                        int runEnd = gx;
+                        if (runEnd - runStart > maxRunCellsFilter) continue;
 
-                        Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
-                        Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
-                        int parentA = ResolveGridVertexFloorBeamParent(topStory, segA, vz, locA, allowHoriz: false);
-                        int parentB = ResolveGridVertexFloorBeamParent(topStory, segB, vz, locB, allowHoriz: false);
-
-                        Vector2 wA = graph.LocalToWorldXZ(locA);
-                        Vector2 wB = graph.LocalToWorldXZ(locB);
-                        Vector2 dW = wB - wA;
-                        float len = dW.Length();
-                        if (len >= 0.30f)
+                        int segA = runStart;
+                        while (segA < runEnd)
                         {
-                            Quaternion rot = CreateFromToUp(new Vector3(dW.X / len, 0f, dW.Y / len));
-                            Vector3 pos = new Vector3((wA.X + wB.X) * 0.5f, eaveY, (wA.Y + wB.Y) * 0.5f);
-                            Vector3 he = new Vector3(tieRad, len * 0.5f, tieRad);
+                            int segB = segA + 1;
+                            while (segB < runEnd && (segB - segA) < maxSegCells)
+                            {
+                                if (_vertPostDag[vz * VertexDim + segB] >= 0 || HasVertBeamTouchingVertex(segB, vz)) break;
+                                segB++;
+                            }
 
-                            int tieDag = AppendPhysicalElementAndDag(
-                                outElements, outDagEmits,
-                                new PlanElementEmit
+                            Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                            Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                            int parentA = ResolveGridVertexFloorBeamParent(topStory, segA, vz, locA, allowHoriz: false);
+                            int parentB = ResolveGridVertexFloorBeamParent(topStory, segB, vz, locB, allowHoriz: false);
+
+                            Vector2 wA = graph.LocalToWorldXZ(locA);
+                            Vector2 wB = graph.LocalToWorldXZ(locB);
+                            Vector2 dW = wB - wA;
+                            float len = dW.Length();
+                            if (len >= 0.30f)
+                            {
+                                Quaternion rot = CreateFromToUp(new Vector3(dW.X / len, 0f, dW.Y / len));
+                                Vector3 pos = new Vector3((wA.X + wB.X) * 0.5f, eaveY, (wA.Y + wB.Y) * 0.5f);
+                                Vector3 he = new Vector3(tieRad, len * 0.5f, tieRad);
+
+                                int tieDag = AppendPhysicalElementAndDag(
+                                    outElements, outDagEmits,
+                                    new PlanElementEmit
+                                    {
+                                        Kind = PlanElementKind.RidgeOrTieBeam,
+                                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                                        StoryIndex = topStory,
+                                        WallBayId = 0,
+                                        Position = pos,
+                                        Rotation = rot,
+                                        LengthM = len,
+                                        DiameterM = tieDiam,
+                                        HalfExtents = he,
+                                        IsGrounded = false,
+                                        IsBuiltLocked = false
+                                    },
+                                    DagLayer.L2b_FloorBeamOrPlate, DagRequiredTool.TimberLog, 0, 0f, false);
+
+                                outMacroVolumes.Add(new PlannerMacroVolume
                                 {
+                                    Position = pos,
+                                    Rotation = rot,
+                                    HalfExtents = he,
                                     Kind = PlanElementKind.RidgeOrTieBeam,
                                     Stage = PlanBuildStage.Stage4_RaftersAndRoof,
                                     StoryIndex = topStory,
-                                    WallBayId = 0,
-                                    Position = pos,
-                                    Rotation = rot,
-                                    LengthM = len,
-                                    DiameterM = tieDiam,
-                                    HalfExtents = he,
-                                    IsGrounded = false,
-                                    IsBuiltLocked = false
-                                },
-                                DagLayer.L2b_FloorBeamOrPlate, DagRequiredTool.TimberLog, 0, 0f, false);
+                                    IsCylinder = true
+                                });
 
-                            outMacroVolumes.Add(new PlannerMacroVolume
-                            {
-                                Position = pos,
-                                Rotation = rot,
-                                HalfExtents = he,
-                                Kind = PlanElementKind.RidgeOrTieBeam,
-                                Stage = PlanBuildStage.Stage4_RaftersAndRoof,
-                                StoryIndex = topStory,
-                                IsCylinder = true
-                            });
-
-                            AddDagEdge(outDagEdges, parentA, tieDag);
-                            AddDagEdge(outDagEdges, parentB, tieDag);
-                            RecordStoryBeam(topStory, 0, tieDag, locA, locB, eaveY);
-                            for (int k = segA; k < segB; k++) _horizBeamDag[vz * GridDim + k] = tieDag;
+                                AddDagEdge(outDagEdges, parentA, tieDag);
+                                AddDagEdge(outDagEdges, parentB, tieDag);
+                                RecordStoryBeam(topStory, 0, tieDag, locA, locB, eaveY);
+                                for (int k = segA; k < segB; k++) _horizBeamDag[vz * GridDim + k] = tieDag;
+                            }
+                            segA = segB;
                         }
-                        segA = segB;
                     }
                 }
             }
-
-            for (int vx = minGx + 1; vx <= maxGx; vx++)
+            else
             {
-                if (((vx - minGx) & 1) != 0) continue;
-                int gz = minGz;
-                while (gz <= maxGz)
+                for (int vx = minGx + 1; vx <= maxGx; vx++)
                 {
-                    bool interior = _floorCellMask[gz * GridDim + (vx - 1)] != 0 && _floorCellMask[gz * GridDim + vx] != 0;
-                    if (!interior || _vertBeamDag[gz * VertexDim + vx] >= 0) { gz++; continue; }
-
-                    int runStart = gz;
-                    while (gz <= maxGz &&
-                           _floorCellMask[gz * GridDim + (vx - 1)] != 0 &&
-                           _floorCellMask[gz * GridDim + vx] != 0 &&
-                           _vertBeamDag[gz * VertexDim + vx] < 0)
+                    if (((vx - minGx) & 1) != 0) continue;
+                    int gz = minGz;
+                    while (gz <= maxGz)
                     {
-                        gz++;
-                    }
-                    int runEnd = gz;
+                        bool interior = _floorCellMask[gz * GridDim + (vx - 1)] != 0 && _floorCellMask[gz * GridDim + vx] != 0;
+                        if (!interior || _vertBeamDag[gz * VertexDim + vx] >= 0) { gz++; continue; }
 
-                    int segA = runStart;
-                    while (segA < runEnd)
-                    {
-                        int segB = segA + 1;
-                        while (segB < runEnd && (segB - segA) < 2)
+                        int runStart = gz;
+                        while (gz <= maxGz &&
+                               _floorCellMask[gz * GridDim + (vx - 1)] != 0 &&
+                               _floorCellMask[gz * GridDim + vx] != 0 &&
+                               _vertBeamDag[gz * VertexDim + vx] < 0)
                         {
-                            if (_vertPostDag[segB * VertexDim + vx] >= 0 || HasHorizBeamTouchingVertex(vx, segB)) break;
-                            segB++;
+                            gz++;
                         }
+                        int runEnd = gz;
+                        if (runEnd - runStart > maxRunCellsFilter) continue;
 
-                        Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
-                        Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
-                        int parentA = ResolveGridVertexFloorBeamParent(topStory, vx, segA, locA, allowHoriz: true);
-                        int parentB = ResolveGridVertexFloorBeamParent(topStory, vx, segB, locB, allowHoriz: true);
-
-                        Vector2 wA = graph.LocalToWorldXZ(locA);
-                        Vector2 wB = graph.LocalToWorldXZ(locB);
-                        Vector2 dW = wB - wA;
-                        float len = dW.Length();
-                        if (len >= 0.30f)
+                        int segA = runStart;
+                        while (segA < runEnd)
                         {
-                            Quaternion rot = CreateFromToUp(new Vector3(dW.X / len, 0f, dW.Y / len));
-                            Vector3 pos = new Vector3((wA.X + wB.X) * 0.5f, eaveY, (wA.Y + wB.Y) * 0.5f);
-                            Vector3 he = new Vector3(tieRad, len * 0.5f, tieRad);
+                            int segB = segA + 1;
+                            while (segB < runEnd && (segB - segA) < maxSegCells)
+                            {
+                                if (_vertPostDag[segB * VertexDim + vx] >= 0 || HasHorizBeamTouchingVertex(vx, segB)) break;
+                                segB++;
+                            }
 
-                            int tieDag = AppendPhysicalElementAndDag(
-                                outElements, outDagEmits,
-                                new PlanElementEmit
+                            Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
+                            Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
+                            int parentA = ResolveGridVertexFloorBeamParent(topStory, vx, segA, locA, allowHoriz: true);
+                            int parentB = ResolveGridVertexFloorBeamParent(topStory, vx, segB, locB, allowHoriz: true);
+
+                            Vector2 wA = graph.LocalToWorldXZ(locA);
+                            Vector2 wB = graph.LocalToWorldXZ(locB);
+                            Vector2 dW = wB - wA;
+                            float len = dW.Length();
+                            if (len >= 0.30f)
+                            {
+                                Quaternion rot = CreateFromToUp(new Vector3(dW.X / len, 0f, dW.Y / len));
+                                Vector3 pos = new Vector3((wA.X + wB.X) * 0.5f, eaveY, (wA.Y + wB.Y) * 0.5f);
+                                Vector3 he = new Vector3(tieRad, len * 0.5f, tieRad);
+
+                                int tieDag = AppendPhysicalElementAndDag(
+                                    outElements, outDagEmits,
+                                    new PlanElementEmit
+                                    {
+                                        Kind = PlanElementKind.RidgeOrTieBeam,
+                                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                                        StoryIndex = topStory,
+                                        WallBayId = 0,
+                                        Position = pos,
+                                        Rotation = rot,
+                                        LengthM = len,
+                                        DiameterM = tieDiam,
+                                        HalfExtents = he,
+                                        IsGrounded = false,
+                                        IsBuiltLocked = false
+                                    },
+                                    DagLayer.L2b_FloorBeamOrPlate, DagRequiredTool.TimberLog, 0, 0f, false);
+
+                                outMacroVolumes.Add(new PlannerMacroVolume
                                 {
+                                    Position = pos,
+                                    Rotation = rot,
+                                    HalfExtents = he,
                                     Kind = PlanElementKind.RidgeOrTieBeam,
                                     Stage = PlanBuildStage.Stage4_RaftersAndRoof,
                                     StoryIndex = topStory,
-                                    WallBayId = 0,
-                                    Position = pos,
-                                    Rotation = rot,
-                                    LengthM = len,
-                                    DiameterM = tieDiam,
-                                    HalfExtents = he,
-                                    IsGrounded = false,
-                                    IsBuiltLocked = false
-                                },
-                                DagLayer.L2b_FloorBeamOrPlate, DagRequiredTool.TimberLog, 0, 0f, false);
+                                    IsCylinder = true
+                                });
 
-                            outMacroVolumes.Add(new PlannerMacroVolume
-                            {
-                                Position = pos,
-                                Rotation = rot,
-                                HalfExtents = he,
-                                Kind = PlanElementKind.RidgeOrTieBeam,
-                                Stage = PlanBuildStage.Stage4_RaftersAndRoof,
-                                StoryIndex = topStory,
-                                IsCylinder = true
-                            });
-
-                            AddDagEdge(outDagEdges, parentA, tieDag);
-                            AddDagEdge(outDagEdges, parentB, tieDag);
-                            RecordStoryBeam(topStory, 0, tieDag, locA, locB, eaveY);
-                            for (int k = segA; k < segB; k++) _vertBeamDag[k * VertexDim + vx] = tieDag;
+                                AddDagEdge(outDagEdges, parentA, tieDag);
+                                AddDagEdge(outDagEdges, parentB, tieDag);
+                                RecordStoryBeam(topStory, 0, tieDag, locA, locB, eaveY);
+                                for (int k = segA; k < segB; k++) _vertBeamDag[k * VertexDim + vx] = tieDag;
+                            }
+                            segA = segB;
                         }
-                        segA = segB;
                     }
                 }
             }
@@ -3945,7 +4135,8 @@ namespace Stratocraft.Core.Construction
             DagRequiredTool primaryTool,
             int courseIndex,
             float plannedEmbedDepthM,
-            bool needsPostGrooveOrMortise)
+            bool needsPostGrooveOrMortise,
+            float targetLengthOverrideM = -1f)
         {
             int bpIdx = outElements.Count;
             outElements.Add(element);
@@ -3963,7 +4154,7 @@ namespace Stratocraft.Core.Construction
                 WallBayId = element.WallBayId,
                 CourseIndex = courseIndex,
                 WorldPosition = element.Position,
-                TargetLengthM = element.LengthM,
+                TargetLengthM = targetLengthOverrideM > 0f ? targetLengthOverrideM : element.LengthM,
                 PlannedEmbedDepthM = plannedEmbedDepthM,
                 NeedsPostGrooveOrMortise = needsPostGrooveOrMortise
             });
@@ -4124,6 +4315,14 @@ namespace Stratocraft.Core.Construction
             if ((uint)vz >= VertexDim) return false;
             if (vx > 0 && _horizBeamDag[vz * GridDim + (vx - 1)] >= 0) return true;
             if (vx < GridDim && _horizBeamDag[vz * GridDim + vx] >= 0) return true;
+            return false;
+        }
+
+        private bool HasVertBeamTouchingVertex(int vx, int vz)
+        {
+            if ((uint)vx >= VertexDim) return false;
+            if (vz > 0 && _vertBeamDag[(vz - 1) * VertexDim + vx] >= 0) return true;
+            if (vz < GridDim && _vertBeamDag[vz * VertexDim + vx] >= 0) return true;
             return false;
         }
 

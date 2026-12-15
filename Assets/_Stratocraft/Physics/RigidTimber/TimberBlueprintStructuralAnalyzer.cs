@@ -96,6 +96,8 @@ namespace Stratocraft.Physics.RigidTimber
         public const float MinSafePostEmbedDepthM = 0.45f;
         public const float MaxSafeUnsupportedSpanM = 4.20f;
         public const float CautionUnsupportedSpanM = 3.40f;
+        public const float MaxSafeRoofTieSpanM = 6.60f;
+        public const float CautionRoofTieSpanM = 5.40f;
 
         private const float SpatialCellSizeM = 2.0f;
         private const float InvSpatialCellSize = 1.0f / SpatialCellSizeM;
@@ -548,7 +550,13 @@ namespace Stratocraft.Physics.RigidTimber
                         ev.PredictedSagMm = (float)(sagM * 1000.0);
                         ev.StressRatio01 = Math.Clamp(stress, 0f, 1f);
 
-                        if (clearSpan > MaxSafeUnsupportedSpanM)
+                        // Yurunebilir kat kirisleri (FloorBeam) 4.20m sinirinda kalirken, cati makasi alt gergi kirisi
+                        // (RidgeOrTieBeam, King-Post Truss chord) tek katli 6.4m x 6.4m acik kabinlerde 6.60m'ye kadar guvenle calisir.
+                        bool isRoofTrussChord = nd.Kind == BlueprintPieceKind.RidgeOrTieBeam;
+                        float maxSafeSpan = isRoofTrussChord ? MaxSafeRoofTieSpanM : MaxSafeUnsupportedSpanM;
+                        float cautionSpan = isRoofTrussChord ? CautionRoofTieSpanM : CautionUnsupportedSpanM;
+
+                        if (clearSpan > maxSafeSpan)
                         {
                             ev.Tier = BlueprintStabilityTier.CriticalRed;
                             ev.StabilityPct = 10;
@@ -562,10 +570,12 @@ namespace Stratocraft.Physics.RigidTimber
                             ev.WillCollapse = true;
                             ev.Reason = BlueprintFailureReason.HighBendingStress;
                         }
-                        else if (clearSpan > CautionUnsupportedSpanM || stress >= 0.70f)
+                        else if (clearSpan > cautionSpan || stress >= 0.70f)
                         {
+                            float spanBase = isRoofTrussChord ? 4.6f : 2.6f;
+                            float spanRange = MathF.Max(1.0f, maxSafeSpan - spanBase + 0.6f);
                             ev.Tier = BlueprintStabilityTier.CautionYellow;
-                            ev.StabilityPct = Math.Clamp((int)MathF.Round((1f - MathF.Max(stress, (clearSpan - 2.6f) / 2.2f)) * 100f), 38, 68);
+                            ev.StabilityPct = Math.Clamp((int)MathF.Round((1f - MathF.Max(stress, (clearSpan - spanBase) / spanRange)) * 100f), 38, 68);
                             ev.Reason = BlueprintFailureReason.UnsupportedSpanTooLong;
                         }
                         else
@@ -718,10 +728,30 @@ namespace Stratocraft.Physics.RigidTimber
                 return StructuralBondLoadRole.LateralStitchOnly;
             }
 
+            // Ince kat doseme tahtasi (0.045m Plank) yanindaki duvar kutugunun (Log) dikey istif yukunu tasimaz!
+            if ((a.Kind == RigidTimberPieceKind.Plank && b.Kind == RigidTimberPieceKind.Log) ||
+                (b.Kind == RigidTimberPieceKind.Plank && a.Kind == RigidTimberPieceKind.Log))
+            {
+                return StructuralBondLoadRole.LateralStitchOnly;
+            }
+
             // Ayni siradaki yan yana duvar kutukleri birbirini havada tutamaz; yalnizca dikey istif yuk tasir
             if (a.Kind == RigidTimberPieceKind.Log && b.Kind == RigidTimberPieceKind.Log)
             {
                 if (MathF.Abs(a.Position.Y - b.Position.Y) < 0.14f)
+                {
+                    return StructuralBondLoadRole.LateralStitchOnly;
+                }
+            }
+
+            // Yatay duvar kutukleri yalnizca dikmelere ve ayni eksenli duvar yastik kirisine oturur;
+            // duvara dik gelen ic doseme kirisinin (FloorBeam joist) ucuna duvar istif yuku bindirmez!
+            if ((a.Kind == RigidTimberPieceKind.Log && b.Kind == RigidTimberPieceKind.Beam) ||
+                (a.Kind == RigidTimberPieceKind.Beam && b.Kind == RigidTimberPieceKind.Log))
+            {
+                Vector3 axisA = Vector3.Transform(Vector3.UnitY, a.Rotation);
+                Vector3 axisB = Vector3.Transform(Vector3.UnitY, b.Rotation);
+                if (MathF.Abs(Vector3.Dot(axisA, axisB)) < 0.50f)
                 {
                     return StructuralBondLoadRole.LateralStitchOnly;
                 }
