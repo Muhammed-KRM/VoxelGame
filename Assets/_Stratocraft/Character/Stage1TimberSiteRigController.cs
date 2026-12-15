@@ -8,6 +8,7 @@ using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
 #if UNITY_5_3_OR_NEWER
+using Input = Stratocraft.Character.StratocraftDualInput;
 using UnityEngine;
 #endif
 using SysVec3 = System.Numerics.Vector3;
@@ -706,6 +707,11 @@ namespace Stratocraft.Character
     /// </summary>
     public sealed class Stage1TimberSiteRigController
     {
+        public const float ScaffoldPlatformHeightM = 2.04f;
+        public const float DefaultGinPoleLiftHeightM = 10.5f;
+        public const float PulleyCraneLiftHeightM = 14.0f;
+        public const float MaxHoistLiftHeight = PulleyCraneLiftHeightM;
+
         public sealed class SiteRigInstance
         {
             public uint RigId;
@@ -715,6 +721,8 @@ namespace Stratocraft.Character
             public GameObject? RootGo;
             public GameObject? HoistedLogGo;
             public TimberHoistState HoistState;
+            public float MaxLiftHeightM;
+            public bool IsPulleyCraneKit;
             public bool HasLoadedLog;
             public float LoadedLogLengthM;
             public float LoadedLogDiamM;
@@ -930,6 +938,61 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
+        /// Verilen dunya konumunun 1.55m yatay (XZ) icindeki en yakin Ahsap Iskele kulesinin en ust
+        /// yurunebilir platform kotunu (Position.y + 2.04m) ve hizali XZ merkezini dondurur (0-GC).
+        /// </summary>
+        public bool TrySampleSupportingScaffoldTopY(Vector3 queryWorldPos, out float topSurfaceY, out Vector3 snappedCenterXZ)
+        {
+            topSurfaceY = 0f;
+            snappedCenterXZ = Vector3.zero;
+            const float maxRadiusSq = 1.55f * 1.55f;
+            const float sameColumnSq = 0.65f * 0.65f;
+
+            int closestIdx = -1;
+            float bestDistSq = maxRadiusSq;
+            for (int i = 0; i < _rigs.Count; i++)
+            {
+                SiteRigInstance rig = _rigs[i];
+                if (rig.Kind != TimberSiteRigKind.WoodScaffolding) continue;
+
+                float dx = queryWorldPos.x - rig.Position.x;
+                float dz = queryWorldPos.z - rig.Position.z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq <= bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    closestIdx = i;
+                }
+            }
+            if (closestIdx < 0) return false;
+
+            SiteRigInstance anchor = _rigs[closestIdx];
+            float highestTopY = anchor.Position.y + ScaffoldPlatformHeightM;
+            Vector3 columnPos = anchor.Position;
+
+            for (int i = 0; i < _rigs.Count; i++)
+            {
+                SiteRigInstance rig = _rigs[i];
+                if (rig.Kind != TimberSiteRigKind.WoodScaffolding) continue;
+
+                float cdx = rig.Position.x - columnPos.x;
+                float cdz = rig.Position.z - columnPos.z;
+                if (cdx * cdx + cdz * cdz > sameColumnSq) continue;
+
+                float candidateTopY = rig.Position.y + ScaffoldPlatformHeightM;
+                if (candidateTopY > highestTopY)
+                {
+                    highestTopY = candidateTopY;
+                    columnPos = rig.Position;
+                }
+            }
+
+            topSurfaceY = highestTopY;
+            snappedCenterXZ = new Vector3(columnPos.x, highestTopY, columnPos.z);
+            return true;
+        }
+
+        /// <summary>
         /// Survival malzeme kuraliyla yeni santiye araci kurar (Yaratici Modda bedava, Survival'da gercek malzeme gerekir).
         /// </summary>
         public bool TryBuildSiteRig(
@@ -939,9 +1002,11 @@ namespace Stratocraft.Character
             bool isCreativeMode,
             Stage1HolsterAndBackpackController holsterCtrl,
             Material? sharedVoxelMat,
-            out string feedback)
+            out string feedback,
+            bool materialsAlreadyConsumed = false,
+            bool isPulleyCraneKit = false)
         {
-            if (!isCreativeMode && !TryConsumeRigMaterials(kind, holsterCtrl, out string missingMsg))
+            if (!isCreativeMode && !materialsAlreadyConsumed && !TryConsumeRigMaterials(kind, holsterCtrl, out string missingMsg))
             {
                 feedback = missingMsg;
                 return false;
@@ -966,7 +1031,7 @@ namespace Stratocraft.Character
             {
                 case TimberSiteRigKind.WoodScaffolding:
                     BuildScaffoldingMesh(_meshScratch);
-                    feedback = "🪜 Ahşap İskele (2×2×2m) kuruldu! Üstüne yürüyüp çıkabilir, [K] ile %100 malzeme iadesiyle sökebilirsiniz.";
+                    feedback = "🪜 Ahşap İskele (2×2×2m, üst üste istiflenebilir) kuruldu! Üstüne yürüyüp çıkabilir, [K] ile %100 malzeme iadesiyle sökebilirsiniz.";
                     break;
                 case TimberSiteRigKind.ParbuckleRamp2To1:
                     BuildParbuckleRampMesh(_meshScratch);
@@ -974,10 +1039,18 @@ namespace Stratocraft.Character
                     feedback = "🪵 Parbuckle 2:1 Eğik Rampa kuruldu (2 sırık + halat)! [E] ile kütük yükleyip [E Basılı Tut] ile yukarı yuvarlayın (bırakınca mandal tutar)!";
                     break;
                 case TimberSiteRigKind.GinPoleHoist:
-                    BuildGinPoleMesh(_meshScratch);
-                    rig.HoistState = TimberHoistPhysics.CreateGinPole(id, 0, 180f, 6.2f, 4);
-                    feedback = "🏗️ Gin Pole Makaralı Vinç kuruldu! [E] ile kiriş bağlayıp [E Basılı Tut] ile 3. kata çekin!";
+                {
+                    float liftHeightM = isPulleyCraneKit ? PulleyCraneLiftHeightM : DefaultGinPoleLiftHeightM;
+                    int sheaves = isPulleyCraneKit ? 6 : 4;
+                    rig.MaxLiftHeightM = liftHeightM;
+                    rig.IsPulleyCraneKit = isPulleyCraneKit;
+                    BuildGinPoleMesh(_meshScratch, liftHeightM);
+                    rig.HoistState = TimberHoistPhysics.CreateGinPole(id, 0, 180f, liftHeightM, sheaves);
+                    feedback = isPulleyCraneKit
+                        ? $"🏗️ Makaralı Şantiye Vinci ({liftHeightM:F1}m) kuruldu! [E] ile kiriş bağlayıp [E Basılı Tut] ile 4. kat / çatıya kadar çekin!"
+                        : $"🏗️ Gin Pole Makaralı Vinç ({liftHeightM:F1}m) kuruldu! [E] ile kiriş bağlayıp [E Basılı Tut] ile 3./4. kata çekin!";
                     break;
+                }
                 default:
                     feedback = string.Empty;
                     break;
@@ -1087,13 +1160,15 @@ namespace Stratocraft.Character
                 rig.LoadedLogDiamM = Mathf.Clamp(realDiam, 0.34f, 0.56f);
                 rig.LoadedWoodMat = realMat != 0 ? realMat : MaterialIdCatalog.OakWood;
                 float estMassKg = rig.LoadedLogLengthM * 24f;
+                float liftHeightM = rig.MaxLiftHeightM > 1.0f ? rig.MaxLiftHeightM : DefaultGinPoleLiftHeightM;
+                int sheaves = rig.IsPulleyCraneKit ? 6 : 4;
                 rig.HoistState = rig.Kind == TimberSiteRigKind.ParbuckleRamp2To1
                     ? TimberHoistPhysics.CreateParbuckleRamp(rig.RigId, 0, estMassKg, 3.2f, 30f)
-                    : TimberHoistPhysics.CreateGinPole(rig.RigId, 0, estMassKg, 6.2f, 4);
+                    : TimberHoistPhysics.CreateGinPole(rig.RigId, 0, estMassKg, liftHeightM, sheaves);
                 SpawnHoistedLogVisual(rig, sharedVoxelMat);
                 feedback = rig.Kind == TimberSiteRigKind.ParbuckleRamp2To1
                     ? $"🪢 Gerçek kütük ({rig.LoadedLogLengthM:F2}m) Parbuckle 2:1 rampasına sarıldı! [E Basılı Tut] ile 2. kata yuvarlayın (bırakınca mandal tutar)."
-                    : $"🪢 Gerçek kütük ({rig.LoadedLogLengthM:F2}m) Gin Pole kancasına bağlandı! [E Basılı Tut] ile 3. kata çekin.";
+                    : $"🪢 Gerçek kütük ({rig.LoadedLogLengthM:F2}m) {(rig.IsPulleyCraneKit ? "Şantiye Vinci" : "Gin Pole")} kancasına bağlandı ({liftHeightM:F1}m)! [E Basılı Tut] ile üst kata çekin.";
                 return true;
             }
 
@@ -1126,7 +1201,8 @@ namespace Stratocraft.Character
                 }
 
                 Quaternion rot = Quaternion.Euler(0f, rig.YawDeg, 0f);
-                float topY = rig.Kind == TimberSiteRigKind.ParbuckleRamp2To1 ? 3.35f : 6.45f;
+                float liftTopM = rig.MaxLiftHeightM > 1.0f ? rig.MaxLiftHeightM : DefaultGinPoleLiftHeightM;
+                float topY = rig.Kind == TimberSiteRigKind.ParbuckleRamp2To1 ? 3.35f : (liftTopM + 0.25f);
                 float fwdOff = rig.Kind == TimberSiteRigKind.ParbuckleRamp2To1 ? 1.85f : 1.35f;
                 Vector3 deliverPos = rig.Position + rot * new Vector3(0f, topY, fwdOff);
                 if (rigidTimberBridge != null)
@@ -1152,7 +1228,8 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// Ahsap iskele platformlarinin ustunde yurume ve merdiveninden tirmanma cozumu (0 B GC).
+        /// Ust uste istiflenmis ahsap iskele platformlarinin (2.04m / 4.08m / 6.12m / 8.16m+) ustunde yurume
+        /// ve kesintisiz merdiven tirmanma cozumu (0 B GC).
         /// </summary>
         public void ResolvePlayerScaffoldCollision(
             Transform playerTransform,
@@ -1161,7 +1238,12 @@ namespace Stratocraft.Character
             ref byte isGroundedFlag)
         {
             Vector3 pPos = playerTransform.position;
-            bool modified = false;
+            bool wHeld = Input.GetKey(KeyCode.W);
+
+            bool onAnyLadder = false;
+            float maxLadderCeilingY = float.NegativeInfinity;
+            bool foundPlatform = false;
+            float bestPlatformY = float.NegativeInfinity;
 
             for (int i = 0; i < _rigs.Count; i++)
             {
@@ -1171,30 +1253,46 @@ namespace Stratocraft.Character
                 Quaternion invRot = Quaternion.Inverse(Quaternion.Euler(0f, rig.YawDeg, 0f));
                 Vector3 local = invRot * (pPos - rig.Position);
 
-                // 1) Ust platform (y = 2.0m, 2x2m)
-                if (Mathf.Abs(local.x) <= 1.08f + playerRadius && Mathf.Abs(local.z) <= 1.08f + playerRadius)
-                {
-                    if (local.y >= 1.62f && local.y <= 2.18f && verticalVelocity <= 0.65f)
-                    {
-                        pPos.y = rig.Position.y + 2.04f;
-                        verticalVelocity = 0f;
-                        isGroundedFlag = 1;
-                        modified = true;
-                        continue;
-                    }
+                if (Mathf.Abs(local.x) > 1.08f + playerRadius || Mathf.Abs(local.z) > 1.08f + playerRadius)
+                    continue;
 
-                    // 2) On kenardaki entegre iskele merdiveni (z: -1.15..-0.75, y: 0..2.0m) -> W ile tirman!
-                    if (local.z <= -0.68f && local.z >= -1.25f && local.y >= -0.1f && local.y < 2.02f && Input.GetKey(KeyCode.W))
+                float rigTopY = rig.Position.y + ScaffoldPlatformHeightM;
+
+                // 1) Entegre on merdiven seridi (z: -1.32..-0.62, y: -0.22..2.16m) -> ust uste iskelelerde
+                // alt iskele platformu ust iskele merdivenine gecisi engellemez!
+                if (Mathf.Abs(local.x) <= 0.75f + playerRadius &&
+                    local.z <= -0.62f && local.z >= -1.32f &&
+                    local.y >= -0.22f && local.y <= ScaffoldPlatformHeightM + 0.12f)
+                {
+                    onAnyLadder = true;
+                    if (rigTopY > maxLadderCeilingY) maxLadderCeilingY = rigTopY;
+                }
+
+                // 2) Ust yurunebilir platform (y = +2.04m, 2x2m)
+                if (local.y >= 1.62f && local.y <= 2.18f && verticalVelocity <= 0.65f)
+                {
+                    if (!foundPlatform || rigTopY > bestPlatformY)
                     {
-                        pPos.y += 2.6f * Time.deltaTime;
-                        verticalVelocity = 0f;
-                        isGroundedFlag = 1;
-                        modified = true;
+                        foundPlatform = true;
+                        bestPlatformY = rigTopY;
                     }
                 }
             }
 
-            if (modified) playerTransform.position = pPos;
+            if (onAnyLadder && wHeld && pPos.y < maxLadderCeilingY - 0.01f)
+            {
+                pPos.y = Mathf.Min(maxLadderCeilingY, pPos.y + 2.8f * Time.deltaTime);
+                verticalVelocity = 0f;
+                isGroundedFlag = 1;
+                playerTransform.position = pPos;
+            }
+            else if (foundPlatform)
+            {
+                pPos.y = bestPlatformY;
+                verticalVelocity = 0f;
+                isGroundedFlag = 1;
+                playerTransform.position = pPos;
+            }
         }
 
         private int FindNearestRig(Vector3 pos, float maxDist)
@@ -1244,8 +1342,9 @@ namespace Stratocraft.Character
             }
             else
             {
-                // Gin Pole: dikey olarak 0.4m -> 6.4m yukari ceker!
-                rig.HoistedLogGo.transform.localPosition = new Vector3(0f, Mathf.Lerp(0.45f, 6.20f, t), 0.75f);
+                // Gin Pole / Makarali Vinc: dikey olarak 0.45m -> MaxLiftHeightM (10.5m / 14.0m) yukari ceker!
+                float maxLiftM = rig.MaxLiftHeightM > 1.0f ? rig.MaxLiftHeightM : DefaultGinPoleLiftHeightM;
+                rig.HoistedLogGo.transform.localPosition = new Vector3(0f, Mathf.Lerp(0.45f, maxLiftM, t), 0.75f);
                 rig.HoistedLogGo.transform.localRotation = Quaternion.identity;
             }
         }
@@ -1332,14 +1431,19 @@ namespace Stratocraft.Character
             EmitBox(dst, new Vector3(-1.35f, 3.15f, 1.80f), new Vector3(1.35f, 3.32f, 1.98f), MaterialIdCatalog.TreatedTimberBeam);
         }
 
-        private static void BuildGinPoleMesh(List<FacetedVoxelTriangle> dst)
+        private static void BuildGinPoleMesh(List<FacetedVoxelTriangle> dst, float liftHeightM = DefaultGinPoleLiftHeightM)
         {
-            // A-cerceve 2 uzun direk (6.8m boy)
-            EmitBox(dst, new Vector3(-1.20f, 0f, -0.15f), new Vector3(-0.96f, 6.80f, 0.15f), MaterialIdCatalog.OakWood);
-            EmitBox(dst, new Vector3( 0.96f, 0f, -0.15f), new Vector3( 1.20f, 6.80f, 0.15f), MaterialIdCatalog.OakWood);
-            // Ust makara kirisi + ahşap makara carki
-            EmitBox(dst, new Vector3(-1.30f, 6.55f, -0.18f), new Vector3(1.30f, 6.82f, 0.95f), MaterialIdCatalog.TreatedTimberBeam);
-            EmitBox(dst, new Vector3(-0.18f, 6.15f,  0.55f), new Vector3(0.18f, 6.55f, 0.95f), MaterialIdCatalog.WoodPlank);
+            float frameTopY = Mathf.Max(6.80f, liftHeightM + 0.60f);
+            // A-cerceve 2 uzun direk (11.1m Gin Pole / 14.6m Pulley Crane) + ara yatay kusaklar
+            EmitBox(dst, new Vector3(-1.20f, 0f, -0.15f), new Vector3(-0.96f, frameTopY, 0.15f), MaterialIdCatalog.OakWood);
+            EmitBox(dst, new Vector3( 0.96f, 0f, -0.15f), new Vector3( 1.20f, frameTopY, 0.15f), MaterialIdCatalog.OakWood);
+            for (float braceY = 3.20f; braceY < frameTopY - 1.20f; braceY += 3.20f)
+            {
+                EmitBox(dst, new Vector3(-1.02f, braceY, -0.10f), new Vector3(1.02f, braceY + 0.16f, 0.10f), MaterialIdCatalog.TreatedTimberBeam);
+            }
+            // Ust makara kirisi + ahsap makara carki
+            EmitBox(dst, new Vector3(-1.30f, frameTopY - 0.25f, -0.18f), new Vector3(1.30f, frameTopY + 0.02f, 0.95f), MaterialIdCatalog.TreatedTimberBeam);
+            EmitBox(dst, new Vector3(-0.18f, frameTopY - 0.65f,  0.55f), new Vector3(0.18f, frameTopY - 0.25f, 0.95f), MaterialIdCatalog.WoodPlank);
         }
 
         private static bool TryConsumeStationMaterials(
