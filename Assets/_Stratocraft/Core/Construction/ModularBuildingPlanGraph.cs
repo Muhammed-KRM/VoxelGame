@@ -185,6 +185,7 @@ namespace Stratocraft.Core.Construction
         public const float FullBayM = 3.20f;
         public const float MaxBaySpanM = 3.60f;
         public const float InteriorColumnTriggerSpanM = 4.20f;
+        public const float SingleStoryTrussClearSpanM = 6.60f;
         public const float MaxBuildingExtentM = 32.0f;
         public const float MinDragDistanceM = 0.80f;
         public const float PostMergeToleranceM = 0.25f;
@@ -512,6 +513,103 @@ namespace Stratocraft.Core.Construction
         public void SetStoryCount(int storyCount)
         {
             StoryCount = storyCount < 1 ? 1 : (storyCount > MaxStories ? MaxStories : storyCount);
+        }
+
+        /// <summary>
+        /// Kat sayisini (orn. 3/4 kattan 1/2 kata) guvenle indirir; BuiltLocked insa edilmis katlari korur,
+        /// silinen ust katlardaki tum hucre/pah/aciklik/merdiven verisini sifirlar, direk boylarini aninda kisaltir
+        /// ve 32 adimli 0-GC Undo halkasina kaydeder.
+        /// </summary>
+        public bool TryShrinkStoryCount<TTerrain>(
+            int targetStoryCount,
+            in TTerrain terrainSampler) where TTerrain : struct, ITerrainProbeSource
+        {
+            int clampedTarget = targetStoryCount < 1 ? 1 : (targetStoryCount > MaxStories ? MaxStories : targetStoryCount);
+            if (clampedTarget >= StoryCount)
+            {
+                return false;
+            }
+
+            // S-09: Insa edilmis (BuiltLocked) en yuksek kati bul; insa edilmis dugumleri silmeden inebilecegi kata kelepcele
+            int builtFloorMax = -1;
+            for (int s = clampedTarget; s < MaxStories; s++)
+            {
+                bool storyHasLocked = false;
+                int cellOff = s * CellsPerStory;
+                for (int i = 0; i < CellsPerStory; i++)
+                {
+                    if ((_cells[cellOff + i] & GridCellFlags.BuiltLocked) != 0)
+                    {
+                        storyHasLocked = true;
+                        break;
+                    }
+                }
+
+                if (!storyHasLocked)
+                {
+                    int edgeOff = s * EdgesPerStory;
+                    for (int e = 0; e < EdgesPerStory; e++)
+                    {
+                        if (_edgeBuiltLocked[edgeOff + e] != 0)
+                        {
+                            storyHasLocked = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (storyHasLocked)
+                {
+                    builtFloorMax = s;
+                }
+            }
+
+            int actualTarget = builtFloorMax >= clampedTarget ? (builtFloorMax + 1) : clampedTarget;
+            if (actualTarget >= StoryCount)
+            {
+                return false;
+            }
+
+            bool hadContentBefore = HasAnyOccupiedCells() || WallBays.Count > 0;
+
+            // actualTarget ve ustundeki tum katlarin hucre, oda, pah, aciklik, kenar ve avlu verisini tamamen temizle
+            for (int s = actualTarget; s < MaxStories; s++)
+            {
+                int cellOff = s * CellsPerStory;
+                Array.Clear(_cells, cellOff, CellsPerStory);
+                Array.Clear(_cellRoomIds, cellOff, CellsPerStory);
+                Array.Clear(_cellChamfers, cellOff, CellsPerStory);
+                Array.Clear(_chamferOpenings, cellOff, CellsPerStory);
+                Array.Clear(_courtyardMap, cellOff, CellsPerStory);
+
+                int edgeOff = s * EdgesPerStory;
+                Array.Clear(_edgeExplicit, edgeOff, EdgesPerStory);
+                Array.Clear(_edgeOpenings, edgeOff, EdgesPerStory);
+                Array.Clear(_edgeBuiltLocked, edgeOff, EdgesPerStory);
+            }
+
+            // Kaldirilan katlara cikan merdiven kuyularini (FromStory >= actualTarget - 1) temizle
+            int keptStairs = 0;
+            for (int i = 0; i < _stairwellCount; i++)
+            {
+                if (_stairwellSlots[i].FromStory < actualTarget - 1)
+                {
+                    _stairwellSlots[keptStairs++] = _stairwellSlots[i];
+                }
+            }
+            for (int i = keptStairs; i < _stairwellCount; i++)
+            {
+                _stairwellSlots[i] = default;
+            }
+            _stairwellCount = keptStairs;
+
+            StoryCount = actualTarget;
+            RebuildTopologyAndPostsSinglePass(in terrainSampler);
+            if (hadContentBefore || HasAnyOccupiedCells() || WallBays.Count > 0)
+            {
+                PushUndoSnapshot();
+            }
+            return true;
         }
 
         public bool TrySetRoofStyle(RoofStylePreset style)
@@ -2312,10 +2410,12 @@ namespace Stratocraft.Core.Construction
                         // Bu noktada zaten bir ic duvar kavsagi varsa ayrica ic destek ekleme
                         if (HasInteriorPartitionTouchingVertex(s, vx, vz)) continue;
 
-                        // X ekseninde kesintisiz acik aciklik > 4.20m VE Z ekseninde > 4.20m mi?
+                        // Tek katli yapilarda (StoryCount <= 1) ust kat yasanabilir doseme yuku yoktur;
+                        // cati makasi (King-Post Truss + TieBeam) 6.60m'ye kadar orta direksiz temiz aciklik gecer!
                         float openSpanX = MeasureOpenInteriorSpanX(s, vx, vz);
                         float openSpanZ = MeasureOpenInteriorSpanZ(s, vx, vz);
-                        if (openSpanX > InteriorColumnTriggerSpanM && openSpanZ > InteriorColumnTriggerSpanM)
+                        float triggerSpanM = StoryCount >= 2 ? InteriorColumnTriggerSpanM : SingleStoryTrussClearSpanM;
+                        if (openSpanX > triggerSpanM && openSpanZ > triggerSpanM)
                         {
                             Vector2 localXZ = GridVertexToLocalXZ(vx, vz);
                             MergePostAtLocalXZ(localXZ, s, PostRoleFlags.InteriorGridSupport, false, isRealTerrain, in terrainSampler);
