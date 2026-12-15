@@ -62,19 +62,48 @@ namespace Stratocraft.Voxel.Jobs
         private const int VariantsPerKit = 8;
         private const int TotalSlots = KitCount * VariantsPerKit;
 
-        private static readonly object SyncRoot = new();
-        private static LocalKitTriangle[][]? _nearTemplates;
-        private static LocalKitTriangle[][]? _distantTemplates;
+        private static readonly object _initLock = new();
+        private static volatile LocalKitTriangle[][]? _nearTemplates;
+        private static volatile LocalKitTriangle[][]? _distantTemplates;
+        private static volatile string? _cachedModularGlbDirectory;
+#if UNITY_5_3_OR_NEWER
+        private static volatile string? _cachedUnityDataPath;
+#endif
+
+        /// <summary>
+        /// Ana thread uzerinde Unity Application.dataPath yolunu onbellege alir ve sablon bankasini isitir.
+        /// Arka plan Task.Run / Parallel.For isci thread'lerinin UnityEngine.Application.dataPath cagirmasini %100 engeller.
+        /// </summary>
+        public static void PrewarmOnMainThread()
+        {
+#if UNITY_5_3_OR_NEWER
+            string dataPath = UnityEngine.Application.dataPath;
+            if (!string.IsNullOrEmpty(dataPath))
+            {
+                _cachedUnityDataPath = dataPath;
+            }
+#endif
+            EnsureTemplatesInitialized(out _, out _);
+        }
 
 #if UNITY_5_3_OR_NEWER
         [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetForDomainReloadDisabled()
         {
-            lock (SyncRoot)
+            string dataPath = UnityEngine.Application.dataPath;
+            lock (_initLock)
             {
                 _nearTemplates = null;
                 _distantTemplates = null;
+                _cachedModularGlbDirectory = null;
+                _cachedUnityDataPath = string.IsNullOrEmpty(dataPath) ? null : dataPath;
             }
+        }
+
+        [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.BeforeSceneLoad)]
+        private static void PrewarmOnBeforeSceneLoad()
+        {
+            PrewarmOnMainThread();
         }
 #endif
 
@@ -195,12 +224,14 @@ namespace Stratocraft.Voxel.Jobs
                 return;
             }
 
-            lock (SyncRoot)
+            lock (_initLock)
             {
-                if (_nearTemplates != null && _distantTemplates != null)
+                n = _nearTemplates;
+                d = _distantTemplates;
+                if (n != null && d != null)
                 {
-                    nearBank = _nearTemplates;
-                    distantBank = _distantTemplates;
+                    nearBank = n;
+                    distantBank = d;
                     return;
                 }
 
@@ -267,18 +298,48 @@ namespace Stratocraft.Voxel.Jobs
 
         private static string? TryLocateModularGlbDirectory()
         {
-#if UNITY_5_3_OR_NEWER
-            string unityPath = Path.Combine(UnityEngine.Application.dataPath, "Art", "Generated", "Structures_Modular");
-            if (Directory.Exists(unityPath))
+            string? cachedDir = _cachedModularGlbDirectory;
+            if (!string.IsNullOrEmpty(cachedDir) && Directory.Exists(cachedDir))
             {
-                return unityPath;
+                return cachedDir;
+            }
+
+            // Isci thread guvenligi: UnityEngine.Application.dataPath ASLA burada dogrudan okunmaz;
+            // yalnizca ana thread'de onbellege alinan _cachedUnityDataPath kullanilir.
+#if UNITY_5_3_OR_NEWER
+            string? cachedDataPath = _cachedUnityDataPath;
+            if (!string.IsNullOrEmpty(cachedDataPath))
+            {
+                string unityPath = Path.Combine(cachedDataPath, "Art", "Generated", "Structures_Modular");
+                if (Directory.Exists(unityPath))
+                {
+                    _cachedModularGlbDirectory = unityPath;
+                    return unityPath;
+                }
             }
 #endif
+
+            string? cwdProbe = Directory.GetCurrentDirectory();
+            for (int depth = 0; depth < 7 && !string.IsNullOrEmpty(cwdProbe); depth++)
+            {
+                string cand = Path.Combine(cwdProbe, "Assets", "Art", "Generated", "Structures_Modular");
+                if (Directory.Exists(cand))
+                {
+                    _cachedModularGlbDirectory = cand;
+                    return cand;
+                }
+                cwdProbe = Directory.GetParent(cwdProbe)?.FullName;
+            }
+
             string? probe = AppContext.BaseDirectory;
-            for (int depth = 0; depth < 7 && !string.IsNullOrEmpty(probe); depth++)
+            for (int depth = 0; depth < 8 && !string.IsNullOrEmpty(probe); depth++)
             {
                 string cand = Path.Combine(probe, "Assets", "Art", "Generated", "Structures_Modular");
-                if (Directory.Exists(cand)) return cand;
+                if (Directory.Exists(cand))
+                {
+                    _cachedModularGlbDirectory = cand;
+                    return cand;
+                }
                 probe = Directory.GetParent(probe)?.FullName;
             }
 

@@ -322,6 +322,7 @@ namespace Stratocraft.WorldGen.Generators
         public const float Tier2HorizonMinRadiusMeters = 56.0f;
         public const float Tier2HorizonMaxRadiusMeters = 280.0f;
         public const float DefaultUnloadRadiusMeters = 112.0f;
+        public const float HlodGroundSeatOffsetM = -0.25f;
         public const int MaxActiveLivePiecesBudget = 10500;
 
         public const float CanonicalPlankWidthM = CanonicalCarpentrySpec.PlankWidthM;
@@ -392,6 +393,8 @@ namespace Stratocraft.WorldGen.Generators
             public int IslandId;
             public int PieceCount;
             public bool FixturesSpawned;
+            public bool IsPalaceSite;
+            public ulong PalaceDedupeKey;
             public int PrimaryFloorPieceIdx;
             public int FrontPost0Idx;
             public int FrontPost2Idx;
@@ -399,10 +402,30 @@ namespace Stratocraft.WorldGen.Generators
             public int BackPost2Idx;
         }
 
+        private struct PendingLod0Candidate
+        {
+            public UnifiedSettlementSiteSpec Site;
+            public ulong SiteKey;
+            public float DistSq;
+        }
+
+        private sealed class PendingLod0CandidateComparer : IComparer<PendingLod0Candidate>
+        {
+            public int Compare(PendingLod0Candidate a, PendingLod0Candidate b)
+            {
+                int cmp = a.DistSq.CompareTo(b.DistSq);
+                return cmp != 0 ? cmp : a.SiteKey.CompareTo(b.SiteKey);
+            }
+        }
+
+        private static readonly PendingLod0CandidateComparer s_pendingCandidateComparer = new PendingLod0CandidateComparer();
+
         private readonly HashSet<ulong> _spawnedSiteKeys = new HashSet<ulong>();
         private readonly Dictionary<ulong, SpawnedSiteRecord> _spawnedSiteRecords = new Dictionary<ulong, SpawnedSiteRecord>();
         private readonly HashSet<ulong> _playerModifiedSiteKeys = new HashSet<ulong>();
         private readonly List<ulong> _unloadKeysScratch = new List<ulong>(64);
+        private readonly HashSet<ulong> _emittedPalaceKeysScratch = new HashSet<ulong>(16);
+        private PendingLod0Candidate[] _pendingLod0Scratch = new PendingLod0Candidate[128];
         private int _estimatedActivePieceCount;
         private int _lastLod2ScanCx = int.MinValue;
         private int _lastLod2ScanCz = int.MinValue;
@@ -418,6 +441,7 @@ namespace Stratocraft.WorldGen.Generators
             _spawnedSiteRecords.Clear();
             _playerModifiedSiteKeys.Clear();
             _unloadKeysScratch.Clear();
+            _emittedPalaceKeysScratch.Clear();
             _estimatedActivePieceCount = 0;
             _lastLod2ScanCx = int.MinValue;
             _lastLod2ScanCz = int.MinValue;
@@ -549,7 +573,8 @@ namespace Stratocraft.WorldGen.Generators
         }
 
         /// <summary>
-        /// Faz M2: Tier 2 (96m - 280m) uzak bina HLOD proxy listesini sifir fiziksel parca ureterek doldurur.
+        /// Faz M2: Tier 2 (56m - 280m) uzak bina HLOD proxy listesini sifir fiziksel parca ureterek doldurur.
+        /// Fiziksel bina boyut paritesi, acik pavilyon olcegi, -0.25m temel oturmasi ve 3x2 Metropol Saray tekillestirmesi uygulanir.
         /// </summary>
         public int PopulateHorizonLodEntries(
             Vector3 focusPos,
@@ -563,6 +588,9 @@ namespace Stratocraft.WorldGen.Generators
             }
 
             outEntries.Clear();
+            _emittedPalaceKeysScratch.Clear();
+            SeedSpawnedPalaceDedupeKeys(focusPos, DefaultUnloadRadiusMeters * DefaultUnloadRadiusMeters);
+
             int focusCx = (int)MathF.Floor(focusPos.X / 16.0f);
             int focusCz = (int)MathF.Floor(focusPos.Z / 16.0f);
             float clampedMax = MathF.Max(minRadiusMeters + 16.0f, maxRadiusMeters);
@@ -570,6 +598,7 @@ namespace Stratocraft.WorldGen.Generators
             float minSq = minRadiusMeters * minRadiusMeters;
             float maxSq = clampedMax * clampedMax;
             float lod1Sq = Lod1HorizonRadiusMeters * Lod1HorizonRadiusMeters;
+            float unloadRadiusSq = DefaultUnloadRadiusMeters * DefaultUnloadRadiusMeters;
             Span<UnifiedSettlementSiteSpec> sites = stackalloc UnifiedSettlementSiteSpec[SettlementLayoutSystem.MaxSitesPerChunk];
 
             for (int cz = focusCz - chunkRadius; cz <= focusCz + chunkRadius; cz++)
@@ -588,28 +617,108 @@ namespace Stratocraft.WorldGen.Generators
                         if (distSq > maxSq) continue;
 
                         ulong siteKey = ComputeSiteKey(in site);
-                        if (_spawnedSiteKeys.Contains(siteKey) && distSq <= minSq) continue;
-                        if (distSq < Tier1PhysicalShellRadiusMeters * Tier1PhysicalShellRadiusMeters && _spawnedSiteKeys.Contains(siteKey)) continue;
+                        if (_spawnedSiteKeys.Contains(siteKey) && (distSq <= minSq || distSq <= unloadRadiusSq)) continue;
 
-                        byte stories = ResolveStoryCount(in site);
                         byte lodBand = distSq <= lod1Sq ? (byte)1 : (byte)2;
-                        float hx = MathF.Max(2.8f, site.FootprintHalfExtentX);
-                        float hz = MathF.Max(2.2f, site.FootprintHalfExtentZ);
-                        float totalH = stories * StoryHeightMeters + 1.8f;
-                        outEntries.Add(new SettlementHorizonLodEntry(
-                            siteKey,
-                            site.Archetype,
-                            site.Tier,
-                            new Vector3(site.WorldCenterX, site.WorldBaseY + totalH * 0.5f, site.WorldCenterZ),
-                            new Vector3(hx, totalH * 0.5f, hz),
-                            site.YawDegrees,
-                            stories,
-                            lodBand));
+                        if (TryCreateHorizonLodEntry(in site, siteKey, lodBand, _emittedPalaceKeysScratch, out SettlementHorizonLodEntry entry))
+                        {
+                            outEntries.Add(entry);
+                        }
                     }
                 }
             }
 
             return outEntries.Count;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsMultiChunkPalaceSite(in UnifiedSettlementSiteSpec site)
+            => site.HasPalaceSlice ||
+               site.Archetype is UnifiedSettlementArchetype.GrandCityPalace
+                   or UnifiedSettlementArchetype.GrandCityPalaceSlice
+                   or UnifiedSettlementArchetype.CityPalace;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong ComputePalaceDedupeKey(in UnifiedSettlementSiteSpec site)
+        {
+            long qx = (long)MathF.Round(site.WorldCenterX * 2.0f) + (1L << 30);
+            long qz = (long)MathF.Round(site.WorldCenterZ * 2.0f) + (1L << 30);
+            return ((ulong)(uint)qx << 32) | (ulong)(uint)qz;
+        }
+
+        private void SeedSpawnedPalaceDedupeKeys(Vector3 focusPos, float activePhysicalRadiusSq)
+        {
+            if (_spawnedSiteRecords.Count == 0)
+            {
+                return;
+            }
+
+            foreach (KeyValuePair<ulong, SpawnedSiteRecord> kv in _spawnedSiteRecords)
+            {
+                SpawnedSiteRecord rec = kv.Value;
+                if (!rec.IsPalaceSite) continue;
+                float dx = rec.WorldCenterX - focusPos.X;
+                float dz = rec.WorldCenterZ - focusPos.Z;
+                if (dx * dx + dz * dz <= activePhysicalRadiusSq)
+                {
+                    _emittedPalaceKeysScratch.Add(rec.PalaceDedupeKey);
+                }
+            }
+        }
+
+        private static bool TryCreateHorizonLodEntry(
+            in UnifiedSettlementSiteSpec site,
+            ulong siteKey,
+            byte lodBand,
+            HashSet<ulong> palaceDedupeSet,
+            out SettlementHorizonLodEntry entry)
+        {
+            if (IsMultiChunkPalaceSite(in site))
+            {
+                ulong palaceKey = ComputePalaceDedupeKey(in site);
+                if (!palaceDedupeSet.Add(palaceKey))
+                {
+                    entry = default;
+                    return false;
+                }
+            }
+
+            bool isOpenPavilion = IsOpenPavilionArchetype(site.Archetype);
+            byte stories;
+            float hx;
+            float hz;
+            float totalH;
+
+            if (isOpenPavilion)
+            {
+                stories = 1;
+                float spanX = System.Math.Clamp(site.FootprintHalfExtentX * 2.0f, 3.2f, 3.6f);
+                float spanZ = System.Math.Clamp(site.FootprintHalfExtentZ * 2.0f, 2.6f, 3.2f);
+                hx = spanX * 0.5f;
+                hz = spanZ * 0.5f;
+                totalH = 2.45f + 0.95f;
+            }
+            else
+            {
+                stories = ResolveStoryCount(in site);
+                float spanX = System.Math.Clamp(MathF.Max(6.4f, site.FootprintHalfExtentX * 2.0f), 6.4f, 7.2f);
+                float spanZ = System.Math.Clamp(MathF.Max(5.2f, site.FootprintHalfExtentZ * 2.0f), 5.2f, 5.8f);
+                hx = spanX * 0.5f;
+                hz = spanZ * 0.5f;
+                totalH = stories * StoryHeightMeters + 1.8f;
+            }
+
+            float seatedBaseY = site.WorldBaseY + HlodGroundSeatOffsetM;
+            entry = new SettlementHorizonLodEntry(
+                siteKey,
+                site.Archetype,
+                site.Tier,
+                new Vector3(site.WorldCenterX, seatedBaseY + totalH * 0.5f, site.WorldCenterZ),
+                new Vector3(hx, totalH * 0.5f, hz),
+                site.YawDegrees,
+                stories,
+                lodBand);
+            return true;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -622,8 +731,9 @@ namespace Stratocraft.WorldGen.Generators
 
         /// <summary>
         /// Odak noktasina (oyuncu/kamera) gore gorunur yerlesim binalarini senkronize eder (idempotent):
-        /// - dist &lt;= lod0RadiusMeters (varsayilan 96m): Gercek fiziksel RigidStructurePiece + etkilesimli mobilyalar uretir.
-        /// - lod0RadiusMeters &lt; dist &lt;= lod2RadiusMeters: Agir parca uretmeden hafif LOD1/LOD2 siluet kaydi yazar.
+        /// - dist &lt;= lod0RadiusMeters: Zemin chunk'i hazir olan en yakin binalardan baslayarak gercek fiziksel RigidStructurePiece + mobilya uretir.
+        /// - Fiziksel olarak henuz dogmamis (zaman dilimi, parca butcesi veya yuklenmemis chunk nedeniyle bekleyen) her &lt;= lod0 binasi ile
+        ///   lod0..lod2 araligindaki binalar icin kesintisiz HLOD siluet kaydi uretir (0 yanip sonme / 0 kaybolma).
         /// </summary>
         public int SyncVisibleSettlements(
             ISettlementPhysicalSink sink,
@@ -631,7 +741,8 @@ namespace Stratocraft.WorldGen.Generators
             List<SettlementHorizonLodEntry>? outDistantHorizonEntries = null,
             float lod0RadiusMeters = Lod0PhysicalRadiusMeters,
             float lod2RadiusMeters = Lod2HorizonRadiusMeters,
-            bool timeSliceSpawns = false)
+            bool timeSliceSpawns = false,
+            Func<(int cx, int cz), bool>? isTerrainChunkLoaded = null)
         {
             if (sink == null)
             {
@@ -640,45 +751,35 @@ namespace Stratocraft.WorldGen.Generators
 
             int focusCx = (int)MathF.Floor(focusPos.X / 16.0f);
             int focusCz = (int)MathF.Floor(focusPos.Z / 16.0f);
-            bool refreshLod2 = outDistantHorizonEntries != null &&
-                               (!timeSliceSpawns ||
-                                _lastLod2ScanCx == int.MinValue ||
-                                Math.Abs(focusCx - _lastLod2ScanCx) >= 4 ||
-                                Math.Abs(focusCz - _lastLod2ScanCz) >= 4);
-            if (refreshLod2)
-            {
-                outDistantHorizonEntries!.Clear();
-                _lastLod2ScanCx = focusCx;
-                _lastLod2ScanCz = focusCz;
-            }
-
             float effectiveLod0 = timeSliceSpawns ? MathF.Min(lod0RadiusMeters, Tier1PhysicalShellRadiusMeters) : lod0RadiusMeters;
             float effectiveLod2 = timeSliceSpawns ? MathF.Min(lod2RadiusMeters, Tier2HorizonMaxRadiusMeters) : lod2RadiusMeters;
-            float scanRadius = refreshLod2
-                ? MathF.Max(effectiveLod0, effectiveLod2)
-                : effectiveLod0;
-            int chunkRadius = System.Math.Clamp((int)MathF.Ceiling(scanRadius / 16.0f), 1, 36);
             float lod0Sq = effectiveLod0 * effectiveLod0;
             float fixtureSq = Tier1InteriorFixtureRadiusMeters * Tier1InteriorFixtureRadiusMeters;
-            float horizonMinSq = Tier2HorizonMinRadiusMeters * Tier2HorizonMinRadiusMeters;
             float lod1Sq = Lod1HorizonRadiusMeters * Lod1HorizonRadiusMeters;
             float lod2Sq = effectiveLod2 * effectiveLod2;
+            float unloadRadiusSq = DefaultUnloadRadiusMeters * DefaultUnloadRadiusMeters;
 
+            int newlyUnloaded = 0;
             if (timeSliceSpawns && sink is ISettlementUnloadSink autoUnloadSink && _spawnedSiteRecords.Count > 0)
             {
                 float dynamicUnloadRadius = _estimatedActivePieceCount >= MaxActiveLivePiecesBudget
                     ? Tier1PhysicalShellRadiusMeters + 16.0f
                     : DefaultUnloadRadiusMeters;
-                UnloadSettlementsBeyondRadius(focusPos, dynamicUnloadRadius, autoUnloadSink);
+                newlyUnloaded = UnloadSettlementsBeyondRadius(focusPos, dynamicUnloadRadius, autoUnloadSink);
             }
 
-            int newlySpawned = 0;
+            // =========================================================================
+            // ASAMA 1: <= lod0 adaylarini topla, en yakindan en uzaga (distSq artan)
+            // sirala ve yalnizca zemin chunk'i hazir olanlari fiziksel olarak dogur.
+            // =========================================================================
+            int lod0ChunkRadius = System.Math.Clamp((int)MathF.Ceiling(effectiveLod0 / 16.0f), 1, 36);
+            int pendingCount = 0;
             bool hasMorePending = false;
             Span<UnifiedSettlementSiteSpec> sites = stackalloc UnifiedSettlementSiteSpec[SettlementLayoutSystem.MaxSitesPerChunk];
 
-            for (int cz = focusCz - chunkRadius; cz <= focusCz + chunkRadius; cz++)
+            for (int cz = focusCz - lod0ChunkRadius; cz <= focusCz + lod0ChunkRadius; cz++)
             {
-                for (int cx = focusCx - chunkRadius; cx <= focusCx + chunkRadius; cx++)
+                for (int cx = focusCx - lod0ChunkRadius; cx <= focusCx + lod0ChunkRadius; cx++)
                 {
                     int siteCount = SettlementLayoutSystem.PopulateUnifiedChunkSites(cx, cz, sites);
                     for (int i = 0; i < siteCount; i++)
@@ -692,75 +793,135 @@ namespace Stratocraft.WorldGen.Generators
                         float dx = site.WorldCenterX - focusPos.X;
                         float dz = site.WorldCenterZ - focusPos.Z;
                         float distSq = dx * dx + dz * dz;
-                        ulong siteKey = ComputeSiteKey(in site);
-
-                        if (distSq <= lod0Sq)
+                        if (distSq > lod0Sq)
                         {
+                            continue;
+                        }
+
+                        ulong siteKey = ComputeSiteKey(in site);
+                        if (_spawnedSiteKeys.Contains(siteKey))
+                        {
+                            // Fiziksel kabuk once dogduysa, oyuncu <= 34m icine girince ic mobilyalari lazily dogur
+                            if (distSq <= fixtureSq &&
+                                _spawnedSiteRecords.TryGetValue(siteKey, out SpawnedSiteRecord existingRec) &&
+                                !existingRec.FixturesSpawned)
+                            {
+                                SpawnBuildingInteriorFixtures(in site, in existingRec, sink);
+                                existingRec.FixturesSpawned = true;
+                                _spawnedSiteRecords[siteKey] = existingRec;
+                            }
+                            continue;
+                        }
+
+                        // Zemin chunk'i henuz yuklenmediyse fiziksel dogumu ertele (Asama 2 HLOD proxy'sini korur!)
+                        if (isTerrainChunkLoaded != null && !isTerrainChunkLoaded((site.ChunkX, site.ChunkZ)))
+                        {
+                            hasMorePending = true;
+                            continue;
+                        }
+
+                        if (pendingCount >= _pendingLod0Scratch.Length)
+                        {
+                            Array.Resize(ref _pendingLod0Scratch, _pendingLod0Scratch.Length * 2);
+                        }
+                        _pendingLod0Scratch[pendingCount++] = new PendingLod0Candidate
+                        {
+                            Site = site,
+                            SiteKey = siteKey,
+                            DistSq = distSq
+                        };
+                    }
+                }
+            }
+
+            if (pendingCount > 1)
+            {
+                Array.Sort(_pendingLod0Scratch, 0, pendingCount, s_pendingCandidateComparer);
+            }
+
+            int newlySpawned = 0;
+            for (int k = 0; k < pendingCount; k++)
+            {
+                ref readonly PendingLod0Candidate cand = ref _pendingLod0Scratch[k];
+                if (timeSliceSpawns && _estimatedActivePieceCount >= MaxActiveLivePiecesBudget)
+                {
+                    break;
+                }
+                if (timeSliceSpawns && newlySpawned >= 1)
+                {
+                    hasMorePending = true;
+                    break;
+                }
+
+                if (_spawnedSiteKeys.Add(cand.SiteKey))
+                {
+                    bool spawnFixturesNow = !timeSliceSpawns || cand.DistSq <= fixtureSq;
+                    int spawnedPieces = SpawnPhysicalBuilding(in cand.Site, cand.SiteKey, sink, spawnFixturesNow, out SpawnedSiteRecord rec);
+                    rec.PieceCount = spawnedPieces;
+                    _spawnedSiteRecords[cand.SiteKey] = rec;
+                    _estimatedActivePieceCount += spawnedPieces;
+                    newlySpawned++;
+                }
+            }
+
+            // =========================================================================
+            // ASAMA 2: >= 1 chunk hareketi, yeni dogum veya bosaltma durumunda HLOD
+            // listesini yenile; henuz fiziksel dogmamis tum <= lod0 binalarini da dahil et!
+            // =========================================================================
+            bool refreshLod2 = outDistantHorizonEntries != null &&
+                               (!timeSliceSpawns ||
+                                _lastLod2ScanCx == int.MinValue ||
+                                Math.Abs(focusCx - _lastLod2ScanCx) >= 1 ||
+                                Math.Abs(focusCz - _lastLod2ScanCz) >= 1 ||
+                                newlySpawned > 0 ||
+                                newlyUnloaded > 0);
+            if (refreshLod2)
+            {
+                outDistantHorizonEntries!.Clear();
+                _lastLod2ScanCx = focusCx;
+                _lastLod2ScanCz = focusCz;
+                _emittedPalaceKeysScratch.Clear();
+                SeedSpawnedPalaceDedupeKeys(focusPos, timeSliceSpawns ? unloadRadiusSq : float.PositiveInfinity);
+
+                float scanRadius = MathF.Max(effectiveLod0, effectiveLod2);
+                int lod2ChunkRadius = System.Math.Clamp((int)MathF.Ceiling(scanRadius / 16.0f), 1, 36);
+
+                for (int cz = focusCz - lod2ChunkRadius; cz <= focusCz + lod2ChunkRadius; cz++)
+                {
+                    for (int cx = focusCx - lod2ChunkRadius; cx <= focusCx + lod2ChunkRadius; cx++)
+                    {
+                        int siteCount = SettlementLayoutSystem.PopulateUnifiedChunkSites(cx, cz, sites);
+                        for (int i = 0; i < siteCount; i++)
+                        {
+                            ref readonly UnifiedSettlementSiteSpec site = ref sites[i];
+                            if (IsNonBuildingWallArchetype(site.Archetype))
+                            {
+                                continue;
+                            }
+
+                            float dx = site.WorldCenterX - focusPos.X;
+                            float dz = site.WorldCenterZ - focusPos.Z;
+                            float distSq = dx * dx + dz * dz;
+                            if (distSq > lod2Sq)
+                            {
+                                continue;
+                            }
+
+                            ulong siteKey = ComputeSiteKey(in site);
                             if (_spawnedSiteKeys.Contains(siteKey))
                             {
-                                // Faz M2: Fiziksel kabuk (<=56m) once dogduysa, oyuncu <=48m icine girince ic mobilyalari lazily dogur
-                                if (distSq <= fixtureSq &&
-                                    _spawnedSiteRecords.TryGetValue(siteKey, out SpawnedSiteRecord existingRec) &&
-                                    !existingRec.FixturesSpawned)
+                                // Fiziksel olarak sahnede canli olan bina uzerine HLOD kutusu bindirme
+                                if (!timeSliceSpawns || distSq <= unloadRadiusSq)
                                 {
-                                    SpawnBuildingInteriorFixtures(in site, in existingRec, sink);
-                                    existingRec.FixturesSpawned = true;
-                                    _spawnedSiteRecords[siteKey] = existingRec;
+                                    continue;
                                 }
-                                continue;
                             }
-                            if (timeSliceSpawns && _estimatedActivePieceCount >= MaxActiveLivePiecesBudget)
-                            {
-                                // Butce tavani (<=10,500 parca): fiziksel dogum yerine HLOD proxy goster
-                                if (refreshLod2 && outDistantHorizonEntries != null)
-                                {
-                                    byte storiesCap = ResolveStoryCount(in site);
-                                    float hxCap = MathF.Max(2.8f, site.FootprintHalfExtentX);
-                                    float hzCap = MathF.Max(2.2f, site.FootprintHalfExtentZ);
-                                    float totalHCap = storiesCap * StoryHeightMeters + 1.8f;
-                                    outDistantHorizonEntries.Add(new SettlementHorizonLodEntry(
-                                        siteKey,
-                                        site.Archetype,
-                                        site.Tier,
-                                        new Vector3(site.WorldCenterX, site.WorldBaseY + totalHCap * 0.5f, site.WorldCenterZ),
-                                        new Vector3(hxCap, totalHCap * 0.5f, hzCap),
-                                        site.YawDegrees,
-                                        storiesCap,
-                                        1));
-                                }
-                                continue;
-                            }
-                            if (timeSliceSpawns && newlySpawned >= 1)
-                            {
-                                hasMorePending = true;
-                                continue;
-                            }
-                            if (_spawnedSiteKeys.Add(siteKey))
-                            {
-                                bool spawnFixturesNow = !timeSliceSpawns || distSq <= fixtureSq;
-                                int spawnedPieces = SpawnPhysicalBuilding(in site, siteKey, sink, spawnFixturesNow, out SpawnedSiteRecord rec);
-                                rec.PieceCount = spawnedPieces;
-                                _spawnedSiteRecords[siteKey] = rec;
-                                _estimatedActivePieceCount += spawnedPieces;
-                                newlySpawned++;
-                            }
-                        }
-                        else if (refreshLod2 && distSq <= lod2Sq && (!_spawnedSiteKeys.Contains(siteKey) || distSq > horizonMinSq))
-                        {
-                            byte stories = ResolveStoryCount(in site);
+
                             byte lodBand = distSq <= lod1Sq ? (byte)1 : (byte)2;
-                            float hx = MathF.Max(2.8f, site.FootprintHalfExtentX);
-                            float hz = MathF.Max(2.2f, site.FootprintHalfExtentZ);
-                            float totalH = stories * StoryHeightMeters + 1.8f;
-                            outDistantHorizonEntries!.Add(new SettlementHorizonLodEntry(
-                                siteKey,
-                                site.Archetype,
-                                site.Tier,
-                                new Vector3(site.WorldCenterX, site.WorldBaseY + totalH * 0.5f, site.WorldCenterZ),
-                                new Vector3(hx, totalH * 0.5f, hz),
-                                site.YawDegrees,
-                                stories,
-                                lodBand));
+                            if (TryCreateHorizonLodEntry(in site, siteKey, lodBand, _emittedPalaceKeysScratch, out SettlementHorizonLodEntry entry))
+                            {
+                                outDistantHorizonEntries.Add(entry);
+                            }
                         }
                     }
                 }
@@ -1655,6 +1816,7 @@ namespace Stratocraft.WorldGen.Generators
             }
 
             int floorRef = primaryFloorPlankIdx >= 0 ? primaryFloorPlankIdx : frontPosts[0];
+            bool isPalaceSite = IsMultiChunkPalaceSite(in site);
             record = new SpawnedSiteRecord
             {
                 SiteKey = siteKey,
@@ -1664,6 +1826,8 @@ namespace Stratocraft.WorldGen.Generators
                 WorldCenterZ = site.WorldCenterZ,
                 IslandId = islandId,
                 FixturesSpawned = spawnFixtures || isWellOrFountain,
+                IsPalaceSite = isPalaceSite,
+                PalaceDedupeKey = isPalaceSite ? ComputePalaceDedupeKey(in site) : 0UL,
                 PrimaryFloorPieceIdx = floorRef,
                 FrontPost0Idx = frontPosts[0],
                 FrontPost2Idx = joistCount > 2 ? frontPosts[2] : frontPosts[0],
