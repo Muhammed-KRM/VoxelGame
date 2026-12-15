@@ -384,22 +384,28 @@ namespace Stratocraft.Character
         }
 
         private static readonly RaycastHit[] s_terrainRayHits = new RaycastHit[16];
+        private static int s_voxelTerrainLayer = -2;
 
         internal static bool TryRaycastRenderedTerrainY(float wx, float wz, float refY, out float hitY)
         {
             hitY = refY;
+            if (s_voxelTerrainLayer == -2)
+            {
+                s_voxelTerrainLayer = LayerMask.NameToLayer("VoxelTerrain");
+            }
+
+            // Sifir C# string/GC: VoxelChunk_ arazi mesh'leri VoxelTerrain katmanindaki MeshCollider'lardir;
+            // AnalyticalSafetyFloor_Temp BoxCollider oldugundan, BakedTimber/RigidTimber ise Default katmaninda oldugundan otomatik elenir.
+            int layerMask = s_voxelTerrainLayer >= 0 ? (1 << s_voxelTerrainLayer) : ~0;
             Vector3 origin = new Vector3(wx, refY + 4.5f, wz);
-            int count = UnityEngine.Physics.RaycastNonAlloc(origin, Vector3.down, s_terrainRayHits, 16.0f, ~0, QueryTriggerInteraction.Ignore);
+            int count = UnityEngine.Physics.RaycastNonAlloc(origin, Vector3.down, s_terrainRayHits, 16.0f, layerMask, QueryTriggerInteraction.Ignore);
             float bestY = float.MinValue;
             bool found = false;
             for (int i = 0; i < count; i++)
             {
                 Collider col = s_terrainRayHits[i].collider;
-                if (col == null) continue;
-                string n = col.gameObject.name;
-                bool isTerrainChunk = n.StartsWith("VoxelChunk_", StringComparison.Ordinal) ||
-                                      (col.transform.parent != null && col.transform.parent.name.StartsWith("VoxelChunk_", StringComparison.Ordinal));
-                if (!isTerrainChunk) continue;
+                if (col == null || col is not MeshCollider) continue;
+                if (s_voxelTerrainLayer >= 0 && col.gameObject.layer != s_voxelTerrainLayer) continue;
                 float py = s_terrainRayHits[i].point.y;
                 if (py <= refY + 3.2f && py > bestY)
                 {
