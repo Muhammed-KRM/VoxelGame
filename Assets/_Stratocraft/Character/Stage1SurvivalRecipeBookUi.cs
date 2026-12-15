@@ -5,6 +5,7 @@ using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.RigidTimber;
 
 #if UNITY_5_3_OR_NEWER
+using Input = Stratocraft.Character.StratocraftDualInput;
 using UnityEngine;
 #endif
 
@@ -50,6 +51,8 @@ namespace Stratocraft.Character
             HubTabIndex = clamped;
             Open();
         }
+
+        public void OpenAtMindTab() => OpenHub(1);
 
         public SurvivalRecipeBookTab ActiveTab =>
             (SurvivalRecipeBookTab)SurvivalRecipeBookCatalog.ClampTabIndex(SelectedTabIndex);
@@ -286,12 +289,14 @@ namespace Stratocraft.Character
             bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
 
-            if (!ctrlHeld && !shiftHeld && !altHeld && Input.GetKeyDown(KeyCode.B))
+            if (!ctrlHeld && !shiftHeld && !altHeld && Input.ConsumeKeyDown(KeyCode.B))
             {
                 Toggle();
                 return true;
             }
-            if (IsOpen && !ctrlHeld && !shiftHeld && !altHeld && Input.GetKeyDown(KeyCode.T))
+            // [T] sadece kitap acikken burada tuketilir (kapat/sekmeye gec); kitap kapaliyken oyun ici [T]
+            // (sablon kume dogrulama / zihin menusu acma) Stage1InteractivePlayController tarafindan islenir.
+            if (IsOpen && !ctrlHeld && !shiftHeld && !altHeld && Input.ConsumeKeyDown(KeyCode.T))
             {
                 if (HubTabIndex == 1)
                 {
@@ -817,27 +822,27 @@ namespace Stratocraft.Character
             LCluster(2, MindStructureBlueprintId.BloomeryFurnace, "🏺 İlkel İzabe Fırını (Bloomery)", ">=8 Taş + >=6 Kil (Dikey >=0.38m baca & >=3/4 çevre halka!)");
 
             float rH = Mathf.Floor((rightBody.height - gap * 4f) / 5f);
-            void RTool(int idx, TimberBuildPreviewKind kind, string title, string desc, MindStructureBlueprintId? clusterOpt = null)
+            void RTool(int idx, TimberBuildPreviewKind kind, string title, string desc, bool supportsSpatialClusterValidation = true)
             {
                 Rect r = new Rect(rightBody.x, rightBody.y + idx * (rH + gap), rightBody.width, rH);
-                string? secLbl = clusterOpt.HasValue ? "Kümeyi Doğrula" : null;
+                string? secLbl = supportsSpatialClusterValidation ? "Kümeyi Doğrula" : null;
                 bool pClick = DrawHubCardButton(r, title, desc, "Kılavuz Koy", secLbl, out bool sClick);
                 if (pClick)
                 {
                     OnSiteOrFixtureAction?.Invoke(kind, false);
                     Close(restoreCursorLock: true);
                 }
-                else if (sClick && clusterOpt.HasValue)
+                else if (sClick && supportsSpatialClusterValidation)
                 {
-                    OnValidateMindClusterAction?.Invoke(clusterOpt.Value);
+                    OnSiteOrFixtureAction?.Invoke(kind, true);
                     Close(restoreCursorLock: true);
                 }
             }
 
-            RTool(0, TimberBuildPreviewKind.LogArchCart, "🛒 Kütük El Arabası", "2 Tekerlek + 6 Odun + 2 Lif — Devrik uzun gövde taşır", MindStructureBlueprintId.WoodenWheelbarrow);
-            RTool(1, TimberBuildPreviewKind.WoodScaffolding, "🪜 Ahşap İskele (2×2×2m)", "6 Kalas + 4 Dal + 2 Lif — 2./3. kat çalışma platformu");
-            RTool(2, TimberBuildPreviewKind.ParbuckleRamp2To1, "📐 2:1 Parbuckle Rampa", "Halat + 4 Kalas — Ağır tomrukları üst kata yuvarlar");
-            RTool(3, TimberBuildPreviewKind.GinPoleHoist, "🏗️ Gin Pole Kule Vinci", "Uzun direk + Halat Makara — 2./3. kat dikey vinç");
+            RTool(0, TimberBuildPreviewKind.LogArchCart, "🛒 Kütük El Arabası", "2 Ahşap Tekerlek + 2 Odun/Dal + 1 Lif — Devrik uzun gövde taşır");
+            RTool(1, TimberBuildPreviewKind.WoodScaffolding, "🪜 Ahşap İskele (2×2×2m)", "4 Dal/Odun — Üst üste 8m+ istiflenebilir çalışma platformu");
+            RTool(2, TimberBuildPreviewKind.ParbuckleRamp2To1, "📐 2:1 Parbuckle Rampa", "2 Sırık + 1 Lif — Ağır tomrukları üst kata yuvarlar");
+            RTool(3, TimberBuildPreviewKind.GinPoleHoist, "🏗️ Gin Pole Kule Vinci", "2 Direk + 2 Lif — 10.5m / 14m dikey makaralı vinç");
 
             Rect advRect = new Rect(rightBody.x, rightBody.y + 4f * (rH + gap), rightBody.width, rH);
             if (DrawHubCardButton(advRect, "🏛️ İleri 9-Ekol Şantiye & Taş/Çelik Menüsü", "Kesme taş, tuğla, harç, kemer ve betonarme yapılar [Codex]", "Menüyü Aç", null, out _))

@@ -60,6 +60,7 @@ namespace Stratocraft.Character
             public Vector3 Position;
             public float YawDeg;
             public GameObject? RootGo;
+            public MeshRenderer? Renderer;
         }
 
         private readonly List<PinnedBlueprint> _pinnedBlueprints = new(16);
@@ -84,6 +85,8 @@ namespace Stratocraft.Character
 
         private GameObject? _ghostGo;
         private Material? _ghostMat;
+        private Material? _pinnedBlueprintMat;
+        private Material? _pinnedBlueprintCompleteMat;
         private readonly List<FacetedVoxelTriangle> _meshScratch = new(256);
 
         public bool HasActiveToolPreview =>
@@ -238,6 +241,16 @@ namespace Stratocraft.Character
                 UnityEngine.Object.Destroy(_ghostMat);
                 _ghostMat = null;
             }
+            if (_pinnedBlueprintMat != null)
+            {
+                UnityEngine.Object.Destroy(_pinnedBlueprintMat);
+                _pinnedBlueprintMat = null;
+            }
+            if (_pinnedBlueprintCompleteMat != null)
+            {
+                UnityEngine.Object.Destroy(_pinnedBlueprintCompleteMat);
+                _pinnedBlueprintCompleteMat = null;
+            }
             for (int i = 0; i < _previewPinMarkerGos.Length; i++)
             {
                 if (_previewPinMarkerGos[i] != null) UnityEngine.Object.Destroy(_previewPinMarkerGos[i]);
@@ -276,7 +289,8 @@ namespace Stratocraft.Character
                 if (dist > 8.5f) continue;
 
                 float dot = dist > 0.05f ? Vector3.Dot(dir, to / dist) : 1f;
-                if (dot < 0.72f && dist > 2.8f) continue;
+                if (dist > 4.5f && dot < 0.72f) continue;
+                if (dist > 2.8f && dot < 0.30f) continue;
 
                 float score = dist * (1.25f - Mathf.Clamp01(dot));
                 if (score < bestScore)
@@ -586,6 +600,23 @@ namespace Stratocraft.Character
                     yawDeg = bp.YawDeg;
                 }
             }
+            if (bpIdx < 0)
+            {
+                float bestSq = 6.5f * 6.5f;
+                for (int i = 0; i < _pinnedBlueprints.Count; i++)
+                {
+                    PinnedBlueprint bp = _pinnedBlueprints[i];
+                    if (bp.Kind != kind) continue;
+                    float dSq = (bp.Position - playerTr.position).sqrMagnitude;
+                    if (dSq < bestSq)
+                    {
+                        bestSq = dSq;
+                        bpIdx = i;
+                        center = bp.Position;
+                        yawDeg = bp.YawDeg;
+                    }
+                }
+            }
 
             BlueprintSlotSpec[] slots = GetSlotsForKind(kind);
             ReadOnlySpan<LoosePartPoint> cloud = looseBuildSystem.SnapshotPointCloud();
@@ -691,13 +722,13 @@ namespace Stratocraft.Character
                     logCartCtrl.SpawnLogArchCart(pos, yaw, sharedVoxelMat, worldChunks, out completedFeedback);
                     break;
                 case TimberBuildPreviewKind.WoodScaffolding:
-                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.WoodScaffolding, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback);
+                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.WoodScaffolding, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback, materialsAlreadyConsumed: true);
                     break;
                 case TimberBuildPreviewKind.ParbuckleRamp2To1:
-                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.ParbuckleRamp2To1, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback);
+                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.ParbuckleRamp2To1, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback, materialsAlreadyConsumed: true);
                     break;
                 case TimberBuildPreviewKind.GinPoleHoist:
-                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.GinPoleHoist, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback);
+                    siteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.GinPoleHoist, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback, materialsAlreadyConsumed: true);
                     break;
                 case TimberBuildPreviewKind.SawhorseBench:
                     interiorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.SawhorseBench, pos, yaw, allowPlacement, holsterCtrl, sharedVoxelMat, out completedFeedback, rigidTimberBridge);
@@ -1809,6 +1840,7 @@ namespace Stratocraft.Character
             IsLockingCameraForPlankNailMode = false;
             IsConsumingScrollWheelThisFrame = false;
             _isShowingRealLogOrPlankPreviewThisFrame = false;
+            UpdatePinnedBlueprintTintColors(looseBuildSystem);
             if (menuOpen || miningCtrl.IsCrystalActive)
             {
                 _isHoldingPlankAtTarget = false;
@@ -1840,6 +1872,8 @@ namespace Stratocraft.Character
             bool holdingThatch = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ThatchBundle;
             bool holdingWattle = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.WattlePanel;
             bool holdingAxe = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ToolAxe;
+            bool holdingScaffoldingKit = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ModularScaffoldingKit;
+            bool holdingPulleyCraneKit = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.PulleyCraneKit;
             bool allowCartLogPreview = activeSlot.IsEmpty || logCartCtrl.IsPullingCart || holsterCtrl.IsCarryingRoundLog;
 
             TimberBuildPreviewKind heldAutoKind = TimberBuildPreviewKind.None;
@@ -1853,6 +1887,8 @@ namespace Stratocraft.Character
                 {
                     InventoryItemKind.TimberPlank or InventoryItemKind.StairKit or InventoryItemKind.ThatchBundle => TimberBuildPreviewKind.PlankCarpentry,
                     InventoryItemKind.WattlePanel => TimberBuildPreviewKind.WattleWall,
+                    InventoryItemKind.ModularScaffoldingKit => TimberBuildPreviewKind.WoodScaffolding,
+                    InventoryItemKind.PulleyCraneKit => TimberBuildPreviewKind.GinPoleHoist,
                     InventoryItemKind.DoorKit => TimberBuildPreviewKind.HingedDoor,
                     InventoryItemKind.WindowKit => TimberBuildPreviewKind.WindowShutter,
                     InventoryItemKind.FireplaceChimneyKit => TimberBuildPreviewKind.StoneFireplace,
@@ -2291,51 +2327,79 @@ namespace Stratocraft.Character
                 return false;
             }
 
-            // B) [T] -> [7] SANTIYE VE EV-ICI PLANLARI (2./3. kat dosemesini ve pencere yuksekligini tanir — Faz M5)
+            // B) [T] -> [7] SANTIYE VE EV-ICI PLANLARI (2./3. kat dosemesini, ust uste iskeleyi ve pencere yuksekligini tanir — Faz M5)
+            bool snappedToScaffoldTop = false;
             if (effectiveKind != TimberBuildPreviewKind.RealLogFromCart)
             {
-                if (effectiveKind == TimberBuildPreviewKind.WindowShutter && hitTimber)
+                if (effectiveKind == TimberBuildPreviewKind.WoodScaffolding &&
+                    siteRigCtrl.TrySampleSupportingScaffoldTopY(targetPos, out float scafTopY, out Vector3 scafXZ))
                 {
-                    targetPos.y = Mathf.Max(targetPos.y, playerTr.position.y + 0.9f);
-                }
-                else if (effectiveKind == TimberBuildPreviewKind.WallTorchSconce && hitTimber)
-                {
-                    targetPos.y = Mathf.Max(targetPos.y, playerTr.position.y + 1.45f);
-                }
-                else if (worldChunks != null)
-                {
-                    float refY = Mathf.Max(playerTr.position.y, targetPos.y) + 2.5f;
-                    float yC = Stage1LogArchCartController.SampleTerrainY(worldChunks, targetPos.x, targetPos.z, refY);
-                    float y1 = Stage1LogArchCartController.SampleTerrainY(worldChunks, targetPos.x + 0.65f, targetPos.z, refY);
-                    float y2 = Stage1LogArchCartController.SampleTerrainY(worldChunks, targetPos.x - 0.65f, targetPos.z, refY);
-                    float y3 = Stage1LogArchCartController.SampleTerrainY(worldChunks, targetPos.x, targetPos.z + 0.65f, refY);
-                    float y4 = Stage1LogArchCartController.SampleTerrainY(worldChunks, targetPos.x, targetPos.z - 0.65f, refY);
-                    float terrainMax = Mathf.Max(yC, Mathf.Max(Mathf.Max(y1, y2), Mathf.Max(y3, y4)));
-                    if (rigidTimberBridge.TrySampleSupportingFloorTopY(targetPos.x, targetPos.z, refY, out float deckTopY) && deckTopY > terrainMax + 0.2f)
+                    float aimCheckY = targetPos.y;
+                    if (cam != null)
                     {
-                        targetPos.y = deckTopY;
+                        float alongCam = Vector3.Dot(scafXZ - cam.transform.position, cam.transform.forward);
+                        if (alongCam > 0.35f && alongCam <= 7.5f)
+                        {
+                            aimCheckY = Mathf.Max(aimCheckY, cam.transform.position.y + cam.transform.forward.y * alongCam);
+                        }
+                    }
+                    if (aimCheckY >= scafTopY - 0.8f)
+                    {
+                        targetPos = new Vector3(scafXZ.x, scafTopY, scafXZ.z);
+                        snappedToScaffoldTop = true;
+                    }
+                }
+
+                if (!snappedToScaffoldTop)
+                {
+                    if (effectiveKind == TimberBuildPreviewKind.WindowShutter && hitTimber)
+                    {
+                        targetPos.y = Mathf.Max(targetPos.y, playerTr.position.y + 0.9f);
+                    }
+                    else if (effectiveKind == TimberBuildPreviewKind.WallTorchSconce && hitTimber)
+                    {
+                        targetPos.y = Mathf.Max(targetPos.y, playerTr.position.y + 1.45f);
+                    }
+                    else if (worldChunks != null)
+                    {
+                        float refY = Mathf.Max(playerTr.position.y, targetPos.y) + 2.5f;
+                        float yC = Stage1LogArchCartController.SampleTerrainY(worldChunks, targetPos.x, targetPos.z, refY);
+                        float y1 = Stage1LogArchCartController.SampleTerrainY(worldChunks, targetPos.x + 0.65f, targetPos.z, refY);
+                        float y2 = Stage1LogArchCartController.SampleTerrainY(worldChunks, targetPos.x - 0.65f, targetPos.z, refY);
+                        float y3 = Stage1LogArchCartController.SampleTerrainY(worldChunks, targetPos.x, targetPos.z + 0.65f, refY);
+                        float y4 = Stage1LogArchCartController.SampleTerrainY(worldChunks, targetPos.x, targetPos.z - 0.65f, refY);
+                        float terrainMax = Mathf.Max(yC, Mathf.Max(Mathf.Max(y1, y2), Mathf.Max(y3, y4)));
+                        if (rigidTimberBridge.TrySampleSupportingFloorTopY(targetPos.x, targetPos.z, refY, out float deckTopY) && deckTopY > terrainMax + 0.2f)
+                        {
+                            targetPos.y = deckTopY;
+                        }
+                        else
+                        {
+                            targetPos.y = terrainMax;
+                        }
                     }
                     else
                     {
-                        targetPos.y = terrainMax;
+                        targetPos.y = playerTr.position.y;
                     }
-                }
-                else
-                {
-                    targetPos.y = playerTr.position.y;
                 }
             }
 
             // C) GERCEK KUTUK YERLESTIRME + OTOMATIK BAGLAM + KAPI/PENCERE BOSLUGU KORUMA
+            Vector3 logRayOrig = cam != null ? cam.transform.position : playerTr.position + Vector3.up * 1.55f;
+            Vector3 logRayDir = cam != null ? cam.transform.forward : playerTr.forward;
             bool effectiveVertical = logSourceKind == 3 ? false : _logVerticalMode;
             bool snappedToBlueprintPost = false;
             bool snappedToOpeningFrame = false;
             bool snappedOpeningIsWindow = false;
             bool jumpedOverOpening = false;
             bool jumpedOpeningIsWindow = false;
+            bool hasProbedHorizEval = false;
             Stage1RigidTimberBridge.HorizontalPlacementEval horizEval = default;
             float ghostLen = hasRealLog ? availLogLen : 4.5f;
-            Color ghostTint = new Color(0.96f, 0.84f, 0.42f, 0.58f);
+            Color ghostTint = snappedToScaffoldTop
+                ? new Color(0.24f, 0.96f, 0.48f, 0.72f)
+                : new Color(0.96f, 0.84f, 0.42f, 0.58f);
 
             if ((effectiveKind == TimberBuildPreviewKind.HingedDoor || effectiveKind == TimberBuildPreviewKind.WindowShutter) &&
                 blueprintPlanner != null &&
@@ -2361,8 +2425,29 @@ namespace Stratocraft.Character
                 }
                 else
                 {
+                    // Yatay duvar/kiris DAG yuvasi yakinsa hedefi alt sira yuvasi (slotY ve aciklik merkezi) uzerine cek!
+                    if (blueprintPlanner != null &&
+                        blueprintPlanner.DependencyDag.NodeCount > 0 &&
+                        blueprintPlanner.TrySelectBestReadyTarget(logRayOrig, logRayDir, targetPos, DagRequiredTool.TimberLog, out BlueprintDagNode readyLogNode, out bool isMatch) &&
+                        isMatch &&
+                        (readyLogNode.Layer == DagLayer.L2a_WallLog || readyLogNode.Layer == DagLayer.L2b_FloorBeamOrPlate))
+                    {
+                        Vector3 nodePos = new Vector3(readyLogNode.WorldPosition.X, readyLogNode.WorldPosition.Y, readyLogNode.WorldPosition.Z);
+                        float distToTarget = Vector3.Distance(targetPos, nodePos);
+                        float projAlongRay = Vector3.Dot(nodePos - logRayOrig, logRayDir);
+                        float rayPerpDist = (projAlongRay > 0.35f && projAlongRay <= 7.5f)
+                            ? Vector3.Distance(logRayOrig + logRayDir * projAlongRay, nodePos)
+                            : float.MaxValue;
+                        if (distToTarget <= 1.25f || rayPerpDist <= 0.75f)
+                        {
+                            targetPos = nodePos;
+                        }
+                    }
+
                     Stage1RigidTimberBridge.HorizontalPlacementEval probeEval =
                         rigidTimberBridge.EvaluateSmartHorizontalPlacement(targetPos, _previewYawDeg, availLogLen, availLogDiam, worldChunks, availLogTenonMask);
+                    horizEval = probeEval;
+                    hasProbedHorizEval = true;
                     effectiveVertical = probeEval.Mode == Stage1RigidTimberBridge.HorizontalSnapMode.FreeGroundSill ||
                                         probeEval.Mode == Stage1RigidTimberBridge.HorizontalSnapMode.BlockedUnsupportedAir;
                 }
@@ -2378,19 +2463,34 @@ namespace Stratocraft.Character
             }
             else if (!snappedToOpeningFrame && effectiveKind == TimberBuildPreviewKind.RealLogFromCart && !effectiveVertical)
             {
-                horizEval = rigidTimberBridge.EvaluateSmartHorizontalPlacement(targetPos, _previewYawDeg, availLogLen, availLogDiam, worldChunks, availLogTenonMask);
+                if (!hasProbedHorizEval)
+                {
+                    horizEval = rigidTimberBridge.EvaluateSmartHorizontalPlacement(targetPos, _previewYawDeg, availLogLen, availLogDiam, worldChunks, availLogTenonMask);
+                }
                 if (blueprintPlanner != null &&
-                    blueprintPlanner.TryFindOpeningCoveringBay(horizEval.CenterPos, 1.35f, out bool openIsWin, out _, out float clrMinY, out float clrMaxY, out _, out _) &&
+                    blueprintPlanner.TryFindOpeningCoveringBay(horizEval.CenterPos, 1.35f, out bool openIsWin, out Vector3 openBase, out float clrMinY, out float clrMaxY, out float openYawDeg, out float openSpan) &&
                     horizEval.Mode is Stage1RigidTimberBridge.HorizontalSnapMode.GroovedPostInfill
                         or Stage1RigidTimberBridge.HorizontalSnapMode.BlockedMissingTenonEnds
                         or Stage1RigidTimberBridge.HorizontalSnapMode.BlockedMissingGroove
                         or Stage1RigidTimberBridge.HorizontalSnapMode.BlockedTooShort &&
                     horizEval.CenterPos.y >= clrMinY && horizEval.CenterPos.y <= clrMaxY)
                 {
-                    targetPos.y = clrMaxY + availLogDiam * 0.55f;
-                    horizEval = rigidTimberBridge.EvaluateSmartHorizontalPlacement(targetPos, _previewYawDeg, availLogLen, availLogDiam, worldChunks, availLogTenonMask);
-                    jumpedOverOpening = true;
-                    jumpedOpeningIsWindow = openIsWin;
+                    // Yalnizca acikligin gercek teget/normal kutusu icindeyse ust lentoya zipla (yandaki saglam duvar kapiya atlamaz!)
+                    float openYawRad = openYawDeg * Mathf.Deg2Rad;
+                    Vector3 openTangent = new Vector3(Mathf.Sin(openYawRad), 0f, Mathf.Cos(openYawRad));
+                    Vector3 openNormal = new Vector3(openTangent.z, 0f, -openTangent.x);
+                    Vector3 openDelta = horizEval.CenterPos - openBase;
+                    openDelta.y = 0f;
+                    float along = Vector3.Dot(openDelta, openTangent);
+                    float perp = Vector3.Dot(openDelta, openNormal);
+                    float openingHalfSpan = Mathf.Clamp(openSpan * 0.5f, 0.45f, 0.85f);
+                    if (Mathf.Abs(along) <= openingHalfSpan + 0.10f && Mathf.Abs(perp) <= 0.65f)
+                    {
+                        targetPos.y = clrMaxY + availLogDiam * 0.55f;
+                        horizEval = rigidTimberBridge.EvaluateSmartHorizontalPlacement(targetPos, _previewYawDeg, availLogLen, availLogDiam, worldChunks, availLogTenonMask);
+                        jumpedOverOpening = true;
+                        jumpedOpeningIsWindow = openIsWin;
+                    }
                 }
 
                 bool rafterNeedsMaterials =
@@ -2502,6 +2602,20 @@ namespace Stratocraft.Character
                     ? "🪟 PENCERE ÇERÇEVESİNE KİLİTLİ! [Sol Tık] Pencere Kepengini Monte Et | Takınca [E] Aç/Kapa"
                     : "🚪 ALTIN KAPI ÇERÇEVESİNE KİLİTLİ! [Sol Tık] Menteşeli Kapıyı Monte Et (4 Kalas) | Takınca [E] Aç/Kapa";
             }
+            else if (holdingScaffoldingKit && effectiveKind == TimberBuildPreviewKind.WoodScaffolding)
+            {
+                hudHint = snappedToScaffoldTop
+                    ? $"🪜 İSKELE ÜSTÜNE KİLİTLİ (Y={targetPos.y:F1}m) | [R] 15° Döndür ({_previewYawDeg:0}°) | [Sol Tık] İskele Kiti Kur"
+                    : $"🪜 AHŞAP İSKELE KİTİ (2×2×2m, Üst Üste İstiflenebilir) | [R] 15° Döndür ({_previewYawDeg:0}°) | [Sol Tık] Kur";
+            }
+            else if (holdingPulleyCraneKit && effectiveKind == TimberBuildPreviewKind.GinPoleHoist)
+            {
+                hudHint = $"🏗️ MAKARALI ŞANTİYE VİNCİ KİTİ (14.0m Kaldırma) | [R] 15° Döndür ({_previewYawDeg:0}°) | [Sol Tık] Kur";
+            }
+            else if (snappedToScaffoldTop)
+            {
+                hudHint = $"🪜 İSKELE ÜSTÜNE KİLİTLİ (Y={targetPos.y:F1}m) | [R] 15° Döndür ({_previewYawDeg:0}°) | [Sol Tık] Planı Sabitle | [Sağ Tık / ESC] İptal";
+            }
             else
             {
                 hudHint = $"📐 {GetKindLabel(effectiveKind)} PROJE PLANI | [R] 15° Döndür ({_previewYawDeg:0}°) | [Sol Tık] Planı Sabitle | [Sağ Tık / ESC] İptal";
@@ -2611,6 +2725,58 @@ namespace Stratocraft.Character
                     }
                 }
 
+                // Eldeki hazir Santiye Kiti (ModularScaffoldingKit / PulleyCraneKit) dogrudan kurulur ve hotbar'dan 1 kit tuketir!
+                if (holdingScaffoldingKit && effectiveKind == TimberBuildPreviewKind.WoodScaffolding)
+                {
+                    if (siteRigCtrl.TryBuildSiteRig(
+                            TimberSiteRigKind.WoodScaffolding,
+                            targetPos,
+                            _previewYawDeg,
+                            holsterCtrl.IsCreativeMode,
+                            holsterCtrl,
+                            sharedVoxelMat,
+                            out string scafMsg,
+                            materialsAlreadyConsumed: true))
+                    {
+                        if (!holsterCtrl.IsCreativeMode)
+                        {
+                            holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1);
+                        }
+                        holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl);
+                        miningCtrl.LastFeedbackText = scafMsg;
+                        CancelPreview();
+                        return true;
+                    }
+                    miningCtrl.LastFeedbackText = "⚠️ Ahşap İskele Kiti kurulamadı!";
+                    return true;
+                }
+
+                if (holdingPulleyCraneKit && effectiveKind == TimberBuildPreviewKind.GinPoleHoist)
+                {
+                    if (siteRigCtrl.TryBuildSiteRig(
+                            TimberSiteRigKind.GinPoleHoist,
+                            targetPos,
+                            _previewYawDeg,
+                            holsterCtrl.IsCreativeMode,
+                            holsterCtrl,
+                            sharedVoxelMat,
+                            out string craneMsg,
+                            materialsAlreadyConsumed: true,
+                            isPulleyCraneKit: true))
+                    {
+                        if (!holsterCtrl.IsCreativeMode)
+                        {
+                            holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1);
+                        }
+                        holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl);
+                        miningCtrl.LastFeedbackText = craneMsg;
+                        CancelPreview();
+                        return true;
+                    }
+                    miningCtrl.LastFeedbackText = "⚠️ Makaralı Şantiye Vinci Kiti kurulamadı!";
+                    return true;
+                }
+
                 // Santiye araclari (veya envanterde hazir kalas/tas yoksa) icin dis cizgili yari-seffaf 3B Proje Izi (Kilavuz) yerlestirir!
                 PinWireframeBlueprint(effectiveKind, targetPos, _previewYawDeg);
                 miningCtrl.LastFeedbackText =
@@ -2624,7 +2790,7 @@ namespace Stratocraft.Character
 
         private void PinWireframeBlueprint(TimberBuildPreviewKind kind, Vector3 worldPos, float yawDeg)
         {
-            EnsureGhostMaterial();
+            EnsurePinnedBlueprintMaterials();
             GameObject bpGo = new GameObject($"PinnedBlueprint_{kind}_{_pinnedBlueprints.Count}");
             bpGo.transform.position = worldPos;
             bpGo.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
@@ -2634,7 +2800,7 @@ namespace Stratocraft.Character
             Mesh mesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_Blueprint_{kind}");
             bpGo.AddComponent<MeshFilter>().sharedMesh = mesh;
             MeshRenderer mr = bpGo.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = _ghostMat;
+            mr.sharedMaterial = _pinnedBlueprintMat;
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             mr.receiveShadows = false;
 
@@ -2643,25 +2809,71 @@ namespace Stratocraft.Character
                 Kind = kind,
                 Position = worldPos,
                 YawDeg = yawDeg,
-                RootGo = bpGo
+                RootGo = bpGo,
+                Renderer = mr
             });
+        }
+
+        private static Material CreateTransparentWireframeMaterial(Color col)
+        {
+            Shader? sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
+            Material mat = new Material(sh);
+            mat.color = col;
+            if (mat.HasProperty("_Surface")) mat.SetFloat("_Surface", 1f);
+            if (mat.HasProperty("_Blend")) mat.SetFloat("_Blend", 0f);
+            if (mat.HasProperty("_SrcBlend")) mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            if (mat.HasProperty("_DstBlend")) mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            if (mat.HasProperty("_ZWrite")) mat.SetInt("_ZWrite", 0);
+            mat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            mat.renderQueue = 3250; // Bulutlarin (3000..3100) ustunde, opak zemin/agac derinlik testi (ZTest LEqual) korunarak cizilir!
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", col);
+            return mat;
+        }
+
+        private void EnsurePinnedBlueprintMaterials()
+        {
+            if (_pinnedBlueprintMat == null)
+            {
+                _pinnedBlueprintMat = CreateTransparentWireframeMaterial(new Color(0.20f, 0.82f, 0.96f, 0.55f));
+            }
+            if (_pinnedBlueprintCompleteMat == null)
+            {
+                _pinnedBlueprintCompleteMat = CreateTransparentWireframeMaterial(new Color(0.20f, 0.95f, 0.45f, 0.72f));
+            }
+        }
+
+        private void UpdatePinnedBlueprintTintColors(WorldLooseBuildSystem looseBuildSystem)
+        {
+            if (_pinnedBlueprints.Count == 0) return;
+            EnsurePinnedBlueprintMaterials();
+            ReadOnlySpan<LoosePartPoint> cloud = looseBuildSystem.SnapshotPointCloud();
+            for (int i = 0; i < _pinnedBlueprints.Count; i++)
+            {
+                PinnedBlueprint bp = _pinnedBlueprints[i];
+                if (bp.RootGo == null) continue;
+                MeshRenderer? mr = bp.Renderer;
+                if (mr == null)
+                {
+                    mr = bp.RootGo.GetComponent<MeshRenderer>();
+                    bp.Renderer = mr;
+                }
+                if (mr == null) continue;
+
+                BlueprintSlotSpec[] slots = GetSlotsForKind(bp.Kind);
+                bool isComplete = slots.Length > 0 &&
+                    EvaluateSpatialSlots(bp.Kind, bp.Position, bp.YawDeg, cloud, _slotFilledScratch, _slotMatchedIdxScratch) >= slots.Length;
+                Material? targetMat = isComplete ? _pinnedBlueprintCompleteMat : _pinnedBlueprintMat;
+                if (targetMat != null && mr.sharedMaterial != targetMat)
+                {
+                    mr.sharedMaterial = targetMat;
+                }
+            }
         }
 
         private void EnsureGhostMaterial()
         {
             if (_ghostMat != null) return;
-            Shader? sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
-            _ghostMat = new Material(sh);
-            Color outlineCol = new Color(0.96f, 0.84f, 0.42f, 0.58f); // Yari-seffaf Da Vinci altin-parsomen dis cizgi!
-            _ghostMat.color = outlineCol;
-            if (_ghostMat.HasProperty("_Surface")) _ghostMat.SetFloat("_Surface", 1f);
-            if (_ghostMat.HasProperty("_Blend")) _ghostMat.SetFloat("_Blend", 0f);
-            if (_ghostMat.HasProperty("_SrcBlend")) _ghostMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            if (_ghostMat.HasProperty("_DstBlend")) _ghostMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-            if (_ghostMat.HasProperty("_ZWrite")) _ghostMat.SetInt("_ZWrite", 0);
-            _ghostMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-            _ghostMat.renderQueue = 3250; // Bulutlarin (3000..3100) ustunde, opak zemin/agac derinlik testi (ZTest LEqual) korunarak cizilir!
-            if (_ghostMat.HasProperty("_BaseColor")) _ghostMat.SetColor("_BaseColor", outlineCol);
+            _ghostMat = CreateTransparentWireframeMaterial(new Color(0.96f, 0.84f, 0.42f, 0.58f)); // Yari-seffaf Da Vinci altin-parsomen dis cizgi!
         }
 
         private void SetGhostTintColor(Color col)
