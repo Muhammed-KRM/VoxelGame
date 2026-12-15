@@ -1710,7 +1710,13 @@ namespace Stratocraft.Character
             }
 
             float hx = pos.x, hz = pos.z;
-            if (ResolveHorizontalSolidCapsuleDepenetrationPure(worldChunks, ref hx, pos.y, ref hz, capHeight, capRadius))
+            bool depenMoved = ResolveHorizontalSolidCapsuleDepenetrationPure(worldChunks, ref hx, pos.y, ref hz, capHeight, capRadius);
+            if (BoundRigidTimberBridge != null && BoundRigidTimberBridge.ActivePieceCount > 0 &&
+                BoundRigidTimberBridge.ResolveHorizontalWallDepenetration(ref hx, pos.y, ref hz, capRadius, capHeight))
+            {
+                depenMoved = true;
+            }
+            if (depenMoved)
             {
                 pos.x = hx;
                 pos.z = hz;
@@ -2383,10 +2389,17 @@ namespace Stratocraft.Character
         {
             Vector3 pos = playerTransform.position;
 
-            // 1) Gercek 3B Yatay Kati Kapsul Depenetrasyonu (voksel + 3B moduler yapi duvarlari; Y'ye ASLA dokunmaz!)
+            // 1) Gercek 3B Yatay Kati Kapsul Depenetrasyonu (voksel + 3B moduler yapi duvarlari + RigidTimber duvarlar; Y'ye ASLA dokunmaz!)
             float hx = pos.x, hz = pos.z;
-            if (ResolveHorizontalSolidCapsuleDepenetrationPure(
-                    worldChunks, ref hx, pos.y, ref hz, _movementState.CapsuleHeightMeters, _movementState.CapsuleRadiusMeters))
+            bool movedHoriz = ResolveHorizontalSolidCapsuleDepenetrationPure(
+                    worldChunks, ref hx, pos.y, ref hz, _movementState.CapsuleHeightMeters, _movementState.CapsuleRadiusMeters);
+            if (BoundRigidTimberBridge != null && BoundRigidTimberBridge.ActivePieceCount > 0 &&
+                BoundRigidTimberBridge.ResolveHorizontalWallDepenetration(
+                    ref hx, pos.y, ref hz, _movementState.CapsuleRadiusMeters, _movementState.CapsuleHeightMeters))
+            {
+                movedHoriz = true;
+            }
+            if (movedHoriz)
             {
                 pos.x = hx;
                 pos.z = hz;
@@ -2814,6 +2827,30 @@ namespace Stratocraft.Character
                     MaxKneeStepUpMeters))
             {
                 return true;
+            }
+
+            if (BoundRigidTimberBridge != null && BoundRigidTimberBridge.ActivePieceCount > 0)
+            {
+                float stepDx = next.x - cur.x;
+                float stepDz = next.z - cur.z;
+                float stepDistSq = stepDx * stepDx + stepDz * stepDz;
+                if (stepDistSq > 0.30f * 0.30f)
+                {
+                    int subSteps = Mathf.Min(4, Mathf.CeilToInt(Mathf.Sqrt(stepDistSq) / 0.25f));
+                    for (int s = 1; s < subSteps; s++)
+                    {
+                        float t = s / (float)subSteps;
+                        Vector3 mid = new Vector3(cur.x + stepDx * t, next.y, cur.z + stepDz * t);
+                        if (BoundRigidTimberBridge.IsHorizontalCapsuleBlockedByTimber(mid, capsuleRadiusMeters, capsuleHeightMeters))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                if (BoundRigidTimberBridge.IsHorizontalCapsuleBlockedByTimber(next, capsuleRadiusMeters, capsuleHeightMeters))
+                {
+                    return true;
+                }
             }
 
             if (BoundInteriorController != null)
