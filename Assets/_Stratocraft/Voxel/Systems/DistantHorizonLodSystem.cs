@@ -342,11 +342,11 @@ namespace Stratocraft.Voxel.Systems
             {
                 int cdx = Math.Abs(checkCx - centerChunkX);
                 int cdz = Math.Abs(checkCz - centerChunkZ);
-                if (Math.Max(cdx, cdz) <= innerRadiusChunks)
+                if (!useMeshedMask)
                 {
-                    return true;
+                    return Math.Max(cdx, cdz) <= innerRadiusChunks;
                 }
-                if (!useMeshedMask || cdx > meshedBitmaskRadius || cdz > meshedBitmaskRadius)
+                if (cdx > meshedBitmaskRadius || cdz > meshedBitmaskRadius)
                 {
                     return false;
                 }

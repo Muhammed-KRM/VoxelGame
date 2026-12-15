@@ -152,6 +152,51 @@ namespace Stratocraft.WorldGen
     }
 
     /// <summary>
+    /// 3B voksel chunk yuklemeden deterministik analitik agac yerlesimiyle 420m ufuk tepelerine kadar
+    /// cizilen uzak orman (LOD1 govde + tur-eslesmeli 3B tac) dugumu (0-GC deger turu).
+    /// </summary>
+    public readonly struct DistantHorizonTreeNode
+    {
+        public readonly int ChunkOwnerKey;
+        public readonly int ChunkX;
+        public readonly int ChunkZ;
+        public readonly float WorldX;
+        public readonly float BaseWorldY;
+        public readonly float CrownWorldY;
+        public readonly float WorldZ;
+        public readonly float TrunkHeight;
+        public readonly float YawDegrees;
+        public readonly float UniformScale;
+        public readonly OrganicFloraKind CanopyKind;
+
+        public DistantHorizonTreeNode(
+            int chunkOwnerKey,
+            int chunkX,
+            int chunkZ,
+            float worldX,
+            float baseWorldY,
+            float crownWorldY,
+            float worldZ,
+            float trunkHeight,
+            float yawDegrees,
+            float uniformScale,
+            OrganicFloraKind canopyKind)
+        {
+            ChunkOwnerKey = chunkOwnerKey;
+            ChunkX = chunkX;
+            ChunkZ = chunkZ;
+            WorldX = worldX;
+            BaseWorldY = baseWorldY;
+            CrownWorldY = crownWorldY;
+            WorldZ = worldZ;
+            TrunkHeight = trunkHeight;
+            YawDegrees = yawDegrees;
+            UniformScale = uniformScale;
+            CanopyKind = canopyKind;
+        }
+    }
+
+    /// <summary>
     /// Euler-Bernoulli konsol kiris (cantilever beam) esneklik/bukulme (deflection) ve kirilma fizigine sahip
     /// tekil 3B agac dali dugumu (0-GC deger turu).
     /// </summary>
@@ -296,7 +341,11 @@ namespace Stratocraft.WorldGen
         public const int MaxBranchesPerTree = 12;
         public const float VoxelTrunkOctagonalRadiusMeters = 0.38f;
         public const float TrunkCollarAnchorRadiusMeters = 0.18f;
+        public const float ImpostorDistanceThresholdMeters = 96f;
+        public const float MaxImpostorRenderDistanceMeters = 420f;
+        public const int DistantHorizonRebuildChunkThreshold = 3;
         private const int MaxBrokenDropRingCapacity = 64;
+        private const int MaxHorizonForestTrees = 5120;
 
         private static OrganicTreeCanopyVisualSystem? _activeInstance;
 
@@ -1123,10 +1172,17 @@ namespace Stratocraft.WorldGen
 
         private ActiveOrganicTreeNode[] _activeTrees = new ActiveOrganicTreeNode[256];
         private OrganicTreeBranchNode[] _activeBranches = new OrganicTreeBranchNode[256 * MaxBranchesPerTree];
+        private readonly DistantHorizonTreeNode[] _horizonTrees = new DistantHorizonTreeNode[MaxHorizonForestTrees];
         private readonly BrokenTreeBranchDropEvent[] _brokenBranchDrops = new BrokenTreeBranchDropEvent[MaxBrokenDropRingCapacity];
         private readonly OrganicTreePlacementSpec[] _chunkTreeScratch = new OrganicTreePlacementSpec[12];
         private readonly HashSet<int> _spawnedChunkKeys = new(128);
         private int _activeTreeCount;
+        private int _horizonTreeCount;
+        private int _lastHorizonForestCx = int.MinValue;
+        private int _lastHorizonForestCz = int.MinValue;
+        private int _lastHorizonLoadedRadius = -1;
+        private int _lastHorizonOuterChunks = -1;
+        private int _lastHorizonWorldSeed = int.MinValue;
         private int _nextInstanceId = 1;
         private int _nextBranchId = 1;
         private int _brokenDropReadIndex;
@@ -1136,9 +1192,126 @@ namespace Stratocraft.WorldGen
         private bool _anyBranchPhysicsActive;
 
         public ReadOnlySpan<ActiveOrganicTreeNode> ActiveTreesSpan => _activeTrees.AsSpan(0, _activeTreeCount);
+        public ReadOnlySpan<DistantHorizonTreeNode> DistantHorizonTreesSpan => _horizonTrees.AsSpan(0, _horizonTreeCount);
         public int ActiveTreeCount => _activeTreeCount;
+        public int DistantHorizonTreeCount => _horizonTreeCount;
         public int PendingBrokenBranchDropCount => _brokenDropCount;
         public int TotalBrokenBranchesCount => _totalBrokenBranchesEver;
+
+        /// <summary>
+        /// Yuklu 3B chunk yaricapi disindan outerHorizonChunks (420m) mesafesine kadar deterministik
+        /// analitik agac yerlesimini 0-GC olarak gunceller. Yalnizca odak chunk &gt;= 3 chunk kaydiginda yeniden kurulur.
+        /// </summary>
+        private void SyncDistantHorizonForestRingCore(
+            float focusWorldX,
+            float focusWorldZ,
+            int loadedChunkRadius,
+            int outerHorizonChunks,
+            Func<int, int, float>? sampleSurfaceY)
+        {
+            int focusCx = (int)MathF.Floor(focusWorldX / 16.0f);
+            int focusCz = (int)MathF.Floor(focusWorldZ / 16.0f);
+            int clampedLoaded = Math.Max(0, loadedChunkRadius);
+            int clampedOuter = Math.Clamp(outerHorizonChunks, 1, 28);
+            int currentSeed = StratocraftFloatingIslandWorldGen.ActiveWorldSeed;
+
+            bool needsRebuild = _lastHorizonForestCx == int.MinValue ||
+                                _lastHorizonWorldSeed != currentSeed ||
+                                _lastHorizonLoadedRadius != clampedLoaded ||
+                                _lastHorizonOuterChunks != clampedOuter ||
+                                Math.Abs(focusCx - _lastHorizonForestCx) >= DistantHorizonRebuildChunkThreshold ||
+                                Math.Abs(focusCz - _lastHorizonForestCz) >= DistantHorizonRebuildChunkThreshold;
+            if (!needsRebuild)
+            {
+                return;
+            }
+
+            _lastHorizonForestCx = focusCx;
+            _lastHorizonForestCz = focusCz;
+            _lastHorizonLoadedRadius = clampedLoaded;
+            _lastHorizonOuterChunks = clampedOuter;
+            _lastHorizonWorldSeed = currentSeed;
+            _horizonTreeCount = 0;
+
+            // 2-chunk gecis tamponu: yuklu chunk'lar RenderInstancedTrees icinde _spawnedChunkKeys ile O(1) elenir;
+            // oyuncu 1-2 chunk yurudugunde arkasinda kalan bosaltilmis chunk'lar aninda LOD1 ormanla ortulu kalir.
+            int innerSkip = Math.Max(-1, clampedLoaded - 2);
+            float maxRingRadiusM = MathF.Min(MaxImpostorRenderDistanceMeters, (clampedOuter + 1) * 16.0f);
+            float maxRingRadiusSq = maxRingRadiusM * maxRingRadiusM;
+            float chunkCullRadiusSq = (maxRingRadiusM + 16.0f) * (maxRingRadiusM + 16.0f);
+            float focusCenterWx = focusCx * 16.0f + 8.0f;
+            float focusCenterWz = focusCz * 16.0f + 8.0f;
+
+            for (int cz = focusCz - clampedOuter; cz <= focusCz + clampedOuter && _horizonTreeCount < _horizonTrees.Length; cz++)
+            {
+                int adcz = Math.Abs(cz - focusCz);
+                for (int cx = focusCx - clampedOuter; cx <= focusCx + clampedOuter && _horizonTreeCount < _horizonTrees.Length; cx++)
+                {
+                    int adcx = Math.Abs(cx - focusCx);
+                    int cheb = Math.Max(adcx, adcz);
+                    if (cheb <= innerSkip)
+                    {
+                        continue;
+                    }
+
+                    float chunkDx = (cx * 16.0f + 8.0f) - focusCenterWx;
+                    float chunkDz = (cz * 16.0f + 8.0f) - focusCenterWz;
+                    if (chunkDx * chunkDx + chunkDz * chunkDz > chunkCullRadiusSq)
+                    {
+                        continue;
+                    }
+
+                    int specCount = ResolveDeterministicChunkTreeSpecs(cx, cz, _chunkTreeScratch, worldChunks: null);
+                    if (specCount <= 0)
+                    {
+                        continue;
+                    }
+
+                    int chunkKey = PackChunkTreeKey(cx, cz);
+                    for (int s = 0; s < specCount && _horizonTreeCount < _horizonTrees.Length; s++)
+                    {
+                        ref readonly OrganicTreePlacementSpec spec = ref _chunkTreeScratch[s];
+                        float tdx = spec.WorldX - focusCenterWx;
+                        float tdz = spec.WorldZ - focusCenterWz;
+                        if (tdx * tdx + tdz * tdz > maxRingRadiusSq)
+                        {
+                            continue;
+                        }
+
+                        int vx = (int)MathF.Floor(spec.WorldX);
+                        int vz = (int)MathF.Floor(spec.WorldZ);
+                        float baseY = sampleSurfaceY != null ? sampleSurfaceY(vx, vz) : spec.BaseY;
+                        if (baseY <= 4.0f)
+                        {
+                            continue;
+                        }
+
+                        float radialDistSq = (float)vx * vx + (float)vz * vz;
+                        if (radialDistSq > 24.0f * 24.0f && baseY < StratocraftFloatingIslandWorldGen.SeaLevelY + 0.8f)
+                        {
+                            continue;
+                        }
+
+                        float crownY = baseY + spec.TrunkHeight;
+                        OrganicFloraKind canopyKind = SelectCanopyKindForTree(spec.BiomeId, spec.IsPine, crownY);
+                        ComputeDeterministicVariation(vx, vz, spec.TrunkHeight, out float yawDeg, out float uniformScale);
+
+                        _horizonTrees[_horizonTreeCount++] = new DistantHorizonTreeNode(
+                            chunkKey,
+                            cx,
+                            cz,
+                            spec.WorldX,
+                            baseY,
+                            crownY,
+                            spec.WorldZ,
+                            spec.TrunkHeight,
+                            yawDeg,
+                            uniformScale,
+                            canopyKind);
+                    }
+                }
+            }
+        }
 
         public int ActiveStandingCanopyCount
         {
@@ -1654,24 +1827,24 @@ namespace Stratocraft.WorldGen
 
         private static readonly Mesh?[] CachedFloraMeshes = new Mesh?[FloraAssetCount];
         private static readonly bool[] AttemptedFloraLoads = new bool[FloraAssetCount];
+        private static readonly Mesh?[] CachedLod1CanopyMeshes = new Mesh?[3];
         private static Mesh? _cachedThickBranchUnitMesh;
         private static Mesh? _cachedThinBranchUnitMesh;
-        private static Mesh? _cachedDistantImpostorMesh;
+        private static Mesh? _cachedDistantTrunkMesh;
         private static Material? _sharedOrganicFoliageMaterial;
         private static bool _sharedOrganicFoliageMaterialConfigured;
         private static Material? _sharedOrganicFoliageLastFallback;
         private const int MaxInstancedBatchSize = 1023;
-        private const float ImpostorDistanceThresholdMeters = 60f;
-        private const float MaxImpostorRenderDistanceMeters = 180f;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStaticCachesOnSubsystemRegistration()
         {
             Array.Clear(CachedFloraMeshes, 0, CachedFloraMeshes.Length);
             Array.Clear(AttemptedFloraLoads, 0, AttemptedFloraLoads.Length);
+            Array.Clear(CachedLod1CanopyMeshes, 0, CachedLod1CanopyMeshes.Length);
             _cachedThickBranchUnitMesh = null;
             _cachedThinBranchUnitMesh = null;
-            _cachedDistantImpostorMesh = null;
+            _cachedDistantTrunkMesh = null;
             _sharedOrganicFoliageMaterial = null;
             _sharedOrganicFoliageMaterialConfigured = false;
             _sharedOrganicFoliageLastFallback = null;
@@ -1693,21 +1866,46 @@ namespace Stratocraft.WorldGen
             new Matrix4x4[MaxInstancedBatchSize]
         };
         private readonly int[] _canopyShadowBatchCounts = new int[3];
+        private readonly Matrix4x4[][] _lod1CanopyBatches =
+        {
+            new Matrix4x4[MaxInstancedBatchSize],
+            new Matrix4x4[MaxInstancedBatchSize],
+            new Matrix4x4[MaxInstancedBatchSize]
+        };
+        private readonly int[] _lod1CanopyBatchCounts = new int[3];
+        private readonly Matrix4x4[] _distantTrunkBatch = new Matrix4x4[MaxInstancedBatchSize];
+        private int _distantTrunkBatchCount;
         private readonly Matrix4x4[] _rootBatch = new Matrix4x4[MaxInstancedBatchSize];
         private int _rootBatchCount;
         private readonly Matrix4x4[] _thickBranchBatch = new Matrix4x4[MaxInstancedBatchSize];
         private int _thickBranchBatchCount;
         private readonly Matrix4x4[] _thinBranchBatch = new Matrix4x4[MaxInstancedBatchSize];
         private int _thinBranchBatchCount;
-        private readonly Matrix4x4[] _impostorBatch = new Matrix4x4[MaxInstancedBatchSize];
-        private int _impostorBatchCount;
 
         private Material? _lastFallbackFoliageMaterial;
         private bool _isCameraUnderground;
         private bool _legacyFloraRootPurged;
-        private float _maxCanopyDist = 76f;
+        private float _maxCanopyDist = 112f;
         private float _maxCanopyShadowDist = 24f;
         private float _maxRootDist = 26f;
+
+        /// <summary>
+        /// 0-GC uzak ufuk ormani halkasi: yuklu 3B chunk'lar disindaki tepeleri 420m mesafeye kadar
+        /// deterministik analitik agaclarla doldurur (yalnizca odak chunk &gt;= 3 chunk hareket edince guncellenir).
+        /// </summary>
+        public void SyncDistantHorizonForestRing(
+            Vector3 focusWorldPos,
+            int loadedChunkRadius,
+            int outerHorizonChunks,
+            Func<int, int, float>? sampleSurfaceY = null)
+        {
+            SyncDistantHorizonForestRingCore(
+                focusWorldPos.x,
+                focusWorldPos.z,
+                loadedChunkRadius,
+                outerHorizonChunks,
+                sampleSurfaceY);
+        }
 
         public int PooledTreeVisualCount => 0;
 
@@ -1823,47 +2021,241 @@ namespace Stratocraft.WorldGen
             return _sharedOrganicFoliageMaterial;
         }
 
-        private static Mesh GetOrCreateDistantImpostorMesh()
+        private static void AddOutwardLod1Triangle(
+            List<Vector3> verts,
+            List<Vector3> norms,
+            List<Color32> cols,
+            List<int> tris,
+            Vector3 a,
+            Vector3 b,
+            Vector3 c,
+            Color32 ca,
+            Color32 cb,
+            Color32 cc,
+            Vector3 expectedOutward)
         {
-            if (_cachedDistantImpostorMesh != null)
+            Vector3 n = Vector3.Cross(b - a, c - a);
+            if (Vector3.Dot(n, expectedOutward) < 0f)
             {
-                return _cachedDistantImpostorMesh;
+                (b, c) = (c, b);
+                (cb, cc) = (cc, cb);
+                n = -n;
+            }
+            n = n.sqrMagnitude > 1e-6f ? n.normalized : (expectedOutward.sqrMagnitude > 1e-6f ? expectedOutward.normalized : Vector3.up);
+
+            int vBase = verts.Count;
+            verts.Add(a);
+            verts.Add(b);
+            verts.Add(c);
+            norms.Add(n);
+            norms.Add(n);
+            norms.Add(n);
+            cols.Add(ca);
+            cols.Add(cb);
+            cols.Add(cc);
+            tris.Add(vBase);
+            tris.Add(vBase + 1);
+            tris.Add(vBase + 2);
+        }
+
+        private static Mesh GetOrCreateDistantImpostorMesh(OrganicFloraKind kind = OrganicFloraKind.NordicPineCanopy)
+        {
+            int idx = (int)kind;
+            if ((uint)idx >= 3u) idx = 0;
+            Mesh? cached = CachedLod1CanopyMeshes[idx];
+            if (cached != null)
+            {
+                return cached;
             }
 
-            // 2-triangle lightweight billboard quad impostor for >60m trees (0 textures, vertex Color32)
-            var verts = new Vector3[]
-            {
-                new Vector3(-1.35f, -0.4f, 0f),
-                new Vector3( 1.35f, -0.4f, 0f),
-                new Vector3( 1.35f,  2.6f, 0f),
-                new Vector3(-1.35f,  2.6f, 0f)
-            };
-            var norms = new Vector3[]
-            {
-                Vector3.back,
-                Vector3.back,
-                Vector3.back,
-                Vector3.back
-            };
-            var colors = new Color32[]
-            {
-                new Color32(48, 86, 44, 255),
-                new Color32(48, 86, 44, 255),
-                new Color32(76, 126, 62, 255),
-                new Color32(76, 126, 62, 255)
-            };
-            var tris = new int[] { 0, 2, 1, 0, 3, 2 };
+            // Tur-eslesmeli dusuk poligonlu 3B Color32 LOD1 tac meshleri (20-24 ucgen, 0 doku, %100 disa bakan yuzey):
+            // Her yatay ve dikey kamera acisindan (tepeden/alttan dahil) arka-yuz elemesi olmadan gorunur!
+            var verts = new List<Vector3>(72);
+            var norms = new List<Vector3>(72);
+            var cols = new List<Color32>(72);
+            var tris = new List<int>(72);
 
-            var mesh = new Mesh
+            if (idx == (int)OrganicFloraKind.AncientOakCanopy)
             {
-                name = "Stratocraft_TreeDistantImpostor_2Tri"
+                // Faceted broad AncientOak dome (24 tris): [-3.25..3.25] XZ, [-1.00..+3.85] Y
+                const int sides = 6;
+                Vector3 botPole = new Vector3(0f, -1.00f, 0f);
+                Vector3 topPole = new Vector3(0f, 3.85f, 0f);
+                Vector3 domeCenter = new Vector3(0f, 1.35f, 0f);
+
+                Color32 colBot = new Color32(34, 68, 32, 255);
+                Color32 colLow = new Color32(52, 98, 42, 255);
+                Color32 colHigh = new Color32(78, 128, 52, 255);
+                Color32 colTop = new Color32(104, 148, 60, 255);
+
+                Vector3[] lowRing = new Vector3[sides];
+                Vector3[] highRing = new Vector3[sides];
+                for (int s = 0; s < sides; s++)
+                {
+                    float aLow = (2f * Mathf.PI * s) / sides;
+                    float rLow = (s & 1) == 0 ? 3.25f : 2.95f;
+                    lowRing[s] = new Vector3(Mathf.Cos(aLow) * rLow, 0.45f, Mathf.Sin(aLow) * rLow);
+
+                    float aHigh = aLow + (Mathf.PI / sides);
+                    float rHigh = (s & 1) == 0 ? 2.55f : 2.35f;
+                    highRing[s] = new Vector3(Mathf.Cos(aHigh) * rHigh, 2.35f, Mathf.Sin(aHigh) * rHigh);
+                }
+
+                for (int s = 0; s < sides; s++)
+                {
+                    int sn = (s + 1) % sides;
+                    Vector3 l0 = lowRing[s];
+                    Vector3 l1 = lowRing[sn];
+                    Vector3 h0 = highRing[s];
+                    Vector3 h1 = highRing[sn];
+
+                    Vector3 cBot = (botPole + l0 + l1) * (1f / 3f) - domeCenter;
+                    AddOutwardLod1Triangle(verts, norms, cols, tris, botPole, l1, l0, colBot, colLow, colLow, cBot);
+
+                    Vector3 cMidA = (l0 + l1 + h0) * (1f / 3f) - domeCenter;
+                    AddOutwardLod1Triangle(verts, norms, cols, tris, l0, h0, l1, colLow, colHigh, colLow, cMidA);
+
+                    Vector3 cMidB = (l1 + h0 + h1) * (1f / 3f) - domeCenter;
+                    AddOutwardLod1Triangle(verts, norms, cols, tris, l1, h0, h1, colLow, colHigh, colHigh, cMidB);
+
+                    Vector3 cTop = (h0 + h1 + topPole) * (1f / 3f) - domeCenter;
+                    AddOutwardLod1Triangle(verts, norms, cols, tris, h0, topPole, h1, colHigh, colTop, colHigh, cTop);
+                }
+            }
+            else
+            {
+                // Layered 2-tier conical conifer (20 tris): NordicPine (pine green) or SnowPine (white snow cap + winter pine base)
+                bool isSnowPine = idx == (int)OrganicFloraKind.SnowPineCanopy;
+                const int sides = 5;
+
+                Color32 lowBaseCol = isSnowPine ? new Color32(34, 64, 46, 255) : new Color32(36, 70, 38, 255);
+                Color32 lowUnderCol = isSnowPine ? new Color32(26, 48, 36, 255) : new Color32(28, 54, 30, 255);
+                Color32 lowApexCol = isSnowPine ? new Color32(198, 216, 228, 255) : new Color32(56, 106, 52, 255);
+
+                Color32 hiBaseCol = isSnowPine ? new Color32(216, 230, 240, 255) : new Color32(48, 92, 46, 255);
+                Color32 hiUnderCol = isSnowPine ? new Color32(42, 74, 56, 255) : new Color32(34, 66, 36, 255);
+                Color32 hiApexCol = isSnowPine ? new Color32(244, 250, 255, 255) : new Color32(76, 134, 64, 255);
+
+                EmitLayeredConiferTier(
+                    verts, norms, cols, tris, sides,
+                    baseY: -1.25f, underCenterY: -1.05f, apexY: 1.95f,
+                    radius: 2.35f, twistRad: 0f,
+                    lowBaseCol, lowApexCol, lowUnderCol);
+
+                EmitLayeredConiferTier(
+                    verts, norms, cols, tris, sides,
+                    baseY: 0.75f, underCenterY: 0.90f, apexY: 4.70f,
+                    radius: 1.66f, twistRad: Mathf.PI / sides,
+                    hiBaseCol, hiApexCol, hiUnderCol);
+            }
+
+            string meshName = idx switch
+            {
+                (int)OrganicFloraKind.SnowPineCanopy => "Stratocraft_TreeLod1_SnowPine",
+                (int)OrganicFloraKind.AncientOakCanopy => "Stratocraft_TreeLod1_AncientOak",
+                _ => "Stratocraft_TreeLod1_NordicPine"
             };
+
+            var mesh = new Mesh { name = meshName };
             mesh.SetVertices(verts);
             mesh.SetNormals(norms);
-            mesh.SetColors(colors);
-            mesh.SetTriangles(tris, 0);
-            mesh.RecalculateBounds();
-            _cachedDistantImpostorMesh = mesh;
+            mesh.SetColors(cols);
+            mesh.SetTriangles(tris, 0, calculateBounds: true);
+            CachedLod1CanopyMeshes[idx] = mesh;
+            return mesh;
+        }
+
+        private static void EmitLayeredConiferTier(
+            List<Vector3> verts,
+            List<Vector3> norms,
+            List<Color32> cols,
+            List<int> tris,
+            int sides,
+            float baseY,
+            float underCenterY,
+            float apexY,
+            float radius,
+            float twistRad,
+            Color32 baseCol,
+            Color32 apexCol,
+            Color32 underCol)
+        {
+            Vector3 apex = new Vector3(0f, apexY, 0f);
+            Vector3 underCenter = new Vector3(0f, underCenterY, 0f);
+            Vector3 tierCenter = new Vector3(0f, (baseY + apexY) * 0.5f, 0f);
+            Vector3[] ring = new Vector3[sides];
+            for (int s = 0; s < sides; s++)
+            {
+                float ang = twistRad + (2f * Mathf.PI * s) / sides;
+                ring[s] = new Vector3(Mathf.Cos(ang) * radius, baseY, Mathf.Sin(ang) * radius);
+            }
+
+            for (int s = 0; s < sides; s++)
+            {
+                int sn = (s + 1) % sides;
+                Vector3 b0 = ring[s];
+                Vector3 b1 = ring[sn];
+
+                Vector3 outSide = ((b0 + b1 + apex) * (1f / 3f)) - tierCenter;
+                outSide.y = Mathf.Max(0.25f, outSide.y + 0.35f);
+                AddOutwardLod1Triangle(verts, norms, cols, tris, b0, apex, b1, baseCol, apexCol, baseCol, outSide);
+
+                AddOutwardLod1Triangle(verts, norms, cols, tris, underCenter, b1, b0, underCol, underCol, underCol, Vector3.down);
+            }
+        }
+
+        private static Mesh GetOrCreateDistantTrunkMesh()
+        {
+            if (_cachedDistantTrunkMesh != null)
+            {
+                return _cachedDistantTrunkMesh;
+            }
+
+            // 5-kenarli hafif 3B ufuk agac govdesi (10 ucgen, egimli yuzeye -0.25*TrunkHeight gomulen etek)
+            const int sides = 5;
+            const float rBot = 0.42f;
+            const float rTop = 0.28f;
+            const float yBot = -0.25f;
+            const float yTop = 1.05f;
+            Color32 barkDark = new Color32(108, 72, 46, 255);
+            Color32 barkLight = new Color32(132, 88, 56, 255);
+
+            var verts = new List<Vector3>(sides * 6);
+            var norms = new List<Vector3>(sides * 6);
+            var cols = new List<Color32>(sides * 6);
+            var tris = new List<int>(sides * 6);
+
+            Vector3[] botRing = new Vector3[sides];
+            Vector3[] topRing = new Vector3[sides];
+            for (int s = 0; s < sides; s++)
+            {
+                float ang = (2f * Mathf.PI * s) / sides;
+                float cx = Mathf.Cos(ang);
+                float cz = Mathf.Sin(ang);
+                botRing[s] = new Vector3(cx * rBot, yBot, cz * rBot);
+                topRing[s] = new Vector3(cx * rTop, yTop, cz * rTop);
+            }
+
+            for (int s = 0; s < sides; s++)
+            {
+                int sn = (s + 1) % sides;
+                Vector3 b0 = botRing[s];
+                Vector3 b1 = botRing[sn];
+                Vector3 t0 = topRing[s];
+                Vector3 t1 = topRing[sn];
+                Color32 c = (s & 1) == 0 ? barkDark : barkLight;
+                Vector3 outDir = new Vector3(b0.x + b1.x, 0f, b0.z + b1.z);
+
+                AddOutwardLod1Triangle(verts, norms, cols, tris, b0, t0, t1, c, c, c, outDir);
+                AddOutwardLod1Triangle(verts, norms, cols, tris, b0, t1, b1, c, c, c, outDir);
+            }
+
+            var mesh = new Mesh { name = "Stratocraft_TreeLod1_DistantTrunk" };
+            mesh.SetVertices(verts);
+            mesh.SetNormals(norms);
+            mesh.SetColors(cols);
+            mesh.SetTriangles(tris, 0, calculateBounds: true);
+            _cachedDistantTrunkMesh = mesh;
             return mesh;
         }
 
@@ -1873,7 +2265,7 @@ namespace Stratocraft.WorldGen
         public void UpdateTreeVisibilityAndShadowCulling(
             Vector3 cameraWorldPos,
             bool isCameraUnderground,
-            float maxCanopyDist = 76f,
+            float maxCanopyDist = 112f,
             float maxCanopyShadowDist = 24f,
             float maxRootDist = 26f,
             float maxRootShadowDist = 0f)
@@ -1887,7 +2279,7 @@ namespace Stratocraft.WorldGen
         }
 
         /// <summary>
-        /// Tum aktif agaclari (tac, kok, saglam dallar ve >60m 2-ucgen impostorlar)
+        /// Tum aktif agaclari (0..96m 3B GLB tac, kok, saglam dallar; 96..420m tur-eslesmeli 3B LOD1 tac + ufuk orman govdeleri)
         /// Graphics.RenderMeshInstanced ile 0 B GC tahsisiyle cizer.
         /// Stage1InteractivePlayController.LateUpdate/Update icinden her kare cagrilmalidir.
         /// </summary>
@@ -1897,7 +2289,7 @@ namespace Stratocraft.WorldGen
             {
                 EnsureFloraContainerRoot();
             }
-            if (_activeTreeCount <= 0 || _isCameraUnderground)
+            if ((_activeTreeCount <= 0 && _horizonTreeCount <= 0) || _isCameraUnderground)
             {
                 return;
             }
@@ -1930,10 +2322,13 @@ namespace Stratocraft.WorldGen
             _canopyShadowBatchCounts[0] = 0;
             _canopyShadowBatchCounts[1] = 0;
             _canopyShadowBatchCounts[2] = 0;
+            _lod1CanopyBatchCounts[0] = 0;
+            _lod1CanopyBatchCounts[1] = 0;
+            _lod1CanopyBatchCounts[2] = 0;
+            _distantTrunkBatchCount = 0;
             _rootBatchCount = 0;
             _thickBranchBatchCount = 0;
             _thinBranchBatchCount = 0;
-            _impostorBatchCount = 0;
 
             var rpNoShadow = new RenderParams(foliageMat)
             {
@@ -1949,7 +2344,10 @@ namespace Stratocraft.WorldGen
             Mesh? rootMesh = LoadFloraMeshCached(OrganicFloraKind.TreeRootButtress);
             Mesh thickBranchMesh = GetOrCreateUnitTaperedBranchMesh(isThickPrimary: true);
             Mesh thinBranchMesh = GetOrCreateUnitTaperedBranchMesh(isThickPrimary: false);
-            Mesh impostorMesh = GetOrCreateDistantImpostorMesh();
+            Mesh lod1PineMesh = GetOrCreateDistantImpostorMesh(OrganicFloraKind.NordicPineCanopy);
+            Mesh lod1SnowMesh = GetOrCreateDistantImpostorMesh(OrganicFloraKind.SnowPineCanopy);
+            Mesh lod1OakMesh = GetOrCreateDistantImpostorMesh(OrganicFloraKind.AncientOakCanopy);
+            Mesh distantTrunkMesh = GetOrCreateDistantTrunkMesh();
 
             for (int i = 0; i < _activeTreeCount; i++)
             {
@@ -1975,26 +2373,28 @@ namespace Stratocraft.WorldGen
                     }
                 }
 
+                Quaternion treeRot = Quaternion.Euler(0f, node.YawDegrees, 0f);
+
                 if (distSq > impostorThresholdSq)
                 {
                     if (node.IsCanopyActive)
                     {
-                        float yawToCam = Mathf.Atan2(-dx, -dz) * Mathf.Rad2Deg;
-                        float impScale = Mathf.Clamp(node.UniformScale, 0.9f, 1.35f);
-                        _impostorBatch[_impostorBatchCount++] = Matrix4x4.TRS(
+                        int canopyIdx = (int)node.CanopyKind;
+                        if ((uint)canopyIdx >= 3u) canopyIdx = 0;
+                        float impScale = Mathf.Clamp(node.UniformScale, 0.92f, 1.32f);
+                        _lod1CanopyBatches[canopyIdx][_lod1CanopyBatchCounts[canopyIdx]++] = Matrix4x4.TRS(
                             new Vector3(node.WorldX, node.CrownWorldY + 0.32f, node.WorldZ),
-                            Quaternion.Euler(0f, yawToCam, 0f),
-                            new Vector3(impScale, impScale, impScale));
-                        if (_impostorBatchCount == MaxInstancedBatchSize)
+                            treeRot,
+                            new Vector3(impScale, node.UniformScale, impScale));
+                        if (_lod1CanopyBatchCounts[canopyIdx] == MaxInstancedBatchSize)
                         {
-                            Graphics.RenderMeshInstanced(rpNoShadow, impostorMesh, 0, _impostorBatch, _impostorBatchCount);
-                            _impostorBatchCount = 0;
+                            Mesh lodMesh = canopyIdx == 1 ? lod1SnowMesh : (canopyIdx == 2 ? lod1OakMesh : lod1PineMesh);
+                            Graphics.RenderMeshInstanced(rpNoShadow, lodMesh, 0, _lod1CanopyBatches[canopyIdx], MaxInstancedBatchSize);
+                            _lod1CanopyBatchCounts[canopyIdx] = 0;
                         }
                     }
                     continue;
                 }
-
-                Quaternion treeRot = Quaternion.Euler(0f, node.YawDegrees, 0f);
 
                 if (node.IsCanopyActive)
                 {
@@ -2087,6 +2487,62 @@ namespace Stratocraft.WorldGen
                 }
             }
 
+            // Uzak ufuk orman halkasi (420m'ye kadar yuklenmemis chunk tepelerinde govde + tur-eslesmeli 3B LOD1 tac)
+            for (int i = 0; i < _horizonTreeCount; i++)
+            {
+                ref readonly DistantHorizonTreeNode hNode = ref _horizonTrees[i];
+                if (_spawnedChunkKeys.Contains(hNode.ChunkOwnerKey))
+                {
+                    continue;
+                }
+
+                float dx = hNode.WorldX - focusWorldPos.x;
+                float dz = hNode.WorldZ - focusWorldPos.z;
+                float distSq = dx * dx + dz * dz;
+                if (distSq > maxRenderDistSq)
+                {
+                    continue;
+                }
+
+                if (hasFrustum)
+                {
+                    float centerY = (hNode.BaseWorldY + hNode.CrownWorldY + 3.0f) * 0.5f;
+                    float halfH = Mathf.Max(3.5f, hNode.TrunkHeight * 0.65f + 2.5f);
+                    var bounds = new Bounds(
+                        new Vector3(hNode.WorldX, centerY, hNode.WorldZ),
+                        new Vector3(7.5f, halfH * 2f, 7.5f));
+                    if (!GeometryUtility.TestPlanesAABB(_frustumPlanes, bounds))
+                    {
+                        continue;
+                    }
+                }
+
+                Quaternion hRot = Quaternion.Euler(0f, hNode.YawDegrees, 0f);
+                _distantTrunkBatch[_distantTrunkBatchCount++] = Matrix4x4.TRS(
+                    new Vector3(hNode.WorldX, hNode.BaseWorldY, hNode.WorldZ),
+                    hRot,
+                    new Vector3(1.0f, Mathf.Max(2.0f, hNode.TrunkHeight), 1.0f));
+                if (_distantTrunkBatchCount == MaxInstancedBatchSize)
+                {
+                    Graphics.RenderMeshInstanced(rpNoShadow, distantTrunkMesh, 0, _distantTrunkBatch, MaxInstancedBatchSize);
+                    _distantTrunkBatchCount = 0;
+                }
+
+                int canopyIdx = (int)hNode.CanopyKind;
+                if ((uint)canopyIdx >= 3u) canopyIdx = 0;
+                float impScale = Mathf.Clamp(hNode.UniformScale, 0.92f, 1.32f);
+                _lod1CanopyBatches[canopyIdx][_lod1CanopyBatchCounts[canopyIdx]++] = Matrix4x4.TRS(
+                    new Vector3(hNode.WorldX, hNode.CrownWorldY + 0.32f, hNode.WorldZ),
+                    hRot,
+                    new Vector3(impScale, hNode.UniformScale, impScale));
+                if (_lod1CanopyBatchCounts[canopyIdx] == MaxInstancedBatchSize)
+                {
+                    Mesh lodMesh = canopyIdx == 1 ? lod1SnowMesh : (canopyIdx == 2 ? lod1OakMesh : lod1PineMesh);
+                    Graphics.RenderMeshInstanced(rpNoShadow, lodMesh, 0, _lod1CanopyBatches[canopyIdx], MaxInstancedBatchSize);
+                    _lod1CanopyBatchCounts[canopyIdx] = 0;
+                }
+            }
+
             for (int c = 0; c < 3; c++)
             {
                 if (_canopyShadowBatchCounts[c] > 0)
@@ -2101,6 +2557,17 @@ namespace Stratocraft.WorldGen
                     if (cm != null) Graphics.RenderMeshInstanced(rpNoShadow, cm, 0, _canopyBatches[c], _canopyBatchCounts[c]);
                     _canopyBatchCounts[c] = 0;
                 }
+                if (_lod1CanopyBatchCounts[c] > 0)
+                {
+                    Mesh lodMesh = c == 1 ? lod1SnowMesh : (c == 2 ? lod1OakMesh : lod1PineMesh);
+                    Graphics.RenderMeshInstanced(rpNoShadow, lodMesh, 0, _lod1CanopyBatches[c], _lod1CanopyBatchCounts[c]);
+                    _lod1CanopyBatchCounts[c] = 0;
+                }
+            }
+            if (_distantTrunkBatchCount > 0)
+            {
+                Graphics.RenderMeshInstanced(rpNoShadow, distantTrunkMesh, 0, _distantTrunkBatch, _distantTrunkBatchCount);
+                _distantTrunkBatchCount = 0;
             }
             if (_rootBatchCount > 0 && rootMesh != null)
             {
@@ -2116,11 +2583,6 @@ namespace Stratocraft.WorldGen
             {
                 Graphics.RenderMeshInstanced(rpNoShadow, thinBranchMesh, 0, _thinBranchBatch, _thinBranchBatchCount);
                 _thinBranchBatchCount = 0;
-            }
-            if (_impostorBatchCount > 0)
-            {
-                Graphics.RenderMeshInstanced(rpNoShadow, impostorMesh, 0, _impostorBatch, _impostorBatchCount);
-                _impostorBatchCount = 0;
             }
         }
 
@@ -2657,6 +3119,12 @@ namespace Stratocraft.WorldGen
         public void ClearAllTrees()
         {
             _activeTreeCount = 0;
+            _horizonTreeCount = 0;
+            _lastHorizonForestCx = int.MinValue;
+            _lastHorizonForestCz = int.MinValue;
+            _lastHorizonLoadedRadius = -1;
+            _lastHorizonOuterChunks = -1;
+            _lastHorizonWorldSeed = int.MinValue;
             _spawnedChunkKeys.Clear();
             _brokenDropReadIndex = 0;
             _brokenDropWriteIndex = 0;
@@ -2783,6 +3251,20 @@ namespace Stratocraft.WorldGen
 
         public int PooledTreeVisualCount => _visualPool.Count;
 
+        public void SyncDistantHorizonForestRing(
+            System.Numerics.Vector3 focusWorldPos,
+            int loadedChunkRadius,
+            int outerHorizonChunks,
+            Func<int, int, float>? sampleSurfaceY = null)
+        {
+            SyncDistantHorizonForestRingCore(
+                focusWorldPos.X,
+                focusWorldPos.Z,
+                loadedChunkRadius,
+                outerHorizonChunks,
+                sampleSurfaceY);
+        }
+
         public int SpawnOrSyncChunkTrees(
             int chunkX,
             int chunkZ,
@@ -2874,6 +3356,12 @@ namespace Stratocraft.WorldGen
                 _visualPool.Push(_visualPoolTokens[i]);
             }
             _activeTreeCount = 0;
+            _horizonTreeCount = 0;
+            _lastHorizonForestCx = int.MinValue;
+            _lastHorizonForestCz = int.MinValue;
+            _lastHorizonLoadedRadius = -1;
+            _lastHorizonOuterChunks = -1;
+            _lastHorizonWorldSeed = int.MinValue;
             _spawnedChunkKeys.Clear();
             _brokenDropReadIndex = 0;
             _brokenDropWriteIndex = 0;
