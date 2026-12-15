@@ -196,6 +196,10 @@ namespace Stratocraft.Character
         private static System.Threading.Tasks.ParallelOptions? s_halfCoreParallelOptions;
         private static Func<float, float, float>? s_sampleIslandTopSurfaceYCached;
         private static Func<float, float, float, (float r, float g, float b, byte matId)>? s_sampleBiomeColorCached;
+        private static readonly Func<int, int, float> s_sampleHorizonSurfaceHeightCached = SampleHorizonSurfaceHeight;
+        private float _nextBgStreamFaultWarnTime;
+        private float _nextBgMeshFaultWarnTime;
+        private int _recipeBookConsumedHotkeyFrame = -1;
         private bool _initialStreamCompleted;
         private readonly HashSet<(int cx, int cz)> _dirtyChunks = new();
         private readonly HashSet<(int cx, int cz)> _dirtyFluidChunks = new();
@@ -303,6 +307,7 @@ namespace Stratocraft.Character
         private Func<int, int, bool>? _isChunkLoadedDelegateCached;
         private Func<int, int, bool>? _isChunkLoadedOrInFlightDelegateCached;
         private Func<int, int, bool>? _isChunkInFlightDelegateCached;
+        private Func<(int cx, int cz), bool>? _isTerrainChunkLoadedTupleCached;
 
         // Paket 4C-1: Dunya-sabit makro hidroloji defteri, 2-halkali butceli hidroloji ve uzak ufuk iklim senkronu
         private static readonly AtmosphereTerrainSamplerDelegate s_sampleMacroAtmosphereTerrainDelegate =
@@ -926,7 +931,11 @@ namespace Stratocraft.Character
             skyMap.RebuildAllColumns(voxels.AsSpan(0, sliceLen));
         }
 
+        private static float SampleHorizonSurfaceHeight(int wx, int wz)
+            => StratocraftFloatingIslandWorldGen.SampleIslandTopSurfaceY(wx, wz);
+
         private bool IsChunkLoadedPredicate(int cx, int cz) => _worldChunks.ContainsKey((cx, cz));
+        private bool IsTerrainChunkLoadedTuplePredicate((int cx, int cz) coord) => _worldChunks.ContainsKey(coord);
         private bool IsChunkLoadedOrInFlightPredicate(int cx, int cz) => _worldChunks.ContainsKey((cx, cz)) || _inFlightStreamCoords.Contains((cx, cz));
         private bool IsChunkInFlightPredicate(int cx, int cz) => _inFlightDistantMeshKeys.Contains((cx, cz)) || _inFlightStreamCoords.Contains((cx, cz));
 
@@ -1267,6 +1276,7 @@ namespace Stratocraft.Character
         private void Awake()
         {
             DestroyEditorVillagePreviewIfPresent();
+            GlbVoxelKitTemplateBank.PrewarmOnMainThread();
             EnsureModRegistryAndSurfaceResolverWired();
         }
 
@@ -1325,19 +1335,35 @@ namespace Stratocraft.Character
         public int SyncVisibleSettlementsAtFocus(Vector3 focusWorldPos, bool timeSliceSpawns = false)
         {
             _settlementBridgeSink ??= new RuntimeSettlementBridgeSink(this);
+            _isTerrainChunkLoadedTupleCached ??= IsTerrainChunkLoadedTuplePredicate;
             SysVec3 focusSysPos = new SysVec3(focusWorldPos.x, focusWorldPos.y, focusWorldPos.z);
+            int structGenBefore = _rigidTimberBridge.StructureDirtyGeneration;
+
+            int unloadedSettlements = 0;
+            if (!timeSliceSpawns)
+            {
+                // Start() veya zorunlu senkronizasyonda once 112m disindaki eski binalari bosalt ki
+                // Phase 2 HLOD siluet listesi eksiksiz ve 112m fiziksel menzille %100 tutarli olsun.
+                unloadedSettlements = _settlementSpawner.UnloadSettlementsBeyondRadius(
+                    focusSysPos,
+                    UnifiedSettlementStructureSpawner.DefaultUnloadRadiusMeters,
+                    _settlementBridgeSink);
+            }
+
+            float lod0Radius = timeSliceSpawns
+                ? UnifiedSettlementStructureSpawner.Tier1PhysicalShellRadiusMeters
+                : UnifiedSettlementStructureSpawner.DefaultUnloadRadiusMeters;
             int spawned = _settlementSpawner.SyncVisibleSettlements(
                 _settlementBridgeSink,
                 focusSysPos,
                 outDistantHorizonEntries: _horizonLodBuffer,
-                timeSliceSpawns: timeSliceSpawns);
-            int unloadedSettlements = _settlementSpawner.UnloadSettlementsBeyondRadius(
-                focusSysPos,
-                UnifiedSettlementStructureSpawner.DefaultUnloadRadiusMeters,
-                _settlementBridgeSink);
+                lod0RadiusMeters: lod0Radius,
+                lod2RadiusMeters: UnifiedSettlementStructureSpawner.Tier2HorizonMaxRadiusMeters,
+                timeSliceSpawns: timeSliceSpawns,
+                isTerrainChunkLoaded: _isTerrainChunkLoadedTupleCached);
             _timberInteriorCtrl.UnloadFixturesBeyondRadius(focusWorldPos, 64.0f);
             _rigidTimberBridge.SetHorizonLodEntries(_horizonLodBuffer);
-            if (spawned > 0 || unloadedSettlements > 0)
+            if (spawned > 0 || unloadedSettlements > 0 || _rigidTimberBridge.StructureDirtyGeneration != structGenBefore)
             {
                 _worldSurfaceResolver.BindSpatialIndex(_rigidTimberBridge.SpatialIndex);
                 _worldSurfaceResolver.BindPieces(
@@ -1457,6 +1483,7 @@ namespace Stratocraft.Character
         {
             _activeInstance = this;
             DestroyEditorVillagePreviewIfPresent();
+            GlbVoxelKitTemplateBank.PrewarmOnMainThread();
             EnsureModRegistryAndSurfaceResolverWired();
             Stage1GameSettings.EnsureLoaded();
             SuppressUnusedNetCodeWarnings();
@@ -2529,9 +2556,16 @@ namespace Stratocraft.Character
             _isChunkLoadedDelegateCached ??= IsChunkLoadedPredicate;
             _isChunkInFlightDelegateCached ??= IsChunkInFlightPredicate;
 
-            // 1. Tahliye: Varsayilan 360° modda kamera dondu diye chunk SILINMEZ; yalnizca ActiveChunkRadius + 2 (32m histerezis) disina cikinca karede max 8 silinir!
+            // 1. Tahliye: Yuklu chunk sayisi beklenen %75 esiginin altina dusmusse karede en fazla 2 chunk bosalt
+            //    (8:1 tahliye-entegrasyon asimetrisinin aktif alani 0/93'e eritmesini engeller!).
             if (bgDistantMeshIdle)
             {
+                int expectedSide = 2 * ActiveChunkRadius + 1;
+                int expectedLoadedThreshold = (expectedSide * expectedSide * 3) / 4;
+                int maxUnloadsThisFrame = _worldChunks.Count < expectedLoadedThreshold
+                    ? 2
+                    : MaxRuntimeUnloadsPerFrame;
+
                 if (Stage1GameSettings.EnableViewConeChunkStreaming)
                 {
                     _viewConePolicy.EvaluateUnloadsWithGraceTimer(
@@ -2543,7 +2577,7 @@ namespace Stratocraft.Character
                         in vcCfg,
                         nowUnscaled,
                         _chunksToUnloadScratch,
-                        maxUnloadsThisFrame: MaxRuntimeUnloadsPerFrame,
+                        maxUnloadsThisFrame: maxUnloadsThisFrame,
                         isBlockedByInFlightJob: _isChunkInFlightDelegateCached);
 
                     for (int i = 0; i < _chunksToUnloadScratch.Count; i++)
@@ -2572,7 +2606,7 @@ namespace Stratocraft.Character
                                     hasLeftovers = true;
                                     continue;
                                 }
-                                if (_chunksToUnloadScratch.Count >= MaxRuntimeUnloadsPerFrame)
+                                if (_chunksToUnloadScratch.Count >= maxUnloadsThisFrame)
                                 {
                                     hasLeftovers = true;
                                     break;
@@ -2595,10 +2629,35 @@ namespace Stratocraft.Character
             }
 
             // 2. Faz M1: Cok-slotlu arka plan chunk akisi (4 eszamanli slot).
-            // Tamamlanan tum slotlardan 1.5 ms butce icinde ana thread'e entegre et, diger slotlar calisirken yeni bos slotlari doldurmaya devam et!
-            int maxIntegrateThisFrame = _cachedPlayerHorizSpeedMps > HighSpeedFlightThresholdMps
+            // Menzil disi (bayat) chunklari zaman harcamadan at; yakin 5x5 eksikse butceyi 3.5 ms'ye cikar!
+            bool infinite = StratocraftFloatingIslandWorldGen.InfiniteProceduralWorldMode;
+            int minCoord = infinite ? int.MinValue : StratocraftFloatingIslandWorldGen.ContinentChunkMin;
+            int maxCoord = infinite ? int.MaxValue : StratocraftFloatingIslandWorldGen.ContinentChunkMax;
+
+            bool missingNearChunks = false;
+            for (int ndz = -2; ndz <= 2 && !missingNearChunks; ndz++)
+            {
+                int ncz = pCz + ndz;
+                if (!infinite && (ncz < minCoord || ncz > maxCoord)) continue;
+                for (int ndx = -2; ndx <= 2; ndx++)
+                {
+                    int ncx = pCx + ndx;
+                    if (!infinite && (ncx < minCoord || ncx > maxCoord)) continue;
+                    if (!_worldChunks.ContainsKey((ncx, ncz)))
+                    {
+                        missingNearChunks = true;
+                        break;
+                    }
+                }
+            }
+
+            double streamIntegrateBudgetMs = missingNearChunks
+                ? 3.5
+                : MaxStreamIntegrateBudgetMsPerFrame;
+            int maxIntegrateThisFrame = (_cachedPlayerHorizSpeedMps > HighSpeedFlightThresholdMps || missingNearChunks)
                 ? MaxHighSpeedStreamIntegratePerFrame
                 : MaxRuntimeStreamIntegratePerFrame;
+            int maxKeepRadius = ActiveChunkRadius + 1;
             int integratedThisFrame = 0;
             int freeSlotCount = 0;
             _streamIntegrateStopwatch.Restart();
@@ -2619,7 +2678,12 @@ namespace Stratocraft.Character
 
                 if (slot.Task.IsFaulted)
                 {
-                    _ = slot.Task.Exception;
+                    Exception? faultEx = slot.Task.Exception?.GetBaseException() ?? slot.Task.Exception;
+                    if (Time.unscaledTime >= _nextBgStreamFaultWarnTime)
+                    {
+                        _nextBgStreamFaultWarnTime = Time.unscaledTime + 5.0f;
+                        Debug.LogWarning($"[WorldStream] Background chunk stream slot {s} faulted (batch={slot.BatchCount}): {faultEx}");
+                    }
                     FlushSingleBackgroundStreamSlot(slot, returnUnusedToPool: true);
                     freeSlotCount++;
                     continue;
@@ -2629,7 +2693,7 @@ namespace Stratocraft.Character
                        integratedThisFrame < maxIntegrateThisFrame)
                 {
                     if (integratedThisFrame >= 1 &&
-                        _streamIntegrateStopwatch.Elapsed.TotalMilliseconds >= MaxStreamIntegrateBudgetMsPerFrame)
+                        _streamIntegrateStopwatch.Elapsed.TotalMilliseconds >= streamIntegrateBudgetMs)
                     {
                         break;
                     }
@@ -2648,7 +2712,8 @@ namespace Stratocraft.Character
                     slot.MicroPools[idx] = null!;
                     _inFlightStreamCoords.Remove(coord);
 
-                    if (!_worldChunks.ContainsKey(coord) && voxArr != null && flArr != null)
+                    int chebToPlayer = Mathf.Max(Mathf.Abs(cx - pCx), Mathf.Abs(cz - pCz));
+                    if (chebToPlayer <= maxKeepRadius && !_worldChunks.ContainsKey(coord) && voxArr != null && flArr != null)
                     {
                         RegisterPrepopulatedDynamicContinentChunk(
                             cx, cz, voxArr, flArr, pooled, in slot.AuxRestore[idx], mpArr);
@@ -2680,10 +2745,6 @@ namespace Stratocraft.Character
             {
                 return;
             }
-
-            bool infinite = StratocraftFloatingIslandWorldGen.InfiniteProceduralWorldMode;
-            int minCoord = infinite ? int.MinValue : StratocraftFloatingIslandWorldGen.ContinentChunkMin;
-            int maxCoord = infinite ? int.MaxValue : StratocraftFloatingIslandWorldGen.ContinentChunkMax;
 
             int totalSpawnBudget = (_initialStreamCompleted || _worldChunks.Count >= 49)
                 ? Math.Min(MaxStreamSpawnBatch, freeSlotCount * MaxChunksPerBgStreamSlot)
@@ -4348,10 +4409,14 @@ namespace Stratocraft.Character
                     }
                 }
             }
-            if ((_rigidTimberBridge.ActivePieceCount > 0 || _timberSiteRigCtrl.RigCount > 0 || _collapseBridge.ActiveFallenTreeLogCount > 0 || _timberInteriorCtrl.FixtureCount > 0) && !_movementBridge.IsCreativeFlying)
+            bool isCreativeFlying = _movementBridge.IsCreativeFlying;
+            if (_rigidTimberBridge.ActivePieceCount > 0 || _timberSiteRigCtrl.RigCount > 0 || _collapseBridge.ActiveFallenTreeLogCount > 0 || _timberInteriorCtrl.FixtureCount > 0)
             {
                 float playerH = wantProne ? 0.68f : (wantCrouch ? 1.10f : 1.60f);
                 float vertVel = _movementBridge.VerticalVelocity;
+                float colVertVel = (isCreativeFlying && flyAscendHeld && vertVel >= 0f)
+                    ? Mathf.Max(vertVel, 1.0f)
+                    : vertVel;
                 byte groundedOnTimber = 0;
                 if (_rigidTimberBridge.ActivePieceCount > 0)
                 {
@@ -4359,7 +4424,7 @@ namespace Stratocraft.Character
                         transform,
                         0.32f,
                         playerH,
-                        ref vertVel,
+                        ref colVertVel,
                         ref groundedOnTimber);
                 }
                 RecordMoveSubSpan(8, mt8, out long mt9);
@@ -4375,25 +4440,33 @@ namespace Stratocraft.Character
                     _timberInteriorCtrl.ResolvePlayerDoorCollision(ref dPos, 0.32f, playerH);
                     transform.position = dPos;
                 }
-                if (_timberSiteRigCtrl.RigCount > 0)
+                if (_timberSiteRigCtrl.RigCount > 0 && !isCreativeFlying)
                 {
                     _timberSiteRigCtrl.ResolvePlayerScaffoldCollision(
                         transform,
                         0.32f,
-                        ref vertVel,
+                        ref colVertVel,
                         ref groundedOnTimber);
                 }
-                if (groundedOnTimber != 0)
+                if (!isCreativeFlying)
                 {
-                    _movementBridge.MovementState.IsGrounded = 1;
-                    // Evin 1./2./3. kat dosemesinde, merdivende ve iskelede [Space] ile aninda ziplama!
-                    if (!menuOpen && Input.GetKeyDown(KeyCode.Space))
+                    vertVel = colVertVel;
+                    if (groundedOnTimber != 0)
                     {
-                        vertVel = 6.2f;
-                        _movementBridge.MovementState.IsGrounded = 0;
+                        _movementBridge.MovementState.IsGrounded = 1;
+                        // Evin 1./2./3. kat dosemesinde, merdivende ve iskelede [Space] ile aninda ziplama!
+                        if (!menuOpen && Input.GetKeyDown(KeyCode.Space))
+                        {
+                            vertVel = 6.2f;
+                            _movementBridge.MovementState.IsGrounded = 0;
+                        }
                     }
+                    _movementBridge.VerticalVelocity = vertVel;
                 }
-                _movementBridge.VerticalVelocity = vertVel;
+                else if (colVertVel == 0f)
+                {
+                    _movementBridge.VerticalVelocity = 0f;
+                }
                 RecordMoveSubSpan(9, mt9, out _);
             }
             if (_movementBridge.WaterSplashPulse01 >= 0.98f)
@@ -4892,6 +4965,27 @@ namespace Stratocraft.Character
 
             bool uiBlocked = externalUiBlocked || _unifiedRadialWheel.IsBlockingWorldInput;
 
+            // [T] OYNANIS KUME DOGRULAMA / ISKELE-VINC KITI / ZIHIN INSA SEKME ACMA:
+            bool tModifiersHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) ||
+                                  Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ||
+                                  Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+            if (!uiBlocked &&
+                !tModifiersHeld &&
+                !_isBodyInspectMode &&
+                !_isPlayerDeathScreenOpen &&
+                !_miningCtrl.IsCrystalActive &&
+                !_blueprintPlannerCtrl.IsDrawingModeActive &&
+                !_architectSiteCamera.IsOverheadActive &&
+                Time.frameCount != _recipeBookConsumedHotkeyFrame &&
+                StratocraftDualInput.ConsumeKeyDown(KeyCode.T))
+            {
+                HandleGameplayKeyTAction();
+                if (_recipeBookUi.IsOpen)
+                {
+                    uiBlocked = true;
+                }
+            }
+
             // [K] BIRLESIK SOKUM / KALDIRMA TUSU (Nisangah bir direk/kutuge bakiyorsa ILK ONCE onu butun kutuk olarak geri alir!):
             if (!uiBlocked && !_miningCtrl.IsCrystalActive && !_timberPreviewConsumedClickThisFrame &&
                 !_blueprintPlannerCtrl.IsDrawingModeActive && !_blueprintPlannerCtrl.ConsumedKeyKThisFrame &&
@@ -5236,8 +5330,19 @@ namespace Stratocraft.Character
                 {
                     PlayerCamera.fieldOfView = Stage1GameSettings.CameraFieldOfView;
                 }
-                float targetFogEnd = Stage1GameSettings.RenderDistanceChunks * 16f * 1.15f;
-                float targetFogStart = targetFogEnd * 0.65f;
+                float targetFogEnd;
+                float targetFogStart;
+                if (Stage1GameSettings.EnableDistantHorizonLod)
+                {
+                    float horizonOuterM = Mathf.Clamp(Stage1GameSettings.RenderDistanceChunks + 36, 36, 48) * 16f;
+                    targetFogEnd = horizonOuterM * 0.96f;
+                    targetFogStart = targetFogEnd * 0.48f;
+                }
+                else
+                {
+                    targetFogEnd = Stage1GameSettings.RenderDistanceChunks * 16f * 1.15f;
+                    targetFogStart = targetFogEnd * 0.65f;
+                }
                 if (RenderSettings.fog && _underwaterCameraEffect.CurrentBlend01 <= 0.001f)
                 {
                     RenderSettings.fogEndDistance = Mathf.MoveTowards(RenderSettings.fogEndDistance, targetFogEnd, dt * 150f);
@@ -5639,6 +5744,52 @@ namespace Stratocraft.Character
 
         private bool _wasCrystalAltPaletteCursorOpen;
 
+        private void HandleGameplayKeyTAction()
+        {
+            // 1) Nisangah veya yakinindaki sabitlenmis tel-kafes plan varsa (orn. 5/5 Kutuk El Arabasi, Iskele, Rampa, Vinc) dogrula ve el montajini baslat!
+            if (_timberPreviewCtrl.PinnedBlueprintCount > 0)
+            {
+                UnityEngine.Camera? bpMatchCam = PlayerCamera;
+                bool foundBp = _timberPreviewCtrl.TryFindAimedBlueprint(PlayerCamera, transform, out int bpIdx, out _);
+                if (!foundBp && PlayerCamera != null)
+                {
+                    bpMatchCam = null;
+                    foundBp = _timberPreviewCtrl.TryFindAimedBlueprint(null, transform, out bpIdx, out _);
+                }
+                if (foundBp && _timberPreviewCtrl.TryGetBlueprintKindAt(bpIdx, out TimberBuildPreviewKind bpKind))
+                {
+                    _timberPreviewCtrl.TryValidateGroundClusterAndStartAssembly(
+                        bpKind, bpMatchCam, transform, _looseBuildSystem, out string valFb);
+                    if (!string.IsNullOrEmpty(valFb))
+                    {
+                        _miningCtrl.LastFeedbackText = valFb;
+                    }
+                    return;
+                }
+            }
+
+            // 2) Elde Moduler Iskele Kiti veya Makarali Santiye Vinci Kiti varsa yerlestirme onizlemesini temiz tut ve ipucu goster
+            VisualInventorySlot heldSlot = _holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+            if (!heldSlot.IsEmpty &&
+                (heldSlot.Kind == InventoryItemKind.ModularScaffoldingKit ||
+                 heldSlot.Kind == InventoryItemKind.PulleyCraneKit))
+            {
+                _looseBuildSystem.CancelActiveBuildPlacement(_holsterCtrl, _miningCtrl, emptyHotbarSelectionIfHammer: false);
+                if (_timberPreviewCtrl.HasActiveToolPreview)
+                {
+                    _timberPreviewCtrl.CancelPreview();
+                }
+                _miningCtrl.LastFeedbackText = heldSlot.Kind == InventoryItemKind.ModularScaffoldingKit
+                    ? "🪜 Modüler İskele Kiti aktif: [Sol Tık] ile kur (mevcut iskele üstüne 2.04m istiflenebilir!) | [R] Döndür"
+                    : "🏗️ Makaralı Şantiye Vinci Kiti aktif: [Sol Tık] ile kur (14.0m kaldırma yüksekliği!) | [R] Döndür";
+                return;
+            }
+
+            // 3) Diger durumlarda Ilkel & Santiye (Zihin Insa / Hub Sekme 1) menusunu ac
+            _looseBuildSystem.CancelActiveBuildPlacement(_holsterCtrl, _miningCtrl, emptyHotbarSelectionIfHammer: false);
+            _recipeBookUi.OpenHub(1);
+        }
+
         private void HandleCameraModeAndPersistenceHotkeys()
         {
             if (_stoneKnappingCtrl.IsBusy) return;
@@ -5706,7 +5857,15 @@ namespace Stratocraft.Character
                                                 _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
                                                 _stoneKnappingCtrl.IsBusy ||
                                                 _isBodyInspectMode;
-            _recipeBookUi.StepHotkeys(externalUiBlockingRecipeBook);
+            bool recipeBookHandledHotkey = _recipeBookUi.StepHotkeys(externalUiBlockingRecipeBook);
+            if (recipeBookHandledHotkey)
+            {
+                _recipeBookConsumedHotkeyFrame = Time.frameCount;
+                if (Input.GetKeyDown(KeyCode.T))
+                {
+                    StratocraftDualInput.ConsumeKeyDown(KeyCode.T);
+                }
+            }
             if (_recipeBookUi.IsOpen)
             {
                 _looseBuildSystem.CancelActiveBuildPlacement(_holsterCtrl, _miningCtrl, emptyHotbarSelectionIfHammer: false);
@@ -7352,6 +7511,7 @@ namespace Stratocraft.Character
                     fmr.shadowCastingMode = ShadowCastingMode.Off;
                 }
             }
+            _forceFrustumRefreshNextFrame = true;
         }
 
         private static ushort ComputeVisibleSubChunkMask(int cx, int cz, int pCx, int pCz, Vector3 playerPos)
@@ -7501,6 +7661,29 @@ namespace Stratocraft.Character
             EnsureDistantHorizonShellsInitialized();
             if (_distantHorizonSolidMf == null) return;
 
+            int currentRadius = ActiveChunkRadius;
+            int outerRadius = Mathf.Clamp(currentRadius + 36, 36, 48); // 36-48 chunks = 576m-768m kesintisiz ufuk
+            if (Stage1GameSettings.EnableDistantHorizonLod)
+            {
+                _organicTreeCanopySystem.SyncDistantHorizonForestRing(
+                    transform.position,
+                    currentRadius,
+                    outerRadius,
+                    s_sampleHorizonSurfaceHeightCached);
+            }
+
+            if (_pendingHorizonBuildTask != null && _pendingHorizonBuildTask.IsFaulted)
+            {
+                Exception? horizonEx = _pendingHorizonBuildTask.Exception?.GetBaseException() ?? _pendingHorizonBuildTask.Exception;
+                if (Time.unscaledTime >= _nextBgMeshFaultWarnTime)
+                {
+                    _nextBgMeshFaultWarnTime = Time.unscaledTime + 5.0f;
+                    Debug.LogWarning($"[DistantHorizon] Background horizon ring build faulted: {horizonEx}");
+                }
+                _pendingHorizonBuildTask = null;
+                _hasReadyBgHorizonMesh = false;
+            }
+
             // Faz M1/M3: Kati ve sivi ufuk mesh yuklemelerini 2 ayri kareye bol + Burst MeshDataArray ile paketle (<1ms)
             if (_hasPendingHorizonFluidUpload)
             {
@@ -7551,7 +7734,6 @@ namespace Stratocraft.Character
                 return;
             }
 
-            int currentRadius = ActiveChunkRadius;
             float nowUnscaled = Time.unscaledTime;
             bool useViewCone = Stage1GameSettings.EnableViewConeChunkStreaming;
             float camYaw = PlayerCamera != null ? PlayerCamera.transform.eulerAngles.y : _cameraYaw;
@@ -7595,7 +7777,6 @@ namespace Stratocraft.Character
             }
 
             int innerRadius = useViewCone ? 3 : Mathf.Max(3, currentRadius - 3);
-            int outerRadius = Mathf.Max(32, currentRadius + 22); // 32-44 chunks = 512m-704m kesintisiz ufuk
             int maskRadius = Mathf.Clamp(currentRadius, 4, 20);
 
             _worldHydrologyLedger.ExportHorizonSnapshot(
@@ -7761,7 +7942,12 @@ namespace Stratocraft.Character
 
             if (_pendingDistantMeshTask.IsFaulted)
             {
-                _ = _pendingDistantMeshTask.Exception;
+                Exception? faultEx = _pendingDistantMeshTask.Exception?.GetBaseException() ?? _pendingDistantMeshTask.Exception;
+                if (Time.unscaledTime >= _nextBgMeshFaultWarnTime)
+                {
+                    _nextBgMeshFaultWarnTime = Time.unscaledTime + 5.0f;
+                    Debug.LogWarning($"[WorldMesh] Background distant mesh batch faulted (batch={_bgDistantMeshBatchCount}): {faultEx}");
+                }
                 FlushPendingBackgroundDistantMeshBatch();
                 return;
             }
@@ -8177,10 +8363,23 @@ namespace Stratocraft.Character
                     _sortedDirtyChunks.Sort(_dirtyChunkSortComparison);
                 }
 
+                bool hasUrgentNearDirty = false;
+                for (int u = 0; u < _sortedDirtyChunks.Count; u++)
+                {
+                    var uk = _sortedDirtyChunks[u];
+                    int uCheb = Mathf.Max(Mathf.Abs(uk.cx - pCx), Mathf.Abs(uk.cz - pCz));
+                    if (uCheb > 1) break;
+                    if (_chunkMeshFilters.TryGetValue(uk, out MeshFilter? umf) && umf != null)
+                    {
+                        hasUrgentNearDirty = true;
+                        break;
+                    }
+                }
+
                 int maxParallelThisFrame = (_initialStreamCompleted && !forceImmediateAll)
                     ? MaxRuntimeParallelMeshPerFrame
                     : MaxParallelMeshBatch;
-                if (!forceImmediateAll && _meshRebuildStopwatch.Elapsed.TotalMilliseconds >= MaxMeshingBudgetMsPerFrame)
+                if (!forceImmediateAll && !hasUrgentNearDirty && _meshRebuildStopwatch.Elapsed.TotalMilliseconds >= MaxMeshingBudgetMsPerFrame)
                 {
                     maxParallelThisFrame = 0;
                 }
@@ -8189,7 +8388,6 @@ namespace Stratocraft.Character
                 bool canLaunchBgDistantThisFrame = _initialStreamCompleted &&
                                                    !forceImmediateAll &&
                                                    _pendingDistantMeshTask == null;
-                bool isHighSpeedFlight = _cachedPlayerHorizSpeedMps > HighSpeedFlightThresholdMps;
                 int partialProcessed = 0;
 
                 for (int i = 0; i < _sortedDirtyChunks.Count; i++)
@@ -8227,10 +8425,9 @@ namespace Stratocraft.Character
 
                     if (!forceImmediateAll && _initialStreamCompleted)
                     {
-                        // Faz M1/M3: dist >= 2 kirli voksel chunklari (yerlesim arazi oymalari dahil) VE 20 m/s uzeri
-                        // hizli ucusta yeni uretilen chunklar Ana Thread yerine arka plan meshing kuyruguna gider!
-                        bool routeToBgMesh = chebDist >= 2 ||
-                                             (isHighSpeedFlight && entry.BuiltSubChunkMask == 0);
+                        // Faz M1/M3: Yalnizca dist >= 2 kirli voksel chunklari arka plan meshing kuyruguna gider;
+                        // chebDist <= 1 (oyuncunun altindaki 3x3 destek halkasi) yuksek hizli ucusta bile daima Ana Thread'de aninda mesh'lenir!
+                        bool routeToBgMesh = chebDist >= 2;
                         if (routeToBgMesh)
                         {
                             if (canLaunchBgDistantThisFrame && bgDistantBatchCount < MaxBgDistantMeshBatch)
@@ -8267,7 +8464,7 @@ namespace Stratocraft.Character
 
                     if (!forceImmediateAll &&
                         (partialProcessed >= 1 || parallelBatchCount >= 1 ||
-                         _meshRebuildStopwatch.Elapsed.TotalMilliseconds >= MaxMeshingBudgetMsPerFrame))
+                         (chebDist > 1 && _meshRebuildStopwatch.Elapsed.TotalMilliseconds >= MaxMeshingBudgetMsPerFrame)))
                     {
                         continue;
                     }
