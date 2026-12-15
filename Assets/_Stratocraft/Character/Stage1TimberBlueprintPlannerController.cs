@@ -459,6 +459,7 @@ namespace Stratocraft.Character
             UnsubscribeFromBridge();
             ClearAllNodes();
             DisposeHologramResources();
+            _cachedMiningCtrlForUi = null;
             IsDrawingModeActive = false;
             _hasAnchor = false;
             _hasFpsPreviewVisual = false;
@@ -566,6 +567,7 @@ namespace Stratocraft.Character
 
             _cachedBridgeForUi = rigidTimberBridge;
             _cachedChunksForUi = worldChunks;
+            _cachedMiningCtrlForUi = miningCtrl;
             EnsureSubscribedToBridge(rigidTimberBridge);
 
             // Eldeki aleti 0-GC takip et (FPS 3-agirlikli hologram + ToolMatch nabzi + DAG hedef secimi)
@@ -1807,6 +1809,111 @@ namespace Stratocraft.Character
             isToolMatch = false;
             if (DependencyDag.NodeCount == 0 || DependencyDag.ReadyCount == 0) return false;
 
+            // Elde TimberLog varken dikili iki direk arasindaki bolmeye bakildiginda
+            // yakin aim konisi (<= 6.5m) icindeki L2a_WallLog / L2b_FloorBeamOrPlate dugumlerine guclu oncelik ver;
+            // baska duvardaki uzak siralar hedefi ASLA cekemesin (0-GC).
+            if (heldTool == DagRequiredTool.TimberLog && aimDir.sqrMagnitude > 1e-6f)
+            {
+                Vector3 unitDir = aimDir.normalized;
+                ReadOnlySpan<int> ready = DependencyDag.ReadyList;
+                int bestFocusedId = -1;
+                float bestFocusedScore = float.PositiveInfinity;
+                const float focusedMaxDistM = 6.5f;
+
+                for (int i = 0; i < ready.Length; i++)
+                {
+                    int candidateId = ready[i];
+                    ref readonly BlueprintDagNode n = ref DependencyDag.GetNode(candidateId);
+                    if (n.State != DagNodeState.ReadyToBuild || n.PrimaryTool != DagRequiredTool.TimberLog) continue;
+
+                    Vector3 nodePos = ToUnity(n.WorldPosition);
+                    Vector3 toNode = nodePos - aimOrigin;
+                    float distOrigin = toNode.magnitude;
+
+                    float effRayDist;
+                    float effHitDist;
+                    float effDistOrigin = distOrigin;
+                    float along = Vector3.Dot(toNode, unitDir);
+
+                    bool isHorizontalBayMember =
+                        (n.Layer == DagLayer.L2a_WallLog || n.Layer == DagLayer.L2b_FloorBeamOrPlate) &&
+                        (uint)n.BlueprintNodeIndex < (uint)_nodes.Count;
+
+                    if (isHorizontalBayMember)
+                    {
+                        BlueprintNodeSpec sp = _nodes[n.BlueprintNodeIndex].Spec;
+                        Vector3 axis = ToUnity(sp.Rotation) * Vector3.up;
+                        if (axis.sqrMagnitude > 1e-4f)
+                        {
+                            axis.Normalize();
+                            float halfL = Mathf.Max(0.25f, sp.LengthM * 0.45f);
+                            Vector3 segA = nodePos - axis * halfL;
+                            Vector3 segB = nodePos + axis * halfL;
+                            effRayDist = DistanceRayToSegment(aimOrigin, unitDir, segA, segB, out Vector3 closestOnSeg);
+                            effHitDist = DistancePointToSegment(hitPoint, segA, segB);
+                            Vector3 toClosest = closestOnSeg - aimOrigin;
+                            effDistOrigin = Mathf.Min(distOrigin, toClosest.magnitude);
+                            along = Mathf.Max(along, Vector3.Dot(toClosest, unitDir));
+                        }
+                        else
+                        {
+                            float clampedAlong = along > 0f ? along : 0f;
+                            effRayDist = Vector3.Distance(nodePos, aimOrigin + unitDir * clampedAlong);
+                            effHitDist = Vector3.Distance(nodePos, hitPoint);
+                        }
+                    }
+                    else
+                    {
+                        float clampedAlong = along > 0f ? along : 0f;
+                        effRayDist = Vector3.Distance(nodePos, aimOrigin + unitDir * clampedAlong);
+                        effHitDist = Vector3.Distance(nodePos, hitPoint);
+                    }
+
+                    if (effDistOrigin > focusedMaxDistM || along < 0.20f) continue;
+
+                    float maxConeDist = Mathf.Clamp(0.65f + along * 0.14f, 0.75f, 1.45f);
+                    if (effRayDist > maxConeDist) continue;
+
+                    float layerBias = n.Layer switch
+                    {
+                        DagLayer.L2a_WallLog => 0.0f,
+                        DagLayer.L2b_FloorBeamOrPlate => 0.08f,
+                        DagLayer.L4a_RidgeAndRafter => 0.35f,
+                        _ => 0.55f // L1_Post: yalnizca dogrudan direk cukuruna bakiliyorsa one gecer
+                    };
+
+                    float score = (effRayDist * 3.2f) + (effHitDist * 0.55f) + (effDistOrigin * 0.25f) + layerBias;
+                    if (score < bestFocusedScore)
+                    {
+                        bestFocusedScore = score;
+                        bestFocusedId = candidateId;
+                    }
+                }
+
+                if (bestFocusedId >= 0)
+                {
+                    bestNode = DependencyDag.GetNode(bestFocusedId);
+                    isToolMatch = true;
+                    return true;
+                }
+
+                // Yakin 6.5m icinde eslesen TimberLog dugumu varsa uzak duvara atlamadan once onu sec
+                int localMatchId = DependencyDag.SelectBestReadyTarget(
+                    ToSys(aimOrigin),
+                    ToSys(aimDir),
+                    ToSys(hitPoint),
+                    heldTool,
+                    allowNonMatchingFallback: false,
+                    maxDistanceM: focusedMaxDistM,
+                    out bool localMatch);
+                if (localMatchId >= 0)
+                {
+                    bestNode = DependencyDag.GetNode(localMatchId);
+                    isToolMatch = localMatch;
+                    return true;
+                }
+            }
+
             int nodeId = DependencyDag.SelectBestReadyTarget(
                 ToSys(aimOrigin),
                 ToSys(aimDir),
@@ -1819,6 +1926,99 @@ namespace Stratocraft.Character
             if (nodeId < 0) return false;
             bestNode = DependencyDag.GetNode(nodeId);
             return true;
+        }
+
+        private static float DistanceRayToSegment(
+            Vector3 rayOrigin,
+            Vector3 rayUnitDir,
+            Vector3 segA,
+            Vector3 segB,
+            out Vector3 closestOnSeg)
+        {
+            Vector3 u = rayUnitDir;
+            Vector3 v = segB - segA;
+            Vector3 w = rayOrigin - segA;
+            const float a = 1f;
+            float b = Vector3.Dot(u, v);
+            float c = Vector3.Dot(v, v);
+            float d = Vector3.Dot(u, w);
+            float e = Vector3.Dot(v, w);
+            float denom = a * c - b * b;
+
+            if (c < 1e-6f)
+            {
+                closestOnSeg = segA;
+                float along = Mathf.Max(0f, Vector3.Dot(segA - rayOrigin, rayUnitDir));
+                return Vector3.Distance(segA, rayOrigin + rayUnitDir * along);
+            }
+
+            float sN;
+            float sD = denom;
+            float tN;
+            float tD = denom;
+
+            if (denom < 1e-5f)
+            {
+                sN = 0f;
+                sD = 1f;
+                tN = e;
+                tD = c;
+            }
+            else
+            {
+                sN = b * e - c * d;
+                tN = a * e - b * d;
+                if (sN < 0f)
+                {
+                    sN = 0f;
+                    tN = e;
+                    tD = c;
+                }
+            }
+
+            if (tN < 0f)
+            {
+                tN = 0f;
+                if (-d < 0f)
+                {
+                    sN = 0f;
+                }
+                else
+                {
+                    sN = -d;
+                    sD = a;
+                }
+            }
+            else if (tN > tD)
+            {
+                tN = tD;
+                if ((-d + b) < 0f)
+                {
+                    sN = 0f;
+                }
+                else
+                {
+                    sN = -d + b;
+                    sD = a;
+                }
+            }
+
+            float sc = Mathf.Abs(sN) < 1e-6f ? 0f : (sN / sD);
+            if (sc < 0f) sc = 0f;
+            float tc = Mathf.Abs(tN) < 1e-6f ? 0f : Mathf.Clamp01(tN / tD);
+
+            closestOnSeg = segA + v * tc;
+            Vector3 closestOnRay = rayOrigin + u * sc;
+            return Vector3.Distance(closestOnRay, closestOnSeg);
+        }
+
+        private static float DistancePointToSegment(Vector3 p, Vector3 segA, Vector3 segB)
+        {
+            Vector3 v = segB - segA;
+            float lenSq = v.sqrMagnitude;
+            if (lenSq < 1e-6f) return Vector3.Distance(p, segA);
+            float t = Mathf.Clamp01(Vector3.Dot(p - segA, v) / lenSq);
+            return Vector3.Distance(p, segA + v * t);
         }
 
         public bool TryGetReadyCarpentryHintForPost(
@@ -1910,10 +2110,10 @@ namespace Stratocraft.Character
                     if (n.Layer == DagLayer.L0_FoundationPit || n.State != DagNodeState.ReadyToBuild) continue;
                     if (kindHint.HasValue && !IsDagNodeKindCompatible(in n, kindHint.Value)) continue;
 
-                    float dist = MeasureWorldPieceMatchDist(in n, worldPos, out float maxTol);
-                    if (dist <= maxTol && dist < bestReadyScore)
+                    if (TryMeasureWorldPieceMatchScore(in n, worldPos, strictNonReady: false, out float score) &&
+                        score < bestReadyScore)
                     {
-                        bestReadyScore = dist;
+                        bestReadyScore = score;
                         bestReady = nodeId;
                     }
                 }
@@ -1931,11 +2131,10 @@ namespace Stratocraft.Character
                 if (isBuilt != wantBuiltState) continue;
                 if (kindHint.HasValue && !IsDagNodeKindCompatible(in n, kindHint.Value)) continue;
 
-                float dist = MeasureWorldPieceMatchDist(in n, worldPos, out float maxTol);
-                float strictTol = wantBuiltState ? maxTol : Mathf.Min(maxTol, 0.72f);
-                if (dist <= strictTol && dist < bestAnyScore)
+                if (TryMeasureWorldPieceMatchScore(in n, worldPos, strictNonReady: !wantBuiltState, out float score) &&
+                    score < bestAnyScore)
                 {
-                    bestAnyScore = dist;
+                    bestAnyScore = score;
                     bestAny = n.NodeId;
                 }
             }
@@ -1953,20 +2152,58 @@ namespace Stratocraft.Character
             _ => true
         };
 
-        private static float MeasureWorldPieceMatchDist(in BlueprintDagNode n, Vector3 worldPos, out float maxTol)
+        private static bool TryMeasureWorldPieceMatchScore(
+            in BlueprintDagNode n,
+            Vector3 worldPos,
+            bool strictNonReady,
+            out float score)
         {
             if (n.Layer == DagLayer.L1_Post || n.ElementKind == PlanElementKind.Post)
             {
-                maxTol = 0.85f;
+                float maxTol = strictNonReady ? 0.72f : 0.85f;
                 float dx = n.WorldPosition.X - worldPos.x;
                 float dz = n.WorldPosition.Z - worldPos.z;
-                return Mathf.Sqrt(dx * dx + dz * dz);
+                float xzDist = Mathf.Sqrt(dx * dx + dz * dz);
+                if (xzDist <= maxTol)
+                {
+                    score = xzDist;
+                    return true;
+                }
+                score = float.PositiveInfinity;
+                return false;
             }
-            maxTol = 0.92f;
+
+            if (n.Layer == DagLayer.L2a_WallLog || n.ElementKind == PlanElementKind.WallLog)
+            {
+                // Yatay duvar kutukleri: ayri XZ (<= 0.72m) ve Y (<= 0.55m) toleransi;
+                // 0.345m sira adimi icinde en yakin dusey sirayi net secer (egimli bayBaseY + oluklu 0.36m kutuk uyumlu).
+                const float maxXzTolM = 0.72f;
+                const float maxYTolM = 0.55f;
+                float dx = n.WorldPosition.X - worldPos.x;
+                float dz = n.WorldPosition.Z - worldPos.z;
+                float xzDist = Mathf.Sqrt(dx * dx + dz * dz);
+                float absDy = Mathf.Abs(n.WorldPosition.Y - worldPos.y);
+                if (xzDist <= maxXzTolM && absDy <= maxYTolM)
+                {
+                    score = xzDist + absDy * 1.5f;
+                    return true;
+                }
+                score = float.PositiveInfinity;
+                return false;
+            }
+
+            float maxTol3D = strictNonReady ? 0.72f : 0.92f;
             float rx = n.WorldPosition.X - worldPos.x;
             float ry = n.WorldPosition.Y - worldPos.y;
             float rz = n.WorldPosition.Z - worldPos.z;
-            return Mathf.Sqrt(rx * rx + ry * ry + rz * rz);
+            float dist3D = Mathf.Sqrt(rx * rx + ry * ry + rz * rz);
+            if (dist3D <= maxTol3D)
+            {
+                score = dist3D;
+                return true;
+            }
+            score = float.PositiveInfinity;
+            return false;
         }
 
         private void RefreshSummaryBuiltCountLightweight()
@@ -2064,13 +2301,13 @@ namespace Stratocraft.Character
                         DagLayer.L2b_FloorBeamOrPlate =>
                             $"HAZIR HEDEF: Kat Kirişi / Üst Yastık ({stepLengthM:F2}m) — [2] Balta ile zıvana açıp oturt!",
                         DagLayer.L3_FloorDeckOrStair =>
-                            $"HAZIR HEDEF: Döşeme Kalası ({stepLengthM:F2}m × 0.24m) — kalas alıp kirişlere çivile!",
+                            $"HAZIR HEDEF: Döşeme Kalası ({stepLengthM:F2}m × {CanonicalCarpentrySpec.PlankWidthM:F2}m) — kalas alıp kirişlere çivile!",
                         DagLayer.L4a_RidgeAndRafter =>
                             $"HAZIR HEDEF: Mahya / Mertek ({stepLengthM:F2}m) — kütüğü çatı eksenine oturt!",
                         DagLayer.L4b_RoofPlank =>
-                            $"HAZIR HEDEF: Çatı Tahtası ({stepLengthM:F2}m × 0.24m) — iki mertek arasına çivile!",
+                            $"HAZIR HEDEF: Çatı Tahtası ({stepLengthM:F2}m × {CanonicalCarpentrySpec.PlankWidthM:F2}m) — iki mertek arasına çivile!",
                         DagLayer.L4c_RidgeCap =>
-                            $"HAZIR HEDEF: Mahya Kapağı ({stepLengthM:F2}m × 0.32m) — tepe birleşimini kapat!",
+                            $"HAZIR HEDEF: Mahya Kapağı ({stepLengthM:F2}m × {CanonicalCarpentrySpec.RidgeCapWidthM:F2}m) — tepe birleşimini kapat!",
                         _ => "Parlayan hazır hedefi inşa et!"
                     };
                     return true;
@@ -3716,12 +3953,37 @@ namespace Stratocraft.Character
                     if ((uint)bpIdx >= (uint)_nodes.Count) continue;
                     PlacedBlueprintNode nd = _nodes[bpIdx];
 
+                    bool dagWasBuilt = dn.State == DagNodeState.Built;
+                    float matchTolM = 0.72f;
+                    if (nd.Spec.Kind == BlueprintPieceKind.WallLog)
+                    {
+                        // HasStaticPieceMatchingBlueprint yuzey mesafesi olcer (r=0.18m).
+                        // Insa edilmis veya ilk sira duvar kutugunde 0.55m Y farkina kadar kararli tut (~0.37..0.41m yuzey toleransi);
+                        // henuz insa edilmemis ust siralarda 0.15m yuzey toleransi (0.18+0.15=0.33m < 0.345m pitch) ile alt siradan sahte tasmayi onle.
+                        bool isAlreadyBuilt = nd.Spec.IsBuilt || dagWasBuilt;
+                        bool allowWideGroundSync = isAlreadyBuilt;
+                        if (!allowWideGroundSync && dn.CourseIndex == 0)
+                        {
+                            bool hasBuiltUpper = false;
+                            ReadOnlySpan<int> deps = DependencyDag.GetDependents(dn.NodeId);
+                            for (int k = 0; k < deps.Length; k++)
+                            {
+                                if (DependencyDag.GetNode(deps[k]).State == DagNodeState.Built)
+                                {
+                                    hasBuiltUpper = true;
+                                    break;
+                                }
+                            }
+                            allowWideGroundSync = !hasBuiltUpper;
+                        }
+                        matchTolM = allowWideGroundSync ? 0.37f : 0.15f;
+                    }
+
                     bool matched = bridge.HasStaticPieceMatchingBlueprint(
                         ToUnity(nd.Spec.Position),
                         nd.Spec.Kind,
-                        toleranceM: 0.72f);
+                        toleranceM: matchTolM);
 
-                    bool dagWasBuilt = dn.State == DagNodeState.Built;
                     if (matched != nd.Spec.IsBuilt || matched != dagWasBuilt)
                     {
                         long t0 = Stopwatch.GetTimestamp();
@@ -4376,6 +4638,7 @@ namespace Stratocraft.Character
         private void EmitIsometricModularHologram(bool isOverhead)
         {
             bool cutawayActive = IsUpperStoryCutawayActive;
+            float cutawayCeilY = ModularPlanGraph.BaseGroundY + (_activeStoryIndex + 1) * ModularPlanGraph.StoryHeightM;
             bool hasHighlightBay = false;
             ModularWallBay highlightBay = default;
             int targetBayId = _isWallResizeDragging
@@ -4410,6 +4673,33 @@ namespace Stratocraft.Character
                             EmitBoxOutlineLines(pos, rot, he, new Color32(130, 205, 235, 18));
                         }
                         continue;
+                    }
+
+                    // Kesit modunda zemin katta baslayip ust katlara uzanan surekli direkleri cutawayCeilY kotundan kirp;
+                    // ustte kalan direk bolumu silik siluet olarak solsun (1. kat kesitinde gokyuzune uzayan direk kalmaz!).
+                    if (cutawayActive && vol.Kind == PlanElementKind.Post)
+                    {
+                        float postBotY = pos.y - he.y;
+                        float postTopY = pos.y + he.y;
+                        if (postTopY > cutawayCeilY + 0.01f)
+                        {
+                            float upperBotY = Mathf.Max(postBotY, cutawayCeilY);
+                            float upperH = postTopY - upperBotY;
+                            if (upperH > 0.04f)
+                            {
+                                Vector3 upperPos = new Vector3(pos.x, upperBotY + upperH * 0.5f, pos.z);
+                                Vector3 upperHe = new Vector3(he.x, upperH * 0.5f, he.z);
+                                EmitOctCylinderOutlineLines(upperPos, rot, upperHe, new Color32(130, 205, 235, 20));
+                            }
+
+                            float lowerH = cutawayCeilY - postBotY;
+                            if (lowerH <= 0.04f)
+                            {
+                                continue;
+                            }
+                            pos.y = postBotY + lowerH * 0.5f;
+                            he.y = lowerH * 0.5f;
+                        }
                     }
 
                     bool isHighlightedWall =
@@ -4471,6 +4761,7 @@ namespace Stratocraft.Character
             for (int m = 0; m < _openingMarkers.Count; m++)
             {
                 var om = _openingMarkers[m];
+                if (cutawayActive && om.BayBase.y >= cutawayCeilY - 0.05f) continue;
                 Color32 col = om.IsWindow ? new Color32(45, 232, 255, 235) : new Color32(255, 206, 48, 240);
                 EmitOpeningFrameLines(om.BayBase, om.BayRot, om.BaySpan, om.IsWindow, col);
             }

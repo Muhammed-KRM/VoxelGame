@@ -102,6 +102,7 @@ namespace Stratocraft.Character
 
         private Stage1RigidTimberBridge? _cachedBridgeForUi;
         private Dictionary<(int cx, int cz), uint[]>? _cachedChunksForUi;
+        private Stage1MatterCrystalAndMiningController? _cachedMiningCtrlForUi;
 
         // 0-GC UI Rect & PlayTest Koordinat Kaydi
         private readonly Rect[] _activePlannerUiRects = new Rect[10];
@@ -147,7 +148,10 @@ namespace Stratocraft.Character
         private static readonly GUIContent ContentFpsReturn = new("[F5] Kuşbakışı");
         private static readonly GUIContent ContentClear = new("Temizle");
         private static readonly GUIContent ContentConfirm = new("İnşaya Başla [N]");
-        private static readonly GUIContent ContentStoryLbl = new("Kat:");
+        private static readonly GUIContent ContentStoryCountLbl = new("Kat Sayısı:");
+        private static readonly GUIContent ContentStoryShrink = new("-");
+        private static readonly GUIContent ContentStoryGrow = new("+");
+        private static readonly GUIContent ContentViewStoryLbl = new("Görünüm:");
         private static readonly GUIContent ContentCutawayAuto = new("Kesit: Oto");
         private static readonly GUIContent ContentCutawayFull = new("Kesit: Tam");
         private static readonly GUIContent ContentRotate = new("Döndür [R]");
@@ -748,6 +752,7 @@ namespace Stratocraft.Character
         {
             _cachedBridgeForUi = rigidTimberBridge;
             _cachedChunksForUi = worldChunks;
+            _cachedMiningCtrlForUi = miningCtrl;
             EnsureSubscribedToBridge(rigidTimberBridge);
 
             // 1) ESC 3-Asamali Kademeli Iptal (AK-12: ConsumeKeyDown -> ayni karede Pause menusu ASLA acilmaz!)
@@ -1295,7 +1300,10 @@ namespace Stratocraft.Character
             Stage1MatterCrystalAndMiningController? miningCtrl,
             bool allowExtrude)
         {
-            int clamped = Math.Clamp(targetStoryIndex, 0, ModularBuildingPlanGraph.MaxStories - 1);
+            int maxStoryIdx = allowExtrude
+                ? (ModularBuildingPlanGraph.MaxStories - 1)
+                : Math.Max(0, ModularPlanGraph.StoryCount - 1);
+            int clamped = Math.Clamp(targetStoryIndex, 0, maxStoryIdx);
             CancelActiveModularDrags();
 
             bool extruded = false;
@@ -1313,7 +1321,7 @@ namespace Stratocraft.Character
                 }
             }
 
-            _activeStoryIndex = clamped;
+            _activeStoryIndex = Math.Clamp(clamped, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
             if (extruded)
             {
                 _lastPresetLogName = "Custom";
@@ -1329,9 +1337,61 @@ namespace Stratocraft.Character
             Debug.Log($"[PLANNER-CONTRACT][UI] ActiveStory story={_activeStoryIndex + 1} storyCount={ModularPlanGraph.StoryCount} cutaway={IsUpperStoryCutawayActive}");
             if (miningCtrl != null)
             {
-                miningCtrl.LastFeedbackText = IsUpperStoryCutawayActive
-                    ? $"Kat {_activeStoryIndex + 1}/{ModularPlanGraph.StoryCount} — Üst katlar kesit modunda (engelsiz iç planlama)."
-                    : $"Kat {_activeStoryIndex + 1}/{Math.Max(1, ModularPlanGraph.StoryCount)} aktif.";
+                if (extruded)
+                {
+                    miningCtrl.LastFeedbackText = $"Kat sayısı {ModularPlanGraph.StoryCount}'e çıkarıldı (Kat {_activeStoryIndex + 1}/{ModularPlanGraph.StoryCount} aktif).";
+                }
+                else
+                {
+                    miningCtrl.LastFeedbackText = IsUpperStoryCutawayActive
+                        ? $"Kat {_activeStoryIndex + 1}/{ModularPlanGraph.StoryCount} — Üst katlar kesit modunda (engelsiz iç planlama)."
+                        : $"Kat {_activeStoryIndex + 1}/{Math.Max(1, ModularPlanGraph.StoryCount)} aktif.";
+                }
+            }
+        }
+
+        private void TryShrinkStoryCountFromUi(
+            Stage1RigidTimberBridge? bridge,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Stage1MatterCrystalAndMiningController? miningCtrl)
+        {
+            bool hasPlan = ModularPlanGraph.OccupiedCells.Count > 0 || ModularPlanGraph.WallBays.Count > 0;
+            if (!hasPlan)
+            {
+                if (miningCtrl != null) miningCtrl.LastFeedbackText = "Önce 1. katta bir oda çizin.";
+                return;
+            }
+            if (ModularPlanGraph.StoryCount <= 1)
+            {
+                if (miningCtrl != null) miningCtrl.LastFeedbackText = "Bina zaten 1 katlı.";
+                return;
+            }
+
+            CancelActiveModularDrags();
+            LockBuiltRegionsInModularGraphZeroGc();
+
+            int desiredStories = Math.Max(1, ModularPlanGraph.StoryCount - 1);
+            var probe = new TerrainProbeAdapter(worldChunks, ModularPlanGraph.BaseGroundY);
+            if (ModularPlanGraph.TryShrinkStoryCount(desiredStories, in probe))
+            {
+                _activeStoryIndex = Mathf.Clamp(_activeStoryIndex, 0, Math.Max(0, ModularPlanGraph.StoryCount - 1));
+                _lastPresetLogName = "Custom";
+                ApplyModularPlanToWorldNodes(bridge, worldChunks);
+                if (miningCtrl != null)
+                {
+                    miningCtrl.LastFeedbackText = ModularPlanGraph.StoryCount > desiredStories
+                        ? $"İnşa edilmiş katlar kilitli — kat sayısı {ModularPlanGraph.StoryCount}'e düşürüldü."
+                        : $"Kat sayısı {ModularPlanGraph.StoryCount}'e düşürüldü.";
+                }
+                Debug.Log($"[PLANNER-CONTRACT][UI] ShrinkStories stories={ModularPlanGraph.StoryCount}");
+            }
+            else
+            {
+                if (miningCtrl != null)
+                {
+                    miningCtrl.LastFeedbackText = "Üst katta inşa edilmiş kilitli parçalar var — önce gerçek ahşap parçaları sök.";
+                }
+                Debug.Log($"[PLANNER-CONTRACT][UI] ShrinkStories stories={ModularPlanGraph.StoryCount} blocked=BuiltLocked");
             }
         }
 
@@ -1884,9 +1944,9 @@ namespace Stratocraft.Character
             float nextRowY = row1Y + row1H + 4f;
 
             // =========================================================================
-            // SATIR 2A: Kat 1..4 (V Rising Kesit) + Kesit Modu + Cati Secici + Dondur [R]
+            // SATIR 2A: Kat Sayisi (- / +) + Gorunum (Kat 1..4 Kesit) + Kesit Modu + Cati Secici + Dondur [R]
             // =========================================================================
-            const float row2W = 548f;
+            const float row2W = 696f;
             const float row2H = 32f;
             float row2X = Mathf.Max(6f, (Screen.width - row2W) * 0.5f);
             Rect row2Rect = new Rect(row2X, nextRowY, row2W, row2H);
@@ -1898,12 +1958,63 @@ namespace Stratocraft.Character
 
             float ux = row2X + 8f;
             float uy = nextRowY + 4f;
+            Color disabledCol = new Color(0.32f, 0.36f, 0.40f, 0.72f);
+            int curStories = Math.Clamp(ModularPlanGraph.StoryCount, 1, ModularBuildingPlanGraph.MaxStories);
 
-            GUI.Label(new Rect(ux, uy, 30f, 24f), ContentStoryLbl, _stripLabelStyle!);
+            // Kat Sayisi: [-] {StoryCount} [+]
+            GUI.Label(new Rect(ux, uy, 74f, 24f), ContentStoryCountLbl, _stripLabelStyle!);
+            ux += 76f;
+
+            Rect shrinkRect = new Rect(ux, uy, 26f, 24f);
+            if (shouldLogUiRects) AppendButtonCenterForLog("storyShrinkBtn", shrinkRect);
+            bool canShrink = hasPlan && curStories > 1;
+            GUI.backgroundColor = canShrink ? new Color(0.95f, 0.56f, 0.30f) : disabledCol;
+            if (StratocraftDualInput.DualGuiButton(shrinkRect, ContentStoryShrink, _btnNormalStyle!))
+            {
+                ConsumedClickThisFrame = true;
+                TryShrinkStoryCountFromUi(_cachedBridgeForUi, _cachedChunksForUi, _cachedMiningCtrlForUi);
+            }
+            ux += 28f;
+
+            GUI.backgroundColor = Color.white;
+            GUI.Label(new Rect(ux, uy, 22f, 24f), StoryBtnContents[curStories - 1], _summaryLabelStyle!);
+            ux += 24f;
+
+            Rect growRect = new Rect(ux, uy, 26f, 24f);
+            if (shouldLogUiRects) AppendButtonCenterForLog("storyGrowBtn", growRect);
+            bool canGrow = hasPlan && curStories < ModularBuildingPlanGraph.MaxStories;
+            GUI.backgroundColor = canGrow ? activeCol : disabledCol;
+            if (StratocraftDualInput.DualGuiButton(growRect, ContentStoryGrow, _btnNormalStyle!))
+            {
+                ConsumedClickThisFrame = true;
+                if (!hasPlan)
+                {
+                    if (_cachedMiningCtrlForUi != null)
+                    {
+                        _cachedMiningCtrlForUi.LastFeedbackText = "Kat eklemek için önce 1. katta bir oda çizin.";
+                    }
+                }
+                else if (curStories >= ModularBuildingPlanGraph.MaxStories)
+                {
+                    if (_cachedMiningCtrlForUi != null)
+                    {
+                        _cachedMiningCtrlForUi.LastFeedbackText = "En fazla 4 kat eklenebilir.";
+                    }
+                }
+                else
+                {
+                    SelectOrExtrudeStory(curStories, _cachedBridgeForUi, _cachedChunksForUi, _cachedMiningCtrlForUi, allowExtrude: true);
+                }
+            }
             ux += 34f;
+
+            // Gorunum: [1] [2] [3] [4] (yalnizca kesit kat secimi — ASLA gizli kat eklemez!)
+            GUI.backgroundColor = Color.white;
+            GUI.Label(new Rect(ux, uy, 66f, 24f), ContentViewStoryLbl, _stripLabelStyle!);
+            ux += 68f;
             for (int st = 1; st <= 4; st++)
             {
-                Rect sr = new Rect(ux, uy, 28f, 24f);
+                Rect sr = new Rect(ux, uy, 26f, 24f);
                 if (shouldLogUiRects)
                 {
                     _rectLogSb.Append(" story").Append(st).Append("=(")
@@ -1911,21 +2022,29 @@ namespace Stratocraft.Character
                         .Append(Mathf.RoundToInt(Screen.height - sr.center.y)).Append(')');
                 }
                 bool isCurrent = _activeStoryIndex == st - 1;
-                bool exists = st <= ModularPlanGraph.StoryCount && hasPlan;
+                bool exists = st <= curStories;
                 GUI.backgroundColor = isCurrent
                     ? activeCol
-                    : (exists ? new Color(0.56f, 0.78f, 0.90f) : idleCol);
+                    : (exists ? new Color(0.56f, 0.78f, 0.90f) : disabledCol);
                 if (StratocraftDualInput.DualGuiButton(sr, StoryBtnContents[st - 1], _btnNormalStyle!))
                 {
                     ConsumedClickThisFrame = true;
-                    SelectOrExtrudeStory(st - 1, _cachedBridgeForUi, _cachedChunksForUi, null, allowExtrude: true);
+                    if (exists)
+                    {
+                        SelectOrExtrudeStory(st - 1, _cachedBridgeForUi, _cachedChunksForUi, _cachedMiningCtrlForUi, allowExtrude: false);
+                    }
+                    else if (_cachedMiningCtrlForUi != null)
+                    {
+                        _cachedMiningCtrlForUi.LastFeedbackText =
+                            $"Bu bina şu an {curStories} katlı — yeni kat eklemek için Kat Sayısı [+] butonunu kullan.";
+                    }
                 }
-                ux += 31f;
+                ux += 29f;
             }
-            ux += 8f;
+            ux += 6f;
 
             // Kesit: Oto (V Rising) / Tam
-            Rect cutRect = new Rect(ux, uy, 92f, 24f);
+            Rect cutRect = new Rect(ux, uy, 88f, 24f);
             if (shouldLogUiRects) AppendButtonCenterForLog("cutawayBtn", cutRect);
             GUI.backgroundColor = _autoStoryCutaway ? new Color(0.28f, 0.78f, 0.98f) : idleCol;
             if (StratocraftDualInput.DualGuiButton(cutRect, _autoStoryCutaway ? ContentCutawayAuto : ContentCutawayFull, _btnNormalStyle!))
@@ -1936,7 +2055,7 @@ namespace Stratocraft.Character
                 _uiRectsDirty = true;
                 Debug.Log($"[PLANNER-CONTRACT][UI] CutawayMode auto={_autoStoryCutaway} active={IsUpperStoryCutawayActive}");
             }
-            ux += 98f;
+            ux += 94f;
 
             // Cati Secici (Besik / Kirma / Tek Egim / Teras)
             if (_lastRoofBtnStyle != (int)ModularPlanGraph.RoofStyle)
@@ -1946,7 +2065,7 @@ namespace Stratocraft.Character
                 _uiSb.Append("Çatı: ").Append(GetRoofStyleTurkishName(ModularPlanGraph.RoofStyle));
                 _roofStyleBtnContent.text = _uiSb.ToString();
             }
-            Rect roofStyleRect = new Rect(ux, uy, 146f, 24f);
+            Rect roofStyleRect = new Rect(ux, uy, 142f, 24f);
             if (shouldLogUiRects) AppendButtonCenterForLog("roofStyleRect", roofStyleRect);
             GUI.backgroundColor = new Color(0.84f, 0.88f, 0.94f);
             if (StratocraftDualInput.DualGuiButton(roofStyleRect, _roofStyleBtnContent, _btnNormalStyle!))
@@ -1963,10 +2082,10 @@ namespace Stratocraft.Character
                 _uiRectsDirty = true;
                 Debug.Log($"[PLANNER-CONTRACT][UI] RoofStyle roof={_selectedRoofStyle}");
             }
-            ux += 152f;
+            ux += 148f;
 
             // Dondur [R]
-            Rect rotateRect = new Rect(ux, uy, 90f, 24f);
+            Rect rotateRect = new Rect(ux, uy, 86f, 24f);
             if (shouldLogUiRects) AppendButtonCenterForLog("rotateBtn", rotateRect);
             GUI.backgroundColor = idleCol;
             if (StratocraftDualInput.DualGuiButton(rotateRect, ContentRotate, _btnNormalStyle!))
@@ -2244,11 +2363,22 @@ namespace Stratocraft.Character
             if (_crosshairTargetDagNodeId < 0 || DependencyDag.NodeCount == 0) return;
             if (!DependencyDag.TryGetNode(_crosshairTargetDagNodeId, out BlueprintDagNode node)) return;
 
+            float targetLenM = node.TargetLengthM;
+            if (targetLenM <= 0.01f && (uint)node.BlueprintNodeIndex < (uint)_nodes.Count)
+            {
+                float rawLen = _nodes[node.BlueprintNodeIndex].Spec.LengthM;
+                targetLenM = node.Layer == DagLayer.L2a_WallLog
+                    ? Mathf.Max(0.45f, rawLen - CanonicalCarpentrySpec.PostDiameterM + 0.14f)
+                    : rawLen;
+            }
+            int lenCm = Mathf.RoundToInt(targetLenM * 100f);
+
             int labelHash = (node.NodeId << 10) ^
                             ((int)node.Layer << 5) ^
                             ((int)node.State << 2) ^
                             (_crosshairTargetIsToolMatch ? 2 : 0) ^
-                            (_hasObservedHeldTool ? ((int)_lastObservedHeldTool << 18) : 0);
+                            (_hasObservedHeldTool ? ((int)_lastObservedHeldTool << 18) : 0) ^
+                            (lenCm * 131);
 
             if (labelHash != _lastCrosshairLabelHash)
             {
@@ -2266,14 +2396,14 @@ namespace Stratocraft.Character
                 else
                 {
                     _uiSb.Append(GetDagLayerTurkishLabel(node.Layer))
-                        .Append(" (").Append(node.TargetLengthM.ToString("F2")).Append("m)");
+                        .Append(" (").Append(targetLenM.ToString("F2")).Append("m)");
                     if (node.Layer == DagLayer.L3_FloorDeckOrStair || node.Layer == DagLayer.L4b_RoofPlank)
                     {
-                        _uiSb.Append(" × 0.24m [Kalas]");
+                        _uiSb.Append(" × ").Append(CanonicalCarpentrySpec.PlankWidthM.ToString("F2")).Append("m [Kalas]");
                     }
                     else if (node.Layer == DagLayer.L4c_RidgeCap)
                     {
-                        _uiSb.Append(" × 0.32m [Kalas]");
+                        _uiSb.Append(" × ").Append(CanonicalCarpentrySpec.RidgeCapWidthM.ToString("F2")).Append("m [Kalas]");
                     }
                     else
                     {
