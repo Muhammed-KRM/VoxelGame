@@ -139,7 +139,8 @@ namespace Stratocraft.Character
         ToolConcreteVibrator = 114,
         ToolTorqueWrench = 115,
         WroughtIronNail = 116,
-        BentIronNail = 117
+        BentIronNail = 117,
+        SimpleWoodenLadder = 118
     }
 
     /// <summary>
@@ -234,6 +235,7 @@ namespace Stratocraft.Character
             lut[(byte)InventoryItemKind.RopeAndPulley] = PhysicalItemArchetype.WoodenWheel;
             lut[(byte)InventoryItemKind.ModularScaffoldingKit] = PhysicalItemArchetype.ArchitecturalBlock;
             lut[(byte)InventoryItemKind.PulleyCraneKit] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.SimpleWoodenLadder] = PhysicalItemArchetype.CarpentryKitCrate;
             lut[(byte)InventoryItemKind.DoorKit] = PhysicalItemArchetype.CarpentryKitCrate;
             lut[(byte)InventoryItemKind.WindowKit] = PhysicalItemArchetype.CarpentryKitCrate;
             lut[(byte)InventoryItemKind.StairKit] = PhysicalItemArchetype.CarpentryKitCrate;
@@ -299,6 +301,8 @@ namespace Stratocraft.Character
             if (kind == InventoryItemKind.ToolAxe && subId == 1) return PhysicalItemArchetype.ToolPrimitiveAxe;
             if (kind == InventoryItemKind.ToolPickaxe && subId == 1) return PhysicalItemArchetype.ToolPrimitivePickaxe;
             if (kind == InventoryItemKind.WeaponSword && subId == 1) return PhysicalItemArchetype.ToolPrimitiveKnife;
+            if (kind == InventoryItemKind.InteriorFurnitureKit && subId >= 20 && subId <= 25)
+                return (PhysicalItemArchetype)((byte)PhysicalItemArchetype.WeatherBarometer + (subId - 20));
 
             byte idx = (byte)kind;
             return idx < s_KindToArchetypeLut.Length ? s_KindToArchetypeLut[idx] : PhysicalItemArchetype.None;
@@ -371,6 +375,7 @@ namespace Stratocraft.Character
                    Kind == InventoryItemKind.RopeAndPulley ||
                    Kind == InventoryItemKind.ModularScaffoldingKit ||
                    Kind == InventoryItemKind.PulleyCraneKit ||
+                   Kind == InventoryItemKind.SimpleWoodenLadder ||
                    Kind == InventoryItemKind.DoorKit ||
                    Kind == InventoryItemKind.WindowKit ||
                    Kind == InventoryItemKind.StairKit ||
@@ -590,6 +595,7 @@ namespace Stratocraft.Character
                 return 8;
             if (kind == InventoryItemKind.MedicalBandage) return 12;
             if (kind == InventoryItemKind.PlaceableCampfire || kind == InventoryItemKind.ScrollMartialStance) return 4;
+            if (kind == InventoryItemKind.SimpleWoodenLadder) return 4;
             if (kind == InventoryItemKind.PlaceableStoneKiln) return 2;
 
             PhysicalItemArchetype arch = VisualInventorySlot.MapToPhysicalArchetype(kind, subId);
@@ -1984,6 +1990,21 @@ namespace Stratocraft.Character
                 ClothCenterCraftOutput.FrameHandSaw => new VisualInventorySlot { Kind = InventoryItemKind.ToolHandSaw, SubId = 0, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.WoodenDowelPegs => new VisualInventorySlot { Kind = InventoryItemKind.WoodenDowelPeg, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.WroughtIronNails => new VisualInventorySlot { Kind = InventoryItemKind.WroughtIronNail, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.SimpleWoodenLadder => new VisualInventorySlot { Kind = InventoryItemKind.SimpleWoodenLadder, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.ModularScaffoldingKit => new VisualInventorySlot { Kind = InventoryItemKind.ModularScaffoldingKit, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.PulleyCraneKit => new VisualInventorySlot { Kind = InventoryItemKind.PulleyCraneKit, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WindmillSailPanel => new VisualInventorySlot { Kind = InventoryItemKind.WindmillSailPanel, SubId = MaterialIdCatalog.TacticalCloth, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WeatherBarometer => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 20, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WeatherThermometer => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 21, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WeatherHygrometer => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 22, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WeatherWindVaneAnemometer => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 23, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WeatherRainGauge => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 24, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.MetalLightningRod => new VisualInventorySlot { Kind = InventoryItemKind.InteriorFurnitureKit, SubId = 25, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WovenClothTunic => new VisualInventorySlot { Kind = InventoryItemKind.WovenClothTunic, SubId = MaterialIdCatalog.TacticalCloth, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.OiledLeatherWindbreaker => new VisualInventorySlot { Kind = InventoryItemKind.OiledLeatherWindbreaker, SubId = MaterialIdCatalog.LeatherPadding, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.HeavyFurWinterParka => new VisualInventorySlot { Kind = InventoryItemKind.HeavyFurWinterParka, SubId = MaterialIdCatalog.CreatureFurAsh, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.FurLinedWinterBoots => new VisualInventorySlot { Kind = InventoryItemKind.FurLinedWinterBoots, SubId = MaterialIdCatalog.CreatureFurAsh, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.ToolMicroChisel => new VisualInventorySlot { Kind = InventoryItemKind.ToolMicroChisel, SubId = 0, Count = 1, Durability01 = 1f },
                 _ => default
             };
             if (!slot.IsEmpty)
@@ -2125,6 +2146,21 @@ namespace Stratocraft.Character
             ReturnAssemblyInputsToInventory(miningCtrl, fallbackDropPos, sharedVoxelMat);
         }
 
+        private static bool TryMapCenterOutputToWeatherInstrument(ClothCenterCraftOutput output, out PrimitiveCraftOutputId weatherId)
+        {
+            weatherId = output switch
+            {
+                ClothCenterCraftOutput.WeatherBarometer => PrimitiveCraftOutputId.WeatherBarometer,
+                ClothCenterCraftOutput.WeatherThermometer => PrimitiveCraftOutputId.WeatherThermometer,
+                ClothCenterCraftOutput.WeatherHygrometer => PrimitiveCraftOutputId.WeatherHygrometer,
+                ClothCenterCraftOutput.WeatherWindVaneAnemometer => PrimitiveCraftOutputId.WeatherWindVaneAnemometer,
+                ClothCenterCraftOutput.WeatherRainGauge => PrimitiveCraftOutputId.WeatherRainGauge,
+                ClothCenterCraftOutput.MetalLightningRod => PrimitiveCraftOutputId.MetalLightningRod,
+                _ => PrimitiveCraftOutputId.None
+            };
+            return weatherId != PrimitiveCraftOutputId.None;
+        }
+
         public bool TryCommitCenterCraft(
             Stage1MatterCrystalAndMiningController miningCtrl,
             out VisualInventorySlot craftedSlot)
@@ -2137,6 +2173,22 @@ namespace Stratocraft.Character
             }
 
             VisualInventorySlot result = CenterCraftPreviewSlot;
+            if (TryMapCenterOutputToWeatherInstrument(ActiveCenterCraftEval.Output, out PrimitiveCraftOutputId weatherId) &&
+                OnCreativeWeatherInstrumentRequested != null)
+            {
+                for (int c = 0; c < ActiveCenterCraftEval.ConsumeSlotCount; c++)
+                {
+                    if (ActiveCenterCraftEval.TryGetConsumeSlot(c, out PhysicalItemArchetype arch, out int cnt))
+                        ConsumeCenterArchetypeCount(arch, cnt);
+                }
+
+                RefreshCenterCraftEvaluation();
+                PushUiCountsToCrystalStorage(miningCtrl);
+                OnCreativeWeatherInstrumentRequested.Invoke(weatherId);
+                craftedSlot = result;
+                return true;
+            }
+
             if (!TryMergeOrPlaceIntoArray(in result, HotbarSlots) && !TryMergeOrPlaceIntoArray(in result, BackpackSlots))
             {
                 miningCtrl.LastFeedbackText = "⚠️ ÇANTA DOLU: Üretilen eşya için kemerde veya çantada boş yer açın!";
@@ -3357,6 +3409,7 @@ namespace Stratocraft.Character
             InventoryItemKind.RopeAndPulley => "Makara",
             InventoryItemKind.ModularScaffoldingKit => "İskele",
             InventoryItemKind.PulleyCraneKit => "Vinç",
+            InventoryItemKind.SimpleWoodenLadder => "Merdiven",
             InventoryItemKind.DoorKit => slot.SubId == 3 ? "ÖrgüKp" : (slot.SubId == 2 ? "KaleKp" : (slot.SubId == 1 ? "SrgKapı" : "EvKapı")),
             InventoryItemKind.WindowKit => slot.SubId == 2 ? "DalKep" : (slot.SubId == 1 ? "CamPnc" : "KepPnc"),
             InventoryItemKind.StairKit => slot.SubId == 2 ? "SrmMrd" : (slot.SubId == 1 ? "L-Mrdvn" : "DüzMrd"),
@@ -3379,6 +3432,12 @@ namespace Stratocraft.Character
                 14 => "Kandil",
                 15 => "Korkulk",
                 16 => "Hızar",
+                20 => "Baromtr",
+                21 => "Termom",
+                22 => "Higrom",
+                23 => "RüzgârG",
+                24 => "YağmurÖ",
+                25 => "Paratnr",
                 _ => "Mobilya"
             },
             InventoryItemKind.ToolShovel => slot.SubId == 1 ? "TaşKrk" : "Kürek",
@@ -3968,6 +4027,7 @@ namespace Stratocraft.Character
             InventoryItemKind.OiledLeatherWindbreaker => "Deri Rüzgârlık",
             InventoryItemKind.HeavyFurWinterParka => "Kürk Parka",
             InventoryItemKind.FurLinedWinterBoots => "Kürk Çizme",
+            InventoryItemKind.SimpleWoodenLadder => "Ahşap Merdiven",
             _ => GetShortSlotBadgeLabel(in slot)
         };
 
@@ -3998,6 +4058,7 @@ namespace Stratocraft.Character
             InventoryItemKind.PotionHealth or InventoryItemKind.PotionStamina or InventoryItemKind.MedicalBandage => "[LMB] Kullan",
             InventoryItemKind.FoodRawMeat => "[RMB] Kamp Ateşinde Pişir",
             InventoryItemKind.FoodCookedMeat or InventoryItemKind.FoodWildBerries or InventoryItemKind.FoodCleanWater => "[LMB] Tüket",
+            InventoryItemKind.SimpleWoodenLadder => "[T / RMB] Duvara Daya & Tırman",
             _ => "[RMB] Kullan / Koy"
         };
 
@@ -4170,6 +4231,7 @@ namespace Stratocraft.Character
             InventoryItemKind.RopeAndPulley => "Halat & Ahşap Makara Çarkı (Palanga / Vinç Mekanizması)",
             InventoryItemKind.ModularScaffoldingKit => "Yürünebilir Ahşap İskele Modülü (2×2×2m + İç Merdiven + Korkuluk)",
             InventoryItemKind.PulleyCraneKit => "Makaralı Şantiye Vinci / Palanga (14.0 m Yığın Besleme)",
+            InventoryItemKind.SimpleWoodenLadder => "Ahşap El Merdiveni (3.4m — 0 Demir Tırmanma Merdiveni)",
             InventoryItemKind.DoorKit => slot.SubId switch
             {
                 1 => "Sürgülü Ahır / Atölye Kapısı Kiti (0 Süpürme Alanı)",
@@ -4208,6 +4270,12 @@ namespace Stratocraft.Character
                 14 => "Dumansız Yağ Kandili Kiti (Kapalı Odada Dumansız İç Aydınlatma)",
                 15 => "Merdiven Korkuluğu Kiti (2. Kat Merdiven Boşluğu Güvenlik Tırabzanı)",
                 16 => "Yel Değirmenli Mekanik Hızar Kiti (Mil Hızı >= 1.2 rad/sn -> Tek Hamlede 6× Kalas!)",
+                20 => "Pirinç Aneroid Barometre (Zambretti A-Z Hava Tahmini)",
+                21 => "Cam Kapiler Termometre (°C Min/Maks)",
+                22 => "Higrometre / Psikrometre (%RH & Bulut Tabanı LCL)",
+                23 => "Rüzgâr Gülü + Kepçeli Anemometre (Beaufort 0-12)",
+                24 => "Ölçekli Yağmur Ölçer / Plüviyometre (mm)",
+                25 => "Topraklamalı Metal Paratoner Direği (24m Yıldırım Kalkanı)",
                 _ => "İç Mekân Mobilya Kiti (Masa, Bank, Sandık, Raf & Meşale Askısı)"
             },
             InventoryItemKind.ToolShovel => slot.SubId == 1
@@ -4341,8 +4409,9 @@ namespace Stratocraft.Character
             InventoryItemKind.ToolMasonChisel => "Taşçı Tezgâhında 2 Darbede Kesme Taş, Mermer & Kemer Taşı Yont",
             InventoryItemKind.ToolAdze => "Ham Kütük Kabuğu Soy, Kırlangıç Kertik Aç & Ahşap Zona Yar",
             InventoryItemKind.RopeAndPulley => "Ahşap İskele Tepesine Palanga veya Döner Şantiye Vinci Kur",
-            InventoryItemKind.ModularScaffoldingKit => "[T] Dış Cepheye Kur (Platform + İç Merdiven + 0.95m Korkuluk | [Shift+E] %100 İade)",
+            InventoryItemKind.ModularScaffoldingKit => "[T] Dış Cepheye Kur (Platform + İç Merdiven + 0.95m Korkuluk | [K] Sök (%100 İade))",
             InventoryItemKind.PulleyCraneKit => "[T] Şantiye Vinci Kur (14.0 m Otomatik Yığın Besleme & 250 kg Taş/Mermer Kaldırma)",
+            InventoryItemKind.SimpleWoodenLadder => "[T] veya [Sağ Tık] Duvara/Kirişe Daya (3.4m Dik Tırmanış | [K] Sök)",
             InventoryItemKind.DoorKit => "[T] Kapı Kasasına Tak | [E] Aç/Kapa | [Shift+E] İç Sürgüyü Kilitle",
             InventoryItemKind.WindowKit => "[T] Pencere Kasasına Tak | [E] Kepenk/Kanat Aç-Kapa (Kapsülü Tutar, Açıkken Ok Geçirir)",
             InventoryItemKind.StairKit => "[T] Katlar Arası Merdiven Kur (Üst Döşemede >= 1.95m StairwellTrimmerOpening Açın)",
@@ -4860,6 +4929,7 @@ namespace Stratocraft.Character
                 case InventoryItemKind.RopeAndPulley: DrawRopeAndPulleyIcon(tex); break;
                 case InventoryItemKind.ModularScaffoldingKit: DrawScaffoldingKitIcon(tex); break;
                 case InventoryItemKind.PulleyCraneKit: DrawPulleyCraneKitIcon(tex); break;
+                case InventoryItemKind.SimpleWoodenLadder: DrawSimpleWoodenLadderIcon(tex); break;
                 case InventoryItemKind.DoorKit: DrawDoorIcon(tex, slot.SubId); break;
                 case InventoryItemKind.WindowKit: DrawWindowIcon(tex, slot.SubId); break;
                 case InventoryItemKind.StairKit: DrawStairIcon(tex, slot.SubId); break;
@@ -6062,6 +6132,24 @@ namespace Stratocraft.Character
             DrawThickLine(tex, 36, 10, 12, 30, 1, wood);
         }
 
+        private static void DrawSimpleWoodenLadderIcon(Texture2D tex)
+        {
+            Color rail = new Color(0.58f, 0.39f, 0.20f, 1f);
+            Color rung = new Color(0.76f, 0.56f, 0.32f, 1f);
+            Color rope = new Color(0.62f, 0.68f, 0.30f, 1f);
+            DrawThickLine(tex, 13, 6, 18, 42, 2, rail);
+            DrawThickLine(tex, 31, 6, 36, 42, 2, rail);
+            for (int i = 0; i < 4; i++)
+            {
+                int y = 11 + i * 8;
+                int xL = 13 + i;
+                int xR = 31 + i;
+                FillRect(tex, xL, y, xR - xL + 1, 3, rung);
+                FillRect(tex, xL - 1, y, 3, 3, rope);
+                FillRect(tex, xR - 1, y, 3, 3, rope);
+            }
+        }
+
         private static void DrawPulleyCraneKitIcon(Texture2D tex)
         {
             Color wood = new Color(0.58f, 0.38f, 0.20f, 1f);
@@ -6608,27 +6696,18 @@ namespace Stratocraft.Character
             }
         }
 
-        private static readonly string[] CreativeCategoryNames =
-        {
-            "🧱 Bloklar (26)",
-            "⚔️ Silah & Aletler (24)",
-            "🛡️ Zırh & Kış Giysi (17)",
-            "📜 İksir & Parşömen (7)",
-            "🌿 Doğa & Metalurji (42)",
-            "🌦️ Hava Aletleri (6)",
-            "🏛️ 9-Ekol Mimari & İç Mekân (78)"
-        };
-
-        private static readonly GUIContent[] CreativeCategoryContents = CreateCreativeCategoryContents();
-
         private static GUIContent[] CreateCreativeCategoryContents()
         {
-            var contents = new GUIContent[CreativeCategoryNames.Length];
-            for (int i = 0; i < CreativeCategoryNames.Length; i++)
+            return new GUIContent[]
             {
-                contents[i] = new GUIContent(CreativeCategoryNames[i]);
-            }
-            return contents;
+                new($"🧱 Bloklar ({CreativeBlocks.Length})"),
+                new($"⚔️ Silah & Aletler ({CreativeTools.Length})"),
+                new($"🛡️ Zırh & Kış Giysi ({CreativeArmors.Length})"),
+                new($"📜 İksir & Parşömen ({CreativePotions.Length})"),
+                new($"🌿 Doğa & Metalurji ({CreativeSurvival.Length})"),
+                new($"🌦️ Hava Aletleri ({CreativeWeatherInstruments.Length})"),
+                new($"🏛️ Ahşap Mimari & İç Mekân ({CreativeArchitectureAndInteriors.Length})")
+            };
         }
 
         public const int CreativeWeatherCategoryIndex = 5;
@@ -6707,10 +6786,9 @@ namespace Stratocraft.Character
             (InventoryItemKind.MetalIngot, 2),
             (InventoryItemKind.MetalIngot, 3),
             (InventoryItemKind.ToolShovel, 0),
-            (InventoryItemKind.ToolEarthTamper, 0),
-            (InventoryItemKind.ToolPlumbAndLevel, 0),
-            (InventoryItemKind.ToolConcreteVibrator, 0),
-            (InventoryItemKind.ToolTorqueWrench, 0)
+            (InventoryItemKind.SimpleWoodenLadder, 0)
+            // Hidden until Paket 3 Masonry/Concrete schools are implemented:
+            // ToolEarthTamper, ToolPlumbAndLevel, ToolConcreteVibrator, ToolTorqueWrench
         };
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeArmors =
@@ -6798,51 +6876,31 @@ namespace Stratocraft.Character
         /// </summary>
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeArchitectureAndInteriors =
         {
-            // Ekol 1..4 İşlenmiş Mimari Bloklar (126..136 — %100 CrystalImmune)
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.ChinkedLogBlock),
+            // Aktif Mimari Bloklar (< 126)
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.WoodPlank),
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.ThatchTile),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.TimberShingleRoof),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.WattleDaubPanelBlock),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.AdobeBrickBlock),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LimeMortarStoneWall),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CutAshlarStone),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.DressedMarbleBlock),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.FiredClayBrick),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.RoofClayTile),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.IronTieBeamBlock),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LeadedGlassPane),
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.IronGrating),
 
-            // Kireç Zinciri & Yapı Bağlayıcıları
-            (InventoryItemKind.LogDebarked, 0),
+            // Aktif Yapı Malzemeleri & Bağlayıcılar
             (InventoryItemKind.TimberPlank, 0),
-            (InventoryItemKind.TimberBeam, 0),
             (InventoryItemKind.WattlePanel, 0),
-            (InventoryItemKind.AdobeBrick, 0),
-            (InventoryItemKind.AshlarBlock, 0),
-            (InventoryItemKind.FiredBrick, 0),
-            (InventoryItemKind.RoofTile, 0),
             (InventoryItemKind.GlassPane, 0),
             (InventoryItemKind.ThatchBundle, 0),
-            (InventoryItemKind.WoodShingle, 0),
             (InventoryItemKind.LimestoneChunk, MaterialIdCatalog.Limestone),
             (InventoryItemKind.QuicklimePowder, 0),
             (InventoryItemKind.SlakedLimePaste, 0),
             (InventoryItemKind.MortarBucket, 0),
-            (InventoryItemKind.ChinkingMossClay, 0),
-            (InventoryItemKind.IronHardware, 0),
 
             // İnşaat El Aletleri & Şantiye Lojistiği
-            (InventoryItemKind.ToolChalkLine, 0),
             (InventoryItemKind.ToolTrowel, 0),
             (InventoryItemKind.ToolTrowel, 1), // Ahşap Sıva Malası (0 Demir)
             (InventoryItemKind.ToolHandSaw, 0),
-            (InventoryItemKind.ToolMasonChisel, 0),
             (InventoryItemKind.ToolAdze, 0),
             (InventoryItemKind.ToolAdze, 1),   // İlkel Taş Keser (0 Demir)
+            (InventoryItemKind.ToolShovel, 0),
             (InventoryItemKind.ToolShovel, 1), // İlkel Taş Kürek
             (InventoryItemKind.RopeAndPulley, 0),
+            (InventoryItemKind.SimpleWoodenLadder, 0),
             (InventoryItemKind.ModularScaffoldingKit, 0),
             (InventoryItemKind.PulleyCraneKit, 0),
 
@@ -6876,52 +6934,24 @@ namespace Stratocraft.Character
             (InventoryItemKind.InteriorFurnitureKit, 15),
             (InventoryItemKind.InteriorFurnitureKit, 16),
 
-            // 9-Ekol Yeni İşlenmiş Mimari Bloklar (137..152 — %100 CrystalImmune)
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.EnglishBondBrickMasonry),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CobMudBrick),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.RammedEarthCompacted),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.DriedRammedEarth),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlywoodOsbPanel),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.TreatedTimberBeam),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.GroovedLogTimber),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LimeWashPlaster),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.SteelRebarMesh),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.WetPortlandConcrete),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CuredReinforcedConcrete),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.StructuralSteelHBeam),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CorrugatedSteelDeck),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.StrawChinkingBundle),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CrushedLimeAggregate),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.FormworkTimberBoard),
-
-            // 9-Ekol Yeni Uzman Aletler, Geçici Destekler, Kalıplar, Betonarme & Çelik Eşyaları (93..115)
-            (InventoryItemKind.ToolShovel, 0),
-            (InventoryItemKind.ToolEarthTamper, 0),
-            (InventoryItemKind.ToolPlumbAndLevel, 0),
+            // Kazık, Kavela, Sıva Topu ve Demir Çiviler
             (InventoryItemKind.WoodenStake, 0),
             (InventoryItemKind.WoodenDowelPeg, 0),
-            (InventoryItemKind.TemporaryWoodBrace, 0),
             (InventoryItemKind.CobMudBall, 0),
-            (InventoryItemKind.RammedEarthMixBucket, 0),
-            (InventoryItemKind.GroovedTimberPost, 0),
-            (InventoryItemKind.PlywoodSheathingPanel, 0),
-            (InventoryItemKind.WoodenArchCentering, 0),
-            (InventoryItemKind.SlidingEarthFormwork, 0),
-            (InventoryItemKind.FloorJoistIronStrap, 0),
-            (InventoryItemKind.PortlandCementBag, 1), // Klinker
-            (InventoryItemKind.PortlandCementBag, 0), // Portland Çimento
-            (InventoryItemKind.FreshConcreteBucket, 0),
-            (InventoryItemKind.SteelRebarBundle, 0),
-            (InventoryItemKind.TelescopicShoringProp, 0),
-            (InventoryItemKind.SteelAnchorBoltSet, 0),
-            (InventoryItemKind.SteelHBeamColumn, 0),
-            (InventoryItemKind.SteelGuyWireBrace, 0),
-            (InventoryItemKind.SteelXBraceAndDeck, 0),
-            (InventoryItemKind.ToolConcreteVibrator, 0),
-            (InventoryItemKind.ToolTorqueWrench, 0),
             (InventoryItemKind.WroughtIronNail, 0),
             (InventoryItemKind.BentIronNail, 0)
+
+            // Hidden until Paket 3 Masonry/Concrete schools are implemented:
+            // VoxelBlock 126..152 (CutAshlarStone..FormworkTimberBoard),
+            // LogDebarked, TimberBeam, AdobeBrick, ChinkingMossClay, AshlarBlock, FiredBrick, RoofTile,
+            // IronHardware, WoodShingle, ToolChalkLine, ToolMasonChisel, ToolEarthTamper, ToolPlumbAndLevel,
+            // TemporaryWoodBrace, RammedEarthMixBucket, GroovedTimberPost, PlywoodSheathingPanel,
+            // WoodenArchCentering, SlidingEarthFormwork, FloorJoistIronStrap, PortlandCementBag,
+            // FreshConcreteBucket, SteelRebarBundle, TelescopicShoringProp, SteelAnchorBoltSet,
+            // SteelHBeamColumn, SteelGuyWireBrace, SteelXBraceAndDeck, ToolConcreteVibrator, ToolTorqueWrench
         };
+
+        private static readonly GUIContent[] CreativeCategoryContents = CreateCreativeCategoryContents();
 
         private uint _creativeSeedCounter = 0x51A70C01u;
         private Vector2 _creativeScrollPos;
@@ -6965,8 +6995,8 @@ namespace Stratocraft.Character
 
             float tabX = winX + 16f;
             float tabY = winY + 44f;
-            float tabW = (winW - 32f) / CreativeCategoryNames.Length;
-            for (int c = 0; c < CreativeCategoryNames.Length; c++)
+            float tabW = (winW - 32f) / CreativeCategoryContents.Length;
+            for (int c = 0; c < CreativeCategoryContents.Length; c++)
             {
                 bool isSelected = CreativeCategoryIndex == c;
                 Rect tabRect = new Rect(tabX + c * tabW, tabY, tabW - 4f, 28f);

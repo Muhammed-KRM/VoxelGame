@@ -516,7 +516,7 @@ namespace Stratocraft.Character
                 {
                     if (fx.IsOpenOrLit) continue;
                     float panelW = fx.DoorWidthM > 0.5f ? fx.DoorWidthM : 1.90f;
-                    float panelH = fx.Kind == InteriorFixtureKind.WindowShutter ? 1.00f : 2.15f;
+                    float panelH = fx.Kind == InteriorFixtureKind.WindowShutter ? 1.00f : Mathf.Max(2.24f, fx.PanelHeightM);
                     PushOutSolidBox(
                         ref playerPos, fx.Position, rot, invRot,
                         new Vector3(panelW * 0.5f, panelH * 0.5f, 0f),
@@ -1296,8 +1296,8 @@ namespace Stratocraft.Character
             InteriorFixtureKind fk = (uint)idx < (uint)s_CraftToFixtureKindLut.Length
                 ? s_CraftToFixtureKindLut[idx]
                 : InteriorFixtureKind.StorageChest;
-            float dw = fk == InteriorFixtureKind.WindowShutter ? 1.14f : 1.16f;
-            float dh = fk == InteriorFixtureKind.WindowShutter ? 0.78f : 1.92f;
+            float dw = fk == InteriorFixtureKind.WindowShutter ? 1.14f : 1.24f;
+            float dh = fk == InteriorFixtureKind.WindowShutter ? 0.78f : 2.18f;
             byte subId = fk == InteriorFixtureKind.WindowShutter ? (byte)1 : (byte)0;
 
             // Menteseli kapi ve pencere pivotlari sol kenarda (x=0..dw) oldugundan aciklik merkezini pivot basina kaydir
@@ -1348,7 +1348,7 @@ namespace Stratocraft.Character
             Vector3 ToW(Vector3 local) => new Vector3(cabinOrigin.x, groundY, cabinOrigin.z) + (rotY * local);
 
             // Asama 7: Calisan on menteseli kapi + 1. ve 2. kat 4x acilir-kapanir camli ahsap pencere!
-            SpawnFixtureInternal(InteriorFixtureKind.HingedDoor, ToW(new Vector3(-0.95f, 0.24f, -2.40f)), yawDeg, sharedMat, hasChimney: false, doorWidthM: 1.90f, doorHeightM: 2.10f);
+            SpawnFixtureInternal(InteriorFixtureKind.HingedDoor, ToW(new Vector3(-0.84f, 0.24f, -2.40f)), yawDeg, sharedMat, hasChimney: false, doorWidthM: 1.68f, doorHeightM: 2.22f);
             SpawnFixtureInternal(InteriorFixtureKind.WindowShutter, ToW(new Vector3(-3.20f, 0.86f, -2.14f)), yawDeg - 90f, sharedMat, hasChimney: false, doorWidthM: 1.90f, doorHeightM: 0.86f, sourceSubId: 1);
             SpawnFixtureInternal(InteriorFixtureKind.WindowShutter, ToW(new Vector3( 3.20f, 0.86f, -2.14f)), yawDeg - 90f, sharedMat, hasChimney: false, doorWidthM: 1.90f, doorHeightM: 0.86f, sourceSubId: 1);
             SpawnFixtureInternal(InteriorFixtureKind.WindowShutter, ToW(new Vector3(-3.20f, 3.46f, -2.14f)), yawDeg - 90f, sharedMat, hasChimney: false, doorWidthM: 1.90f, doorHeightM: 0.86f, sourceSubId: 1);
@@ -2485,18 +2485,55 @@ namespace Stratocraft.Character
                             fx.WaterLiters = Mathf.Max(0f, fx.WaterLiters - 1.0f);
                         }
                         holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SlakedLimePaste, 0, 2, miningCtrl);
-                        feedback = $"🪣 Harç Teknesinde (-1.0 L Su -> {fx.WaterLiters:0.0}/12 L) hazırlandı: +2× Sönmüş Kireç Badana!";
+                        feedback = $"🪣 Harç Teknesinde (-1.0 L Su -> {fx.WaterLiters:0.0}/12 L) hazırlandı: +2× Sönmüş Kireç Macunu! ([E] + 1× Kum = Harç Kovası)";
                         return true;
                     }
+
+                    bool holdingMortarBucketMix = !held.IsEmpty &&
+                        (held.Kind == InventoryItemKind.SlakedLimePaste ||
+                         held.Kind == InventoryItemKind.SandPile ||
+                         (held.Kind == InventoryItemKind.ToolFluidBucket && held.SubId == 0));
+                    bool holdingCobMix = !held.IsEmpty &&
+                        (held.Kind == InventoryItemKind.ClayLump ||
+                         held.Kind == InventoryItemKind.LooseDirtClod ||
+                         held.Kind == InventoryItemKind.PlantFiber ||
+                         held.Kind == InventoryItemKind.LeafPile);
+
+                    int haveSlaked = holster.InventoryUi.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0, ignoreSubId: true);
+                    int haveSand = holster.InventoryUi.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true);
+                    int haveClay = holster.InventoryUi.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true)
+                                 + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LooseDirtClod, 0, ignoreSubId: true);
+                    int haveFib = holster.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true)
+                                + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LeafPile, 0, ignoreSubId: true);
+
+                    bool craftLimeMortarBucket = holdingMortarBucketMix ||
+                                                 (!holdingCobMix && haveSlaked >= 2 && haveSand >= 1 && (haveClay < 2 || haveFib < 2));
+                    if (craftLimeMortarBucket)
+                    {
+                        if (!isCreativeMode)
+                        {
+                            if (haveSlaked < 2 || haveSand < 1)
+                            {
+                                feedback = $"🪣 Kireç Harcı Kovası için 2× Sönmüş Kireç Macunu ({haveSlaked}/2) + 1× Kum ({haveSand}/1) + 1.0 L Su gerekir!";
+                                return true;
+                            }
+                            if (!holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SlakedLimePaste, 0, 2, miningCtrl, ignoreSubId: true) ||
+                                !holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 1, miningCtrl, ignoreSubId: true))
+                            {
+                                return true;
+                            }
+                            fx.WaterLiters = Mathf.Max(0f, fx.WaterLiters - 1.0f);
+                        }
+                        holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.MortarBucket, 0, 2, miningCtrl);
+                        feedback = $"🪣 Harç Teknesinde (-1.0 L Su -> {fx.WaterLiters:0.0}/12 L) karıldı: +2× Kireç Harcı Kovası!";
+                        return true;
+                    }
+
                     if (!isCreativeMode)
                     {
-                        int haveClay = holster.InventoryUi.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true)
-                                     + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LooseDirtClod, 0, ignoreSubId: true);
-                        int haveFib = holster.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true)
-                                    + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LeafPile, 0, ignoreSubId: true);
                         if (haveClay < 2 || haveFib < 2)
                         {
-                            feedback = $"🥣 Samanlı Kil Sıva Harcı için 2× Kil/Toprak ({haveClay}/2) + 2× Bitki Lifi/Yaprak ({haveFib}/2) + 1.0 L Su gerekir! ([Shift+E]: Kireç)";
+                            feedback = $"🥣 Harç Teknesi — Kil Sıva: 2× Kil/Toprak ({haveClay}/2) + 2× Lif/Yaprak ({haveFib}/2) | Kireç Harç Kovası: 2× Sönmüş Kireç ({haveSlaked}/2) + 1× Kum ({haveSand}/1) | [Shift+E]: Kireç Söndür";
                             return true;
                         }
                         if (!TryConsumeCombined(holster.InventoryUi, InventoryItemKind.ClayLump, InventoryItemKind.LooseDirtClod, 2, miningCtrl) ||

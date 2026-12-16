@@ -5119,9 +5119,16 @@ namespace Stratocraft.Character
             {
                 var cellCenterW = ModularPlanGraph.LocalToWorldXZ(ModularBuildingPlanGraph.CellToLocalCenterXZ(_lastSnappedCell));
                 Vector3 cellPos = new Vector3(cellCenterW.X, lineY + 0.04f, cellCenterW.Y);
+                bool topStoryStairBlocked = _activeModularTool == ModularPlannerTool.OpeningOrStair &&
+                                            _hoveredWallBayId < 0 &&
+                                            ModularPlanGraph.StoryCount > 1 &&
+                                            _activeStoryIndex == ModularPlanGraph.StoryCount - 1 &&
+                                            ModularPlanGraph.IsCellOccupied(_activeStoryIndex, _lastSnappedCell);
                 Color32 cursorCol = _activeModularTool == ModularPlannerTool.Eraser
                     ? new Color32(255, 82, 62, 245)
-                    : new Color32(65, 245, 155, 235);
+                    : (topStoryStairBlocked
+                        ? new Color32(255, 196, 48, 245)
+                        : new Color32(65, 245, 155, 235));
                 EmitTopPlankOutlineLines(cellPos, yawRot, new Vector3(step * 0.49f, 0.01f, step * 0.49f), cursorCol);
             }
         }

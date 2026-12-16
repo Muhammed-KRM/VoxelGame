@@ -705,30 +705,105 @@ namespace Stratocraft.Core.Construction
             CellCoord cMax,
             in TTerrain terrainSampler) where TTerrain : struct, ITerrainProbeSource
         {
-            if ((uint)story >= MaxStories) return false;
+            return TryAddRoomRectInternal(story, story, cMin, cMax, in terrainSampler, autoEnsureStairs: false);
+        }
+
+        /// <summary>
+        /// Cok katli aktif secimle oda ekler:
+        /// activeStory &gt; 0 iken secilen alan alt kattaki ayak izinden kopuksa veya &gt;= 2 hucre tasiyorsa
+        /// 0..activeStory tum katlari zemin temelli doldurur ve merdivenleri otomatik saglar;
+        /// yalnizca bitisik 1 hucrelik (1.60m) gercek cumba seridinde tek katli cumba ekler.
+        /// </summary>
+        public bool TryAddRoomRectFullHeightToStory<TTerrain>(
+            int activeStory,
+            CellCoord cMin,
+            CellCoord cMax,
+            in TTerrain terrainSampler,
+            bool allowUpperOnlyJetty = true) where TTerrain : struct, ITerrainProbeSource
+        {
+            if ((uint)activeStory >= MaxStories) return false;
 
             int minX = cMin.X <= cMax.X ? cMin.X : cMax.X;
             int maxX = cMin.X <= cMax.X ? cMax.X : cMin.X;
             int minZ = cMin.Z <= cMax.Z ? cMin.Z : cMax.Z;
             int maxZ = cMin.Z <= cMax.Z ? cMax.Z : cMin.Z;
 
-            bool storyHasCells = GetOccupiedCellCount(story) > 0;
+            if (activeStory == 0 ||
+                (allowUpperOnlyJetty && IsPureAdjacentOneCellStrip(activeStory, minX, maxX, minZ, maxZ)))
+            {
+                return TryAddRoomRectInternal(
+                    activeStory,
+                    activeStory,
+                    new CellCoord(minX, minZ),
+                    new CellCoord(maxX, maxZ),
+                    in terrainSampler,
+                    autoEnsureStairs: activeStory > 0);
+            }
+
+            return TryAddRoomRectInternal(
+                0,
+                activeStory,
+                new CellCoord(minX, minZ),
+                new CellCoord(maxX, maxZ),
+                in terrainSampler,
+                autoEnsureStairs: true);
+        }
+
+        private bool IsPureAdjacentOneCellStrip(int activeStory, int minX, int maxX, int minZ, int maxZ)
+        {
+            if (activeStory <= 0 || GetOccupiedCellCount(activeStory - 1) == 0)
+                return false;
+
+            bool activeHasCells = GetOccupiedCellCount(activeStory) > 0;
+            if (!activeHasCells && (maxX - minX + 1 < 2 || maxZ - minZ + 1 < 2))
+                return false;
+
+            if (activeHasCells && !TouchesOrOverlapsExistingOnStory(activeStory, minX, maxX, minZ, maxZ))
+                return false;
+
+            int belowStory = activeStory - 1;
+            for (int cz = minZ; cz <= maxZ; cz++)
+            {
+                for (int cx = minX; cx <= maxX; cx++)
+                {
+                    if (IsCellOccupied(belowStory, new CellCoord(cx, cz)))
+                        continue;
+
+                    bool adj = IsCellOccupied(belowStory, new CellCoord(cx - 1, cz))
+                            || IsCellOccupied(belowStory, new CellCoord(cx + 1, cz))
+                            || IsCellOccupied(belowStory, new CellCoord(cx, cz - 1))
+                            || IsCellOccupied(belowStory, new CellCoord(cx, cz + 1));
+                    if (!adj)
+                        return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool TryAddRoomRectInternal<TTerrain>(
+            int minStory,
+            int maxStory,
+            CellCoord cMin,
+            CellCoord cMax,
+            in TTerrain terrainSampler,
+            bool autoEnsureStairs) where TTerrain : struct, ITerrainProbeSource
+        {
+            if ((uint)minStory >= MaxStories || (uint)maxStory >= MaxStories || minStory > maxStory) return false;
+
+            int minX = cMin.X <= cMax.X ? cMin.X : cMax.X;
+            int maxX = cMin.X <= cMax.X ? cMax.X : cMin.X;
+            int minZ = cMin.Z <= cMax.Z ? cMin.Z : cMax.Z;
+            int maxZ = cMin.Z <= cMax.Z ? cMax.Z : cMin.Z;
+
+            bool baseStoryHasCells = GetOccupiedCellCount(minStory) > 0;
             bool buildingHasCells = HasAnyOccupiedCells();
 
             // S-01: Yeni bina baslatilirken (veya tek bagimsiz oda) 1x1 (1.6m) en kucuk gecerli 2x2 (3.20m x 3.20m) odaya kenetlenir
-            if (!buildingHasCells || !storyHasCells)
+            if (!buildingHasCells || !baseStoryHasCells || !TouchesOrOverlapsExistingOnStory(minStory, minX, maxX, minZ, maxZ))
             {
                 if (maxX - minX + 1 < 2) maxX = minX + 1;
                 if (maxZ - minZ + 1 < 2) maxZ = minZ + 1;
-            }
-            else
-            {
-                // Bitisik/ust uste binen oda degilse de minimum 2x2 (3.20m x 3.20m) koru
-                if (!TouchesOrOverlapsExistingOnStory(story, minX, maxX, minZ, maxZ))
-                {
-                    if (maxX - minX + 1 < 2) maxX = minX + 1;
-                    if (maxZ - minZ + 1 < 2) maxZ = minZ + 1;
-                }
             }
 
             // Maksimum bina siniri (32.0m = 20 hucre)
@@ -761,126 +836,137 @@ namespace Stratocraft.Core.Construction
                 if (maxX < minX || maxZ < minZ) return false;
             }
 
-            // Eski doluluk haritasini sakla (S-02 & S-07 ortak duvar tespiti icin, 0-GC)
-            int storyCellOff = story * CellsPerStory;
-            for (int i = 0; i < CellsPerStory; i++)
-            {
-                _scratchOldOcc[i] = (_cells[storyCellOff + i] & GridCellFlags.OccupiedRoom) != 0 ? (byte)1 : (byte)0;
-            }
-
-            byte newRoomId = _nextRoomId;
-            _nextRoomId = _nextRoomId == 255 ? (byte)1 : (byte)(_nextRoomId + 1);
-
-            int newlyAddedCount = 0;
+            int totalNewlyAdded = 0;
             int gMinX = minX - _gridOriginX;
             int gMaxX = maxX - _gridOriginX;
             int gMinZ = minZ - _gridOriginZ;
             int gMaxZ = maxZ - _gridOriginZ;
 
-            for (int gz = gMinZ; gz <= gMaxZ; gz++)
+            for (int s = minStory; s <= maxStory; s++)
             {
-                for (int gx = gMinX; gx <= gMaxX; gx++)
+                bool storyHadCells = GetOccupiedCellCount(s) > 0;
+                int storyCellOff = s * CellsPerStory;
+                if (storyHadCells)
                 {
-                    int cIdx = CellIdx(story, gx, gz);
-                    if ((_cells[cIdx] & GridCellFlags.OccupiedRoom) == 0)
+                    for (int i = 0; i < CellsPerStory; i++)
                     {
-                        _cells[cIdx] |= GridCellFlags.OccupiedRoom;
-                        _cellRoomIds[cIdx] = newRoomId;
-                        _cellChamfers[cIdx] = CornerChamferMask.None;
-                        _chamferOpenings[cIdx] = WallOpeningKind.Solid;
-                        newlyAddedCount++;
+                        _scratchOldOcc[i] = (_cells[storyCellOff + i] & GridCellFlags.OccupiedRoom) != 0 ? (byte)1 : (byte)0;
                     }
-                    else
+                }
+
+                byte newRoomId = _nextRoomId;
+                _nextRoomId = _nextRoomId == 255 ? (byte)1 : (byte)(_nextRoomId + 1);
+
+                for (int gz = gMinZ; gz <= gMaxZ; gz++)
+                {
+                    for (int gx = gMinX; gx <= gMaxX; gx++)
                     {
-                        // Mevcut odanin pahi yeni eklenen odayla kapandiysa pah temizlenir
-                        _cellChamfers[cIdx] = CornerChamferMask.None;
+                        int cIdx = CellIdx(s, gx, gz);
+                        if ((_cells[cIdx] & GridCellFlags.OccupiedRoom) == 0)
+                        {
+                            _cells[cIdx] |= GridCellFlags.OccupiedRoom;
+                            _cellRoomIds[cIdx] = newRoomId;
+                            _cellChamfers[cIdx] = CornerChamferMask.None;
+                            _chamferOpenings[cIdx] = WallOpeningKind.Solid;
+                            totalNewlyAdded++;
+                        }
+                        else
+                        {
+                            // Mevcut odanin pahi yeni eklenen odayla kapandiysa pah temizlenir
+                            _cellChamfers[cIdx] = CornerChamferMask.None;
+                        }
+                    }
+                }
+
+                // Yeni eklenen oda bir mevcut paha bitisiyorsa artik dis kose olmadigi icin o pahi temizle
+                SanitizeInvalidChamfers(s);
+
+                // S-02 & S-07: Eski dolu hucreler ile yeni eklenen hucreler arasindaki eski dis duvarlari
+                // tek bir InteriorPartition'a donustur; pencereleri Solid yap, mevcut Door'lari koru!
+                if (storyHadCells)
+                {
+                    int sharedCount = 0;
+                    bool anyPreservedDoor = false;
+                    bool anyStrippedWindow = false;
+
+                    // Yatay kenarlar (z = vz, guney hucre gz=vz-1, kuzey hucre gz=vz)
+                    for (int vz = 1; vz < GridDim; vz++)
+                    {
+                        for (int gx = 0; gx < GridDim; gx++)
+                        {
+                            int southLocal = (vz - 1) * GridDim + gx;
+                            int northLocal = vz * GridDim + gx;
+                            bool southNow = (_cells[storyCellOff + southLocal] & GridCellFlags.OccupiedRoom) != 0;
+                            bool northNow = (_cells[storyCellOff + northLocal] & GridCellFlags.OccupiedRoom) != 0;
+                            if (!southNow || !northNow) continue;
+
+                            bool southWas = _scratchOldOcc[southLocal] != 0;
+                            bool northWas = _scratchOldOcc[northLocal] != 0;
+                            if (southWas != northWas)
+                            {
+                                int eIdx = HorizEdgeIdx(s, gx, vz);
+                                _edgeExplicit[eIdx] = PartitionInterior;
+                                _scratchSharedEdges[sharedCount++] = eIdx;
+                                SanitizeSharedEdgeOpening(eIdx, ref anyPreservedDoor, ref anyStrippedWindow);
+                            }
+                        }
+                    }
+
+                    // Dikey kenarlar (x = vx, bati hucre gx=vx-1, dogu hucre gx=vx)
+                    for (int gz = 0; gz < GridDim; gz++)
+                    {
+                        for (int vx = 1; vx < GridDim; vx++)
+                        {
+                            int westLocal = gz * GridDim + (vx - 1);
+                            int eastLocal = gz * GridDim + vx;
+                            bool westNow = (_cells[storyCellOff + westLocal] & GridCellFlags.OccupiedRoom) != 0;
+                            bool eastNow = (_cells[storyCellOff + eastLocal] & GridCellFlags.OccupiedRoom) != 0;
+                            if (!westNow || !eastNow) continue;
+
+                            bool westWas = _scratchOldOcc[westLocal] != 0;
+                            bool eastWas = _scratchOldOcc[eastLocal] != 0;
+                            if (westWas != eastWas)
+                            {
+                                int eIdx = VertEdgeIdx(s, vx, gz);
+                                _edgeExplicit[eIdx] = PartitionInterior;
+                                _scratchSharedEdges[sharedCount++] = eIdx;
+                                SanitizeSharedEdgeOpening(eIdx, ref anyPreservedDoor, ref anyStrippedWindow);
+                            }
+                        }
+                    }
+
+                    // AK-07: Ortak duvar tamamen duz Solid ise (pencereden donusturulmediyse ve kapisi yoksa) orta bolmeye ic kapi ac
+                    if (sharedCount > 0 && !anyPreservedDoor && !anyStrippedWindow)
+                    {
+                        int midIdx = sharedCount / 2;
+                        int midEdge = _scratchSharedEdges[midIdx];
+                        _edgeOpenings[midEdge] = WallOpeningKind.Door;
+                        if (sharedCount >= 2)
+                        {
+                            int pairIdx = (midIdx & 1) == 0 ? (midIdx + 1 < sharedCount ? midIdx + 1 : midIdx - 1) : (midIdx - 1);
+                            int pairEdge = _scratchSharedEdges[pairIdx];
+                            if (System.Math.Abs(pairEdge - midEdge) == 1 || System.Math.Abs(pairEdge - midEdge) == VertexDim)
+                            {
+                                _edgeOpenings[pairEdge] = WallOpeningKind.Door;
+                            }
+                        }
                     }
                 }
             }
 
-            if (newlyAddedCount == 0)
+            if (totalNewlyAdded == 0)
             {
                 return false;
             }
 
-            // Yeni eklenen oda bir mevcut paha bitisiyorsa artik dis kose olmadigi icin o pahi temizle
-            SanitizeInvalidChamfers(story);
-
-            // S-02 & S-07: Eski dolu hucreler ile yeni eklenen hucreler arasindaki eski dis duvarlari
-            // tek bir InteriorPartition'a donustur; pencereleri Solid yap, mevcut Door'lari koru!
-            if (storyHasCells)
+            if (maxStory + 1 > StoryCount)
             {
-                int sharedCount = 0;
-                bool anyPreservedDoor = false;
-                bool anyStrippedWindow = false;
-
-                // Yatay kenarlar (z = vz, guney hucre gz=vz-1, kuzey hucre gz=vz)
-                for (int vz = 1; vz < GridDim; vz++)
-                {
-                    for (int gx = 0; gx < GridDim; gx++)
-                    {
-                        int southLocal = (vz - 1) * GridDim + gx;
-                        int northLocal = vz * GridDim + gx;
-                        bool southNow = (_cells[storyCellOff + southLocal] & GridCellFlags.OccupiedRoom) != 0;
-                        bool northNow = (_cells[storyCellOff + northLocal] & GridCellFlags.OccupiedRoom) != 0;
-                        if (!southNow || !northNow) continue;
-
-                        bool southWas = _scratchOldOcc[southLocal] != 0;
-                        bool northWas = _scratchOldOcc[northLocal] != 0;
-                        if (southWas != northWas)
-                        {
-                            int eIdx = HorizEdgeIdx(story, gx, vz);
-                            _edgeExplicit[eIdx] = PartitionInterior;
-                            _scratchSharedEdges[sharedCount++] = eIdx;
-                            SanitizeSharedEdgeOpening(eIdx, ref anyPreservedDoor, ref anyStrippedWindow);
-                        }
-                    }
-                }
-
-                // Dikey kenarlar (x = vx, bati hucre gx=vx-1, dogu hucre gx=vx)
-                for (int gz = 0; gz < GridDim; gz++)
-                {
-                    for (int vx = 1; vx < GridDim; vx++)
-                    {
-                        int westLocal = gz * GridDim + (vx - 1);
-                        int eastLocal = gz * GridDim + vx;
-                        bool westNow = (_cells[storyCellOff + westLocal] & GridCellFlags.OccupiedRoom) != 0;
-                        bool eastNow = (_cells[storyCellOff + eastLocal] & GridCellFlags.OccupiedRoom) != 0;
-                        if (!westNow || !eastNow) continue;
-
-                        bool westWas = _scratchOldOcc[westLocal] != 0;
-                        bool eastWas = _scratchOldOcc[eastLocal] != 0;
-                        if (westWas != eastWas)
-                        {
-                            int eIdx = VertEdgeIdx(story, vx, gz);
-                            _edgeExplicit[eIdx] = PartitionInterior;
-                            _scratchSharedEdges[sharedCount++] = eIdx;
-                            SanitizeSharedEdgeOpening(eIdx, ref anyPreservedDoor, ref anyStrippedWindow);
-                        }
-                    }
-                }
-
-                // AK-07: Ortak duvar tamamen duz Solid ise (pencereden donusturulmediyse ve kapisi yoksa) orta bolmeye ic kapi ac
-                if (sharedCount > 0 && !anyPreservedDoor && !anyStrippedWindow)
-                {
-                    int midIdx = sharedCount / 2;
-                    int midEdge = _scratchSharedEdges[midIdx];
-                    _edgeOpenings[midEdge] = WallOpeningKind.Door;
-                    if (sharedCount >= 2)
-                    {
-                        int pairIdx = (midIdx & 1) == 0 ? (midIdx + 1 < sharedCount ? midIdx + 1 : midIdx - 1) : (midIdx - 1);
-                        int pairEdge = _scratchSharedEdges[pairIdx];
-                        if (System.Math.Abs(pairEdge - midEdge) == 1 || System.Math.Abs(pairEdge - midEdge) == VertexDim)
-                        {
-                            _edgeOpenings[pairEdge] = WallOpeningKind.Door;
-                        }
-                    }
-                }
+                StoryCount = maxStory + 1;
             }
 
-            if (story + 1 > StoryCount)
+            if (autoEnsureStairs && StoryCount > 1)
             {
-                StoryCount = story + 1;
+                AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
             }
 
             RebuildTopologyAndPostsSinglePass(in terrainSampler);
@@ -1371,6 +1457,11 @@ namespace Stratocraft.Core.Construction
                     _stairwellCount = 1;
                     break;
                 }
+            }
+
+            if (StoryCount > 1)
+            {
+                AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
             }
 
             RebuildTopologyAndPostsSinglePass(in terrainSampler);
@@ -2484,6 +2575,7 @@ namespace Stratocraft.Core.Construction
             where TTerrain : struct, ITerrainProbeSource
         {
             const float jambHalfSpanSingleM = 0.62f;
+            const float jambHalfSpanDoorM = 0.74f;
             const float jambHalfSpanDoubleM = 1.00f;
 
             for (int i = 0; i < WallBays.Count; i++)
@@ -2494,7 +2586,12 @@ namespace Stratocraft.Core.Construction
                 if (bay.SpanM < 2.20f)
                     continue; // 1.60m bolmede mevcut aks direkleri zaten kapi/pencere sovesidir
 
-                float halfW = bay.Opening == WallOpeningKind.DoubleWindow ? jambHalfSpanDoubleM : jambHalfSpanSingleM;
+                float halfW = bay.Opening switch
+                {
+                    WallOpeningKind.DoubleWindow => jambHalfSpanDoubleM,
+                    WallOpeningKind.Door => jambHalfSpanDoorM,
+                    _ => jambHalfSpanSingleM
+                };
                 if (bay.SpanM * 0.5f - halfW <= PostMergeToleranceM + 0.05f)
                     continue;
 
@@ -2545,40 +2642,113 @@ namespace Stratocraft.Core.Construction
 
         // ==================== MERDIVEN KUYUSU DOGRULAMA & YENIDEN KONUMLANDIRMA (S-08) ====================
 
+        /// <summary>
+        /// 2+ katli yapilarda merdiveni eksik olan her ara kat gecisi icin alt katin merdiven boslugunu
+        /// (c0/c1) kesmeyen, tercihen ters donuslu (switchback) ve kapilardan uzak bir 1x2 merdiven kuyusu uretir.
+        /// </summary>
+        public int AutoEnsureStairwellsForAllStories()
+        {
+            return AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: true);
+        }
+
+        private int AutoEnsureStairwellsForAllStoriesInternal(bool rebuildIfAdded)
+        {
+            if (StoryCount <= 1) return 0;
+
+            int added = 0;
+            for (int s = 0; s < StoryCount - 1; s++)
+            {
+                int existingIdx = -1;
+                bool alreadyValid = false;
+                for (int i = 0; i < _stairwellCount; i++)
+                {
+                    if (_stairwellSlots[i].FromStory == (byte)s)
+                    {
+                        existingIdx = i;
+                        if (IsValidStairwellPlacement(s, _stairwellSlots[i].OriginCell, _stairwellSlots[i].Direction4))
+                        {
+                            alreadyValid = true;
+                        }
+                        break;
+                    }
+                }
+
+                if (alreadyValid) continue;
+
+                if (TryFindBestSwitchbackStairwell(s, out CellCoord bestCell, out byte bestDir))
+                {
+                    var spec = new ModularStairwellSpec
+                    {
+                        OriginCell = bestCell,
+                        FromStory = (byte)s,
+                        Direction4 = bestDir,
+                        IsValid = true
+                    };
+                    if (existingIdx >= 0)
+                    {
+                        _stairwellSlots[existingIdx] = spec;
+                    }
+                    else if (_stairwellCount < MaxStories)
+                    {
+                        _stairwellSlots[_stairwellCount++] = spec;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                    added++;
+                }
+            }
+
+            if (rebuildIfAdded && added > 0)
+            {
+                RebuildTopologyAndPostsFromCache();
+            }
+            return added;
+        }
+
         private void ValidateAndRelocateStairwells()
         {
-            Stairwells.Clear();
-            int writeIdx = 0;
+            Span<ModularStairwellSpec> byStory = stackalloc ModularStairwellSpec[MaxStories];
+            Span<byte> hasStory = stackalloc byte[MaxStories];
 
             for (int i = 0; i < _stairwellCount; i++)
             {
                 ModularStairwellSpec st = _stairwellSlots[i];
-                if (st.FromStory >= StoryCount - 1)
+                if (st.FromStory < StoryCount - 1 && st.FromStory < MaxStories)
                 {
-                    continue; // Ust kat artik yok -> temizce kaldir
+                    byStory[st.FromStory] = st;
+                    hasStory[st.FromStory] = 1;
                 }
+            }
 
-                if (IsValidStairwellPlacement(st.FromStory, st.OriginCell, st.Direction4))
+            Stairwells.Clear();
+            _stairwellCount = 0;
+
+            for (int s = 0; s < StoryCount - 1 && s < MaxStories; s++)
+            {
+                if (hasStory[s] == 0) continue;
+
+                ModularStairwellSpec st = byStory[s];
+                if (IsValidStairwellPlacement(s, st.OriginCell, st.Direction4))
                 {
                     st.IsValid = true;
-                    _stairwellSlots[writeIdx++] = st;
+                    _stairwellSlots[_stairwellCount++] = st;
                     Stairwells.Add(st);
                     continue;
                 }
 
                 // S-08: Sigmiyorsa en yakin gecerli 1x2 ic hucre ciftine kaydir!
-                if (TryFindNearestValidStairwell(st.FromStory, st.OriginCell, out CellCoord bestCell, out byte bestDir))
+                if (TryFindNearestValidStairwell(s, st.OriginCell, out CellCoord bestCell, out byte bestDir))
                 {
                     st.OriginCell = bestCell;
                     st.Direction4 = bestDir;
                     st.IsValid = true;
-                    _stairwellSlots[writeIdx++] = st;
+                    _stairwellSlots[_stairwellCount++] = st;
                     Stairwells.Add(st);
                 }
                 // Hic sigacak yuva kalmadiysa temizce kaldir (0 cokme!)
             }
-
-            _stairwellCount = writeIdx;
         }
 
         private bool IsValidStairwellPlacement(int fromStory, CellCoord cell, byte direction4)
@@ -2590,6 +2760,20 @@ namespace Stratocraft.Core.Construction
                 !TryCellToGridIndex(second, out int gx2, out int gz2))
             {
                 return false;
+            }
+
+            // Ust kat merdiveninin baslangic hucresi (c0), alt katin merdiven kuyusu bosluguna (c0 veya c1) basmamalidir
+            if (fromStory > 0)
+            {
+                for (int i = 0; i < _stairwellCount; i++)
+                {
+                    ModularStairwellSpec prev = _stairwellSlots[i];
+                    if (prev.FromStory != (byte)(fromStory - 1)) continue;
+                    CellCoord prevC0 = prev.OriginCell;
+                    CellCoord prevC1 = StepCellDir4(prevC0, prev.Direction4);
+                    if (cell == prevC0 || cell == prevC1)
+                        return false;
+                }
             }
 
             // Her iki hucre hem alt katta hem ust katta dolu olmali ve pahli olmamali
@@ -2606,6 +2790,96 @@ namespace Stratocraft.Core.Construction
             }
 
             return true;
+        }
+
+        private bool TryFindBestSwitchbackStairwell(int fromStory, out CellCoord bestCell, out byte bestDir)
+        {
+            bestCell = default;
+            bestDir = 0;
+            int bestScore = int.MaxValue;
+            bool found = false;
+
+            bool hasPrev = false;
+            ModularStairwellSpec prev = default;
+            CellCoord prevC0 = default;
+            CellCoord prevC1 = default;
+            if (fromStory > 0)
+            {
+                for (int i = 0; i < _stairwellCount; i++)
+                {
+                    if (_stairwellSlots[i].FromStory == (byte)(fromStory - 1))
+                    {
+                        hasPrev = true;
+                        prev = _stairwellSlots[i];
+                        prevC0 = prev.OriginCell;
+                        prevC1 = StepCellDir4(prevC0, prev.Direction4);
+                        break;
+                    }
+                }
+            }
+
+            for (int gz = 0; gz < GridDim; gz++)
+            {
+                for (int gx = 0; gx < GridDim; gx++)
+                {
+                    if (!IsCellOccupiedLocalIndex(fromStory, gx, gz)) continue;
+                    CellCoord cand = new CellCoord(gx + _gridOriginX, gz + _gridOriginZ);
+                    bool doorAtOrigin = HasDoorwayAdjacentToCell(fromStory, gx, gz);
+
+                    for (byte d = 0; d < 4; d++)
+                    {
+                        if (!IsValidStairwellPlacement(fromStory, cand, d)) continue;
+
+                        CellCoord candC1 = StepCellDir4(cand, d);
+                        int gx2 = candC1.X - _gridOriginX;
+                        int gz2 = candC1.Z - _gridOriginZ;
+                        int score = 0;
+
+                        if (hasPrev)
+                        {
+                            if (candC1 == prevC0 || candC1 == prevC1)
+                                score += 10000;
+
+                            int landingDist = System.Math.Abs(cand.X - prevC1.X) + System.Math.Abs(cand.Z - prevC1.Z);
+                            score += landingDist == 1 ? 0 : (landingDist == 2 ? 5 : landingDist * 10);
+
+                            if (d == ((prev.Direction4 + 2) & 3)) score += 0;
+                            else if ((d & 1) != (prev.Direction4 & 1)) score += 4;
+                            else score += 12;
+                        }
+
+                        if (doorAtOrigin) score += 500;
+                        if ((uint)gx2 < GridDim && (uint)gz2 < GridDim && HasDoorwayAdjacentToCell(fromStory, gx2, gz2))
+                            score += 250;
+
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            bestCell = cand;
+                            bestDir = d;
+                            found = true;
+                        }
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        private bool HasDoorwayAdjacentToCell(int story, int gx, int gz)
+        {
+            if (IsDoorOpeningEdge(HorizEdgeIdx(story, gx, gz))) return true;
+            if (IsDoorOpeningEdge(HorizEdgeIdx(story, gx, gz + 1))) return true;
+            if (IsDoorOpeningEdge(VertEdgeIdx(story, gx, gz))) return true;
+            if (IsDoorOpeningEdge(VertEdgeIdx(story, gx + 1, gz))) return true;
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool IsDoorOpeningEdge(int edgeIdx)
+        {
+            WallOpeningKind k = _edgeOpenings[edgeIdx];
+            return k == WallOpeningKind.Door || k == WallOpeningKind.WideArchPortal;
         }
 
         private bool TryFindNearestValidStairwell(int fromStory, CellCoord oldOrigin, out CellCoord bestCell, out byte bestDir)

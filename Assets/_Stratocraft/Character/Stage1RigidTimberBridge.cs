@@ -1458,7 +1458,7 @@ namespace Stratocraft.Character
             out int segments,
             out float diameterM,
             out uint pieceId)
-            => TryPeekFallenPieceForCartExact(cartPos, maxSearchRadius, out foundIndex, out woodMat, out segments, out _, out diameterM, out pieceId);
+            => TryPeekFallenPieceForCartExact(cartPos, maxSearchRadius, out foundIndex, out woodMat, out segments, out _, out diameterM, out pieceId, out _);
 
         public bool TryPeekFallenPieceForCartExact(
             Vector3 cartPos,
@@ -1471,6 +1471,31 @@ namespace Stratocraft.Character
             out uint pieceId,
             Vector3? aimOrigin = null,
             Vector3? aimDir = null)
+            => TryPeekFallenPieceForCartExact(
+                cartPos,
+                maxSearchRadius,
+                out foundIndex,
+                out woodMat,
+                out segments,
+                out exactLengthM,
+                out diameterM,
+                out pieceId,
+                out _,
+                aimOrigin,
+                aimDir);
+
+        public bool TryPeekFallenPieceForCartExact(
+            Vector3 cartPos,
+            float maxSearchRadius,
+            out int foundIndex,
+            out byte woodMat,
+            out int segments,
+            out float exactLengthM,
+            out float diameterM,
+            out uint pieceId,
+            out RigidTimberPieceKind pieceKind,
+            Vector3? aimOrigin = null,
+            Vector3? aimDir = null)
         {
             foundIndex = -1;
             woodMat = MaterialIdCatalog.OakWood;
@@ -1478,6 +1503,7 @@ namespace Stratocraft.Character
             exactLengthM = 0f;
             diameterM = 0.42f;
             pieceId = 0;
+            pieceKind = RigidTimberPieceKind.Log;
 
             bool hasAim = aimOrigin.HasValue && aimDir.HasValue && aimDir.Value.sqrMagnitude > 1e-4f;
             Vector3 rayOrig = hasAim ? aimOrigin!.Value : Vector3.zero;
@@ -1485,7 +1511,6 @@ namespace Stratocraft.Character
 
             int bestIdx = -1;
             float bestScore = float.MaxValue;
-            float bestAimedPerp = float.MaxValue;
             float maxDistSq = maxSearchRadius * maxSearchRadius;
             for (int i = 0; i < _pieceCount; i++)
             {
@@ -1500,17 +1525,55 @@ namespace Stratocraft.Character
                 float dist = Mathf.Sqrt(dSqXZ);
                 if (hasAim)
                 {
-                    Vector3 toPiece = p - rayOrig;
-                    float proj = Vector3.Dot(toPiece, rayDirNorm);
-                    if (proj <= 0.1f) continue;
+                    Vector3 half = _pieceHalfExtents[i];
+                    Quaternion rot = ToUnityQuat(_pieces[i].Rotation);
+                    Vector3 axisDir;
+                    float halfLen;
+                    if (_pieceGeometryShapeKind[i] == 0)
+                    {
+                        axisDir = (rot * Vector3.up).normalized;
+                        halfLen = half.y;
+                    }
+                    else if (half.z >= half.x)
+                    {
+                        axisDir = (rot * Vector3.forward).normalized;
+                        halfLen = half.z;
+                    }
+                    else
+                    {
+                        axisDir = (rot * Vector3.right).normalized;
+                        halfLen = half.x;
+                    }
+
+                    Vector3 w0 = rayOrig - p;
+                    float b = Vector3.Dot(rayDirNorm, axisDir);
+                    float d = Vector3.Dot(rayDirNorm, w0);
+                    float e = Vector3.Dot(axisDir, w0);
+                    float denom = 1f - b * b;
+                    float u = denom > 1e-5f ? (e - b * d) / denom : 0f;
+                    u = Mathf.Clamp(u, -halfLen, halfLen);
+                    Vector3 segPt = p + axisDir * u;
+                    float proj = Vector3.Dot(segPt - rayOrig, rayDirNorm);
+                    if (proj < 0.1f)
+                    {
+                        proj = 0.1f;
+                        u = Mathf.Clamp(Vector3.Dot((rayOrig + rayDirNorm * proj) - p, axisDir), -halfLen, halfLen);
+                        segPt = p + axisDir * u;
+                    }
+
+                    Vector3 toPiece = segPt - rayOrig;
+                    float ptDist = toPiece.magnitude;
+                    if (ptDist < 1e-4f || ptDist > 4.2f || proj > 4.2f) continue;
+                    float dot = Vector3.Dot(toPiece / ptDist, rayDirNorm);
+                    if (dot < 0.90f) continue;
                     Vector3 closestOnRay = rayOrig + rayDirNorm * proj;
-                    float rayPerpDist = Vector3.Distance(closestOnRay, p);
-                    bool underCrosshair = rayPerpDist <= 1.25f;
-                    float score = (underCrosshair ? -100f : 0f) + rayPerpDist * 3.0f + dist * 0.35f;
-                    if (score < bestScore || (underCrosshair && bestAimedPerp > 1.25f && rayPerpDist < bestAimedPerp))
+                    float rayPerpDist = Vector3.Distance(closestOnRay, segPt);
+                    if (rayPerpDist > 0.45f) continue;
+
+                    float score = rayPerpDist * 3.0f + ptDist * 0.25f;
+                    if (score < bestScore)
                     {
                         bestScore = score;
-                        bestAimedPerp = rayPerpDist;
                         bestIdx = i;
                     }
                 }
@@ -1528,10 +1591,12 @@ namespace Stratocraft.Character
 
             RigidStructurePiece chosen = _pieces[bestIdx];
             foundIndex = bestIdx;
+            pieceKind = chosen.Kind;
             woodMat = _pieceMaterialIds[bestIdx] != 0 ? _pieceMaterialIds[bestIdx] : MaterialIdCatalog.OakWood;
             exactLengthM = Mathf.Clamp(chosen.LengthM, 1.0f, 18.0f);
             segments = Mathf.Clamp(Mathf.RoundToInt(exactLengthM), 1, 18);
-            diameterM = Mathf.Clamp(chosen.DiameterM, 0.36f, 0.52f);
+            float minDiam = chosen.Kind == RigidTimberPieceKind.Plank ? 0.20f : 0.36f;
+            diameterM = Mathf.Clamp(chosen.DiameterM, minDiam, 0.52f);
             pieceId = chosen.PieceId;
             return true;
         }
@@ -2732,61 +2797,152 @@ namespace Stratocraft.Character
         }
 
         public bool TrySampleSupportingFloorTopY(float wx, float wz, float maxAllowedY, out float topY)
+            => TrySampleSupportingFloorTopYCore(wx, wz, 0f, maxAllowedY, filterByPlayerFoot: false, includeWalkableLogs: false, out topY);
+
+        public bool TrySampleSupportingFloorTopY(
+            float wx,
+            float wz,
+            float playerFootY,
+            float maxAllowedY,
+            out float topY,
+            bool includeWalkableLogs = true)
+            => TrySampleSupportingFloorTopYCore(wx, wz, playerFootY, maxAllowedY, filterByPlayerFoot: true, includeWalkableLogs: includeWalkableLogs, out topY);
+
+        private bool TrySampleSupportingFloorTopYCore(
+            float wx,
+            float wz,
+            float playerFootY,
+            float maxAllowedY,
+            bool filterByPlayerFoot,
+            bool includeWalkableLogs,
+            out float topY)
         {
             topY = float.MinValue;
             bool found = false;
             if (_pieceCount == 0) return false;
 
-            if (SpatialIndex.IndexedPieceCount > 0)
-            {
-                int candCount = SpatialIndex.QueryAabbXZ(
-                    wx - 0.15f,
-                    wz - 0.15f,
-                    wx + 0.15f,
-                    wz + 0.15f,
+            bool useSpatial = SpatialIndex.IndexedPieceCount > 0;
+            int candCount = useSpatial
+                ? SpatialIndex.QueryAabbXZ(
+                    wx - 0.55f,
+                    wz - 0.55f,
+                    wx + 0.55f,
+                    wz + 0.55f,
                     _spatialQueryIndicesScratch,
                     _spatialVisitStampScratch,
-                    ref _spatialVisitStampCounter);
+                    ref _spatialVisitStampCounter)
+                : _pieceCount;
 
-                for (int q = 0; q < candCount; q++)
+            float effectiveMaxY = filterByPlayerFoot ? Mathf.Min(maxAllowedY, playerFootY + 0.52f) : maxAllowedY;
+            float effectiveMinY = filterByPlayerFoot ? (playerFootY - 0.65f) : float.NegativeInfinity;
+
+            for (int q = 0; q < candCount; q++)
+            {
+                int i = useSpatial ? _spatialQueryIndicesScratch[q] : q;
+                if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0) continue;
+
+                RigidTimberState pState = _pieces[i].State;
+                if (includeWalkableLogs)
                 {
-                    int i = _spatialQueryIndicesScratch[q];
-                    if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
-                    if (_pieces[i].Kind != RigidTimberPieceKind.Plank) continue;
+                    if (pState == RigidTimberState.DynamicActive || pState == RigidTimberState.PendingFastening) continue;
+                }
+                else
+                {
+                    if (pState != RigidTimberState.StaticAnchored) continue;
+                }
 
-                    Vector3 c = ToUnityVec3(_pieces[i].Position);
-                    Quaternion inv = Quaternion.Inverse(ToUnityQuat(_pieces[i].Rotation));
-                    Vector3 loc = inv * new Vector3(wx - c.x, 0f, wz - c.z);
-                    Vector3 half = _pieceHalfExtents[i];
+                RigidTimberPieceKind kind = _pieces[i].Kind;
+                Vector3 c = ToUnityVec3(_pieces[i].Position);
+                Quaternion rot = ToUnityQuat(_pieces[i].Rotation);
+                Vector3 half = _pieceHalfExtents[i];
+                Vector3 worldUp = rot * Vector3.up;
+
+                if (kind == RigidTimberPieceKind.Plank)
+                {
+                    if (pState != RigidTimberState.StaticAnchored) continue;
+                    if (Mathf.Abs(worldUp.y) < 0.72f) continue;
+
+                    float upSign = worldUp.y >= 0f ? 1f : -1f;
+                    Vector3 topNormal = worldUp * upSign;
+                    Vector3 topCenter = c + topNormal * half.y;
+                    float candidateTop = topCenter.y - (topNormal.x * (wx - topCenter.x) + topNormal.z * (wz - topCenter.z)) / topNormal.y;
+                    if (candidateTop > effectiveMaxY || candidateTop < effectiveMinY) continue;
+
+                    Quaternion inv = Quaternion.Inverse(rot);
+                    Vector3 loc = inv * new Vector3(wx - c.x, candidateTop - c.y, wz - c.z);
                     if (Mathf.Abs(loc.x) <= half.x + 0.08f && Mathf.Abs(loc.z) <= half.z + 0.08f)
                     {
-                        float candidateTop = c.y + half.y;
-                        if (candidateTop <= maxAllowedY && candidateTop > topY)
+                        if (candidateTop > topY)
                         {
                             topY = candidateTop;
                             found = true;
                         }
                     }
                 }
-                return found;
-            }
-
-            for (int i = 0; i < _pieceCount; i++)
-            {
-                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
-                if (_pieces[i].Kind != RigidTimberPieceKind.Plank) continue;
-
-                Vector3 c = ToUnityVec3(_pieces[i].Position);
-                Quaternion inv = Quaternion.Inverse(ToUnityQuat(_pieces[i].Rotation));
-                Vector3 loc = inv * new Vector3(wx - c.x, 0f, wz - c.z);
-                Vector3 half = _pieceHalfExtents[i];
-                if (Mathf.Abs(loc.x) <= half.x + 0.08f && Mathf.Abs(loc.z) <= half.z + 0.08f)
+                else if (kind == RigidTimberPieceKind.RoofSheathing)
                 {
-                    float candidateTop = c.y + half.y;
-                    if (candidateTop <= maxAllowedY && candidateTop > topY)
+                    if (!filterByPlayerFoot || pState != RigidTimberState.StaticAnchored) continue;
+                    if (playerFootY < c.y - 0.20f || Mathf.Abs(worldUp.y) < 0.35f) continue;
+
+                    float upSign = worldUp.y >= 0f ? 1f : -1f;
+                    Vector3 topNormal = worldUp * upSign;
+                    Vector3 topCenter = c + topNormal * half.y;
+                    float candidateTop = topCenter.y - (topNormal.x * (wx - topCenter.x) + topNormal.z * (wz - topCenter.z)) / topNormal.y;
+                    if (candidateTop > effectiveMaxY || candidateTop < effectiveMinY) continue;
+
+                    Quaternion inv = Quaternion.Inverse(rot);
+                    Vector3 loc = inv * new Vector3(wx - c.x, candidateTop - c.y, wz - c.z);
+                    if (Mathf.Abs(loc.x) <= half.x + 0.08f && Mathf.Abs(loc.z) <= half.z + 0.08f)
                     {
-                        topY = candidateTop;
-                        found = true;
+                        if (candidateTop > topY)
+                        {
+                            topY = candidateTop;
+                            found = true;
+                        }
+                    }
+                }
+                else if (includeWalkableLogs && (kind == RigidTimberPieceKind.Log || kind == RigidTimberPieceKind.Beam))
+                {
+                    if (_pieceGeometryShapeKind[i] == 0)
+                    {
+                        if (Mathf.Abs(worldUp.y) >= 0.35f) continue;
+                        Vector3 axis = worldUp.sqrMagnitude > 1e-6f ? worldUp.normalized : Vector3.forward;
+                        Vector3 p0 = c - axis * half.y;
+                        Vector3 p1 = c + axis * half.y;
+                        float segDx = p1.x - p0.x;
+                        float segDz = p1.z - p0.z;
+                        float segLenSq = segDx * segDx + segDz * segDz;
+                        float t = segLenSq > 1e-6f
+                            ? Mathf.Clamp01(((wx - p0.x) * segDx + (wz - p0.z) * segDz) / segLenSq)
+                            : 0.5f;
+                        Vector3 closest = Vector3.Lerp(p0, p1, t);
+                        float dxzSq = (wx - closest.x) * (wx - closest.x) + (wz - closest.z) * (wz - closest.z);
+                        float walkRadius = half.x + 0.14f;
+                        if (dxzSq <= walkRadius * walkRadius)
+                        {
+                            float candidateTop = closest.y + half.x;
+                            if (candidateTop <= effectiveMaxY && candidateTop >= effectiveMinY && candidateTop > topY)
+                            {
+                                topY = candidateTop;
+                                found = true;
+                            }
+                        }
+                    }
+                    else if (kind == RigidTimberPieceKind.Beam && (_interiorRoleFlags[i] & 8) == 0 && Mathf.Abs(worldUp.y) >= 0.72f)
+                    {
+                        float upSign = worldUp.y >= 0f ? 1f : -1f;
+                        Vector3 topNormal = worldUp * upSign;
+                        Vector3 topCenter = c + topNormal * half.y;
+                        float candidateTop = topCenter.y - (topNormal.x * (wx - topCenter.x) + topNormal.z * (wz - topCenter.z)) / topNormal.y;
+                        if (candidateTop > effectiveMaxY || candidateTop < effectiveMinY) continue;
+
+                        Quaternion inv = Quaternion.Inverse(rot);
+                        Vector3 loc = inv * new Vector3(wx - c.x, candidateTop - c.y, wz - c.z);
+                        if (Mathf.Abs(loc.x) <= half.x + 0.08f && Mathf.Abs(loc.z) <= half.z + 0.08f && candidateTop > topY)
+                        {
+                            topY = candidateTop;
+                            found = true;
+                        }
                     }
                 }
             }
@@ -4351,7 +4507,7 @@ namespace Stratocraft.Character
             const float spanZ = 4.8f;
             const float halfX = spanX * 0.5f;   // 3.20m
             const float halfZ = spanZ * 0.5f;   // 2.40m
-            const float storyH = 2.60f;
+            const float storyH = 3.05f;
             const float embedDepth = 1.50f;
             const float postDiam = 0.54f;
             const float wallDiam = 0.46f;
@@ -4493,10 +4649,10 @@ namespace Stratocraft.Character
 
                 for (int story = 0; story < 2; story++)
                 {
-                    for (int row = 0; row < 6; row++)
+                    for (int row = 0; row < 7; row++)
                     {
                         float ly = story * storyH + 0.24f + row * 0.415f;
-                        bool isDoorOpen = (story == 0 && row <= 4);
+                        bool isDoorOpen = (story == 0 && row <= 5);
                         bool isWindowOpen = (row == 2 || row == 3);
 
                         AddWallSpanLog(postIdx[0], postIdx[6], postSpecsXZ[0], postSpecsXZ[6], ly, qAxisX);
@@ -4808,7 +4964,7 @@ namespace Stratocraft.Character
                 AddBondInternalWithRole(bSillHdr, sillAux, TimberJoineryKind.Pegged, sillDiam, ToSysVec3(ToWorld(new Vector3(1.10f, sillY, halfZ))), SysVec3.UnitY, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
 
                 const float f1CenterY = 0.2075f;
-                const float f2CenterY = 2.8875f;
+                const float f2CenterY = secondFloorBeamY + beamDiam * 0.5f + canonicalPlankThick * 0.5f;
                 const int deckRows = 19;
                 float startRowZ = -((deckRows - 1) * 0.5f) * plankPitch;
 
@@ -4847,8 +5003,9 @@ namespace Stratocraft.Character
                     }
                 }
 
+                const float stairTopY = secondFloorBeamY + beamDiam * 0.5f - 0.005f;
                 Vector3 stairBotLocal = new Vector3(2.16f, 0.23f, -1.85f);
-                Vector3 stairTopLocal = new Vector3(2.16f, 2.86f,  1.28f);
+                Vector3 stairTopLocal = new Vector3(2.16f, stairTopY,  1.28f);
                 Vector3 stairVecLocal = stairTopLocal - stairBotLocal;
                 float stringerLen = stairVecLocal.magnitude;
                 Quaternion qStringer = rotY * Quaternion.LookRotation(stairVecLocal.normalized, Vector3.up);
@@ -4881,11 +5038,11 @@ namespace Stratocraft.Character
                 AddBondInternalWithRole(sillJoists[4], rightStringer, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(ToWorld(new Vector3(strRightX, 0.20f, -1.85f))), SysVec3.UnitY, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
                 AddBondInternalWithRole(floorJoists[4], rightStringer, TimberJoineryKind.Pegged, 0.20f, ToSysVec3(ToWorld(new Vector3(strRightX, secondFloorBeamY, 1.28f))), SysVec3.UnitY, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
 
-                const int treadCount = 12;
+                const int treadCount = 14;
                 for (int s = 0; s < treadCount; s++)
                 {
                     float t = (s + 0.8f) / treadCount;
-                    float ty = Mathf.Lerp(0.25f, 2.86f, t);
+                    float ty = Mathf.Lerp(0.25f, stairTopY, t);
                     float tz = Mathf.Lerp(-1.80f, 1.20f, t);
                     Vector3 wTread = ToWorld(new Vector3(2.16f, ty, tz));
                     int trIdx = AddBoxPieceInternal(
@@ -5193,8 +5350,9 @@ namespace Stratocraft.Character
                 }
 
                 const float partZ = 0.22f;
-                const float studBaseY = 2.91f;
-                const float studHeight = 2.12f;
+                const float f2CenterY = secondFloorBeamY + beamDiam * 0.5f + canonicalPlankThick * 0.5f;
+                const float studBaseY = f2CenterY + canonicalPlankThick * 0.5f;
+                const float studHeight = 2.50f;
                 float[] studXs = { -2.82f, -1.77f, -0.72f };
                 int[] partStuds = new int[studXs.Length];
                 for (int st = 0; st < studXs.Length; st++)
@@ -5233,7 +5391,7 @@ namespace Stratocraft.Character
                 Vector3 wallBoardNormalW = rotY * Vector3.back;
                 SysVec3 sysWallBoardNormal = ToSysVec3(wallBoardNormalW);
                 const float boardFaceZ = partZ - 0.095f;
-                for (int row = 0; row < 8; row++)
+                for (int row = 0; row < 9; row++)
                 {
                     float by = studBaseY + 0.14f + row * CanonicalCarpentrySpec.FloorRowPitchM;
                     Vector3 bPosW = ToWorld(new Vector3(-1.77f, by, boardFaceZ));
@@ -5375,17 +5533,25 @@ namespace Stratocraft.Character
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float ComputePlayerCollisionBodyMinOffset(float playerHeight)
+        {
+            if (playerHeight <= 0.85f) return 0.24f;
+            if (playerHeight <= 1.35f) return 0.36f;
+            return 0.52f;
+        }
+
         /// <summary>
-        /// 0-GC: Oyuncu kapsulunun ([playerFootPos.y + 0.38m .. playerFootPos.y + playerHeight - 0.10m])
+        /// 0-GC: Oyuncu kapsulunun ([playerFootPos.y + bodyMinOff .. playerFootPos.y + playerHeight - 0.10m])
         /// herhangi bir kati ahsap duvar kutugu, direk veya tasiyici kiris ile yatay olarak cakisip cakismadigini bildirir.
-        /// Zemin dosemeleri, merdiven basamaklari ve >= 2.0m kapi acikliklari serbest birakilirken
-        /// 0.22m duvar eksenini asmadan once adimi durdurur.
+        /// Zemin dosemeleri, merdiven basamaklari, tek sira yer kutukleri (<= 0.52m) ve >= 2.25m kapi acikliklari serbest birakilirken
+        /// 2. sira+ duvar kutuklerinde adimi durdurur.
         /// </summary>
         public bool IsHorizontalCapsuleBlockedByTimber(Vector3 playerFootPos, float radius, float playerHeight)
         {
             if (_pieceCount == 0) return false;
             float effR = Mathf.Clamp(radius, 0.20f, 0.45f);
-            float bodyMinOff = Mathf.Min(0.38f, Mathf.Max(0.20f, playerHeight * 0.35f));
+            float bodyMinOff = ComputePlayerCollisionBodyMinOffset(playerHeight);
             float bodyMaxOff = Mathf.Max(bodyMinOff + 0.15f, playerHeight - 0.10f);
 
             bool useSpatial = SpatialIndex.IndexedPieceCount > 0;
@@ -5447,7 +5613,7 @@ namespace Stratocraft.Character
         {
             if (_pieceCount == 0) return false;
             float effR = Mathf.Clamp(radius, 0.20f, 0.45f);
-            float bodyMinOff = Mathf.Min(0.35f, Mathf.Max(0.18f, playerHeight * 0.35f));
+            float bodyMinOff = ComputePlayerCollisionBodyMinOffset(playerHeight);
             float bodyMaxOff = Mathf.Max(bodyMinOff + 0.15f, playerHeight - 0.08f);
 
             bool useSpatial = SpatialIndex.IndexedPieceCount > 0;
@@ -5533,8 +5699,10 @@ namespace Stratocraft.Character
                     ref _spatialVisitStampCounter)
                 : _pieceCount;
 
-            float bodyMinOff = Mathf.Min(0.35f, Mathf.Max(0.18f, playerHeight * 0.35f));
+            float bodyMinOff = ComputePlayerCollisionBodyMinOffset(playerHeight);
             float bodyMaxOff = Mathf.Max(bodyMinOff + 0.15f, playerHeight - 0.08f);
+            float startFootY = pPos.y;
+            float totalLiftThisFrame = 0f;
 
             // 3 iterasyonlu siki OBB cozumu: oyuncu zorlasa bile duvar/sutun icinden gecemez!
             for (int iter = 0; iter < 3; iter++)
@@ -5546,6 +5714,7 @@ namespace Stratocraft.Character
                     if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0) continue;
                     RigidTimberState pState = _pieces[i].State;
                     if (pState == RigidTimberState.DynamicActive || pState == RigidTimberState.PendingFastening) continue;
+                    RigidTimberPieceKind pKind = _pieces[i].Kind;
                     Vector3 center = ToUnityVec3(_pieces[i].Position);
                     Vector3 half = _pieceHalfExtents[i];
 
@@ -5557,30 +5726,71 @@ namespace Stratocraft.Character
                     Quaternion invRot = Quaternion.Inverse(rot);
 
                     Vector3 feetLocal = invRot * (pPos - center);
+                    Vector3 worldUp = rot * Vector3.up;
 
-                    // 1) Ust yuzeyde yurume & merdiven basamagi cikma (Step-Up <= 0.48m)
-                    bool insideXZ = Mathf.Abs(feetLocal.x) <= half.x + playerRadius * 0.35f &&
-                                    Mathf.Abs(feetLocal.z) <= half.z + playerRadius * 0.35f;
-                    if (insideXZ)
+                    // 1) Yalnizca yurunebilir yuzeylerde basamak cikma (toplam frame yukselme <= 0.52m!)
+                    if (pKind == RigidTimberPieceKind.Plank ||
+                        (pKind == RigidTimberPieceKind.RoofSheathing && pPos.y >= center.y - 0.20f) ||
+                        (pKind == RigidTimberPieceKind.Beam && _pieceGeometryShapeKind[i] == 1 && (_interiorRoleFlags[i] & 8) == 0))
                     {
-                        float topYLocal = half.y;
-                        float distFromTop = feetLocal.y - topYLocal;
-                        if (distFromTop >= -0.48f && distFromTop <= 0.16f && verticalVelocity <= 0.75f)
+                        float minUp = pKind == RigidTimberPieceKind.RoofSheathing ? 0.35f : 0.72f;
+                        if (Mathf.Abs(worldUp.y) >= minUp)
                         {
-                            Vector3 worldUp = rot * Vector3.up;
-                            if (worldUp.y >= 0.72f)
+                            bool insideXZ = Mathf.Abs(feetLocal.x) <= half.x + playerRadius * 0.35f &&
+                                            Mathf.Abs(feetLocal.z) <= half.z + playerRadius * 0.35f;
+                            if (insideXZ)
                             {
-                                Vector3 snappedLocal = new Vector3(feetLocal.x, topYLocal + 0.01f, feetLocal.z);
-                                Vector3 snappedWorld = center + (rot * snappedLocal);
-                                if (snappedWorld.y >= pPos.y - 0.16f)
+                                float upSign = worldUp.y >= 0f ? 1f : -1f;
+                                float topYLocal = upSign * half.y;
+                                float distFromTop = upSign * (feetLocal.y - topYLocal);
+                                if (distFromTop >= -0.52f && distFromTop <= 0.16f && verticalVelocity <= 0.75f)
                                 {
-                                    pPos.y = snappedWorld.y;
-                                    verticalVelocity = 0f;
-                                    isGroundedFlag = 1;
-                                    modified = true;
-                                    anyThisIter = true;
-                                    continue;
+                                    Vector3 snappedLocal = new Vector3(feetLocal.x, topYLocal + upSign * 0.01f, feetLocal.z);
+                                    Vector3 snappedWorld = center + (rot * snappedLocal);
+                                    float stepLift = snappedWorld.y - pPos.y;
+                                    if (snappedWorld.y >= pPos.y - 0.16f &&
+                                        (snappedWorld.y - startFootY) <= 0.52f &&
+                                        totalLiftThisFrame + Mathf.Max(0f, stepLift) <= 0.52f)
+                                    {
+                                        if (stepLift > 0f) totalLiftThisFrame += stepLift;
+                                        pPos.y = snappedWorld.y;
+                                        verticalVelocity = 0f;
+                                        isGroundedFlag = 1;
+                                        modified = true;
+                                        anyThisIter = true;
+                                        continue;
+                                    }
                                 }
+                            }
+                        }
+                    }
+                    else if ((pKind == RigidTimberPieceKind.Log || pKind == RigidTimberPieceKind.Beam) &&
+                             _pieceGeometryShapeKind[i] == 0 &&
+                             Mathf.Abs(worldUp.y) < 0.35f)
+                    {
+                        Vector3 axis = worldUp.sqrMagnitude > 1e-6f ? worldUp.normalized : Vector3.forward;
+                        float proj = Mathf.Clamp(Vector3.Dot(pPos - center, axis), -half.y, half.y);
+                        Vector3 closest = center + axis * proj;
+                        float dx = pPos.x - closest.x;
+                        float dz = pPos.z - closest.z;
+                        float walkR = half.x + playerRadius * 0.45f;
+                        if (dx * dx + dz * dz <= walkR * walkR)
+                        {
+                            float logTopY = closest.y + half.x + 0.01f;
+                            float distFromTop = pPos.y - logTopY;
+                            float stepLift = logTopY - pPos.y;
+                            if (distFromTop >= -0.52f && distFromTop <= 0.16f && verticalVelocity <= 0.75f &&
+                                logTopY >= pPos.y - 0.16f &&
+                                (logTopY - startFootY) <= 0.52f &&
+                                totalLiftThisFrame + Mathf.Max(0f, stepLift) <= 0.52f)
+                            {
+                                if (stepLift > 0f) totalLiftThisFrame += stepLift;
+                                pPos.y = logTopY;
+                                verticalVelocity = 0f;
+                                isGroundedFlag = 1;
+                                modified = true;
+                                anyThisIter = true;
+                                continue;
                             }
                         }
                     }

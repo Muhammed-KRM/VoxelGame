@@ -2025,7 +2025,7 @@ namespace Stratocraft.Character
             float clampedDip = Mathf.Clamp(combatVerticalDipMeters, -0.08f, 0f);
             bool isProne = movementState.Stance == CharacterStance.ProneCrawling || movementState.Stance == CharacterStance.BleedOutCrawl;
             float minEyeHeight = isProne ? 0.58f : 0.72f;
-            float eyeHeight = Mathf.Max(minEyeHeight, movementState.CapsuleHeightMeters - 0.14f);
+            float eyeHeight = Mathf.Max(minEyeHeight, movementState.CapsuleHeightMeters - 0.15f);
             float viewBob = (horizontalSpeed > 0.15f && movementState.IsGrounded != 0)
                 ? Mathf.Abs(Mathf.Sin(_locomotionCyclePhase)) * (isProne ? 0.014f : 0.022f)
                 : 0f;

@@ -6,12 +6,15 @@ using System.Runtime.CompilerServices;
 namespace Stratocraft.Physics.RigidTimber
 {
     /// <summary>
-    /// Kutuk El Arabasi / Log Arch uzerindeki bagli tam boy kutugun bileske kutle ve agirlik merkezi (CG) durumu (KM-2.1 / DOK4 Bolum 5).
+    /// Kutuk El Arabasi / Log Arch uzerindeki bagli tam boy kutuklerin (en fazla 3 adet) bileske kutle ve agirlik merkezi (CG) durumu (KM-2.1 / DOK4 Bolum 5).
     /// </summary>
     public struct LogArchCartState
     {
+        public const int MaxLogSlots = 3;
+
         public uint CartId;
         public byte HasBoundLog;
+        public byte BoundLogCount;
         public uint BoundLogPieceId;
         public TimberWoodSpecies BoundSpecies;
         public float BoundLogLengthM;
@@ -19,11 +22,33 @@ namespace Stratocraft.Physics.RigidTimber
         public float BoundLogMassKg;
         public float BoundLogCgOffsetAlongAxleZ; // > 0: one (cekme koluna) yakin, < 0: arkaya yakin
 
+        // 0-GC sabit 3 yuva depolama (Slot 0..2)
+        public uint Slot0PieceId;
+        public TimberWoodSpecies Slot0Species;
+        public float Slot0LengthM;
+        public float Slot0DiameterM;
+        public float Slot0MassKg;
+        public float Slot0CgOffsetZ;
+
+        public uint Slot1PieceId;
+        public TimberWoodSpecies Slot1Species;
+        public float Slot1LengthM;
+        public float Slot1DiameterM;
+        public float Slot1MassKg;
+        public float Slot1CgOffsetZ;
+
+        public uint Slot2PieceId;
+        public TimberWoodSpecies Slot2Species;
+        public float Slot2LengthM;
+        public float Slot2DiameterM;
+        public float Slot2MassKg;
+        public float Slot2CgOffsetZ;
+
         public float EmptyCartMassKg;
         public float TotalMassKg;
         public float CombinedCgLocalZ;
         public float TongueWeightKg;      // > 0: kola asagi yuk, < 0: kol yukari saha kalkma egilimi
-        public float PullSpeedMultiplier; // 0.35 .. 1.00
+        public float PullSpeedMultiplier; // 0.30 .. 1.00
         public float PitchTiltDeg;        // CG ofsetine gore gercekci sasi one/arkaya egimi
         public byte BrakeEngaged;
         public byte PartialSkiddingMode;  // >= 6m cok uzun kutuklerde ince uc yerde suruklenir (dogal fren!)
@@ -34,6 +59,7 @@ namespace Stratocraft.Physics.RigidTimber
             {
                 CartId = cartId,
                 HasBoundLog = 0,
+                BoundLogCount = 0,
                 EmptyCartMassKg = MathF.Max(20f, emptyMassKg),
                 TotalMassKg = MathF.Max(20f, emptyMassKg),
                 CombinedCgLocalZ = 0.15f,
@@ -44,21 +70,160 @@ namespace Stratocraft.Physics.RigidTimber
                 PartialSkiddingMode = 0
             };
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public readonly void GetSlot(
+            int index,
+            out uint pieceId,
+            out TimberWoodSpecies species,
+            out float lengthM,
+            out float diameterM,
+            out float massKg,
+            out float cgOffsetZ)
+        {
+            switch (index)
+            {
+                case 0:
+                    pieceId = Slot0PieceId;
+                    species = Slot0Species;
+                    lengthM = Slot0LengthM;
+                    diameterM = Slot0DiameterM;
+                    massKg = Slot0MassKg;
+                    cgOffsetZ = Slot0CgOffsetZ;
+                    return;
+                case 1:
+                    pieceId = Slot1PieceId;
+                    species = Slot1Species;
+                    lengthM = Slot1LengthM;
+                    diameterM = Slot1DiameterM;
+                    massKg = Slot1MassKg;
+                    cgOffsetZ = Slot1CgOffsetZ;
+                    return;
+                case 2:
+                    pieceId = Slot2PieceId;
+                    species = Slot2Species;
+                    lengthM = Slot2LengthM;
+                    diameterM = Slot2DiameterM;
+                    massKg = Slot2MassKg;
+                    cgOffsetZ = Slot2CgOffsetZ;
+                    return;
+                default:
+                    pieceId = 0;
+                    species = default;
+                    lengthM = 0f;
+                    diameterM = 0f;
+                    massKg = 0f;
+                    cgOffsetZ = 0f;
+                    return;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void SetSlot(
+            int index,
+            uint pieceId,
+            TimberWoodSpecies species,
+            float lengthM,
+            float diameterM,
+            float massKg,
+            float cgOffsetZ)
+        {
+            switch (index)
+            {
+                case 0:
+                    Slot0PieceId = pieceId;
+                    Slot0Species = species;
+                    Slot0LengthM = lengthM;
+                    Slot0DiameterM = diameterM;
+                    Slot0MassKg = massKg;
+                    Slot0CgOffsetZ = cgOffsetZ;
+                    break;
+                case 1:
+                    Slot1PieceId = pieceId;
+                    Slot1Species = species;
+                    Slot1LengthM = lengthM;
+                    Slot1DiameterM = diameterM;
+                    Slot1MassKg = massKg;
+                    Slot1CgOffsetZ = cgOffsetZ;
+                    break;
+                case 2:
+                    Slot2PieceId = pieceId;
+                    Slot2Species = species;
+                    Slot2LengthM = lengthM;
+                    Slot2DiameterM = diameterM;
+                    Slot2MassKg = massKg;
+                    Slot2CgOffsetZ = cgOffsetZ;
+                    break;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void ClearSlot(int index)
+        {
+            SetSlot(index, 0u, default, 0f, 0f, 0f, 0f);
+        }
+
+        public void SyncAggregateFromSlots()
+        {
+            if (BoundLogCount == 0)
+            {
+                HasBoundLog = 0;
+                BoundLogPieceId = 0;
+                BoundSpecies = default;
+                BoundLogLengthM = 0f;
+                BoundLogDiameterM = 0f;
+                BoundLogMassKg = 0f;
+                BoundLogCgOffsetAlongAxleZ = 0f;
+                PartialSkiddingMode = 0;
+                return;
+            }
+
+            if (BoundLogCount > MaxLogSlots) BoundLogCount = MaxLogSlots;
+
+            float totalMass = 0f;
+            float maxLen = 0f;
+            float weightedCgSum = 0f;
+            uint topId = 0;
+            TimberWoodSpecies topSp = default;
+            float topDiam = 0f;
+
+            for (int i = 0; i < BoundLogCount; i++)
+            {
+                GetSlot(i, out uint pid, out TimberWoodSpecies sp, out float len, out float diam, out float mass, out float cgZ);
+                float safeMass = MathF.Max(0f, mass);
+                totalMass += safeMass;
+                if (len > maxLen) maxLen = len;
+                weightedCgSum += safeMass * cgZ;
+                topId = pid;
+                topSp = sp;
+                topDiam = diam;
+            }
+
+            HasBoundLog = 1;
+            BoundLogPieceId = topId;
+            BoundSpecies = topSp;
+            BoundLogLengthM = maxLen;
+            BoundLogDiameterM = topDiam;
+            BoundLogMassKg = totalMass;
+            BoundLogCgOffsetAlongAxleZ = totalMass > 1e-4f ? (weightedCgSum / totalMass) : 0f;
+            PartialSkiddingMode = maxLen >= LogArchCartPhysics.PartialSkidLengthThresholdM ? (byte)1 : (byte)0;
+        }
     }
 
     /// <summary>
     /// KM-2.1 / DOK3 Bolum 5.3: Sifir-Patlama Log Arch / Kutuk El Arabasi Cekirdek Fizigi (0 B GC).
-    /// - Strapped Compound Mass: Kutuk arabaya baglaninca tek bileske kutle + gercek CG hesabi (0 ic carpisma).
+    /// - Strapped Compound Mass: En fazla 3 tam boy kutuk tek bileske kutle + gercek CG hesabi (0 ic carpisma).
     /// - Clamped Raycast Suspansiyon: Negatif cekme veya fırlatma itkisi uretmez.
     /// </summary>
     public static class LogArchCartPhysics
     {
-        public const float MaxPayloadMassKg = 3800.0f;
+        public const int MaxLogSlots = LogArchCartState.MaxLogSlots;
+        public const float MaxPayloadMassKg = 4800.0f;
         public const float HandleLeverLengthM = 2.10f;
         public const float PartialSkidLengthThresholdM = 6.0f;
 
         /// <summary>
-        /// Tam boy bir kutugu (2m..20m) kesmeden Log Arch kemerine baglar, bileske kutle + CG + dil agirligini hesaplar.
+        /// Tam boy bir kutugu (2m..20m) kesmeden Log Arch kemerine baglar (en fazla 3 adet), bileske kutle + CG + dil agirligini hesaplar.
         /// </summary>
         public static bool TryBindFullLog(
             ref LogArchCartState cart,
@@ -68,29 +233,26 @@ namespace Stratocraft.Physics.RigidTimber
             out string feedback,
             IRigidPhysicsTraceSink? traceSink = null)
         {
-            if (cart.HasBoundLog != 0)
+            if (cart.BoundLogCount >= MaxLogSlots)
             {
-                feedback = "Kütük arabasında zaten bağlı bir kütük var (önce [Q]/[E] ile indirin).";
+                feedback = $"Kütük arabası dolu ({MaxLogSlots}/{MaxLogSlots}) — önce [E] basılı tutarak indirin.";
                 return false;
             }
 
-            if (logPiece.MassKg > MaxPayloadMassKg)
+            float existingMass = cart.BoundLogCount > 0 ? MathF.Max(0f, cart.BoundLogMassKg) : 0f;
+            float projectedMass = existingMass + MathF.Max(0f, logPiece.MassKg);
+            if (projectedMass > MaxPayloadMassKg)
             {
-                feedback = $"Bu kütük ({logPiece.MassKg:0} kg) Kütük Arabasının taşıma kapasitesini ({MaxPayloadMassKg:0} kg) aşıyor!";
+                feedback = $"Bu yük ({projectedMass:0} kg) Kütük Arabasının taşıma kapasitesini ({MaxPayloadMassKg:0} kg) aşıyor!";
                 return false;
             }
-
-            cart.HasBoundLog = 1;
-            cart.BoundLogPieceId = logPiece.PieceId;
-            cart.BoundSpecies = logPiece.Species;
-            cart.BoundLogLengthM = logPiece.LengthM;
-            cart.BoundLogDiameterM = logPiece.DiameterM;
-            cart.BoundLogMassKg = logPiece.MassKg;
-            cart.PartialSkiddingMode = logPiece.LengthM >= PartialSkidLengthThresholdM ? (byte)1 : (byte)0;
 
             // Uzun kutuklerde (6m+) agir dip ucu aks altinda askida tutulur, ince arka uc yerde suruklenir.
             float clampedOffset = Math.Clamp(logCgOffsetFromAxleM, -0.45f, 0.45f);
-            cart.BoundLogCgOffsetAlongAxleZ = clampedOffset;
+            int slotIdx = cart.BoundLogCount;
+            cart.SetSlot(slotIdx, logPiece.PieceId, logPiece.Species, logPiece.LengthM, logPiece.DiameterM, logPiece.MassKg, clampedOffset);
+            cart.BoundLogCount = (byte)(slotIdx + 1);
+            cart.SyncAggregateFromSlots();
 
             RecomputeCompoundMassAndBalance(ref cart, terrainSlopeSin: 0f);
 
@@ -118,21 +280,61 @@ namespace Stratocraft.Physics.RigidTimber
             }
 
             string modeLabel = cart.PartialSkiddingMode != 0 ? "Kısmi Sürükleme (6m+)" : "Tam Askı";
-            feedback = $"🪵 Kütük Arabasına Bağlandı ({modeLabel}): {logPiece.LengthM:0.0}m | {logPiece.MassKg:0} kg | Dil Ağırlığı: {cart.TongueWeightKg:0.0} kg";
+            feedback = $"🪵 Kütük Arabasına Bağlandı ({cart.BoundLogCount}/{MaxLogSlots} | {modeLabel}): {logPiece.LengthM:0.0}m | Toplam: {cart.BoundLogMassKg:0} kg | Dil: {cart.TongueWeightKg:0.0} kg";
             return true;
         }
 
-        public static void UnbindLog(ref LogArchCartState cart)
+        /// <summary>
+        /// LIFO (son eklenen ust yuva) mantigiyla tek bir kutugu indirir ve bileske dengeyi yeniden hesaplar.
+        /// </summary>
+        public static bool TryUnbindTopLog(
+            ref LogArchCartState cart,
+            out uint pieceId,
+            out TimberWoodSpecies species,
+            out float lengthM,
+            out float diameterM,
+            out float massKg)
         {
-            cart.HasBoundLog = 0;
-            cart.BoundLogPieceId = 0;
-            cart.BoundLogLengthM = 0f;
-            cart.BoundLogDiameterM = 0f;
-            cart.BoundLogMassKg = 0f;
-            cart.BoundLogCgOffsetAlongAxleZ = 0f;
-            cart.PartialSkiddingMode = 0;
+            if (cart.BoundLogCount == 0)
+            {
+                if (cart.HasBoundLog != 0)
+                {
+                    pieceId = cart.BoundLogPieceId;
+                    species = cart.BoundSpecies;
+                    lengthM = cart.BoundLogLengthM;
+                    diameterM = cart.BoundLogDiameterM;
+                    massKg = cart.BoundLogMassKg;
+                    ClearBoundLog(ref cart);
+                    return true;
+                }
+                pieceId = 0;
+                species = default;
+                lengthM = 0f;
+                diameterM = 0f;
+                massKg = 0f;
+                return false;
+            }
+
+            int topIdx = cart.BoundLogCount - 1;
+            cart.GetSlot(topIdx, out pieceId, out species, out lengthM, out diameterM, out massKg, out _);
+            cart.ClearSlot(topIdx);
+            cart.BoundLogCount = (byte)topIdx;
+            cart.SyncAggregateFromSlots();
+            RecomputeCompoundMassAndBalance(ref cart, terrainSlopeSin: 0f);
+            return true;
+        }
+
+        public static void ClearBoundLog(ref LogArchCartState cart)
+        {
+            cart.ClearSlot(0);
+            cart.ClearSlot(1);
+            cart.ClearSlot(2);
+            cart.BoundLogCount = 0;
+            cart.SyncAggregateFromSlots();
             RecomputeCompoundMassAndBalance(ref cart, terrainSlopeSin: 0f);
         }
+
+        public static void UnbindLog(ref LogArchCartState cart) => ClearBoundLog(ref cart);
 
         /// <summary>
         /// Arabanin toplam kutlesini, bileske agirlik merkezini (CG), cekme kolu dil agirligini ve egime bagli hiz carpanini gunceller.
@@ -140,14 +342,35 @@ namespace Stratocraft.Physics.RigidTimber
         public static void RecomputeCompoundMassAndBalance(ref LogArchCartState cart, float terrainSlopeSin)
         {
             float emptyM = MathF.Max(20f, cart.EmptyCartMassKg);
-            float logM = cart.HasBoundLog != 0 ? MathF.Max(0f, cart.BoundLogMassKg) : 0f;
-            // Kismi suruklemede agirligin yaklasik %65'i dingilde, %35'i arka suruklenen ucta tasinir.
-            float axleCarriedLogM = cart.PartialSkiddingMode != 0 ? (logM * 0.65f) : logM;
+            float logM = 0f;
+            float axleCarriedLogM = 0f;
+            float weightedLogMomentZ = 0f;
+
+            if (cart.BoundLogCount > 0)
+            {
+                int count = Math.Min((int)cart.BoundLogCount, MaxLogSlots);
+                for (int i = 0; i < count; i++)
+                {
+                    cart.GetSlot(i, out _, out _, out float len, out _, out float mass, out float cgZ);
+                    float safeM = MathF.Max(0f, mass);
+                    logM += safeM;
+                    float carried = len >= PartialSkidLengthThresholdM ? (safeM * 0.65f) : safeM;
+                    axleCarriedLogM += carried;
+                    weightedLogMomentZ += carried * cgZ;
+                }
+            }
+            else if (cart.HasBoundLog != 0)
+            {
+                logM = MathF.Max(0f, cart.BoundLogMassKg);
+                axleCarriedLogM = cart.PartialSkiddingMode != 0 ? (logM * 0.65f) : logM;
+                weightedLogMomentZ = axleCarriedLogM * cart.BoundLogCgOffsetAlongAxleZ;
+            }
+
             float totalM = emptyM + axleCarriedLogM;
             cart.TotalMassKg = totalM;
 
             float emptyCgZ = 0.15f;
-            float combinedCgZ = (emptyM * emptyCgZ + axleCarriedLogM * cart.BoundLogCgOffsetAlongAxleZ) / MathF.Max(1f, totalM);
+            float combinedCgZ = (emptyM * emptyCgZ + weightedLogMomentZ) / MathF.Max(1f, totalM);
             cart.CombinedCgLocalZ = combinedCgZ;
 
             // Dil agirligi (kg): dingil momentinden cekme kolu ucuna dusen dusey yuk

@@ -41,7 +41,7 @@ namespace Stratocraft.Core.Construction
         public const float DefaultShedPitchDeg = 18.0f;
         public const float DefaultRafterBaySpanM = 1.60f;
         public const float MaxRafterBaySpanM = 1.80f;
-        public const float DefaultStoryHeightM = 2.95f;
+        public const float DefaultStoryHeightM = 3.10f;
         public const float DefaultPostEmbedDepthM = 0.65f;
         public const float WallCoursePitchM = 0.345f;
 

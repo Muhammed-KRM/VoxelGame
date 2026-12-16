@@ -20,31 +20,115 @@ namespace Stratocraft.Character
     {
         public sealed class LogArchCartRuntime
         {
+            public const int MaxLogSlots = LogArchCartPhysics.MaxLogSlots;
+
             public LogArchCartState State;
             public GameObject? RootGo;
             public Transform? ChassisTr;
             public Transform? LeftWheelTr;
             public Transform? RightWheelTr;
-            public GameObject? BoundLogVisualGo;
-            public byte BoundWoodMat;
-            public int BoundSegments;
-            public float BoundExactLengthM;
-            public byte BoundTenonEndMask;
-            public bool BoundIsPlankBundle;
-            public int BoundPlankCount;
+
+            public readonly GameObject?[] BoundLogVisualGos = new GameObject?[MaxLogSlots];
+            public readonly byte[] BoundWoodMats = new byte[MaxLogSlots];
+            public readonly int[] BoundSegmentsArr = new int[MaxLogSlots];
+            public readonly float[] BoundExactLengthsM = new float[MaxLogSlots];
+            public readonly float[] BoundDiametersM = new float[MaxLogSlots];
+            public readonly float[] BoundMassesKg = new float[MaxLogSlots];
+            public readonly byte[] BoundTenonEndMasks = new byte[MaxLogSlots];
+            public readonly bool[] BoundIsPlankSlots = new bool[MaxLogSlots];
+            public readonly int[] BoundPlankCounts = new int[MaxLogSlots];
+
+            // Geriye donuk uyumluluk icin en ust yuva ozeti
+            public GameObject? BoundLogVisualGo => State.BoundLogCount > 0 ? BoundLogVisualGos[State.BoundLogCount - 1] : null;
+            public byte BoundWoodMat => State.BoundLogCount > 0 ? BoundWoodMats[State.BoundLogCount - 1] : (byte)0;
+            public int BoundSegments => State.BoundLogCount > 0 ? BoundSegmentsArr[State.BoundLogCount - 1] : 0;
+            public float BoundExactLengthM => State.BoundLogCount > 0 ? BoundExactLengthsM[State.BoundLogCount - 1] : 0f;
+            public byte BoundTenonEndMask => State.BoundLogCount > 0 ? BoundTenonEndMasks[State.BoundLogCount - 1] : (byte)0;
+            public bool BoundIsPlankBundle => State.BoundLogCount > 0 && BoundIsPlankSlots[State.BoundLogCount - 1];
+            public int BoundPlankCount => State.BoundLogCount > 0 ? BoundPlankCounts[State.BoundLogCount - 1] : 0;
+            public bool CanLoadMore => State.BoundLogCount < MaxLogSlots;
+
             public Vector3 Position;
             public float VerticalVelocity;
             public float YawDeg;
             public float WheelSpinDeg;
         }
 
+        private enum CartHoldActionKind : byte
+        {
+            None = 0,
+            GrabIdleCart = 1,
+            LoadGroundLog = 2,
+            LoadGroundPlank = 3,
+            UnloadTopSlot = 4
+        }
+
+        private enum GroundAimTargetKind : byte
+        {
+            None = 0,
+            CollapsePlank = 1,
+            CollapseLog = 2,
+            RigidPiece = 3
+        }
+
+        private struct GroundAimCandidate
+        {
+            public GroundAimTargetKind Kind;
+            public int PeekIndex;
+            public byte WoodMat;
+            public int Segments;
+            public float ExactLengthM;
+            public float DiameterM;
+            public uint PieceId;
+            public byte TenonEndMask;
+            public bool IsPlank;
+            public Vector3 WorldPos;
+        }
+
+        private const float LoadHoldDurationSec = 0.45f;
+        private const float UnloadHoldDurationSec = 0.45f;
+        private const float GrabCartHoldDurationSec = 0.35f;
+        private const float RePickupCooldownSec = 1.8f;
+
         private readonly List<LogArchCartRuntime> _carts = new(4);
         private readonly List<FacetedVoxelTriangle> _meshScratch = new(512);
+        private static readonly RaycastHit[] s_aimRayHits = new RaycastHit[24];
         private uint _nextCartId = 1;
         private int _activePullingCartIndex = -1;
 
+        private CartHoldActionKind _activeHoldAction;
+        private float _holdElapsedSec;
+        private float _holdDurationSec;
+        private int _holdTargetCartIndex = -1;
+        private string _activeHoldLabel = string.Empty;
+        private bool _requireReleaseEAfterCommit;
+        private Vector3 _lastUnloadedDropPosition;
+        private float _rePickupCooldownUntilTime = -99f;
+
         public bool IsPullingCart => _activePullingCartIndex >= 0 && _activePullingCartIndex < _carts.Count;
         public int CartCount => _carts.Count;
+
+        public bool TryPeekActiveCartHoldHud(out float progress01, out string label)
+        {
+            if (_activeHoldAction == CartHoldActionKind.None || _holdDurationSec <= 1e-4f)
+            {
+                progress01 = 0f;
+                label = string.Empty;
+                return false;
+            }
+            progress01 = Mathf.Clamp01(_holdElapsedSec / _holdDurationSec);
+            label = _activeHoldLabel;
+            return true;
+        }
+
+        private int FindTopRoundLogSlot(LogArchCartRuntime cart)
+        {
+            for (int s = cart.State.BoundLogCount - 1; s >= 0; s--)
+            {
+                if (!cart.BoundIsPlankSlots[s]) return s;
+            }
+            return -1;
+        }
 
         public bool TryPeekBoundLog(out float lengthM, out float diameterM, out byte woodMat)
         {
@@ -53,35 +137,37 @@ namespace Stratocraft.Character
             woodMat = MaterialIdCatalog.OakWood;
             if (!IsPullingCart) return false;
             LogArchCartRuntime cart = _carts[_activePullingCartIndex];
-            if (cart.State.HasBoundLog == 0 || cart.BoundIsPlankBundle) return false;
-            lengthM = cart.BoundExactLengthM > 0.2f
-                ? Mathf.Clamp(cart.BoundExactLengthM, 0.85f, 18.0f)
-                : Mathf.Clamp(cart.State.BoundLogLengthM, 1.0f, 18.0f);
-            diameterM = cart.State.BoundLogDiameterM > 0.1f ? Mathf.Clamp(cart.State.BoundLogDiameterM, 0.34f, 0.56f) : 0.42f;
-            woodMat = cart.BoundWoodMat != 0 ? cart.BoundWoodMat : MaterialIdCatalog.OakWood;
+            int slot = FindTopRoundLogSlot(cart);
+            if (slot < 0) return false;
+
+            cart.State.GetSlot(slot, out _, out _, out float slotLen, out float slotDiam, out _, out _);
+            float rawLen = cart.BoundExactLengthsM[slot] > 0.2f ? cart.BoundExactLengthsM[slot] : slotLen;
+            float rawDiam = cart.BoundDiametersM[slot] > 0.1f ? cart.BoundDiametersM[slot] : slotDiam;
+            lengthM = Mathf.Clamp(rawLen, 0.85f, 18.0f);
+            diameterM = rawDiam > 0.1f ? Mathf.Clamp(rawDiam, 0.34f, 0.56f) : 0.42f;
+            woodMat = cart.BoundWoodMats[slot] != 0 ? cart.BoundWoodMats[slot] : MaterialIdCatalog.OakWood;
             return true;
         }
 
         public byte PeekBoundLogTenonEndMask()
-            => IsPullingCart && _carts[_activePullingCartIndex].State.HasBoundLog != 0
-                ? _carts[_activePullingCartIndex].BoundTenonEndMask
-                : (byte)0;
+        {
+            if (!IsPullingCart) return 0;
+            LogArchCartRuntime cart = _carts[_activePullingCartIndex];
+            int slot = FindTopRoundLogSlot(cart);
+            return slot >= 0 ? cart.BoundTenonEndMasks[slot] : (byte)0;
+        }
 
         public bool TryConsumeBoundLogForPlacement(out float lengthM, out float diameterM, out byte woodMat)
         {
             if (!TryPeekBoundLog(out lengthM, out diameterM, out woodMat)) return false;
             LogArchCartRuntime cart = _carts[_activePullingCartIndex];
-            cart.State = LogArchCartState.CreateEmpty(cart.State.CartId);
-            cart.BoundSegments = 0;
-            cart.BoundExactLengthM = 0f;
-            cart.BoundTenonEndMask = 0;
-            if (cart.BoundLogVisualGo != null)
-            {
-                UnityEngine.Object.Destroy(cart.BoundLogVisualGo);
-                cart.BoundLogVisualGo = null;
-            }
+            int slot = FindTopRoundLogSlot(cart);
+            if (slot < 0) return false;
+            RemoveSlotAndShift(cart, slot, _lastSharedVoxelMat);
             return true;
         }
+
+        private Material? _lastSharedVoxelMat;
 
         public float ActiveSpeedMultiplier
         {
@@ -97,12 +183,13 @@ namespace Stratocraft.Character
             get
             {
                 if (!IsPullingCart) return string.Empty;
-                ref readonly LogArchCartState st = ref _carts[_activePullingCartIndex].State;
-                if (st.HasBoundLog != 0)
+                LogArchCartRuntime cart = _carts[_activePullingCartIndex];
+                ref readonly LogArchCartState st = ref cart.State;
+                if (st.BoundLogCount > 0)
                 {
-                    return $"🪵 KÜTÜK ARABASI (ÇEKİLİYOR) | Yüklü: {st.BoundLogLengthM:0.0}m ({st.BoundLogMassKg:0} kg) | Dil: {st.TongueWeightKg:0.0} kg | [E] İndir | [Space] Fren | [Q] Arabayı Bırak";
+                    return $"🪵 KÜTÜK ARABASI ({st.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots}) | Yük: {st.BoundLogLengthM:0.0}m ({st.BoundLogMassKg:0} kg) | Dil: {st.TongueWeightKg:0.0} kg | [E Basılı Tut] Yükle/İndir | [Space] Fren | [Q] Bırak";
                 }
-                return "🛞 KÜTÜK ARABASI (BOŞ) | Tam kütüğün yanına gelip [E] ile Bağla | [Q] Arabayı Bırak";
+                return $"🛞 KÜTÜK ARABASI (0/{LogArchCartPhysics.MaxLogSlots} BOŞ) | Kütüğe/kalasa nişan alıp [E Basılı Tut] | [Q] Arabayı Bırak";
             }
         }
 
@@ -113,7 +200,7 @@ namespace Stratocraft.Character
             {
                 if (i == _activePullingCartIndex) continue;
                 float dXZ = Vector2.Distance(new Vector2(_carts[i].Position.x, _carts[i].Position.z), new Vector2(playerPos.x, playerPos.z));
-                if (dXZ <= 3.5f && _carts[i].State.HasBoundLog == 0)
+                if (dXZ <= 3.5f && _carts[i].State.BoundLogCount == 0 && _carts[i].State.HasBoundLog == 0)
                 {
                     if (_carts[i].RootGo != null) UnityEngine.Object.Destroy(_carts[i].RootGo);
                     _carts.RemoveAt(i);
@@ -136,6 +223,7 @@ namespace Stratocraft.Character
             }
             _carts.Clear();
             _activePullingCartIndex = -1;
+            ResetHoldState();
         }
 
         /// <summary>
@@ -148,6 +236,7 @@ namespace Stratocraft.Character
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
             out string feedback)
         {
+            _lastSharedVoxelMat = sharedVoxelMat;
             if (worldChunks != null)
             {
                 spawnPos.y = SampleTerrainY(worldChunks, spawnPos.x, spawnPos.z, spawnPos.y);
@@ -177,14 +266,170 @@ namespace Stratocraft.Character
             rt.RightWheelTr = rightWheel.transform;
 
             _carts.Add(rt);
-            feedback = "🛞 Kütük El Arabası (Log Arch) kuruldu! Yaklaşıp [E] ile tutabilir, devrilmiş tam boy kütükleri kesmeden taşıyabilirsiniz.";
+            feedback = "🛞 Kütük El Arabası (Log Arch) kuruldu! Kola nişan alıp [E] basılı tutarak tutabilir, 3 adede kadar kütük/kalas taşıyabilirsiniz.";
             return rt;
         }
 
+        private void ResetHoldState()
+        {
+            _activeHoldAction = CartHoldActionKind.None;
+            _holdElapsedSec = 0f;
+            _holdDurationSec = 0f;
+            _holdTargetCartIndex = -1;
+            _activeHoldLabel = string.Empty;
+        }
+
         /// <summary>
-        /// Oyuncu [E] bastiginda:
-        /// - Araba cekiliyorsa: bos ise yakindaki tam boy kutugu baglar, dolu ise kutugu yere indirir.
-        /// - Araba cekilmiyorsa: yakindaki kutuk arabasini tutar.
+        /// Basili tutma ([E]) etkilesimi: anlik dokunusla esya/araba kapmaz, 0.35s-0.45s basili tutunca islem tamamlanir.
+        /// - Yerdeki kalas/kutuk icin nisangahin dogrudan hedefe bakmasi zorunludur.
+        /// - Arabanin uzerinde yuk varken baska bir hedefe bakilmiyorsa en ustteki yuva (LIFO) yere indirilir.
+        /// </summary>
+        public bool StepHoldInteract(
+            bool holdE,
+            bool keyEJustPressed,
+            float dt,
+            Vector3 playerPos,
+            Vector3 aimOrigin,
+            Vector3 aimDir,
+            Stage1StructuralCollapseBridge collapseBridge,
+            Stage1RigidTimberBridge? rigidTimberBridge,
+            Material? sharedVoxelMat,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+
+            if (!holdE)
+            {
+                _requireReleaseEAfterCommit = false;
+                ResetHoldState();
+                return false;
+            }
+
+            if (_requireReleaseEAfterCommit)
+            {
+                return false;
+            }
+
+            Vector3 dirNorm = aimDir.sqrMagnitude > 1e-4f ? aimDir.normalized : Vector3.forward;
+            CartHoldActionKind desiredAction = CartHoldActionKind.None;
+            float desiredDuration = 0f;
+            int desiredCartIdx = -1;
+            string desiredLabel = string.Empty;
+            GroundAimCandidate groundCandidate = default;
+
+            if (IsPullingCart)
+            {
+                LogArchCartRuntime cart = _carts[_activePullingCartIndex];
+                desiredCartIdx = _activePullingCartIndex;
+                if (cart.CanLoadMore &&
+                    TryPeekAimedGroundTarget(cart.Position, aimOrigin, dirNorm, collapseBridge, rigidTimberBridge, out groundCandidate))
+                {
+                    desiredAction = groundCandidate.IsPlank ? CartHoldActionKind.LoadGroundPlank : CartHoldActionKind.LoadGroundLog;
+                    desiredDuration = LoadHoldDurationSec;
+                    desiredLabel = groundCandidate.IsPlank
+                        ? $"Kalas Yükleniyor ({cart.State.BoundLogCount + 1}/{LogArchCartPhysics.MaxLogSlots})"
+                        : $"Kütük Yükleniyor ({cart.State.BoundLogCount + 1}/{LogArchCartPhysics.MaxLogSlots})";
+                }
+                else if (cart.State.BoundLogCount > 0)
+                {
+                    desiredAction = CartHoldActionKind.UnloadTopSlot;
+                    desiredDuration = UnloadHoldDurationSec;
+                    desiredLabel = $"Yük İndiriliyor ({cart.State.BoundLogCount} -> {cart.State.BoundLogCount - 1})";
+                }
+            }
+            else
+            {
+                int idleCartIdx = FindBestIdleCartForPlayer(playerPos, aimOrigin, dirNorm, out bool aimingAtCargo);
+                if (idleCartIdx >= 0)
+                {
+                    LogArchCartRuntime idleCart = _carts[idleCartIdx];
+                    desiredCartIdx = idleCartIdx;
+                    if (aimingAtCargo && idleCart.State.BoundLogCount > 0)
+                    {
+                        desiredAction = CartHoldActionKind.UnloadTopSlot;
+                        desiredDuration = UnloadHoldDurationSec;
+                        desiredLabel = $"Arabadan İndiriliyor ({idleCart.State.BoundLogCount} -> {idleCart.State.BoundLogCount - 1})";
+                    }
+                    else
+                    {
+                        desiredAction = CartHoldActionKind.GrabIdleCart;
+                        desiredDuration = GrabCartHoldDurationSec;
+                        desiredLabel = "Kütük Arabası Tutuluyor";
+                    }
+                }
+            }
+
+            if (desiredAction == CartHoldActionKind.None)
+            {
+                ResetHoldState();
+                return false;
+            }
+
+            if (keyEJustPressed || _activeHoldAction != desiredAction || _holdTargetCartIndex != desiredCartIdx)
+            {
+                _activeHoldAction = desiredAction;
+                _holdElapsedSec = 0f;
+                _holdDurationSec = desiredDuration;
+                _holdTargetCartIndex = desiredCartIdx;
+            }
+            _activeHoldLabel = desiredLabel;
+            _holdElapsedSec += Mathf.Max(0f, dt);
+
+            if (_holdElapsedSec < _holdDurationSec)
+            {
+                return true;
+            }
+
+            bool committed = ExecuteHoldAction(
+                desiredAction,
+                desiredCartIdx,
+                in groundCandidate,
+                collapseBridge,
+                rigidTimberBridge,
+                sharedVoxelMat,
+                out feedback);
+
+            _requireReleaseEAfterCommit = true;
+            ResetHoldState();
+            return committed;
+        }
+
+        private bool ExecuteHoldAction(
+            CartHoldActionKind action,
+            int cartIndex,
+            in GroundAimCandidate groundCandidate,
+            Stage1StructuralCollapseBridge collapseBridge,
+            Stage1RigidTimberBridge? rigidTimberBridge,
+            Material? sharedVoxelMat,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if ((uint)cartIndex >= (uint)_carts.Count) return false;
+            LogArchCartRuntime cart = _carts[cartIndex];
+
+            switch (action)
+            {
+                case CartHoldActionKind.GrabIdleCart:
+                    _activePullingCartIndex = cartIndex;
+                    feedback = $"🛞 Kütük El Arabası tutuldu ({cart.State.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots})! Hedefe nişan alıp [E Basılı Tut] ile yükle/indir, [Space] fren, [Q] bırak.";
+                    return true;
+
+                case CartHoldActionKind.UnloadTopSlot:
+                    return TryUnloadTopSlotToGround(cart, collapseBridge, sharedVoxelMat, out feedback);
+
+                case CartHoldActionKind.LoadGroundPlank:
+                case CartHoldActionKind.LoadGroundLog:
+                    return TryCommitGroundTargetToCart(cart, in groundCandidate, collapseBridge, rigidTimberBridge, sharedVoxelMat, out feedback);
+
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// Geriye donuk uyumluluk icin anlik cagri (yeni akis StepHoldInteract uzerindendir).
+        /// Sikı nisan ve kalas/3-slot kurallarini yine uygular.
         /// </summary>
         public bool TryInteract(
             Vector3 playerPos,
@@ -196,182 +441,444 @@ namespace Stratocraft.Character
             Vector3? aimOrigin = null)
         {
             feedback = string.Empty;
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
             Vector3 resolvedAimOrigin = aimOrigin ?? (playerPos + Vector3.up * 1.55f);
+            Vector3 aimDir = playerForwardXZ.sqrMagnitude > 1e-4f ? playerForwardXZ.normalized : Vector3.forward;
 
             if (IsPullingCart)
             {
                 LogArchCartRuntime cart = _carts[_activePullingCartIndex];
-                if (cart.State.HasBoundLog != 0)
+                if (cart.CanLoadMore &&
+                    TryPeekAimedGroundTarget(cart.Position, resolvedAimOrigin, aimDir, collapseBridge, rigidTimberBridge, out GroundAimCandidate candidate))
                 {
-                    Vector3 fwd = new Vector3(Mathf.Sin(cart.YawDeg * Mathf.Deg2Rad), 0f, Mathf.Cos(cart.YawDeg * Mathf.Deg2Rad));
-                    float exactLen = cart.BoundExactLengthM > 0.2f ? cart.BoundExactLengthM : cart.BoundSegments;
-                    float logZOff = ComputeBoundLogLocalZOffset(Mathf.Max(1, Mathf.RoundToInt(exactLen)));
-                    Vector3 dropCenter = cart.Position + fwd * logZOff;
-                    dropCenter.y = cart.Position.y + 0.42f;
-                    if (cart.BoundIsPlankBundle)
-                    {
-                        for (int pi = 0; pi < Mathf.Max(1, cart.BoundPlankCount); pi++)
-                        {
-                            collapseBridge.SpawnExactLengthFallenPlank(
-                                dropCenter + Vector3.up * (pi * 0.08f), fwd, cart.BoundWoodMat, exactLen, sharedVoxelMat);
-                        }
-                        feedback = $"🪵 Kalas Balyası ({cart.BoundPlankCount}× {exactLen:F2}m) indirildi.";
-                    }
-                    else
-                    {
-                        collapseBridge.SpawnExactLengthFallenLog(dropCenter, fwd, cart.BoundWoodMat, exactLen, cart.State.BoundLogDiameterM, sharedVoxelMat, cart.BoundTenonEndMask);
-                        feedback = $"🪵 Kütük ({exactLen:F2}m) indirildi.";
-                    }
-                    if (cart.BoundLogVisualGo != null)
-                    {
-                        UnityEngine.Object.Destroy(cart.BoundLogVisualGo);
-                        cart.BoundLogVisualGo = null;
-                    }
-                    cart.BoundExactLengthM = 0f;
-                    cart.BoundSegments = 0;
-                    cart.BoundTenonEndMask = 0;
-                    cart.BoundIsPlankBundle = false;
-                    cart.BoundPlankCount = 0;
-                    LogArchCartPhysics.UnbindLog(ref cart.State);
-                    return true;
+                    return TryCommitGroundTargetToCart(cart, in candidate, collapseBridge, rigidTimberBridge, sharedVoxelMat, out feedback);
                 }
 
-                if (collapseBridge.TryPeekFallenPlankForCart(cart.Position, 5.2f, out int pIdx, out byte pMat, out float pLen, out uint pId))
+                if (cart.State.BoundLogCount > 0)
                 {
-                    int segs = Mathf.Clamp(Mathf.RoundToInt(pLen), 1, 8);
-                    RigidStructurePiece plankPiece = RigidStructurePiece.Create(
-                        pId, RigidTimberPieceKind.Plank, TimberWoodSpecies.Pine, pLen, 0.24f,
-                        System.Numerics.Vector3.Zero, System.Numerics.Quaternion.Identity, RigidTimberState.DynamicActive);
-                    if (LogArchCartPhysics.TryBindFullLog(ref cart.State, in plankPiece, 0.14f, System.Diagnostics.Stopwatch.GetTimestamp(), out feedback, RigidTimberPhysicsTraceRecorder.Shared))
-                    {
-                        collapseBridge.CommitDetachFallenTreeLogForCart(pIdx);
-                        cart.BoundWoodMat = pMat;
-                        cart.BoundSegments = segs;
-                        cart.BoundExactLengthM = pLen;
-                        cart.BoundIsPlankBundle = true;
-                        cart.BoundPlankCount = 1;
-                        for (int extra = 0; extra < 7; extra++)
-                        {
-                            if (!collapseBridge.TryPeekFallenPlankForCart(cart.Position, 5.2f, out int eIdx, out _, out _, out _)) break;
-                            collapseBridge.CommitDetachFallenTreeLogForCart(eIdx);
-                            cart.BoundPlankCount++;
-                        }
-                        AttachBoundLogVisual(cart, MaterialIdCatalog.WoodPlank, segs, sharedVoxelMat);
-                        if (cart.BoundLogVisualGo != null)
-                        {
-                            cart.BoundLogVisualGo.transform.localScale = new Vector3(0.85f, pLen / segs, 0.45f);
-                        }
-                        feedback = $"🪵 Kalas Balyası ({cart.BoundPlankCount}× {pLen:F2}m) kütük arabasına yüklendi! ([E] ile indir)";
-                        return true;
-                    }
+                    return TryUnloadTopSlotToGround(cart, collapseBridge, sharedVoxelMat, out feedback);
                 }
 
-                byte woodMat = 0;
-                int segments = 0;
-                float exactLoadLenM = 0f;
-                float diamM = 0.42f;
-                uint pieceId = 0;
-                int collapsePeekIdx = -1;
-                int rigidPeekIdx = -1;
-
-                bool fromCollapse = collapseBridge.TryPeekFallenTreeLogForCartExact(
-                    cart.Position,
-                    maxSearchRadius: 5.2f,
-                    out collapsePeekIdx,
-                    out woodMat,
-                    out segments,
-                    out exactLoadLenM,
-                    out diamM,
-                    out pieceId,
-                    resolvedAimOrigin,
-                    playerForwardXZ);
-                bool fromRigid = !fromCollapse && rigidTimberBridge != null && rigidTimberBridge.TryPeekFallenPieceForCartExact(
-                    cart.Position,
-                    maxSearchRadius: 5.2f,
-                    out rigidPeekIdx,
-                    out woodMat,
-                    out segments,
-                    out exactLoadLenM,
-                    out diamM,
-                    out pieceId,
-                    resolvedAimOrigin,
-                    playerForwardXZ);
-
-                if (fromCollapse || fromRigid)
-                {
-                    if (exactLoadLenM < 0.2f) exactLoadLenM = segments * 1.0f;
-                    TimberWoodSpecies sp = woodMat == MaterialIdCatalog.Ironwood
-                        ? TimberWoodSpecies.Ironwood
-                        : (woodMat == MaterialIdCatalog.SpiritWood ? TimberWoodSpecies.Cedar : TimberWoodSpecies.Oak);
-                    RigidStructurePiece piece = RigidStructurePiece.Create(
-                        pieceId: pieceId,
-                        kind: RigidTimberPieceKind.Log,
-                        species: sp,
-                        lengthM: exactLoadLenM,
-                        diameterM: Mathf.Clamp(diamM, 0.34f, 0.52f),
-                        position: System.Numerics.Vector3.Zero,
-                        rotation: System.Numerics.Quaternion.Identity,
-                        initialState: RigidTimberState.DynamicActive);
-
-                    if (LogArchCartPhysics.TryBindFullLog(
-                            ref cart.State,
-                            in piece,
-                            logCgOffsetFromAxleM: 0.14f,
-                            currentTick: System.Diagnostics.Stopwatch.GetTimestamp(),
-                            out feedback,
-                            RigidTimberPhysicsTraceRecorder.Shared))
-                    {
-                        byte boundTenon = fromCollapse
-                            ? collapseBridge.GetFallenTreeLogTenonMask(collapsePeekIdx)
-                            : (fromRigid && rigidTimberBridge != null ? rigidTimberBridge.GetPieceTenonEndMask(rigidPeekIdx) : (byte)0);
-
-                        // ATOMIK ONAY: Yalnizca arabaya basariyla baglandiktan sonra sahnedeki kutugu sil (0 kutuk kaybi!)
-                        if (fromCollapse) collapseBridge.CommitDetachFallenTreeLogForCart(collapsePeekIdx);
-                        else if (fromRigid && rigidTimberBridge != null) rigidTimberBridge.CommitDetachFallenPieceForCart(rigidPeekIdx);
-
-                        cart.BoundWoodMat = woodMat;
-                        cart.BoundSegments = Mathf.Max(1, segments);
-                        cart.BoundExactLengthM = exactLoadLenM;
-                        cart.BoundTenonEndMask = boundTenon;
-                        AttachBoundLogVisual(cart, woodMat, Mathf.Max(1, segments), sharedVoxelMat);
-                        if (cart.BoundLogVisualGo != null)
-                        {
-                            cart.BoundLogVisualGo.transform.localScale = new Vector3(1f, exactLoadLenM / Mathf.Max(1, segments), 1f);
-                        }
-                        RigidTimberPhysicsTraceRecorder.Shared.FlushToJsonl(
-                            System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "Logs"));
-                        return true;
-                    }
-                    // Kapasite asimi vb. olursa kutuk sahnede oldugu gibi kalir ve geri bildirim doner!
-                    return true;
-                }
-
-                // Yakinda kutuk yoksa [E] tusunu YUTMA! Oyuncu yerdeki dal/tas/esyalari [E] ile rahatca toplayabilsin!
                 return false;
             }
 
-            // Yakindaki kutuk arabasini tut (2B XZ mesafesi <= 3.8m, dikey <= 3.0m)
-            int bestIdx = -1;
-            float bestDistSq = 3.8f * 3.8f;
-            for (int i = 0; i < _carts.Count; i++)
-            {
-                Vector3 diff = _carts[i].Position - playerPos;
-                float dSqXZ = diff.x * diff.x + diff.z * diff.z;
-                if (dSqXZ <= bestDistSq && Mathf.Abs(diff.y) <= 3.0f)
-                {
-                    bestDistSq = dSqXZ;
-                    bestIdx = i;
-                }
-            }
-
+            int bestIdx = FindBestIdleCartForPlayer(playerPos, resolvedAimOrigin, aimDir, out bool aimingAtCargo);
             if (bestIdx >= 0)
             {
+                if (aimingAtCargo && _carts[bestIdx].State.BoundLogCount > 0)
+                {
+                    return TryUnloadTopSlotToGround(_carts[bestIdx], collapseBridge, sharedVoxelMat, out feedback);
+                }
                 _activePullingCartIndex = bestIdx;
-                feedback = "🛞 Kütük El Arabasını tuttun! Tam kütüğün yanına sürüp [E] ile bağla, [Space] fren, [Q] bırak.";
+                feedback = "🛞 Kütük El Arabasını tuttun! Hedefe nişan alıp [E Basılı Tut] ile yükle/indir, [Space] fren, [Q] bırak.";
                 return true;
             }
 
             return false;
+        }
+
+        private int FindBestIdleCartForPlayer(
+            Vector3 playerPos,
+            Vector3 aimOrigin,
+            Vector3 aimDirNorm,
+            out bool aimingAtCargo)
+        {
+            aimingAtCargo = false;
+            int bestIdx = -1;
+            float bestScore = float.MaxValue;
+            Vector3 playerRef = playerPos + Vector3.up * 1.0f;
+
+            for (int i = 0; i < _carts.Count; i++)
+            {
+                if (i == _activePullingCartIndex) continue;
+                LogArchCartRuntime cart = _carts[i];
+                float rad = cart.YawDeg * Mathf.Deg2Rad;
+                Vector3 fwd = new Vector3(Mathf.Sin(rad), 0f, Mathf.Cos(rad));
+
+                Vector3 chassisPt = cart.Position + Vector3.up * 0.85f;
+                Vector3 handlePt = cart.Position + fwd * 1.85f + Vector3.up * 1.15f;
+
+                float dPlayerChassis = Vector3.Distance(playerRef, chassisPt);
+                float dPlayerHandle = Vector3.Distance(playerRef, handlePt);
+                if (Mathf.Min(dPlayerChassis, dPlayerHandle) > 3.5f) continue;
+
+                float chassisPerp = ComputeRayPointPerpDist(aimOrigin, aimDirNorm, chassisPt, out float chassisDot, out float chassisCamDist);
+                float handlePerp = ComputeRayPointPerpDist(aimOrigin, aimDirNorm, handlePt, out float handleDot, out float handleCamDist);
+
+                bool hitChassis = chassisCamDist <= 4.0f && chassisPerp <= 0.65f && chassisDot >= 0.85f;
+                bool hitHandle = handleCamDist <= 4.0f && handlePerp <= 0.55f && handleDot >= 0.85f;
+
+                bool hitCargo = false;
+                float cargoPerp = float.MaxValue;
+                if (cart.State.BoundLogCount > 0)
+                {
+                    Vector3 cargoPt = cart.Position + fwd * ComputeBoundLogLocalZOffset(Mathf.Max(1, Mathf.RoundToInt(cart.BoundExactLengthM))) + Vector3.up * 0.78f;
+                    cargoPerp = ComputeRayPointPerpDist(aimOrigin, aimDirNorm, cargoPt, out float cargoDot, out float cargoCamDist);
+                    if (cargoCamDist <= 4.2f && cargoPerp <= 0.65f && cargoDot >= 0.85f &&
+                        Vector3.Distance(playerRef, cargoPt) <= 3.6f)
+                    {
+                        hitCargo = true;
+                    }
+                }
+
+                if (!hitChassis && !hitHandle && !hitCargo) continue;
+
+                float minPerp = Mathf.Min(chassisPerp, Mathf.Min(handlePerp, cargoPerp));
+                if (minPerp < bestScore)
+                {
+                    bestScore = minPerp;
+                    bestIdx = i;
+                    aimingAtCargo = hitCargo && (!hitHandle || cargoPerp < handlePerp * 0.90f);
+                }
+            }
+
+            return bestIdx;
+        }
+
+        private static float ComputeRayPointPerpDist(
+            Vector3 rayOrigin,
+            Vector3 rayDirNorm,
+            Vector3 point,
+            out float dot,
+            out float camDist)
+        {
+            Vector3 toPt = point - rayOrigin;
+            camDist = toPt.magnitude;
+            if (camDist < 1e-4f)
+            {
+                dot = 1f;
+                return 0f;
+            }
+            dot = Vector3.Dot(rayDirNorm, toPt / camDist);
+            float proj = Vector3.Dot(toPt, rayDirNorm);
+            if (proj <= 0.05f) return float.MaxValue;
+            Vector3 closest = rayOrigin + rayDirNorm * proj;
+            return Vector3.Distance(closest, point);
+        }
+
+        private bool TryPeekAimedGroundTarget(
+            Vector3 cartPosition,
+            Vector3 aimOrigin,
+            Vector3 aimDirNorm,
+            Stage1StructuralCollapseBridge collapseBridge,
+            Stage1RigidTimberBridge? rigidTimberBridge,
+            out GroundAimCandidate candidate)
+        {
+            candidate = default;
+            float maxSearchRadius = 5.4f;
+
+            // 1) Mutlak raycast ile oyuncunun nisangahinda tam olarak ne oldugunu tespit et (duvar/zemin arkasi veya kor 5m vakum yok!)
+            int rayCount = UnityEngine.Physics.RaycastNonAlloc(aimOrigin, aimDirNorm, s_aimRayHits, 5.2f, ~0, QueryTriggerInteraction.Ignore);
+            Collider? bestTimberCol = null;
+            float bestTimberDist = float.MaxValue;
+            float nearestBlockerDist = float.MaxValue;
+
+            for (int i = 0; i < rayCount; i++)
+            {
+                Collider col = s_aimRayHits[i].collider;
+                if (col == null) continue;
+                float d = s_aimRayHits[i].distance;
+                string goName = col.gameObject.name;
+                if (IsGroundTimberColliderName(goName))
+                {
+                    if (d < bestTimberDist)
+                    {
+                        bestTimberDist = d;
+                        bestTimberCol = col;
+                    }
+                }
+                else if (d < nearestBlockerDist)
+                {
+                    nearestBlockerDist = d;
+                }
+            }
+
+            // 2) Ince uzun tahtalar icin dar nisangah yaricapli (0.12m) SphereCast destegi (sadece en yakin engeli asmayan hedefler)
+            if (bestTimberCol == null || bestTimberDist > nearestBlockerDist)
+            {
+                bestTimberCol = null;
+                bestTimberDist = float.MaxValue;
+                int sphereCount = UnityEngine.Physics.SphereCastNonAlloc(aimOrigin, 0.12f, aimDirNorm, s_aimRayHits, 5.2f, ~0, QueryTriggerInteraction.Ignore);
+                for (int i = 0; i < sphereCount; i++)
+                {
+                    Collider col = s_aimRayHits[i].collider;
+                    if (col == null) continue;
+                    string goName = col.gameObject.name;
+                    if (!IsGroundTimberColliderName(goName)) continue;
+                    float d = s_aimRayHits[i].distance;
+                    if (d <= nearestBlockerDist + 0.25f && d < bestTimberDist)
+                    {
+                        bestTimberDist = d;
+                        bestTimberCol = col;
+                    }
+                }
+            }
+
+            if (bestTimberCol == null || bestTimberDist > nearestBlockerDist + 0.25f)
+            {
+                return false;
+            }
+
+            Vector3 hitObjPos = bestTimberCol.transform.position;
+            if ((hitObjPos - cartPosition).sqrMagnitude > maxSearchRadius * maxSearchRadius)
+            {
+                return false;
+            }
+
+            if (Time.time < _rePickupCooldownUntilTime &&
+                Vector3.Distance(hitObjPos, _lastUnloadedDropPosition) <= 1.35f)
+            {
+                return false;
+            }
+
+            string hitName = bestTimberCol.gameObject.name;
+            if (hitName.StartsWith("FallenLongPlank_", StringComparison.Ordinal))
+            {
+                if (collapseBridge.TryPeekFallenPlankForCart(hitObjPos, 0.60f, out int pIdx, out byte pMat, out float pLen, out uint pId))
+                {
+                    candidate = new GroundAimCandidate
+                    {
+                        Kind = GroundAimTargetKind.CollapsePlank,
+                        PeekIndex = pIdx,
+                        WoodMat = pMat != 0 ? pMat : MaterialIdCatalog.WoodPlank,
+                        Segments = Mathf.Clamp(Mathf.RoundToInt(pLen), 1, 8),
+                        ExactLengthM = Mathf.Clamp(pLen, 0.5f, 12.0f),
+                        DiameterM = 0.24f,
+                        PieceId = pId,
+                        IsPlank = true,
+                        WorldPos = hitObjPos
+                    };
+                    return true;
+                }
+                return false;
+            }
+
+            if (hitName.StartsWith("FallenTreeLog_", StringComparison.Ordinal))
+            {
+                if (collapseBridge.TryPeekFallenTreeLogForCartExact(
+                        hitObjPos, 0.75f, out int cIdx, out byte cMat, out int cSegs, out float cLen, out float cDiam, out uint cId,
+                        aimOrigin, aimDirNorm))
+                {
+                    candidate = new GroundAimCandidate
+                    {
+                        Kind = GroundAimTargetKind.CollapseLog,
+                        PeekIndex = cIdx,
+                        WoodMat = cMat != 0 ? cMat : MaterialIdCatalog.OakWood,
+                        Segments = Mathf.Max(1, cSegs),
+                        ExactLengthM = cLen >= 0.2f ? cLen : Mathf.Max(1.0f, cSegs),
+                        DiameterM = Mathf.Clamp(cDiam, 0.34f, 0.54f),
+                        PieceId = cId,
+                        TenonEndMask = collapseBridge.GetFallenTreeLogTenonMask(cIdx),
+                        IsPlank = false,
+                        WorldPos = hitObjPos
+                    };
+                    return true;
+                }
+                return false;
+            }
+
+            if (hitName.StartsWith("RigidTimber_", StringComparison.Ordinal) && rigidTimberBridge != null)
+            {
+                bool isRigidPlank = hitName.StartsWith("RigidTimber_Plank_", StringComparison.Ordinal);
+                if (rigidTimberBridge.TryPeekFallenPieceForCartExact(
+                        hitObjPos, 0.75f, out int rIdx, out byte rMat, out int rSegs, out float rLen, out float rDiam, out uint rId,
+                        aimOrigin, aimDirNorm))
+                {
+                    candidate = new GroundAimCandidate
+                    {
+                        Kind = GroundAimTargetKind.RigidPiece,
+                        PeekIndex = rIdx,
+                        WoodMat = rMat != 0 ? rMat : (isRigidPlank ? MaterialIdCatalog.WoodPlank : MaterialIdCatalog.OakWood),
+                        Segments = Mathf.Max(1, rSegs),
+                        ExactLengthM = rLen >= 0.2f ? rLen : Mathf.Max(1.0f, rSegs),
+                        DiameterM = isRigidPlank ? 0.24f : Mathf.Clamp(rDiam, 0.34f, 0.54f),
+                        PieceId = rId,
+                        TenonEndMask = rigidTimberBridge.GetPieceTenonEndMask(rIdx),
+                        IsPlank = isRigidPlank,
+                        WorldPos = hitObjPos
+                    };
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsGroundTimberColliderName(string goName)
+        {
+            return goName.StartsWith("FallenLongPlank_", StringComparison.Ordinal) ||
+                   goName.StartsWith("FallenTreeLog_", StringComparison.Ordinal) ||
+                   goName.StartsWith("RigidTimber_", StringComparison.Ordinal);
+        }
+
+        private bool TryCommitGroundTargetToCart(
+            LogArchCartRuntime cart,
+            in GroundAimCandidate target,
+            Stage1StructuralCollapseBridge collapseBridge,
+            Stage1RigidTimberBridge? rigidTimberBridge,
+            Material? sharedVoxelMat,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if (!cart.CanLoadMore)
+            {
+                feedback = $"Kütük arabası dolu ({LogArchCartPhysics.MaxLogSlots}/{LogArchCartPhysics.MaxLogSlots})!";
+                return false;
+            }
+
+            TimberWoodSpecies sp = target.IsPlank
+                ? TimberWoodSpecies.Pine
+                : (target.WoodMat == MaterialIdCatalog.Ironwood
+                    ? TimberWoodSpecies.Ironwood
+                    : (target.WoodMat == MaterialIdCatalog.SpiritWood ? TimberWoodSpecies.Cedar : TimberWoodSpecies.Oak));
+
+            RigidTimberPieceKind pieceKind = target.IsPlank ? RigidTimberPieceKind.Plank : RigidTimberPieceKind.Log;
+            RigidStructurePiece piece = RigidStructurePiece.Create(
+                pieceId: target.PieceId,
+                kind: pieceKind,
+                species: sp,
+                lengthM: target.ExactLengthM,
+                diameterM: target.DiameterM,
+                position: System.Numerics.Vector3.Zero,
+                rotation: System.Numerics.Quaternion.Identity,
+                initialState: RigidTimberState.DynamicActive);
+
+            int slotIdx = cart.State.BoundLogCount;
+            if (!LogArchCartPhysics.TryBindFullLog(
+                    ref cart.State,
+                    in piece,
+                    logCgOffsetFromAxleM: 0.14f,
+                    currentTick: System.Diagnostics.Stopwatch.GetTimestamp(),
+                    out feedback,
+                    RigidTimberPhysicsTraceRecorder.Shared))
+            {
+                return true;
+            }
+
+            if (target.Kind == GroundAimTargetKind.CollapsePlank || target.Kind == GroundAimTargetKind.CollapseLog)
+            {
+                collapseBridge.CommitDetachFallenTreeLogForCart(target.PeekIndex);
+            }
+            else if (target.Kind == GroundAimTargetKind.RigidPiece && rigidTimberBridge != null)
+            {
+                rigidTimberBridge.CommitDetachFallenPieceForCart(target.PeekIndex);
+            }
+
+            cart.BoundWoodMats[slotIdx] = target.WoodMat;
+            cart.BoundSegmentsArr[slotIdx] = Mathf.Max(1, target.Segments);
+            cart.BoundExactLengthsM[slotIdx] = target.ExactLengthM;
+            cart.BoundDiametersM[slotIdx] = target.DiameterM;
+            cart.BoundMassesKg[slotIdx] = piece.MassKg;
+            cart.BoundTenonEndMasks[slotIdx] = target.TenonEndMask;
+            cart.BoundIsPlankSlots[slotIdx] = target.IsPlank;
+            cart.BoundPlankCounts[slotIdx] = target.IsPlank ? 1 : 0;
+
+            RefreshBoundLogVisuals(cart, sharedVoxelMat);
+            RigidTimberPhysicsTraceRecorder.Shared.FlushToJsonl(
+                System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "Logs"));
+
+            if (target.IsPlank)
+            {
+                feedback = $"🪵 Kalas ({target.ExactLengthM:F2}m) arabaya yüklendi ({cart.State.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots})! İndirmek için [E] basılı tutun.";
+            }
+            return true;
+        }
+
+        private bool TryUnloadTopSlotToGround(
+            LogArchCartRuntime cart,
+            Stage1StructuralCollapseBridge collapseBridge,
+            Material? sharedVoxelMat,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if (cart.State.BoundLogCount == 0) return false;
+
+            int topIdx = cart.State.BoundLogCount - 1;
+            byte woodMat = cart.BoundWoodMats[topIdx] != 0 ? cart.BoundWoodMats[topIdx] : MaterialIdCatalog.OakWood;
+            float exactLen = cart.BoundExactLengthsM[topIdx] > 0.2f ? cart.BoundExactLengthsM[topIdx] : Mathf.Max(1, cart.BoundSegmentsArr[topIdx]);
+            float diamM = cart.BoundDiametersM[topIdx] > 0.1f ? cart.BoundDiametersM[topIdx] : 0.42f;
+            byte tenonMask = cart.BoundTenonEndMasks[topIdx];
+            bool isPlank = cart.BoundIsPlankSlots[topIdx];
+            int plankCount = Mathf.Max(1, cart.BoundPlankCounts[topIdx]);
+
+            if (!LogArchCartPhysics.TryUnbindTopLog(ref cart.State, out _, out _, out _, out _, out _))
+            {
+                return false;
+            }
+
+            Vector3 fwd = new Vector3(Mathf.Sin(cart.YawDeg * Mathf.Deg2Rad), 0f, Mathf.Cos(cart.YawDeg * Mathf.Deg2Rad));
+            Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
+            float logZOff = ComputeBoundLogLocalZOffset(Mathf.Max(1, Mathf.RoundToInt(exactLen)));
+            float sideSpread = (topIdx - 1) * 0.22f;
+            Vector3 dropCenter = cart.Position + fwd * logZOff + right * sideSpread;
+            dropCenter.y = cart.Position.y + 0.36f;
+
+            _lastUnloadedDropPosition = dropCenter;
+            _rePickupCooldownUntilTime = Time.time + RePickupCooldownSec;
+
+            if (isPlank)
+            {
+                for (int pi = 0; pi < plankCount; pi++)
+                {
+                    collapseBridge.SpawnExactLengthFallenPlank(
+                        dropCenter + Vector3.up * (pi * 0.08f), fwd, woodMat, exactLen, sharedVoxelMat);
+                }
+                feedback = $"🪵 Kalas ({exactLen:F2}m) indirildi (Kalan: {cart.State.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots}).";
+            }
+            else
+            {
+                collapseBridge.SpawnExactLengthFallenLog(dropCenter, fwd, woodMat, exactLen, diamM, sharedVoxelMat, tenonMask);
+                feedback = $"🪵 Kütük ({exactLen:F2}m) indirildi (Kalan: {cart.State.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots}).";
+            }
+
+            ClearSlotMetadata(cart, topIdx);
+            RefreshBoundLogVisuals(cart, sharedVoxelMat);
+            return true;
+        }
+
+        private void RemoveSlotAndShift(LogArchCartRuntime cart, int removeIdx, Material? sharedVoxelMat)
+        {
+            int count = cart.State.BoundLogCount;
+            if ((uint)removeIdx >= (uint)count) return;
+
+            for (int s = removeIdx; s < count - 1; s++)
+            {
+                cart.State.GetSlot(s + 1, out uint pid, out TimberWoodSpecies sp, out float len, out float diam, out float mass, out float cgZ);
+                cart.State.SetSlot(s, pid, sp, len, diam, mass, cgZ);
+                cart.BoundWoodMats[s] = cart.BoundWoodMats[s + 1];
+                cart.BoundSegmentsArr[s] = cart.BoundSegmentsArr[s + 1];
+                cart.BoundExactLengthsM[s] = cart.BoundExactLengthsM[s + 1];
+                cart.BoundDiametersM[s] = cart.BoundDiametersM[s + 1];
+                cart.BoundMassesKg[s] = cart.BoundMassesKg[s + 1];
+                cart.BoundTenonEndMasks[s] = cart.BoundTenonEndMasks[s + 1];
+                cart.BoundIsPlankSlots[s] = cart.BoundIsPlankSlots[s + 1];
+                cart.BoundPlankCounts[s] = cart.BoundPlankCounts[s + 1];
+            }
+
+            int last = count - 1;
+            cart.State.ClearSlot(last);
+            cart.State.BoundLogCount = (byte)last;
+            cart.State.SyncAggregateFromSlots();
+            LogArchCartPhysics.RecomputeCompoundMassAndBalance(ref cart.State, 0f);
+            ClearSlotMetadata(cart, last);
+            RefreshBoundLogVisuals(cart, sharedVoxelMat);
+        }
+
+        private static void ClearSlotMetadata(LogArchCartRuntime cart, int slotIdx)
+        {
+            if (cart.BoundLogVisualGos[slotIdx] != null)
+            {
+                UnityEngine.Object.Destroy(cart.BoundLogVisualGos[slotIdx]);
+                cart.BoundLogVisualGos[slotIdx] = null;
+            }
+            cart.BoundWoodMats[slotIdx] = 0;
+            cart.BoundSegmentsArr[slotIdx] = 0;
+            cart.BoundExactLengthsM[slotIdx] = 0f;
+            cart.BoundDiametersM[slotIdx] = 0f;
+            cart.BoundMassesKg[slotIdx] = 0f;
+            cart.BoundTenonEndMasks[slotIdx] = 0;
+            cart.BoundIsPlankSlots[slotIdx] = false;
+            cart.BoundPlankCounts[slotIdx] = 0;
         }
 
         public bool TryReleaseCart(out string feedback)
@@ -495,7 +1002,8 @@ namespace Stratocraft.Character
                 Vector3 candPos = new Vector3(cart.Position.x + move.x, cart.Position.y, cart.Position.z + move.z);
 
                 // Yalnizca gercek agac govdesi / dikey yapi engeli kontrolu (cimen yokuslar ASLA takilmaz!)
-                if (!IsCartBlockedByObstacle(worldChunks, candPos, nextYaw, cart.State.HasBoundLog != 0 ? cart.BoundSegments : 0))
+                int longestBoundSegs = cart.State.BoundLogCount > 0 ? Mathf.Max(1, Mathf.RoundToInt(cart.State.BoundLogLengthM)) : 0;
+                if (!IsCartBlockedByObstacle(worldChunks, candPos, nextYaw, longestBoundSegs))
                 {
                     nextPos = candPos;
                     cart.WheelSpinDeg = (cart.WheelSpinDeg + (move.magnitude / 0.48f) * Mathf.Rad2Deg) % 360f;
@@ -504,9 +1012,9 @@ namespace Stratocraft.Character
                 {
                     Vector3 slideX = new Vector3(candPos.x, cart.Position.y, cart.Position.z);
                     Vector3 slideZ = new Vector3(cart.Position.x, cart.Position.y, candPos.z);
-                    if (!IsCartBlockedByObstacle(worldChunks, slideX, nextYaw, cart.State.HasBoundLog != 0 ? cart.BoundSegments : 0))
+                    if (!IsCartBlockedByObstacle(worldChunks, slideX, nextYaw, longestBoundSegs))
                         nextPos = slideX;
-                    else if (!IsCartBlockedByObstacle(worldChunks, slideZ, nextYaw, cart.State.HasBoundLog != 0 ? cart.BoundSegments : 0))
+                    else if (!IsCartBlockedByObstacle(worldChunks, slideZ, nextYaw, longestBoundSegs))
                         nextPos = slideZ;
                 }
             }
@@ -744,40 +1252,94 @@ namespace Stratocraft.Character
             return wheel;
         }
 
-        private void AttachBoundLogVisual(LogArchCartRuntime cart, byte woodMat, int segments, Material? sharedMat)
+        private void RefreshBoundLogVisuals(LogArchCartRuntime cart, Material? sharedMat)
         {
-            if (cart.BoundLogVisualGo != null)
+            for (int i = 0; i < LogArchCartRuntime.MaxLogSlots; i++)
             {
-                UnityEngine.Object.Destroy(cart.BoundLogVisualGo);
+                if (cart.BoundLogVisualGos[i] != null)
+                {
+                    UnityEngine.Object.Destroy(cart.BoundLogVisualGos[i]);
+                    cart.BoundLogVisualGos[i] = null;
+                }
             }
 
-            _meshScratch.Clear();
-            for (int s = 0; s < segments; s++)
+            int count = Mathf.Clamp(cart.State.BoundLogCount, 0, LogArchCartRuntime.MaxLogSlots);
+            if (count == 0) return;
+
+            float r0 = Mathf.Clamp((cart.BoundDiametersM[0] > 0.1f ? cart.BoundDiametersM[0] : 0.42f) * 0.5f, 0.12f, 0.28f);
+            float r1 = count > 1
+                ? Mathf.Clamp((cart.BoundDiametersM[1] > 0.1f ? cart.BoundDiametersM[1] : 0.42f) * 0.5f, 0.12f, 0.28f)
+                : r0;
+            float rAvg = (r0 + r1) * 0.5f;
+
+            for (int s = 0; s < count; s++)
             {
-                float offsetY = s - (segments - 1) * 0.5f;
-                HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
-                    new System.Numerics.Vector3(-0.5f, offsetY - 0.5f, -0.5f),
-                    woodMat,
-                    ArchitecturalShapeCatalog.OctagonalColumn,
-                    0,
-                    1,
-                    _meshScratch,
-                    extendFoundationSkirt: false);
+                int segments = Mathf.Max(1, cart.BoundSegmentsArr[s]);
+                float exactLen = cart.BoundExactLengthsM[s] > 0.2f ? cart.BoundExactLengthsM[s] : segments;
+                bool isPlank = cart.BoundIsPlankSlots[s];
+                byte woodMat = cart.BoundWoodMats[s] != 0
+                    ? cart.BoundWoodMats[s]
+                    : (isPlank ? MaterialIdCatalog.WoodPlank : MaterialIdCatalog.OakWood);
+
+                _meshScratch.Clear();
+                if (isPlank)
+                {
+                    float halfY = segments * 0.5f;
+                    AddColoredBox(_meshScratch, new Vector3(-0.22f, -halfY, -0.06f), new Vector3(0.22f, halfY, 0.06f), MaterialIdCatalog.WoodPlank);
+                }
+                else
+                {
+                    for (int seg = 0; seg < segments; seg++)
+                    {
+                        float offsetY = seg - (segments - 1) * 0.5f;
+                        HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
+                            new System.Numerics.Vector3(-0.5f, offsetY - 0.5f, -0.5f),
+                            woodMat,
+                            ArchitecturalShapeCatalog.OctagonalColumn,
+                            0,
+                            1,
+                            _meshScratch,
+                            extendFoundationSkirt: false);
+                    }
+                }
+
+                GameObject logVis = new GameObject(isPlank ? $"BoundPlank_{s}_{segments}m" : $"BoundFullLog_{s}_{segments}m");
+                if (cart.ChassisTr != null) logVis.transform.SetParent(cart.ChassisTr, false);
+
+                float xOff = 0f;
+                float yOff = 0.72f;
+                if (count >= 2)
+                {
+                    if (s == 0)
+                    {
+                        xOff = -r0 * 0.95f;
+                        yOff = 0.68f;
+                    }
+                    else if (s == 1)
+                    {
+                        xOff = r1 * 0.95f;
+                        yOff = 0.68f;
+                    }
+                    else
+                    {
+                        xOff = 0f;
+                        yOff = 0.68f + 1.73f * rAvg;
+                    }
+                }
+
+                float zOffset = ComputeBoundLogLocalZOffset(segments);
+                logVis.transform.localPosition = new Vector3(xOff, yOff, zOffset);
+                logVis.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                logVis.transform.localScale = isPlank
+                    ? new Vector3(0.85f, exactLen / segments, 0.85f)
+                    : new Vector3(1f, exactLen / segments, 1f);
+
+                Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_BoundSlot_{s}_{segments}m");
+                logVis.AddComponent<MeshFilter>().sharedMesh = m;
+                MeshRenderer mr = logVis.AddComponent<MeshRenderer>();
+                if (sharedMat != null) mr.sharedMaterial = sharedMat;
+                cart.BoundLogVisualGos[s] = logVis;
             }
-
-            GameObject logVis = new GameObject($"BoundFullLog_{segments}m");
-            if (cart.ChassisTr != null) logVis.transform.SetParent(cart.ChassisTr, false);
-            // 1:1 GERCEK KALINLIK (asla kuculmez!) + on uc cekme kolunun gerisinde kalir (oyuncunun icinden gecmez!)
-            float zOffset = ComputeBoundLogLocalZOffset(segments);
-            logVis.transform.localPosition = new Vector3(0f, 0.72f, zOffset);
-            logVis.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-            logVis.transform.localScale = Vector3.one;
-
-            Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_BoundLog_{segments}m");
-            logVis.AddComponent<MeshFilter>().sharedMesh = m;
-            MeshRenderer mr = logVis.AddComponent<MeshRenderer>();
-            if (sharedMat != null) mr.sharedMaterial = sharedMat;
-            cart.BoundLogVisualGo = logVis;
         }
 
         private static void AddColoredBox(

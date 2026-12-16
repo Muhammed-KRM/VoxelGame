@@ -35,7 +35,22 @@ namespace Stratocraft.Inventory.Systems
         PrimitiveMortarTroughKit = 25,
         FrameHandSaw = 26,
         WoodenDowelPegs = 27,
-        WroughtIronNails = 28
+        WroughtIronNails = 28,
+        SimpleWoodenLadder = 29,
+        ModularScaffoldingKit = 30,
+        PulleyCraneKit = 31,
+        WindmillSailPanel = 32,
+        WeatherBarometer = 33,
+        WeatherThermometer = 34,
+        WeatherHygrometer = 35,
+        WeatherWindVaneAnemometer = 36,
+        WeatherRainGauge = 37,
+        MetalLightningRod = 38,
+        WovenClothTunic = 39,
+        OiledLeatherWindbreaker = 40,
+        HeavyFurWinterParka = 41,
+        FurLinedWinterBoots = 42,
+        ToolMicroChisel = 43
     }
 
     public struct ClothCenterInputItem
@@ -302,7 +317,8 @@ namespace Stratocraft.Inventory.Systems
         private static ClothCenterCraftEvaluation EvaluateCenterPileCore(ReadOnlySpan<ClothCenterInputItem> centerItems)
         {
             int pickHead = 0, axeHead = 0, hamHead = 0, knifeHead = 0;
-            int sticks = 0, firewood = 0, fibers = 0, leaves = 0, hides = 0, clay = 0, sand = 0, wroughtBars = 0, roughStones = 0, flints = 0, planks = 0, otherCount = 0;
+            int sticks = 0, firewood = 0, fibers = 0, leaves = 0, hides = 0, clay = 0, sand = 0, wroughtBars = 0, roughStones = 0, flints = 0, planks = 0;
+            int wheels = 0, wroughtNails = 0, bentNails = 0, ingots = 0, quartz = 0, hammers = 0, otherCount = 0;
 
             PhysicalItemShapeDna headDna = PhysicalItemShapeDna.CreateNatural(0x51A70C22u, 100);
             bool capturedHeadDna = false;
@@ -364,6 +380,24 @@ namespace Stratocraft.Inventory.Systems
                     case PhysicalItemArchetype.TimberPlankBoard:
                         planks += it.Count;
                         break;
+                    case PhysicalItemArchetype.WoodenWheel:
+                        wheels += it.Count;
+                        break;
+                    case PhysicalItemArchetype.WroughtIronNailPin:
+                        wroughtNails += it.Count;
+                        break;
+                    case PhysicalItemArchetype.BentIronNailPin:
+                        bentNails += it.Count;
+                        break;
+                    case PhysicalItemArchetype.MetalIngotBar:
+                        ingots += it.Count;
+                        break;
+                    case PhysicalItemArchetype.QuartzCrystalCluster:
+                        quartz += it.Count;
+                        break;
+                    case PhysicalItemArchetype.ToolPrimitiveHammer:
+                        hammers += it.Count;
+                        break;
                     default:
                         otherCount += it.Count;
                         break;
@@ -372,7 +406,8 @@ namespace Stratocraft.Inventory.Systems
 
             int totalHeads = pickHead + axeHead + hamHead + knifeHead;
             if (totalHeads == 0 && sticks == 0 && firewood == 0 && fibers == 0 && leaves == 0 &&
-                hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && planks == 0 && otherCount == 0)
+                hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && planks == 0 &&
+                wheels == 0 && wroughtNails == 0 && bentNails == 0 && ingots == 0 && quartz == 0 && hammers == 0 && otherCount == 0)
             {
                 return new ClothCenterCraftEvaluation
                 {
@@ -405,8 +440,221 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
+            // 0A) Egilmis Demir Civi Duzeltme: 2x BentIronNail + 1x Cekic -> 2x WroughtIronNail (Cekic harcanmaz!)
+            if (bentNails > 0 || hammers > 0)
+            {
+                if (totalHeads == 0 && sticks == 0 && firewood == 0 && fibers == 0 && leaves == 0 &&
+                    hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && planks == 0 &&
+                    wheels == 0 && wroughtNails == 0 && ingots == 0 && quartz == 0)
+                {
+                    if (bentNails >= 2 && hammers >= 1)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.WroughtIronNails,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x4E41494Cu, 100),
+                            OutputDisplayName = "2× Dövme Demir Çivi (Eğik Çivi Düzeltme)",
+                            HintOrActionMessage = "🔨 HAZIR: 2× Dövme Demir Çivi — [İple Bağla / R] ile düzelt! (Çekiciniz harcanmaz)",
+                            IsReadyToBind = true,
+                            OutputCount = 2
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.BentIronNailPin, 2);
+                        return eval;
+                    }
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.None,
+                        IsReadyToBind = false,
+                        HintOrActionMessage = "💭 Eğilmiş Çivi Düzeltme: 2× Eğik Demir Çivi + 1× Taş/Demir Çekiç (Çekiç iade edilir)"
+                    };
+                }
+                return new ClothCenterCraftEvaluation
+                {
+                    Output = ClothCenterCraftOutput.None,
+                    IsReadyToBind = false,
+                    HintOrActionMessage = "💭 Eğik çivi düzeltmek için ortaya sadece Eğik Çivi + Çekiç koyun ([Sağ Tık] ile fazlayı geri çekin)."
+                };
+            }
+
+            // 0B) Mikro-Keski (4x4x4 Mikro-Voksel Yontma): 1x Cakmaktasi + 1x Yontulmus Bicak Agzi + 1x Kuru Dal
+            if (knifeHead == 1 && flints > 0 && totalHeads == 1 &&
+                firewood == 0 && leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 &&
+                roughStones == 0 && planks == 0 && wheels == 0 && wroughtNails == 0 && ingots == 0 && quartz == 0)
+            {
+                if (flints >= 1 && sticks >= 1 && fibers == 0)
+                {
+                    var eval = new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.ToolMicroChisel,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xC415E104u, 100),
+                        OutputDisplayName = "Mimari Mikro-Keski (4×4×4 Yontma)",
+                        HintOrActionMessage = "🪨 HAZIR: Mimari Mikro-Keski — [İple Bağla / R] ile üret! (4×4×4 mikro-voksel oyar)",
+                        IsReadyToBind = true,
+                        ConsumeFlintStone = 1,
+                        ConsumeKnifeBlade = 1,
+                        ConsumeStick = 1,
+                        OutputCount = 1
+                    };
+                    return eval;
+                }
+                return new ClothCenterCraftEvaluation
+                {
+                    Output = ClothCenterCraftOutput.None,
+                    IsReadyToBind = false,
+                    HintOrActionMessage = "💭 Mikro-Keski için: 1× Çakmaktaşı + 1× Taş Bıçak Ağzı + 1× Kuru Dal (0 Lif)"
+                };
+            }
+
+            // 0C) Makarali Santiye Vinci Kiti (14.0m Palanga): 3x Kuru Dal + 1x Halat & Makara (veya Tekerlek) + 2x Dovme Demir Civi
+            if (wheels > 0 || wroughtNails > 0)
+            {
+                if (totalHeads == 0 && firewood == 0 && fibers == 0 && leaves == 0 && hides == 0 &&
+                    clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && planks == 0 &&
+                    ingots == 0 && quartz == 0)
+                {
+                    if (wheels >= 1 && sticks >= 3 && wroughtNails >= 2)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.PulleyCraneKit,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xC8A4E014u, 100),
+                            OutputDisplayName = "Makaralı Şantiye Vinci Kiti (14.0m)",
+                            HintOrActionMessage = "🏗️ HAZIR: Makaralı Şantiye Vinci Kiti — [İple Bağla / R] ile üret!",
+                            IsReadyToBind = true,
+                            ConsumeStick = 3,
+                            OutputCount = 1
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.WoodenWheel, 1);
+                        eval.SetConsumeCount(PhysicalItemArchetype.WroughtIronNailPin, 2);
+                        return eval;
+                    }
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.None,
+                        IsReadyToBind = false,
+                        HintOrActionMessage = "💭 Makaralı Vinç Kiti için: 3× Kuru Dal + 1× Halat & Makara (veya Tekerlek) + 2× Dövme Demir Çivi"
+                    };
+                }
+                return new ClothCenterCraftEvaluation
+                {
+                    Output = ClothCenterCraftOutput.None,
+                    IsReadyToBind = false,
+                    HintOrActionMessage = "💭 Makaralı Vinç Kiti için ortaya sadece Kuru Dal + Halat & Makara + Dövme Demir Çivi koyun."
+                };
+            }
+
+            // 0D) 5 Meteoroloji Aleti + Metal Paratoner (6 Fiziksel Hava/Yildirim Cihazi)
+            if (ingots > 0 || quartz > 0)
+            {
+                if (totalHeads == 0 && leaves == 0 && hides == 0 && sand == 0 && flints == 0 && planks == 0)
+                {
+                    if (ingots >= 2 && quartz >= 1 && firewood >= 1 && sticks == 0 && fibers == 0 && clay == 0 && wroughtBars == 0 && roughStones == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.WeatherBarometer,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xBA403E7Eu, 100),
+                            OutputDisplayName = "Pirinç Aneroid Barometre (Zambretti A-Z)",
+                            HintOrActionMessage = "🧭 HAZIR: Barometre — [İple Bağla / R] ile üret! (Zemine [Sağ Tık] ile dikilir)",
+                            IsReadyToBind = true,
+                            ConsumeFirewood = 1,
+                            OutputCount = 1
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 2);
+                        eval.SetConsumeCount(PhysicalItemArchetype.QuartzCrystalCluster, 1);
+                        return eval;
+                    }
+                    if (ingots >= 1 && quartz >= 1 && sticks >= 1 && firewood == 0 && fibers == 0 && clay == 0 && wroughtBars == 0 && roughStones == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.WeatherThermometer,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x7E4303E7u, 100),
+                            OutputDisplayName = "Sıvı Sütunlu Termometre (°C Min/Maks)",
+                            HintOrActionMessage = "🌡️ HAZIR: Termometre — [İple Bağla / R] ile üret! (Zemine [Sağ Tık] ile dikilir)",
+                            IsReadyToBind = true,
+                            ConsumeStick = 1,
+                            OutputCount = 1
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 1);
+                        eval.SetConsumeCount(PhysicalItemArchetype.QuartzCrystalCluster, 1);
+                        return eval;
+                    }
+                    if (ingots == 0 && quartz >= 1 && fibers >= 1 && firewood >= 1 && sticks == 0 && clay == 0 && wroughtBars == 0 && roughStones == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.WeatherHygrometer,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x496803E7u, 100),
+                            OutputDisplayName = "Higrometre / Psikrometre (%RH & LCL)",
+                            HintOrActionMessage = "💧 HAZIR: Higrometre — [İple Bağla / R] ile üret! (Zemine [Sağ Tık] ile dikilir)",
+                            IsReadyToBind = true,
+                            ConsumePlantFiber = 1,
+                            ConsumeFirewood = 1,
+                            OutputCount = 1
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.QuartzCrystalCluster, 1);
+                        return eval;
+                    }
+                    if (ingots >= 1 && wroughtBars >= 1 && sticks >= 2 && quartz == 0 && firewood == 0 && fibers == 0 && clay == 0 && roughStones == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.WeatherWindVaneAnemometer,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xA4E303E7u, 100),
+                            OutputDisplayName = "Rüzgâr Gülü + Kepçeli Anemometre (Beaufort 0-12)",
+                            HintOrActionMessage = "🌬️ HAZIR: Rüzgâr Gülü & Anemometre — [İple Bağla / R] ile üret!",
+                            IsReadyToBind = true,
+                            ConsumeWroughtIronBar = 1,
+                            ConsumeStick = 2,
+                            OutputCount = 1
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 1);
+                        return eval;
+                    }
+                    if (ingots >= 1 && quartz >= 1 && clay >= 1 && firewood == 0 && sticks == 0 && fibers == 0 && wroughtBars == 0 && roughStones == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.WeatherRainGauge,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x5A146A06u, 100),
+                            OutputDisplayName = "Ölçekli Yağmur Ölçer / Plüviyometre (mm)",
+                            HintOrActionMessage = "🌧️ HAZIR: Yağmur Ölçer — [İple Bağla / R] ile üret! (Açık gökyüzüne dikilir)",
+                            IsReadyToBind = true,
+                            ConsumeClayLump = 1,
+                            OutputCount = 1
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 1);
+                        eval.SetConsumeCount(PhysicalItemArchetype.QuartzCrystalCluster, 1);
+                        return eval;
+                    }
+                    if (ingots >= 2 && wroughtBars >= 1 && roughStones >= 1 && quartz == 0 && firewood == 0 && sticks == 0 && fibers == 0 && clay == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.MetalLightningRod,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x1164700Du, 100),
+                            OutputDisplayName = "Topraklamalı Metal Paratoner Direği (24m Kalkan)",
+                            HintOrActionMessage = "⚡ HAZIR: Metal Paratoner — [İple Bağla / R] ile üret! (Çatıya/tepeye dikilir)",
+                            IsReadyToBind = true,
+                            ConsumeWroughtIronBar = 1,
+                            ConsumeRoughStone = 1,
+                            OutputCount = 1
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 2);
+                        return eval;
+                    }
+                }
+                return new ClothCenterCraftEvaluation
+                {
+                    Output = ClothCenterCraftOutput.None,
+                    IsReadyToBind = false,
+                    HintOrActionMessage = "💭 Hava Aletleri: Barometre(2 Külçe+Kuvars+Odun) | Termometre(Külçe+Kuvars+Dal) | Higrometre(Kuvars+Lif+Odun) | Anemometre(Lama+Külçe+2 Dal) | YağmurÖlçer(Külçe+Kuvars+Kil) | Paratoner(2 Külçe+Lama+Taş)"
+                };
+            }
+
             // 1..4) Yontulmus Tas Baslik + Kuru Dal + Bitki Lifi -> Tas Aletler (%Kalite ve KnapMask64 mirasli!)
-            if (totalHeads == 1 && firewood == 0 && leaves == 0 && hides == 0 && roughStones == 0)
+            if (totalHeads == 1 && firewood == 0 && leaves == 0 && hides == 0 && roughStones == 0 && flints == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && planks == 0)
             {
                 bool isHammer = hamHead == 1;
                 int reqStick = 1;
@@ -634,11 +882,46 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
-            // 6) Deri Koruk (Faz 2.4): 2x Ham Deri + 2x (Yarma Odun veya Kuru Dal) + 2x Bitki Lifi
-            if (hides > 0 && totalHeads == 0 && leaves == 0 && roughStones == 0 && flints == 0)
+            // 6) Ham Deri Tarifleri (Yelken Kanadi, Deri Koruk & Kis Giysileri):
+            // - 1x Ham Deri + 2x Kuru Dal + 2x Lif -> Yel Degirmeni Yelken Kanadi
+            // - 2x Ham Deri + 2x Yaprak + 2x Lif -> Kurk Astarli Kis Cizmesi
+            // - 2x Ham Deri + 2x (Odun/Dal) + 2x Lif -> El Yapimi Deri Koruk
+            // - 3x Ham Deri + 2x Lif -> Agir Kurk Kis Parkasi (1.45 clo)
+            // - 2x Ham Deri + 2x Lif -> Yagli Deri Ruzgarlik (0.80 clo)
+            if (hides > 0 && totalHeads == 0 && roughStones == 0 && flints == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && planks == 0)
             {
+                if (hides == 1 && sticks >= 2 && fibers >= 2 && firewood == 0 && leaves == 0)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.WindmillSailPanel,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x5A11FA41u, 100),
+                        OutputDisplayName = "Yel Değirmeni Yelken Kanadı",
+                        HintOrActionMessage = "⛵ HAZIR: Yel Değirmeni Yelken Kanadı — [İple Bağla / R] ile dik! (4 adet -> [T] Yel Değirmeni)",
+                        IsReadyToBind = true,
+                        ConsumeRawHide = 1,
+                        ConsumeStick = 2,
+                        ConsumePlantFiber = 2,
+                        OutputCount = 1
+                    };
+                }
+                if (hides >= 2 && leaves >= 2 && fibers >= 2 && firewood == 0 && sticks == 0)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.FurLinedWinterBoots,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xB0075145u, 100),
+                        OutputDisplayName = "Kürk Astarlı Kış Çizmesi (1.45 clo)",
+                        HintOrActionMessage = "🥾 HAZIR: Kürk Astarlı Kış Çizmesi — [İple Bağla / R] ile dik!",
+                        IsReadyToBind = true,
+                        ConsumeRawHide = 2,
+                        ConsumeLeafPile = 2,
+                        ConsumePlantFiber = 2,
+                        OutputCount = 1
+                    };
+                }
                 bool hasWood = firewood >= 2 || sticks >= 2;
-                if (hides >= 2 && hasWood && fibers >= 2)
+                if (hides >= 2 && hasWood && fibers >= 2 && leaves == 0)
                 {
                     return new ClothCenterCraftEvaluation
                     {
@@ -653,11 +936,39 @@ namespace Stratocraft.Inventory.Systems
                         ConsumePlantFiber = 2
                     };
                 }
+                if (hides >= 3 && fibers >= 2 && firewood == 0 && sticks == 0 && leaves == 0)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.HeavyFurWinterParka,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xFA84A145u, 100),
+                        OutputDisplayName = "Ağır Kürk Kış Parkası (1.45 clo)",
+                        HintOrActionMessage = "🧥 HAZIR: Ağır Kürk Kış Parkası — [İple Bağla / R] ile dik!",
+                        IsReadyToBind = true,
+                        ConsumeRawHide = 3,
+                        ConsumePlantFiber = 2,
+                        OutputCount = 1
+                    };
+                }
+                if (hides == 2 && fibers >= 2 && firewood == 0 && sticks == 0 && leaves == 0)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.OiledLeatherWindbreaker,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x011ED800u, 100),
+                        OutputDisplayName = "Yağlı Deri Rüzgârlık Pelerin (0.80 clo)",
+                        HintOrActionMessage = "🧥 HAZIR: Yağlı Deri Rüzgârlık — [İple Bağla / R] ile dik!",
+                        IsReadyToBind = true,
+                        ConsumeRawHide = 2,
+                        ConsumePlantFiber = 2,
+                        OutputCount = 1
+                    };
+                }
                 return new ClothCenterCraftEvaluation
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 Deri Körük için: 2x Ham Deri + 2x Odun/Dal + 2x Bitki Lifi gerekli"
+                    HintOrActionMessage = "💭 Ham Deri: Yelken (1 Deri+2 Dal+2 Lif) | Körük (2 Deri+2 Odun/Dal+2 Lif) | Rüzgârlık (2 Deri+2 Lif) | Parka (3 Deri+2 Lif) | Çizme (2 Deri+2 Yaprak+2 Lif)"
                 };
             }
 
@@ -665,10 +976,11 @@ namespace Stratocraft.Inventory.Systems
             // - 2x Yarma Odun + 2x Dal + 2x Lif -> Bicki / Marangoz Sehpasi Kiti (Bootstrap!)
             // - 1x Yarma Odun + 3x Dal + 2x Lif -> Ilkel Orgu Kapi
             // - 4x Dal (0 Odun) + 2x Lif -> 2x Cit/Orgu Duvar Paneli
+            // - 3x Dal (0 Odun) + 2x Lif -> Ahsap El Merdiveni (SimpleWoodenLadder, 0 Demir!)
             // - 2x Yarma Odun (0 Dal) + 2x Lif -> Ilkel Ahsap Su Kovasi
             // - Toplam 3x Odun/Dal (en az 1 Odun) + 2x Lif -> Ahsap Tekerlek
             int totalWood = firewood + sticks;
-            if (totalWood > 0 && totalHeads == 0 && leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0)
+            if (totalWood > 0 && totalHeads == 0 && leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && planks == 0)
             {
                 if (firewood == 1 && sticks == 1 && fibers == 1)
                 {
@@ -743,6 +1055,20 @@ namespace Stratocraft.Inventory.Systems
                         OutputCount = 2
                     };
                 }
+                if (firewood == 0 && sticks == 3 && fibers >= 2)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.SimpleWoodenLadder,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x1ADD3401u, 100),
+                        OutputDisplayName = "Ahşap El Merdiveni (3.4m — 0 Demir)",
+                        HintOrActionMessage = "🪜 HAZIR: Ahşap El Merdiveni (3.4m) — [İple Bağla / R] ile bağla! (+1 Dal eklerseniz 2× Örgü Duvar olur)",
+                        IsReadyToBind = true,
+                        ConsumeStick = 3,
+                        ConsumePlantFiber = 2,
+                        OutputCount = 1
+                    };
+                }
                 if (firewood == 2 && sticks == 0 && fibers >= 2)
                 {
                     return new ClothCenterCraftEvaluation
@@ -782,7 +1108,7 @@ namespace Stratocraft.Inventory.Systems
                     {
                         Output = ClothCenterCraftOutput.None,
                         IsReadyToBind = false,
-                        HintOrActionMessage = $"💭 Tekerlek (3 Odun+2 Lif) / Bıçkı Sehpası (2 Odun+2 Dal+2 Lif) / Örgü Duvar (4 Dal+2 Lif) — +{needWood}x Odun/Dal, +{needFiber}x Lif"
+                        HintOrActionMessage = $"💭 Merdiven (3 Dal+2 Lif) / Örgü Duvar (4 Dal+2 Lif) / Tekerlek (3 Odun+2 Lif) / Sehpa (2 Odun+2 Dal+2 Lif) — +{needWood}x Odun/Dal, +{needFiber}x Lif"
                     };
                 }
             }
@@ -838,10 +1164,12 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
-            // 10B) Cerceve El Testeresi (Tier 1 ToolHandSaw): 1x WroughtIronBar + 1x TimberPlankBoard + 1x PlantFiber (IronPickaxe ile %0 cakisma!)
-            if (planks > 0 && totalHeads == 0 && clay == 0 && sand == 0 && leaves == 0 && hides == 0 && roughStones == 0 && flints == 0 && sticks == 0 && firewood == 0)
+            // 10B) Kalas Kombinasyonlari:
+            // - 1x WroughtIronBar + 1x TimberPlankBoard + 1x PlantFiber -> Cerceve El Testeresi (Tier 1 ToolHandSaw)
+            // - 4x NaturalStick + 2x TimberPlankBoard + 2x PlantFiber -> 2x Moduler Ahsap Iskele Kiti
+            if (planks > 0 && totalHeads == 0 && clay == 0 && sand == 0 && leaves == 0 && hides == 0 && roughStones == 0 && flints == 0 && firewood == 0)
             {
-                if (wroughtBars >= 1 && planks >= 1 && fibers >= 1)
+                if (wroughtBars >= 1 && planks >= 1 && fibers >= 1 && sticks == 0)
                 {
                     return new ClothCenterCraftEvaluation
                     {
@@ -856,11 +1184,26 @@ namespace Stratocraft.Inventory.Systems
                         OutputCount = 1
                     };
                 }
+                if (sticks >= 4 && planks >= 2 && fibers >= 2 && wroughtBars == 0)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.ModularScaffoldingKit,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x5CAFF01Du, 100),
+                        OutputDisplayName = "2× Modüler Ahşap İskele Kiti",
+                        HintOrActionMessage = "🪜 HAZIR: 2× Ahşap İskele Kiti — [İple Bağla / R] ile bağla! (2×2×2m istiflenebilir platform)",
+                        IsReadyToBind = true,
+                        ConsumeStick = 4,
+                        ConsumeWoodPlank = 2,
+                        ConsumePlantFiber = 2,
+                        OutputCount = 2
+                    };
+                }
                 return new ClothCenterCraftEvaluation
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 Çerçeve El Testeresi için: 1× Dövme Demir Lama + 1× Kalas/Tahta + 1× Bitki Lifi gerekir"
+                    HintOrActionMessage = "💭 Kalas Tarifleri: El Testeresi (1 Lama + 1 Kalas + 1 Lif) | 2× İskele Kiti (4 Dal + 2 Kalas + 2 Lif)"
                 };
             }
 
@@ -947,13 +1290,31 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
+            // 15) Saf Bitki Lifi Dokuma: 6x Bitki Lifi -> Dokuma Kumas Iclik / Tunik (0.45 clo)
+            if (fibers >= 6 && totalHeads == 0 && sticks == 0 && firewood == 0 && leaves == 0 &&
+                hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && planks == 0)
+            {
+                return new ClothCenterCraftEvaluation
+                {
+                    Output = ClothCenterCraftOutput.WovenClothTunic,
+                    InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xC1074045u, 100),
+                    OutputDisplayName = "Dokuma Kumaş İçlik / Tunik (0.45 clo)",
+                    HintOrActionMessage = "👕 HAZIR: Dokuma Kumaş İçlik — [İple Bağla / R] ile ör!",
+                    IsReadyToBind = true,
+                    ConsumePlantFiber = 6,
+                    OutputCount = 1
+                };
+            }
+
             if (sticks > 0 || fibers > 0)
             {
                 return new ClothCenterCraftEvaluation
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 Alet bağlamak için ortaya Yontulmuş Taş Başlık + Kuru Dal + Bitki Lifi koyun"
+                    HintOrActionMessage = fibers > 0 && sticks == 0
+                        ? $"💭 Dokuma Kumaş İçlik için 6× Bitki Lifi (Şu an: {fibers}/6) veya Taş Başlık + Dal + Lif koyun"
+                        : "💭 Alet bağlamak için ortaya Yontulmuş Taş Başlık + Kuru Dal + Bitki Lifi koyun"
                 };
             }
 

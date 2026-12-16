@@ -104,6 +104,7 @@ namespace Stratocraft.Character
         public Vector3 CurrentGhostWorldPosition { get; private set; }
         public InventoryItemKind CurrentGhostItemKind { get; private set; }
         public LogPlacementOrientation CurrentLogOrientation { get; private set; } = LogPlacementOrientation.HorizontalWall;
+        public bool SuppressSoilLoosePreview { get; set; }
         public Action? OnShoulderLogConsumed { get; set; }
 
         public bool CancelActiveBuildPlacement(
@@ -153,11 +154,26 @@ namespace Stratocraft.Character
             InventoryItemKind.RoastedOreChunk => LooseBuildPartKind.RoastedOreChunk,
             InventoryItemKind.CrushedOrePowder => LooseBuildPartKind.CrushedOrePowder,
             InventoryItemKind.IronBloomSponge => LooseBuildPartKind.IronBloomSponge,
+            InventoryItemKind.WindmillSailPanel => LooseBuildPartKind.WindmillSailPanel,
             _ => LooseBuildPartKind.None
         };
 
         public static bool IsLoosePlaceableNaturalItem(InventoryItemKind kind) =>
             MapItemToLoosePartKind(kind) != LooseBuildPartKind.None;
+
+        private static bool IsSoilLoosePreviewItem(in VisualInventorySlot slot)
+        {
+            if (slot.Kind == InventoryItemKind.LooseDirtClod ||
+                slot.Kind == InventoryItemKind.ClayLump ||
+                slot.Kind == InventoryItemKind.SandPile)
+            {
+                return true;
+            }
+            PhysicalItemArchetype arch = slot.MapToPhysicalArchetype();
+            return arch == PhysicalItemArchetype.DirtClod ||
+                   arch == PhysicalItemArchetype.ClayLump ||
+                   arch == PhysicalItemArchetype.SandMound;
+        }
 
         public ReadOnlySpan<LoosePartPoint> SnapshotPointCloud()
         {
@@ -218,7 +234,7 @@ namespace Stratocraft.Character
                                  !activeSlot.IsEmpty &&
                                  IsLoosePlaceableNaturalItem(activeSlot.Kind);
 
-            if (!canLoosePlace || cam == null)
+            if (!canLoosePlace || cam == null || (SuppressSoilLoosePreview && IsSoilLoosePreviewItem(in activeSlot)))
             {
                 HideGhostPreview();
                 return;

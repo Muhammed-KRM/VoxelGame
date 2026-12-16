@@ -696,7 +696,8 @@ namespace Stratocraft.Character
     {
         WoodScaffolding = 0,
         ParbuckleRamp2To1 = 1,
-        GinPoleHoist = 2
+        GinPoleHoist = 2,
+        SimpleWoodenLadder = 4
     }
 
     /// <summary>
@@ -704,6 +705,7 @@ namespace Stratocraft.Character
     /// - Ahşap İskele (2x2x2m yürünebilir platform + tırmanma merdiveni, %100 iadeli söküm)
     /// - Parbuckle 2:1 Eğik Kütük Rampası (2 sırık + 2 lif halat, geri kaymayan mandallı 3B yuvarlama)
     /// - Gin Pole Makaralı Vinç (A-çerçeve + makara çarkı + gerdirme ipi, 3. kata dikey kiriş çekme)
+    /// - Ahşap El Merdiveni (3.40m, 12° eğimli taşınabilir tırmanma merdiveni, %100 iadeli söküm)
     /// </summary>
     public sealed class Stage1TimberSiteRigController
     {
@@ -711,6 +713,8 @@ namespace Stratocraft.Character
         public const float DefaultGinPoleLiftHeightM = 10.5f;
         public const float PulleyCraneLiftHeightM = 14.0f;
         public const float MaxHoistLiftHeight = PulleyCraneLiftHeightM;
+        public const float SimpleLadderHeightM = 3.40f;
+        public const float SimpleLadderLeanDeg = 12.0f;
 
         public sealed class SiteRigInstance
         {
@@ -723,6 +727,7 @@ namespace Stratocraft.Character
             public TimberHoistState HoistState;
             public float MaxLiftHeightM;
             public bool IsPulleyCraneKit;
+            public bool BuiltFromPackagedKit;
             public bool HasLoadedLog;
             public float LoadedLogLengthM;
             public float LoadedLogDiamM;
@@ -734,10 +739,12 @@ namespace Stratocraft.Character
         private readonly GameObject?[] _stationVisuals = new GameObject?[SiteStationAndPileRegistry.MaxArchitecturalStations];
         private readonly GameObject?[] _pileVisuals = new GameObject?[SiteStationAndPileRegistry.MaxSitePiles];
         private uint _nextRigId = 1;
+        private float _heldLadderY;
 
         public readonly SiteStationAndPileRegistry StationsAndPiles = new();
 
         public int RigCount => _rigs.Count;
+        public bool IsHoldingOnLadder { get; private set; }
 
         /// <summary>
         /// Faz M4: Oyuncu 2. veya 3. katta dururken 12.5m yakinindaki Parbuckle Rampa veya Gin Pole Vincin
@@ -816,6 +823,8 @@ namespace Stratocraft.Character
                 if (_rigs[i].RootGo != null) UnityEngine.Object.Destroy(_rigs[i].RootGo);
             }
             _rigs.Clear();
+            IsHoldingOnLadder = false;
+            _heldLadderY = 0f;
 
             for (int i = 0; i < _stationVisuals.Length; i++)
             {
@@ -938,29 +947,39 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// Verilen dunya konumunun 1.55m yatay (XZ) icindeki en yakin Ahsap Iskele kulesinin en ust
-        /// yurunebilir platform kotunu (Position.y + 2.04m) ve hizali XZ merkezini dondurur (0-GC).
+        /// Verilen dunya konumunun 1.65m yatay (XZ) veya dogrudan platform BoxCollider'i icindeki en yakin
+        /// Ahsap Iskele kulesinin en ust yurunebilir platform kotunu (Position.y + 2.04m) ve hizali XZ merkezini dondurur (0-GC).
         /// </summary>
         public bool TrySampleSupportingScaffoldTopY(Vector3 queryWorldPos, out float topSurfaceY, out Vector3 snappedCenterXZ)
         {
             topSurfaceY = 0f;
             snappedCenterXZ = Vector3.zero;
-            const float maxRadiusSq = 1.55f * 1.55f;
+            const float maxRadiusSq = 1.65f * 1.65f;
             const float sameColumnSq = 0.65f * 0.65f;
 
             int closestIdx = -1;
-            float bestDistSq = maxRadiusSq;
+            float bestScore = float.MaxValue;
             for (int i = 0; i < _rigs.Count; i++)
             {
                 SiteRigInstance rig = _rigs[i];
                 if (rig.Kind != TimberSiteRigKind.WoodScaffolding) continue;
 
+                Quaternion invRot = Quaternion.Inverse(Quaternion.Euler(0f, rig.YawDeg, 0f));
+                Vector3 local = invRot * (queryWorldPos - rig.Position);
                 float dx = queryWorldPos.x - rig.Position.x;
                 float dz = queryWorldPos.z - rig.Position.z;
                 float dSq = dx * dx + dz * dz;
-                if (dSq <= bestDistSq)
+                bool insideObb = Mathf.Abs(local.x) <= 1.25f && Mathf.Abs(local.z) <= 1.25f;
+                if (!insideObb && dSq > maxRadiusSq) continue;
+
+                float rigTopY = rig.Position.y + ScaffoldPlatformHeightM;
+                float vertPenalty = (queryWorldPos.y >= rig.Position.y - 0.40f && queryWorldPos.y <= rigTopY + 1.10f)
+                    ? Mathf.Abs(queryWorldPos.y - rigTopY) * 0.25f
+                    : 2.0f;
+                float score = dSq + vertPenalty;
+                if (score < bestScore)
                 {
-                    bestDistSq = dSq;
+                    bestScore = score;
                     closestIdx = i;
                 }
             }
@@ -993,6 +1012,38 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
+        /// Survival envanterindeki Ahşap El Merdivenini (SimpleWoodenLadder) 3.40m / +12° eğimle yerleştirir.
+        /// </summary>
+        public bool TryPlaceSimpleWoodenLadder(
+            Vector3 groundPos,
+            float yawDeg,
+            bool isCreativeMode,
+            Stage1HolsterAndBackpackController holster,
+            Material? sharedMat,
+            out string feedback)
+        {
+            if (!isCreativeMode)
+            {
+                if (holster == null ||
+                    !holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SimpleWoodenLadder, 0, 1, ignoreSubId: true))
+                {
+                    feedback = "🪜 Envanterde Ahşap El Merdiveni yok! ([I] Bez Örtüde 3× Dal + 2× Bitki Lifi ile üretebilirsiniz.)";
+                    return false;
+                }
+            }
+
+            return TryBuildSiteRig(
+                TimberSiteRigKind.SimpleWoodenLadder,
+                groundPos,
+                yawDeg,
+                isCreativeMode,
+                holster!,
+                sharedMat,
+                out feedback,
+                materialsAlreadyConsumed: true);
+        }
+
+        /// <summary>
         /// Survival malzeme kuraliyla yeni santiye araci kurar (Yaratici Modda bedava, Survival'da gercek malzeme gerekir).
         /// </summary>
         public bool TryBuildSiteRig(
@@ -1004,7 +1055,8 @@ namespace Stratocraft.Character
             Material? sharedVoxelMat,
             out string feedback,
             bool materialsAlreadyConsumed = false,
-            bool isPulleyCraneKit = false)
+            bool isPulleyCraneKit = false,
+            bool isModularScaffoldingKit = false)
         {
             if (!isCreativeMode && !materialsAlreadyConsumed && !TryConsumeRigMaterials(kind, holsterCtrl, out string missingMsg))
             {
@@ -1012,13 +1064,22 @@ namespace Stratocraft.Character
                 return false;
             }
 
+            bool placedViaKit = isPulleyCraneKit ||
+                                isModularScaffoldingKit ||
+                                kind == TimberSiteRigKind.SimpleWoodenLadder ||
+                                (kind == TimberSiteRigKind.WoodScaffolding &&
+                                 materialsAlreadyConsumed &&
+                                 holsterCtrl != null &&
+                                 holsterCtrl.InventoryUi.GetActiveHotbarSlot().Kind == InventoryItemKind.ModularScaffoldingKit);
+
             uint id = _nextRigId++;
             var rig = new SiteRigInstance
             {
                 RigId = id,
                 Kind = kind,
                 Position = worldPos,
-                YawDeg = yawDeg
+                YawDeg = yawDeg,
+                BuiltFromPackagedKit = placedViaKit
             };
 
             GameObject root = new GameObject($"SiteRig_{kind}_{id}");
@@ -1031,7 +1092,8 @@ namespace Stratocraft.Character
             {
                 case TimberSiteRigKind.WoodScaffolding:
                     BuildScaffoldingMesh(_meshScratch);
-                    feedback = "🪜 Ahşap İskele (2×2×2m, üst üste istiflenebilir) kuruldu! Üstüne yürüyüp çıkabilir, [K] ile %100 malzeme iadesiyle sökebilirsiniz.";
+                    AttachScaffoldingColliders(root.transform);
+                    feedback = "🪜 Ahşap İskele (2×2×2m, üst üste istiflenebilir + 3 kenar korkuluklu) kuruldu! Üstüne tırmanıp çıkabilir, [K] ile %100 iadeyle sökebilirsiniz.";
                     break;
                 case TimberSiteRigKind.ParbuckleRamp2To1:
                     BuildParbuckleRampMesh(_meshScratch);
@@ -1051,6 +1113,11 @@ namespace Stratocraft.Character
                         : $"🏗️ Gin Pole Makaralı Vinç ({liftHeightM:F1}m) kuruldu! [E] ile kiriş bağlayıp [E Basılı Tut] ile 3./4. kata çekin!";
                     break;
                 }
+                case TimberSiteRigKind.SimpleWoodenLadder:
+                    BuildSimpleWoodenLadderMesh(_meshScratch);
+                    AttachSimpleLadderCollider(root.transform);
+                    feedback = "🪜 Ahşap El Merdiveni (3.40m, +12° eğim) dayandı! [W]/[S] ile tırmanın (bırakınca tutunur), [Space] ile atlayın, [K] ile %100 iadeli sökün.";
+                    break;
                 default:
                     feedback = string.Empty;
                     break;
@@ -1075,10 +1142,11 @@ namespace Stratocraft.Character
             int idx = FindNearestRig(playerPos, 3.8f);
             if (idx < 0) return false;
             SiteRigInstance rig = _rigs[idx];
-            RefundRigMaterials(rig.Kind, holsterCtrl, miningCtrl);
+            RefundRigMaterials(rig, holsterCtrl, miningCtrl);
             if (rig.HoistedLogGo != null) UnityEngine.Object.Destroy(rig.HoistedLogGo);
             if (rig.RootGo != null) UnityEngine.Object.Destroy(rig.RootGo);
             _rigs.RemoveAt(idx);
+            IsHoldingOnLadder = false;
             feedback = $"♻️ {rig.Kind} [K] ile %100 malzeme iadesiyle söküldü!";
             return true;
         }
@@ -1106,7 +1174,7 @@ namespace Stratocraft.Character
             if (idx < 0) return false;
 
             SiteRigInstance rig = _rigs[idx];
-            if (rig.Kind == TimberSiteRigKind.WoodScaffolding) return false;
+            if (rig.Kind == TimberSiteRigKind.WoodScaffolding || rig.Kind == TimberSiteRigKind.SimpleWoodenLadder) return false;
 
             // Rampa veya Gin Pole'a GERCEK kutuk yukleme (havadan sahte kutuk yaratilmaz!)
             if (!rig.HasLoadedLog)
@@ -1228,8 +1296,8 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// Ust uste istiflenmis ahsap iskele platformlarinin (2.04m / 4.08m / 6.12m / 8.16m+) ustunde yurume
-        /// ve kesintisiz merdiven tirmanma cozumu (0 B GC).
+        /// Ust uste istiflenmis ahsap iskele platformlarinin (2.04m / 4.08m / 6.12m / 8.16m+) ustunde yurume,
+        /// 3 kenar korkuluk sinirlamasi ve hem iskele hem ahsap el merdiveninde tutunmali kesintisiz tirmanma (0 B GC).
         /// </summary>
         public void ResolvePlayerScaffoldCollision(
             Transform playerTransform,
@@ -1239,55 +1307,168 @@ namespace Stratocraft.Character
         {
             Vector3 pPos = playerTransform.position;
             bool wHeld = Input.GetKey(KeyCode.W);
+            bool sHeld = Input.GetKey(KeyCode.S);
+            bool spaceDown = Input.GetKeyDown(KeyCode.Space);
 
             bool onAnyLadder = false;
+            bool onSimpleLadder = false;
             float maxLadderCeilingY = float.NegativeInfinity;
+            float minLadderFloorY = float.PositiveInfinity;
+            float simpleLadderCeilingY = float.NegativeInfinity;
+            float simpleLadderLocalZ = 0f;
+            Vector3 simpleLadderForward = Vector3.forward;
+
             bool foundPlatform = false;
             float bestPlatformY = float.NegativeInfinity;
+            int bestPlatformIdx = -1;
+            Quaternion bestPlatformRot = Quaternion.identity;
+            Quaternion bestPlatformInvRot = Quaternion.identity;
 
             for (int i = 0; i < _rigs.Count; i++)
             {
                 SiteRigInstance rig = _rigs[i];
+                if (rig.Kind == TimberSiteRigKind.SimpleWoodenLadder)
+                {
+                    Quaternion rigRot = Quaternion.Euler(0f, rig.YawDeg, 0f);
+                    Quaternion invRot = Quaternion.Inverse(rigRot);
+                    Vector3 local = invRot * (pPos - rig.Position);
+
+                    if (local.y >= -0.22f && local.y <= 3.45f)
+                    {
+                        float t = Mathf.Clamp01(local.y / 3.3257f);
+                        float ladderFaceZ = Mathf.Lerp(-0.35f, 0.36f, t);
+                        if (Mathf.Abs(local.x) <= 0.48f + playerRadius &&
+                            local.z >= ladderFaceZ - 0.58f && local.z <= ladderFaceZ + 0.48f)
+                        {
+                            float rigFloorY = rig.Position.y;
+                            float rigCeilY = rig.Position.y + 3.35f;
+                            onAnyLadder = true;
+                            onSimpleLadder = true;
+                            if (rigCeilY > maxLadderCeilingY) maxLadderCeilingY = rigCeilY;
+                            if (rigFloorY < minLadderFloorY) minLadderFloorY = rigFloorY;
+                            if (rigCeilY > simpleLadderCeilingY)
+                            {
+                                simpleLadderCeilingY = rigCeilY;
+                                simpleLadderLocalZ = local.z;
+                                simpleLadderForward = rigRot * Vector3.forward;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
                 if (rig.Kind != TimberSiteRigKind.WoodScaffolding) continue;
 
-                Quaternion invRot = Quaternion.Inverse(Quaternion.Euler(0f, rig.YawDeg, 0f));
-                Vector3 local = invRot * (pPos - rig.Position);
+                Quaternion scafRot = Quaternion.Euler(0f, rig.YawDeg, 0f);
+                Quaternion scafInvRot = Quaternion.Inverse(scafRot);
+                Vector3 scafLocal = scafInvRot * (pPos - rig.Position);
 
-                if (Mathf.Abs(local.x) > 1.08f + playerRadius || Mathf.Abs(local.z) > 1.08f + playerRadius)
+                if (Mathf.Abs(scafLocal.x) > 1.08f + playerRadius || Mathf.Abs(scafLocal.z) > 1.08f + playerRadius)
                     continue;
 
                 float rigTopY = rig.Position.y + ScaffoldPlatformHeightM;
 
                 // 1) Entegre on merdiven seridi (z: -1.32..-0.62, y: -0.22..2.16m) -> ust uste iskelelerde
                 // alt iskele platformu ust iskele merdivenine gecisi engellemez!
-                if (Mathf.Abs(local.x) <= 0.75f + playerRadius &&
-                    local.z <= -0.62f && local.z >= -1.32f &&
-                    local.y >= -0.22f && local.y <= ScaffoldPlatformHeightM + 0.12f)
+                if (Mathf.Abs(scafLocal.x) <= 0.75f + playerRadius &&
+                    scafLocal.z <= -0.62f && scafLocal.z >= -1.32f &&
+                    scafLocal.y >= -0.22f && scafLocal.y <= ScaffoldPlatformHeightM + 0.12f)
                 {
                     onAnyLadder = true;
                     if (rigTopY > maxLadderCeilingY) maxLadderCeilingY = rigTopY;
+                    if (rig.Position.y < minLadderFloorY) minLadderFloorY = rig.Position.y;
                 }
 
                 // 2) Ust yurunebilir platform (y = +2.04m, 2x2m)
-                if (local.y >= 1.62f && local.y <= 2.18f && verticalVelocity <= 0.65f)
+                if (scafLocal.y >= 1.62f && scafLocal.y <= 2.18f && verticalVelocity <= 0.65f)
                 {
                     if (!foundPlatform || rigTopY > bestPlatformY)
                     {
                         foundPlatform = true;
                         bestPlatformY = rigTopY;
+                        bestPlatformIdx = i;
+                        bestPlatformRot = scafRot;
+                        bestPlatformInvRot = scafInvRot;
                     }
                 }
             }
 
-            if (onAnyLadder && wHeld && pPos.y < maxLadderCeilingY - 0.01f)
+            if (onAnyLadder)
             {
-                pPos.y = Mathf.Min(maxLadderCeilingY, pPos.y + 2.8f * Time.deltaTime);
-                verticalVelocity = 0f;
-                isGroundedFlag = 1;
-                playerTransform.position = pPos;
+                if (spaceDown)
+                {
+                    IsHoldingOnLadder = false;
+                    verticalVelocity = 5.4f;
+                    isGroundedFlag = 0;
+                    return;
+                }
+
+                if (wHeld)
+                {
+                    pPos.y = Mathf.Min(maxLadderCeilingY, pPos.y + 3.2f * Time.deltaTime);
+                    if (onSimpleLadder && pPos.y >= simpleLadderCeilingY - 0.12f && simpleLadderLocalZ < 0.72f)
+                    {
+                        pPos += simpleLadderForward * (2.2f * Time.deltaTime);
+                        pPos.y = Mathf.Max(pPos.y, simpleLadderCeilingY + 0.02f);
+                    }
+                    verticalVelocity = 0f;
+                    isGroundedFlag = 1;
+                    IsHoldingOnLadder = true;
+                    _heldLadderY = pPos.y;
+                    playerTransform.position = pPos;
+                    return;
+                }
+
+                if (sHeld)
+                {
+                    pPos.y = Mathf.Max(minLadderFloorY, pPos.y - 3.0f * Time.deltaTime);
+                    verticalVelocity = 0f;
+                    isGroundedFlag = 1;
+                    IsHoldingOnLadder = pPos.y > minLadderFloorY + 0.05f;
+                    _heldLadderY = pPos.y;
+                    playerTransform.position = pPos;
+                    return;
+                }
+
+                if (IsHoldingOnLadder ||
+                    (verticalVelocity <= 0.65f &&
+                     pPos.y > minLadderFloorY + 0.08f &&
+                     pPos.y <= maxLadderCeilingY + 0.05f))
+                {
+                    if (IsHoldingOnLadder && Mathf.Abs(pPos.y - _heldLadderY) < 0.20f)
+                    {
+                        pPos.y = _heldLadderY;
+                    }
+                    else
+                    {
+                        _heldLadderY = pPos.y;
+                    }
+                    verticalVelocity = 0f;
+                    isGroundedFlag = 1;
+                    IsHoldingOnLadder = true;
+                    playerTransform.position = pPos;
+                    return;
+                }
+
+                IsHoldingOnLadder = false;
             }
-            else if (foundPlatform)
+            else
             {
+                IsHoldingOnLadder = false;
+            }
+
+            if (foundPlatform && bestPlatformIdx >= 0)
+            {
+                SiteRigInstance bestRig = _rigs[bestPlatformIdx];
+                Vector3 local = bestPlatformInvRot * (pPos - bestRig.Position);
+                if (local.z > -0.95f && local.z < 1.08f && Mathf.Abs(local.x) < 1.08f)
+                {
+                    local.x = Mathf.Clamp(local.x, -0.86f, 0.86f);
+                    local.z = Mathf.Min(local.z, 0.86f);
+                    Vector3 clampedWorld = bestRig.Position + bestPlatformRot * local;
+                    pPos.x = clampedWorld.x;
+                    pPos.z = clampedWorld.z;
+                }
                 pPos.y = bestPlatformY;
                 verticalVelocity = 0f;
                 isGroundedFlag = 1;
@@ -1301,7 +1482,49 @@ namespace Stratocraft.Character
             float bestSq = maxDist * maxDist;
             for (int i = 0; i < _rigs.Count; i++)
             {
-                float dSq = (_rigs[i].Position - pos).sqrMagnitude;
+                SiteRigInstance rig = _rigs[i];
+                Vector3 segA = rig.Position;
+                Vector3 segB = rig.Position;
+                switch (rig.Kind)
+                {
+                    case TimberSiteRigKind.GinPoleHoist:
+                    {
+                        float topH = rig.MaxLiftHeightM > 1.0f ? rig.MaxLiftHeightM : DefaultGinPoleLiftHeightM;
+                        segB = rig.Position + Vector3.up * topH;
+                        break;
+                    }
+                    case TimberSiteRigKind.WoodScaffolding:
+                        segB = rig.Position + Vector3.up * (ScaffoldPlatformHeightM + 0.85f);
+                        break;
+                    case TimberSiteRigKind.SimpleWoodenLadder:
+                    {
+                        Quaternion rot = Quaternion.Euler(0f, rig.YawDeg, 0f);
+                        float leanRad = SimpleLadderLeanDeg * Mathf.Deg2Rad;
+                        segA = rig.Position + rot * new Vector3(0f, 0f, -0.35f);
+                        segB = segA + rot * new Vector3(0f, Mathf.Cos(leanRad) * SimpleLadderHeightM, Mathf.Sin(leanRad) * SimpleLadderHeightM);
+                        break;
+                    }
+                    case TimberSiteRigKind.ParbuckleRamp2To1:
+                    {
+                        Quaternion rot = Quaternion.Euler(0f, rig.YawDeg, 0f);
+                        segA = rig.Position + rot * new Vector3(0f, 0.05f, -2.5f);
+                        segB = rig.Position + rot * new Vector3(0f, 3.35f, 1.9f);
+                        break;
+                    }
+                }
+
+                Vector3 ab = segB - segA;
+                float abLenSq = ab.sqrMagnitude;
+                float t = abLenSq > 1e-6f ? Mathf.Clamp01(Vector3.Dot(pos - segA, ab) / abLenSq) : 0f;
+                Vector3 closest = segA + ab * t;
+                float dSq = (pos - closest).sqrMagnitude;
+
+                if (rig.HasLoadedLog && rig.HoistedLogGo != null)
+                {
+                    float logDSq = (pos - rig.HoistedLogGo.transform.position).sqrMagnitude;
+                    if (logDSq < dSq) dSq = logDSq;
+                }
+
                 if (dSq < bestSq)
                 {
                     bestSq = dSq;
@@ -1353,6 +1576,15 @@ namespace Stratocraft.Character
         {
             missing = string.Empty;
             var ui = holster.InventoryUi;
+            if (kind == TimberSiteRigKind.SimpleWoodenLadder)
+            {
+                if (!ui.TryConsumeItemFromInventory(InventoryItemKind.SimpleWoodenLadder, 0, 1, ignoreSubId: true))
+                {
+                    missing = "🪜 Envanterde Ahşap El Merdiveni yok! ([I] Bez Örtüde 3× Dal + 2× Bitki Lifi ile üretebilirsiniz.)";
+                    return false;
+                }
+                return true;
+            }
             if (kind == TimberSiteRigKind.WoodScaffolding)
             {
                 if (!ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 4))
@@ -1384,12 +1616,122 @@ namespace Stratocraft.Character
             return true;
         }
 
-        private static void RefundRigMaterials(TimberSiteRigKind kind, Stage1HolsterAndBackpackController holster, Stage1MatterCrystalAndMiningController miningCtrl)
+        private static void RefundRigMaterials(SiteRigInstance rig, Stage1HolsterAndBackpackController holster, Stage1MatterCrystalAndMiningController miningCtrl)
         {
-            int sticks = kind == TimberSiteRigKind.WoodScaffolding ? 4 : 2;
-            int fiber = kind == TimberSiteRigKind.GinPoleHoist ? 4 : 2;
+            if (rig.Kind == TimberSiteRigKind.SimpleWoodenLadder)
+            {
+                holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SimpleWoodenLadder, 0, 1, miningCtrl);
+                return;
+            }
+            if (rig.Kind == TimberSiteRigKind.WoodScaffolding && rig.BuiltFromPackagedKit)
+            {
+                holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ModularScaffoldingKit, 0, 1, miningCtrl);
+                return;
+            }
+            if (rig.Kind == TimberSiteRigKind.GinPoleHoist && (rig.IsPulleyCraneKit || rig.BuiltFromPackagedKit))
+            {
+                holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.PulleyCraneKit, 0, 1, miningCtrl);
+                return;
+            }
+
+            int sticks = rig.Kind == TimberSiteRigKind.WoodScaffolding ? 4 : 2;
+            int fiber = rig.Kind == TimberSiteRigKind.GinPoleHoist ? 4 : 2;
             holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.Stick, 0, sticks, miningCtrl);
             holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.PlantFiber, 0, fiber, miningCtrl);
+        }
+
+        private static void AttachScaffoldingColliders(Transform root)
+        {
+            CreateBoxColliderChild(
+                root,
+                "ScaffoldDeckCollider",
+                new Vector3(0f, ScaffoldPlatformHeightM - 0.06f, 0f),
+                new Vector3(2.04f, 0.12f, 2.04f),
+                Quaternion.identity);
+            CreateBoxColliderChild(
+                root,
+                "GuardrailLeftCollider",
+                new Vector3(-0.95f, ScaffoldPlatformHeightM + 0.55f, 0f),
+                new Vector3(0.14f, 0.90f, 2.00f),
+                Quaternion.identity);
+            CreateBoxColliderChild(
+                root,
+                "GuardrailRightCollider",
+                new Vector3(0.95f, ScaffoldPlatformHeightM + 0.55f, 0f),
+                new Vector3(0.14f, 0.90f, 2.00f),
+                Quaternion.identity);
+            CreateBoxColliderChild(
+                root,
+                "GuardrailBackCollider",
+                new Vector3(0f, ScaffoldPlatformHeightM + 0.55f, 0.95f),
+                new Vector3(2.00f, 0.90f, 0.14f),
+                Quaternion.identity);
+        }
+
+        private static void AttachSimpleLadderCollider(Transform root)
+        {
+            float leanRad = SimpleLadderLeanDeg * Mathf.Deg2Rad;
+            Vector3 baseLocal = new Vector3(0f, 0f, -0.35f);
+            Vector3 dirLocal = new Vector3(0f, Mathf.Cos(leanRad), Mathf.Sin(leanRad));
+            CreateBoxColliderChild(
+                root,
+                "SimpleLadderCollider",
+                baseLocal + dirLocal * (SimpleLadderHeightM * 0.5f),
+                new Vector3(0.58f, SimpleLadderHeightM, 0.10f),
+                Quaternion.Euler(SimpleLadderLeanDeg, 0f, 0f));
+        }
+
+        private static void CreateBoxColliderChild(Transform parent, string childName, Vector3 localPos, Vector3 size, Quaternion localRot)
+        {
+            GameObject child = new GameObject(childName);
+            child.transform.SetParent(parent, false);
+            child.transform.localPosition = localPos;
+            child.transform.localRotation = localRot;
+            BoxCollider bc = child.AddComponent<BoxCollider>();
+            bc.size = size;
+            bc.isTrigger = false;
+        }
+
+        private static void BuildSimpleWoodenLadderMesh(List<FacetedVoxelTriangle> dst)
+        {
+            Quaternion leanRot = Quaternion.Euler(SimpleLadderLeanDeg, 0f, 0f);
+            Vector3 baseLocal = new Vector3(0f, 0f, -0.35f);
+            Vector3 upSlope = leanRot * Vector3.up;
+
+            // 2 yan ahşap dikme (~0.58m toplam genişlik, 3.40m eğimli boy, +12° +Z eğim)
+            Vector3 midCenter = baseLocal + upSlope * (SimpleLadderHeightM * 0.5f);
+            EmitRotatedBox(dst, midCenter + new Vector3(-0.26f, 0f, 0f), new Vector3(0.03f, SimpleLadderHeightM * 0.5f, 0.035f), leanRot, MaterialIdCatalog.OakWood);
+            EmitRotatedBox(dst, midCenter + new Vector3( 0.26f, 0f, 0f), new Vector3(0.03f, SimpleLadderHeightM * 0.5f, 0.035f), leanRot, MaterialIdCatalog.OakWood);
+
+            // 11 eşit aralıklı ahşap basamak
+            for (int r = 0; r < 11; r++)
+            {
+                float s = 0.28f + r * 0.284f;
+                EmitRotatedBox(dst, baseLocal + upSlope * s, new Vector3(0.24f, 0.024f, 0.024f), leanRot, MaterialIdCatalog.WoodPlank);
+            }
+        }
+
+        private static void EmitRotatedBox(List<FacetedVoxelTriangle> dst, Vector3 center, Vector3 halfExtents, Quaternion rot, byte matId)
+        {
+            Vector3 rx = rot * Vector3.right;
+            Vector3 ry = rot * Vector3.up;
+            Vector3 rz = rot * Vector3.forward;
+
+            Vector3 p000 = center - rx * halfExtents.x - ry * halfExtents.y - rz * halfExtents.z;
+            Vector3 p001 = center - rx * halfExtents.x - ry * halfExtents.y + rz * halfExtents.z;
+            Vector3 p010 = center - rx * halfExtents.x + ry * halfExtents.y - rz * halfExtents.z;
+            Vector3 p011 = center - rx * halfExtents.x + ry * halfExtents.y + rz * halfExtents.z;
+            Vector3 p100 = center + rx * halfExtents.x - ry * halfExtents.y - rz * halfExtents.z;
+            Vector3 p101 = center + rx * halfExtents.x - ry * halfExtents.y + rz * halfExtents.z;
+            Vector3 p110 = center + rx * halfExtents.x + ry * halfExtents.y - rz * halfExtents.z;
+            Vector3 p111 = center + rx * halfExtents.x + ry * halfExtents.y + rz * halfExtents.z;
+
+            EmitQuad(dst, p000, p010, p110, p100, -rz, matId);
+            EmitQuad(dst, p101, p111, p011, p001,  rz, matId);
+            EmitQuad(dst, p001, p011, p010, p000, -rx, matId);
+            EmitQuad(dst, p100, p110, p111, p101,  rx, matId);
+            EmitQuad(dst, p010, p011, p111, p110,  ry, matId);
+            EmitQuad(dst, p001, p000, p100, p101, -ry, matId);
         }
 
         private static void BuildScaffoldingMesh(List<FacetedVoxelTriangle> dst)

@@ -806,7 +806,7 @@ namespace Stratocraft.Character
                 "• 4) Alın Tahtası ([V] Kalas Mod 4: 2 Kalas+1 Dal) veya [B] Kırma Çatı (0 üçgen açık!)", _guideBodyStyle!);
 
             float startY = leftBody.y + guide.height + gap;
-            float remH = (leftBody.yMax - startY - gap * 2f) / 3f;
+            float remH = (leftBody.yMax - startY - gap * 4f) / 5f;
 
             void LCluster(int idx, MindStructureBlueprintId bp, string title, string desc)
             {
@@ -820,6 +820,8 @@ namespace Stratocraft.Character
             LCluster(0, MindStructureBlueprintId.Campfire, "🔥 Kamp Ateşi (Doğrula)", "2× Dal + 2× Yarma Odun + 2× Yaprak/Lif -> Pişirme & Isınma");
             LCluster(1, MindStructureBlueprintId.CharcoalPit, "🪵 Odun Kömürü Kümbeti", ">=4 Odun + >=4 Toprak/Kil (Üstü kapalı & >=3 yön kubbe!)");
             LCluster(2, MindStructureBlueprintId.BloomeryFurnace, "🏺 İlkel İzabe Fırını (Bloomery)", ">=8 Taş + >=6 Kil (Dikey >=0.38m baca & >=3/4 çevre halka!)");
+            LCluster(3, MindStructureBlueprintId.WoodenWheelbarrow, "🛒 Yük El Arabası Kur", "1 Tekerlek + >=2 Odun + >=2 Dal (>=6 ahşap) + 2 Lif -> 36 Yuva");
+            LCluster(4, MindStructureBlueprintId.Windmill, "🌬️ Yel Değirmeni Kur", "4 Taş + 4 Odun/Dal/Teker + 4 Yelken Kanat -> Betz Değirmeni");
 
             float rH = Mathf.Floor((rightBody.height - gap * 4f) / 5f);
             void RTool(int idx, TimberBuildPreviewKind kind, string title, string desc, bool supportsSpatialClusterValidation = true)
@@ -840,16 +842,17 @@ namespace Stratocraft.Character
             }
 
             RTool(0, TimberBuildPreviewKind.LogArchCart, "🛒 Kütük El Arabası", "2 Ahşap Tekerlek + 2 Odun/Dal + 1 Lif — Devrik uzun gövde taşır");
-            RTool(1, TimberBuildPreviewKind.WoodScaffolding, "🪜 Ahşap İskele (2×2×2m)", "4 Dal/Odun — Üst üste 8m+ istiflenebilir çalışma platformu");
-            RTool(2, TimberBuildPreviewKind.ParbuckleRamp2To1, "📐 2:1 Parbuckle Rampa", "2 Sırık + 1 Lif — Ağır tomrukları üst kata yuvarlar");
-            RTool(3, TimberBuildPreviewKind.GinPoleHoist, "🏗️ Gin Pole Kule Vinci", "2 Direk + 2 Lif — 10.5m / 14m dikey makaralı vinç");
+            RTool(1, TimberBuildPreviewKind.WoodScaffolding, "🪜 Ahşap İskele (2×2×2m)", "4 Dal/Odun — Üst üste 8m+ istiflenebilir platform ([K] Sök)");
+            RTool(2, TimberBuildPreviewKind.ParbuckleRamp2To1, "📐 2:1 Parbuckle Rampa", "2 Sırık + 1 Lif — Ağır tomrukları üst kata yuvarlar ([K] Sök)");
+            RTool(3, TimberBuildPreviewKind.GinPoleHoist, "🏗️ Gin Pole Kule Vinci", "2 Direk + 2 Lif — 10.5m / 14m dikey makaralı vinç ([K] Sök)");
 
-            Rect advRect = new Rect(rightBody.x, rightBody.y + 4f * (rH + gap), rightBody.width, rH);
-            if (DrawHubCardButton(advRect, "🏛️ İleri 9-Ekol Şantiye & Taş/Çelik Menüsü", "Kesme taş, tuğla, harç, kemer ve betonarme yapılar [Codex]", "Menüyü Aç", null, out _))
-            {
-                Close(restoreCursorLock: false);
-                OnOpenAdvanced9SchoolMenuAction?.Invoke();
-            }
+            Rect ladderInfoRect = new Rect(rightBody.x, rightBody.y + 4f * (rH + gap), rightBody.width, rH);
+            DrawFramedRect(ladderInfoRect, ColCardFill, ColCardBorder, 1.5f);
+            GUI.Label(new Rect(ladderInfoRect.x + 8f, ladderInfoRect.y + 4f, ladderInfoRect.width - 16f, 20f),
+                "🪜 [I] ÇANTA BEZİNDE MERDİVEN, İSKELE & VİNÇ ([K] Sök)", _entryTitleStyle!);
+            GUI.Label(new Rect(ladderInfoRect.x + 8f, ladderInfoRect.y + 24f, ladderInfoRect.width - 16f, Mathf.Max(16f, ladderInfoRect.height - 26f)),
+                "• Ahşap El Merdiveni (3.4m): 3× Dal + 2× Lif  |  2× İskele Kiti: 4× Dal + 2× Kalas + 2× Lif  |  Vinç: 3× Dal + 1× Makara + 2× Çivi ([K] Sök)",
+                _guideBodyStyle!);
         }
 
         private void DrawDoorsFurnitureAndKilnsHubSpread(Rect leftBody, Rect rightBody)

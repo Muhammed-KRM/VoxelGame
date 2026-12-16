@@ -11,7 +11,7 @@ namespace Stratocraft.Character.Systems
     /// GAME LOGIC BIBLE v7.0 Bolum 3.1 — Kinematik Fiziksel Karakter ve Parkur Kontrolcusu:
     /// - Kanonik Hizlar: Yurume 4.0 m/s, Depar 7.0 m/s, Comelme 2.0 m/s, Yuzustu Surunme (1x1m tunel) 1.0 m/s,
     ///   3B Kumas Canta Acikken %70 Yavaslama (4.0 -&gt; 1.2 m/s, oyun asla durmaz!).
-    /// - Kapsul Boyutlari: Ayakta 1.80m (R=0.35m), Comelme 1.15m (R=0.32m), Kayma 0.90m (R=0.30m),
+    /// - Kapsul Boyutlari: Ayakta 1.75m (R=0.28m), Comelme 1.05m (R=0.28m), Kayma 0.90m (R=0.28m),
     ///   ProneCrawling 0.45m (R_prone = 0.20m -&gt; dar Smooth Surface Nets 1x1m bogazlarindan takilmadan gecer!).
     /// - 5-Duzlemli CollideAndSlide, 3-Fazli AutoStep (&lt;= 0.52m), SnapToGround (&lt;= 0.35m),
     ///   Egim Duyarli Kayma (15 EP, duz zeminde 3.58m), 0.55s Kubik Bezier Mantle ve %15 Stamina Tukenme Histerezis Kilidi!
@@ -41,11 +41,11 @@ namespace Stratocraft.Character.Systems
             {
                 CharacterStance.Standing => StratocraftConstants.StandingHeightMeters,
                 CharacterStance.Sprinting => StratocraftConstants.StandingHeightMeters,
-                CharacterStance.Crouching => 1.15f,
+                CharacterStance.Crouching => 1.05f,
                 CharacterStance.Sliding => StratocraftConstants.CrouchHeightMeters,
                 CharacterStance.ProneCrawling => StratocraftConstants.ProneHeightMeters,
                 CharacterStance.Swimming => 0.85f,
-                CharacterStance.Climbing => 1.70f,
+                CharacterStance.Climbing => 1.65f,
                 CharacterStance.BleedOutCrawl => 0.45f,
                 _ => StratocraftConstants.StandingHeightMeters
             };
@@ -56,9 +56,7 @@ namespace Stratocraft.Character.Systems
             return stance switch
             {
                 CharacterStance.ProneCrawling or CharacterStance.BleedOutCrawl => StratocraftConstants.ProneCapsuleRadiusMeters, // 0.20m
-                CharacterStance.Sliding => 0.30f,
-                CharacterStance.Crouching => 0.32f,
-                _ => StratocraftConstants.StandingCapsuleRadiusMeters // 0.35m
+                _ => StratocraftConstants.StandingCapsuleRadiusMeters // 0.28m
             };
         }
 

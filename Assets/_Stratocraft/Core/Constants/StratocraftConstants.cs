@@ -109,8 +109,8 @@ namespace Stratocraft.Core.Constants
         /// <summary>I tusuyla 3B kumas canta acildiginda uygulanan hiz carpani (-%70 ceza -> 1.2 m/sn).</summary>
         public const float BackpackOpenSpeedMultiplier = 0.30f;
 
-        /// <summary>Ayakta karakter kapsul yuksekligi (1.80m).</summary>
-        public const float StandingHeightMeters = 1.80f;
+        /// <summary>Ayakta karakter kapsul yuksekligi (1.75m).</summary>
+        public const float StandingHeightMeters = 1.75f;
 
         /// <summary>Comelme karakter kapsul yuksekligi (0.90m).</summary>
         public const float CrouchHeightMeters = 0.90f;

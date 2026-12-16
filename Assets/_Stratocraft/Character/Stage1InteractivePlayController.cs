@@ -605,7 +605,12 @@ namespace Stratocraft.Character
             LooseClod = 3             // Serbest 3B topak birak
         }
 
-        private SoilPlacementMode _soilPlacementMode = SoilPlacementMode.FlushLevelWithGround;
+        private SoilPlacementMode _soilPlacementMode = SoilPlacementMode.NaturalMound;
+        private bool _suppressCartHoldUntilReleaseE;
+        private GameObject? _soilVoxelGhostGo;
+        private Material? _soilVoxelGhostMat;
+        private bool _soilVoxelGhostLastValid;
+        private bool _soilVoxelGhostHasColor;
         private readonly UnifiedRadialWheelController _unifiedRadialWheel = new();
         private bool _unifiedRadialWheelWired;
         private uint _nextValidatedStationId = 1u;
@@ -1762,6 +1767,16 @@ namespace Stratocraft.Character
             FlushPendingBackgroundStreamBatch(returnUnusedToPool: false);
             FlushPendingBackgroundDistantMeshBatch();
             CompleteAllPendingColliderBakes();
+            if (_soilVoxelGhostGo != null)
+            {
+                Destroy(_soilVoxelGhostGo);
+                _soilVoxelGhostGo = null;
+            }
+            if (_soilVoxelGhostMat != null)
+            {
+                Destroy(_soilVoxelGhostMat);
+                _soilVoxelGhostMat = null;
+            }
             if (_analyticalSafetyFloorGo != null)
             {
                 Destroy(_analyticalSafetyFloorGo);
@@ -4379,10 +4394,13 @@ namespace Stratocraft.Character
             float hpBefore = _movementBridge.Vitals.CurrentHp;
             bool flyAscendHeld = !menuOpen && Input.GetKey(KeyCode.Space);
             bool flyDescendHeld = !menuOpen && (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl));
+            bool jumpKeyPressed = !menuOpen && Input.GetKeyDown(KeyCode.Space);
+            bool wasHoldingOnLadder = !_movementBridge.IsCreativeFlying && _timberSiteRigCtrl.IsHoldingOnLadder;
+            float ladderPreStepY = transform.position.y;
             long mt7 = System.Diagnostics.Stopwatch.GetTimestamp();
             _movementBridge.StepCharacterPhysics(
                 transform, _worldChunks, moveInput, wantSprint, wantCrouch, wantProne,
-                !menuOpen && Input.GetKeyDown(KeyCode.Space),
+                jumpKeyPressed,
                 _holsterCtrl.IsBackpackOpen || menuOpen, equippedMass, dt, out string moveFeedback,
                 _fluidChunks, _soilMoistureSystem, _dirtyFluidChunks, _activeFluidChunks,
                 isCreativeMode: _holsterCtrl.IsCreativeMode,
@@ -4391,6 +4409,20 @@ namespace Stratocraft.Character
                 suppressAltDodge: _miningCtrl.IsCrystalActive ||
                                   _holsterCtrl.IsCarryingShoulderLog ||
                                   _looseBuildSystem.HasValidGhostPlacement);
+            if (wasHoldingOnLadder && !jumpKeyPressed && !_movementBridge.IsCreativeFlying)
+            {
+                if (transform.position.y < ladderPreStepY && _movementBridge.VerticalVelocity <= 0f)
+                {
+                    Vector3 ladderHoldPos = transform.position;
+                    ladderHoldPos.y = ladderPreStepY;
+                    transform.position = ladderHoldPos;
+                }
+                if (_movementBridge.VerticalVelocity < 0f)
+                {
+                    _movementBridge.VerticalVelocity = 0f;
+                }
+                _movementBridge.MovementState.IsGrounded = 1;
+            }
             RecordMoveSubSpan(7, mt7, out long mt8);
             if (!_movementBridge.IsCreativeFlying)
             {
@@ -4412,7 +4444,8 @@ namespace Stratocraft.Character
             bool isCreativeFlying = _movementBridge.IsCreativeFlying;
             if (_rigidTimberBridge.ActivePieceCount > 0 || _timberSiteRigCtrl.RigCount > 0 || _collapseBridge.ActiveFallenTreeLogCount > 0 || _timberInteriorCtrl.FixtureCount > 0)
             {
-                float playerH = wantProne ? 0.68f : (wantCrouch ? 1.10f : 1.60f);
+                float playerH = wantProne ? 0.45f : (wantCrouch ? 1.05f : 1.75f);
+                float playerR = wantProne ? 0.20f : StratocraftConstants.StandingCapsuleRadiusMeters;
                 float vertVel = _movementBridge.VerticalVelocity;
                 float colVertVel = (isCreativeFlying && flyAscendHeld && vertVel >= 0f)
                     ? Mathf.Max(vertVel, 1.0f)
@@ -4422,7 +4455,7 @@ namespace Stratocraft.Character
                 {
                     _rigidTimberBridge.ResolvePlayerCollision(
                         transform,
-                        0.32f,
+                        playerR,
                         playerH,
                         ref colVertVel,
                         ref groundedOnTimber);
@@ -4431,22 +4464,34 @@ namespace Stratocraft.Character
                 if (_collapseBridge.ActiveFallenTreeLogCount > 0)
                 {
                     Vector3 pPos = transform.position;
-                    _collapseBridge.ResolvePlayerFallenTreeCollision(ref pPos, 0.34f, playerH);
+                    _collapseBridge.ResolvePlayerFallenTreeCollision(
+                        ref pPos,
+                        playerR,
+                        playerH,
+                        ref colVertVel,
+                        ref groundedOnTimber);
                     transform.position = pPos;
                 }
                 if (_timberInteriorCtrl.FixtureCount > 0)
                 {
                     Vector3 dPos = transform.position;
-                    _timberInteriorCtrl.ResolvePlayerDoorCollision(ref dPos, 0.32f, playerH);
+                    _timberInteriorCtrl.ResolvePlayerDoorCollision(ref dPos, playerR, playerH);
                     transform.position = dPos;
                 }
                 if (_timberSiteRigCtrl.RigCount > 0 && !isCreativeFlying)
                 {
                     _timberSiteRigCtrl.ResolvePlayerScaffoldCollision(
                         transform,
-                        0.32f,
+                        playerR,
                         ref colVertVel,
                         ref groundedOnTimber);
+                    if (_timberSiteRigCtrl.IsHoldingOnLadder)
+                    {
+                        colVertVel = 0f;
+                        groundedOnTimber = 1;
+                        _movementBridge.VerticalVelocity = 0f;
+                        _movementBridge.MovementState.IsGrounded = 1;
+                    }
                 }
                 if (!isCreativeFlying)
                 {
@@ -5059,19 +5104,29 @@ namespace Stratocraft.Character
                 }
             }
 
-            bool consumedEarlyInteract = false;
-            if (!uiBlocked && (Input.GetKeyDown(Stage1GameSettings.KeyInteract) || Input.GetKeyDown(KeyCode.E)))
+            bool shiftHeldNow = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            bool keyEJustPressed = !uiBlocked && (Input.GetKeyDown(Stage1GameSettings.KeyInteract) || Input.GetKeyDown(KeyCode.E));
+            bool eKeyHeld = !uiBlocked &&
+                            (Input.GetKey(Stage1GameSettings.KeyInteract) || Input.GetKey(KeyCode.E)) &&
+                            !Input.GetKeyUp(Stage1GameSettings.KeyInteract) &&
+                            !Input.GetKeyUp(KeyCode.E);
+            if (!eKeyHeld)
             {
-                bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-                if (TryHandleWeatherInstrumentInteractKeyE(shiftHeld))
+                _suppressCartHoldUntilReleaseE = false;
+            }
+
+            bool consumedEarlyInteract = false;
+            if (keyEJustPressed)
+            {
+                if (TryHandleWeatherInstrumentInteractKeyE(shiftHeldNow))
                 {
                     consumedEarlyInteract = true;
                 }
-                else if (_windmillCtrl.TryHandleInteractKeyE(shiftHeld, PlayerCamera, transform, _miningCtrl, _holsterCtrl, _combatBridge))
+                else if (_windmillCtrl.TryHandleInteractKeyE(shiftHeldNow, PlayerCamera, transform, _miningCtrl, _holsterCtrl, _combatBridge))
                 {
                     consumedEarlyInteract = true;
                 }
-                if (shiftHeld)
+                if (shiftHeldNow)
                 {
                     if (_bloomeryCtrl.TryHandleInteractKeyE(PlayerCamera, transform.position, AnvilTransform, _miningCtrl, _holsterCtrl, _combatBridge, _looseBuildSystem, SharedVoxelMaterial))
                     {
@@ -5092,21 +5147,40 @@ namespace Stratocraft.Character
                 {
                     consumedEarlyInteract = true;
                 }
-                if (!consumedEarlyInteract && _logArchCartCtrl.TryInteract(
-                             transform.position,
-                             PlayerCamera != null ? PlayerCamera.transform.forward : transform.forward,
-                             _collapseBridge,
-                             _rigidTimberBridge,
-                             SharedVoxelMaterial,
-                             out string logCartMsg,
-                             aimOrigin: PlayerCamera != null ? PlayerCamera.transform.position : (transform.position + Vector3.up * 1.55f)))
+                if (consumedEarlyInteract)
                 {
-                    _miningCtrl.LastFeedbackText = logCartMsg;
-                    consumedEarlyInteract = true;
+                    _suppressCartHoldUntilReleaseE = true;
                 }
+            }
+
+            bool allowCartHold = eKeyHeld && !shiftHeldNow && !consumedEarlyInteract && !_suppressCartHoldUntilReleaseE;
+            Vector3 cartAimOrig = PlayerCamera != null ? PlayerCamera.transform.position : (transform.position + Vector3.up * 1.55f);
+            Vector3 cartAimDir = PlayerCamera != null ? PlayerCamera.transform.forward : transform.forward;
+            bool cartHoldActive = _logArchCartCtrl.StepHoldInteract(
+                holdE: allowCartHold,
+                keyEJustPressed: keyEJustPressed && allowCartHold,
+                dt: dt,
+                playerPos: transform.position,
+                aimOrigin: cartAimOrig,
+                aimDir: cartAimDir,
+                collapseBridge: _collapseBridge,
+                rigidTimberBridge: _rigidTimberBridge,
+                sharedVoxelMat: SharedVoxelMaterial,
+                out string cartHoldMsg);
+            if (!string.IsNullOrEmpty(cartHoldMsg))
+            {
+                _miningCtrl.LastFeedbackText = cartHoldMsg;
+            }
+            if (cartHoldActive)
+            {
+                consumedEarlyInteract = true;
+            }
+
+            if (keyEJustPressed)
+            {
                 if (!consumedEarlyInteract && _timberSiteRigCtrl.TryInteractWithRig(
                              transform.position,
-                             shiftHeld,
+                             shiftHeldNow,
                              eHeldContinuous: false,
                              dt,
                              _holsterCtrl,
@@ -5123,7 +5197,7 @@ namespace Stratocraft.Character
                 }
                 if (!consumedEarlyInteract && _timberInteriorCtrl.TryInteract(
                              transform.position,
-                             shiftHeld,
+                             shiftHeldNow,
                              _holsterCtrl.IsCreativeMode,
                              _holsterCtrl,
                              _miningCtrl,
@@ -5169,15 +5243,15 @@ namespace Stratocraft.Character
                 {
                     consumedEarlyInteract = true;
                 }
-                else if (_looseBuildSystem.TryPickupAimedUnboundPart(PlayerCamera, transform.position, _miningCtrl, _holsterCtrl, _combatBridge))
+                else if (!consumedEarlyInteract && _looseBuildSystem.TryPickupAimedUnboundPart(PlayerCamera, transform.position, _miningCtrl, _holsterCtrl, _combatBridge))
                 {
                     consumedEarlyInteract = true;
                 }
-                else if (TryToggleAimedStructureDoorOrWindow(shiftHeld))
+                else if (!consumedEarlyInteract && TryToggleAimedStructureDoorOrWindow(shiftHeldNow))
                 {
                     consumedEarlyInteract = true;
                 }
-                else if (_miningCtrl.FindBestAimedDroppedWorldItemIndex(PlayerCamera, transform.position, 2.95f) < 0)
+                else if (!consumedEarlyInteract && _miningCtrl.FindBestAimedDroppedWorldItemIndex(PlayerCamera, transform.position, 2.95f) < 0)
                 {
                     consumedEarlyInteract = TryHarvestAimedWorldBush();
                 }
@@ -5185,7 +5259,8 @@ namespace Stratocraft.Character
 
             long ht0 = System.Diagnostics.Stopwatch.GetTimestamp();
             GameObject? swordGo = WeaponPivot != null ? WeaponPivot.gameObject : null;
-            if (!_escapeMenuCtrl.IsMenuOpen && !_stoneKnappingCtrl.IsBusy && !_recipeBookUi.IsOpen && !consumedEarlyInteract)
+            bool skipHolsterThisFrame = consumedEarlyInteract && keyEJustPressed;
+            if (!_escapeMenuCtrl.IsMenuOpen && !_stoneKnappingCtrl.IsBusy && !_recipeBookUi.IsOpen && !skipHolsterThisFrame)
             {
                 _holsterCtrl.StepHolsterBackpackAndWorldInteraction(
                     dt, transform, PlayerBodyRoot, PlayerCamera, TacticalBackpackMatRoot, ChestLidTransform, AnvilTransform,
@@ -5193,7 +5268,8 @@ namespace Stratocraft.Character
                     ref _movementBridge.MovementState, ref _cameraPitch, ref _pitchBeforeBackpack, _miningCtrl, _combatBridge, _collapseBridge,
                     _worldChunks, _looseBuildSystem,
                     externalConsumedKeyQ: _cartConsumedKeyQThisFrame || _timberPreviewCtrl.ConsumedKeyQThisFrame || _blueprintPlannerCtrl.ConsumedKeyQThisFrame,
-                    externalConsumedScrollWheel: _timberPreviewCtrl.IsConsumingScrollWheelThisFrame);
+                    externalConsumedScrollWheel: _timberPreviewCtrl.IsConsumingScrollWheelThisFrame,
+                    suppressShoulderTimberPickup: _logArchCartCtrl.IsPullingCart || cartHoldActive);
             }
             RecordHolsterSubSpan(0, ht0, out long ht1);
             _holsterCtrl.InventoryUi.UpdateSelectedToolDurability(_miningCtrl.ToolDurability01);
@@ -5257,8 +5333,18 @@ namespace Stratocraft.Character
                 }
             }
             _lastMaxWindmillOmega = maxWindmillOmega;
-            _timberSiteRigCtrl.StepStationsAndPiles(dt, maxWindmillOmega, _holsterCtrl.IsCreativeMode);
+            if (_timberSiteRigCtrl.StationsAndPiles.ActiveArchitecturalStationCount > 0 ||
+                _timberSiteRigCtrl.StationsAndPiles.ActiveSitePileCount > 0)
+            {
+                _timberSiteRigCtrl.StepStationsAndPiles(dt, maxWindmillOmega, _holsterCtrl.IsCreativeMode);
+            }
             RecordHolsterSubSpan(2, ht2, out long ht3);
+
+            bool holdingSoilTerrainMode = !_miningCtrl.IsCrystalActive &&
+                                          TryResolveHeldSoilBackfillMaterial(out _) &&
+                                          _soilPlacementMode != SoilPlacementMode.LooseClod;
+            _looseBuildSystem.SuppressSoilLoosePreview = holdingSoilTerrainMode;
+            UpdateSoilVoxelPreviewGhost(uiBlocked, holdingSoilTerrainMode);
 
             bool shovelConsumedClick = !uiBlocked &&
                                        !_miningCtrl.IsCrystalActive &&
@@ -5273,17 +5359,17 @@ namespace Stratocraft.Character
                 postholeClickWedge = TryBuryOrWedgeOpenPostInteractive(fromKeyE: false);
             }
 
+            bool weatherInstConsumedClick = TryPlaceHeldWeatherInstrumentOnRightClick(uiBlocked);
+            bool anyOtherClickConsumed = campfireConsumedClick || bloomeryConsumedClick || wheelbarrowConsumedClick || windmillConsumedClick || weatherInstConsumedClick || shovelConsumedClick || postholeClickWedge || _timberPreviewConsumedClickThisFrame || _timberPreviewCtrl.IsHoldingPlankAtTarget;
             bool soilBackfillConsumedClick = !uiBlocked &&
-                                             !shovelConsumedClick &&
-                                             !postholeClickWedge &&
-                                             !_miningCtrl.IsCrystalActive &&
-                                             _soilPlacementMode != SoilPlacementMode.LooseClod &&
+                                             !anyOtherClickConsumed &&
+                                             holdingSoilTerrainMode &&
                                              Input.GetMouseButtonDown(1) &&
                                              TryPlaceCrystalImmuneSoilVoxelFromHand();
 
-            bool weatherInstConsumedClick = TryPlaceHeldWeatherInstrumentOnRightClick(uiBlocked);
-            bool stationConsumedClick = campfireConsumedClick || bloomeryConsumedClick || wheelbarrowConsumedClick || windmillConsumedClick || weatherInstConsumedClick || shovelConsumedClick || postholeClickWedge || soilBackfillConsumedClick || _timberPreviewConsumedClickThisFrame || _timberPreviewCtrl.IsHoldingPlankAtTarget;
+            bool stationConsumedClick = anyOtherClickConsumed || soilBackfillConsumedClick;
             bool suppressLooseBuild = stationConsumedClick ||
+                                      holdingSoilTerrainMode ||
                                       _wheelbarrowCtrl.IsPushingWheelbarrow ||
                                       _wheelbarrowCtrl.HasAimedWheelbarrow(PlayerCamera, transform.position, out _, out _) ||
                                       _windmillCtrl.HasAimedWindmill(PlayerCamera, transform.position, out _) ||
@@ -9625,6 +9711,12 @@ namespace Stratocraft.Character
                     4.8f,
                     out aimedPostIdx);
 
+            // Sag/Sol tik ile toprak/tas yerlestirilirken yalnizca oyuncu GERCEKTEN direge bakiyorsa gomme yapilir!
+            if (!fromKeyE && aimedPostIdx < 0)
+            {
+                return false;
+            }
+
             // Sol/Sag tik yalnizca elde Tas veya Toprak varken tetiklenir; [E] tusu ise acik cukurdaki direge bakildiginda
             // elde baska alet (Kurek/Balta/Bos El) olsa dahi envanterdeki Tas/Topragi otomatik kullanarak diregi gomer!
             if (!heldIsStone && !heldIsSoil)
@@ -9981,56 +10073,140 @@ namespace Stratocraft.Character
             return false;
         }
 
+        private bool TryPeekVoxelMaterialAt(int wx, int wy, int wz, out byte matId)
+        {
+            matId = MaterialIdCatalog.Air;
+            if (wy < 1 || wy >= MaxEditableVoxelY) return false;
+            int cx = wx >= 0 ? (wx >> 4) : -(((-wx) + 15) >> 4);
+            int cz = wz >= 0 ? (wz >> 4) : -(((-wz) + 15) >> 4);
+            if (!_worldChunks.TryGetValue((cx, cz), out uint[]? voxels) || voxels == null) return false;
+            int lx = wx - (cx << 4);
+            int lz = wz - (cz << 4);
+            matId = VoxelBitUtility.GetMaterialId(voxels[(wy << 8) | (lz << 4) | lx]);
+            return true;
+        }
+
+        private void UpdateSoilVoxelPreviewGhost(bool uiBlocked, bool holdingSoilTerrainMode)
+        {
+            if (uiBlocked || !holdingSoilTerrainMode || !_miningCtrl.HasAimHit || _miningCtrl.AimHit.distance > 12.0f)
+            {
+                if (_soilVoxelGhostGo != null && _soilVoxelGhostGo.activeSelf)
+                {
+                    _soilVoxelGhostGo.SetActive(false);
+                }
+                return;
+            }
+
+            Vector3 placePt = _miningCtrl.AimHit.point + _miningCtrl.AimHit.normal * 0.52f;
+            int wx = Mathf.FloorToInt(placePt.x);
+            int wy = Mathf.Clamp(Mathf.FloorToInt(placePt.y), 1, MaxEditableVoxelY - 1);
+            int wz = Mathf.FloorToInt(placePt.z);
+
+            bool inRange = _miningCtrl.AimHit.distance <= 5.0f;
+            bool outsideCapsule = Stage1PlayerMovementBridge.CanPlaceBlockOutsidePlayerCapsule(
+                wx, wy, wz,
+                transform.position.x, transform.position.y, transform.position.z,
+                _movementBridge.MovementState.CapsuleHeightMeters);
+            bool cellEmpty = TryPeekVoxelMaterialAt(wx, wy, wz, out byte exMat) &&
+                             (exMat == MaterialIdCatalog.Air || exMat == MaterialIdCatalog.FiniteWaterSurface);
+            bool isValid = inRange && outsideCapsule && cellEmpty;
+
+            if (_soilVoxelGhostGo == null)
+            {
+                Shader? sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
+                if (sh == null) return;
+
+                _soilVoxelGhostMat = new Material(sh);
+                if (_soilVoxelGhostMat.HasProperty("_Surface")) _soilVoxelGhostMat.SetFloat("_Surface", 1f);
+                if (_soilVoxelGhostMat.HasProperty("_Blend")) _soilVoxelGhostMat.SetFloat("_Blend", 0f);
+                if (_soilVoxelGhostMat.HasProperty("_SrcBlend")) _soilVoxelGhostMat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                if (_soilVoxelGhostMat.HasProperty("_DstBlend")) _soilVoxelGhostMat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                if (_soilVoxelGhostMat.HasProperty("_ZWrite")) _soilVoxelGhostMat.SetInt("_ZWrite", 0);
+                _soilVoxelGhostMat.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                _soilVoxelGhostMat.renderQueue = 3250;
+
+                _soilVoxelGhostGo = new GameObject("SoilVoxelPlacementGhost");
+                MeshFilter mf = _soilVoxelGhostGo.AddComponent<MeshFilter>();
+                MeshRenderer mr = _soilVoxelGhostGo.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = _soilVoxelGhostMat;
+                mr.shadowCastingMode = ShadowCastingMode.Off;
+                mr.receiveShadows = false;
+
+                var tris = new List<FacetedVoxelTriangle>(192);
+                const float half = 0.502f;
+                const float t = 0.028f;
+                EmitSoilGhostBox(tris, new Vector3(-half, -half, -half), new Vector3(-half + t, half, -half + t));
+                EmitSoilGhostBox(tris, new Vector3(half - t, -half, -half), new Vector3(half, half, -half + t));
+                EmitSoilGhostBox(tris, new Vector3(-half, -half, half - t), new Vector3(-half + t, half, half));
+                EmitSoilGhostBox(tris, new Vector3(half - t, -half, half - t), new Vector3(half, half, half));
+
+                EmitSoilGhostBox(tris, new Vector3(-half, -half, -half), new Vector3(half, -half + t, -half + t));
+                EmitSoilGhostBox(tris, new Vector3(-half, -half, half - t), new Vector3(half, -half + t, half));
+                EmitSoilGhostBox(tris, new Vector3(-half, -half, -half), new Vector3(-half + t, -half + t, half));
+                EmitSoilGhostBox(tris, new Vector3(half - t, -half, -half), new Vector3(half, -half + t, half));
+
+                EmitSoilGhostBox(tris, new Vector3(-half, half - t, -half), new Vector3(half, half, -half + t));
+                EmitSoilGhostBox(tris, new Vector3(-half, half - t, half - t), new Vector3(half, half, half));
+                EmitSoilGhostBox(tris, new Vector3(-half, half - t, -half), new Vector3(-half + t, half, half));
+                EmitSoilGhostBox(tris, new Vector3(half - t, half - t, -half), new Vector3(half, half, half));
+                mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(tris, "Mesh_SoilVoxelGhost");
+                _soilVoxelGhostHasColor = false;
+            }
+
+            if (_soilVoxelGhostMat != null && (!_soilVoxelGhostHasColor || _soilVoxelGhostLastValid != isValid))
+            {
+                Color col = isValid ? new Color(0.24f, 0.96f, 0.44f, 0.72f) : new Color(0.96f, 0.24f, 0.20f, 0.72f);
+                _soilVoxelGhostMat.color = col;
+                if (_soilVoxelGhostMat.HasProperty("_BaseColor")) _soilVoxelGhostMat.SetColor("_BaseColor", col);
+                _soilVoxelGhostLastValid = isValid;
+                _soilVoxelGhostHasColor = true;
+            }
+
+            _soilVoxelGhostGo.transform.SetPositionAndRotation(new Vector3(wx + 0.5f, wy + 0.5f, wz + 0.5f), Quaternion.identity);
+            if (!_soilVoxelGhostGo.activeSelf)
+            {
+                _soilVoxelGhostGo.SetActive(true);
+            }
+        }
+
+        private static void EmitSoilGhostBox(List<FacetedVoxelTriangle> dst, Vector3 min, Vector3 max)
+        {
+            EmitSoilGhostQuad(dst, new Vector3(min.x, min.y, min.z), new Vector3(min.x, max.y, min.z), new Vector3(max.x, max.y, min.z), new Vector3(max.x, min.y, min.z), Vector3.back);
+            EmitSoilGhostQuad(dst, new Vector3(max.x, min.y, max.z), new Vector3(max.x, max.y, max.z), new Vector3(min.x, max.y, max.z), new Vector3(min.x, min.y, max.z), Vector3.forward);
+            EmitSoilGhostQuad(dst, new Vector3(min.x, min.y, max.z), new Vector3(min.x, max.y, max.z), new Vector3(min.x, max.y, min.z), new Vector3(min.x, min.y, min.z), Vector3.left);
+            EmitSoilGhostQuad(dst, new Vector3(max.x, min.y, min.z), new Vector3(max.x, max.y, min.z), new Vector3(max.x, max.y, max.z), new Vector3(max.x, min.y, max.z), Vector3.right);
+            EmitSoilGhostQuad(dst, new Vector3(min.x, max.y, min.z), new Vector3(min.x, max.y, max.z), new Vector3(max.x, max.y, max.z), new Vector3(max.x, max.y, min.z), Vector3.up);
+            EmitSoilGhostQuad(dst, new Vector3(min.x, min.y, max.z), new Vector3(min.x, min.y, min.z), new Vector3(max.x, min.y, min.z), new Vector3(max.x, min.y, max.z), Vector3.down);
+        }
+
+        private static void EmitSoilGhostQuad(List<FacetedVoxelTriangle> dst, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 n)
+        {
+            var va = new SysVec3(a.x, a.y, a.z);
+            var vb = new SysVec3(b.x, b.y, b.z);
+            var vc = new SysVec3(c.x, c.y, c.z);
+            var vd = new SysVec3(d.x, d.y, d.z);
+            var vn = new SysVec3(n.x, n.y, n.z);
+            dst.Add(new FacetedVoxelTriangle { V0 = va, V1 = vb, V2 = vc, Normal = vn, MaterialId = MaterialIdCatalog.Grass, FacetShade = 255, AmbientOcclusion = 255 });
+            dst.Add(new FacetedVoxelTriangle { V0 = va, V1 = vc, V2 = vd, Normal = vn, MaterialId = MaterialIdCatalog.Grass, FacetShade = 255, AmbientOcclusion = 255 });
+        }
+
         private bool TryPlaceCrystalImmuneSoilVoxelFromHand()
         {
             if (_soilPlacementMode == SoilPlacementMode.LooseClod) return false;
-            if (!TryResolveHeldSoilBackfillMaterial(out byte soilMat) || !_miningCtrl.HasAimHit || _miningCtrl.AimHit.distance > 5.0f)
+            if (!TryResolveHeldSoilBackfillMaterial(out byte soilMat))
             {
                 return false;
             }
+            if (!_miningCtrl.HasAimHit || _miningCtrl.AimHit.distance > 5.0f)
+            {
+                _miningCtrl.LastFeedbackText = "⚠️ Toprak koymak için 5.0m içinde bir zemine veya yüzeye nişan alın!";
+                return true;
+            }
 
-            Vector3 placePt = _miningCtrl.AimHit.point + _miningCtrl.AimHit.normal * 0.38f;
-            int wx = Mathf.RoundToInt(placePt.x);
+            Vector3 placePt = _miningCtrl.AimHit.point + _miningCtrl.AimHit.normal * 0.52f;
+            int wx = Mathf.FloorToInt(placePt.x);
             int wy = Mathf.Clamp(Mathf.FloorToInt(placePt.y), 1, MaxEditableVoxelY - 1);
-            int wz = Mathf.RoundToInt(placePt.z);
-
-            if (_soilPlacementMode == SoilPlacementMode.FlushLevelWithGround)
-            {
-                // 5x5 duvar-filtreli cevre zemin kotunu olc -> 3x3 cukur ortasinda bile cevreyle sifira sifir kapatir, duvar yaninda tasirmaz!
-                Span<int> rimSamples = stackalloc int[24];
-                int rimCnt = 0;
-                for (int dx = -2; dx <= 2; dx++)
-                {
-                    for (int dz = -2; dz <= 2; dz++)
-                    {
-                        if (dx == 0 && dz == 0) continue;
-                        if (TrySampleColumnSolidTopY(wx + dx, wz + dz, wy + 3, out int colTop))
-                        {
-                            rimSamples[rimCnt++] = colTop;
-                        }
-                    }
-                }
-                int targetRim = rimCnt > 0 ? SoilFlushLevelUtility.ComputeSurroundingRimY(rimSamples.Slice(0, rimCnt), wy) : wy;
-                int resolvedY = SoilFlushLevelUtility.ResolveFlushTargetY(wy, targetRim, out bool alreadyFlush);
-                if (alreadyFlush)
-                {
-                    _miningCtrl.LastFeedbackText = "✅ Zemin çevreyle zaten düz hizada! (Tepecik yığmak için [V Basılı Tut] -> Doğal Tepecik)";
-                    return true;
-                }
-                wy = Mathf.Clamp(resolvedY, 1, MaxEditableVoxelY - 1);
-            }
-            else if (_soilPlacementMode == SoilPlacementMode.SlopeBlend)
-            {
-                Vector3 fwd = PlayerCamera != null ? PlayerCamera.transform.forward : transform.forward;
-                int stepX = Mathf.Abs(fwd.x) >= Mathf.Abs(fwd.z) ? (fwd.x >= 0f ? 1 : -1) : 0;
-                int stepZ = stepX == 0 ? (fwd.z >= 0f ? 1 : -1) : 0;
-                if (TrySampleColumnSolidTopY(wx + stepX, wz + stepZ, wy + 4, out int aheadTop) &&
-                    TrySampleColumnSolidTopY(wx - stepX, wz - stepZ, wy + 4, out int behindTop))
-                {
-                    int slopeMax = Mathf.Max(aheadTop, behindTop);
-                    if (wy > slopeMax) wy = slopeMax;
-                }
-            }
+            int wz = Mathf.FloorToInt(placePt.z);
 
             if (!Stage1PlayerMovementBridge.CanPlaceBlockOutsidePlayerCapsule(
                     wx, wy, wz,
@@ -10044,18 +10220,23 @@ namespace Stratocraft.Character
             int cx = wx >= 0 ? (wx >> 4) : -(((-wx) + 15) >> 4);
             int cz = wz >= 0 ? (wz >> 4) : -(((-wz) + 15) >> 4);
             int lx = wx - (cx << 4), lz = wz - (cz << 4);
-            if (!_worldChunks.TryGetValue((cx, cz), out uint[]? voxels) || voxels == null) return false;
+            if (!_worldChunks.TryGetValue((cx, cz), out uint[]? voxels) || voxels == null)
+            {
+                _miningCtrl.LastFeedbackText = "⚠️ Hedef bölge henüz yüklenmedi!";
+                return true;
+            }
 
             int idx = (wy << 8) | (lz << 4) | lx;
             byte existing = VoxelBitUtility.GetMaterialId(voxels[idx]);
             if (existing != MaterialIdCatalog.Air && existing != MaterialIdCatalog.FiniteWaterSurface)
             {
-                return false;
+                _miningCtrl.LastFeedbackText = "⚠️ Hedef voksel zaten dolu — boş bir yüzeye nişan alın!";
+                return true;
             }
 
             if (!_holsterCtrl.IsCreativeMode && !_holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1))
             {
-                return false;
+                return true;
             }
 
             voxels[idx] = Stratocraft.Physics.RigidTimber.CrystalTerrainFlattenUtility.PackCrystalImmuneBackfillSoilVoxel(soilMat);
@@ -10068,13 +10249,7 @@ namespace Stratocraft.Character
 
             _rigidTimberBridge.OnTerrainVoxelChanged(wx, wy, wz, _worldChunks);
             string soilName = Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(soilMat);
-            string modeLbl = _soilPlacementMode switch
-            {
-                SoilPlacementMode.FlushLevelWithGround => "Düz Kapatma (Flush)",
-                SoilPlacementMode.SlopeBlend => "Eğimli Doldurma",
-                _ => "Doğal Yığma"
-            };
-            _miningCtrl.LastFeedbackText = $"🧱 {soilName} [{modeLbl}] konuldu ([V Basılı Tut] Toprak Modları)!";
+            _miningCtrl.LastFeedbackText = $"⛰️ {soilName} konuldu ([V Basılı Tut] Toprak Yığ / Serbest Topak)!";
             return true;
         }
 
@@ -10806,6 +10981,24 @@ namespace Stratocraft.Character
                 if (!string.IsNullOrEmpty(_cachedInteractionPromptString))
                 {
                     GUI.Label(new Rect(cx - 260f, cy + 18f, 520f, 28f), _cachedInteractionPromptString, _interactionPromptStyle);
+                }
+
+                if (_logArchCartCtrl.TryPeekActiveCartHoldHud(out float cartHold01, out string cartHoldLabel) && cartHold01 > 0.01f)
+                {
+                    const float barW = 210f;
+                    const float barH = 12f;
+                    float barX = cx - barW * 0.5f;
+                    float barY = cy + 28f;
+                    Color prevHudCol = GUI.color;
+                    GUI.color = new Color(0.08f, 0.09f, 0.12f, 0.88f);
+                    GUI.DrawTexture(new Rect(barX - 2f, barY - 2f, barW + 4f, barH + 4f), Texture2D.whiteTexture);
+                    GUI.color = new Color(0.95f, 0.72f, 0.20f, 0.96f);
+                    GUI.DrawTexture(new Rect(barX, barY, barW * Mathf.Clamp01(cartHold01), barH), Texture2D.whiteTexture);
+                    GUI.color = prevHudCol;
+                    if (!string.IsNullOrEmpty(cartHoldLabel))
+                    {
+                        GUI.Label(new Rect(cx - 180f, barY + barH + 2f, 360f, 24f), cartHoldLabel, _interactionPromptStyle);
+                    }
                 }
 
                 if (refreshPeriodicStrings)
@@ -13810,12 +14003,11 @@ namespace Stratocraft.Character
 
             if (TryResolveHeldSoilBackfillMaterial(out _))
             {
-                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.SoilPlacement, "🧱 TOPRAK\nDOLGU ÇARKI", w =>
+                bool isTerrainSoilMode = _soilPlacementMode != SoilPlacementMode.LooseClod;
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.SoilPlacement, "🧱 TOPRAK\nYERLEŞTİRME", w =>
                 {
-                    w.AddMainSlice(0, "🧱 Düz Kapat (Flush)", "Çukuru çevre zemin kotuyla sıfıra sıfır kapatır (Tümsek yapmaz)", new Color(0.22f, 0.50f, 0.34f, 0.88f), isActiveCurrent: _soilPlacementMode == SoilPlacementMode.FlushLevelWithGround);
-                    w.AddMainSlice(1, "⛰️ Doğal Tepecik", "İstediğinde doğal toprak tümsek / set yığar", new Color(0.46f, 0.36f, 0.20f, 0.85f), isActiveCurrent: _soilPlacementMode == SoilPlacementMode.NaturalMound);
-                    w.AddMainSlice(2, "📐 Eğimli Yamaç", "İki seviye arasını yürünülebilir eğimle doldurur", new Color(0.28f, 0.40f, 0.54f, 0.85f), isActiveCurrent: _soilPlacementMode == SoilPlacementMode.SlopeBlend);
-                    w.AddMainSlice(3, "🪨 Serbest Topak", "Kömür ocağı / Bloomery için fiziksel 3B topak bırakır", new Color(0.38f, 0.34f, 0.30f, 0.85f), isActiveCurrent: _soilPlacementMode == SoilPlacementMode.LooseClod);
+                    w.AddMainSlice(1, "⛰️ Toprak Yığ / Çukur Doldur", "Nişan aldığın yere doğal toprak vokseli koyar (çukur doldurur veya tepe/rampa yapar)", new Color(0.24f, 0.50f, 0.34f, 0.88f), isActiveCurrent: isTerrainSoilMode);
+                    w.AddMainSlice(3, "🪨 Serbest Topak Koy", "Kömür ocağı / Bloomery için fiziksel 3B topak bırakır", new Color(0.42f, 0.34f, 0.26f, 0.88f), isActiveCurrent: !isTerrainSoilMode);
                 });
                 return;
             }
@@ -14084,14 +14276,10 @@ namespace Stratocraft.Character
                 }
                 case RadialWheelContextId.SoilPlacement:
                 {
-                    _soilPlacementMode = (SoilPlacementMode)Mathf.Clamp(actionId, 0, 3);
-                    _miningCtrl.LastFeedbackText = _soilPlacementMode switch
-                    {
-                        SoilPlacementMode.FlushLevelWithGround => "🧱 TOPRAK: Zeminle Düz Kapat (Flush) — Çukuru çevre kotunu aşmadan kapatır!",
-                        SoilPlacementMode.NaturalMound => "⛰️ TOPRAK: Doğal Tepecik / Set Yığma modu.",
-                        SoilPlacementMode.SlopeBlend => "📐 TOPRAK: Eğimli Yamaç doldurma modu.",
-                        _ => "🪨 TOPRAK: Serbest 3B Topak Bırakma modu."
-                    };
+                    _soilPlacementMode = actionId == 3 ? SoilPlacementMode.LooseClod : SoilPlacementMode.NaturalMound;
+                    _miningCtrl.LastFeedbackText = _soilPlacementMode == SoilPlacementMode.LooseClod
+                        ? "🪨 TOPRAK: Serbest Topak Koy modu (Kömür ocağı / Bloomery için fiziksel 3B topak)."
+                        : "⛰️ TOPRAK: Toprak Yığ / Çukur Doldur modu (Nişan aldığın yere doğal toprak vokseli koyar).";
                     break;
                 }
                 case RadialWheelContextId.SwordStances:

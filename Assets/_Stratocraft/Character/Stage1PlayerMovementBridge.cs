@@ -2221,18 +2221,21 @@ namespace Stratocraft.Character
                 // yalnizca gercek temas (unbreakableFloorY > pos.y + 0.0001f || hitSurfaceGround) aninda zemine oturt!
                 float unbreakableFloorY = ComputeUnbreakableSolidFloorStopY(
                     worldChunks, pos.x, pos.z, prevFeetY, pos.y, capRadius * 0.62f);
-                bool hitUnbreakableFloor = unbreakableFloorY > pos.y + 0.0001f;
-                bool hitSurfaceGround = nextGroundY > -20f && pos.y <= nextGroundY;
+                bool hitUnbreakableFloor = unbreakableFloorY > pos.y + 0.0001f && unbreakableFloorY <= pos.y + MaxKneeStepUpMeters;
+                bool hitSurfaceGround = nextGroundY > -20f && pos.y <= nextGroundY && nextGroundY <= pos.y + MaxKneeStepUpMeters;
 
                 if (_jumpLaunchTimer <= 0.001f && _verticalVelocity <= 0.05f && (hitUnbreakableFloor || hitSurfaceGround))
                 {
                     float effectiveGroundStopY = hitUnbreakableFloor && hitSurfaceGround
                         ? Mathf.Max(nextGroundY, unbreakableFloorY)
                         : (hitUnbreakableFloor ? unbreakableFloorY : nextGroundY);
-                    pos.y = effectiveGroundStopY;
-                    _verticalVelocity = 0f;
-                    _movementState.IsGrounded = 1;
-                    _coyoteGroundedTimer = 0.16f;
+                    if (effectiveGroundStopY <= pos.y + MaxKneeStepUpMeters)
+                    {
+                        pos.y = effectiveGroundStopY;
+                        _verticalVelocity = 0f;
+                        _movementState.IsGrounded = 1;
+                        _coyoteGroundedTimer = 0.16f;
+                    }
                 }
             }
             playerTransform.position = pos;
@@ -2370,7 +2373,10 @@ namespace Stratocraft.Character
                 if (_jumpLaunchTimer <= 0.001f && _movementState.IsGrounded != 0 && _verticalVelocity <= 0.05f && finalGroundY > -20f)
                 {
                     float diff = finalGroundY - pos.y;
-                    pos.y = diff > 0f ? finalGroundY : (Mathf.Abs(diff) < 0.05f ? finalGroundY : Mathf.MoveTowards(pos.y, finalGroundY, deltaTime * 24f));
+                    if (diff <= MaxKneeStepUpMeters)
+                    {
+                        pos.y = diff > 0f ? finalGroundY : (Mathf.Abs(diff) < 0.05f ? finalGroundY : Mathf.MoveTowards(pos.y, finalGroundY, deltaTime * 24f));
+                    }
                 }
                 playerTransform.position = pos;
                 ResolveVoxelAndColliderDepenetration(playerTransform, worldChunks);
@@ -2415,14 +2421,12 @@ namespace Stratocraft.Character
                 float supportY = SampleSupportGroundHeightWithModular(worldChunks, pos);
                 float maxSafeRecovery = supportY > -20f && !IsHardCollisionVoxel(ReadWorldVoxelRaw(
                         worldChunks, Mathf.FloorToInt(pos.x), Mathf.FloorToInt(supportY + 1.55f), Mathf.FloorToInt(pos.z)))
-                    ? 1.72f
+                    ? 0.55f
                     : MaxKneeStepUpMeters;
                 if (supportY > -20f && pos.y < supportY - 0.005f && (supportY - pos.y) <= maxSafeRecovery)
                 {
                     float burialDepth = supportY - pos.y;
-                    pos.y = burialDepth <= 0.24f
-                        ? supportY
-                        : Mathf.MoveTowards(pos.y, supportY, 0.42f);
+                    pos.y += Mathf.Min(burialDepth, 0.25f);
                     if (_verticalVelocity < 0f) _verticalVelocity = 0f;
                     _movementState.IsGrounded = 1;
                     _coyoteGroundedTimer = 0.16f;
@@ -2445,9 +2449,9 @@ namespace Stratocraft.Character
                     !IsHardCollisionVoxel(ReadWorldVoxelRaw(worldChunks, footWx, footWy + 2, footWz)))
                 {
                     float exactTopY = GetVoxelWalkableTopY(footRaw, aboveFootRaw, footWy);
-                    if (pos.y < exactTopY - 0.005f)
+                    if (pos.y < exactTopY - 0.005f && (exactTopY - pos.y) <= MaxKneeStepUpMeters)
                     {
-                        pos.y = exactTopY;
+                        pos.y += Mathf.Min(exactTopY - pos.y, 0.25f);
                         if (_verticalVelocity < 0f) _verticalVelocity = 0f;
                         _movementState.IsGrounded = 1;
                         _coyoteGroundedTimer = 0.16f;
@@ -2492,20 +2496,20 @@ namespace Stratocraft.Character
             return false;
         }
 
-        /// <summary>Oyuncunun ziplamadan diz boyu dogal tumsek ve 1 blokluk basamaklara rahatca cikabilecegi maksimum yukseklik (metre).</summary>
-        public const float MaxKneeStepUpMeters = 1.08f;
+        /// <summary>Oyuncunun ziplamadan diz boyu dogal tumsek ve basamaklara rahatca cikabilecegi maksimum yukseklik (metre).</summary>
+        public const float MaxKneeStepUpMeters = 0.52f;
 
         public static bool IsHorizontalStepBlocked(
             Dictionary<(int cx, int cz), uint[]> worldChunks,
             Vector3 cur,
             Vector3 next,
             float capsuleHeightMeters = 1.8f,
-            float capsuleRadiusMeters = 0.34f)
+            float capsuleRadiusMeters = StratocraftConstants.StandingCapsuleRadiusMeters)
         {
             Vector2 step2D = new Vector2(next.x - cur.x, next.z - cur.z);
             if (step2D.sqrMagnitude < 1e-7f) return false;
 
-            float r = Mathf.Clamp(capsuleRadiusMeters, 0.20f, 0.34f);
+            float r = Mathf.Clamp(capsuleRadiusMeters, 0.20f, StratocraftConstants.StandingCapsuleRadiusMeters);
             if (SotfStructureCollisionRegistry.IsCapsuleStepBlocked(
                     new System.Numerics.Vector3(cur.x, cur.y, cur.z),
                     new System.Numerics.Vector3(next.x, next.y, next.z),
@@ -2812,7 +2816,7 @@ namespace Stratocraft.Character
             Vector3 cur,
             Vector3 next,
             float capsuleHeightMeters = 1.8f,
-            float capsuleRadiusMeters = 0.34f)
+            float capsuleRadiusMeters = StratocraftConstants.StandingCapsuleRadiusMeters)
         {
             if (IsHorizontalStepBlocked(worldChunks, cur, next, capsuleHeightMeters, capsuleRadiusMeters))
             {
@@ -2870,7 +2874,13 @@ namespace Stratocraft.Character
         {
             float voxelY = SampleSupportGroundHeight(worldChunks, pos);
             if (BoundRigidTimberBridge != null &&
-                BoundRigidTimberBridge.TrySampleSupportingFloorTopY(pos.x, pos.z, pos.y + MaxKneeStepUpMeters, out float timberFloorY) &&
+                BoundRigidTimberBridge.TrySampleSupportingFloorTopY(
+                    pos.x,
+                    pos.z,
+                    pos.y,
+                    pos.y + MaxKneeStepUpMeters,
+                    out float timberFloorY,
+                    includeWalkableLogs: true) &&
                 timberFloorY > voxelY)
             {
                 voxelY = timberFloorY;

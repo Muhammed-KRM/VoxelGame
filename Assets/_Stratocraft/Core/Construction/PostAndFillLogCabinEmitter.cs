@@ -639,7 +639,7 @@ namespace Stratocraft.Core.Construction
                 float relY = logY - storyBaseY;
 
                 holes.Clear();
-                if (emitDoor && relY < 2.02f)
+                if (emitDoor && relY < 2.26f)
                 {
                     holes.Add((doorCenterT - doorHalfT, doorCenterT + doorHalfT));
                 }
@@ -1529,12 +1529,12 @@ namespace Stratocraft.Core.Construction
                     {
                         if (op.isDoor)
                         {
-                            float headerH = storyHeightM - 2.02f;
+                            float headerH = storyHeightM - 2.26f;
                             if (headerH > 0.15f)
                             {
                                 outVolumes.Add(new PlannerMacroVolume
                                 {
-                                    Position = new Vector3(oMid.X, storyBaseY + 2.02f + headerH * 0.5f, oMid.Y),
+                                    Position = new Vector3(oMid.X, storyBaseY + 2.26f + headerH * 0.5f, oMid.Y),
                                     Rotation = panelRot,
                                     HalfExtents = new Vector3(halfThick, headerH * 0.5f, opLen * 0.5f),
                                     Kind = PlanElementKind.WallLog,
@@ -2177,7 +2177,12 @@ namespace Stratocraft.Core.Construction
                 opening == WallOpeningKind.SingleWindow ||
                 opening == WallOpeningKind.DoubleWindow)
             {
-                float halfW = opening == WallOpeningKind.DoubleWindow ? 1.00f : 0.62f;
+                float halfW = opening switch
+                {
+                    WallOpeningKind.DoubleWindow => 1.00f,
+                    WallOpeningKind.Door => 0.74f,
+                    _ => 0.62f
+                };
                 if (spanM >= 2.20f && (spanM * 0.5f - halfW > ModularBuildingPlanGraph.PostMergeToleranceM + 0.05f))
                 {
                     Vector2 dirLocal = (bay.LocalB - bay.LocalA) / spanM;
@@ -2236,8 +2241,8 @@ namespace Stratocraft.Core.Construction
             for (float logY = bayBaseY + firstCourseOffsetY; logY <= maxLogCenterY + 1e-4f; logY += coursePitch, courseIdx++)
             {
                 float relY = logY - bayBaseY;
-                bool inDoorHole = opening == WallOpeningKind.Door && relY < 2.02f;
-                bool inPortalHole = opening == WallOpeningKind.WideArchPortal && relY < 2.15f;
+                bool inDoorHole = opening == WallOpeningKind.Door && relY < 2.26f;
+                bool inPortalHole = opening == WallOpeningKind.WideArchPortal && relY < 2.26f;
                 bool inWinHole = (opening == WallOpeningKind.SingleWindow || opening == WallOpeningKind.DoubleWindow) &&
                                  relY >= 0.85f && relY <= 1.85f;
 
@@ -2403,7 +2408,7 @@ namespace Stratocraft.Core.Construction
 
             if (opening == WallOpeningKind.WideArchPortal)
             {
-                AddMacroWallBox(in bay, 0f, 1f, storyBaseY + 2.15f, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, 0f, 1f, storyBaseY + 2.26f, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
                 return;
             }
 
@@ -2415,7 +2420,7 @@ namespace Stratocraft.Core.Construction
 
             if (opening == WallOpeningKind.Door)
             {
-                AddMacroWallBox(in bay, openT0, openT1, storyBaseY + 2.02f, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT0, openT1, storyBaseY + 2.26f, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
             }
             else // SingleWindow / DoubleWindow
             {

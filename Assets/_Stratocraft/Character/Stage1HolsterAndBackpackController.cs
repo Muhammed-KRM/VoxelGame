@@ -330,7 +330,8 @@ namespace Stratocraft.Character
             IReadOnlyDictionary<(int cx, int cz), uint[]>? worldChunks = null,
             WorldLooseBuildSystem? looseBuildSystem = null,
             bool externalConsumedKeyQ = false,
-            bool externalConsumedScrollWheel = false)
+            bool externalConsumedScrollWheel = false,
+            bool suppressShoulderTimberPickup = false)
         {
             if (worldChunks != null) _lastWorldChunks = worldChunks;
             _ = chestLidTransform;
@@ -374,7 +375,7 @@ namespace Stratocraft.Character
             HandleHolsterSlotHotkeys(miningCtrl, combatBridge, swordVisual != null ? swordVisual.transform : null, looseBuildSystem);
             HandleQuickDropAndInteractHotkeys(
                 playerTransform, playerBodyRoot, playerCamera, chestLidTransform, anvilTransform, swordVisual, pickaxeVisual, axeVisual,
-                sharedVoxelMat, miningCtrl, combatBridge, collapseBridge, looseBuildSystem, externalConsumedKeyQ);
+                sharedVoxelMat, miningCtrl, combatBridge, collapseBridge, looseBuildSystem, externalConsumedKeyQ, suppressShoulderTimberPickup);
             StepDroppedWorldItemsPhysics(dt);
             SyncHandAndBodyHolsterVisuals(
                 playerBodyRoot, playerCamera, swordVisual, pickaxeVisual, axeVisual, sharedVoxelMat,
@@ -418,7 +419,9 @@ namespace Stratocraft.Character
                 HolsterMachine.RequestSheatheToEmptyHands();
                 ActiveHolsterSlot = 0;
                 miningCtrl.IsCrystalActive = false;
-                miningCtrl.LastFeedbackText = "OMUZDA AGIR KUTUK VAR: Silah veya alet kusamazsiniz! [E], [G] veya [X] ile kutugu yere birakin.";
+                miningCtrl.LastFeedbackText = IsCarryingLongPlanks
+                    ? "OMUZDA UZUN KALAS VAR: Silah veya alet kusamazsiniz! [Q] veya [X] ile yere birakin."
+                    : "OMUZDA AGIR KUTUK VAR: Silah veya alet kusamazsiniz! [Q] veya [X] ile kutugu yere birakin.";
                 return;
             }
 
@@ -666,6 +669,8 @@ namespace Stratocraft.Character
                 case InventoryItemKind.InteriorFurnitureKit:
                 case InventoryItemKind.RopeAndPulley:
                 case InventoryItemKind.ModularScaffoldingKit:
+                case InventoryItemKind.PulleyCraneKit:
+                case InventoryItemKind.SimpleWoodenLadder:
                     HolsterMachine.RequestSheatheToEmptyHands();
                     ActiveHolsterSlot = 7;
                     string rawLabel = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in slot, combatBridge);
@@ -708,6 +713,16 @@ namespace Stratocraft.Character
                     {
                         miningCtrl.LastFeedbackText =
                             $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — [T] Tek Tek Yerleştir | [R] Çevir | [Shift+R] Eğim | [V] Yön Çarkı";
+                    }
+                    else if (slot.Kind == InventoryItemKind.SimpleWoodenLadder)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — Duvara/Kirişe nişan alıp [Sol Tık] ile daya & tırman ([R] Döndür | [K] Sök)!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.PulleyCraneKit)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — Şantiye alanına nişan alıp [Sol Tık] ile 14m Makaralı Vinç kur ([R] Döndür | [K] Sök)!";
                     }
                     else if (slot.Kind == InventoryItemKind.DoorKit || slot.Kind == InventoryItemKind.WindowKit ||
                              slot.Kind == InventoryItemKind.StairKit || slot.Kind == InventoryItemKind.FireplaceChimneyKit ||
@@ -814,7 +829,9 @@ namespace Stratocraft.Character
         {
             if (IsCarryingShoulderLog && !BackpackSystem.IsBackpackOpen)
             {
-                miningCtrl.LastFeedbackText = "OMUZDA AGIR KUTUK VAR: Once kutugu yere birakin ([E], [G] veya [X])!";
+                miningCtrl.LastFeedbackText = IsCarryingLongPlanks
+                    ? "OMUZDA UZUN KALAS VAR: Once yere birakin ([Q] veya [X])!"
+                    : "OMUZDA AGIR KUTUK VAR: Once kutugu yere birakin ([Q] veya [X])!";
                 return;
             }
 
@@ -2730,7 +2747,9 @@ namespace Stratocraft.Character
                     Input.GetKeyDown(KeyCode.Alpha7) || Input.GetKeyDown(KeyCode.Alpha8) ||
                     Input.GetKeyDown(KeyCode.Alpha9))
                 {
-                    miningCtrl.LastFeedbackText = "OMUZDA AGIR KUTUK VAR: Silah veya alet kusamazsiniz! [E], [G] veya [X] ile kutugu yere birakin.";
+                    miningCtrl.LastFeedbackText = IsCarryingLongPlanks
+                        ? "OMUZDA UZUN KALAS VAR: Silah veya alet kusamazsiniz! [Q] veya [X] ile yere birakin."
+                        : "OMUZDA AGIR KUTUK VAR: Silah veya alet kusamazsiniz! [Q] veya [X] ile kutugu yere birakin.";
                     return;
                 }
             }
@@ -2821,7 +2840,8 @@ namespace Stratocraft.Character
             Stage1DirectionalCombatBridge? combatBridge,
             Stage1StructuralCollapseBridge? collapseBridge = null,
             WorldLooseBuildSystem? looseBuildSystem = null,
-            bool externalConsumedKeyQ = false)
+            bool externalConsumedKeyQ = false,
+            bool suppressShoulderTimberPickup = false)
         {
             // Omuzda kutuk tasirken [E] tusu kapilari acmak icin serbest birakildi; kutugu yere birakmak yalnizca [Q] veya [X] iledir!
             bool dropLogPressed = (!externalConsumedKeyQ && Input.GetKeyDown(KeyCode.Q)) ||
@@ -2911,7 +2931,7 @@ namespace Stratocraft.Character
             if (!Input.GetKeyDown(Stage1GameSettings.KeyInteract) && !Input.GetKeyDown(KeyCode.E)) return;
 
             // [E] ONCELIK 0: Yerdeki Uzun Kalaslari (omuzda 1..3 deste) veya Kesilmis Kutugu (<= 4.25m) Omuzlama!
-            if (!IsCarryingRoundLog)
+            if (!IsCarryingRoundLog && !suppressShoulderTimberPickup)
             {
                 Vector3 rayOrigin = playerCamera != null ? playerCamera.transform.position : playerTransform.position + Vector3.up * 1.5f;
                 Vector3 rayDir = playerCamera != null ? playerCamera.transform.forward : playerTransform.forward;
@@ -2935,7 +2955,7 @@ namespace Stratocraft.Character
                     ActiveHolsterSlot = 0;
                     InventoryUi.SelectHotbarSlot(-1);
                     EnsureShoulderTimberLogProxyInitialized(playerBodyRoot, sharedVoxelMat, logMat);
-                    miningCtrl.LastFeedbackText = $"🪵 KÜTÜK OMUZLANDI ({pickedExactLen:F2}m): [V] Dik/Yatay | [Sol Tık] Oluklara/Kirişe Yerleştir | [G/X] Yere Bırak!";
+                    miningCtrl.LastFeedbackText = $"🪵 KÜTÜK OMUZLANDI ({pickedExactLen:F2}m): [V] Dik/Yatay | [Sol Tık] Oluklara/Kirişe Yerleştir | [Q/X] Yere Bırak!";
                     return;
                 }
             }
@@ -3679,7 +3699,9 @@ namespace Stratocraft.Character
         {
             if (IsCarryingShoulderLog)
             {
-                return ">> [OMUZDA AGIR KUTUK (+32 kg)] <<  ([E], [G] veya [X] ile yere birak | Silah/Alet Kusanilamaz)";
+                return IsCarryingLongPlanks
+                    ? $">> [OMUZDA {ShoulderPlankCount}× UZUN KALAS] <<  ([Q] veya [X] ile yere bırak | [Shift+Q] Tutuş)"
+                    : ">> [OMUZDA AĞIR KÜTÜK (+32 kg)] <<  ([Q] veya [X] ile yere bırak | Silah/Alet Kuşanılamaz)";
             }
 
             string s0 = ActiveHolsterSlot == 0 ? ">>[0: BOS EL]<<" : "[0: Bos El]";

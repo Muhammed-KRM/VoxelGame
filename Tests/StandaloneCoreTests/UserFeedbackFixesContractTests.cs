@@ -117,8 +117,9 @@ namespace Stratocraft.StandaloneCoreTests
             }
             for (int s = 0; s < 3; s++)
             {
+                CellCoord stairOrigin = (s & 1) == 0 ? new CellCoord(1, 1) : new CellCoord(2, 1);
                 Assert.That(
-                    graph.TryPlaceOrRotateStairwell(s, new CellCoord(1, 1), direction4: 0),
+                    graph.TryPlaceOrRotateStairwell(s, stairOrigin, direction4: 0),
                     Is.True,
                     $"Stairwell from story {s} must succeed.");
             }

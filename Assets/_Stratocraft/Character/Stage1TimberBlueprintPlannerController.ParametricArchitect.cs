@@ -1051,6 +1051,14 @@ namespace Stratocraft.Character
                         return true;
                     }
 
+                    if (ModularPlanGraph.StoryCount > 1 &&
+                        _activeStoryIndex == ModularPlanGraph.StoryCount - 1 &&
+                        ModularPlanGraph.IsCellOccupied(_activeStoryIndex, snappedCell))
+                    {
+                        miningCtrl.LastFeedbackText = "Merdiven eklemek/değiştirmek için [Görünüm: 1..N-1] katını seçin.";
+                        return true;
+                    }
+
                     miningCtrl.LastFeedbackText = "Açıklık için bir duvara, merdiven için çok katlı iç zemine tıkla.";
                     return true;
                 }
@@ -1204,7 +1212,7 @@ namespace Stratocraft.Character
                     }
 
                     var probe = new TerrainProbeAdapter(worldChunks, baseGroundY);
-                    if (ModularPlanGraph.TryAddRoomRect(_activeStoryIndex, _roomDragStartCell, _roomDragCurrentCell, in probe))
+                    if (ModularPlanGraph.TryAddRoomRectFullHeightToStory(_activeStoryIndex, _roomDragStartCell, _roomDragCurrentCell, in probe))
                     {
                         _lastPresetLogName = "Custom";
                         ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
@@ -1450,6 +1458,10 @@ namespace Stratocraft.Character
                         new CellCoord(maxX + ox, maxZ + oz),
                         in probe);
                 }
+            }
+            if (anyAdded)
+            {
+                ModularPlanGraph.AutoEnsureStairwellsForAllStories();
             }
             return anyAdded;
         }
@@ -2154,14 +2166,19 @@ namespace Stratocraft.Character
             // =========================================================================
             PlanValidationReport val = ModularPlanGraph.Validation;
             bool showInvalidBanner = hasPlan && !val.IsValidForConfirm;
-            bool showStairHint = hasPlan && val.IsValidForConfirm && val.MissingStairwellHint;
+            bool showTopStoryStairHint = hasPlan &&
+                                         _activeModularTool == ModularPlannerTool.OpeningOrStair &&
+                                         ModularPlanGraph.StoryCount > 1 &&
+                                         _activeStoryIndex == ModularPlanGraph.StoryCount - 1;
+            bool showStairHint = hasPlan && val.IsValidForConfirm && (val.MissingStairwellHint || showTopStoryStairHint);
             if (showInvalidBanner || showStairHint)
             {
                 int valHash = (val.IsValidForConfirm ? 1 : 0) |
                               (val.PrimaryIssueCode << 2) |
                               (val.InvalidTerrainCellCount << 8) |
                               (val.UnsupportedUpperCellCount << 16) |
-                              (val.MissingStairwellHint ? (1 << 24) : 0);
+                              (val.MissingStairwellHint ? (1 << 24) : 0) |
+                              (showTopStoryStairHint ? (1 << 25) : 0);
                 if (valHash != _lastValidationBannerHash)
                 {
                     _lastValidationBannerHash = valHash;
@@ -2173,6 +2190,10 @@ namespace Stratocraft.Character
                         {
                             _uiSb.Append(" (").Append(val.InvalidTerrainCellCount).Append(" hücre)");
                         }
+                    }
+                    else if (showTopStoryStairHint)
+                    {
+                        _uiSb.Append("Merdiven eklemek/değiştirmek için [Görünüm: 1..N-1] katını seçin");
                     }
                     else
                     {
@@ -2214,6 +2235,7 @@ namespace Stratocraft.Character
                           (_nodes.Count << 18) ^
                           (LastSummary.OverallStabilityPct << 24) ^
                           (IsUpperStoryCutawayActive ? (1 << 30) : 0) ^
+                          (showTopStoryStairHint ? (1 << 31) : 0) ^
                           (Mathf.RoundToInt(spanX * 10f) * 31) ^
                           (Mathf.RoundToInt(spanZ * 10f) * 131);
 
@@ -2221,6 +2243,10 @@ namespace Stratocraft.Character
             {
                 _lastSummaryHash = sumHash;
                 _uiSb.Clear();
+                if (showTopStoryStairHint)
+                {
+                    _uiSb.Append("Merdiven eklemek/değiştirmek için [Görünüm: 1..N-1] katını seçin | ");
+                }
                 _uiSb.Append(GetModularToolShortName(_activeModularTool))
                     .Append(" | Kat ").Append(_activeStoryIndex + 1).Append('/').Append(Math.Max(1, ModularPlanGraph.StoryCount));
                 if (IsUpperStoryCutawayActive) _uiSb.Append(" (Kesit)");

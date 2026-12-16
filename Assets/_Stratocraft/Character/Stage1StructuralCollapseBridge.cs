@@ -1592,10 +1592,24 @@ namespace Stratocraft.Character
 
         /// <summary>
         /// Devrilen gercek agac govdeleriyle oyuncu kapsulu carpisma cozucusu (artik devrik agacin icinden gecilmez!).
+        /// Yatay devrik kutuklere <= 0.52m adimla temizce ustune cikilir; yalnizca uzerinden asilamayan yuksek govdeler yana iter.
         /// </summary>
         public void ResolvePlayerFallenTreeCollision(ref Vector3 playerPos, float playerRadius, float playerHeight)
         {
-            if (_fallenTreeLogs.Count == 0) return;
+            float dummyVertVel = 0f;
+            byte dummyGrounded = 0;
+            ResolvePlayerFallenTreeCollision(ref playerPos, playerRadius, playerHeight, ref dummyVertVel, ref dummyGrounded);
+        }
+
+        public bool ResolvePlayerFallenTreeCollision(
+            ref Vector3 playerPos,
+            float playerRadius,
+            float playerHeight,
+            ref float verticalVelocity,
+            ref byte isGroundedFlag)
+        {
+            if (_fallenTreeLogs.Count == 0) return false;
+            bool steppedUp = false;
             for (int i = 0; i < _fallenTreeLogs.Count; i++)
             {
                 FallenTreeLogInstance log = _fallenTreeLogs[i];
@@ -1603,7 +1617,10 @@ namespace Stratocraft.Character
 
                 Vector3 center = log.LogObject.transform.position;
                 Vector3 axis = log.TrunkDirection.sqrMagnitude > 1e-4f ? log.TrunkDirection.normalized : log.LogObject.transform.up;
-                float halfLen = Mathf.Max(0.6f, log.RemainingSegments * Mathf.Max(0.8f, log.SegmentLengthMeters) * 0.5f);
+                float effLen = log.ExactLengthMeters > 0.2f
+                    ? log.ExactLengthMeters
+                    : log.RemainingSegments * Mathf.Max(0.8f, log.SegmentLengthMeters);
+                float halfLen = Mathf.Max(0.6f, effLen * 0.5f);
                 float logRadius = Mathf.Clamp(log.DiameterMeters * 0.5f, 0.24f, 0.45f);
 
                 // Oyuncu kapsul merkezini (bel hizasi) kutuk dogru parcasina izdusur
@@ -1612,31 +1629,37 @@ namespace Stratocraft.Character
                 float proj = Mathf.Clamp(Vector3.Dot(rel, axis), -halfLen, halfLen);
                 Vector3 closest = center + axis * proj;
 
-                // Oyuncu kutugun ustundeyse ustunde durabilir
-                if (playerPos.y >= closest.y + logRadius * 0.65f && playerPos.y <= closest.y + logRadius + 0.35f)
-                {
-                    float dxzSq = (playerPos.x - closest.x) * (playerPos.x - closest.x) + (playerPos.z - closest.z) * (playerPos.z - closest.z);
-                    if (dxzSq <= (logRadius + playerRadius * 0.5f) * (logRadius + playerRadius * 0.5f))
-                    {
-                        playerPos.y = Mathf.Max(playerPos.y, closest.y + logRadius);
-                        continue;
-                    }
-                }
-
-                // Dikey ortusme yoksa atla
-                if (playerPos.y > closest.y + logRadius + 0.1f || playerPos.y + playerHeight < closest.y - logRadius) continue;
+                // Dikey etki alani disindaysa atla
+                if (playerPos.y > closest.y + logRadius + 0.35f || playerPos.y + playerHeight < closest.y - logRadius - 0.25f) continue;
 
                 Vector2 dXZ = new Vector2(playerPos.x - closest.x, playerPos.z - closest.z);
-                float dist = dXZ.magnitude;
+                float horizontalDist = dXZ.magnitude;
                 float minDist = logRadius + playerRadius;
-                if (dist < minDist)
+                if (horizontalDist < minDist)
                 {
-                    Vector2 pushDir = dist > 1e-4f ? (dXZ / dist) : new Vector2(1f, 0f);
-                    float push = minDist - dist;
-                    playerPos.x += pushDir.x * push;
-                    playerPos.z += pushDir.y * push;
+                    float logTopY = closest.y + logRadius;
+                    if (logTopY <= playerPos.y + 0.52f && playerPos.y >= closest.y - logRadius - 0.25f)
+                    {
+                        if (playerPos.y < logTopY)
+                        {
+                            playerPos.y = logTopY;
+                        }
+                        if (verticalVelocity < 0f) verticalVelocity = 0f;
+                        isGroundedFlag = 1;
+                        steppedUp = true;
+                        continue;
+                    }
+
+                    if (logTopY > playerPos.y + 0.52f && playerPos.y < logTopY - 0.12f)
+                    {
+                        Vector2 pushDir = horizontalDist > 1e-4f ? (dXZ / horizontalDist) : new Vector2(1f, 0f);
+                        float push = minDist - horizontalDist;
+                        playerPos.x += pushDir.x * push;
+                        playerPos.z += pushDir.y * push;
+                    }
                 }
             }
+            return steppedUp;
         }
         public float LastImpactFractureRatio { get; private set; }
         public int LastPancakeBreachedBlocksCount { get; private set; }
@@ -3292,12 +3315,20 @@ namespace Stratocraft.Character
                 }
                 else
                 {
-                    Vector3 closest = log.Collider.ClosestPoint(rayOrigin + rayDirection * Mathf.Min(2.2f, maxDistance));
-                    float d = Vector3.Distance(rayOrigin, closest);
-                    if (d <= 2.85f && Vector3.Dot((closest - rayOrigin).normalized, rayDirection) >= 0.35f && d < bestDist)
+                    Vector3 dirNorm = rayDirection.sqrMagnitude > 1e-6f ? rayDirection.normalized : Vector3.forward;
+                    Vector3 closest = log.Collider.ClosestPoint(rayOrigin + dirNorm * Mathf.Min(2.2f, maxDistance));
+                    Vector3 toClosest = closest - rayOrigin;
+                    float d = toClosest.magnitude;
+                    if (d > 1e-4f && d <= 2.85f)
                     {
-                        bestDist = d;
-                        bestIdx = i;
+                        float dot = Vector3.Dot(toClosest / d, dirNorm);
+                        Vector3 onRay = rayOrigin + dirNorm * Vector3.Dot(toClosest, dirNorm);
+                        float perpDist = Vector3.Distance(onRay, closest);
+                        if (dot >= 0.90f && perpDist <= 0.45f && d < bestDist)
+                        {
+                            bestDist = d;
+                            bestIdx = i;
+                        }
                     }
                 }
             }
@@ -3416,6 +3447,62 @@ namespace Stratocraft.Character
             out uint pieceId)
             => TryPeekFallenTreeLogForCartExact(cartPosition, maxSearchRadius, out foundIndex, out woodMat, out segments, out _, out diameterM, out pieceId);
 
+        private static bool TryEvaluateCrosshairSegmentAim(
+            Vector3 segCenter,
+            Vector3 segAxis,
+            float halfLen,
+            Vector3 rayOrig,
+            Vector3 rayDirNorm,
+            Collider? collider,
+            out float minPerp,
+            out float aimDist)
+        {
+            if (collider != null && collider.Raycast(new Ray(rayOrig, rayDirNorm), out RaycastHit aimHit, 4.2f))
+            {
+                minPerp = 0f;
+                aimDist = aimHit.distance;
+                return true;
+            }
+
+            Vector3 axisDir = segAxis.sqrMagnitude > 1e-6f ? segAxis.normalized : Vector3.forward;
+            float clampedHalf = Mathf.Max(0f, halfLen);
+            Vector3 w0 = rayOrig - segCenter;
+            float b = Vector3.Dot(rayDirNorm, axisDir);
+            float d = Vector3.Dot(rayDirNorm, w0);
+            float e = Vector3.Dot(axisDir, w0);
+            float denom = 1f - b * b;
+
+            float u = denom > 1e-5f ? (e - b * d) / denom : 0f;
+            u = Mathf.Clamp(u, -clampedHalf, clampedHalf);
+            Vector3 segPt = segCenter + axisDir * u;
+            float t = Vector3.Dot(segPt - rayOrig, rayDirNorm);
+            if (t < 0.1f)
+            {
+                t = 0.1f;
+                u = Mathf.Clamp(Vector3.Dot((rayOrig + rayDirNorm * t) - segCenter, axisDir), -clampedHalf, clampedHalf);
+                segPt = segCenter + axisDir * u;
+            }
+
+            Vector3 toPt = segPt - rayOrig;
+            aimDist = toPt.magnitude;
+            if (aimDist < 1e-4f || aimDist > 4.2f || t > 4.2f)
+            {
+                minPerp = float.MaxValue;
+                return false;
+            }
+
+            float dot = Vector3.Dot(toPt / aimDist, rayDirNorm);
+            if (dot < 0.90f)
+            {
+                minPerp = float.MaxValue;
+                return false;
+            }
+
+            Vector3 onRay = rayOrig + rayDirNorm * t;
+            minPerp = Vector3.Distance(onRay, segPt);
+            return minPerp <= 0.45f;
+        }
+
         public bool TryPeekFallenTreeLogForCartExact(
             Vector3 cartPosition,
             float maxSearchRadius,
@@ -3441,12 +3528,12 @@ namespace Stratocraft.Character
 
             int bestIdx = -1;
             float bestScore = float.MaxValue;
-            float bestAimedPerp = float.MaxValue;
             float maxDistSq = maxSearchRadius * maxSearchRadius;
+            Ray aimRay = hasAim ? new Ray(rayOrig, rayDirNorm) : default;
             for (int i = _fallenTreeLogs.Count - 1; i >= 0; i--)
             {
                 FallenTreeLogInstance log = _fallenTreeLogs[i];
-                if (log.LogObject == null) continue;
+                if (log.LogObject == null || log.IsSawnLongPlank) continue;
                 Transform logTr = log.LogObject.transform;
                 Vector3 logCenter = logTr.position;
                 float dSq = (logCenter - cartPosition).sqrMagnitude;
@@ -3459,32 +3546,23 @@ namespace Stratocraft.Character
 
                 if (hasAim)
                 {
-                    // Kutugun uzun ekseni boyunca en yakin noktayi olc (uzun 8.5m kutuklerde uca bakarken bile tam secilir!)
-                    Vector3 axis = logTr.up;
-                    if (axis.sqrMagnitude < 1e-4f) axis = Vector3.forward;
-                    else axis.Normalize();
-                    float halfSeg = candLen * 0.5f;
-
-                    float minPerp = float.MaxValue;
-                    bool anyInFront = false;
-                    for (int s = -2; s <= 2; s++)
+                    if (!TryEvaluateCrosshairSegmentAim(
+                            logCenter,
+                            logTr.up,
+                            candLen * 0.5f,
+                            rayOrig,
+                            rayDirNorm,
+                            log.Collider,
+                            out float minPerp,
+                            out float bestAimDist))
                     {
-                        Vector3 samplePt = logCenter + axis * (halfSeg * (s * 0.5f));
-                        float proj = Vector3.Dot(samplePt - rayOrig, rayDirNorm);
-                        if (proj <= 0.1f) continue;
-                        anyInFront = true;
-                        Vector3 onRay = rayOrig + rayDirNorm * proj;
-                        float perp = Vector3.Distance(onRay, samplePt);
-                        if (perp < minPerp) minPerp = perp;
+                        continue;
                     }
-                    if (!anyInFront) continue;
 
-                    bool underCrosshair = minPerp <= 1.25f;
-                    float score = (underCrosshair ? -100f : 0f) + minPerp * 3.0f + dist * 0.35f - (candLen >= 3.2f ? 0.4f : 0f);
-                    if (score < bestScore || (underCrosshair && bestAimedPerp > 1.25f && minPerp < bestAimedPerp))
+                    float score = minPerp * 3.0f + bestAimDist * 0.25f - (candLen >= 3.2f ? 0.15f : 0f);
+                    if (score < bestScore)
                     {
                         bestScore = score;
-                        bestAimedPerp = minPerp;
                         bestIdx = i;
                     }
                 }
@@ -3574,12 +3652,20 @@ namespace Stratocraft.Character
                 }
                 else
                 {
-                    Vector3 closest = log.Collider.ClosestPoint(rayOrigin + rayDirection * Mathf.Min(2.2f, maxDistance));
-                    float d = Vector3.Distance(rayOrigin, closest);
-                    if (d <= 2.85f && Vector3.Dot((closest - rayOrigin).normalized, rayDirection) >= 0.35f && d < bestDist)
+                    Vector3 dirNorm = rayDirection.sqrMagnitude > 1e-6f ? rayDirection.normalized : Vector3.forward;
+                    Vector3 closest = log.Collider.ClosestPoint(rayOrigin + dirNorm * Mathf.Min(2.2f, maxDistance));
+                    Vector3 toClosest = closest - rayOrigin;
+                    float d = toClosest.magnitude;
+                    if (d > 1e-4f && d <= 2.85f)
                     {
-                        bestDist = d;
-                        bestIdx = i;
+                        float dot = Vector3.Dot(toClosest / d, dirNorm);
+                        Vector3 onRay = rayOrigin + dirNorm * Vector3.Dot(toClosest, dirNorm);
+                        float perpDist = Vector3.Distance(onRay, closest);
+                        if (dot >= 0.90f && perpDist <= 0.45f && d < bestDist)
+                        {
+                            bestDist = d;
+                            bestIdx = i;
+                        }
                     }
                 }
             }
@@ -3600,24 +3686,87 @@ namespace Stratocraft.Character
             out byte woodMat,
             out float exactLengthM,
             out uint pieceId)
+            => TryPeekFallenPlankForCart(
+                cartPosition,
+                maxSearchRadius,
+                out foundIndex,
+                out woodMat,
+                out exactLengthM,
+                out pieceId,
+                Vector3.zero,
+                Vector3.zero,
+                requireAim: false);
+
+        public bool TryPeekFallenPlankForCart(
+            Vector3 cartPosition,
+            float maxSearchRadius,
+            out int foundIndex,
+            out byte woodMat,
+            out float exactLengthM,
+            out uint pieceId,
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            bool requireAim = false)
         {
             foundIndex = -1;
             woodMat = MaterialIdCatalog.WoodPlank;
             exactLengthM = 2.4f;
             pieceId = 0;
-            float bestSq = maxSearchRadius * maxSearchRadius;
+
+            bool hasValidRay = rayDir.sqrMagnitude > 1e-4f;
+            if (requireAim && !hasValidRay) return false;
+            bool useAim = requireAim || hasValidRay;
+            Vector3 rayDirNorm = hasValidRay ? rayDir.normalized : Vector3.forward;
+
+            float bestScore = float.MaxValue;
+            float maxDistSq = maxSearchRadius * maxSearchRadius;
             for (int i = _fallenTreeLogs.Count - 1; i >= 0; i--)
             {
                 FallenTreeLogInstance log = _fallenTreeLogs[i];
                 if (!log.IsSawnLongPlank || log.LogObject == null) continue;
-                float dSq = (log.LogObject.transform.position - cartPosition).sqrMagnitude;
-                if (dSq <= bestSq)
+
+                Transform logTr = log.LogObject.transform;
+                Vector3 center = logTr.position;
+                float dSq = (center - cartPosition).sqrMagnitude;
+                if (dSq > maxDistSq) continue;
+
+                float candLen = log.ExactLengthMeters > 0.2f ? log.ExactLengthMeters : 2.4f;
+                if (useAim)
                 {
-                    bestSq = dSq;
-                    foundIndex = i;
-                    woodMat = log.WoodMaterialId != 0 ? log.WoodMaterialId : MaterialIdCatalog.WoodPlank;
-                    exactLengthM = log.ExactLengthMeters > 0.2f ? log.ExactLengthMeters : 2.4f;
-                    pieceId = log.PieceId != 0 ? log.PieceId : ++_nextRigidTimberPieceId;
+                    Vector3 plankAxis = logTr.forward.sqrMagnitude > 1e-4f ? logTr.forward : logTr.up;
+                    if (!TryEvaluateCrosshairSegmentAim(
+                            center,
+                            plankAxis,
+                            candLen * 0.5f,
+                            rayOrigin,
+                            rayDirNorm,
+                            log.Collider,
+                            out float minPerp,
+                            out float bestAimDist))
+                    {
+                        continue;
+                    }
+
+                    float score = minPerp * 3.0f + bestAimDist * 0.25f;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        foundIndex = i;
+                        woodMat = log.WoodMaterialId != 0 ? log.WoodMaterialId : MaterialIdCatalog.WoodPlank;
+                        exactLengthM = candLen;
+                        pieceId = log.PieceId != 0 ? log.PieceId : ++_nextRigidTimberPieceId;
+                    }
+                }
+                else
+                {
+                    if (dSq < bestScore)
+                    {
+                        bestScore = dSq;
+                        foundIndex = i;
+                        woodMat = log.WoodMaterialId != 0 ? log.WoodMaterialId : MaterialIdCatalog.WoodPlank;
+                        exactLengthM = candLen;
+                        pieceId = log.PieceId != 0 ? log.PieceId : ++_nextRigidTimberPieceId;
+                    }
                 }
             }
             return foundIndex >= 0;

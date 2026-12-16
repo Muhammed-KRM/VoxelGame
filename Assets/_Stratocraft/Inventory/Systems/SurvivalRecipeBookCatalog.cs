@@ -260,20 +260,11 @@ namespace Stratocraft.Inventory.Systems
             new(
                 id: "mat_ashlar_brick_tile_glass",
                 tab: SurvivalRecipeBookTab.MaterialsAndResources,
-                categoryBadge: "İşlenmiş Mimari (126..136, A3)",
-                title: "Kesme Taş, Mermer, Pişmiş Tuğla, Terracotta Kiremit, Demir Gergi, Cam & Ahşap Zona",
-                ingredientsOrSource: "Bıçkı Sehpası, Kireç/Tuğla Fırını (950 °C), Taşçı Tezgâhı, Örs (>= 720 °C) ve Cam Ocağı (1150 °C) ürünleri (ID 126..136).",
+                categoryBadge: "Paket 3 Mimari Özeti (126..136, A3)",
+                title: "Kesme Taş, Mermer, Tuğla, Kiremit, Cam & Şantiye Kuralları",
+                ingredientsOrSource: "İlerideki Paket 3 istasyonlarında açılacak ileri mimari bloklar (ID 126..136 — aktif Survival'da kütük, kalas, wattle ve taş kullanın).",
                 toolOrKeybind: "Gerçek Aletler & İstasyonlar ([C] Kristal işlenmiş blok üretemez ve vakumlayamaz!)",
-                stepByStepGuide: "Karar A3 Anayasası: Kesme Taş (126), İşlenmiş Mermer (127), Pişmiş Tuğla (128), Terracotta Kiremit (129), Kerpiç (130), Wattle & Daub (131), Kireç Harçlı Taş Duvar (132), Derzli Kütük (133), Demir Gergi Kirişi (134), Kurşunlu Mimari Cam (135) ve Ahşap Zona (136) bloklarının tamamı gerçek zanaat tezgâh/fırınlarında üretilir; [C] Madde Kristali bu blokları ASLA üretemez ve vakumlayamaz (%100 CrystalImmune — yalnızca gerçek aletler veya kuşatma silahlarıyla kırılabilir)."),
-
-            new(
-                id: "mat_9schools_concrete_earth_steel",
-                tab: SurvivalRecipeBookTab.MaterialsAndResources,
-                categoryBadge: "9 Ekol Malzemeleri (137..152)",
-                title: "İngiliz Bağı Tuğla, Cob, Sıkıştırılmış Toprak, OSB, 1450 °C Çimento/Betonarme & Çelik (ID 137..152)",
-                ingredientsOrSource: "6 İstasyon Zinciri: Bıçkı Sehpası, Harç/Beton Teknesi, Kireç/Tuğla/Çimento Fırını (900/950/1450 °C) + Yel Değirmeni, Taşçı, Cam Ocağı ve Çelik Hadde Tezgâhı.",
-                toolOrKeybind: "Tokmak (0 sn kalıp sökümü) | Vibratör + Teleskopik Dikme (%75 kür = 300 sn) | Tork Anahtarı ([C] Kristale %100 CrystalImmune)",
-                stepByStepGuide: "1) Toprak Ekolleri: Kalıpsız Kavisli Cob (ID=138, katman başına <= 45 cm, 90 sn yük taşıma / 180 sn kuruma) ve Sıkıştırılmış Toprak / Rammed Earth (ID=139..140, Kayar Kalıp içinde ToolEarthTamper ile %50 sıkıştırıldığı anda 0 sn beklemeden [Shift+E] kalıp sökülür!). 2) 1450 °C Portland Çimento & Betonarme (ID=145..147): Kireçtaşı + Kil + Cüruf Kireç/Çimento Fırınında körükle 1450 °C'de (45 sn) Klinker olur -> Yel Değirmeninde öğütülerek Portland Çimento Torbası üretilir -> Beton Teknesinde Kum + Agrega + Su ile Taze Beton yapılır. Kolon yan kalıbı 90 sn'de, kiriş/tabliye dikmeleri (TelescopicShoringProp) 300 sn (%75 kür) sonunda sökülür; erken sökülürse tavan çöker! 3) Çelik Karkas (ID=148..149): H-Profil Kolon/Kiriş, Geçici Çelik Halat, X-Çapraz ve dikmesiz Trapez Sac tabliye tamamı %100 CrystalImmune'dur.")
+                stepByStepGuide: "Karar A3 Anayasası: Kesme Taş (126), İşlenmiş Mermer (127), Pişmiş Tuğla (128), Terracotta Kiremit (129), Kerpiç (130), Wattle & Daub (131), Kireç Harçlı Taş Duvar (132), Derzli Kütük (133), Demir Gergi Kirişi (134), Kurşunlu Mimari Cam (135) ve Ahşap Zona (136) bloklarının tamamı [C] Madde Kristaline %100 CrystalImmune olacaktır; şu an aktif Survival'da Bıçkı Sehpası, Harç Teknesi ve kütük/kalas/saz yapı sistemi devrededir.")
         };
 
         // =====================================================================
@@ -384,19 +375,19 @@ namespace Stratocraft.Inventory.Systems
                 id: "craft_windmill_sail_panel",
                 tab: SurvivalRecipeBookTab.ClothAndKnappingRecipes,
                 categoryBadge: "[I] Değirmen Kanadı",
-                title: "Yel Değirmeni Yelken Kanadı (2× Sopa + 2× Kumaş + 1× Lif İp)",
-                ingredientsOrSource: "2x Kuru Dal (Stick) + 2x Dokuma Kumaş / Deri (TacticalCloth / LeatherPadding) + 1x Bitki Lifi (PlantFiber).",
-                toolOrKeybind: "[I] Çanta Bezi 3'lü Birleştirme Alanı -> [R / İple Bağla]",
-                stepByStepGuide: "[T] -> [5] Fiziksel Yel Değirmeni rotorunu kurmak için 4 adet Yelken Kanadı üretilir. Ayrıca fırtınada (> 8.5 rad/s) mekanik şerit freni [Shift+E] ile kilitlenmezse yırtılan değirmen kanatlarını [Sağ Tık] ile onarmak için kullanılır."),
+                title: "Yel Değirmeni Yelken Kanadı (1× Ham Deri + 2× Kuru Dal + 2× Bitki Lifi)",
+                ingredientsOrSource: "1x Ham Deri (RawHide) + 2x Kuru Dal (Stick) + 2x Bitki Lifi (PlantFiber).",
+                toolOrKeybind: "[I] Çanta Bezi Ortası -> [R / İple Bağla] -> Yere [Sağ Tık] ile 4 Adet Diz -> [T] Yel Değirmeni",
+                stepByStepGuide: "[T] Fiziksel Yel Değirmeni rotorunu kurmak için 4 adet Yelken Kanadı üretip yere [Sağ Tık] ile dizin (4 Taş + 4 Odun/Dal/Teker + 4 Yelken Kanadı). Ayrıca fırtınada (> 8.5 rad/s) mekanik şerit freni [Shift+E] ile kilitlenmezse yırtılan değirmen kanatlarını [Sağ Tık] ile onarmak için kullanılır."),
 
             new(
                 id: "craft_winter_layered_garments",
                 tab: SurvivalRecipeBookTab.ClothAndKnappingRecipes,
                 categoryBadge: "[I] Katmanlı Kış Giysileri (clo)",
-                title: "Kış Giysileri: Kumaş İçlik, Yağlı Deri Rüzgârlık, Ağır Kürk Parka ve Astarlı Zırh",
-                ingredientsOrSource: "Kumaş İçlik = 3x Kumaş + 2x Lif (0.45 clo) | Yağlı Deri Rüzgârlık = 3x Deri + 1x Kumaş + 1x Lif (0.80 clo, %88 rüzgâr kesici) | Ağır Kürk Parka = 3x Kürk + 2x Deri + 1x Lif (1.45 clo) | Kürk Çizme = 2x Kürk + 1x Deri + 1x Lif.",
-                toolOrKeybind: "[I] Çanta Bezi Birleştirme Alanı -> [R / İple Bağla] -> [Sağ Tık] ile Zırh Yuvasına Kuşan",
-                stepByStepGuide: "ISO 9920 clo yalıtım sistemi: Kumaş İçlik hızlı kurur ama ıslandığında yalıtımının %82'sini kaybeder. Yağlı Deri Rüzgârlık rüzgâr soğuğunu (Wind Chill) %88 keser ve yağmuru kaydırır. Ağır Kürk Parka (1.45 clo) ve Kürk Astarlı Çizme dondurucu tipide normotermiyi korur. Metal zırhlara iç kürk/deri astar takıldığında soğuktaki (> 40W) metal termal köprü cezası %100 sıfırlanır!"),
+                title: "4 Kış Giysisi: Kumaş İçlik, Deri Rüzgârlık, Kürk Parka ve Kürk Çizme",
+                ingredientsOrSource: "Kumaş İçlik (0.45 clo) = 6x Bitki Lifi | Deri Rüzgârlık (0.80 clo) = 2x Ham Deri + 2x Lif | Kürk Parka (1.45 clo) = 3x Ham Deri + 2x Lif | Kürk Çizme (1.45 clo) = 2x Ham Deri + 2x Yaprak + 2x Lif.",
+                toolOrKeybind: "[I] Çanta Bezi Ortası -> [R / İple Bağla] -> [Sağ Tık] ile Zırh Yuvasına Kuşan",
+                stepByStepGuide: "ISO 9920 clo yalıtım sistemi: Dokuma Kumaş İçlik (6× Lif) hızlı kurur. Yağlı Deri Rüzgârlık (2× Deri + 2× Lif) rüzgâr soğuğunu (Wind Chill) %88 keser. Ağır Kürk Parka (3× Deri + 2× Lif, 1.45 clo) ve Kürk Astarlı Çizme (2× Deri + 2× Yaprak + 2× Lif) dondurucu tipide normotermiyi korur."),
 
             new(
                 id: "craft_four_sword_archetypes",
@@ -408,40 +399,40 @@ namespace Stratocraft.Inventory.Systems
                 stepByStepGuide: "4 kılıç arketipi ayrı fiziksel envanter eşyalarıdır ([1] tuşu kılıç türünü döndürmez, doğrudan 1. kemer yuvasını kuşanır/kınına sokar): 1) Uzun Kılıç (1.85 kg, 175°/sn Turn Cap): Dengeli kesik ve Şövalye Riposte uyumu. 2) Katana (1.35 kg, 220°/sn): Hızlı kavisli namlu ve Iaido şimşek çekiş uyumu. 3) Zweihänder Ağır Kılıç (5.60 kg, 115°/sn): Yüksek postür kırma ve Çift El Yarma uyumu. 4) İnce Eskrim Kılıcı / Rapier (0.95 kg, 260°/sn): Çevik zırh delici Punta saplama uyumu."),
 
             new(
-                id: "craft_advanced_building_materials",
+                id: "craft_ladder_scaffold_crane_chisel",
                 tab: SurvivalRecipeBookTab.ClothAndKnappingRecipes,
-                categoryBadge: "[I] İleri Yapı Blokları (x4)",
-                title: "5 İleri İnşa Bloğu: Güçlendirilmiş Çelik, Obsidyen Tuğla, Demir Mazgal, Şam Çeliği & Floatstone",
-                ingredientsOrSource: "Güçlendirilmiş Çelik (2 Demir + 2 Taş + 1 Akı) | Obsidyen Tuğla (2 Cüruf + 2 Taş + 1 Kil) | Demir Mazgal (2 Demir + 1 Dal + 1 Lif) | Şam Çeliği (3 Demir + 1 Akı + 1 Cüruf) | Floatstone (2 Kuvars + 2 Taş + 1 Akı).",
-                toolOrKeybind: "[I] Çanta Bezi 3'lü Birleştirme Alanı -> [R / İple Bağla] (4x Voksel Yapı Bloğu)",
-                stepByStepGuide: "Yüksek dayanımlı mimari ve gökyüzü adası inşası için 5 ileri yapı bloğu doğrudan [I] çanta bezinde üretilebilir: Güçlendirilmiş Çelik (12.000 basınç dayanımı), Obsidyen Tuğla (25.000 dayanım), oksijen/sıvı geçirgen Demir Havalandırma Mazgalı, 3B prosedürel Şam Çeliği (DamascusSteel) ve yerçekiminden bağımsız Gökyüzü Adası Uçan Taşı (Floatstone)."),
+                categoryBadge: "[I] Çatı Erişimi & Keski",
+                title: "Ahşap El Merdiveni (3.4m), 2× İskele Kiti, Makaralı Vinç & Mikro-Keski",
+                ingredientsOrSource: "El Merdiveni = 3x Dal + 2x Lif | 2× İskele Kiti = 4x Dal + 2x Kalas + 2x Lif | Makaralı Vinç = 3x Dal + 1x Halat & Makara + 2x Dövme Demir Çivi | Mikro-Keski = 1x Çakmaktaşı + 1x Taş Bıçak Ağzı + 1x Dal.",
+                toolOrKeybind: "[I] Çanta Bezi Ortası -> [R / İple Bağla] | Kurulan İskele/Vinç/Rampa Sökümü: [K] Sök (%100 İade)",
+                stepByStepGuide: "1) 0-Demir Ahşap El Merdiveni (3 Dal + 2 Lif): Çatı katına tırmanmak için 3.4m portatif el merdiveni. 2) 2× Modüler İskele (4 Dal + 2 Kalas + 2 Lif): Üst üste 8m+ istiflenebilen yürünür iskele modülü. 3) Makaralı Vinç (3 Dal + 1 Halat & Makara + 2 Çivi): 14.0m kaldırma yüksekliği sağlar. 4) Mikro-Keski: 4×4×4 mikro-voksel yontma aleti. Tüm kurulu şantiye düzenekleri [K] tuşuyla %100 iadeyle sökülür."),
 
             new(
                 id: "craft_construction_hand_tools",
                 tab: SurvivalRecipeBookTab.ClothAndKnappingRecipes,
-                categoryBadge: "[I] İnşaat El Aletleri",
-                title: "Kireç İpi, Taşçı Malası, El Testeresi, Keser, Taşçı Keskisi & Halat/Makara",
-                ingredientsOrSource: "Kireç İpi (2 Dal + 2 Lif + 1 Kireçtaşı) | Mala (1 Dövme Demir + 1 Odun + 1 Lif) | El Testeresi (2 Demir + 1 Kalas + 1 Lif) | Taşçı Keskisi (1 Demir + 1 Taş + 1 Odun) | Keser (1 Bakır + 1 Odun + 1 Lif) | Makara Çarkı (2 Kalas + 4 Lif + 1 Demir).",
-                toolOrKeybind: "[I] Çanta Bezi 3'lü Birleştirme Alanı -> [R / İple Bağla]",
-                stepByStepGuide: "4 Mimari Ekolün uzman el aletleri: Kireç İpi 90° gönye ve su terazisi hattı çeker (kazığa [E] ile 0 kayıpla toplanır). El Testeresi & Keser Bıçkı Sehpasında 2 darbede kalas/kiriş/zona biçer. Taşçı Malası şantiye yığınından (8 m; vinçle 14 m) sürüklemeli şaşırtmalı harç sırası örer. Taşçı Keskisi Taşçı Tezgâhında Kesme Taş/Mermer/Kemer Taşı yontar."),
+                categoryBadge: "[I] Marangoz & Sıva Aletleri",
+                title: "0-Demir Sıva Malası, Taş Keser, Taş Kürek, Yarma Kaması, Kavela & El Testeresi",
+                ingredientsOrSource: "Taş Kürek (1 Kaba Taş + 1 Dal + 1 Lif) | Taş Keser (1 Çakmaktaşı + 1 Dal + 1 Lif) | 4× Meşe Kavela (1 Çakmaktaşı + 1 Dal) | Ahşap Sıva Malası (1 Odun + 1 Dal + 1 Lif) | 4× Yarma Kaması (1 Odun + 1 Lif) | El Testeresi (1 Dövme Demir + 1 Kalas + 1 Lif).",
+                toolOrKeybind: "[I] Çanta Bezi Ortası -> [R / İple Bağla]",
+                stepByStepGuide: "Tamamı aktif [I] Çanta Bezi tarifleridir: Bıçkı Sehpasında 0-Demir Taş Keser veya Yarma Kamasıyla kütükten 2× kalas, Dövme Demir El Testeresiyle 4× ince kalas biçilir; Ahşap Sıva Malası ve Harç Teknesi (2 Odun + 1 Kil + 2 Lif) ile iç duvara kil sıva & kireç badana vurulur."),
 
             new(
                 id: "craft_doors_windows_stairs_interior",
                 tab: SurvivalRecipeBookTab.ClothAndKnappingRecipes,
-                categoryBadge: "[I] / Örs İç Mekân Kitleri",
-                title: "Kapı (Menteşeli/Sürgülü/Çift Kanat), Pencere (Kepenk/Cam), Merdiven, Şömine, İskele & Vinç",
-                ingredientsOrSource: "İskele (4 Dal + 2 Kalas + 2 Lif) | Vinç (4 Soyulmuş Kütük + 2 Kalas + 2 Demir Donanım) | Menteşeli Kapı (4 Kalas + 2 Donanım) | Sürgülü Kapı (6 Kalas + 2 Donanım + 1 Kütük) | Çift Kale Kapısı (8 Kalas + 4 Donanım + 2 Demir) | Pencere (2 Kalas + 2 Cam + 1 Donanım) | Merdiven (6 Kalas + 2 Kütük + 1 Donanım) | Şömine/Baca (6 Tuğla + 2 Harç + 2 Taş).",
-                toolOrKeybind: "[I] Çanta / Bıçkı / Örs -> [E] Kapı/Kepenk Aç-Kapa | [Shift+E] Sürgü Kilitle / İskele %100 İadeyle Sök",
-                stepByStepGuide: "Demir kenet, menteşe, çivi ve kilitler Örste (>= 720 °C) Dövme Demir'den dövülür (1 Demir -> 12 Çivi / 2 Menteşe / 4 Kenet; 2 Demir -> Ağır Kilit; 3 Demir -> Anıtsal Demir Gergi Çubuğu ID=134). Kapalı kapı kapsülü ve yaratıkları bloke eder, [E] ile açılınca geçit açılır, [Shift+E] iç sürgü kilitliyken dışarıdan açılamaz. Pencere boşluğu oyuncu kapsülünü tutarken açıkken ok ve görüş hattını geçirir."),
+                categoryBadge: "[I] / Bıçkı Yapı Kitleri",
+                title: "Örgü Duvar, Dal Kapı, Pencere Kepengi, Saz Çatı, Yaprak Döşek, Bıçkı & Harç Teknesi",
+                ingredientsOrSource: "2× Örgü Duvar (4 Dal + 2 Lif) | Örgü Dal Kapı (1 Odun + 3 Dal + 2 Lif) | Pencere Kepengi (2 Yaprak + 2 Dal + 1 Lif) | 2× Saz Çatı (4 Yaprak + 1 Dal + 2 Lif) | Yaprak Döşek (6 Yaprak + 2 Dal + 2 Lif) | Bıçkı Sehpası (2 Odun + 2 Dal + 2 Lif) | Harç Teknesi (2 Odun + 1 Kil + 2 Lif).",
+                toolOrKeybind: "[I] Çanta / Bıçkı Sehpası ([E] / [Shift+E]) -> [E] Kapı/Kepenk Aç-Kapa | Şantiye Sökümü: [K] Sök",
+                stepByStepGuide: "Kapılar, pencereler, düz/L/sarmal merdivenler, halat & makara, sandık, masa, su fıçısı, yağ kandili ve mekanik hızar Bıçkı Sehpasında [E] / [Shift+E] ile üretilir (çivi veya meşe kavela ile sabitlenir). Kurulu iskele, rampa ve vinç düzenekleri [K] tuşuyla %100 iade edilerek sökülür."),
 
             new(
-                id: "craft_9schools_tools_and_supports_93_115",
+                id: "craft_bent_nail_straightening",
                 tab: SurvivalRecipeBookTab.ClothAndKnappingRecipes,
-                categoryBadge: "Eşyalar 93..115 & Kalıplar",
-                title: "Kürek, Tokmak, Şakul, Kazık/Kavela, Geçici Destekler, Kemer/Toprak Kalıbı, Betonarme & Çelik Seti",
-                ingredientsOrSource: "Kürek (2 Çakmaktaşı + 1 Odun + 1 Lif) | Tokmak (1 Kütük + 2 Dal + 1 Lif) | Şakul (1 Taş + 1 Dal + 2 Lif) | Kazık (1 Kütük + 1 Çakmaktaşı) | Kavela (2 Dal + 1 Çakmaktaşı) | Geçici 45° Payanda (2 Kalas + 2 Kazık + 1 Lif) | Kemer Kalıbı (3 Kalas + 2 Donanım + 1 Kazık) | Kayar Kalıp (2 OSB + 2 Kiriş + 2 Donanım) | Teleskopik Dikme (2 Çelik + 2 OSB + 1 Donanım).",
-                toolOrKeybind: "[I] Çanta / 6 Yeni İstasyon | [Sol Tık Basılı Tut] Sürükleyerek Sıra Ör | [Shift+E] %100 Geçici Destek İadesi",
-                stepByStepGuide: "23 yeni uzman inşaat eşyası (ID 93..115): Kürek temel hendeği kazar; Toprak Tokmağı Rammed Earth kalıbını sıkıştırır; Şakul diklik/kot gösterir; Geçici 45° Payanda, Ahşap Kemer Kalıbı, Kayar Toprak Kalıbı, Teleskopik Dikme ve Geçici Çelik Halat inşaat anındaki anlık dengeyi sağlar ve kilit/kür tamamlandığında [Shift+E] ile %100 malzeme iadesiyle sökülür (erken sökülürse gerçekçi çöküş tetiklenir!).")
+                categoryBadge: "[I] Çivi Geri Dönüşümü",
+                title: "Eğilmiş Demir Çivi Düzeltme (2× Eğik Çivi + 1× Çekiç -> 2× Dövme Demir Çivi)",
+                ingredientsOrSource: "2x Eğilmiş Demir Çivi (BentIronNail) + 1x Taş Çekiç veya Demir Çekiç (Çekiç harcanmaz!).",
+                toolOrKeybind: "[I] Çanta Bezi Ortasına 2 Eğik Çivi + 1 Çekiç Koy -> [R / İple Bağla]",
+                stepByStepGuide: "Yapı sökümünden çıkan Eğilmiş Demir Çiviler atılmaz! [I] çanta ortasına en az 2 adet Eğik Demir Çivi ve 1 adet Taş/Demir Çekiç koyup bağladığınızda 2× sağlam Dövme Demir Çivi elde edersiniz; çekiciniz kesinlikle tüketilmez ve çanta ortasında kalır.")
         };
 
         // =====================================================================
@@ -515,47 +506,47 @@ namespace Stratocraft.Inventory.Systems
             new(
                 id: "mind_building_stations_kilns",
                 tab: SurvivalRecipeBookTab.MindBuildingStructures,
-                categoryBadge: "[T] İnşaat İstasyonları",
-                title: "4 İnşaat Tezgâhı & Fırını: Bıçkı Sehpası, Kireç/Tuğla Fırını, Harç Teknesi, Taşçı Tezgâhı & Cam Ocağı",
-                ingredientsOrSource: "Bıçkı Sehpası (2 Kütük + 4 Dal + 2 Lif) | Kireç/Tuğla Fırını (12 Taş + 8 Kil + 2 Kum) | Harç Teknesi (4 Kalas + 2 Lif/Çivi) | Taşçı Tezgâhı (2 Kütük + 2 Düz Kaya) | Cam Ocağı (10 Pişmiş Tuğla + 1 Pota + 1 Körük).",
-                toolOrKeybind: "Malzemeyi Yere [Sağ Tık] Diz -> [T] Zihin İnşası -> İstasyon Mühürle | İşlem: [V] Profil Seç -> 2 Vuruş / Fırın Pişirme",
-                stepByStepGuide: "Tüm işlenmiş Ekol 1..4 malzemeleri bu gerçek istasyonlarda üretilir: Bıçkı Sehpasında kalas/kiriş/mertek/zona biçilir; Kireç & Tuğla Fırınında Kireçtaşı (900 °C, 35 sn -> Sönmemiş Kireç) ve Tuğla/Kiremit (950 °C, 30 sn) pişirilir; Harç Teknesinde Sönmüş Kireç (6 sn) + Kireç/Horasan Harcı karılır; Taşçı Tezgâhında Kesme Taş/Mermer/Kemer Taşı yontulur; Cam Ocağında (1150 °C, 25 sn) Mimari/Vitray Cam dökülür."),
+                categoryBadge: "[T] Aktif İstasyonlar",
+                title: "Aktif Üretim İstasyonları: Kamp Ateşi, Kömür Ocağı, Bloomery, Bıçkı Sehpası, Harç Teknesi & Yel Değirmeni",
+                ingredientsOrSource: "Bıçkı Sehpası ([I] 2 Odun + 2 Dal + 2 Lif) | Harç Teknesi ([I] 2 Odun + 1 Kil + 2 Lif) | Kömür Ocağı (4 Odun + 4 Toprak) | Bloomery (8 Taş + 6 Kil) | Yel Değirmeni (4 Taş + 4 Odun/Dal + 4 Yelken).",
+                toolOrKeybind: "Malzemeyi Yere [Sağ Tık] Diz -> [T] Zihin İnşası -> İstasyon Mühürle | İşlem: [E] / [Shift+E] / [V]",
+                stepByStepGuide: "Aktif Survival üretim zinciri: Bıçkı Sehpasında kalas, kapı, pencere, merdiven, sandık, makara ve mekanik hızar üretilir; Harç Teknesinde [E] ile Kil Sıva Harcı ve [Shift+E] ile Kireç Badana karılır; Odun Kömürü Ocağı ve 1250 °C Bloomery Fırını metalurjiyi sürdürür; Yel Değirmeni Tahıl -> Un, Cevher -> Cevher Tozu ve Taş/Mermer -> Akı Tozu öğütür."),
 
             new(
                 id: "mind_site_logistics_scaffold_crane",
                 tab: SurvivalRecipeBookTab.MindBuildingStructures,
                 categoryBadge: "[T] Şantiye Lojistiği",
-                title: "Kireç İpi, Şantiye Yığını (8m / 14m), Yürünebilir İskele, Makaralı Vinç ve Kağnı",
-                ingredientsOrSource: "Şantiye Yığını (r <= 8.0 m otomatik besleme; Döner Vinç/Palanga aktifken r <= 14.0 m) | İskele (2×2×2 m modül) | Kağnı (72 yuva / 8 ağır kütük veya kesme taş).",
-                toolOrKeybind: "Kireç İpi [Sol Tık] Çak / [E] Topla | İskele [Shift+E] %100 İadeyle Sök | Vinç [E] Yakala, [W/S/A/D] Kaldır-Döndür | El Arabası [Shift+E] Yığına Boşalt",
-                stepByStepGuide: "1) Kireç İpi temel hendek ve duvar hattını 90° gönye ve su terazisiyle hizalar. 2) El Arabası (36 yuva) veya Kağnı (72 yuva / 8 kütük) ile taşınan malzeme Şantiye Yığınına [Shift+E] ile boşaltılır; 8.0 m (Vinçle 14.0 m) yarıçapta duvar örerken malzemeler yığından otomatik çekilir. 3) Ahşap İskele (ModularScaffolding) üstünde yürünür kalas platform, entegre iç merdiven ve 0.95 m güvenlik korkuluğu içerir; iş bitince [Shift+E] ile %100 iadeyle toplanır."),
+                title: "Ahşap El Merdiveni, Şantiye Yığını (8m / 14m), Yürünebilir İskele, Gin Pole Vinç & El Arabası",
+                ingredientsOrSource: "El Merdiveni ([I] 3 Dal + 2 Lif) | İskele (4 Dal/Odun veya [I] 4 Dal + 2 Kalas + 2 Lif -> 2×) | Gin Pole / Makaralı Vinç (2 Direk + 2 Lif veya [I] 3 Dal + 1 Makara + 2 Çivi) | Şantiye Yığını (r <= 8m / Vinçle 14m).",
+                toolOrKeybind: "El Arabası [E] Sür | İskele / Rampa / Vinç Sökümü: [K] Sök (%100 İade) | Vinç [E] Yakala & Kaldır",
+                stepByStepGuide: "1) El Merdiveni (3.4m) ve üst üste istiflenebilir Ahşap İskele (2×2×2m, iç merdivenli ve korkuluklu) çatı katlarına güvenli erişim sağlar. 2) El Arabası (36 yuva) ve Kütük El Arabası ağır kütükleri taşır. 3) Gin Pole / Makaralı Vinç ağır tomrukları 10.5m–14.0m yüksekliğe kaldırır. 4) Tüm kurulu şantiye düzenekleri yanlışlıkla sökülmemesi için [K] Sök tuşuyla %100 iadeyle toplanır."),
 
             new(
                 id: "mind_interior_fireplace_workshops",
                 tab: SurvivalRecipeBookTab.MindBuildingStructures,
                 categoryBadge: "İç Mekân & Atölye (1.20 m)",
                 title: "Merdiven Boşluğu (>= 1.95 m), Şömine/Baca Çekişi ve Bina İçi Atölye Yangın Kuralları (1.20 m)",
-                ingredientsOrSource: "StairwellTrimmerOpening (>= 1.95 m kafa boşluğu) | Taş/Tuğla Şömine + Baca Şaftı + Çatı Şapkası (>= 0.60 m) | Yatak (>= 2.0 m tavan).",
+                ingredientsOrSource: "Merdiven Boşluğu (>= 1.95 m kafa boşluğu) | Taş Şömine (8 Taş + 4 Kil) | Yatak / Döşek (>= 2.0 m tavan).",
                 toolOrKeybind: "Kapı/Kepenk: [E] Aç/Kapa, [Shift+E] Sürgü Kilitle | Yatak: [E] SpawnPoint | Fırın/Ateş: [Shift+E] Söndür",
-                stepByStepGuide: "1) Çok Katlı Merdiven: Üst döşemede StairwellTrimmerOpening açıldığında Header/Trimmer kirişleri yükü taşır ve >= 1.95 m net kafa açıklığı sağlanır. 2) Şömine & Baca: Bacalı şömine kapalı odayı +18..+26 °C ısıtır ve CO üretmez; bacasız açık ateş kapalı odada duman ve 3.0x O2 tüketimi yaratır. 3) Atölye Bina İçi Kuralları: Kömür Ocağı kapalı odada kesinlikle yasaktır (açık/sundurma gerekir). Bloomery (1250 °C), Kireç/Tuğla Fırını ve Cam Ocağı bina içinde yalnızca taş/kaya zeminde, üstte baca/menfez varken ve yanıcı ahşap duvardan >= 1.20 m uzakta kurulabilir (arada taş yangın duvarı veya yanmaz yaka varsa 0 m!)."),
+                stepByStepGuide: "1) Çok Katlı Merdiven: Üst döşemede merdiven açıklığı bırakıldığında >= 1.95 m net kafa açıklığı sağlanır. 2) Şömine & Baca: Bacalı şömine kapalı odayı +18..+26 °C ısıtır ve CO üretmez; bacasız açık ateş kapalı odada duman ve 3.0x O2 tüketimi yaratır. 3) Atölye Bina İçi Kuralları: Kömür Ocağı kapalı odada kesinlikle yasaktır (açık/sundurma gerekir). Bloomery (1250 °C) bina içinde yalnızca taş/kaya zeminde, üstte baca/menfez varken ve yanıcı ahşap duvardan >= 1.20 m uzakta kurulabilir."),
 
             new(
                 id: "mind_6tabs_9schools_and_load_redistribution",
                 tab: SurvivalRecipeBookTab.MindBuildingStructures,
-                categoryBadge: "[T] 7 Sekme & Yük Paylaşımı",
-                title: "7 Sekmeli Da Vinci [T] Defteri, 9 Yapı Ekolü, Yük Paylaşımı & Ek Destekle Tadilat",
-                ingredientsOrSource: "[1] İstasyonlar | [2] Geçici Destek | [3] Kütük & Ahşap | [4] Toprak & Kerpiç | [5] Taş & Anıtsal | [6] Betonarme & Çelik | [7] Şantiye & Ev-İçi.",
-                toolOrKeybind: "[T] 7-Sekmeli Defter | [V] Varyant | [R] Döndür | [Sol Tık] Plan/İnşa | [Sağ Tık] Dizilim Doğrula | [Shift+E] Sök",
-                stepByStepGuide: "1) Yük Yeniden Dağılımı (Redundant Load Path): Bir sütun kırıldığında bina körlemesine çökmez; yük komşu sağlam sütunlara ve ek desteklere (Reshoring) aktarılır. eta_max < 1.0 kalırsa bina ayakta kalır; sınır aşılırsa yalnızca aşırı yüklü yerel kanat 1.5 sn çatırdama uyarısıyla çöker! 2) Ek Destekle Sütun Değiştirme: Değiştirmek istediğin sütunun yanına önce geçici/ek dikme atıp ardından eski sütunu kırarak sıfır kayıpla tadilat yapabilirsin."),
+                categoryBadge: "[T] İnşa & Yük Paylaşımı",
+                title: "[T] Zihin İnşası Sekmeleri, Yapısal Yük Paylaşımı & Ek Destekle Tadilat",
+                ingredientsOrSource: "[1] Ev Planı [N] | [2] İlkel & Şantiye | [3] Kapı, Mobilya & Ocaklar | [4] Tarifler & Rehber [B].",
+                toolOrKeybind: "[T] İnşa Menüsü | [V] Varyant | [R] Döndür | [Sol Tık] Plan/İnşa | [Sağ Tık] Kılavuz/Birim | [K] Sök",
+                stepByStepGuide: "1) Yük Yeniden Dağılımı (Redundant Load Path): Bir sütun kırıldığında bina körlemesine çökmez; yük komşu sağlam sütunlara aktarılır. eta_max < 1.0 kalırsa bina ayakta kalır; sınır aşılırsa yalnızca aşırı yüklü yerel kanat 1.5 sn çatırdama uyarısıyla çöker! 2) Şantiye Düzeneklerini Sökme: Kurulu İskele, Rampa veya Vinç düzeneklerini [K] Sök tuşuyla toplayabilirsiniz."),
 
             new(
                 id: "mind_log_arch_cart_and_site_tools",
                 tab: SurvivalRecipeBookTab.MindBuildingStructures,
-                categoryBadge: "[T] -> [7] Şantiye & Ev-İçi",
-                title: "[T]->[7] Kütük El Arabası (Log Arch), İskele, Parbuckle Rampa, Gin Pole Vinç, Bıçkı Sehpası & Taş Şömine",
-                ingredientsOrSource: "Kütük El Arabası = 2x Ahşap Tekerlek ([I] Bezte 3 Odun/Dal + 2 Lif) + 2x Dal/Odun + 1x Lif | İskele = 4x Dal/Odun | Rampa = 2x Dal/Odun + 1x Lif | Vinç = 2x Dal/Odun + 2x Lif | Bıçkı Sehpası = 2x Dal/Odun | Taş Şömine = 4x Taş + 1x Kil | Yatak = 2x Dal/Odun + 2x Yaprak/Lif | Menteşeli Kapı / Sandık = 3x Odun + 1x Lif | Kepenk = 2x Odun + 1x Lif.",
-                toolOrKeybind: "[T]->[7] Karta [Sol Tık] -> Yere Materyal Yuva Kılavuzu Koy -> Parçaları Yuvalara Diz -> [T] Karta [Sağ Tık] / 'Doğrula & El İle Yap' | Kaldır: [T]->Kaldır veya [Shift+E]",
-                stepByStepGuide: "1) Önce [I] çantada 3x Odun/Dal + 2x Bitki Lifi birleştirip 2 adet Ahşap Tekerlek üret. 2) [T] -> [7] Şantiye & Ev-İçi sekmesinden Kütük El Arabasına [Sol Tık] yap ve yere materyal yuvalarını gösteren dış çizgi kılavuzu koy (bu kılavuz [E] ile sihirli inşa edilmez, sadece nereye ne koyacağını gösterir!). 3) Sol/Sağ tekerlek halkalarının içine Ahşap Tekerlekleri, ortaya Dingil Dalı, öne Çekme Kolu Dalı ve merkeze Bitki Lifi diz (plana bakınca canlı ✅/❌ kontrol listesi görünür). 4) Tüm yuvalar ✅ olunca plana bakıp [T] -> [Sağ Tık] veya '🛠️ Dizilimi Doğrula & El İle Yap' de; karakter 1.6 sn elleriyle monte edip gerçek arabayı kurar! 5) Gerçek ağacı baltayla devir -> arabayı [E] ile tutup kütüğe yanaş -> [E] ile bağla -> 1.5-2.0m çukura [V] Dikey modda [Sol Tık] ile dik ve toprakla sıkıştır!")
+                categoryBadge: "[T] -> [2] İlkel & Şantiye",
+                title: "[T]->[2] Kütük El Arabası (Log Arch), İskele, Parbuckle Rampa, Gin Pole Vinç, Bıçkı Sehpası & Taş Şömine",
+                ingredientsOrSource: "Kütük El Arabası = 2x Ahşap Tekerlek ([I] Bezte 3 Odun/Dal + 2 Lif) + 2x Dal/Odun + 1x Lif | İskele = 4x Dal/Odun | Rampa = 2x Dal/Odun + 1x Lif | Vinç = 2x Dal/Odun + 2x Lif | Bıçkı Sehpası = 2x Dal/Odun | Taş Şömine = 4x Taş + 1x Kil | Yatak = 2x Dal/Odun + 2x Yaprak/Lif.",
+                toolOrKeybind: "[T]->[2] Karta [Sol Tık] -> Kılavuz Koy -> Parçaları Yuvalara Diz -> 'Kümeyi Doğrula' | Sök: [K] Sök",
+                stepByStepGuide: "1) Önce [I] çantada 3x Odun/Dal + 2x Bitki Lifi birleştirip 2 adet Ahşap Tekerlek üret. 2) [T] -> [2] İlkel & Şantiye sekmesinden Kütük El Arabasına [Sol Tık] yap ve yere materyal yuvalarını gösteren dış çizgi kılavuzu koy. 3) Sol/Sağ tekerlek halkalarının içine Ahşap Tekerlekleri, ortaya Dingil Dalı, öne Çekme Kolu Dalı ve merkeze Bitki Lifi diz. 4) Tüm yuvalar tamam olunca [T] içinden 'Kümeyi Doğrula' butonuna bas. 5) Kurulu iskele/rampa/vinç düzeneklerini iş bitince [K] Sök ile geri alın!")
         };
 
         // =====================================================================

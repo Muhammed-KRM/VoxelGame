@@ -350,8 +350,9 @@ namespace Stratocraft.Character
 
             ref WindmillInstanceState state = ref _states[idx];
 
-            // 1) Yirtilmis yelken varsa (SailIntegrity01 < 0.99f) kumas / lif / yelken kanadi ile onarim
-            bool isSailRepairItem = activeSlot.Kind == InventoryItemKind.PlantFiber
+            // 1) Yirtilmis yelken varsa (SailIntegrity01 < 0.99f) yelken kanadi / kumas / lif ile onarim
+            bool isSailRepairItem = activeSlot.Kind == InventoryItemKind.WindmillSailPanel
+                || activeSlot.Kind == InventoryItemKind.PlantFiber
                 || (activeSlot.Kind == InventoryItemKind.VoxelBlock &&
                     (activeSlot.SubId == MaterialIdCatalog.TacticalCloth || activeSlot.SubId == MaterialIdCatalog.LeatherPadding));
             if (state.SailIntegrity01 < 0.98f && isSailRepairItem)
@@ -590,8 +591,10 @@ namespace Stratocraft.Character
             }
 
             if (slot.Kind == InventoryItemKind.RoughStoneChunk ||
+                slot.Kind == InventoryItemKind.LimestoneChunk ||
                 (slot.Kind == InventoryItemKind.VoxelBlock &&
                  (slot.SubId == MaterialIdCatalog.Marble ||
+                  slot.SubId == MaterialIdCatalog.Limestone ||
                   slot.SubId == MaterialIdCatalog.Stone ||
                   slot.SubId == MaterialIdCatalog.Cobblestone)))
             {
@@ -601,9 +604,10 @@ namespace Stratocraft.Character
                 return true;
             }
 
-            if (slot.Kind == InventoryItemKind.LeafPile ||
+            if (slot.Kind == InventoryItemKind.WildGrainBundle ||
+                slot.Kind == InventoryItemKind.LeafPile ||
                 slot.Kind == InventoryItemKind.PlantFiber ||
-                slot.Kind == InventoryItemKind.FoodWildBerries ||
+                (slot.Kind == InventoryItemKind.FoodWildBerries && slot.SubId != MaterialIdCatalog.Marble) ||
                 (slot.Kind == InventoryItemKind.VoxelBlock && slot.SubId == MaterialIdCatalog.ThatchTile))
             {
                 recipe = WindmillGrindRecipeKind.WildGrainToFlour;
@@ -660,11 +664,11 @@ namespace Stratocraft.Character
             {
                 PhysicalItemShapeDna fluxDna = PhysicalItemShapeDna.CreateNatural(0x464C5558u);
                 bool addedFlux = holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(
-                    InventoryItemKind.CrushedOrePowder, MaterialIdCatalog.Marble, outputCount, miningCtrl, fluxDna);
+                    InventoryItemKind.CrushedFluxPowder, MaterialIdCatalog.Marble, outputCount, miningCtrl, fluxDna);
                 if (!addedFlux)
                 {
                     miningCtrl.SpawnPhysicalWorldItem(
-                        dropPos, InventoryItemKind.CrushedOrePowder, MaterialIdCatalog.Marble, outputCount, fluxDna, vis.SharedVoxelMat);
+                        dropPos, InventoryItemKind.CrushedFluxPowder, MaterialIdCatalog.Marble, outputCount, fluxDna, vis.SharedVoxelMat);
                 }
 
                 holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl, combatBridge);
@@ -674,11 +678,11 @@ namespace Stratocraft.Character
 
             PhysicalItemShapeDna flourDna = PhysicalItemShapeDna.CreateNatural(0x464C4F55u).WithStage((byte)PhysicalItemArchetype.MilledFlour);
             bool addedFlour = holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(
-                InventoryItemKind.FoodWildBerries, MaterialIdCatalog.Marble, outputCount, miningCtrl, flourDna);
+                InventoryItemKind.MilledFlour, 0, outputCount, miningCtrl, flourDna);
             if (!addedFlour)
             {
                 miningCtrl.SpawnPhysicalWorldItem(
-                    dropPos, InventoryItemKind.FoodWildBerries, MaterialIdCatalog.Marble, outputCount, flourDna, vis.SharedVoxelMat);
+                    dropPos, InventoryItemKind.MilledFlour, 0, outputCount, flourDna, vis.SharedVoxelMat);
             }
 
             holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl, combatBridge);

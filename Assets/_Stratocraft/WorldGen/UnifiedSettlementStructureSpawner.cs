@@ -333,7 +333,7 @@ namespace Stratocraft.WorldGen.Generators
         public const float FloorBaySeamGapM = CanonicalCarpentrySpec.FloorBaySeamGapM;
         public const float RidgeCapWidthM = CanonicalCarpentrySpec.RidgeCapWidthM;
         public const float MaxStructuralJoistSpacingM = 1.85f;
-        public const float StoryHeightMeters = 2.85f;
+        public const float StoryHeightMeters = 3.10f;
         public const float PostEmbedDepthMeters = 0.85f;
 
         /// <summary>
@@ -1049,7 +1049,7 @@ namespace Stratocraft.WorldGen.Generators
             }
             else
             {
-                const float doorBayHalfX = 0.72f; // 1.44m aks -> 1.16-1.22m net kapi/pencere açıkligi, ortada direk SIFIR!
+                const float doorBayHalfX = 0.80f; // 1.60m aks -> >= 1.24m net kapi/pencere acikligi (3+ katta bile), ortada direk SIFIR!
                 float midLeftX = 0.5f * (-halfX - doorBayHalfX);
                 float midRightX = 0.5f * (+halfX + doorBayHalfX);
                 postXs[0] = -halfX;
@@ -1375,14 +1375,14 @@ namespace Stratocraft.WorldGen.Generators
                     for (float wy = minY; wy <= maxY + 0.001f; wy += wallCoursePitch)
                     {
                         float localY = wy - storyBaseY;
-                        bool isDoorOpen = (story == 0 && localY < 2.25f);
-                        bool isInteriorDoorOpen = (localY < 2.24f);
+                        bool isDoorOpen = (story == 0 && localY < 2.65f);
+                        bool isInteriorDoorOpen = (localY < 2.65f);
                         bool isWindowBand = (localY >= 1.15f && localY <= 1.88f);
 
                         // A) On cephe (-halfZ): zemin katta merkez kapi [posts[2]..posts[3]], ust katta merkez pencere
                         if (isDoorOpen)
                         {
-                            const float doorHalfW = 0.60f;
+                            const float doorHalfW = 0.65f;
                             pieceCount += SpawnWallSegmentX(-halfX, -doorHalfW, wy, -halfZ, frontPosts[0], frontPosts[2], -halfX, postXs[2], prevFrontL >= 0 ? prevFrontL : prevFrontFull, wallLogDiam, out prevFrontL);
                             pieceCount += SpawnWallSegmentX(+doorHalfW, +halfX, wy, -halfZ, frontPosts[5], frontPosts[3], +halfX, postXs[3], prevFrontR >= 0 ? prevFrontR : prevFrontFull, wallLogDiam, out prevFrontR);
                             prevFrontFull = -1;
@@ -1447,10 +1447,10 @@ namespace Stratocraft.WorldGen.Generators
                         {
                             if (isInteriorDoorOpen)
                             {
-                                // Kapi 1: X in [-2.00..-0.84], Kapi 2: X in [+1.20..+2.36]
-                                pieceCount += SpawnWallSegmentX(-halfX, -2.00f, wy, partZ, curFloorJoists[0], prevSideLF >= 0 ? prevSideLF : (prevSideLFull >= 0 ? prevSideLFull : curFloorJoists[0]), floorJoistXs[0], -halfX, prevPartL >= 0 ? prevPartL : prevPartFull, intLogDiam, out prevPartL);
-                                pieceCount += SpawnWallSegmentX(-0.84f, +1.20f, wy, partZ, curFloorJoists[2], backPosts[3], 0f, partRoomRightX, prevPartC >= 0 ? prevPartC : prevPartFull, intLogDiam, out prevPartC);
-                                pieceCount += SpawnWallSegmentX(+2.36f, +halfX, wy, partZ, curFloorJoists[4], prevSideRF >= 0 ? prevSideRF : (prevSideRFull >= 0 ? prevSideRFull : curFloorJoists[4]), floorJoistXs[4], +halfX, prevPartR >= 0 ? prevPartR : prevPartFull, intLogDiam, out prevPartR);
+                                // Kapi 1: X in [-2.06..-0.80] (1.26m), Kapi 2: X in [+1.14..+2.40] (1.26m)
+                                pieceCount += SpawnWallSegmentX(-halfX, -2.06f, wy, partZ, curFloorJoists[0], prevSideLF >= 0 ? prevSideLF : (prevSideLFull >= 0 ? prevSideLFull : curFloorJoists[0]), floorJoistXs[0], -halfX, prevPartL >= 0 ? prevPartL : prevPartFull, intLogDiam, out prevPartL);
+                                pieceCount += SpawnWallSegmentX(-0.80f, +1.14f, wy, partZ, curFloorJoists[2], backPosts[3], 0f, partRoomRightX, prevPartC >= 0 ? prevPartC : prevPartFull, intLogDiam, out prevPartC);
+                                pieceCount += SpawnWallSegmentX(+2.40f, +halfX, wy, partZ, curFloorJoists[4], prevSideRF >= 0 ? prevSideRF : (prevSideRFull >= 0 ? prevSideRFull : curFloorJoists[4]), floorJoistXs[4], +halfX, prevPartR >= 0 ? prevPartR : prevPartFull, intLogDiam, out prevPartR);
                                 prevPartFull = -1;
                             }
                             else
@@ -1468,11 +1468,11 @@ namespace Stratocraft.WorldGen.Generators
                         }
                         else if (story == 1)
                         {
-                            // 2. kat ic bolme duvari (X = -0.72f, ortada 1.16m ic kapi)
+                            // 2. kat ic bolme duvari (X = -0.72f, ortada 1.26m ic kapi)
                             if (isInteriorDoorOpen)
                             {
-                                pieceCount += SpawnWallSegmentZ(-halfZ, -0.58f, upperPartX, wy, frontPosts[2], curFloorJoists[1], -halfZ, -0.58f, prevUpperF >= 0 ? prevUpperF : prevUpperFull, intLogDiam, out prevUpperF);
-                                pieceCount += SpawnWallSegmentZ(+0.58f, +halfZ, upperPartX, wy, backPosts[2], curFloorJoists[1], +halfZ, +0.58f, prevUpperB >= 0 ? prevUpperB : prevUpperFull, intLogDiam, out prevUpperB);
+                                pieceCount += SpawnWallSegmentZ(-halfZ, -0.63f, upperPartX, wy, frontPosts[2], curFloorJoists[1], -halfZ, -0.63f, prevUpperF >= 0 ? prevUpperF : prevUpperFull, intLogDiam, out prevUpperF);
+                                pieceCount += SpawnWallSegmentZ(+0.63f, +halfZ, upperPartX, wy, backPosts[2], curFloorJoists[1], +halfZ, +0.63f, prevUpperB >= 0 ? prevUpperB : prevUpperFull, intLogDiam, out prevUpperB);
                                 prevUpperFull = -1;
                             }
                             else
@@ -1889,10 +1889,10 @@ namespace Stratocraft.WorldGen.Generators
                     ToWorld(0f, floorTopY, -halfZ), site.YawDegrees, rec.FrontPost2Idx));
                 sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
                     siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
-                    ToWorld(-1.42f, floorTopY, partZ), site.YawDegrees, floorRef));
+                    ToWorld(-1.43f, floorTopY, partZ), site.YawDegrees, floorRef));
                 sink.SpawnInteriorFixture(new SettlementFixtureSpawnSpec(
                     siteKey, islandId, TimberInteriorCraftKind.HingedWoodDoor,
-                    ToWorld(+1.78f, floorTopY, partZ), site.YawDegrees, floorRef));
+                    ToWorld(+1.77f, floorTopY, partZ), site.YawDegrees, floorRef));
 
                 // Kursun camli pencereler (her aciklik merkezinde)
                 for (int st = 0; st < stories; st++)

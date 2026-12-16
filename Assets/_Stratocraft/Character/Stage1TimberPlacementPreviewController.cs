@@ -42,7 +42,8 @@ namespace Stratocraft.Character
         RootCellarTrapdoor = 23,
         OilTallowLamp = 24,
         StairRailingSegment = 25,
-        MechanicalSawmill = 26
+        MechanicalSawmill = 26,
+        SimpleWoodenLadder = 27
     }
 
     /// <summary>
@@ -1065,8 +1066,8 @@ namespace Stratocraft.Character
             QueryPlayerFastenerAndToolAvailability(
                 holsterCtrl, out var availFasteners, out var availTools, out var preferredFastener);
 
-            // [Q]: Kalas tutus pivotunu degistir (Orta -> On Uc %14 -> Arka Uc %14 -> Ceyrekler) — esyayi yere atmaz!
-            if (Input.GetKeyDown(KeyCode.Q))
+            // [Shift+Q]: Kalas tutus pivotunu degistir; yalin [Q] ve [X] omuzdaki uzun kalaslari yere birakmak icin serbesttir!
+            if (shiftHeld && Input.GetKeyDown(KeyCode.Q))
             {
                 ConsumedKeyQThisFrame = true;
                 _plankGripPresetIndex = (_plankGripPresetIndex + 1) % s_GripPresetFractions.Length;
@@ -1078,7 +1079,7 @@ namespace Stratocraft.Character
                 else
                 {
                     miningCtrl.LastFeedbackText =
-                        $"🤏 Kalas Tutuş Noktası: {s_GripPresetLabels[_plankGripPresetIndex]} ([Q] Değiştir | Basılı Sol Tık + Tekerlek: Uca Kaydır)";
+                        $"🤏 Kalas Tutuş Noktası: {s_GripPresetLabels[_plankGripPresetIndex]} ([Shift+Q] Tutuş | [Q/X] Bırak | Basılı Sol Tık + Tekerlek: Uca Kaydır)";
                 }
             }
 
@@ -1342,7 +1343,7 @@ namespace Stratocraft.Character
                                     ? "🎯 PLAN ÇATI TAHTASI (0.24m) | "
                                     : "🎯 PLAN DÖŞEME KALASI (0.24m) | "))
                             : string.Empty;
-                        _cachedPlankHudHint = $"{dagPrefix}{hudHint} | [Q] Tutuş: {s_GripPresetLabels[_plankGripPresetIndex]}";
+                        _cachedPlankHudHint = $"{dagPrefix}{hudHint} | [Shift+Q] Tutuş: {s_GripPresetLabels[_plankGripPresetIndex]} | [Q/X] Bırak";
                     }
                     hudHint = _cachedPlankHudHint;
                 }
@@ -1501,10 +1502,28 @@ namespace Stratocraft.Character
                         holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, reqPinCount, miningCtrl, ignoreSubId: true);
                     else if (usedF == FastenerKind.WetMortar)
                     {
-                        if (holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.CobMudBall, 0, ignoreSubId: true) >= reqPinCount)
-                            holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.CobMudBall, 0, reqPinCount, miningCtrl, ignoreSubId: true);
-                        else
-                            holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SlakedLimePaste, 0, reqPinCount, miningCtrl, ignoreSubId: true);
+                        int remMortar = reqPinCount;
+                        int cobAvail = holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.CobMudBall, 0, ignoreSubId: true);
+                        if (cobAvail > 0)
+                        {
+                            int takeCob = Math.Min(remMortar, cobAvail);
+                            if (holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.CobMudBall, 0, takeCob, miningCtrl, ignoreSubId: true))
+                                remMortar -= takeCob;
+                        }
+                        if (remMortar > 0)
+                        {
+                            int bucketAvail = holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.MortarBucket, 0, ignoreSubId: true);
+                            if (bucketAvail > 0)
+                            {
+                                int takeBucket = Math.Min(remMortar, bucketAvail);
+                                if (holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.MortarBucket, 0, takeBucket, miningCtrl, ignoreSubId: true))
+                                    remMortar -= takeBucket;
+                            }
+                        }
+                        if (remMortar > 0)
+                        {
+                            holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SlakedLimePaste, 0, remMortar, miningCtrl, ignoreSubId: true);
+                        }
                     }
 
                     if (_heldPlankFromShoulder)
@@ -1874,6 +1893,7 @@ namespace Stratocraft.Character
             bool holdingAxe = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ToolAxe;
             bool holdingScaffoldingKit = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.ModularScaffoldingKit;
             bool holdingPulleyCraneKit = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.PulleyCraneKit;
+            bool holdingSimpleLadder = !activeSlot.IsEmpty && activeSlot.Kind == InventoryItemKind.SimpleWoodenLadder;
             bool allowCartLogPreview = activeSlot.IsEmpty || logCartCtrl.IsPullingCart || holsterCtrl.IsCarryingRoundLog;
 
             TimberBuildPreviewKind heldAutoKind = TimberBuildPreviewKind.None;
@@ -1888,12 +1908,14 @@ namespace Stratocraft.Character
                     InventoryItemKind.TimberPlank or InventoryItemKind.StairKit or InventoryItemKind.ThatchBundle => TimberBuildPreviewKind.PlankCarpentry,
                     InventoryItemKind.WattlePanel => TimberBuildPreviewKind.WattleWall,
                     InventoryItemKind.ModularScaffoldingKit => TimberBuildPreviewKind.WoodScaffolding,
+                    InventoryItemKind.SimpleWoodenLadder => TimberBuildPreviewKind.SimpleWoodenLadder,
                     InventoryItemKind.PulleyCraneKit => TimberBuildPreviewKind.GinPoleHoist,
                     InventoryItemKind.DoorKit => TimberBuildPreviewKind.HingedDoor,
                     InventoryItemKind.WindowKit => TimberBuildPreviewKind.WindowShutter,
                     InventoryItemKind.FireplaceChimneyKit => TimberBuildPreviewKind.StoneFireplace,
                     InventoryItemKind.InteriorFurnitureKit => activeSlot.SubId switch
                     {
+                        0 => TimberBuildPreviewKind.WallTorchSconce,
                         1 => TimberBuildPreviewKind.SawhorseBench,
                         2 or 5 => TimberBuildPreviewKind.WoodBed,
                         3 => TimberBuildPreviewKind.StorageChest,
@@ -2057,6 +2079,7 @@ namespace Stratocraft.Character
 
             float bestDist = 7.5f;
             Vector3 targetPos = playerTr.position + fwdFlat * 3.2f;
+            Vector3 targetHitNormal = Vector3.up;
             bool hitTimber = false;
             bool hitTerrainInRange = false;
             int hitTimberIdx = -1;
@@ -2065,13 +2088,15 @@ namespace Stratocraft.Character
             {
                 bestDist = miningCtrl.AimHit.distance;
                 targetPos = miningCtrl.AimHit.point;
+                targetHitNormal = miningCtrl.AimHit.normal;
                 hitTerrainInRange = true;
             }
             if (cam != null && rigidTimberBridge.TryRaycastAnyPiece(
-                    cam.transform.position, cam.transform.forward, bestDist, out int tIdx, out Vector3 tHitPt, out _, out float tDist))
+                    cam.transform.position, cam.transform.forward, bestDist, out int tIdx, out Vector3 tHitPt, out Vector3 tHitNormal, out float tDist))
             {
                 bestDist = tDist;
                 targetPos = tHitPt;
+                targetHitNormal = tHitNormal;
                 hitTimber = true;
                 hitTimberIdx = tIdx;
             }
@@ -2329,24 +2354,91 @@ namespace Stratocraft.Character
 
             // B) [T] -> [7] SANTIYE VE EV-ICI PLANLARI (2./3. kat dosemesini, ust uste iskeleyi ve pencere yuksekligini tanir — Faz M5)
             bool snappedToScaffoldTop = false;
+            float ladderYawDeg = (Mathf.Atan2(fwdFlat.x, fwdFlat.z) * Mathf.Rad2Deg + _previewYawDeg) % 360f;
+            bool ladderSnappedToWall = false;
             if (effectiveKind != TimberBuildPreviewKind.RealLogFromCart)
             {
-                if (effectiveKind == TimberBuildPreviewKind.WoodScaffolding &&
-                    siteRigCtrl.TrySampleSupportingScaffoldTopY(targetPos, out float scafTopY, out Vector3 scafXZ))
+                if (effectiveKind == TimberBuildPreviewKind.SimpleWoodenLadder)
                 {
-                    float aimCheckY = targetPos.y;
-                    if (cam != null)
+                    if ((hitTimber || hitTerrainInRange) && Mathf.Abs(targetHitNormal.y) < 0.55f)
                     {
-                        float alongCam = Vector3.Dot(scafXZ - cam.transform.position, cam.transform.forward);
-                        if (alongCam > 0.35f && alongCam <= 7.5f)
+                        Vector3 wallOutXZ = new Vector3(targetHitNormal.x, 0f, targetHitNormal.z);
+                        if (wallOutXZ.sqrMagnitude > 0.04f)
                         {
-                            aimCheckY = Mathf.Max(aimCheckY, cam.transform.position.y + cam.transform.forward.y * alongCam);
+                            wallOutXZ.Normalize();
+                            ladderYawDeg = (Mathf.Atan2(-wallOutXZ.x, -wallOutXZ.z) * Mathf.Rad2Deg + 360f) % 360f;
+                            targetPos.x += wallOutXZ.x * 0.40f;
+                            targetPos.z += wallOutXZ.z * 0.40f;
+                            ladderSnappedToWall = true;
                         }
                     }
-                    if (aimCheckY >= scafTopY - 0.8f)
+                }
+                else if (effectiveKind == TimberBuildPreviewKind.WoodScaffolding)
+                {
+                    bool foundScaffoldCand = siteRigCtrl.TrySampleSupportingScaffoldTopY(targetPos, out float scafTopY, out Vector3 scafXZ);
+                    if (!foundScaffoldCand && cam != null)
                     {
-                        targetPos = new Vector3(scafXZ.x, scafTopY, scafXZ.z);
-                        snappedToScaffoldTop = true;
+                        Vector3 rOrig = cam.transform.position;
+                        Vector3 rDir = cam.transform.forward;
+                        float bestScore = float.MaxValue;
+                        for (int probeStep = 0; probeStep < 5; probeStep++)
+                        {
+                            float d = 1.5f + probeStep * 1.25f;
+                            Vector3 probe = rOrig + rDir * d;
+                            if (siteRigCtrl.TrySampleSupportingScaffoldTopY(probe, out float candTopY, out Vector3 candXZ))
+                            {
+                                float dx = probe.x - candXZ.x;
+                                float dz = probe.z - candXZ.z;
+                                float score = dx * dx + dz * dz;
+                                if (score < bestScore)
+                                {
+                                    bestScore = score;
+                                    scafTopY = candTopY;
+                                    scafXZ = candXZ;
+                                    foundScaffoldCand = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (foundScaffoldCand)
+                    {
+                        bool shouldStack = false;
+                        if (cam != null)
+                        {
+                            Vector3 rOrig = cam.transform.position;
+                            Vector3 rDir = cam.transform.forward;
+                            Vector3 toColXZ = new Vector3(scafXZ.x - rOrig.x, 0f, scafXZ.z - rOrig.z);
+                            Vector3 dirXZ = new Vector3(rDir.x, 0f, rDir.z);
+                            float dirXZSq = dirXZ.sqrMagnitude;
+                            float tRay = dirXZSq > 1e-5f
+                                ? Mathf.Clamp(Vector3.Dot(toColXZ, dirXZ) / dirXZSq, 0.4f, 7.5f)
+                                : 3.2f;
+                            Vector3 rayAtCol = rOrig + rDir * tRay;
+                            bool insideColumnFootprint =
+                                Mathf.Abs(rayAtCol.x - scafXZ.x) <= 1.25f &&
+                                Mathf.Abs(rayAtCol.z - scafXZ.z) <= 1.25f;
+                            if (insideColumnFootprint &&
+                                rayAtCol.y >= scafTopY - 1.45f &&
+                                rayAtCol.y <= scafTopY + 1.50f)
+                            {
+                                shouldStack = true;
+                            }
+                        }
+
+                        if (!shouldStack &&
+                            Mathf.Abs(targetPos.x - scafXZ.x) <= 1.15f &&
+                            Mathf.Abs(targetPos.z - scafXZ.z) <= 1.15f &&
+                            targetPos.y >= scafTopY - 1.35f)
+                        {
+                            shouldStack = true;
+                        }
+
+                        if (shouldStack)
+                        {
+                            targetPos = new Vector3(scafXZ.x, scafTopY, scafXZ.z);
+                            snappedToScaffoldTop = true;
+                        }
                     }
                 }
 
@@ -2538,6 +2630,15 @@ namespace Stratocraft.Character
                         _ghostGo.transform.rotation = Quaternion.Euler(0f, horizEval.YawDeg, 0f) * Quaternion.Euler(0f, 0f, 90f);
                     }
                 }
+                else if (effectiveKind == TimberBuildPreviewKind.SimpleWoodenLadder)
+                {
+                    _ghostGo.transform.position = targetPos;
+                    _ghostGo.transform.rotation = Quaternion.Euler(0f, ladderYawDeg, 0f);
+                    if (ladderSnappedToWall)
+                    {
+                        SetGhostTintColor(new Color(0.24f, 0.96f, 0.48f, 0.72f));
+                    }
+                }
                 else
                 {
                     _ghostGo.transform.position = targetPos;
@@ -2601,6 +2702,12 @@ namespace Stratocraft.Character
                 hudHint = snappedOpeningIsWindow
                     ? "🪟 PENCERE ÇERÇEVESİNE KİLİTLİ! [Sol Tık] Pencere Kepengini Monte Et | Takınca [E] Aç/Kapa"
                     : "🚪 ALTIN KAPI ÇERÇEVESİNE KİLİTLİ! [Sol Tık] Menteşeli Kapıyı Monte Et (4 Kalas) | Takınca [E] Aç/Kapa";
+            }
+            else if (holdingSimpleLadder && effectiveKind == TimberBuildPreviewKind.SimpleWoodenLadder)
+            {
+                hudHint = ladderSnappedToWall
+                    ? $"🪜 AHŞAP EL MERDİVENİ (3.4m, 12° Duvara Dayalı) | [Sol Tık] Daya & Tırman ([K] Sök)"
+                    : $"🪜 AHŞAP EL MERDİVENİ (3.4m, 12° Eğim) | [R] 15° Döndür ({ladderYawDeg:0}°) | [Sol Tık] Kur ([K] Sök)";
             }
             else if (holdingScaffoldingKit && effectiveKind == TimberBuildPreviewKind.WoodScaffolding)
             {
@@ -2723,6 +2830,27 @@ namespace Stratocraft.Character
                         miningCtrl.LastFeedbackText = placedFxMsg;
                         return true;
                     }
+                }
+
+                if (holdingSimpleLadder && effectiveKind == TimberBuildPreviewKind.SimpleWoodenLadder)
+                {
+                    if (siteRigCtrl.TryPlaceSimpleWoodenLadder(
+                            targetPos,
+                            ladderYawDeg,
+                            holsterCtrl.IsCreativeMode,
+                            holsterCtrl,
+                            sharedVoxelMat,
+                            out string ladderMsg))
+                    {
+                        holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl);
+                        miningCtrl.LastFeedbackText = ladderMsg;
+                        CancelPreview();
+                        return true;
+                    }
+                    miningCtrl.LastFeedbackText = string.IsNullOrEmpty(ladderMsg)
+                        ? "⚠️ Ahşap El Merdiveni yerleştirilemedi!"
+                        : ladderMsg;
+                    return true;
                 }
 
                 // Eldeki hazir Santiye Kiti (ModularScaffoldingKit / PulleyCraneKit) dogrudan kurulur ve hotbar'dan 1 kit tuketir!
@@ -2947,6 +3075,23 @@ namespace Stratocraft.Character
                 return;
             }
 
+            if (kind == TimberBuildPreviewKind.SimpleWoodenLadder)
+            {
+                const float tiltRad = 12f * Mathf.Deg2Rad;
+                Vector3 baseLocal = new Vector3(0f, 0f, -0.35f);
+                Vector3 ladderUp = new Vector3(0f, Mathf.Cos(tiltRad), Mathf.Sin(tiltRad));
+                Vector3 ladderFwd = new Vector3(0f, -Mathf.Sin(tiltRad), Mathf.Cos(tiltRad));
+                Vector3 ladderRight = Vector3.right;
+                EmitOrientedSlab(dst, baseLocal + ladderUp * 1.70f - ladderRight * 0.26f, ladderFwd, ladderRight, ladderUp, 0.065f, 3.40f, 0.070f, MaterialIdCatalog.OakWood);
+                EmitOrientedSlab(dst, baseLocal + ladderUp * 1.70f + ladderRight * 0.26f, ladderFwd, ladderRight, ladderUp, 0.065f, 3.40f, 0.070f, MaterialIdCatalog.OakWood);
+                for (int r = 0; r < 11; r++)
+                {
+                    float h = 0.28f + r * 0.284f;
+                    EmitOrientedSlab(dst, baseLocal + ladderUp * h, ladderFwd, ladderRight, ladderUp, 0.48f, 0.050f, 0.050f, MaterialIdCatalog.WoodPlank);
+                }
+                return;
+            }
+
             // Bitmis arac seklinde DEGIL -> Oyuncunun yere tek tek dizecegi HER BIR MATERYAL YUVASININ kendi sekli (Tekerlek halkasi, dal/odun cubugu, lif dugumu, tas blok)!
             BlueprintSlotSpec[] slots = GetSlotsForKind(kind);
             if (slots.Length == 0 && TryMapPreviewToFixtureKind(kind, out InteriorFixtureKind fxKind))
@@ -3023,6 +3168,7 @@ namespace Stratocraft.Character
             TimberBuildPreviewKind.OilTallowLamp => "Dumansız Yağ Kandili",
             TimberBuildPreviewKind.StairRailingSegment => "Merdiven Korkuluğu",
             TimberBuildPreviewKind.MechanicalSawmill => "Yel Değirmenli Mekanik Hızar",
+            TimberBuildPreviewKind.SimpleWoodenLadder => "Ahşap El Merdiveni (3.4m)",
             _ => "Kütük"
         };
 
