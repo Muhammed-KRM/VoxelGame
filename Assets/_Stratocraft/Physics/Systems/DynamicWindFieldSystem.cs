@@ -195,10 +195,18 @@ namespace Stratocraft.Physics.Systems
 
             AtmosphereCellState cell = atmosphere.SampleBilinearAtWorldXZ(worldPos.X, worldPos.Z);
             atmosphere.WorldToCellCoords(worldPos.X, worldPos.Z, out int cx, out int cz);
-            float pWest = atmosphere.GetCell(cx - 1, cz).StationPressureHpa;
-            float pEast = atmosphere.GetCell(cx + 1, cz).StationPressureHpa;
-            float pSouth = atmosphere.GetCell(cx, cz - 1).StationPressureHpa;
-            float pNorth = atmosphere.GetCell(cx, cz + 1).StationPressureHpa;
+            AtmosphereCellState cW = atmosphere.GetCell(cx - 1, cz);
+            AtmosphereCellState cE = atmosphere.GetCell(cx + 1, cz);
+            AtmosphereCellState cS = atmosphere.GetCell(cx, cz - 1);
+            AtmosphereCellState cN = atmosphere.GetCell(cx, cz + 1);
+            float pWest = WeatherForecastInstrumentsSystem.ComputeSeaLevelReducedPressureHpa(
+                cW.StationPressureHpa, atmosphere.GetCellTerrainHeight(cx - 1, cz), cW.AirTempCelsius);
+            float pEast = WeatherForecastInstrumentsSystem.ComputeSeaLevelReducedPressureHpa(
+                cE.StationPressureHpa, atmosphere.GetCellTerrainHeight(cx + 1, cz), cE.AirTempCelsius);
+            float pSouth = WeatherForecastInstrumentsSystem.ComputeSeaLevelReducedPressureHpa(
+                cS.StationPressureHpa, atmosphere.GetCellTerrainHeight(cx, cz - 1), cS.AirTempCelsius);
+            float pNorth = WeatherForecastInstrumentsSystem.ComputeSeaLevelReducedPressureHpa(
+                cN.StationPressureHpa, atmosphere.GetCellTerrainHeight(cx, cz + 1), cN.AirTempCelsius);
             float dPdx = (pEast - pWest) / (2.0f * RegionalAtmosphereSimulationSystem.CellSizeMeters * 0.001f);
             float dPdz = (pNorth - pSouth) / (2.0f * RegionalAtmosphereSimulationSystem.CellSizeMeters * 0.001f);
             float gradHpaPerKm = MathF.Sqrt((dPdx * dPdx) + (dPdz * dPdz));

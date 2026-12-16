@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Runtime.CompilerServices;
+using Stratocraft.Core.Constants;
 using Stratocraft.Core.Weather;
 using Stratocraft.Physics.Data;
 
@@ -141,7 +142,7 @@ namespace Stratocraft.Physics.Systems
                     float meltedMm = 0.0f;
                     if (cell.SnowSweMm > 0.001f)
                     {
-                        float dayFrac = evapDtSeconds / 86400.0f;
+                        float dayFrac = evapDtSeconds / (float)StratocraftConstants.SecondsPerInGameDay;
                         float ddfMelt = airTempC > 0.0f
                             ? (SnowAccumulationAndMeltSystem.DegreeDayFactorMmPerCPerDay * airTempC * dayFrac)
                             : 0.0f;

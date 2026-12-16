@@ -580,6 +580,12 @@ namespace Stratocraft.Character
         private static readonly int s_globalHorizonOpticsParamsId = Shader.PropertyToID("_GlobalHorizonOpticsParams");
         private static readonly int s_globalPrecipKindId = Shader.PropertyToID("_GlobalPrecipKind");
         private static readonly int s_globalBlizzardFactor01Id = Shader.PropertyToID("_GlobalBlizzardFactor01");
+        private static readonly int s_playerUnderRoof01Id = Shader.PropertyToID("_PlayerUnderRoof01");
+
+        public void SetPlayerUnderRoof01(float underRoof01)
+        {
+            Shader.SetGlobalFloat(s_playerUnderRoof01Id, Mathf.Clamp01(underRoof01));
+        }
 
         private readonly Matrix4x4[] _cloudMatrices = new Matrix4x4[MaxActiveCloudCells];
         private readonly Matrix4x4[] _rainShaftMatrices = new Matrix4x4[MaxActiveCloudCells];
@@ -897,6 +903,7 @@ namespace Stratocraft.Character
             Shader.SetGlobalVector(s_globalHorizonOpticsParamsId, Vector4.zero);
             Shader.SetGlobalFloat(s_globalPrecipKindId, 0.0f);
             Shader.SetGlobalFloat(s_globalBlizzardFactor01Id, 0.0f);
+            Shader.SetGlobalFloat(s_playerUnderRoof01Id, 0.0f);
 
             if (_sharedCloudVolumeMesh != null)
             {

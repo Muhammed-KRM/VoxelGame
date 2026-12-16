@@ -6,6 +6,7 @@ using Stratocraft.Core.Constants;
 using Stratocraft.Core.Modding;
 using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Data;
+using Stratocraft.Inventory.Rendering;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Voxel.Data;
 using Input = Stratocraft.Character.StratocraftDualInput;
@@ -217,12 +218,12 @@ namespace Stratocraft.Character
             lut[(byte)InventoryItemKind.WattlePanel] = PhysicalItemArchetype.WattleWeavePanel;
             lut[(byte)InventoryItemKind.ThatchBundle] = PhysicalItemArchetype.ThatchRoofBundle;
             lut[(byte)InventoryItemKind.AdobeBrick] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.AshlarBlock] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.FiredBrick] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.RoofTile] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.AshlarBlock] = PhysicalItemMeshFactory.AshlarBlockItem;
+            lut[(byte)InventoryItemKind.FiredBrick] = PhysicalItemMeshFactory.FiredBrickItem;
+            lut[(byte)InventoryItemKind.RoofTile] = PhysicalItemMeshFactory.RoofTileItem;
             lut[(byte)InventoryItemKind.GlassPane] = PhysicalItemArchetype.ArchitecturalBlock;
             lut[(byte)InventoryItemKind.ChinkingMossClay] = PhysicalItemArchetype.ClayLump;
-            lut[(byte)InventoryItemKind.MortarBucket] = PhysicalItemArchetype.ClayLump;
+            lut[(byte)InventoryItemKind.MortarBucket] = PhysicalItemMeshFactory.MortarBucketItem;
             lut[(byte)InventoryItemKind.SlakedLimePaste] = PhysicalItemArchetype.LimePasteBucket;
             lut[(byte)InventoryItemKind.QuicklimePowder] = PhysicalItemArchetype.LimePasteBucket;
             lut[(byte)InventoryItemKind.LimestoneChunk] = PhysicalItemArchetype.RoughStone;
@@ -230,8 +231,8 @@ namespace Stratocraft.Character
             lut[(byte)InventoryItemKind.ToolHandSaw] = PhysicalItemArchetype.ToolHandSaw;
             lut[(byte)InventoryItemKind.ToolAdze] = PhysicalItemArchetype.ToolAdze;
             lut[(byte)InventoryItemKind.ToolTrowel] = PhysicalItemArchetype.ToolTrowel;
-            lut[(byte)InventoryItemKind.ToolChalkLine] = PhysicalItemArchetype.ToolPrimitiveHammer;
-            lut[(byte)InventoryItemKind.ToolMasonChisel] = PhysicalItemArchetype.ToolPrimitiveHammer;
+            lut[(byte)InventoryItemKind.ToolChalkLine] = PhysicalItemMeshFactory.ToolChalkLineItem;
+            lut[(byte)InventoryItemKind.ToolMasonChisel] = PhysicalItemMeshFactory.ToolMasonChiselItem;
             lut[(byte)InventoryItemKind.RopeAndPulley] = PhysicalItemArchetype.WoodenWheel;
             lut[(byte)InventoryItemKind.ModularScaffoldingKit] = PhysicalItemArchetype.ArchitecturalBlock;
             lut[(byte)InventoryItemKind.PulleyCraneKit] = PhysicalItemArchetype.ArchitecturalBlock;
@@ -243,9 +244,9 @@ namespace Stratocraft.Character
             lut[(byte)InventoryItemKind.InteriorFurnitureKit] = PhysicalItemArchetype.CarpentryKitCrate;
             lut[(byte)InventoryItemKind.ToolShovel] = PhysicalItemArchetype.ToolPrimitivePickaxe;
             lut[(byte)InventoryItemKind.ToolEarthTamper] = PhysicalItemArchetype.ToolPrimitiveHammer;
-            lut[(byte)InventoryItemKind.ToolPlumbAndLevel] = PhysicalItemArchetype.ToolPrimitiveHammer;
-            lut[(byte)InventoryItemKind.ToolConcreteVibrator] = PhysicalItemArchetype.ToolPrimitiveHammer;
-            lut[(byte)InventoryItemKind.ToolTorqueWrench] = PhysicalItemArchetype.ToolPrimitiveHammer;
+            lut[(byte)InventoryItemKind.ToolPlumbAndLevel] = PhysicalItemMeshFactory.ToolPlumbAndLevelItem;
+            lut[(byte)InventoryItemKind.ToolConcreteVibrator] = PhysicalItemMeshFactory.ToolConcreteVibratorItem;
+            lut[(byte)InventoryItemKind.ToolTorqueWrench] = PhysicalItemMeshFactory.ToolTorqueWrenchItem;
             lut[(byte)InventoryItemKind.WoodenStake] = PhysicalItemArchetype.WoodenWedgeStake;
             lut[(byte)InventoryItemKind.WoodenDowelPeg] = PhysicalItemArchetype.WoodenDowelPegPin;
             lut[(byte)InventoryItemKind.WroughtIronNail] = PhysicalItemArchetype.WroughtIronNailPin;
@@ -253,19 +254,19 @@ namespace Stratocraft.Character
             lut[(byte)InventoryItemKind.TemporaryWoodBrace] = PhysicalItemArchetype.SplitFirewood;
             lut[(byte)InventoryItemKind.GroovedTimberPost] = PhysicalItemArchetype.SplitFirewood;
             lut[(byte)InventoryItemKind.CobMudBall] = PhysicalItemArchetype.CobPlasterBall;
-            lut[(byte)InventoryItemKind.RammedEarthMixBucket] = PhysicalItemArchetype.ClayLump;
-            lut[(byte)InventoryItemKind.FreshConcreteBucket] = PhysicalItemArchetype.ClayLump;
-            lut[(byte)InventoryItemKind.PortlandCementBag] = PhysicalItemArchetype.CrushedFluxPowder;
-            lut[(byte)InventoryItemKind.FloorJoistIronStrap] = PhysicalItemArchetype.WroughtIronBar;
-            lut[(byte)InventoryItemKind.SteelRebarBundle] = PhysicalItemArchetype.WroughtIronBar;
-            lut[(byte)InventoryItemKind.SteelAnchorBoltSet] = PhysicalItemArchetype.WroughtIronBar;
-            lut[(byte)InventoryItemKind.SteelGuyWireBrace] = PhysicalItemArchetype.WroughtIronBar;
-            lut[(byte)InventoryItemKind.PlywoodSheathingPanel] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.WoodenArchCentering] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.SlidingEarthFormwork] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.TelescopicShoringProp] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.SteelHBeamColumn] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.SteelXBraceAndDeck] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[(byte)InventoryItemKind.RammedEarthMixBucket] = PhysicalItemMeshFactory.RammedEarthMixBucketItem;
+            lut[(byte)InventoryItemKind.FreshConcreteBucket] = PhysicalItemMeshFactory.FreshConcreteBucketItem;
+            lut[(byte)InventoryItemKind.PortlandCementBag] = PhysicalItemMeshFactory.PortlandCementBagItem;
+            lut[(byte)InventoryItemKind.FloorJoistIronStrap] = PhysicalItemMeshFactory.FloorJoistIronStrapItem;
+            lut[(byte)InventoryItemKind.SteelRebarBundle] = PhysicalItemMeshFactory.SteelRebarBundleItem;
+            lut[(byte)InventoryItemKind.SteelAnchorBoltSet] = PhysicalItemMeshFactory.SteelAnchorBoltSetItem;
+            lut[(byte)InventoryItemKind.SteelGuyWireBrace] = PhysicalItemMeshFactory.SteelGuyWireBraceItem;
+            lut[(byte)InventoryItemKind.PlywoodSheathingPanel] = PhysicalItemMeshFactory.PlywoodSheathingPanelItem;
+            lut[(byte)InventoryItemKind.WoodenArchCentering] = PhysicalItemMeshFactory.WoodenArchCenteringItem;
+            lut[(byte)InventoryItemKind.SlidingEarthFormwork] = PhysicalItemMeshFactory.SlidingEarthFormworkItem;
+            lut[(byte)InventoryItemKind.TelescopicShoringProp] = PhysicalItemMeshFactory.TelescopicShoringPropItem;
+            lut[(byte)InventoryItemKind.SteelHBeamColumn] = PhysicalItemMeshFactory.SteelHBeamColumnItem;
+            lut[(byte)InventoryItemKind.SteelXBraceAndDeck] = PhysicalItemMeshFactory.SteelXBraceAndDeckItem;
             return lut;
         }
 
@@ -301,6 +302,8 @@ namespace Stratocraft.Character
             if (kind == InventoryItemKind.ToolAxe && subId == 1) return PhysicalItemArchetype.ToolPrimitiveAxe;
             if (kind == InventoryItemKind.ToolPickaxe && subId == 1) return PhysicalItemArchetype.ToolPrimitivePickaxe;
             if (kind == InventoryItemKind.WeaponSword && subId == 1) return PhysicalItemArchetype.ToolPrimitiveKnife;
+            if (kind == InventoryItemKind.PortlandCementBag && subId == 1)
+                return PhysicalItemMeshFactory.CementClinkerItem;
             if (kind == InventoryItemKind.InteriorFurnitureKit && subId >= 20 && subId <= 25)
                 return (PhysicalItemArchetype)((byte)PhysicalItemArchetype.WeatherBarometer + (subId - 20));
 
@@ -381,7 +384,8 @@ namespace Stratocraft.Character
                    Kind == InventoryItemKind.StairKit ||
                    Kind == InventoryItemKind.FireplaceChimneyKit ||
                    Kind == InventoryItemKind.InteriorFurnitureKit ||
-                   (Kind >= InventoryItemKind.WoodenStake && Kind <= InventoryItemKind.BentIronNail);
+                   (Kind >= InventoryItemKind.WoodenStake && Kind <= InventoryItemKind.BentIronNail &&
+                    Kind != InventoryItemKind.ToolConcreteVibrator && Kind != InventoryItemKind.ToolTorqueWrench);
         }
     }
 
@@ -597,6 +601,11 @@ namespace Stratocraft.Character
             if (kind == InventoryItemKind.PlaceableCampfire || kind == InventoryItemKind.ScrollMartialStance) return 4;
             if (kind == InventoryItemKind.SimpleWoodenLadder) return 4;
             if (kind == InventoryItemKind.PlaceableStoneKiln) return 2;
+            if (kind == InventoryItemKind.AshlarBlock || kind == InventoryItemKind.FiredBrick || kind == InventoryItemKind.RoofTile) return 64;
+            if (kind == InventoryItemKind.MortarBucket || kind == InventoryItemKind.RammedEarthMixBucket) return 16;
+            if (kind == InventoryItemKind.WoodenArchCentering) return 8;
+            if (kind == InventoryItemKind.FloorJoistIronStrap) return 32;
+            if (kind == InventoryItemKind.ToolMasonChisel || kind == InventoryItemKind.ToolChalkLine || kind == InventoryItemKind.ToolPlumbAndLevel) return 1;
 
             PhysicalItemArchetype arch = VisualInventorySlot.MapToPhysicalArchetype(kind, subId);
             if (arch != PhysicalItemArchetype.None &&
@@ -2005,6 +2014,23 @@ namespace Stratocraft.Character
                 ClothCenterCraftOutput.HeavyFurWinterParka => new VisualInventorySlot { Kind = InventoryItemKind.HeavyFurWinterParka, SubId = MaterialIdCatalog.CreatureFurAsh, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.FurLinedWinterBoots => new VisualInventorySlot { Kind = InventoryItemKind.FurLinedWinterBoots, SubId = MaterialIdCatalog.CreatureFurAsh, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.ToolMicroChisel => new VisualInventorySlot { Kind = InventoryItemKind.ToolMicroChisel, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.ToolMasonChisel => new VisualInventorySlot { Kind = InventoryItemKind.ToolMasonChisel, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.ToolMasonTrowel => new VisualInventorySlot { Kind = InventoryItemKind.ToolTrowel, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.ToolChalkLine => new VisualInventorySlot { Kind = InventoryItemKind.ToolChalkLine, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.ToolPlumbAndLevel => new VisualInventorySlot { Kind = InventoryItemKind.ToolPlumbAndLevel, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.WoodenArchCentering => new VisualInventorySlot { Kind = InventoryItemKind.WoodenArchCentering, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.FloorJoistIronStrap => new VisualInventorySlot { Kind = InventoryItemKind.FloorJoistIronStrap, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.PlywoodSheathingPanel => new VisualInventorySlot { Kind = InventoryItemKind.PlywoodSheathingPanel, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.SlidingEarthFormwork => new VisualInventorySlot { Kind = InventoryItemKind.SlidingEarthFormwork, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.PortlandCementBag => new VisualInventorySlot { Kind = InventoryItemKind.PortlandCementBag, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.SteelRebarBundle => new VisualInventorySlot { Kind = InventoryItemKind.SteelRebarBundle, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.TelescopicShoringProp => new VisualInventorySlot { Kind = InventoryItemKind.TelescopicShoringProp, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.SteelAnchorBoltSet => new VisualInventorySlot { Kind = InventoryItemKind.SteelAnchorBoltSet, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.SteelHBeamColumn => new VisualInventorySlot { Kind = InventoryItemKind.SteelHBeamColumn, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.SteelGuyWireBrace => new VisualInventorySlot { Kind = InventoryItemKind.SteelGuyWireBrace, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.SteelXBraceAndDeck => new VisualInventorySlot { Kind = InventoryItemKind.SteelXBraceAndDeck, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.ToolConcreteVibrator => new VisualInventorySlot { Kind = InventoryItemKind.ToolConcreteVibrator, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.ToolTorqueWrench => new VisualInventorySlot { Kind = InventoryItemKind.ToolTorqueWrench, SubId = 0, Count = 1, Durability01 = 1f },
                 _ => default
             };
             if (!slot.IsEmpty)
@@ -3393,7 +3419,7 @@ namespace Stratocraft.Character
             InventoryItemKind.LimestoneChunk => "KireçTş",
             InventoryItemKind.QuicklimePowder => "SönmKrc",
             InventoryItemKind.SlakedLimePaste => "SönmşKr",
-            InventoryItemKind.MortarBucket => "HarçKov",
+            InventoryItemKind.MortarBucket => slot.SubId == 1 ? "Horasan" : "HarçKov",
             InventoryItemKind.AshlarBlock => "KesmTaş",
             InventoryItemKind.FiredBrick => "PişTuğl",
             InventoryItemKind.RoofTile => "Kiremit",
@@ -4211,7 +4237,9 @@ namespace Stratocraft.Character
             InventoryItemKind.LimestoneChunk => "Doğal Kireçtaşı Parçası (Limestone ID=20 — Kireç Fırını Hammaddesi)",
             InventoryItemKind.QuicklimePowder => "Sönmemiş Kireç Tozu (CaO — 900 °C Kireç Fırını Ürünü)",
             InventoryItemKind.SlakedLimePaste => "Sönmüş Kireç Macunu (Ca(OH)2 — Söndürme Teknesi Ürünü)",
-            InventoryItemKind.MortarBucket => "Kireç Harcı Kovası (Karar A2: 240s Yük / 600s Tam Kür)",
+            InventoryItemKind.MortarBucket => slot.SubId == 1
+                ? "Horasan Harcı Kovası (Puzolanik Su Geçirmez — Karar A2: 180s Yük / 450s Tam Kür)"
+                : "Kireç Harcı Kovası (Karar A2: 240s Yük / 600s Tam Kür)",
             InventoryItemKind.AshlarBlock => "Gönyeli Kesme Taş Bloğu (Ashlar — Ekol 3-4)",
             InventoryItemKind.FiredBrick => "Pişmiş Kırmızı Kil Tuğla (950 °C — Tonoz/Kubbe/Baca)",
             InventoryItemKind.RoofTile => "Terracotta Çatı Kiremiti (%100 Su Geçirmez & Yanmaz)",
@@ -4398,8 +4426,10 @@ namespace Stratocraft.Character
             InventoryItemKind.ChinkingMossClay => "[Sol Tık] Kütük Duvar Aralıklarına Sür -> Kapalı Sıcak Oda (Seal >= 0.70)",
             InventoryItemKind.LimestoneChunk => "Kireç Fırınında 900 °C'de 35 sn Yak -> Sönmemiş Kireç (CaO)",
             InventoryItemKind.QuicklimePowder => "Söndürme Teknesinde +Su Kovası (6 sn) -> Sönmüş Kireç (Yağmurdan Koruyun!)",
-            InventoryItemKind.SlakedLimePaste => "Harç Teknesinde +3x Kum + Su -> 8x Kireç Harcı (+Tuğla Tozu = Horasan)",
-            InventoryItemKind.MortarBucket => "Mala ile Taş/Tuğla Sırasına Sür (Karar A2: 240s Yük Taşıma / 600s Tam Sertleşme)",
+            InventoryItemKind.SlakedLimePaste => "Harç Teknesinde +1x Kum + Su -> 2x Kireç Harcı (+1x Pişmiş Tuğla = Horasan Harcı)",
+            InventoryItemKind.MortarBucket => slot.SubId == 1
+                ? "Mala ile Taş/Tuğla/Kemer Sırasına Sür (Su Geçirmez Horasan: 180s Yük / 450s Tam Sertleşme)"
+                : "Mala ile Taş/Tuğla Sırasına Sür (Karar A2: 240s Yük Taşıma / 600s Tam Sertleşme)",
             InventoryItemKind.AshlarBlock or InventoryItemKind.FiredBrick or InventoryItemKind.RoofTile or InventoryItemKind.GlassPane => "[T] Ekol 3-4 Gerçek İnşa (%100 Vakum Bağışık — [C] Kristal Üretemez!)",
             InventoryItemKind.IronHardware => "Kapı/Kepenk Menteşesi, Kilit, Taş Keneti ve İskele/Vinç Montajı",
             InventoryItemKind.ThatchBundle or InventoryItemKind.WoodShingle => "[T] Ekol 1-2 Eğimli Çatı Kaplaması",
@@ -4913,7 +4943,7 @@ namespace Stratocraft.Character
                 case InventoryItemKind.LimestoneChunk: DrawLimestoneChunkIcon(tex); break;
                 case InventoryItemKind.QuicklimePowder: DrawQuicklimePowderIcon(tex); break;
                 case InventoryItemKind.SlakedLimePaste: DrawSlakedLimePasteIcon(tex); break;
-                case InventoryItemKind.MortarBucket: DrawMortarBucketIcon(tex); break;
+                case InventoryItemKind.MortarBucket: DrawMortarBucketIcon(tex, slot.SubId == 1); break;
                 case InventoryItemKind.AshlarBlock: DrawAshlarBlockIcon(tex); break;
                 case InventoryItemKind.FiredBrick: DrawFiredBrickIcon(tex); break;
                 case InventoryItemKind.RoofTile: DrawRoofTileIcon(tex); break;
@@ -6034,10 +6064,13 @@ namespace Stratocraft.Character
             FillCircle(tex, 24, 28, 6, paste);
         }
 
-        private static void DrawMortarBucketIcon(Texture2D tex)
+        private static void DrawMortarBucketIcon(Texture2D tex, bool isHorasan = false)
         {
             DrawFluidBucketIcon(tex, 0);
-            FillRect(tex, 12, 28, 24, 6, new Color(0.74f, 0.72f, 0.66f, 1f));
+            Color mortarCol = isHorasan
+                ? new Color(0.76f, 0.42f, 0.30f, 1f)
+                : new Color(0.74f, 0.72f, 0.66f, 1f);
+            FillRect(tex, 12, 28, 24, 6, mortarCol);
             DrawThickLine(tex, 28, 31, 38, 41, 2, new Color(0.82f, 0.84f, 0.88f, 1f));
         }
 
@@ -6461,6 +6494,22 @@ namespace Stratocraft.Character
             MaterialIdCatalog.IronTieBeamBlock => new Color(0.30f, 0.32f, 0.36f, 1f),
             MaterialIdCatalog.LeadedGlassPane => new Color(0.66f, 0.86f, 0.94f, 0.92f),
             MaterialIdCatalog.TimberShingleRoof => new Color(0.46f, 0.30f, 0.18f, 1f),
+            MaterialIdCatalog.EnglishBondBrickMasonry => new Color(0.70f, 0.28f, 0.22f, 1f),
+            MaterialIdCatalog.CobMudBrick => new Color(0.68f, 0.56f, 0.38f, 1f),
+            MaterialIdCatalog.RammedEarthCompacted => new Color(0.58f, 0.44f, 0.30f, 1f),
+            MaterialIdCatalog.DriedRammedEarth => new Color(0.74f, 0.62f, 0.44f, 1f),
+            MaterialIdCatalog.PlywoodOsbPanel => new Color(0.78f, 0.64f, 0.40f, 1f),
+            MaterialIdCatalog.TreatedTimberBeam => new Color(0.44f, 0.28f, 0.16f, 1f),
+            MaterialIdCatalog.GroovedLogTimber => new Color(0.56f, 0.38f, 0.20f, 1f),
+            MaterialIdCatalog.LimeWashPlaster => new Color(0.92f, 0.90f, 0.84f, 1f),
+            MaterialIdCatalog.SteelRebarMesh => new Color(0.42f, 0.46f, 0.52f, 1f),
+            MaterialIdCatalog.WetPortlandConcrete => new Color(0.46f, 0.50f, 0.54f, 1f),
+            MaterialIdCatalog.CuredReinforcedConcrete => new Color(0.66f, 0.68f, 0.70f, 1f),
+            MaterialIdCatalog.StructuralSteelHBeam => new Color(0.36f, 0.42f, 0.50f, 1f),
+            MaterialIdCatalog.CorrugatedSteelDeck => new Color(0.54f, 0.60f, 0.68f, 1f),
+            MaterialIdCatalog.StrawChinkingBundle => new Color(0.84f, 0.72f, 0.38f, 1f),
+            MaterialIdCatalog.CrushedLimeAggregate => new Color(0.76f, 0.74f, 0.68f, 1f),
+            MaterialIdCatalog.FormworkTimberBoard => new Color(0.80f, 0.66f, 0.42f, 1f),
             MaterialIdCatalog.BedBlock => new Color(0.76f, 0.24f, 0.24f, 1f),
             MaterialIdCatalog.LooseRubble => new Color(0.50f, 0.46f, 0.40f, 1f),
             MaterialIdCatalog.GlowingMoss => new Color(0.32f, 0.92f, 0.54f, 1f),
@@ -6706,7 +6755,7 @@ namespace Stratocraft.Character
                 new($"📜 İksir & Parşömen ({CreativePotions.Length})"),
                 new($"🌿 Doğa & Metalurji ({CreativeSurvival.Length})"),
                 new($"🌦️ Hava Aletleri ({CreativeWeatherInstruments.Length})"),
-                new($"🏛️ Ahşap Mimari & İç Mekân ({CreativeArchitectureAndInteriors.Length})")
+                new($"🏛️ Mimari, Betonarme & İç Mekân ({CreativeArchitectureAndInteriors.Length})")
             };
         }
 
@@ -6786,9 +6835,13 @@ namespace Stratocraft.Character
             (InventoryItemKind.MetalIngot, 2),
             (InventoryItemKind.MetalIngot, 3),
             (InventoryItemKind.ToolShovel, 0),
-            (InventoryItemKind.SimpleWoodenLadder, 0)
-            // Hidden until Paket 3 Masonry/Concrete schools are implemented:
-            // ToolEarthTamper, ToolPlumbAndLevel, ToolConcreteVibrator, ToolTorqueWrench
+            (InventoryItemKind.SimpleWoodenLadder, 0),
+            (InventoryItemKind.ToolChalkLine, 0),
+            (InventoryItemKind.ToolMasonChisel, 0),
+            (InventoryItemKind.ToolEarthTamper, 0),
+            (InventoryItemKind.ToolPlumbAndLevel, 0),
+            (InventoryItemKind.ToolConcreteVibrator, 0),
+            (InventoryItemKind.ToolTorqueWrench, 0)
         };
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeArmors =
@@ -6939,16 +6992,72 @@ namespace Stratocraft.Character
             (InventoryItemKind.WoodenDowelPeg, 0),
             (InventoryItemKind.CobMudBall, 0),
             (InventoryItemKind.WroughtIronNail, 0),
-            (InventoryItemKind.BentIronNail, 0)
+            (InventoryItemKind.BentIronNail, 0),
 
-            // Hidden until Paket 3 Masonry/Concrete schools are implemented:
-            // VoxelBlock 126..152 (CutAshlarStone..FormworkTimberBoard),
-            // LogDebarked, TimberBeam, AdobeBrick, ChinkingMossClay, AshlarBlock, FiredBrick, RoofTile,
-            // IronHardware, WoodShingle, ToolChalkLine, ToolMasonChisel, ToolEarthTamper, ToolPlumbAndLevel,
-            // TemporaryWoodBrace, RammedEarthMixBucket, GroovedTimberPost, PlywoodSheathingPanel,
-            // WoodenArchCentering, SlidingEarthFormwork, FloorJoistIronStrap, PortlandCementBag,
-            // FreshConcreteBucket, SteelRebarBundle, TelescopicShoringProp, SteelAnchorBoltSet,
-            // SteelHBeamColumn, SteelGuyWireBrace, SteelXBraceAndDeck, ToolConcreteVibrator, ToolTorqueWrench
+            // Faz 3.3 — Taş & Tuğla Yığma (Masonry) + Kütük/Ahşap Ekol Blokları (126..144)
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CutAshlarStone),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.DressedMarbleBlock),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.FiredClayBrick),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.RoofClayTile),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.AdobeBrickBlock),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.WattleDaubPanelBlock),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LimeMortarStoneWall),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.ChinkedLogBlock),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.IronTieBeamBlock),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LeadedGlassPane),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.TimberShingleRoof),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.EnglishBondBrickMasonry),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CobMudBrick),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.RammedEarthCompacted),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.DriedRammedEarth),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlywoodOsbPanel),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.TreatedTimberBeam),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.GroovedLogTimber),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LimeWashPlaster),
+
+            // Faz 3.3 — Horasan Harcı, Taş & Tuğla, Kemer Kalıbı ve Kütük/Karkas Parçaları
+            (InventoryItemKind.MortarBucket, 1),
+            (InventoryItemKind.LogDebarked, 0),
+            (InventoryItemKind.TimberBeam, 0),
+            (InventoryItemKind.AdobeBrick, 0),
+            (InventoryItemKind.ChinkingMossClay, 0),
+            (InventoryItemKind.AshlarBlock, 0),
+            (InventoryItemKind.FiredBrick, 0),
+            (InventoryItemKind.RoofTile, 0),
+            (InventoryItemKind.IronHardware, 0),
+            (InventoryItemKind.WoodShingle, 0),
+            (InventoryItemKind.ToolChalkLine, 0),
+            (InventoryItemKind.ToolMasonChisel, 0),
+            (InventoryItemKind.ToolEarthTamper, 0),
+            (InventoryItemKind.ToolPlumbAndLevel, 0),
+            (InventoryItemKind.TemporaryWoodBrace, 0),
+            (InventoryItemKind.RammedEarthMixBucket, 0),
+            (InventoryItemKind.GroovedTimberPost, 0),
+            (InventoryItemKind.PlywoodSheathingPanel, 0),
+            (InventoryItemKind.WoodenArchCentering, 0),
+            (InventoryItemKind.SlidingEarthFormwork, 0),
+            (InventoryItemKind.FloorJoistIronStrap, 0),
+
+            // Faz 3.4 — Betonarme & Çelik İskelet Blokları (145..152) ve Bileşenleri
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.SteelRebarMesh),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.WetPortlandConcrete),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CuredReinforcedConcrete),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.StructuralSteelHBeam),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CorrugatedSteelDeck),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.StrawChinkingBundle),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CrushedLimeAggregate),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.FormworkTimberBoard),
+            (InventoryItemKind.PortlandCementBag, 1),
+            (InventoryItemKind.PortlandCementBag, 0),
+            (InventoryItemKind.FreshConcreteBucket, 0),
+            (InventoryItemKind.SteelRebarBundle, 0),
+            (InventoryItemKind.TelescopicShoringProp, 0),
+            (InventoryItemKind.SteelAnchorBoltSet, 0),
+            (InventoryItemKind.SteelHBeamColumn, 0),
+            (InventoryItemKind.SteelGuyWireBrace, 0),
+            (InventoryItemKind.SteelXBraceAndDeck, 0),
+            (InventoryItemKind.ToolConcreteVibrator, 0),
+            (InventoryItemKind.ToolTorqueWrench, 0)
         };
 
         private static readonly GUIContent[] CreativeCategoryContents = CreateCreativeCategoryContents();

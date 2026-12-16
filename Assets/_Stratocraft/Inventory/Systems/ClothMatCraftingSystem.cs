@@ -50,7 +50,24 @@ namespace Stratocraft.Inventory.Systems
         OiledLeatherWindbreaker = 40,
         HeavyFurWinterParka = 41,
         FurLinedWinterBoots = 42,
-        ToolMicroChisel = 43
+        ToolMicroChisel = 43,
+        ToolMasonChisel = 44,
+        ToolMasonTrowel = 45,
+        ToolChalkLine = 46,
+        ToolPlumbAndLevel = 47,
+        WoodenArchCentering = 48,
+        FloorJoistIronStrap = 49,
+        PlywoodSheathingPanel = 50,
+        SlidingEarthFormwork = 51,
+        PortlandCementBag = 52,
+        SteelRebarBundle = 53,
+        TelescopicShoringProp = 54,
+        SteelAnchorBoltSet = 55,
+        SteelHBeamColumn = 56,
+        SteelGuyWireBrace = 57,
+        SteelXBraceAndDeck = 58,
+        ToolConcreteVibrator = 59,
+        ToolTorqueWrench = 60
     }
 
     public struct ClothCenterInputItem
@@ -318,7 +335,7 @@ namespace Stratocraft.Inventory.Systems
         {
             int pickHead = 0, axeHead = 0, hamHead = 0, knifeHead = 0;
             int sticks = 0, firewood = 0, fibers = 0, leaves = 0, hides = 0, clay = 0, sand = 0, wroughtBars = 0, roughStones = 0, flints = 0, planks = 0;
-            int wheels = 0, wroughtNails = 0, bentNails = 0, ingots = 0, quartz = 0, hammers = 0, otherCount = 0;
+            int wheels = 0, wroughtNails = 0, bentNails = 0, ingots = 0, quartz = 0, hammers = 0, plywoods = 0, clinkers = 0, otherCount = 0;
 
             PhysicalItemShapeDna headDna = PhysicalItemShapeDna.CreateNatural(0x51A70C22u, 100);
             bool capturedHeadDna = false;
@@ -398,6 +415,12 @@ namespace Stratocraft.Inventory.Systems
                     case PhysicalItemArchetype.ToolPrimitiveHammer:
                         hammers += it.Count;
                         break;
+                    case (PhysicalItemArchetype)86: // PhysicalItemMeshFactory.PlywoodSheathingPanelItem
+                        plywoods += it.Count;
+                        break;
+                    case (PhysicalItemArchetype)88: // PhysicalItemMeshFactory.CementClinkerItem
+                        clinkers += it.Count;
+                        break;
                     default:
                         otherCount += it.Count;
                         break;
@@ -407,7 +430,8 @@ namespace Stratocraft.Inventory.Systems
             int totalHeads = pickHead + axeHead + hamHead + knifeHead;
             if (totalHeads == 0 && sticks == 0 && firewood == 0 && fibers == 0 && leaves == 0 &&
                 hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && planks == 0 &&
-                wheels == 0 && wroughtNails == 0 && bentNails == 0 && ingots == 0 && quartz == 0 && hammers == 0 && otherCount == 0)
+                wheels == 0 && wroughtNails == 0 && bentNails == 0 && ingots == 0 && quartz == 0 && hammers == 0 &&
+                plywoods == 0 && clinkers == 0 && otherCount == 0)
             {
                 return new ClothCenterCraftEvaluation
                 {
@@ -440,12 +464,73 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
-            // 0A) Egilmis Demir Civi Duzeltme: 2x BentIronNail + 1x Cekic -> 2x WroughtIronNail (Cekic harcanmaz!)
+            // 0A) Cekic Destekli Ozel Tarifler:
+            // - Egilmis Demir Civi Duzeltme: 2x BentIronNail + 1x Cekic -> 2x WroughtIronNail (Cekic harcanmaz!)
+            // - Portland Cimento Klinkeri Ogutme: 2x CementClinker + 1x Cekic/Tas -> 4x PortlandCementBag
+            // - Celik Donati Paketi: 2x MetalIngotBar + 1x Cekic -> 4x SteelRebarBundle (Cekic harcanmaz!)
+            if (clinkers > 0 && totalHeads == 0 && sticks == 0 && firewood == 0 && fibers == 0 && leaves == 0 &&
+                hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && flints == 0 && planks == 0 &&
+                wheels == 0 && wroughtNails == 0 && bentNails == 0 && ingots == 0 && quartz == 0 && plywoods == 0)
+            {
+                if (clinkers >= 2 && hammers >= 1)
+                {
+                    var eval = new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.PortlandCementBag,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xCE3E4701u, 100),
+                        OutputDisplayName = "4× Portland Çimento Torbası (Klinker Öğütme)",
+                        HintOrActionMessage = "🪨 HAZIR: 4× Portland Çimento Torbası — [İple Bağla / R] ile öğüt! (Çekiciniz harcanmaz)",
+                        IsReadyToBind = true,
+                        OutputCount = 4
+                    };
+                    eval.SetConsumeCount((PhysicalItemArchetype)88, 2);
+                    return eval;
+                }
+                if (clinkers >= 2 && roughStones >= 1 && hammers == 0)
+                {
+                    var eval = new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.PortlandCementBag,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xCE3E4702u, 100),
+                        OutputDisplayName = "4× Portland Çimento Torbası (Taşla Ezme)",
+                        HintOrActionMessage = "🪨 HAZIR: 4× Portland Çimento Torbası — [İple Bağla / R] ile öğüt!",
+                        IsReadyToBind = true,
+                        ConsumeRoughStone = 1,
+                        OutputCount = 4
+                    };
+                    eval.SetConsumeCount((PhysicalItemArchetype)88, 2);
+                    return eval;
+                }
+                return new ClothCenterCraftEvaluation
+                {
+                    Output = ClothCenterCraftOutput.None,
+                    IsReadyToBind = false,
+                    HintOrActionMessage = "💭 Portland Çimentosu Öğütme: 2× Çimento Klinkeri + 1× Çekiç (veya Kaba Taş)"
+                };
+            }
+
             if (bentNails > 0 || hammers > 0)
             {
+                if (ingots >= 2 && hammers >= 1 && totalHeads == 0 && sticks == 0 && firewood == 0 && fibers == 0 &&
+                    leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 &&
+                    flints == 0 && planks == 0 && wheels == 0 && wroughtNails == 0 && bentNails == 0 && quartz == 0 && plywoods == 0)
+                {
+                    var eval = new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.SteelRebarBundle,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x8EBA8004u, 100),
+                        OutputDisplayName = "4× İnşaat Demiri Paketi (SteelRebarBundle)",
+                        HintOrActionMessage = "🔩 HAZIR: 4× İnşaat Demiri Paketi — [İple Bağla / R] ile döv! (Çekiciniz harcanmaz)",
+                        IsReadyToBind = true,
+                        OutputCount = 4
+                    };
+                    eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 2);
+                    return eval;
+                }
+
                 if (totalHeads == 0 && sticks == 0 && firewood == 0 && fibers == 0 && leaves == 0 &&
                     hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && planks == 0 &&
-                    wheels == 0 && wroughtNails == 0 && ingots == 0 && quartz == 0)
+                    wheels == 0 && wroughtNails == 0 && ingots == 0 && quartz == 0 && plywoods == 0)
                 {
                     if (bentNails >= 2 && hammers >= 1)
                     {
@@ -465,14 +550,14 @@ namespace Stratocraft.Inventory.Systems
                     {
                         Output = ClothCenterCraftOutput.None,
                         IsReadyToBind = false,
-                        HintOrActionMessage = "💭 Eğilmiş Çivi Düzeltme: 2× Eğik Demir Çivi + 1× Taş/Demir Çekiç (Çekiç iade edilir)"
+                        HintOrActionMessage = "💭 Çekiç Tarifleri: 2× Eğik Çivi -> 2× Çivi | 2× Klinker -> 4× Çimento | 2× Çelik Külçe -> 4× Rebar"
                     };
                 }
                 return new ClothCenterCraftEvaluation
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 Eğik çivi düzeltmek için ortaya sadece Eğik Çivi + Çekiç koyun ([Sağ Tık] ile fazlayı geri çekin)."
+                    HintOrActionMessage = "💭 Çekiçle birleştirmek için yalnızca Eğik Çivi, Çimento Klinkeri veya Çelik Külçe koyun."
                 };
             }
 
@@ -505,14 +590,14 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
-            // 0C) Makarali Santiye Vinci Kiti (14.0m Palanga): 3x Kuru Dal + 1x Halat & Makara (veya Tekerlek) + 2x Dovme Demir Civi
-            if (wheels > 0 || wroughtNails > 0)
+            // 0C) Makarali Santiye Vinci Kiti (14.0m Palanga), Ahsap Kemer Kalibi veya Kontrplak/OSB Perde Levha:
+            if ((wheels > 0 || wroughtNails > 0) && ingots == 0 && plywoods == 0 && clinkers == 0)
             {
                 if (totalHeads == 0 && firewood == 0 && fibers == 0 && leaves == 0 && hides == 0 &&
-                    clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 && planks == 0 &&
+                    clay == 0 && sand == 0 && wroughtBars == 0 && roughStones == 0 && flints == 0 &&
                     ingots == 0 && quartz == 0)
                 {
-                    if (wheels >= 1 && sticks >= 3 && wroughtNails >= 2)
+                    if (wheels >= 1 && planks == 0 && sticks >= 3 && wroughtNails >= 2)
                     {
                         var eval = new ClothCenterCraftEvaluation
                         {
@@ -528,27 +613,163 @@ namespace Stratocraft.Inventory.Systems
                         eval.SetConsumeCount(PhysicalItemArchetype.WroughtIronNailPin, 2);
                         return eval;
                     }
+                    if (wheels == 0 && planks >= 4 && sticks == 0 && wroughtNails >= 2)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.PlywoodSheathingPanel,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x05B14102u, 100),
+                            OutputDisplayName = "2× Kontrplak / OSB Kalıp & Perde Levhası",
+                            HintOrActionMessage = "🪵 HAZIR: 2× Kontrplak / OSB Levha — [İple Bağla / R] ile çak!",
+                            IsReadyToBind = true,
+                            ConsumeWoodPlank = 4,
+                            OutputCount = 2
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.WroughtIronNailPin, 2);
+                        return eval;
+                    }
+                    if (wheels == 0 && planks >= 3 && sticks >= 1 && wroughtNails >= 2)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.WoodenArchCentering,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xA4C40074u, 100),
+                            OutputDisplayName = "Ahşap Kemer Kalıbı (WoodenArchCentering)",
+                            HintOrActionMessage = "🏛️ HAZIR: Ahşap Kemer Kalıbı — [İple Bağla / R] ile bağla! (Kilit taşı + harç küründen sonra [K] iade)",
+                            IsReadyToBind = true,
+                            ConsumeWoodPlank = 3,
+                            ConsumeStick = 1,
+                            OutputCount = 1
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.WroughtIronNailPin, 2);
+                        return eval;
+                    }
                     return new ClothCenterCraftEvaluation
                     {
                         Output = ClothCenterCraftOutput.None,
                         IsReadyToBind = false,
-                        HintOrActionMessage = "💭 Makaralı Vinç Kiti için: 3× Kuru Dal + 1× Halat & Makara (veya Tekerlek) + 2× Dövme Demir Çivi"
+                        HintOrActionMessage = "💭 Vinç (3 Dal + 1 Tekerlek + 2 Çivi) | Kemer Kalıbı (3 Kalas + 1 Dal + 2 Çivi) | 2× OSB Kalıp (4 Kalas + 2 Çivi)"
                     };
                 }
                 return new ClothCenterCraftEvaluation
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 Makaralı Vinç Kiti için ortaya sadece Kuru Dal + Halat & Makara + Dövme Demir Çivi koyun."
+                    HintOrActionMessage = "💭 Makaralı Vinç / Kemer Kalıbı / OSB Levha için fazla malzemeyi [Sağ Tık] ile geri çekin."
                 };
             }
 
-            // 0D) 5 Meteoroloji Aleti + Metal Paratoner (6 Fiziksel Hava/Yildirim Cihazi)
+            // 0D) 5 Meteoroloji Aleti + Metal Paratoner + Betonarme & Celik Karkas Elemanlari
             if (ingots > 0 || quartz > 0)
             {
                 if (totalHeads == 0 && leaves == 0 && hides == 0 && sand == 0 && flints == 0 && planks == 0)
                 {
-                    if (ingots >= 2 && quartz >= 1 && firewood >= 1 && sticks == 0 && fibers == 0 && clay == 0 && wroughtBars == 0 && roughStones == 0)
+                    if (ingots >= 1 && wroughtBars >= 1 && fibers >= 2 && quartz == 0 && sticks == 0 && firewood == 0 && clay == 0 && roughStones == 0 && plywoods == 0 && wroughtNails == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.ToolConcreteVibrator,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xB1B8A701u, 100),
+                            OutputDisplayName = "Beton Şişleme / Vibratör Çubuğu",
+                            HintOrActionMessage = "🫨 HAZIR: Beton Vibratör Çubuğu — [İple Bağla / R] ile üret!",
+                            IsReadyToBind = true,
+                            ConsumeWroughtIronBar = 1,
+                            ConsumePlantFiber = 2,
+                            OutputCount = 1
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 1);
+                        return eval;
+                    }
+                    if (ingots >= 1 && wroughtBars >= 1 && fibers == 0 && quartz == 0 && sticks == 0 && firewood == 0 && clay == 0 && roughStones == 0 && plywoods == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.ToolTorqueWrench,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x708C4E01u, 100),
+                            OutputDisplayName = "Çelik Tork Anahtarı (ToolTorqueWrench)",
+                            HintOrActionMessage = "🔧 HAZIR: Çelik Tork Anahtarı — [İple Bağla / R] ile üret!",
+                            IsReadyToBind = true,
+                            ConsumeWroughtIronBar = 1,
+                            OutputCount = 1
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 1);
+                        if (wroughtNails >= 1) eval.SetConsumeCount(PhysicalItemArchetype.WroughtIronNailPin, 1);
+                        return eval;
+                    }
+                    if (ingots >= 2 && plywoods >= 2 && quartz == 0 && sticks == 0 && firewood == 0 && fibers == 0 && clay == 0 && wroughtBars == 0 && roughStones == 0 && wroughtNails == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.TelescopicShoringProp,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x54081462u, 100),
+                            OutputDisplayName = "2× Teleskopik Çelik Dikme + Tabliye Kalıbı",
+                            HintOrActionMessage = "🏗️ HAZIR: 2× Teleskopik Çelik Dikme — [İple Bağla / R] ile kur!",
+                            IsReadyToBind = true,
+                            OutputCount = 2
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 2);
+                        eval.SetConsumeCount((PhysicalItemArchetype)86, 2);
+                        return eval;
+                    }
+                    if (ingots >= 1 && wroughtNails >= 2 && quartz == 0 && sticks == 0 && firewood == 0 && fibers == 0 && clay == 0 && wroughtBars == 0 && roughStones == 0 && plywoods == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.SteelAnchorBoltSet,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xA4C40802u, 100),
+                            OutputDisplayName = "2× Çelik Ankraj Bulon Seti",
+                            HintOrActionMessage = "🔩 HAZIR: 2× Çelik Ankraj Bulon Seti — [İple Bağla / R] ile döv!",
+                            IsReadyToBind = true,
+                            OutputCount = 2
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 1);
+                        eval.SetConsumeCount(PhysicalItemArchetype.WroughtIronNailPin, 2);
+                        return eval;
+                    }
+                    if (ingots >= 1 && fibers >= 2 && quartz == 0 && sticks == 0 && firewood == 0 && clay == 0 && wroughtBars == 0 && roughStones == 0 && plywoods == 0 && wroughtNails == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.SteelGuyWireBrace,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x604718E2u, 100),
+                            OutputDisplayName = "2× Geçici Çelik Halat Gergisi",
+                            HintOrActionMessage = "🪢 HAZIR: 2× Çelik Halat Gergisi — [İple Bağla / R] ile ör!",
+                            IsReadyToBind = true,
+                            ConsumePlantFiber = 2,
+                            OutputCount = 2
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 1);
+                        return eval;
+                    }
+                    if (ingots >= 3 && quartz == 0 && sticks == 0 && firewood == 0 && fibers == 0 && clay == 0 && wroughtBars == 0 && roughStones == 0 && plywoods == 0 && wroughtNails == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.SteelHBeamColumn,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x4BE43002u, 100),
+                            OutputDisplayName = "2× H/I Profil Çelik Kolon & Kiriş",
+                            HintOrActionMessage = "🏗️ HAZIR: 2× Çelik H-Profil Kolon/Kiriş — [İple Bağla / R] ile haddele!",
+                            IsReadyToBind = true,
+                            OutputCount = 2
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 3);
+                        return eval;
+                    }
+                    if (ingots == 2 && quartz == 0 && sticks == 0 && firewood == 0 && fibers == 0 && clay == 0 && wroughtBars == 0 && roughStones == 0 && plywoods == 0 && wroughtNails == 0)
+                    {
+                        var eval = new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.SteelXBraceAndDeck,
+                            InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xDEC40002u, 100),
+                            OutputDisplayName = "2× Çelik X-Çapraz & Trapez Sac Tabliye",
+                            HintOrActionMessage = "🧱 HAZIR: 2× Çelik X-Çapraz & Trapez Sac — [İple Bağla / R] ile bas!",
+                            IsReadyToBind = true,
+                            OutputCount = 2
+                        };
+                        eval.SetConsumeCount(PhysicalItemArchetype.MetalIngotBar, 2);
+                        return eval;
+                    }
+                    if (ingots >= 2 && quartz >= 1 && firewood >= 1 && sticks == 0 && fibers == 0 && clay == 0 && wroughtBars == 0 && roughStones == 0 && plywoods == 0)
                     {
                         var eval = new ClothCenterCraftEvaluation
                         {
@@ -649,7 +870,50 @@ namespace Stratocraft.Inventory.Systems
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 Hava Aletleri: Barometre(2 Külçe+Kuvars+Odun) | Termometre(Külçe+Kuvars+Dal) | Higrometre(Kuvars+Lif+Odun) | Anemometre(Lama+Külçe+2 Dal) | YağmurÖlçer(Külçe+Kuvars+Kil) | Paratoner(2 Külçe+Lama+Taş)"
+                    HintOrActionMessage = "💭 Çelik/Hava: H-Kolon(3 Külçe) | X-Sac(2 Külçe) | Dikme(2 Külçe+2 OSB) | Tork(Külçe+Lama) | Vibratör(Külçe+Lama+2 Lif) | Barometre(2 Külçe+Kuvars+Odun)"
+                };
+            }
+
+            // 0E) Kayar Toprak Kalibi (SlidingEarthFormwork): 2x Kontrplak/OSB + 2x Kiriş/Odun + (2x Çivi veya 1x Demir Donanım/Lama)
+            if (plywoods > 0 && totalHeads == 0 && leaves == 0 && hides == 0 && sand == 0 && flints == 0 && clay == 0 && roughStones == 0 && planks == 0 && sticks == 0 && fibers == 0)
+            {
+                if (plywoods >= 2 && firewood >= 2 && wroughtNails >= 2 && wroughtBars == 0)
+                {
+                    var eval = new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.SlidingEarthFormwork,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x511DE401u, 100),
+                        OutputDisplayName = "Kayar Toprak / Beton Kalıbı (SlidingEarthFormwork)",
+                        HintOrActionMessage = "🧱 HAZIR: Kayar Kalıp — [İple Bağla / R] ile kur! (Tokmak/Priz sonrası [Shift+E] sökülür)",
+                        IsReadyToBind = true,
+                        ConsumeFirewood = 2,
+                        OutputCount = 1
+                    };
+                    eval.SetConsumeCount((PhysicalItemArchetype)86, 2);
+                    eval.SetConsumeCount(PhysicalItemArchetype.WroughtIronNailPin, 2);
+                    return eval;
+                }
+                if (plywoods >= 2 && firewood >= 2 && wroughtBars >= 1)
+                {
+                    var eval = new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.SlidingEarthFormwork,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x511DE401u, 100),
+                        OutputDisplayName = "Kayar Toprak / Beton Kalıbı (SlidingEarthFormwork)",
+                        HintOrActionMessage = "🧱 HAZIR: Kayar Kalıp — [İple Bağla / R] ile kur! (Tokmak/Priz sonrası [Shift+E] sökülür)",
+                        IsReadyToBind = true,
+                        ConsumeFirewood = 2,
+                        ConsumeWroughtIronBar = 1,
+                        OutputCount = 1
+                    };
+                    eval.SetConsumeCount((PhysicalItemArchetype)86, 2);
+                    return eval;
+                }
+                return new ClothCenterCraftEvaluation
+                {
+                    Output = ClothCenterCraftOutput.None,
+                    IsReadyToBind = false,
+                    HintOrActionMessage = "💭 Kayar Toprak/Beton Kalıbı: 2× OSB Levha + 2× Kiriş/Odun + 2× Demir Çivi (veya 1× Demir Donanım)"
                 };
             }
 
@@ -710,9 +974,42 @@ namespace Stratocraft.Inventory.Systems
                 };
             }
 
-            // 4B) Ilkel Tas Kurek (0 Metal, Maks 1.0m Sig Temel Hendegi): 1x Kaba Tas + 1x Kuru Dal + 1x Bitki Lifi
+            // 4B) Kaba Tas / Kirectasi Aletleri (0 Metal):
+            // - 1x Tas + 2x Dal + 2x Lif -> Kirec Ipi & Kazik Seti (ToolChalkLine)
+            // - 1x Tas + 1x Dal + 2x Lif -> Sakul & Su Terazisi (ToolPlumbAndLevel)
+            // - 1x Tas + 1x Dal + 1x Lif -> Ilkel Tas Kurek (StoneShovel)
             if (roughStones > 0 && totalHeads == 0 && leaves == 0 && hides == 0 && clay == 0 && sand == 0 && wroughtBars == 0 && firewood == 0 && flints == 0)
             {
+                if (roughStones >= 1 && sticks >= 2 && fibers >= 2)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.ToolChalkLine,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xC4A14101u, 100),
+                        OutputDisplayName = "Kireç İpi & Kazık Seti (90° Gönye)",
+                        HintOrActionMessage = "📏 HAZIR: Kireç İpi & Kazık Seti — [İple Bağla / R] ile bağla! (Duvar ekseni & 90° köşe hizalar)",
+                        IsReadyToBind = true,
+                        ConsumeRoughStone = 1,
+                        ConsumeStick = 2,
+                        ConsumePlantFiber = 2,
+                        OutputCount = 1
+                    };
+                }
+                if (roughStones >= 1 && sticks == 1 && fibers >= 2)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.ToolPlumbAndLevel,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x7103B001u, 100),
+                        OutputDisplayName = "Şakul & Su Terazisi",
+                        HintOrActionMessage = "📐 HAZIR: Şakul & Su Terazisi — [İple Bağla / R] ile bağla! (Duvar diklik & kot kontrolü)",
+                        IsReadyToBind = true,
+                        ConsumeRoughStone = 1,
+                        ConsumeStick = 1,
+                        ConsumePlantFiber = 2,
+                        OutputCount = 1
+                    };
+                }
                 if (roughStones >= 1 && sticks >= 1 && fibers >= 1)
                 {
                     return new ClothCenterCraftEvaluation
@@ -720,7 +1017,7 @@ namespace Stratocraft.Inventory.Systems
                         Output = ClothCenterCraftOutput.StoneShovel,
                         InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x5704E101u, 100),
                         OutputDisplayName = "İlkel Taş Kürek (Sığ 1.0m Hendek)",
-                        HintOrActionMessage = "🛠️ HAZIR: İlkel Taş Kürek — [İple Bağla / R] ile bağla! (Tek katlı kulübe çukuru açar)",
+                        HintOrActionMessage = "🛠️ HAZIR: İlkel Taş Kürek — [İple Bağla / R] ile bağla! (+1 Lif=Şakul | +1 Dal+1 Lif=Kireç İpi)",
                         IsReadyToBind = true,
                         ConsumeRoughStone = 1,
                         ConsumeStick = 1,
@@ -732,7 +1029,7 @@ namespace Stratocraft.Inventory.Systems
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 İlkel Taş Kürek için: 1x Kaba Taş + 1x Kuru Dal + 1x Bitki Lifi gerekli"
+                    HintOrActionMessage = "💭 Taş + Dal + Lif: Kürek (1+1+1) | Şakul Terazisi (1+1+2) | Kireç İpi (1+2+2)"
                 };
             }
 
@@ -1166,8 +1463,10 @@ namespace Stratocraft.Inventory.Systems
 
             // 10B) Kalas Kombinasyonlari:
             // - 1x WroughtIronBar + 1x TimberPlankBoard + 1x PlantFiber -> Cerceve El Testeresi (Tier 1 ToolHandSaw)
+            // - 4x TimberPlankBoard + 2x PlantFiber (0 Dal) -> 2x Kontrplak / OSB Kalıp & Perde Levhası
+            // - 3x TimberPlankBoard + 1x WroughtIronBar + 1x NaturalStick (0 Lif) -> Ahsap Kemer Kalibi (WoodenArchCentering)
             // - 4x NaturalStick + 2x TimberPlankBoard + 2x PlantFiber -> 2x Moduler Ahsap Iskele Kiti
-            if (planks > 0 && totalHeads == 0 && clay == 0 && sand == 0 && leaves == 0 && hides == 0 && roughStones == 0 && flints == 0 && firewood == 0)
+            if (planks > 0 && totalHeads == 0 && clay == 0 && sand == 0 && leaves == 0 && hides == 0 && roughStones == 0 && flints == 0 && firewood == 0 && plywoods == 0 && clinkers == 0)
             {
                 if (wroughtBars >= 1 && planks >= 1 && fibers >= 1 && sticks == 0)
                 {
@@ -1181,6 +1480,35 @@ namespace Stratocraft.Inventory.Systems
                         ConsumeWroughtIronBar = 1,
                         ConsumeWoodPlank = 1,
                         ConsumePlantFiber = 1,
+                        OutputCount = 1
+                    };
+                }
+                if (planks >= 4 && fibers >= 2 && sticks == 0 && wroughtBars == 0)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.PlywoodSheathingPanel,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0x05B14102u, 100),
+                        OutputDisplayName = "2× Kontrplak / OSB Kalıp & Perde Levhası",
+                        HintOrActionMessage = "🪵 HAZIR: 2× Kontrplak / OSB Levha — [İple Bağla / R] ile ör!",
+                        IsReadyToBind = true,
+                        ConsumeWoodPlank = 4,
+                        ConsumePlantFiber = 2,
+                        OutputCount = 2
+                    };
+                }
+                if (planks >= 3 && wroughtBars >= 1 && sticks >= 1 && fibers == 0)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.WoodenArchCentering,
+                        InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xA4C40074u, 100),
+                        OutputDisplayName = "Ahşap Kemer Kalıbı (WoodenArchCentering)",
+                        HintOrActionMessage = "🏛️ HAZIR: Ahşap Kemer Kalıbı — [İple Bağla / R] ile üret! (Kemer taşlarını Kilit Taşına kadar taşır)",
+                        IsReadyToBind = true,
+                        ConsumeWoodPlank = 3,
+                        ConsumeWroughtIronBar = 1,
+                        ConsumeStick = 1,
                         OutputCount = 1
                     };
                 }
@@ -1203,14 +1531,39 @@ namespace Stratocraft.Inventory.Systems
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 Kalas Tarifleri: El Testeresi (1 Lama + 1 Kalas + 1 Lif) | 2× İskele Kiti (4 Dal + 2 Kalas + 2 Lif)"
+                    HintOrActionMessage = "💭 Kalas: El Testeresi (Lama+Kalas+Lif) | 2× OSB Kalıp (4 Kalas+2 Çivi/Lif) | Kemer Kalıbı (3 Kalas+Lama+Dal) | 2× İskele (4 Dal+2 Kalas+2 Lif)"
                 };
             }
 
-            // 11..14) T2 Dovme Demir Aletler & Silah (WroughtIronBar + Dal/Odun + Bitki Lifi)
-            if (wroughtBars > 0 && totalHeads == 0 && clay == 0 && sand == 0 && leaves == 0 && hides == 0 && roughStones == 0 && planks == 0)
+            // 11..14) T2 Dovme Demir Aletler, Tasci Keskisi, Demir Mala, Gergi Seridi & Silah (WroughtIronBar)
+            if (wroughtBars > 0 && totalHeads == 0 && clay == 0 && sand == 0 && leaves == 0 && hides == 0 && planks == 0)
             {
                 bool hasHandle = sticks >= 1 || firewood >= 1;
+                if (roughStones > 0)
+                {
+                    if (wroughtBars >= 1 && roughStones >= 1 && hasHandle && fibers == 0)
+                    {
+                        return new ClothCenterCraftEvaluation
+                        {
+                            Output = ClothCenterCraftOutput.ToolMasonChisel,
+                            InheritedOutputDna = headDna.WithTemperature(0),
+                            OutputDisplayName = "Taşçı Keskisi & Gönye (ToolMasonChisel)",
+                            HintOrActionMessage = "⚒️ HAZIR: Taşçı Keskisi — [İple Bağla / R] ile üret! (Taşçı Tezgâhında kesme & kemer taşı yontar)",
+                            IsReadyToBind = true,
+                            ConsumeWroughtIronBar = 1,
+                            ConsumeRoughStone = 1,
+                            ConsumeFirewood = firewood >= 1 ? 1 : 0,
+                            ConsumeStick = firewood >= 1 ? 0 : 1,
+                            OutputCount = 1
+                        };
+                    }
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.None,
+                        IsReadyToBind = false,
+                        HintOrActionMessage = "💭 Taşçı Keskisi için: 1× Dövme Demir + 1× Kaba Taş + 1× Odun/Dal (0 Lif)"
+                    };
+                }
                 if (wroughtBars >= 3 && hasHandle && fibers >= 1)
                 {
                     return new ClothCenterCraftEvaluation
@@ -1254,7 +1607,22 @@ namespace Stratocraft.Inventory.Systems
                         ConsumePlantFiber = 1
                     };
                 }
-                if (wroughtBars == 1 && hasHandle && fibers >= 1)
+                if (wroughtBars == 1 && firewood >= 1 && sticks == 0 && fibers >= 1)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.ToolMasonTrowel,
+                        InheritedOutputDna = headDna.WithTemperature(0),
+                        OutputDisplayName = "Demir Taşçı Malası (ToolTrowel)",
+                        HintOrActionMessage = "🧱 HAZIR: Demir Taşçı Malası — [İple Bağla / R] ile bağla! (Kireç & Horasan harcıyla taş/tuğla örer)",
+                        IsReadyToBind = true,
+                        ConsumeWroughtIronBar = 1,
+                        ConsumeFirewood = 1,
+                        ConsumePlantFiber = 1,
+                        OutputCount = 1
+                    };
+                }
+                if (wroughtBars == 1 && sticks >= 1 && fibers >= 1)
                 {
                     return new ClothCenterCraftEvaluation
                     {
@@ -1264,19 +1632,31 @@ namespace Stratocraft.Inventory.Systems
                         HintOrActionMessage = "⛏️ HAZIR: Dövme Demir Kazma — [İple Bağla / R] ile bağla!",
                         IsReadyToBind = true,
                         ConsumeWroughtIronBar = 1,
-                        ConsumeStick = sticks >= 1 ? 1 : 0,
-                        ConsumeFirewood = sticks >= 1 ? 0 : 1,
+                        ConsumeStick = 1,
                         ConsumePlantFiber = 1
                     };
                 }
-                if (wroughtBars >= 1 && !hasHandle && fibers == 0)
+                if (wroughtBars >= 2 && !hasHandle && fibers == 0)
+                {
+                    return new ClothCenterCraftEvaluation
+                    {
+                        Output = ClothCenterCraftOutput.FloorJoistIronStrap,
+                        InheritedOutputDna = headDna.WithTemperature(0),
+                        OutputDisplayName = "4× Döşeme Gergi Şeridi (FloorJoistIronStrap)",
+                        HintOrActionMessage = "🔩 HAZIR: 4× Döşeme Gergi Şeridi — [İple Bağla / R] ile döv! (Duvar-kiriş gergi ankrajı)",
+                        IsReadyToBind = true,
+                        ConsumeWroughtIronBar = 2,
+                        OutputCount = 4
+                    };
+                }
+                if (wroughtBars == 1 && !hasHandle && fibers == 0)
                 {
                     return new ClothCenterCraftEvaluation
                     {
                         Output = ClothCenterCraftOutput.WroughtIronNails,
                         InheritedOutputDna = headDna.WithTemperature(0),
-                        OutputDisplayName = "12× Dövme Demir Çivi",
-                        HintOrActionMessage = "🔩 HAZIR: 12× Dövme Demir Çivi — [İple Bağla / R] ile döverek ayır!",
+                        OutputDisplayName = "12× Dövme Demir Çivi (+1 Lama = 4× Gergi Şeridi)",
+                        HintOrActionMessage = "🔩 HAZIR: 12× Dövme Demir Çivi — [İple Bağla / R] ile ayır!",
                         IsReadyToBind = true,
                         ConsumeWroughtIronBar = 1,
                         OutputCount = 12
@@ -1286,7 +1666,7 @@ namespace Stratocraft.Inventory.Systems
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 Dövme Demir: 1x Lama -> 12x Çivi | +Dal+Lif -> Kazma | 2x Lama+Dal+Lif -> Balta | 2x Lama+Odun+Lif -> Çekiç"
+                    HintOrActionMessage = "💭 Dövme Demir: 1 Lama->12 Çivi | 2 Lama->4 Gergi Şeridi | +Odun+Lif->Mala | +Taş+Odun->Taşçı Keskisi | +Dal+Lif->Kazma"
                 };
             }
 

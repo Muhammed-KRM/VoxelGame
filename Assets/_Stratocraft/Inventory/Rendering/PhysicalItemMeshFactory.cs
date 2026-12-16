@@ -44,6 +44,33 @@ namespace Stratocraft.Inventory.Rendering
         public const PhysicalItemArchetype HeavyFurWinterParka = PhysicalItemArchetype.HeavyFurWinterParka;
         public const PhysicalItemArchetype FurLinedWinterBoots = PhysicalItemArchetype.FurLinedWinterBoots;
 
+        // Faz 3.3 (Tas & Tugla, Aletler, Harc Kovasi, Kemer Kalibi & Demir Gergi) — 0 yeni doku, +0.0 MB VRAM
+        public const PhysicalItemArchetype AshlarBlockItem = (PhysicalItemArchetype)66;
+        public const PhysicalItemArchetype FiredBrickItem = (PhysicalItemArchetype)67;
+        public const PhysicalItemArchetype RoofTileItem = (PhysicalItemArchetype)68;
+        public const PhysicalItemArchetype ToolMasonChiselItem = (PhysicalItemArchetype)69;
+        public const PhysicalItemArchetype ToolChalkLineItem = (PhysicalItemArchetype)70;
+        public const PhysicalItemArchetype ToolPlumbAndLevelItem = (PhysicalItemArchetype)71;
+        public const PhysicalItemArchetype MortarBucketItem = (PhysicalItemArchetype)72;
+        public const PhysicalItemArchetype RammedEarthMixBucketItem = (PhysicalItemArchetype)73;
+        public const PhysicalItemArchetype WoodenArchCenteringItem = (PhysicalItemArchetype)74;
+        public const PhysicalItemArchetype FloorJoistIronStrapItem = (PhysicalItemArchetype)75;
+
+        // Faz 3.4 (Betonarme, Cimento, Kalip & Celik Karkas) — 0 yeni doku, +0.0 MB VRAM
+        public const PhysicalItemArchetype PortlandCementBagItem = (PhysicalItemArchetype)76;
+        public const PhysicalItemArchetype FreshConcreteBucketItem = (PhysicalItemArchetype)77;
+        public const PhysicalItemArchetype SteelRebarBundleItem = (PhysicalItemArchetype)78;
+        public const PhysicalItemArchetype TelescopicShoringPropItem = (PhysicalItemArchetype)79;
+        public const PhysicalItemArchetype SteelAnchorBoltSetItem = (PhysicalItemArchetype)80;
+        public const PhysicalItemArchetype SteelHBeamColumnItem = (PhysicalItemArchetype)81;
+        public const PhysicalItemArchetype SteelGuyWireBraceItem = (PhysicalItemArchetype)82;
+        public const PhysicalItemArchetype SteelXBraceAndDeckItem = (PhysicalItemArchetype)83;
+        public const PhysicalItemArchetype ToolConcreteVibratorItem = (PhysicalItemArchetype)84;
+        public const PhysicalItemArchetype ToolTorqueWrenchItem = (PhysicalItemArchetype)85;
+        public const PhysicalItemArchetype PlywoodSheathingPanelItem = (PhysicalItemArchetype)86;
+        public const PhysicalItemArchetype SlidingEarthFormworkItem = (PhysicalItemArchetype)87;
+        public const PhysicalItemArchetype CementClinkerItem = (PhysicalItemArchetype)88;
+
         private static readonly List<FacetedVoxelTriangle> SharedBuildTris = new(256);
 
 #if UNITY_5_3_OR_NEWER
@@ -370,6 +397,31 @@ namespace Stratocraft.Inventory.Rendering
                 PhysicalItemArchetype.WildBushFoliage or
                 PhysicalItemArchetype.WildBushBareRoots => naturalScale * 1.15f,
 
+                AshlarBlockItem or
+                FiredBrickItem or
+                RoofTileItem or
+                MortarBucketItem or
+                RammedEarthMixBucketItem or
+                WoodenArchCenteringItem or
+                FloorJoistIronStrapItem or
+                PortlandCementBagItem or
+                FreshConcreteBucketItem or
+                SteelRebarBundleItem or
+                TelescopicShoringPropItem or
+                SteelAnchorBoltSetItem or
+                SteelHBeamColumnItem or
+                SteelGuyWireBraceItem or
+                SteelXBraceAndDeckItem or
+                PlywoodSheathingPanelItem or
+                SlidingEarthFormworkItem or
+                CementClinkerItem => naturalScale * 1.48f,
+
+                ToolMasonChiselItem or
+                ToolChalkLineItem or
+                ToolPlumbAndLevelItem or
+                ToolConcreteVibratorItem or
+                ToolTorqueWrenchItem => naturalScale * 1.38f,
+
                 _ => naturalScale * 1.65f
             };
         }
@@ -456,6 +508,29 @@ namespace Stratocraft.Inventory.Rendering
                 PhysicalItemArchetype.CarpentryKitCrate => MaterialIdCatalog.TreatedTimberBeam,
                 PhysicalItemArchetype.WoodenDowelPegPin => MaterialIdCatalog.OakWood,
                 PhysicalItemArchetype.WroughtIronNailPin or PhysicalItemArchetype.BentIronNailPin => MaterialIdCatalog.Steel,
+                AshlarBlockItem => subMaterialId != 0 ? subMaterialId : MaterialIdCatalog.CutAshlarStone,
+                FiredBrickItem => MaterialIdCatalog.FiredClayBrick,
+                RoofTileItem => MaterialIdCatalog.RoofClayTile,
+                ToolMasonChiselItem => MaterialIdCatalog.Steel,
+                ToolChalkLineItem => MaterialIdCatalog.OakWood,
+                ToolPlumbAndLevelItem => MaterialIdCatalog.TreatedTimberBeam,
+                MortarBucketItem => subMaterialId == 1 ? MaterialIdCatalog.FiredClayBrick : MaterialIdCatalog.LimeWashPlaster,
+                RammedEarthMixBucketItem => MaterialIdCatalog.RammedEarthCompacted,
+                WoodenArchCenteringItem => MaterialIdCatalog.FormworkTimberBoard,
+                FloorJoistIronStrapItem => MaterialIdCatalog.IronTieBeamBlock,
+                PortlandCementBagItem => subMaterialId == 1 ? MaterialIdCatalog.Basalt : MaterialIdCatalog.TacticalCloth,
+                FreshConcreteBucketItem => MaterialIdCatalog.WetPortlandConcrete,
+                SteelRebarBundleItem => MaterialIdCatalog.SteelRebarMesh,
+                TelescopicShoringPropItem => MaterialIdCatalog.Steel,
+                SteelAnchorBoltSetItem => MaterialIdCatalog.Steel,
+                SteelHBeamColumnItem => MaterialIdCatalog.StructuralSteelHBeam,
+                SteelGuyWireBraceItem => MaterialIdCatalog.Steel,
+                SteelXBraceAndDeckItem => MaterialIdCatalog.CorrugatedSteelDeck,
+                ToolConcreteVibratorItem => MaterialIdCatalog.Steel,
+                ToolTorqueWrenchItem => MaterialIdCatalog.Steel,
+                PlywoodSheathingPanelItem => MaterialIdCatalog.PlywoodOsbPanel,
+                SlidingEarthFormworkItem => MaterialIdCatalog.FormworkTimberBoard,
+                CementClinkerItem => MaterialIdCatalog.Basalt,
                 _ => subMaterialId != 0 ? subMaterialId : MaterialIdCatalog.Stone
             };
         }
@@ -504,8 +579,10 @@ namespace Stratocraft.Inventory.Rendering
             {
                 return new SysVec3(0.28f, 0.28f, 0.28f);
             }
-            if ((byte)archetype >= (byte)PhysicalItemArchetype.ToolHandSaw &&
-                (byte)archetype <= (byte)PhysicalItemArchetype.BentIronNailPin)
+            if (((byte)archetype >= (byte)PhysicalItemArchetype.ToolHandSaw &&
+                 (byte)archetype <= (byte)PhysicalItemArchetype.BentIronNailPin) ||
+                ((byte)archetype >= (byte)AshlarBlockItem &&
+                 (byte)archetype <= (byte)CementClinkerItem))
             {
                 return new SysVec3(1.0f, 1.0f, 1.0f);
             }
@@ -815,6 +892,98 @@ namespace Stratocraft.Inventory.Rendering
 
                 case PhysicalItemArchetype.BentIronNailPin:
                     EmitBentIronNailPinModel(primaryMatId, temp, outTris);
+                    break;
+
+                case AshlarBlockItem:
+                    EmitAshlarBlockModel(primaryMatId, temp, outTris);
+                    break;
+
+                case FiredBrickItem:
+                    EmitFiredBrickModel(primaryMatId, temp, outTris);
+                    break;
+
+                case RoofTileItem:
+                    EmitRoofTileModel(primaryMatId, temp, outTris);
+                    break;
+
+                case ToolMasonChiselItem:
+                    EmitMasonChiselModel(primaryMatId, temp, outTris);
+                    break;
+
+                case ToolChalkLineItem:
+                    EmitChalkLineModel(primaryMatId, temp, outTris);
+                    break;
+
+                case ToolPlumbAndLevelItem:
+                    EmitPlumbAndLevelModel(primaryMatId, temp, outTris);
+                    break;
+
+                case MortarBucketItem:
+                    EmitMortarBucketModel(primaryMatId, temp, outTris);
+                    break;
+
+                case RammedEarthMixBucketItem:
+                    EmitRammedEarthBucketModel(primaryMatId, temp, outTris);
+                    break;
+
+                case WoodenArchCenteringItem:
+                    EmitWoodenArchCenteringModel(primaryMatId, temp, outTris);
+                    break;
+
+                case FloorJoistIronStrapItem:
+                    EmitFloorJoistIronStrapModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PortlandCementBagItem:
+                    EmitPortlandCementBagModel(primaryMatId, temp, outTris);
+                    break;
+
+                case FreshConcreteBucketItem:
+                    EmitFreshConcreteBucketModel(primaryMatId, temp, outTris);
+                    break;
+
+                case SteelRebarBundleItem:
+                    EmitSteelRebarBundleModel(primaryMatId, temp, outTris);
+                    break;
+
+                case TelescopicShoringPropItem:
+                    EmitTelescopicShoringPropModel(primaryMatId, temp, outTris);
+                    break;
+
+                case SteelAnchorBoltSetItem:
+                    EmitSteelAnchorBoltSetModel(primaryMatId, temp, outTris);
+                    break;
+
+                case SteelHBeamColumnItem:
+                    EmitSteelHBeamColumnModel(primaryMatId, temp, outTris);
+                    break;
+
+                case SteelGuyWireBraceItem:
+                    EmitSteelGuyWireBraceModel(primaryMatId, temp, outTris);
+                    break;
+
+                case SteelXBraceAndDeckItem:
+                    EmitSteelXBraceAndDeckModel(primaryMatId, temp, outTris);
+                    break;
+
+                case ToolConcreteVibratorItem:
+                    EmitConcreteVibratorModel(primaryMatId, temp, outTris);
+                    break;
+
+                case ToolTorqueWrenchItem:
+                    EmitTorqueWrenchModel(primaryMatId, temp, outTris);
+                    break;
+
+                case PlywoodSheathingPanelItem:
+                    EmitPlywoodSheathingPanelModel(primaryMatId, temp, outTris);
+                    break;
+
+                case SlidingEarthFormworkItem:
+                    EmitSlidingEarthFormworkModel(primaryMatId, temp, outTris);
+                    break;
+
+                case CementClinkerItem:
+                    EmitCementClinkerModel(vSeed, primaryMatId, temp, outTris);
                     break;
 
                 default:
@@ -1812,6 +1981,273 @@ namespace Stratocraft.Inventory.Rendering
             EmitOrientedBox(new SysVec3(0f, 0.020f, 0f), new SysVec3(0.008f, 0.032f, 0.008f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, steelMat, temp, outTris);
             EmitHollowTubeSegment(new SysVec3(0f, 0.052f, 0f), new SysVec3(0f, 0.062f, 0f), 0.021f, 0.023f, MaterialIdCatalog.IronOre, temp, outTris, sides: 6);
             EmitOrientedBox(new SysVec3(0.018f, -0.032f, 0f), new SysVec3(0.008f, 0.034f, 0.008f), bAxisX, bAxisY, SysVec3.UnitZ, MaterialIdCatalog.IronOre, temp, outTris);
+        }
+
+        private static void EmitAshlarBlockModel(byte stoneMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Gönyeli kesme taş (Ashlar) bloğu: pahlı üst/alt kenar + dış çerçeve şerit izi
+            byte trimMat = stoneMat == MaterialIdCatalog.DressedMarbleBlock
+                ? MaterialIdCatalog.Marble
+                : MaterialIdCatalog.Limestone;
+            EmitOrientedBox(new SysVec3(0f, 0f, 0f), new SysVec3(0.140f, 0.082f, 0.092f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, stoneMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.084f, 0f), new SysVec3(0.130f, 0.008f, 0.082f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, trimMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, -0.084f, 0f), new SysVec3(0.132f, 0.006f, 0.084f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, trimMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0f, 0.094f), new SysVec3(0.112f, 0.056f, 0.004f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, trimMat, temp, outTris);
+        }
+
+        private static void EmitFiredBrickModel(byte brickMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Fırınlanmış kırmızı kil tuğla: klasik 2:1 oran + üstte harç oyuğu (frog) çerçevesi
+            EmitOrientedBox(new SysVec3(0f, -0.008f, 0f), new SysVec3(0.118f, 0.036f, 0.058f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, brickMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.031f, -0.046f), new SysVec3(0.116f, 0.007f, 0.011f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, brickMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.031f, 0.046f), new SysVec3(0.116f, 0.007f, 0.011f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, brickMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(-0.105f, 0.031f, 0f), new SysVec3(0.012f, 0.007f, 0.038f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, brickMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0.105f, 0.031f, 0f), new SysVec3(0.012f, 0.007f, 0.038f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, brickMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.026f, 0f), new SysVec3(0.088f, 0.003f, 0.032f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Clay, temp, outTris);
+        }
+
+        private static void EmitRoofTileModel(byte tileMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Terracotta çatı kiremiti: eğrisel oluklu gövde + kenar bindirme fitili + üst kanca dudağı
+            EmitOrientedBox(new SysVec3(0f, -0.012f, 0f), new SysVec3(0.096f, 0.010f, 0.148f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, tileMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(-0.086f, 0.010f, 0f), new SysVec3(0.016f, 0.018f, 0.148f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, tileMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0.086f, 0.010f, 0f), new SysVec3(0.016f, 0.018f, 0.148f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, tileMat, temp, outTris);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.006f, -0.146f), new SysVec3(0f, 0.006f, 0.146f), 0.032f, 0.028f, MaterialIdCatalog.FiredClayBrick, temp, outTris, sides: 6);
+            EmitOrientedBox(new SysVec3(0f, -0.026f, 0.132f), new SysVec3(0.048f, 0.010f, 0.014f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.FiredClayBrick, temp, outTris);
+        }
+
+        private static void EmitMasonChiselModel(byte steelMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Ahşap sap + pirinç/demir bilezik + sekizgen çelik gövde + geniş taşçı keski ağzı
+            EmitHollowTubeSegment(new SysVec3(0f, -0.17f, 0f), new SysVec3(0f, -0.03f, 0f), 0.021f, 0.025f, MaterialIdCatalog.OakWood, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.035f, 0f), new SysVec3(0f, -0.005f, 0f), 0.027f, 0.027f, MaterialIdCatalog.Bronze, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.005f, 0f), new SysVec3(0f, 0.105f, 0f), 0.014f, 0.013f, steelMat, temp, outTris, sides: 6);
+            EmitOrientedBox(new SysVec3(0f, 0.132f, 0f), new SysVec3(0.036f, 0.032f, 0.009f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, steelMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.168f, 0f), new SysVec3(0.038f, 0.009f, 0.004f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.IronOre, temp, outTris);
+        }
+
+        private static void EmitChalkLineModel(byte woodMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // İki meşe köşe kazığı + kireç tozu makarası + gergin beyaz kireç ipi
+            EmitHollowTubeSegment(new SysVec3(-0.085f, -0.12f, 0f), new SysVec3(-0.085f, 0.08f, 0f), 0.015f, 0.017f, woodMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(-0.085f, -0.15f, 0f), new SysVec3(-0.085f, -0.12f, 0f), 0.004f, 0.015f, MaterialIdCatalog.WoodPlank, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0.085f, -0.12f, 0f), new SysVec3(0.085f, 0.08f, 0f), 0.015f, 0.017f, woodMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0.085f, -0.15f, 0f), new SysVec3(0.085f, -0.12f, 0f), 0.004f, 0.015f, MaterialIdCatalog.WoodPlank, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(-0.085f, 0.045f, 0f), new SysVec3(0.085f, 0.045f, 0f), 0.0045f, 0.0045f, MaterialIdCatalog.LimeWashPlaster, temp, outTris, sides: 5);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.02f, 0.04f), new SysVec3(0f, 0.05f, 0.04f), 0.032f, 0.032f, MaterialIdCatalog.Marble, temp, outTris, sides: 8);
+        }
+
+        private static void EmitPlumbAndLevelModel(byte timberMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // A-çerçeve marangoz/duvarcı şakul terazisi + sarkıt ip + kurşun/taş şakul ağırlığı
+            SysVec3 lAxisX = SysVec3.Normalize(new SysVec3(0.894f, -0.447f, 0f));
+            SysVec3 lAxisY = SysVec3.Normalize(new SysVec3(0.447f, 0.894f, 0f));
+            SysVec3 rAxisX = SysVec3.Normalize(new SysVec3(0.894f, 0.447f, 0f));
+            SysVec3 rAxisY = SysVec3.Normalize(new SysVec3(-0.447f, 0.894f, 0f));
+            EmitOrientedBox(new SysVec3(-0.068f, 0.015f, 0f), new SysVec3(0.015f, 0.145f, 0.015f), lAxisX, lAxisY, SysVec3.UnitZ, timberMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0.068f, 0.015f, 0f), new SysVec3(0.015f, 0.145f, 0.015f), rAxisX, rAxisY, SysVec3.UnitZ, timberMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, -0.045f, 0f), new SysVec3(0.115f, 0.014f, 0.014f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.WoodPlank, temp, outTris);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.135f, 0.016f), new SysVec3(0f, -0.095f, 0.016f), 0.003f, 0.003f, MaterialIdCatalog.GlowingMoss, temp, outTris, sides: 4);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.095f, 0.016f), new SysVec3(0f, -0.140f, 0.016f), 0.022f, 0.004f, MaterialIdCatalog.CutAshlarStone, temp, outTris, sides: 6);
+        }
+
+        private static void EmitMortarBucketModel(byte mortarMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Demir çemberli meşe kova + ıslak Kireç Harcı veya terracotta Horasan Harcı dolgusu + taşıma sapı
+            EmitHollowTubeSegment(new SysVec3(0f, -0.095f, 0f), new SysVec3(0f, 0.085f, 0f), 0.082f, 0.102f, MaterialIdCatalog.OakWood, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.055f, 0f), new SysVec3(0f, -0.038f, 0f), 0.089f, 0.091f, MaterialIdCatalog.IronTieBeamBlock, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.045f, 0f), new SysVec3(0f, 0.062f, 0f), 0.099f, 0.101f, MaterialIdCatalog.IronTieBeamBlock, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.025f, 0f), new SysVec3(0f, 0.078f, 0f), 0.080f, 0.092f, mortarMat, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(-0.096f, 0.085f, 0f), new SysVec3(0f, 0.170f, 0f), 0.007f, 0.007f, MaterialIdCatalog.Steel, temp, outTris, sides: 5);
+            EmitHollowTubeSegment(new SysVec3(0.096f, 0.085f, 0f), new SysVec3(0f, 0.170f, 0f), 0.007f, 0.007f, MaterialIdCatalog.Steel, temp, outTris, sides: 5);
+        }
+
+        private static void EmitRammedEarthBucketModel(byte earthMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Çemberli meşe kova + sıkıştırılmış toprak & kireç agregası karışımı
+            EmitHollowTubeSegment(new SysVec3(0f, -0.095f, 0f), new SysVec3(0f, 0.085f, 0f), 0.082f, 0.102f, MaterialIdCatalog.OakWood, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.020f, 0f), new SysVec3(0f, 0.074f, 0f), 0.080f, 0.090f, earthMat, temp, outTris, sides: 8);
+            EmitDeformedOctaSphere(0x4A33ED01u, new SysVec3(0.022f, 0.082f, -0.015f), 0.028f, 0.018f, 0.026f, 0.3f, 0.2f, MaterialIdCatalog.Limestone, temp, outTris);
+            EmitHollowTubeSegment(new SysVec3(-0.096f, 0.085f, 0f), new SysVec3(0f, 0.168f, 0f), 0.007f, 0.007f, MaterialIdCatalog.TacticalCloth, temp, outTris, sides: 5);
+            EmitHollowTubeSegment(new SysVec3(0.096f, 0.085f, 0f), new SysVec3(0f, 0.168f, 0f), 0.007f, 0.007f, MaterialIdCatalog.TacticalCloth, temp, outTris, sides: 5);
+        }
+
+        private static void EmitWoodenArchCenteringModel(byte plankMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Yarım daire kemer kalıbı makası: alt gergi kirişi + 3 radyal dikme + 5 segmanlı kemer yayı
+            EmitOrientedBox(new SysVec3(0f, -0.055f, 0f), new SysVec3(0.165f, 0.016f, 0.052f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.OakWood, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.018f, 0f), new SysVec3(0.014f, 0.068f, 0.018f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.TreatedTimberBeam, temp, outTris);
+            for (int seg = 0; seg < 5; seg++)
+            {
+                float t = (seg + 0.5f) / 5f;
+                float ang = MathF.PI * (1f - t);
+                float cx = MathF.Cos(ang) * 0.135f;
+                float cy = -0.045f + MathF.Sin(ang) * 0.135f;
+                SysVec3 tangent = SysVec3.Normalize(new SysVec3(MathF.Sin(ang), -MathF.Cos(ang), 0f));
+                SysVec3 radial = SysVec3.Normalize(new SysVec3(MathF.Cos(ang), MathF.Sin(ang), 0f));
+                EmitOrientedBox(new SysVec3(cx, cy, 0f), new SysVec3(0.044f, 0.013f, 0.056f), tangent, radial, SysVec3.UnitZ, plankMat, temp, outTris);
+            }
+        }
+
+        private static void EmitFloorJoistIronStrapModel(byte ironMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Dövme demir döşeme kirişi gergi şeridi & dış duvar ankraj çubuğu (T-kenet)
+            EmitOrientedBox(new SysVec3(0f, 0f, -0.02f), new SysVec3(0.024f, 0.008f, 0.165f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, ironMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0f, 0.145f), new SysVec3(0.018f, 0.115f, 0.014f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Steel, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.011f, -0.12f), new SysVec3(0.010f, 0.006f, 0.010f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.IronOre, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.011f, -0.02f), new SysVec3(0.010f, 0.006f, 0.010f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.IronOre, temp, outTris);
+        }
+
+        private static void EmitPortlandCementBagModel(byte bagMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Dikili kraft çimento torbası + kırmızı marka şeridi + gri çimento etiketi + 4 katlı köşe kulağı
+            byte kraftMat = bagMat == MaterialIdCatalog.Basalt ? MaterialIdCatalog.Basalt : MaterialIdCatalog.AdobeBrickBlock;
+            EmitOrientedBox(new SysVec3(0f, 0f, 0f), new SysVec3(0.105f, 0.048f, 0.145f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, kraftMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.004f, 0f), new SysVec3(0.108f, 0.044f, 0.046f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.FiredClayBrick, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.049f, 0f), new SysVec3(0.072f, 0.004f, 0.036f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.LimeWashPlaster, temp, outTris);
+            EmitOrientedBox(new SysVec3(-0.088f, -0.005f, -0.135f), new SysVec3(0.024f, 0.022f, 0.024f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, kraftMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0.088f, -0.005f, -0.135f), new SysVec3(0.024f, 0.022f, 0.024f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, kraftMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(-0.088f, -0.005f, 0.135f), new SysVec3(0.024f, 0.022f, 0.024f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, kraftMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0.088f, -0.005f, 0.135f), new SysVec3(0.024f, 0.022f, 0.024f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, kraftMat, temp, outTris);
+        }
+
+        private static void EmitCementClinkerModel(uint vSeed, byte rockMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // 1450°C fırından çıkmış sinterlenmiş koyu gri çimento klinker nodülleri
+            EmitDeformedOctaSphere(vSeed ^ 0xC11401u, new SysVec3(-0.042f, 0.004f, -0.024f), 0.052f, 0.042f, 0.048f, 0.35f, 0.32f, rockMat, temp, outTris);
+            EmitDeformedOctaSphere(vSeed ^ 0xC11402u, new SysVec3(0.044f, -0.002f, 0.026f), 0.048f, 0.038f, 0.045f, 0.30f, 0.35f, MaterialIdCatalog.Cobblestone, temp, outTris);
+            EmitDeformedOctaSphere(vSeed ^ 0xC11403u, new SysVec3(0.012f, 0.034f, -0.012f), 0.036f, 0.030f, 0.034f, 0.25f, 0.30f, MaterialIdCatalog.Steel, temp, outTris);
+            EmitDeformedOctaSphere(vSeed ^ 0xC11404u, new SysVec3(-0.024f, -0.012f, 0.048f), 0.034f, 0.028f, 0.032f, 0.40f, 0.28f, rockMat, temp, outTris);
+        }
+
+        private static void EmitFreshConcreteBucketModel(byte concreteMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Çelik çemberli şantiye kovası + ıslak Portland betonu + iri çakıl agregaları + taşıma kulbu
+            EmitHollowTubeSegment(new SysVec3(0f, -0.095f, 0f), new SysVec3(0f, 0.088f, 0f), 0.084f, 0.105f, MaterialIdCatalog.StructuralSteelHBeam, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.050f, 0f), new SysVec3(0f, -0.032f, 0f), 0.092f, 0.094f, MaterialIdCatalog.IronTieBeamBlock, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.052f, 0f), new SysVec3(0f, 0.070f, 0f), 0.102f, 0.104f, MaterialIdCatalog.IronTieBeamBlock, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.022f, 0f), new SysVec3(0f, 0.078f, 0f), 0.082f, 0.094f, concreteMat, temp, outTris, sides: 8);
+            EmitDeformedOctaSphere(0xC04C8E01u, new SysVec3(-0.026f, 0.080f, 0.018f), 0.020f, 0.012f, 0.018f, 0.3f, 0.2f, MaterialIdCatalog.CrushedLimeAggregate, temp, outTris);
+            EmitDeformedOctaSphere(0xC04C8E02u, new SysVec3(0.028f, 0.080f, -0.016f), 0.018f, 0.011f, 0.020f, 0.3f, 0.2f, MaterialIdCatalog.Cobblestone, temp, outTris);
+            EmitHollowTubeSegment(new SysVec3(-0.100f, 0.086f, 0f), new SysVec3(0f, 0.172f, 0f), 0.007f, 0.007f, MaterialIdCatalog.Steel, temp, outTris, sides: 5);
+            EmitHollowTubeSegment(new SysVec3(0.100f, 0.086f, 0f), new SysVec3(0f, 0.172f, 0f), 0.007f, 0.007f, MaterialIdCatalog.Steel, temp, outTris, sides: 5);
+        }
+
+        private static void EmitSteelRebarBundleModel(byte rebarMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // 5 paralel nervürlü inşaat demiri çubuğu + 2 bakır/pirinç bağlama teli bileziği
+            EmitHollowTubeSegment(new SysVec3(-0.024f, -0.014f, -0.175f), new SysVec3(-0.024f, -0.014f, 0.175f), 0.012f, 0.012f, rebarMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0.024f, -0.014f, -0.175f), new SysVec3(0.024f, -0.014f, 0.175f), 0.012f, 0.012f, rebarMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.016f, -0.175f), new SysVec3(0f, 0.016f, 0.175f), 0.012f, 0.012f, MaterialIdCatalog.Steel, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(-0.018f, 0.010f, -0.175f), new SysVec3(-0.018f, 0.010f, 0.175f), 0.011f, 0.011f, rebarMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0.018f, 0.010f, -0.175f), new SysVec3(0.018f, 0.010f, 0.175f), 0.011f, 0.011f, rebarMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0f, 0f, -0.085f), new SysVec3(0f, 0f, -0.068f), 0.038f, 0.038f, MaterialIdCatalog.Bronze, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, 0f, 0.068f), new SysVec3(0f, 0f, 0.085f), 0.038f, 0.038f, MaterialIdCatalog.Bronze, temp, outTris, sides: 8);
+        }
+
+        private static void EmitTelescopicShoringPropModel(byte steelMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Teleskopik çelik döşeme dikmesi: alt/üst taban plakası + dış kovan + iç dişli boru + ayar somunu & pimi + kalıp başlığı
+            EmitOrientedBox(new SysVec3(0f, -0.170f, 0f), new SysVec3(0.062f, 0.008f, 0.062f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.IronTieBeamBlock, temp, outTris);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.162f, 0f), new SysVec3(0f, 0.010f, 0f), 0.026f, 0.026f, steelMat, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.005f, 0f), new SysVec3(0f, 0.022f, 0f), 0.036f, 0.036f, MaterialIdCatalog.Bronze, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(-0.048f, 0.008f, 0f), new SysVec3(0.048f, 0.008f, 0f), 0.006f, 0.006f, MaterialIdCatalog.Bronze, temp, outTris, sides: 5);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.022f, 0f), new SysVec3(0f, 0.162f, 0f), 0.018f, 0.018f, MaterialIdCatalog.StructuralSteelHBeam, temp, outTris, sides: 8);
+            EmitOrientedBox(new SysVec3(0f, 0.168f, 0f), new SysVec3(0.072f, 0.008f, 0.048f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.FormworkTimberBoard, temp, outTris);
+        }
+
+        private static void EmitSteelAnchorBoltSetModel(byte steelMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Çelik kolon ankraj taban plakası + 4 köşe J-bulonu + altıgen somunlar
+            EmitOrientedBox(new SysVec3(0f, -0.010f, 0f), new SysVec3(0.120f, 0.012f, 0.120f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.StructuralSteelHBeam, temp, outTris);
+            for (int sx = -1; sx <= 1; sx += 2)
+            {
+                for (int sz = -1; sz <= 1; sz += 2)
+                {
+                    float bx = sx * 0.078f;
+                    float bz = sz * 0.078f;
+                    EmitHollowTubeSegment(new SysVec3(bx, -0.075f, bz), new SysVec3(bx, 0.068f, bz), 0.011f, 0.011f, steelMat, temp, outTris, sides: 6);
+                    EmitHollowTubeSegment(new SysVec3(bx, 0.005f, bz), new SysVec3(bx, 0.024f, bz), 0.019f, 0.019f, MaterialIdCatalog.IronTieBeamBlock, temp, outTris, sides: 6);
+                }
+            }
+        }
+
+        private static void EmitSteelHBeamColumnModel(byte hBeamMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // H/I Profil yapısal çelik kolon/kiriş kesiti (üst başlık + alt başlık + orta gövde + uç bağlantı plakaları)
+            EmitOrientedBox(new SysVec3(0f, 0.064f, 0f), new SysVec3(0.072f, 0.012f, 0.165f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Steel, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, -0.064f, 0f), new SysVec3(0.072f, 0.012f, 0.165f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, hBeamMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0f, 0f), new SysVec3(0.012f, 0.056f, 0.165f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, hBeamMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0f, -0.162f), new SysVec3(0.076f, 0.076f, 0.008f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.IronTieBeamBlock, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0f, 0.162f), new SysVec3(0.076f, 0.076f, 0.008f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.IronTieBeamBlock, temp, outTris);
+        }
+
+        private static void EmitSteelGuyWireBraceModel(byte wireMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Geçici çelik rüzgâr gergi halatı + orta gerdirme (turnbuckle) kovanı + iki uç mapa halkası
+            EmitHollowTubeSegment(new SysVec3(-0.145f, -0.125f, 0f), new SysVec3(-0.036f, -0.030f, 0f), 0.009f, 0.009f, wireMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0.036f, 0.030f, 0f), new SysVec3(0.145f, 0.125f, 0f), 0.009f, 0.009f, wireMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(-0.042f, -0.036f, 0f), new SysVec3(0.042f, 0.036f, 0f), 0.021f, 0.021f, MaterialIdCatalog.Bronze, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(-0.155f, -0.135f, -0.016f), new SysVec3(-0.155f, -0.135f, 0.016f), 0.022f, 0.022f, MaterialIdCatalog.IronTieBeamBlock, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0.155f, 0.135f, -0.016f), new SysVec3(0.155f, 0.135f, 0.016f), 0.022f, 0.022f, MaterialIdCatalog.IronTieBeamBlock, temp, outTris, sides: 6);
+        }
+
+        private static void EmitSteelXBraceAndDeckModel(byte deckMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Oluklu trapez çelik döşeme sacı (4 nervür) + alttan çapraz X-gergi şeritleri & merkez bulon
+            for (int r = -1; r <= 2; r++)
+            {
+                float rx = -0.055f + r * 0.037f;
+                EmitOrientedBox(new SysVec3(rx, 0.016f, 0f), new SysVec3(0.012f, 0.012f, 0.148f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, deckMat, temp, outTris);
+            }
+            EmitOrientedBox(new SysVec3(0f, 0.004f, 0f), new SysVec3(0.135f, 0.006f, 0.148f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.StructuralSteelHBeam, temp, outTris);
+            SysVec3 d1X = SysVec3.Normalize(new SysVec3(0.707f, 0f, 0.707f));
+            SysVec3 d1Z = SysVec3.Normalize(new SysVec3(-0.707f, 0f, 0.707f));
+            EmitOrientedBox(new SysVec3(0f, -0.012f, 0f), new SysVec3(0.175f, 0.006f, 0.013f), d1X, SysVec3.UnitY, d1Z, MaterialIdCatalog.Bronze, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, -0.012f, 0f), new SysVec3(0.013f, 0.006f, 0.175f), d1X, SysVec3.UnitY, d1Z, MaterialIdCatalog.Bronze, temp, outTris);
+        }
+
+        private static void EmitConcreteVibratorModel(byte steelMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Turuncu/bakır motor gövdesi + siyah esnek şaft hortumu + parlak çelik vibratör şişe ucu
+            EmitOrientedBox(new SysVec3(-0.085f, 0.075f, 0f), new SysVec3(0.052f, 0.044f, 0.042f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.CopperOre, temp, outTris);
+            EmitOrientedBox(new SysVec3(-0.085f, 0.125f, 0f), new SysVec3(0.036f, 0.010f, 0.012f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Basalt, temp, outTris);
+            EmitHollowTubeSegment(new SysVec3(-0.035f, 0.068f, 0f), new SysVec3(0.045f, 0.012f, 0f), 0.012f, 0.012f, MaterialIdCatalog.Basalt, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0.045f, 0.012f, 0f), new SysVec3(0.095f, -0.065f, 0f), 0.012f, 0.012f, MaterialIdCatalog.Basalt, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0.095f, -0.065f, 0f), new SysVec3(0.135f, -0.155f, 0f), 0.022f, 0.018f, steelMat, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0.135f, -0.155f, 0f), new SysVec3(0.148f, -0.180f, 0f), 0.018f, 0.005f, MaterialIdCatalog.Bronze, temp, outTris, sides: 8);
+        }
+
+        private static void EmitTorqueWrenchModel(byte steelMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Tırtıklı koyu kabza + mikrometre tork ayar bileziği + uzun krom çelik kol + cırcırlı kare sürücü başlığı
+            EmitHollowTubeSegment(new SysVec3(0f, -0.185f, 0f), new SysVec3(0f, -0.075f, 0f), 0.019f, 0.018f, MaterialIdCatalog.Basalt, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.075f, 0f), new SysVec3(0f, -0.042f, 0f), 0.022f, 0.022f, MaterialIdCatalog.Bronze, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.042f, 0f), new SysVec3(0f, 0.135f, 0f), 0.013f, 0.012f, steelMat, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.155f, -0.016f), new SysVec3(0f, 0.155f, 0.016f), 0.032f, 0.032f, MaterialIdCatalog.StructuralSteelHBeam, temp, outTris, sides: 8);
+            EmitOrientedBox(new SysVec3(0f, 0.155f, 0.022f), new SysVec3(0.010f, 0.010f, 0.012f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.IronTieBeamBlock, temp, outTris);
+        }
+
+        private static void EmitPlywoodSheathingPanelModel(byte plyMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Çok katmanlı kontrplak / OSB perde ve kalıp levhası + arka kuşak çıtaları
+            EmitOrientedBox(new SysVec3(0f, 0f, 0f), new SysVec3(0.145f, 0.145f, 0.010f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, plyMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.090f, -0.014f), new SysVec3(0.140f, 0.014f, 0.008f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.TreatedTimberBeam, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, -0.090f, -0.014f), new SysVec3(0.140f, 0.014f, 0.008f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.TreatedTimberBeam, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0f, 0.012f), new SysVec3(0.060f, 0.045f, 0.002f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.WoodPlank, temp, outTris);
+        }
+
+        private static void EmitSlidingEarthFormworkModel(byte boardMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // İki paralel kayar toprak/beton kalıp kanadı + 2 dikey kuşak + 2 çelik gergi saplama & kelebek somun
+            EmitOrientedBox(new SysVec3(0f, 0f, -0.068f), new SysVec3(0.155f, 0.095f, 0.011f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, boardMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0f, 0.068f), new SysVec3(0.155f, 0.095f, 0.011f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, boardMat, temp, outTris);
+            EmitOrientedBox(new SysVec3(-0.105f, 0f, -0.084f), new SysVec3(0.015f, 0.112f, 0.010f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.TreatedTimberBeam, temp, outTris);
+            EmitOrientedBox(new SysVec3(0.105f, 0f, -0.084f), new SysVec3(0.015f, 0.112f, 0.010f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.TreatedTimberBeam, temp, outTris);
+            EmitHollowTubeSegment(new SysVec3(-0.105f, 0.045f, -0.098f), new SysVec3(-0.105f, 0.045f, 0.095f), 0.008f, 0.008f, MaterialIdCatalog.Steel, temp, outTris, sides: 6);
+            EmitHollowTubeSegment(new SysVec3(0.105f, 0.045f, -0.098f), new SysVec3(0.105f, 0.045f, 0.095f), 0.008f, 0.008f, MaterialIdCatalog.Steel, temp, outTris, sides: 6);
+            EmitOrientedBox(new SysVec3(-0.105f, 0.045f, 0.092f), new SysVec3(0.020f, 0.010f, 0.008f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Bronze, temp, outTris);
+            EmitOrientedBox(new SysVec3(0.105f, 0.045f, 0.092f), new SysVec3(0.020f, 0.010f, 0.008f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Bronze, temp, outTris);
         }
 
         private static void EmitDeformedOctaSphere(

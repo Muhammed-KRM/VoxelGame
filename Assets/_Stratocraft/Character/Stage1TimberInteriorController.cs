@@ -364,6 +364,16 @@ namespace Stratocraft.Character
             return chosen >= 0 ? chosen : FindNearestFixture(playerPos, maxDist);
         }
 
+        private static string GetMortarTroughModeName(int modeIdx) => modeIdx switch
+        {
+            1 => "Taze Portland Betonu",
+            2 => "Horasan Harcı",
+            3 => "Kireç Harcı",
+            4 => "Samanlı Kil Sıvası",
+            5 => "Kireç Söndürme",
+            _ => "Otomatik (Elde/Stok)"
+        };
+
         private static bool TryConsumeCombined(
             Stage1VisualHotbarAndInventoryUi ui,
             InventoryItemKind kindA,
@@ -2471,13 +2481,45 @@ namespace Stratocraft.Character
 
                     if (shiftHeld)
                     {
+                        bool holdingLime = !held.IsEmpty &&
+                            (held.Kind == InventoryItemKind.QuicklimePowder ||
+                             held.Kind == InventoryItemKind.LimestoneChunk ||
+                             (held.Kind == InventoryItemKind.RoughStoneChunk && held.SubId == MaterialIdCatalog.Limestone));
+                        if (holdingLime || fx.SelectedRecipeIdx == 5)
+                        {
+                            if (!isCreativeMode)
+                            {
+                                int haveQ = holster.InventoryUi.CountItemInInventory(InventoryItemKind.QuicklimePowder, 0, ignoreSubId: true)
+                                          + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LimestoneChunk, 0, ignoreSubId: true);
+                                if (haveQ < 1)
+                                {
+                                    feedback = "🪣 Kireç söndürme için en az 1× Sönmemiş Kireç (QuicklimePowder) veya Kireçtaşı gerekir!";
+                                    return true;
+                                }
+                                if (!TryConsumeCombined(holster.InventoryUi, InventoryItemKind.QuicklimePowder, InventoryItemKind.LimestoneChunk, 1, miningCtrl))
+                                    return true;
+                                fx.WaterLiters = Mathf.Max(0f, fx.WaterLiters - 1.0f);
+                            }
+                            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SlakedLimePaste, 0, 2, miningCtrl);
+                            feedback = $"🪣 Harç Teknesinde söndürüldü (-1.0 L Su -> {fx.WaterLiters:0.0}/12 L): +2× Sönmüş Kireç Macunu! ([E] + Kum = Kireç Harcı | Tuğla Elde [E] = Horasan)";
+                            return true;
+                        }
+
+                        fx.SelectedRecipeIdx = (fx.SelectedRecipeIdx + 1) % 6;
+                        string modeName = GetMortarTroughModeName(fx.SelectedRecipeIdx);
+                        feedback = $"🔄 Harç Teknesi Modu [{fx.SelectedRecipeIdx + 1}/6]: {modeName} ([E] ile karıştır)";
+                        return true;
+                    }
+
+                    if (fx.SelectedRecipeIdx == 5)
+                    {
                         if (!isCreativeMode)
                         {
                             int haveQ = holster.InventoryUi.CountItemInInventory(InventoryItemKind.QuicklimePowder, 0, ignoreSubId: true)
                                       + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LimestoneChunk, 0, ignoreSubId: true);
                             if (haveQ < 1)
                             {
-                                feedback = "🪣 Kireç Badana harcı için en az 1× Sönmemiş Kireç/Kireçtaşı gerekir!";
+                                feedback = "🪣 Kireç söndürme için en az 1× Sönmemiş Kireç (QuicklimePowder) veya Kireçtaşı gerekir!";
                                 return true;
                             }
                             if (!TryConsumeCombined(holster.InventoryUi, InventoryItemKind.QuicklimePowder, InventoryItemKind.LimestoneChunk, 1, miningCtrl))
@@ -2485,10 +2527,20 @@ namespace Stratocraft.Character
                             fx.WaterLiters = Mathf.Max(0f, fx.WaterLiters - 1.0f);
                         }
                         holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SlakedLimePaste, 0, 2, miningCtrl);
-                        feedback = $"🪣 Harç Teknesinde (-1.0 L Su -> {fx.WaterLiters:0.0}/12 L) hazırlandı: +2× Sönmüş Kireç Macunu! ([E] + 1× Kum = Harç Kovası)";
+                        feedback = $"🪣 Harç Teknesinde söndürüldü (-1.0 L Su -> {fx.WaterLiters:0.0}/12 L): +2× Sönmüş Kireç Macunu!";
                         return true;
                     }
 
+                    bool holdingPortlandCement = !held.IsEmpty && held.Kind == InventoryItemKind.PortlandCementBag;
+                    bool holdingConcreteAggregate = !held.IsEmpty &&
+                        (held.Kind == InventoryItemKind.RoughStoneChunk ||
+                         (held.Kind == InventoryItemKind.VoxelBlock &&
+                          (held.SubId == MaterialIdCatalog.CrushedLimeAggregate ||
+                           held.SubId == MaterialIdCatalog.Gravel ||
+                           held.SubId == MaterialIdCatalog.Cobblestone)));
+                    bool holdingHorasanBrick = !held.IsEmpty &&
+                        (held.Kind == InventoryItemKind.FiredBrick ||
+                         (held.Kind == InventoryItemKind.VoxelBlock && held.SubId == MaterialIdCatalog.FiredClayBrick));
                     bool holdingMortarBucketMix = !held.IsEmpty &&
                         (held.Kind == InventoryItemKind.SlakedLimePaste ||
                          held.Kind == InventoryItemKind.SandPile ||
@@ -2499,15 +2551,92 @@ namespace Stratocraft.Character
                          held.Kind == InventoryItemKind.PlantFiber ||
                          held.Kind == InventoryItemKind.LeafPile);
 
+                    int haveCement = holster.InventoryUi.CountItemInInventory(InventoryItemKind.PortlandCementBag, 0);
+                    int haveClinker = holster.InventoryUi.CountItemInInventory(InventoryItemKind.PortlandCementBag, 1);
+                    int haveTotalCement = haveCement + haveClinker;
+                    int haveAgg = holster.InventoryUi.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.CrushedLimeAggregate)
+                                + holster.InventoryUi.CountItemInInventory(InventoryItemKind.RoughStoneChunk, 0, ignoreSubId: true)
+                                + holster.InventoryUi.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Gravel)
+                                + holster.InventoryUi.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Cobblestone);
                     int haveSlaked = holster.InventoryUi.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0, ignoreSubId: true);
                     int haveSand = holster.InventoryUi.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true);
+                    int haveBrick = holster.InventoryUi.CountItemInInventory(InventoryItemKind.FiredBrick, 0, ignoreSubId: true)
+                                  + holster.InventoryUi.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.FiredClayBrick);
                     int haveClay = holster.InventoryUi.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true)
                                  + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LooseDirtClod, 0, ignoreSubId: true);
                     int haveFib = holster.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true)
                                 + holster.InventoryUi.CountItemInInventory(InventoryItemKind.LeafPile, 0, ignoreSubId: true);
 
-                    bool craftLimeMortarBucket = holdingMortarBucketMix ||
-                                                 (!holdingCobMix && haveSlaked >= 2 && haveSand >= 1 && (haveClay < 2 || haveFib < 2));
+                    bool craftFreshConcrete = fx.SelectedRecipeIdx == 1 ||
+                                              (fx.SelectedRecipeIdx == 0 &&
+                                               (holdingPortlandCement ||
+                                                (holdingConcreteAggregate && haveTotalCement >= 1) ||
+                                                (!holdingCobMix && !holdingMortarBucketMix && !holdingHorasanBrick &&
+                                                 haveTotalCement >= 1 && haveSand >= 1 && haveAgg >= 1)));
+                    if (craftFreshConcrete)
+                    {
+                        if (!isCreativeMode)
+                        {
+                            if (haveTotalCement < 1 || haveSand < 1 || haveAgg < 1)
+                            {
+                                feedback = $"🧱 Taze Portland Betonu için 1× Çimento/Klinker ({haveTotalCement}/1) + 1× Kum ({haveSand}/1) + 1× Kaba Taş/Agrega ({haveAgg}/1) + 1.0 L Su gerekir!";
+                                return true;
+                            }
+                            if (!holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.PortlandCementBag, 0, 1, miningCtrl) &&
+                                !holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.PortlandCementBag, 1, 1, miningCtrl))
+                            {
+                                return true;
+                            }
+                            if (!holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 1, miningCtrl, ignoreSubId: true))
+                            {
+                                return true;
+                            }
+                            if (!holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.CrushedLimeAggregate, 1, miningCtrl) &&
+                                !holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 1, miningCtrl, ignoreSubId: true) &&
+                                !holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Gravel, 1, miningCtrl))
+                            {
+                                holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Cobblestone, 1, miningCtrl);
+                            }
+                            fx.WaterLiters = Mathf.Max(0f, fx.WaterLiters - 1.0f);
+                        }
+                        holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.FreshConcreteBucket, 0, 4, miningCtrl);
+                        feedback = $"🧱 Harç Teknesinde (-1.0 L Su -> {fx.WaterLiters:0.0}/12 L) karıldı: +4× Taze Portland Betonu Kovası! (Vibratörle %100 mukavemet | 90s kalıp / 300s dikme)";
+                        return true;
+                    }
+
+                    bool craftHorasanMortar = fx.SelectedRecipeIdx == 2 ||
+                                              (fx.SelectedRecipeIdx == 0 &&
+                                               (holdingHorasanBrick ||
+                                                (!holdingCobMix && !holdingMortarBucketMix && haveSlaked == 1 && haveSand >= 1 && haveBrick >= 1 && (haveClay < 2 || haveFib < 2))));
+                    if (craftHorasanMortar)
+                    {
+                        if (!isCreativeMode)
+                        {
+                            if (haveSlaked < 1 || haveSand < 1 || haveBrick < 1)
+                            {
+                                feedback = $"🧱 Horasan Harcı için 1× Sönmüş Kireç ({haveSlaked}/1) + 1× Kum ({haveSand}/1) + 1× Pişmiş Tuğla ({haveBrick}/1) + 1.0 L Su gerekir!";
+                                return true;
+                            }
+                            if (!holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SlakedLimePaste, 0, 1, miningCtrl, ignoreSubId: true) ||
+                                !holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 1, miningCtrl, ignoreSubId: true))
+                            {
+                                return true;
+                            }
+                            if (!holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.FiredBrick, 0, 1, miningCtrl, ignoreSubId: true))
+                            {
+                                holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.FiredClayBrick, 1, miningCtrl);
+                            }
+                            fx.WaterLiters = Mathf.Max(0f, fx.WaterLiters - 1.0f);
+                        }
+                        holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.MortarBucket, 1, 2, miningCtrl);
+                        feedback = $"🧱 Harç Teknesinde (-1.0 L Su -> {fx.WaterLiters:0.0}/12 L) karıldı: +2× Horasan Harcı Kovası (Su Geçirmez, 180s/450s)!";
+                        return true;
+                    }
+
+                    bool craftLimeMortarBucket = fx.SelectedRecipeIdx == 3 ||
+                                                 (fx.SelectedRecipeIdx == 0 &&
+                                                  (holdingMortarBucketMix ||
+                                                   (!holdingCobMix && haveSlaked >= 2 && haveSand >= 1 && (haveClay < 2 || haveFib < 2))));
                     if (craftLimeMortarBucket)
                     {
                         if (!isCreativeMode)
@@ -2533,7 +2662,7 @@ namespace Stratocraft.Character
                     {
                         if (haveClay < 2 || haveFib < 2)
                         {
-                            feedback = $"🥣 Harç Teknesi — Kil Sıva: 2× Kil/Toprak ({haveClay}/2) + 2× Lif/Yaprak ({haveFib}/2) | Kireç Harç Kovası: 2× Sönmüş Kireç ({haveSlaked}/2) + 1× Kum ({haveSand}/1) | [Shift+E]: Kireç Söndür";
+                            feedback = $"🥣 Harç Teknesi — Taze Beton: 1× Çimento ({haveTotalCement}/1) + 1× Kum ({haveSand}/1) + 1× Taş ({haveAgg}/1) | Kireç Harcı: 2× Macun ({haveSlaked}/2) + 1× Kum | Kil Sıva: 2× Kil ({haveClay}/2) + 2× Lif ({haveFib}/2) | [Shift+E]: Harç Modu / Kireç Söndür";
                             return true;
                         }
                         if (!TryConsumeCombined(holster.InventoryUi, InventoryItemKind.ClayLump, InventoryItemKind.LooseDirtClod, 2, miningCtrl) ||
@@ -4027,15 +4156,26 @@ namespace Stratocraft.Character
                 }
                 case InteriorFixtureKind.MortarMixingTrough:
                 {
+                    int haveCement = ui.CountItemInInventory(InventoryItemKind.PortlandCementBag, 0)
+                                   + ui.CountItemInInventory(InventoryItemKind.PortlandCementBag, 1);
+                    int haveAgg = ui.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.CrushedLimeAggregate)
+                                + ui.CountItemInInventory(InventoryItemKind.RoughStoneChunk, 0, ignoreSubId: true)
+                                + ui.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Gravel)
+                                + ui.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Cobblestone);
+                    int haveSlaked = ui.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0, ignoreSubId: true);
+                    int haveSand = ui.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true);
+                    int haveBrick = ui.CountItemInInventory(InventoryItemKind.FiredBrick, 0, ignoreSubId: true)
+                                  + ui.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.FiredClayBrick);
                     int haveClay = ui.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true)
                                  + ui.CountItemInInventory(InventoryItemKind.LooseDirtClod, 0, ignoreSubId: true);
                     int haveFib = ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true)
                                 + ui.CountItemInInventory(InventoryItemKind.LeafPile, 0, ignoreSubId: true);
                     int haveLime = ui.CountItemInInventory(InventoryItemKind.QuicklimePowder, 0, ignoreSubId: true)
                                  + ui.CountItemInInventory(InventoryItemKind.LimestoneChunk, 0, ignoreSubId: true);
-                    titleLine = $"🥣 AHŞAP HARÇ TEKNESİ (Su: {fx.WaterLiters:0.0} / 12.0 L)";
-                    detailLine = $"Kil Sıva: Kil {haveClay}/2 + Lif {haveFib}/2 + 1L Su -> +3× Harç   •   Badana: Kireç {haveLime}/1 + 1L Su -> +2× Badana";
-                    controlsLine = "[E] Sıva Yoğur / Kova-Matara ile Su Dök   |   [Shift+E] Kireç Badana   |   [K] Sök";
+                    string modeLabel = GetMortarTroughModeName(fx.SelectedRecipeIdx);
+                    titleLine = $"🥣 AHŞAP HARÇ & BETON TEKNESİ • Mod: {modeLabel} (Su: {fx.WaterLiters:0.0} / 12.0 L)";
+                    detailLine = $"Taze Beton: Çimento {haveCement}/1 + Kum {haveSand}/1 + Taş {haveAgg}/1  •  Kireç Harcı: Macun {haveSlaked}/2 + Kum {haveSand}/1  •  Horasan: +Tuğla {haveBrick}/1  •  Kil: {haveClay}/2+{haveFib}/2  •  Söndür: {haveLime}/1";
+                    controlsLine = "[E] Karıştır (Çimento Elde = Taze Beton | Tuğla = Horasan) / Su Dök   |   [Shift+E] Harç Modu / Kireç Söndür   |   [K] Sök";
                     return true;
                 }
                 case InteriorFixtureKind.MechanicalSawmill:

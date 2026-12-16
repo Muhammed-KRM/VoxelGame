@@ -673,6 +673,16 @@ namespace Stratocraft.Character
         private float _pendingThunderTimerSec = -1.0f;
         private float _pendingThunderDistanceMeters;
         private float _lightningSkyFlashIntensity01;
+        private float _playerUnderRoof01;
+        private GameObject? _lightningBoltGo;
+        private LineRenderer? _lightningBoltLine;
+        private GameObject? _lightningSparkGo;
+        private LineRenderer? _lightningSparkLine;
+        private Material? _lightningBoltMat;
+        private float _lightningBoltRemainingSec;
+        private float _lightningSparkRemainingSec;
+        private readonly Vector3[] _lightningBoltPoints = new Vector3[8];
+        private readonly Vector3[] _lightningSparkPoints = new Vector3[6];
         private AudioSource? _weatherAudioSource;
         private AudioClip? _thunderRumbleClip;
         private CampfireStationData _openSkyCampfireRainState;
@@ -1548,8 +1558,13 @@ namespace Stratocraft.Character
 
             _regionalAtmosphereSystem.BindRealTerrainSampler(s_sampleMacroAtmosphereTerrainDelegate, refreshNow: false);
             _regionalAtmosphereSystem.RecenterAroundWorldXZ(transform.position.x, transform.position.z);
-            _regionalAtmosphereSystem.RefreshAllTerrainFromSampler();
+            _regionalAtmosphereSystem.RefreshAllTerrainFromSampler(
+                reinitializeAtmosphere: true,
+                totalWorldSeconds: _totalSimulatedGameSeconds);
+            _seasonWeatherSystem.BindRegionalAtmosphere(_regionalAtmosphereSystem);
             _worldHydrologyLedger.SetTerrainSampler(s_sampleMacroAtmosphereTerrainDelegate, clearExisting: false);
+            _blueprintPlannerCtrl.SiteRigControllerRef ??= _timberSiteRigCtrl;
+            _rigidTimberBridge.SiteRigControllerRef ??= _timberSiteRigCtrl;
 
             if (_offScreenSim == null)
             {
@@ -1796,6 +1811,23 @@ namespace Stratocraft.Character
                 Destroy(_suffocationBlockGrainTex);
                 _suffocationBlockGrainTex = null;
             }
+            if (_lightningBoltGo != null)
+            {
+                Destroy(_lightningBoltGo);
+                _lightningBoltGo = null;
+                _lightningBoltLine = null;
+            }
+            if (_lightningSparkGo != null)
+            {
+                Destroy(_lightningSparkGo);
+                _lightningSparkGo = null;
+                _lightningSparkLine = null;
+            }
+            if (_lightningBoltMat != null)
+            {
+                Destroy(_lightningBoltMat);
+                _lightningBoltMat = null;
+            }
             _underwaterCameraEffect.Dispose();
             _cloudAndRainRenderer.Dispose();
             _skyDayNightCtrl.Dispose();
@@ -2020,11 +2052,24 @@ namespace Stratocraft.Character
         private void LateUpdate()
         {
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            UnityEngine.Camera? activeCam = PlayerCamera != null ? PlayerCamera : UnityEngine.Camera.main;
+            Vector3 roofProbePos = activeCam != null ? activeCam.transform.position : (transform.position + new Vector3(0f, 1.52f, 0f));
+            bool openVoxelSky = HasOpenSkyAboveWorldCoord(
+                Mathf.FloorToInt(roofProbePos.x),
+                Mathf.Clamp(Mathf.FloorToInt(roofProbePos.y) + 1, 1, MaxEditableVoxelY - 1),
+                Mathf.FloorToInt(roofProbePos.z));
+            bool underTimberRoof = _rigidTimberBridge.ActivePieceCount > 0 &&
+                _rigidTimberBridge.TryRaycastAnyPiece(roofProbePos, Vector3.up, 24.0f, out _, out _, out _, out _);
+            float targetUnderRoof01 = (!openVoxelSky || underTimberRoof || _lastConnectedAirVoxels < EnclosedOxygenFloodFillSystem.OpenAtmosphereThresholdVoxels)
+                ? 1.0f
+                : 0.0f;
+            _playerUnderRoof01 = Mathf.MoveTowards(_playerUnderRoof01, targetUnderRoof01, Time.deltaTime * 10.0f);
+            _cloudAndRainRenderer.SetPlayerUnderRoof01(_playerUnderRoof01);
+
             // DUZELTME: Graphics.DrawMeshInstanced kare icinde kamera culling'inden ONCE cagrilmalidir;
             // OnRenderObject (render sirasinda) cagrildiginda URP bulut/yagmur orneklerini hic cizmiyordu.
             _cloudAndRainRenderer.RenderProceduralCloudsAndLocalRain(StratocraftFloatingIslandWorldGen.DefaultSurfaceBaseY);
             // Faz M4: GPU-Instanced agac/yaprak/impostor cizimi (0 B GC; OrganicTreeCanopyVisualSystem MonoBehaviour degildir)
-            UnityEngine.Camera? activeCam = PlayerCamera != null ? PlayerCamera : UnityEngine.Camera.main;
             Vector3 focusPos = transform.position;
             _organicTreeCanopySystem.RenderInstancedTrees(activeCam, focusPos);
             // Faz M2: Yakin fiziksel parca yokken (ActivePieceCount == 0) uzak 96m-280m Metropol HLOD proxy'leri yine cizilsin
@@ -2071,6 +2116,7 @@ namespace Stratocraft.Character
             RecordProfSpan(0, (t1 - t0) * ProfTicksToMs);
 
             StepAtmosphereSolarCloudsAndHydrology(dt);
+            StepActiveLightningVisuals(dt);
             long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
             RecordProfSpan(1, (t2 - t1) * ProfTicksToMs);
 
@@ -4442,7 +4488,7 @@ namespace Stratocraft.Character
                 }
             }
             bool isCreativeFlying = _movementBridge.IsCreativeFlying;
-            if (_rigidTimberBridge.ActivePieceCount > 0 || _timberSiteRigCtrl.RigCount > 0 || _collapseBridge.ActiveFallenTreeLogCount > 0 || _timberInteriorCtrl.FixtureCount > 0)
+            if (_rigidTimberBridge.ActivePieceCount > 0 || _timberSiteRigCtrl.RigCount > 0 || _timberSiteRigCtrl.ActiveArchLadderCount > 0 || _collapseBridge.ActiveFallenTreeLogCount > 0 || _timberInteriorCtrl.FixtureCount > 0)
             {
                 float playerH = wantProne ? 0.45f : (wantCrouch ? 1.05f : 1.75f);
                 float playerR = wantProne ? 0.20f : StratocraftConstants.StandingCapsuleRadiusMeters;
@@ -4478,7 +4524,7 @@ namespace Stratocraft.Character
                     _timberInteriorCtrl.ResolvePlayerDoorCollision(ref dPos, playerR, playerH);
                     transform.position = dPos;
                 }
-                if (_timberSiteRigCtrl.RigCount > 0 && !isCreativeFlying)
+                if ((_timberSiteRigCtrl.RigCount > 0 || _timberSiteRigCtrl.ActiveArchLadderCount > 0) && !isCreativeFlying)
                 {
                     _timberSiteRigCtrl.ResolvePlayerScaffoldCollision(
                         transform,
@@ -6381,7 +6427,10 @@ namespace Stratocraft.Character
                 _persistencePipeline?.ResetForNewSeed(_sessionStreamingStore);
             }
             _regionalAtmosphereSystem.BindRealTerrainSampler(s_sampleMacroAtmosphereTerrainDelegate, refreshNow: false);
-            _regionalAtmosphereSystem.RefreshAllTerrainFromSampler();
+            _regionalAtmosphereSystem.RefreshAllTerrainFromSampler(
+                reinitializeAtmosphere: true,
+                totalWorldSeconds: _totalSimulatedGameSeconds);
+            _seasonWeatherSystem.BindRegionalAtmosphere(_regionalAtmosphereSystem);
             _creatureBridge.ResetOffScreenSimulation(nextSeed, transform.position, _totalSimulatedGameSeconds);
             for (int i = 0; i < keys.Count; i++)
             {
@@ -6799,17 +6848,23 @@ namespace Stratocraft.Character
                 _seasonWeatherSystem.EvaluateAtWorldTime(
                     _totalSimulatedGameSeconds,
                     StratocraftFloatingIslandWorldGen.GetBiomeRingIndex(transform.position.x, transform.position.z),
-                    transform.position.y);
-                float baseAtmosphereOrBiomeTemp = Mathf.Abs(biomeBaseTemp - 20.0f) < 4.0f
-                    ? (_currentPlayerAtmosphereCell.AirTempCelsius * 0.65f + biomeBaseTemp * 0.35f)
-                    : biomeBaseTemp;
+                    transform.position.y,
+                    _regionalAtmosphereSystem,
+                    transform.position.x,
+                    transform.position.z);
+                float atmoAirTempC = float.IsFinite(_currentPlayerAtmosphereCell.AirTempCelsius)
+                    ? _currentPlayerAtmosphereCell.AirTempCelsius
+                    : 17.5f;
+                float synopticDelta = atmoAirTempC - 17.5f;
+                float combinedBaseTemp = biomeBaseTemp + synopticDelta * 0.55f;
                 // Paket 4B (IP-8): Hissedilen ruzgar sogugu (JAG/TI Wind Chill) StepBiologyWithThermalGear icinde
                 // giysi ruzgar-kesiciligine (AggregateWindBlock01) gore hesaplandigi icin kuru hazne hava sicakligi baz alinir.
+                // Gece sogumasi zaten _currentPlayerAtmosphereCell.AirTempCelsius icinde oldugu icin isNightTime: false gecilir.
                 _ambientTempCelsius = ThermalAndBiologySystem.EvaluateAmbientTemperatureCelsius(
-                    baseSeasonTempCelsius: baseAtmosphereOrBiomeTemp,
+                    baseSeasonTempCelsius: combinedBaseTemp,
                     worldAltitudeMeters: signedRelAltitudeMeters,
                     isUndergroundEnclosed: isEnclosedCave,
-                    isNightTime: _currentSolarEphem.IsNight,
+                    isNightTime: false,
                     windSpeedMetersPerSec: 0f,
                     nearbyHeatSourceBonusCelsius: heatBonus,
                     absoluteWorldY: transform.position.y);
@@ -11180,12 +11235,12 @@ namespace Stratocraft.Character
             _windmillCtrl.DrawGui(
                 _showAllHud && !hudInteractionBlocked, PlayerCamera, transform);
             DrawWeatherInstrumentCrosshairPromptGui(_showAllHud, hudInteractionBlocked);
-            if (!string.IsNullOrEmpty(_lastTimberPreviewHudHint) && !_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && !isArchitectPlannerHud)
+            if (!string.IsNullOrEmpty(_lastTimberPreviewHudHint) && !_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && !hudInteractionBlocked)
             {
                 float bw = Mathf.Min(Screen.width - 40f, 920f);
                 GUI.Box(new Rect((Screen.width - bw) * 0.5f, 118f, bw, 30f), _lastTimberPreviewHudHint);
             }
-            if (!_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && _showAllHud)
+            if (!_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && _showAllHud && !hudInteractionBlocked)
             {
                 _blueprintPlannerCtrl.DrawBlueprintStabilityHud(_architectSiteCamera, PlayerCamera);
             }
@@ -11200,10 +11255,8 @@ namespace Stratocraft.Character
             }
 
             if (_combatBridge.StatusBannerHighlightTimer > 0f &&
-                !isArchitectPlannerHud &&
-                _holsterCtrl.ActiveHolsterSlot == 1 &&
-                !_holsterCtrl.IsBackpackOpen &&
-                !_escapeMenuCtrl.IsMenuOpen)
+                !hudInteractionBlocked &&
+                _holsterCtrl.ActiveHolsterSlot == 1)
             {
                 if (refreshPeriodicStrings || string.IsNullOrEmpty(_cachedSwordBannerString))
                 {
@@ -12498,6 +12551,11 @@ namespace Stratocraft.Character
                         ? 0.5f
                         : Mathf.Sqrt(dx * dx + dy * dy + dz * dz);
 
+                    float boltImpactX = struckMetalPlayerDirectly ? playerPos.x : (strikeResult.TargetWorldX + 0.5f);
+                    float boltImpactY = struckMetalPlayerDirectly ? (playerPos.y + 1.15f) : strikeResult.TargetWorldY;
+                    float boltImpactZ = struckMetalPlayerDirectly ? playerPos.z : (strikeResult.TargetWorldZ + 0.5f);
+                    TriggerLightningBoltVisual(boltImpactX, boltImpactY, boltImpactZ, strikeResult.IsThundersnow, strikeResult.HitLightningRod);
+
                     if (strikeResult.HitLightningRod)
                     {
                         string tsTag = strikeResult.IsThundersnow ? " [Kış Yıldırımı / Thundersnow]" : string.Empty;
@@ -12516,6 +12574,20 @@ namespace Stratocraft.Character
                         {
                             _miningCtrl.LastFeedbackText =
                                 $"⚡ İLETKEN METAL ZIRH/SİLAH YILDIRIMI ÇEKTİ! (-35 Can | Metal Yükü: %{playerMetalLoad01 * 100f:0} — Paratoner kurun veya metali çıkarın!)";
+                        }
+                    }
+
+                    if (strikeResult.IgnitedTarget)
+                    {
+                        TriggerLightningSparkVisual(
+                            strikeResult.TargetWorldX + 0.5f,
+                            strikeResult.TargetWorldY + 0.35f,
+                            strikeResult.TargetWorldZ + 0.5f);
+                        Debug.Log($"[Stratocraft] Yildirim yanici hedefi tutusturdu: ({strikeResult.TargetWorldX}, {strikeResult.TargetWorldY}, {strikeResult.TargetWorldZ})");
+                        if (!struckMetalPlayerDirectly && _pendingThunderDistanceMeters <= 32.0f)
+                        {
+                            _miningCtrl.LastFeedbackText =
+                                $"⚡🔥 YILDIRIM YAKINDAKİ AĞAÇ/ZEMİNİ TUTUŞTURDU! ({_pendingThunderDistanceMeters:0}m | Gök Gürültüsü: {strikeResult.ThunderAudioDelaySeconds:0.0} sn)";
                         }
                     }
                 }
@@ -12732,6 +12804,17 @@ namespace Stratocraft.Character
                         Mathf.FloorToInt(rec.Position.X),
                         Mathf.Clamp(Mathf.FloorToInt(rec.Position.Y) + 1, 1, MaxEditableVoxelY - 1),
                         Mathf.FloorToInt(rec.Position.Z));
+                    if (openSky && _rigidTimberBridge.ActivePieceCount > 0)
+                    {
+                        openSky = !_rigidTimberBridge.TryRaycastAnyPiece(
+                            new Vector3(rec.Position.X, rec.Position.Y + 0.4f, rec.Position.Z),
+                            Vector3.up,
+                            24.0f,
+                            out _,
+                            out _,
+                            out _,
+                            out _);
+                    }
                     _placedWeatherInstruments.SetOpenSkyStateAt(i, openSky);
                 }
             }
@@ -12741,19 +12824,246 @@ namespace Stratocraft.Character
             StepWeatherInstrument3DVisuals();
         }
 
+        private float SampleBilinearAtmosphereTerrainHeight(float worldX, float worldZ)
+        {
+            float gx = ((worldX - _regionalAtmosphereSystem.OriginWorldX) / RegionalAtmosphereSimulationSystem.CellSizeMeters) - 0.5f;
+            float gz = ((worldZ - _regionalAtmosphereSystem.OriginWorldZ) / RegionalAtmosphereSimulationSystem.CellSizeMeters) - 0.5f;
+            int maxC = RegionalAtmosphereSimulationSystem.GridSideCells - 1;
+            gx = Mathf.Clamp(float.IsFinite(gx) ? gx : 0.0f, 0.0f, maxC - 0.0001f);
+            gz = Mathf.Clamp(float.IsFinite(gz) ? gz : 0.0f, 0.0f, maxC - 0.0001f);
+            int x0 = (int)gx;
+            int z0 = (int)gz;
+            int x1 = Mathf.Min(x0 + 1, maxC);
+            int z1 = Mathf.Min(z0 + 1, maxC);
+            float tx = gx - x0;
+            float tz = gz - z0;
+            float h00 = _regionalAtmosphereSystem.GetCellTerrainHeight(x0, z0);
+            float h10 = _regionalAtmosphereSystem.GetCellTerrainHeight(x1, z0);
+            float h01 = _regionalAtmosphereSystem.GetCellTerrainHeight(x0, z1);
+            float h11 = _regionalAtmosphereSystem.GetCellTerrainHeight(x1, z1);
+            return (h00 * (1f - tx) + h10 * tx) * (1f - tz) + (h01 * (1f - tx) + h11 * tx) * tz;
+        }
+
+        private bool IsPositionEnclosedRoom(System.Numerics.Vector3 pos)
+        {
+            Vector3 uPos = new Vector3(pos.X, pos.Y + 0.6f, pos.Z);
+            if (_rigidTimberBridge.ActivePieceCount > 0)
+            {
+                _rigidTimberBridge.EvaluateRealCabinEnclosure(uPos, out _, out _, out bool hasTimberRoof, out int enclosedDirs);
+                if (hasTimberRoof && enclosedDirs >= 3)
+                {
+                    return true;
+                }
+            }
+
+            int wx = Mathf.FloorToInt(pos.X);
+            int wy = Mathf.Clamp(Mathf.FloorToInt(pos.Y) + 1, 1, MaxEditableVoxelY - 2);
+            int wz = Mathf.FloorToInt(pos.Z);
+            if (!HasOpenSkyAboveWorldCoord(wx, wy, wz))
+            {
+                int solidWalls = 0;
+                for (int dir = 0; dir < 4; dir++)
+                {
+                    int dx = dir == 0 ? 1 : (dir == 1 ? -1 : 0);
+                    int dz = dir == 2 ? 1 : (dir == 3 ? -1 : 0);
+                    for (int r = 1; r <= 4; r++)
+                    {
+                        if (IsWorldVoxelSolidAt(wx + dx * r, wy, wz + dz * r))
+                        {
+                            solidWalls++;
+                            break;
+                        }
+                    }
+                }
+                if (solidWalls >= 3)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void EnsureLightningMaterialsAndPools()
+        {
+            if (_lightningBoltMat == null)
+            {
+                Shader? unlitShader = Shader.Find("Universal Render Pipeline/Unlit");
+                if (unlitShader == null) unlitShader = Shader.Find("Sprites/Default");
+                if (unlitShader == null) unlitShader = Shader.Find("Unlit/Color");
+                if (unlitShader != null)
+                {
+                    _lightningBoltMat = new Material(unlitShader)
+                    {
+                        name = "StratocraftProceduralLightning_Mat",
+                        hideFlags = HideFlags.HideAndDontSave
+                    };
+                    _lightningBoltMat.color = Color.white;
+                    if (_lightningBoltMat.HasProperty("_BaseColor"))
+                    {
+                        _lightningBoltMat.SetColor("_BaseColor", Color.white);
+                    }
+                }
+            }
+
+            if (_lightningBoltGo == null)
+            {
+                _lightningBoltGo = new GameObject("StratocraftProceduralLightningBolt")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                _lightningBoltLine = _lightningBoltGo.AddComponent<LineRenderer>();
+                _lightningBoltLine.useWorldSpace = true;
+                _lightningBoltLine.positionCount = _lightningBoltPoints.Length;
+                _lightningBoltLine.startWidth = 0.42f;
+                _lightningBoltLine.endWidth = 0.14f;
+                _lightningBoltLine.numCapVertices = 2;
+                _lightningBoltLine.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                _lightningBoltLine.receiveShadows = false;
+                if (_lightningBoltMat != null)
+                {
+                    _lightningBoltLine.sharedMaterial = _lightningBoltMat;
+                }
+                _lightningBoltGo.SetActive(false);
+            }
+
+            if (_lightningSparkGo == null)
+            {
+                _lightningSparkGo = new GameObject("StratocraftProceduralLightningSpark")
+                {
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                _lightningSparkLine = _lightningSparkGo.AddComponent<LineRenderer>();
+                _lightningSparkLine.useWorldSpace = true;
+                _lightningSparkLine.positionCount = _lightningSparkPoints.Length;
+                _lightningSparkLine.startWidth = 0.18f;
+                _lightningSparkLine.endWidth = 0.06f;
+                _lightningSparkLine.numCapVertices = 1;
+                _lightningSparkLine.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                _lightningSparkLine.receiveShadows = false;
+                if (_lightningBoltMat != null)
+                {
+                    _lightningSparkLine.sharedMaterial = _lightningBoltMat;
+                }
+                _lightningSparkGo.SetActive(false);
+            }
+        }
+
+        private void TriggerLightningBoltVisual(float targetX, float impactWorldY, float targetZ, bool isThundersnow, bool hitRod)
+        {
+            EnsureLightningMaterialsAndPools();
+            if (_lightningBoltGo == null || _lightningBoltLine == null) return;
+
+            float cloudTopY = _lastCloudVisualBaseY > impactWorldY + 18.0f
+                ? _lastCloudVisualBaseY
+                : impactWorldY + 96.0f;
+            uint seed = (uint)(Mathf.RoundToInt(targetX * 13f) * 73856093 ^ Mathf.RoundToInt(targetZ * 17f) * 19349663 ^ Time.frameCount * 83492791);
+            float topOffX = (((seed & 0xFFu) / 255.0f) - 0.5f) * 14.0f;
+            float topOffZ = ((((seed >> 8) & 0xFFu) / 255.0f) - 0.5f) * 14.0f;
+
+            int n = _lightningBoltPoints.Length;
+            for (int i = 0; i < n; i++)
+            {
+                float t = (float)i / (n - 1);
+                float baseX = Mathf.Lerp(targetX + topOffX, targetX, t);
+                float baseY = Mathf.Lerp(cloudTopY, impactWorldY, t);
+                float baseZ = Mathf.Lerp(targetZ + topOffZ, targetZ, t);
+                if (i > 0 && i < n - 1)
+                {
+                    seed = seed * 1664525u + 1013904223u;
+                    float jx = (((seed & 0xFFu) / 255.0f) - 0.5f) * (7.2f * (1.0f - t * 0.45f));
+                    float jz = ((((seed >> 8) & 0xFFu) / 255.0f) - 0.5f) * (7.2f * (1.0f - t * 0.45f));
+                    baseX += jx;
+                    baseZ += jz;
+                }
+                _lightningBoltPoints[i] = new Vector3(baseX, baseY, baseZ);
+            }
+
+            Color boltCol = isThundersnow
+                ? new Color(0.78f, 0.88f, 1.0f, 1.0f)
+                : (hitRod ? new Color(0.65f, 0.96f, 1.0f, 1.0f) : new Color(0.95f, 0.98f, 1.0f, 1.0f));
+            _lightningBoltLine.startColor = boltCol;
+            _lightningBoltLine.endColor = new Color(boltCol.r, boltCol.g, boltCol.b, 0.78f);
+            _lightningBoltLine.startWidth = 0.44f;
+            _lightningBoltLine.endWidth = 0.16f;
+            _lightningBoltLine.SetPositions(_lightningBoltPoints);
+            _lightningBoltGo.SetActive(true);
+            _lightningBoltRemainingSec = 0.18f;
+        }
+
+        private void TriggerLightningSparkVisual(float worldX, float worldY, float worldZ)
+        {
+            EnsureLightningMaterialsAndPools();
+            if (_lightningSparkGo == null || _lightningSparkLine == null) return;
+
+            Vector3 c = new Vector3(worldX, worldY, worldZ);
+            _lightningSparkPoints[0] = c + new Vector3(-0.75f, 0.25f, 0.0f);
+            _lightningSparkPoints[1] = c + new Vector3(0.75f, 0.45f, 0.0f);
+            _lightningSparkPoints[2] = c + new Vector3(0.0f, 0.05f, 0.0f);
+            _lightningSparkPoints[3] = c + new Vector3(0.0f, 1.15f, 0.0f);
+            _lightningSparkPoints[4] = c + new Vector3(0.0f, 0.15f, -0.75f);
+            _lightningSparkPoints[5] = c + new Vector3(0.0f, 0.45f, 0.75f);
+
+            _lightningSparkLine.startColor = new Color(1.0f, 0.72f, 0.20f, 1.0f);
+            _lightningSparkLine.endColor = new Color(1.0f, 0.35f, 0.08f, 0.85f);
+            _lightningSparkLine.SetPositions(_lightningSparkPoints);
+            _lightningSparkGo.SetActive(true);
+            _lightningSparkRemainingSec = 0.45f;
+        }
+
+        private void StepActiveLightningVisuals(float dt)
+        {
+            if (_lightningBoltRemainingSec > 0.0f)
+            {
+                _lightningBoltRemainingSec -= dt;
+                if (_lightningBoltRemainingSec <= 0.0f)
+                {
+                    _lightningBoltRemainingSec = 0.0f;
+                    if (_lightningBoltGo != null) _lightningBoltGo.SetActive(false);
+                }
+                else if (_lightningBoltLine != null)
+                {
+                    float fade01 = Mathf.Clamp01(_lightningBoltRemainingSec / 0.18f);
+                    _lightningBoltLine.startWidth = 0.44f * fade01;
+                    _lightningBoltLine.endWidth = 0.16f * fade01;
+                }
+            }
+
+            if (_lightningSparkRemainingSec > 0.0f)
+            {
+                _lightningSparkRemainingSec -= dt;
+                if (_lightningSparkRemainingSec <= 0.0f)
+                {
+                    _lightningSparkRemainingSec = 0.0f;
+                    if (_lightningSparkGo != null) _lightningSparkGo.SetActive(false);
+                }
+                else if (_lightningSparkLine != null)
+                {
+                    float fade01 = Mathf.Clamp01(_lightningSparkRemainingSec / 0.45f);
+                    _lightningSparkLine.startWidth = 0.18f * fade01;
+                    _lightningSparkLine.endWidth = 0.06f * fade01;
+                }
+            }
+        }
+
         private void StepPlacedWeatherInstrumentsTelemetry(float gameDeltaSeconds)
         {
             if (_placedWeatherInstruments.Count == 0 || gameDeltaSeconds <= 0.0f) return;
 
-            float seaLevelWorldY = StratocraftFloatingIslandWorldGen.DefaultSurfaceBaseY - 6.0f;
+            _isWorldVoxelSolidCached ??= IsWorldVoxelSolidAt;
             for (int i = 0; i < _placedWeatherInstruments.Count; i++)
             {
                 PlacedWeatherInstrumentRecord rec = _placedWeatherInstruments.GetRecordAt(i);
                 AtmosphereCellState cell = _regionalAtmosphereSystem.SampleBilinearAtWorldXZ(rec.Position.X, rec.Position.Z);
 
-                float altitudeAboveSea = Mathf.Max(0.0f, rec.Position.Y - seaLevelWorldY);
+                float cellTerrainH = SampleBilinearAtmosphereTerrainHeight(rec.Position.X, rec.Position.Z);
+                float sampleSurfaceY = StratocraftFloatingIslandWorldGen.SampleIslandTopSurfaceY(rec.Position.X, rec.Position.Z);
+                float towerDeltaY = rec.Position.Y - sampleSurfaceY;
+                float effectiveElevationM = Mathf.Max(0.0f, cellTerrainH + (Mathf.Abs(towerDeltaY) > 1.5f ? towerDeltaY : 0.0f));
                 float slpNow = WeatherForecastInstrumentsSystem.ComputeSeaLevelReducedPressureHpa(
-                    cell.StationPressureHpa, altitudeAboveSea, cell.AirTempCelsius);
+                    cell.StationPressureHpa, cellTerrainH, cell.AirTempCelsius);
+                float stationPressureAtInstrument = Mathf.Abs(towerDeltaY) > 1.5f
+                    ? RegionalAtmosphereSimulationSystem.ComputeHydrostaticStationPressureHpa(slpNow, effectiveElevationM, cell.AirTempCelsius)
+                    : cell.StationPressureHpa;
                 float threeHourDelta = PlacedWeatherInstrumentsSystem.AdvanceBarometer3HourHistory(
                     ref rec, slpNow, _totalSimulatedGameSeconds);
 
@@ -12772,30 +13082,43 @@ namespace Stratocraft.Character
                     out float dewPointC,
                     out float lclAboveGroundM);
 
-                float windSpeed = Mathf.Sqrt(cell.WindVelX * cell.WindVelX + cell.WindVelZ * cell.WindVelZ);
+                bool isEnclosedRoom = !rec.HasOpenSkyAbove && IsPositionEnclosedRoom(rec.Position);
+                LocalWindSample3D localWind = DynamicWindFieldSystem.EvaluateLocal3DWind(
+                    _regionalAtmosphereSystem,
+                    new System.Numerics.Vector3(rec.Position.X, rec.Position.Y + 0.8f, rec.Position.Z),
+                    sampleSurfaceY,
+                    _totalSimulatedGameSeconds,
+                    isEnclosedRoom,
+                    _isWorldVoxelSolidCached);
+                float windVx = localWind.VelocityMps.X;
+                float windVz = localWind.VelocityMps.Z;
+                float windSpeed = localWind.SpeedMps;
                 byte beaufort = WeatherForecastInstrumentsSystem.EvaluateBeaufortScale0To12(
                     windSpeed,
                     out _,
                     out string beaufortTr);
                 WeatherForecastInstrumentsSystem.EvaluateWindCompassDirection8(
-                    cell.WindVelX,
-                    cell.WindVelZ,
+                    windVx,
+                    windVz,
                     out _,
                     out string compassCode,
                     out string compassFullName);
-                float windDeg = Mathf.Atan2(cell.WindVelX, cell.WindVelZ) * Mathf.Rad2Deg;
+                float windDeg = (windVx * windVx + windVz * windVz) > 1e-4f
+                    ? Mathf.Atan2(-windVx, -windVz) * Mathf.Rad2Deg
+                    : 0.0f;
                 if (windDeg < 0.0f) windDeg += 360.0f;
 
                 WeatherForecastInstrumentsSystem.StepRainGaugeAccumulation(
                     ref rec.CurrentStormAccumulatedMm,
                     ref rec.Rolling24hAccumulatedMm,
+                    ref rec.DryGapTimerGameSec,
                     cell.SurfacePrecipMmPerHour,
                     rec.HasOpenSkyAbove,
                     gameDeltaSeconds);
 
                 PlacedWeatherInstrumentsSystem.ApplyComputedTelemetryAndDna(
                     ref rec,
-                    cell.StationPressureHpa,
+                    stationPressureAtInstrument,
                     zamb.SeaLevelPressureHpa,
                     zamb.ThreeHourPressureDeltaHpa,
                     zamb.Letter,

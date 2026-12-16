@@ -167,7 +167,9 @@ namespace Stratocraft.Core.Structures
         RequiresShoringBeforeLoad = 1 << 2,
         ArchCentering = 1 << 3,
         SlidingFormwork = 1 << 4,
-        IsCompactedOrCured = 1 << 5
+        IsCompactedOrCured = 1 << 5,
+        IsVibratedConcrete = 1 << 6,
+        IsFormworkStripped = 1 << 7
     }
 
     /// <summary>

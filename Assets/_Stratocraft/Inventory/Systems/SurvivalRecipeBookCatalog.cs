@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using Stratocraft.Core.Modding;
 
 namespace Stratocraft.Inventory.Systems
@@ -260,11 +261,20 @@ namespace Stratocraft.Inventory.Systems
             new(
                 id: "mat_ashlar_brick_tile_glass",
                 tab: SurvivalRecipeBookTab.MaterialsAndResources,
-                categoryBadge: "Paket 3 Mimari Özeti (126..136, A3)",
-                title: "Kesme Taş, Mermer, Tuğla, Kiremit, Cam & Şantiye Kuralları",
-                ingredientsOrSource: "İlerideki Paket 3 istasyonlarında açılacak ileri mimari bloklar (ID 126..136 — aktif Survival'da kütük, kalas, wattle ve taş kullanın).",
+                categoryBadge: "Paket 3 Taş & Tuğla (126..144, A3)",
+                title: "Kesme Taş, Mermer, Tuğla, Kiremit, Harç & Şantiye Kuralları",
+                ingredientsOrSource: "Kireç/Tuğla Fırını (MasonryKiln), Taşçı Yontma Tezgâhı (MasonsChiselTable) ve Harç Teknesi (MortarMixingTrough) ile üretilen bloklar (ID 126..144).",
                 toolOrKeybind: "Gerçek Aletler & İstasyonlar ([C] Kristal işlenmiş blok üretemez ve vakumlayamaz!)",
-                stepByStepGuide: "Karar A3 Anayasası: Kesme Taş (126), İşlenmiş Mermer (127), Pişmiş Tuğla (128), Terracotta Kiremit (129), Kerpiç (130), Wattle & Daub (131), Kireç Harçlı Taş Duvar (132), Derzli Kütük (133), Demir Gergi Kirişi (134), Kurşunlu Mimari Cam (135) ve Ahşap Zona (136) bloklarının tamamı [C] Madde Kristaline %100 CrystalImmune olacaktır; şu an aktif Survival'da Bıçkı Sehpası, Harç Teknesi ve kütük/kalas/saz yapı sistemi devrededir.")
+                stepByStepGuide: "Karar A3 Anayasası: Kesme Taş (126), İşlenmiş Mermer (127), Pişmiş Tuğla (128), Terracotta Kiremit (129), Kerpiç (130), Wattle & Daub (131), Kireç Harçlı Taş Duvar (132), Derzli Kütük (133), Demir Gergi Kirişi (134), Kurşunlu Mimari Cam (135) ve Ahşap Zona (136..144) bloklarının tamamı [C] Madde Kristaline %100 CrystalImmune yapıdadır; MasonryKiln, MasonsChiselTable ve MortarMixingTrough üzerinden gerçek işleme zinciriyle üretilir."),
+
+            new(
+                id: "mat_portland_cement_and_concrete",
+                tab: SurvivalRecipeBookTab.MaterialsAndResources,
+                categoryBadge: "Betonarme & Çimento (145..152)",
+                title: "Portland Çimentosu (PortlandCementBag, 1450°C Klinker) & Taze Beton (FreshConcreteBucket)",
+                ingredientsOrSource: "Klinker = 2× Kireçtaşı + 1× Kil (MasonryKiln 1450°C + Deri Körük) | Öğütme = 2× Klinker -> 4× PortlandCementBag | Taze Beton = 1× Çimento/Klinker + 1× Kum + 1× Taş/Agrega + Su.",
+                toolOrKeybind: "MasonryKiln (1450°C) -> Taşçı Tezgâhı / [I] Çanta / Yel Değirmeni -> Harç Teknesi ([E] Taze Beton)",
+                stepByStepGuide: "1) MasonryKiln'de [Shift+E] ile Çimento Klinkeri seçin, Deri Körük takıp 1450 °C'de sinterleyin. 2) Çıkan Çimento Klinkerini Taşçı Tezgâhında ([Shift+E] Portland Çimentosu), [I] Çanta Bezinde (2× Klinker + Çekiç/Taş) veya Yel Değirmeninde öğütüp PortlandCementBag elde edin. 3) Harç Teknesine (MortarMixingTrough) Matara/Kova ile su dökün ve [E] ile 4× Taze Portland Betonu Kovası (FreshConcreteBucket) karıştırın. 4) Nurse-Saul (ASTM C1074) Kürü: Yan kalıp 90 sn (%22.5), döşeme altı Teleskopik Dikme 300 sn (%75) dolunca sökülür; ToolConcreteVibrator ile şişlenmeyen beton %55 dayanımda kalır, 0 °C altında hidratasyon durur!")
         };
 
         // =====================================================================
@@ -432,7 +442,25 @@ namespace Stratocraft.Inventory.Systems
                 title: "Eğilmiş Demir Çivi Düzeltme (2× Eğik Çivi + 1× Çekiç -> 2× Dövme Demir Çivi)",
                 ingredientsOrSource: "2x Eğilmiş Demir Çivi (BentIronNail) + 1x Taş Çekiç veya Demir Çekiç (Çekiç harcanmaz!).",
                 toolOrKeybind: "[I] Çanta Bezi Ortasına 2 Eğik Çivi + 1 Çekiç Koy -> [R / İple Bağla]",
-                stepByStepGuide: "Yapı sökümünden çıkan Eğilmiş Demir Çiviler atılmaz! [I] çanta ortasına en az 2 adet Eğik Demir Çivi ve 1 adet Taş/Demir Çekiç koyup bağladığınızda 2× sağlam Dövme Demir Çivi elde edersiniz; çekiciniz kesinlikle tüketilmez ve çanta ortasında kalır.")
+                stepByStepGuide: "Yapı sökümünden çıkan Eğilmiş Demir Çiviler atılmaz! [I] çanta ortasına en az 2 adet Eğik Demir Çivi ve 1 adet Taş/Demir Çekiç koyup bağladığınızda 2× sağlam Dövme Demir Çivi elde edersiniz; çekiciniz kesinlikle tüketilmez ve çanta ortasında kalır."),
+
+            new(
+                id: "craft_masonry_tools_and_centering",
+                tab: SurvivalRecipeBookTab.ClothAndKnappingRecipes,
+                categoryBadge: "[I] Taşçı & Kemer Ekipmanları",
+                title: "Taşçı Keskisi, Demir Mala, Kireç İpi, Şakul Terazisi, Kemer Kalıbı & Gergi Şeridi",
+                ingredientsOrSource: "Taşçı Keskisi = 1 Dövme Demir + 1 Kaba Taş + 1 Odun/Dal | Demir Mala = 1 Dövme Demir + 1 Yarma Odun + 1 Lif | Kireç İpi = 1 Taş + 2 Dal + 2 Lif | Şakul Terazisi = 1 Taş + 1 Dal + 2 Lif | Kemer Kalıbı = 3 Kalas + 1 Dal + 2 Çivi (veya 1 Dövme Demir) | 4× Döşeme Gergi Şeridi = 2 Dövme Demir.",
+                toolOrKeybind: "[I] Çanta Bezi Ortası -> [R / İple Bağla]",
+                stepByStepGuide: "Taş ve tuğla yığma (Masonry) yapılar için tüm saha aletleri [I] Çanta Bezi ortasında üretilir: 1) Kireç İpi (1 Taş+2 Dal+2 Lif) ve Şakul Terazisi (1 Taş+1 Dal+2 Lif) duvar gönyesini ve dikliğini hizalar. 2) Taşçı Keskisi (1 Demir+1 Taş+1 Odun) Taşçı Tezgâhında tek darbede kesme taş ve kemer taşı yontar. 3) Demir Mala (1 Demir+1 Odun+1 Lif) şaşırtmalı harç duvar örer. 4) Ahşap Kemer Kalıbı (WoodenArchCentering) kilit taşı + kür sonrası [K] ile %100 iade alınır; Döşeme Gergi Şeridi (FloorJoistIronStrap) döşeme kirişini dış duvara bağlar."),
+
+            new(
+                id: "craft_rc_formwork_and_steel_cloth",
+                tab: SurvivalRecipeBookTab.ClothAndKnappingRecipes,
+                categoryBadge: "[I] Kalıp, Çimento & Çelik",
+                title: "Betonarme Kalıp (OSB / Kayar Kalıp), Çimento Öğütme, Çelik Donatı, H-Kiriş, Dikme & Tork/Vibratör",
+                ingredientsOrSource: "2× OSB Kalıp (4 Kalas + 2 Çivi/Lif) | Kayar Kalıp (2 OSB + 2 Odun + 2 Çivi/Lama) | 4× Portland Çimentosu (2 Klinker + Çekiç/Taş) | 4× SteelRebarBundle (2 Çelik + Çekiç) | 2× H-Kolon (3 Çelik) | 2× X-Sac (2 Çelik) | 2× Teleskopik Dikme (2 Çelik + 2 OSB) | 2× Ankraj Bulon (1 Çelik + 2 Çivi) | 2× Çelik Halat (1 Çelik + 2 Lif) | Beton Vibratörü (1 Çelik + 1 Lama + 2 Lif) | Çelik Tork Anahtarı (1 Çelik + 1 Lama).",
+                toolOrKeybind: "[I] Çanta Bezi Ortası -> [R / İple Bağla]  |  SteelRebarBench ([Shift+E] Profil, [E] İşle)",
+                stepByStepGuide: "Betonarme ve Çelik İskelet parçalarının tamamı hem [I] Bez Örtüde hem de Çelik Hadde & Donatı Tezgâhında (SteelRebarBench) üretilebilir: PlywoodSheathingPanel ve SlidingEarthFormwork kalıpları [I] Bezinde birleştirilir; 1450°C Çimento Klinkeri Çekiç/Taş ile PortlandCementBag'e öğütülür; Rebar, Teleskopik Dikme, Ankraj Bulon Seti, H-Kolon, Çelik Halat Gergisi, X-Çapraz & Trapez Sac, ToolConcreteVibrator ve ToolTorqueWrench üretilir.")
         };
 
         // =====================================================================
@@ -507,10 +535,19 @@ namespace Stratocraft.Inventory.Systems
                 id: "mind_building_stations_kilns",
                 tab: SurvivalRecipeBookTab.MindBuildingStructures,
                 categoryBadge: "[T] Aktif İstasyonlar",
-                title: "Aktif Üretim İstasyonları: Kamp Ateşi, Kömür Ocağı, Bloomery, Bıçkı Sehpası, Harç Teknesi & Yel Değirmeni",
-                ingredientsOrSource: "Bıçkı Sehpası ([I] 2 Odun + 2 Dal + 2 Lif) | Harç Teknesi ([I] 2 Odun + 1 Kil + 2 Lif) | Kömür Ocağı (4 Odun + 4 Toprak) | Bloomery (8 Taş + 6 Kil) | Yel Değirmeni (4 Taş + 4 Odun/Dal + 4 Yelken).",
-                toolOrKeybind: "Malzemeyi Yere [Sağ Tık] Diz -> [T] Zihin İnşası -> İstasyon Mühürle | İşlem: [E] / [Shift+E] / [V]",
-                stepByStepGuide: "Aktif Survival üretim zinciri: Bıçkı Sehpasında kalas, kapı, pencere, merdiven, sandık, makara ve mekanik hızar üretilir; Harç Teknesinde [E] ile Kil Sıva Harcı ve [Shift+E] ile Kireç Badana karılır; Odun Kömürü Ocağı ve 1250 °C Bloomery Fırını metalurjiyi sürdürür; Yel Değirmeni Tahıl -> Un, Cevher -> Cevher Tozu ve Taş/Mermer -> Akı Tozu öğütür."),
+                title: "Aktif Üretim İstasyonları: Kireç/Tuğla Fırını (MasonryKiln), Taşçı Tezgâhı, Harç Teknesi, Bıçkı & Yel Değirmeni",
+                ingredientsOrSource: "MasonryKiln (4 Taş -> 900/950 °C) | MasonsChiselTable (2 Taş + Taşçı Keskisi) | Harç Teknesi ([I] 2 Odun + 1 Kil + 2 Lif) | Bıçkı Sehpası ([I] 2 Odun + 2 Dal + 2 Lif) | Kömür Ocağı | Bloomery | Yel Değirmeni.",
+                toolOrKeybind: "İstasyon Etkileşimi: [E] Yükle / Yak / İşle / Al  |  [Shift+E] Profil Değiştir (Teknede: Kireç Söndür)  |  [K] Sök",
+                stepByStepGuide: "Tam üretim zinciri: 1) MasonryKiln [Shift+E] ile Sönmemiş Kireç (900 °C), Pişmiş Tuğla (950 °C) veya Terracotta Kiremit (950 °C) profilini seçer; hammadde + yakıt yükleyip Çakmaktaşı ile yakılır. 2) Harç Teknesinde [Shift+E] Sönmemiş Kireci suyla söndürerek Sönmüş Kireç Macunu üretir; [E] ile Kireç Harcı, Pişmiş Tuğla eldeyken [E] ile su geçirmez Horasan Harcı (180s/450s) ve Kil Sıva yoğurur. 3) MasonsChiselTable taş ve mermeri Kesme Taş / Kemer Taşına yontar."),
+
+            new(
+                id: "mind_masonry_kiln_chisel_horasan",
+                tab: SurvivalRecipeBookTab.MindBuildingStructures,
+                categoryBadge: "Faz 3.3 Taş & Tuğla Zinciri",
+                title: "MasonryKiln, MasonsChiselTable & MortarMixingTrough: Kireç -> Horasan -> Heyman Kemer İnşası",
+                ingredientsOrSource: "Kireç Fırını: 2× Kireçtaşı (900°C -> QuicklimePowder) veya 2× Kil + 1× Kum (950°C -> FiredClayBrick / RoofClayTile) | Harç Teknesi: QuicklimePowder + Su ([Shift+E] -> SlakedLimePaste) -> +Kum ([E] -> Kireç Harcı) veya +Pişmiş Tuğla ([E] -> Horasan Harcı) | Taşçı Tezgâhı: Kaba Taş/Mermer -> CutAshlarStone.",
+                toolOrKeybind: "[E] Hammadde Yükle / İşle / Ürün Al | [Shift+E] Profil Değiştir / Kireç Söndür | Kemer Kalıbı: Kilit Taşı + Kür (>=0.45) Sonrası [K] İade",
+                stepByStepGuide: "1) MasonryKiln'de Kireçtaşı yakıp QuicklimePowder, Kil+Kum pişirip FiredClayBrick ve RoofClayTile elde edin ([Shift+E] profil, [E] yükle/yak/al). 2) MortarMixingTrough'a kova/matara ile su dökün, [Shift+E] ile QuicklimePowder'ı söndürüp SlakedLimePaste yapın; [E] ile Kireç Harcı kovası veya elinizde Pişmiş Tuğla tutarken [E] ile su geçirmez Horasan Harcı (180s/450s) karın. 3) MasonsChiselTable'da Taşçı Keskisi (ToolMasonChisel) ile tek vuruşta Kesme Taş / Kemer Taşı (CutAshlarStone) yontun. 4) Şantiyede > 2.20m açıklık için önce WoodenArchCentering kurup taşları dizin, tepeye ArchKeystone çakın, harç CureRatio >= 0.45 olunca kalıbı [K] ile %100 iade sökün!"),
 
             new(
                 id: "mind_site_logistics_scaffold_crane",
@@ -546,7 +583,16 @@ namespace Stratocraft.Inventory.Systems
                 title: "[T]->[2] Kütük El Arabası (Log Arch), İskele, Parbuckle Rampa, Gin Pole Vinç, Bıçkı Sehpası & Taş Şömine",
                 ingredientsOrSource: "Kütük El Arabası = 2x Ahşap Tekerlek ([I] Bezte 3 Odun/Dal + 2 Lif) + 2x Dal/Odun + 1x Lif | İskele = 4x Dal/Odun | Rampa = 2x Dal/Odun + 1x Lif | Vinç = 2x Dal/Odun + 2x Lif | Bıçkı Sehpası = 2x Dal/Odun | Taş Şömine = 4x Taş + 1x Kil | Yatak = 2x Dal/Odun + 2x Yaprak/Lif.",
                 toolOrKeybind: "[T]->[2] Karta [Sol Tık] -> Kılavuz Koy -> Parçaları Yuvalara Diz -> 'Kümeyi Doğrula' | Sök: [K] Sök",
-                stepByStepGuide: "1) Önce [I] çantada 3x Odun/Dal + 2x Bitki Lifi birleştirip 2 adet Ahşap Tekerlek üret. 2) [T] -> [2] İlkel & Şantiye sekmesinden Kütük El Arabasına [Sol Tık] yap ve yere materyal yuvalarını gösteren dış çizgi kılavuzu koy. 3) Sol/Sağ tekerlek halkalarının içine Ahşap Tekerlekleri, ortaya Dingil Dalı, öne Çekme Kolu Dalı ve merkeze Bitki Lifi diz. 4) Tüm yuvalar tamam olunca [T] içinden 'Kümeyi Doğrula' butonuna bas. 5) Kurulu iskele/rampa/vinç düzeneklerini iş bitince [K] Sök ile geri alın!")
+                stepByStepGuide: "1) Önce [I] çantada 3x Odun/Dal + 2x Bitki Lifi birleştirip 2 adet Ahşap Tekerlek üret. 2) [T] -> [2] İlkel & Şantiye sekmesinden Kütük El Arabasına [Sol Tık] yap ve yere materyal yuvalarını gösteren dış çizgi kılavuzu koy. 3) Sol/Sağ tekerlek halkalarının içine Ahşap Tekerlekleri, ortaya Dingil Dalı, öne Çekme Kolu Dalı ve merkeze Bitki Lifi diz. 4) Tüm yuvalar tamam olunca [T] içinden 'Kümeyi Doğrula' butonuna bas. 5) Kurulu iskele/rampa/vinç düzeneklerini iş bitince [K] Sök ile geri alın!"),
+
+            new(
+                id: "mind_steel_rebar_bench_and_rc_workflow",
+                tab: SurvivalRecipeBookTab.MindBuildingStructures,
+                categoryBadge: "Faz 3.4 Betonarme & Çelik",
+                title: "SteelRebarBench (Çelik Hadde Tezgâhı), MortarMixingTrough Taze Beton & Betonarme / Çelik İskelet",
+                ingredientsOrSource: "SteelRebarBench (2× Çelik/Demir Külçe) + Çekiç (ToolStoneHammer) | Harç & Beton Teknesi (1× PortlandCementBag + 1× Kum + 1× Taş/Agrega + Su -> 4× FreshConcreteBucket).",
+                toolOrKeybind: "[B]->[3] Tezgâh Kur | [Shift+E] 9 Profil / Harç Modu Seç | [E] Yükle / İşle / Karıştır / Al | [K] Sök",
+                stepByStepGuide: "1) SteelRebarBench üzerinde [Shift+E] ile 9 profilden birini seçin: SteelRebarBundle (Donatı), TelescopicShoringProp (Dikme), SteelAnchorBoltSet (Ankraj), SteelHBeamColumn (H-Kolon), SteelGuyWireBrace (Halat Gergi), SteelXBraceAndDeck (X-Çapraz & Trapez Sac), FloorJoistIronStrap, ToolConcreteVibrator veya ToolTorqueWrench. 2) [E] ile Çelik/Demir Külçe (+ dikme için OSB) yükleyip çekiçle dövün ve alın (kömür/odun yüklüyse tek darbede sıcak döver). 3) Betonarme döşemede önce Teleskopik Dikme ormanı kurun, donatıyı döşeyip FreshConcreteBucket dökün, ToolConcreteVibrator ile şişleyin (%100 mukavemet) ve 300 sn (%75 kür) dolmadan dikmeyi sökmeyin! 4) Çelik karkasta Ankraj + H-Kolon + Halat Gergi + X-Çapraz/Sac kurup ToolTorqueWrench ile tam tork kilitleyin.")
         };
 
         // =====================================================================
@@ -868,6 +914,34 @@ namespace Stratocraft.Inventory.Systems
             }
             entry = default;
             return false;
+        }
+
+        public static void SearchEntries(string? query, List<SurvivalRecipeBookEntry> destination)
+        {
+            destination.Clear();
+            if (string.IsNullOrWhiteSpace(query))
+            {
+                for (int i = 0; i < CachedAllEntries.Length; i++)
+                {
+                    destination.Add(CachedAllEntries[i]);
+                }
+                return;
+            }
+
+            string trimmed = query.Trim();
+            for (int i = 0; i < CachedAllEntries.Length; i++)
+            {
+                ref readonly SurvivalRecipeBookEntry e = ref CachedAllEntries[i];
+                if ((!string.IsNullOrEmpty(e.Title) && e.Title.IndexOf(trimmed, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (!string.IsNullOrEmpty(e.CategoryBadge) && e.CategoryBadge.IndexOf(trimmed, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (!string.IsNullOrEmpty(e.IngredientsOrSource) && e.IngredientsOrSource.IndexOf(trimmed, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (!string.IsNullOrEmpty(e.ToolOrKeybind) && e.ToolOrKeybind.IndexOf(trimmed, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (!string.IsNullOrEmpty(e.StepByStepGuide) && e.StepByStepGuide.IndexOf(trimmed, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (!string.IsNullOrEmpty(e.Id) && e.Id.IndexOf(trimmed, StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    destination.Add(e);
+                }
+            }
         }
     }
 }

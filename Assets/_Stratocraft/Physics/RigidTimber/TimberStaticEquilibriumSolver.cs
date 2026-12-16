@@ -2,6 +2,7 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using Stratocraft.Core.Constants;
 using Stratocraft.Core.Structures;
 
 namespace Stratocraft.Physics.RigidTimber
@@ -16,6 +17,20 @@ namespace Stratocraft.Physics.RigidTimber
         ArchVoussoirRequiresCenteringOrKeystone = 2,
         WetMortarStackOverload = 3,
         UncuredConcreteOrEarthRequiresFormwork = 4
+    }
+
+    /// <summary>
+    /// Yigma kagir / kemer / harc tekil parca stabilite karari (DOK4 Bolum 5).
+    /// </summary>
+    public enum MasonryStabilityOutcome : byte
+    {
+        Valid = 0,
+        CompressionCrush = 1,
+        SpanExceedsFlatLimitRequiresLintelOrArch = 2,
+        ArchVoussoirRequiresCenteringOrKeystone = 3,
+        WetMortarStackOverload = 4,
+        UncuredConcreteOrEarthRequiresFormwork = 5,
+        ArchLateralThrust = 6
     }
     /// <summary>
     /// KM-5 / DOK4 Bolum 2, 3 &amp; 4: Olay-Tabanli Statik Denge, Kiris Sehimi ve Cati Disa Itmesi Cozucusu (0 B GC).
@@ -154,6 +169,100 @@ namespace Stratocraft.Physics.RigidTimber
         }
 
         /// <summary>
+        /// Heyman kemer yatay itki kontrolu: H = W_tot * L / (8 * f).
+        /// Yan ayak (abutment) veya demir gergi cubugu kapasitesi yatay itkiyi karsiliyorsa true doner (0 B GC).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool EvaluateHeymanArchThrustRule(
+            float totalArchLoadN,
+            float archSpanMeters,
+            float archRiseMeters,
+            float availableAbutmentOrTieCapacityN,
+            out float computedThrustN)
+        {
+            float wTot = MathF.Max(0f, totalArchLoadN);
+            float span = MathF.Max(0.25f, archSpanMeters);
+            float riseDenom = MathF.Max(0.25f, 8.0f * MathF.Max(0.10f, archRiseMeters));
+            computedThrustN = (1.00f * wTot * span) / riseDenom;
+            return computedThrustN <= MathF.Max(0f, availableAbutmentOrTieCapacityN);
+        }
+
+        /// <summary>
+        /// Tekil yigma / kagir / kemer / harcli parca icin 3'lu fizik kuralini dogrular (0 B GC):
+        /// (1) Basinc ezilmesi (CompressionCrush),
+        /// (2) Yigma aciklik / islak harc (&gt;= 3 sira) / kemer kalibi &amp; kilit tasi kurali,
+        /// (3) Heyman kemer yatay itki kontrolu (H = W_tot * L / (8 * f)).
+        /// </summary>
+        public static MasonryStabilityOutcome EvaluateMasonryPieceStability(
+            StructuralElementRole role,
+            byte materialId,
+            MortarType mortar,
+            float cureRatio01,
+            bool isGroundAnchored,
+            float accumulatedLoadN,
+            float bearingAreaM2,
+            float clearSpanMeters,
+            bool hasLintelOrArchSupport,
+            bool hasCenteringOrFormwork,
+            bool hasKeystoneLocked,
+            int stackedUncuredCourses = 1,
+            bool isCompactedOrTamped = false,
+            float archTotalLoadN = 0f,
+            float archSpanMeters = 0f,
+            float archRiseMeters = 0.5f,
+            float availableAbutmentOrTieCapacityN = float.MaxValue)
+        {
+            StructureMaterialMechanicsProfile matProf = StructureMaterialCatalog.GetProfile(materialId);
+            float safeArea = MathF.Max(0.02f, bearingAreaM2);
+            float compStressPa = MathF.Max(0f, accumulatedLoadN) / safeArea;
+            float maxCompPa = matProf.CompressionStrengthMpa * 1e6f * MortarConstants.EvaluateMortarStrengthFactor(mortar, cureRatio01);
+            if (matProf.CompressionStrengthMpa > 0f && compStressPa > maxCompPa)
+            {
+                return MasonryStabilityOutcome.CompressionCrush;
+            }
+
+            MasonrySpanRuleOutcome spanOutcome = EvaluateMasonrySpanAndArchRule(
+                role,
+                materialId,
+                mortar,
+                cureRatio01,
+                isGroundAnchored,
+                clearSpanMeters,
+                hasLintelOrArchSupport,
+                hasCenteringOrFormwork,
+                hasKeystoneLocked,
+                stackedUncuredCourses,
+                isCompactedOrTamped);
+            if (spanOutcome != MasonrySpanRuleOutcome.Valid)
+            {
+                return spanOutcome switch
+                {
+                    MasonrySpanRuleOutcome.SpanExceedsFlatLimitRequiresLintelOrArch => MasonryStabilityOutcome.SpanExceedsFlatLimitRequiresLintelOrArch,
+                    MasonrySpanRuleOutcome.ArchVoussoirRequiresCenteringOrKeystone => MasonryStabilityOutcome.ArchVoussoirRequiresCenteringOrKeystone,
+                    MasonrySpanRuleOutcome.WetMortarStackOverload => MasonryStabilityOutcome.WetMortarStackOverload,
+                    MasonrySpanRuleOutcome.UncuredConcreteOrEarthRequiresFormwork => MasonryStabilityOutcome.UncuredConcreteOrEarthRequiresFormwork,
+                    _ => MasonryStabilityOutcome.SpanExceedsFlatLimitRequiresLintelOrArch
+                };
+            }
+
+            if (role is StructuralElementRole.ArchVoussoir or StructuralElementRole.ArchKeystone)
+            {
+                float wTot = archTotalLoadN > 0f ? archTotalLoadN : MathF.Max(0f, accumulatedLoadN);
+                if (archSpanMeters > 0.1f && !EvaluateHeymanArchThrustRule(
+                        wTot,
+                        archSpanMeters,
+                        archRiseMeters,
+                        availableAbutmentOrTieCapacityN,
+                        out _))
+                {
+                    return MasonryStabilityOutcome.ArchLateralThrust;
+                }
+            }
+
+            return MasonryStabilityOutcome.Valid;
+        }
+
+        /// <summary>
         /// Kemer kalibi (WoodenArchCentering) veya beton dikmesi sokulurken kilit tasi ve harc kur esigi kontrolu.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -169,7 +278,62 @@ namespace Stratocraft.Physics.RigidTimber
             {
                 return false;
             }
+            if (mortar == MortarType.PortlandConcrete)
+            {
+                return isTampedEarth || CanStripConcreteFormworkOrShoring(!isSideFormworkOnly, cureRatio01);
+            }
             return MortarConstants.CanStripFormwork(mortar, cureRatio01, isSideFormworkOnly, isTampedEarth);
+        }
+
+        /// <summary>
+        /// ASTM C1074 Nurse-Saul Beton Olgunluk Fonksiyonu: M(t) = sum((T - T0) * dt), Datum T0 = 0 C.
+        /// - Yaratici modda aninda 1.0f.
+        /// - T <= 0 C iken hidratasyon don kilidine girer (ilerlemez).
+        /// - FullMaturityDegSec = 8000 C*sn (20 C x 90s -> 0.225 yan kalip; 20 C x 300s -> 0.75 doseme dikmesi; 20 C x 400s -> 1.00 tam priz).
+        /// - Vibrasyon uygulanmamissa (IsVibratedConcrete == 0) ic segregasyon nedeniyle tavan dayanim 0.55f'te kalir.
+        /// </summary>
+        public static void StepNurseSaulConcreteMaturity(
+            ref float maturityDegSec,
+            ref float cureRatio01,
+            ref byte tempFlags,
+            float ambientTempCelsius,
+            float gameDeltaSeconds,
+            bool isCreative)
+        {
+            if (isCreative)
+            {
+                cureRatio01 = 1.0f;
+                return;
+            }
+
+            if (gameDeltaSeconds <= 0f || cureRatio01 >= 1.0f)
+            {
+                return;
+            }
+
+            // ASTM C1074 Datum Sicakligi T0 = 0 C -> Sifir ve altinda hidratasyon DURUR (don kilidi).
+            float deltaT = MathF.Max(0.0f, ambientTempCelsius);
+            if (deltaT <= 0.0f)
+            {
+                return;
+            }
+
+            const float FullMaturityDegSec = 8000.0f;
+            maturityDegSec = MathF.Min(FullMaturityDegSec, MathF.Max(0f, maturityDegSec) + (deltaT * gameDeltaSeconds));
+            float rawProgress = maturityDegSec / FullMaturityDegSec;
+
+            bool isVibrated = (tempFlags & (byte)TemporarySupportFlags.IsVibratedConcrete) != 0;
+            float qualityCap = isVibrated ? 1.00f : 0.55f;
+            cureRatio01 = Math.Clamp(rawProgress * qualityCap, 0f, qualityCap);
+        }
+
+        /// <summary>
+        /// Betonarme yan kalip (>= 0.22) veya doseme alti teleskopik dikme (>= 0.75) guvenli sokum esigini denetler.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool CanStripConcreteFormworkOrShoring(bool isSlabShoringProp, float cureRatio01)
+        {
+            return isSlabShoringProp ? cureRatio01 >= 0.75f : cureRatio01 >= 0.22f;
         }
 
         /// <summary>
@@ -264,10 +428,10 @@ namespace Stratocraft.Physics.RigidTimber
                     case MortarType.Lime:
                         if (clampedCure < MortarConstants.WetCureThreshold)
                         {
-                            rainMultiplier = Math.Clamp(1.0f - (0.82f * rain), 0.10f, 1.0f);
-                            if (rain >= 0.55f)
+                            rainMultiplier = Math.Clamp(1.0f - (0.88f * rain), 0.08f, 1.0f);
+                            if (rain >= 0.45f)
                             {
-                                washoutLoss = rain >= 0.70f ? (0.0008f * rain * deltaTimeSeconds) : 0f;
+                                washoutLoss = 0.0014f * rain * deltaTimeSeconds;
                                 rainWashedDegraded = true;
                             }
                         }
@@ -321,6 +485,37 @@ namespace Stratocraft.Physics.RigidTimber
             Vector3 externalWindAccel,
             long currentTick,
             float roofSnowLoadKgPerSqM,
+            IRigidPhysicsTraceSink? traceSink = null)
+        {
+            return EvaluateDirtyIslandWithSnow(
+                islandId,
+                pieces,
+                soilProfiles,
+                bonds,
+                externalWindAccel,
+                currentTick,
+                roofSnowLoadKgPerSqM,
+                ReadOnlySpan<byte>.Empty,
+                ReadOnlySpan<byte>.Empty,
+                ReadOnlySpan<byte>.Empty,
+                ReadOnlySpan<float>.Empty,
+                ReadOnlySpan<byte>.Empty,
+                traceSink);
+        }
+
+        public int EvaluateDirtyIslandWithSnow(
+            int islandId,
+            Span<RigidStructurePiece> pieces,
+            Span<SoilEmbedProfile> soilProfiles,
+            Span<CornerBond4Interface> bonds,
+            Vector3 externalWindAccel,
+            long currentTick,
+            float roofSnowLoadKgPerSqM,
+            ReadOnlySpan<byte> pieceMaterialIds,
+            ReadOnlySpan<byte> pieceRoles,
+            ReadOnlySpan<byte> pieceMortarTypes,
+            ReadOnlySpan<float> pieceCureRatios01,
+            ReadOnlySpan<byte> pieceTempFlags,
             IRigidPhysicsTraceSink? traceSink = null)
         {
             int n = pieces.Length;
@@ -505,7 +700,9 @@ namespace Stratocraft.Physics.RigidTimber
                     ref readonly RigidStructurePiece p = ref pieces[i];
                     if (p.State != RigidTimberState.StaticAnchored) continue;
 
-                    bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.RoofSheathing;
+                    bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank ||
+                                              p.Kind == RigidTimberPieceKind.RoofSheathing ||
+                                              p.Kind == RigidTimberPieceKind.SteelDeck;
                     if (isPlankOrSheathing)
                     {
                         continue;
@@ -532,7 +729,9 @@ namespace Stratocraft.Physics.RigidTimber
                 {
                     int curIdx = queue[qHead++];
                     ref readonly RigidStructurePiece curPiece = ref pieces[curIdx];
-                    bool curIsDeckLeaf = curPiece.Kind == RigidTimberPieceKind.Plank || curPiece.Kind == RigidTimberPieceKind.RoofSheathing;
+                    bool curIsDeckLeaf = curPiece.Kind == RigidTimberPieceKind.Plank ||
+                                         curPiece.Kind == RigidTimberPieceKind.RoofSheathing ||
+                                         curPiece.Kind == RigidTimberPieceKind.SteelDeck;
 
                     for (int e = adjHead[curIdx]; e >= 0; e = adjNext[e])
                     {
@@ -955,6 +1154,74 @@ namespace Stratocraft.Physics.RigidTimber
                             }
                         }
                     }
+                    else if (IsNonTimberMasonryEvaluationTarget(in p, i, pieceRoles))
+                    {
+                        byte matId = ResolvePieceMaterialId(in p, i, pieceMaterialIds);
+                        StructuralElementRole role = ResolvePieceRole(in p, i, pieceRoles);
+                        MortarType mortar = ResolvePieceMortarType(in p, i, pieceMortarTypes, bonds);
+                        float cure01 = ResolvePieceCureRatio(i, pieceCureRatios01);
+                        byte tFlags = (uint)i < (uint)pieceTempFlags.Length ? pieceTempFlags[i] : (byte)0;
+                        bool isGrounded = (p.Flags & 2) != 0;
+                        bool isCompacted = (tFlags & (byte)TemporarySupportFlags.IsCompactedOrCured) != 0 || cure01 >= 1.0f;
+
+                        float bearingAreaM2 = MathF.Max(
+                            0.02f,
+                            MathF.Max(p.HalfExtents.X, p.DiameterM * 0.5f) *
+                            MathF.Max(p.HalfExtents.Z, p.DiameterM * 0.5f) * 4.0f);
+                        float accumLoadN = (float)(accumLoadKg[i] * WoodSpeciesPhysicsLut.GravityMps2);
+
+                        ComputeMasonryNeighborhoodContext(
+                            i,
+                            pieces,
+                            bonds,
+                            accumLoadKg,
+                            islandPieces,
+                            islandPieceCount,
+                            pieceMaterialIds,
+                            pieceRoles,
+                            pieceMortarTypes,
+                            pieceCureRatios01,
+                            pieceTempFlags,
+                            out bool hasLintelOrArchSupport,
+                            out bool hasCenteringOrFormwork,
+                            out bool hasKeystoneLocked,
+                            out int stackedUncuredCourses,
+                            out float clearSpanM,
+                            out float archTotalLoadN,
+                            out float archSpanM,
+                            out float archRiseM,
+                            out float availableAbutmentCapN);
+
+                        MasonryStabilityOutcome mOutcome = EvaluateMasonryPieceStability(
+                            role,
+                            matId,
+                            mortar,
+                            cure01,
+                            isGrounded,
+                            accumLoadN,
+                            bearingAreaM2,
+                            clearSpanM,
+                            hasLintelOrArchSupport,
+                            hasCenteringOrFormwork,
+                            hasKeystoneLocked,
+                            stackedUncuredCourses,
+                            isCompacted,
+                            archTotalLoadN,
+                            archSpanM,
+                            archRiseM,
+                            availableAbutmentCapN);
+
+                        if (mOutcome != MasonryStabilityOutcome.Valid)
+                        {
+                            p.Damage01 = 1.0f;
+                            Vector3 kickDir = mOutcome == MasonryStabilityOutcome.ArchLateralThrust
+                                ? ComputeArchOutwardKickDirXZ(in p, pieces, i, islandPieces, islandPieceCount)
+                                : Vector3.Zero;
+                            BreakAllBondsForPieceFast(bonds, i);
+                            WakePieceDynamic(ref p, kickDir, currentTick, traceSink);
+                            wokenThisRound++;
+                        }
+                    }
                 }
 
                 totalWoken += wokenThisRound;
@@ -1247,6 +1514,493 @@ namespace Stratocraft.Physics.RigidTimber
                 cap <<= 1;
             }
             return cap < value ? value : cap;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsNonTimberMasonryEvaluationTarget(
+            in RigidStructurePiece p,
+            int idx,
+            ReadOnlySpan<byte> pieceRoles)
+        {
+            if (p.Kind is RigidTimberPieceKind.MasonryBlock
+                or RigidTimberPieceKind.ArchVoussoir
+                or RigidTimberPieceKind.ArchKeystone
+                or RigidTimberPieceKind.ConcreteElement
+                or RigidTimberPieceKind.SteelHBeam
+                or RigidTimberPieceKind.SteelDeck)
+            {
+                return true;
+            }
+
+            if ((uint)idx < (uint)pieceRoles.Length &&
+                p.Kind != RigidTimberPieceKind.Post &&
+                p.Kind != RigidTimberPieceKind.FormworkPanel &&
+                p.Kind != RigidTimberPieceKind.ShoringProp)
+            {
+                StructuralElementRole role = (StructuralElementRole)pieceRoles[idx];
+                return role is StructuralElementRole.TrenchRubbleFooting
+                    or StructuralElementRole.StonePlinthFoundation
+                    or StructuralElementRole.MonumentalAshlarPedestal
+                    or StructuralElementRole.RubbleMasonryCourse
+                    or StructuralElementRole.AshlarMasonryWall
+                    or StructuralElementRole.EnglishBondBrickWall
+                    or StructuralElementRole.StoneOrWoodLintel
+                    or StructuralElementRole.ArchVoussoir
+                    or StructuralElementRole.ArchKeystone
+                    or StructuralElementRole.RelievingArch
+                    or StructuralElementRole.RammedEarthWall
+                    or StructuralElementRole.CobCurvedWall
+                    or StructuralElementRole.RawCrystalMassSegment
+                    or StructuralElementRole.SteelHBeamColumn
+                    or StructuralElementRole.CorrugatedMetalDeck;
+            }
+
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static byte ResolvePieceMaterialId(
+            in RigidStructurePiece p,
+            int idx,
+            ReadOnlySpan<byte> pieceMaterialIds)
+        {
+            if ((uint)idx < (uint)pieceMaterialIds.Length && pieceMaterialIds[idx] != 0)
+            {
+                return pieceMaterialIds[idx];
+            }
+
+            if (p.Kind == RigidTimberPieceKind.SteelHBeam)
+            {
+                return MaterialIdCatalog.StructuralSteelHBeam;
+            }
+            if (p.Kind == RigidTimberPieceKind.SteelDeck)
+            {
+                return MaterialIdCatalog.CorrugatedSteelDeck;
+            }
+            if (p.Kind == RigidTimberPieceKind.ConcreteElement)
+            {
+                return MaterialIdCatalog.CuredReinforcedConcrete;
+            }
+            if (p.Kind == RigidTimberPieceKind.RebarCage)
+            {
+                return MaterialIdCatalog.SteelRebarMesh;
+            }
+
+            if (p.Kind is RigidTimberPieceKind.MasonryBlock
+                or RigidTimberPieceKind.ArchVoussoir
+                or RigidTimberPieceKind.ArchKeystone)
+            {
+                return MaterialIdCatalog.CutAshlarStone;
+            }
+
+            return MaterialIdCatalog.OakWood;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static StructuralElementRole ResolvePieceRole(
+            in RigidStructurePiece p,
+            int idx,
+            ReadOnlySpan<byte> pieceRoles)
+        {
+            if (p.Kind == RigidTimberPieceKind.ArchVoussoir) return StructuralElementRole.ArchVoussoir;
+            if (p.Kind == RigidTimberPieceKind.ArchKeystone) return StructuralElementRole.ArchKeystone;
+            if ((uint)idx < (uint)pieceRoles.Length && pieceRoles[idx] != 0)
+            {
+                return (StructuralElementRole)pieceRoles[idx];
+            }
+            if (p.Kind == RigidTimberPieceKind.SteelHBeam) return StructuralElementRole.SteelHBeamColumn;
+            if (p.Kind == RigidTimberPieceKind.SteelDeck) return StructuralElementRole.CorrugatedMetalDeck;
+            if (p.Kind == RigidTimberPieceKind.RebarCage) return StructuralElementRole.RebarColumnCage;
+            if (p.Kind == RigidTimberPieceKind.ConcreteElement) return StructuralElementRole.TimberRingBeam;
+            if (p.Kind == RigidTimberPieceKind.MasonryBlock) return StructuralElementRole.AshlarMasonryWall;
+            if (p.Kind == RigidTimberPieceKind.FormworkPanel) return StructuralElementRole.WoodenArchCentering;
+            if (p.Kind == RigidTimberPieceKind.ShoringProp) return StructuralElementRole.TelescopicShoringProp;
+            return StructuralElementRole.AshlarMasonryWall;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static MortarType ResolvePieceMortarType(
+            in RigidStructurePiece p,
+            int idx,
+            ReadOnlySpan<byte> pieceMortarTypes,
+            Span<CornerBond4Interface> bonds)
+        {
+            if ((uint)idx < (uint)pieceMortarTypes.Length)
+            {
+                return (MortarType)pieceMortarTypes[idx];
+            }
+
+            if (p.Kind is RigidTimberPieceKind.SteelHBeam or RigidTimberPieceKind.SteelDeck or RigidTimberPieceKind.RebarCage)
+            {
+                return MortarType.None;
+            }
+
+            if (p.Kind == RigidTimberPieceKind.ConcreteElement || p.NotchFlags == TimberJoineryKind.ConcreteMonolithicPour)
+            {
+                return MortarType.PortlandConcrete;
+            }
+
+            if (p.NotchFlags == TimberJoineryKind.MortarBonded)
+            {
+                return MortarType.Lime;
+            }
+
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+            for (int e = adjHead[idx]; e >= 0; e = adjNext[e])
+            {
+                int b = adjBondIdx[e];
+                if (bonds[b].IsActive == 0) continue;
+                if (bonds[b].Joinery == TimberJoineryKind.ConcreteMonolithicPour)
+                {
+                    return MortarType.PortlandConcrete;
+                }
+                if (bonds[b].Joinery == TimberJoineryKind.MortarBonded)
+                {
+                    return MortarType.Lime;
+                }
+            }
+
+            return MortarType.None;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float ResolvePieceCureRatio(int idx, ReadOnlySpan<float> pieceCureRatios01)
+        {
+            if ((uint)idx < (uint)pieceCureRatios01.Length)
+            {
+                return Math.Clamp(pieceCureRatios01[idx], 0f, 1f);
+            }
+            return 1.0f;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsTemporaryCenteringOrProp(
+            in RigidStructurePiece p,
+            int idx,
+            ReadOnlySpan<byte> pieceRoles,
+            ReadOnlySpan<byte> pieceTempFlags)
+        {
+            if (p.Kind is RigidTimberPieceKind.FormworkPanel or RigidTimberPieceKind.ShoringProp)
+            {
+                return true;
+            }
+            if ((uint)idx < (uint)pieceTempFlags.Length &&
+                (pieceTempFlags[idx] & (byte)(TemporarySupportFlags.TemporarySupport |
+                                               TemporarySupportFlags.AdditionalReshoreSupport |
+                                               TemporarySupportFlags.ArchCentering)) != 0)
+            {
+                return true;
+            }
+            if ((uint)idx < (uint)pieceRoles.Length)
+            {
+                StructuralElementRole r = (StructuralElementRole)pieceRoles[idx];
+                return r is StructuralElementRole.WoodenArchCentering
+                    or StructuralElementRole.TemporaryCenteringScaffold
+                    or StructuralElementRole.TelescopicShoringProp
+                    or StructuralElementRole.SlabDeckFormwork
+                    or StructuralElementRole.SlidingEarthFormwork
+                    or StructuralElementRole.ConcreteColumnFormwork;
+            }
+            return false;
+        }
+
+        private static void ComputeMasonryNeighborhoodContext(
+            int idx,
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            double[] accumLoadKg,
+            int[] islandPieces,
+            int islandPieceCount,
+            ReadOnlySpan<byte> pieceMaterialIds,
+            ReadOnlySpan<byte> pieceRoles,
+            ReadOnlySpan<byte> pieceMortarTypes,
+            ReadOnlySpan<float> pieceCureRatios01,
+            ReadOnlySpan<byte> pieceTempFlags,
+            out bool hasLintelOrArchSupport,
+            out bool hasCenteringOrFormwork,
+            out bool hasKeystoneLocked,
+            out int stackedUncuredCourses,
+            out float clearSpanM,
+            out float archTotalLoadN,
+            out float archSpanM,
+            out float archRiseM,
+            out float availableAbutmentCapN)
+        {
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjTo = _tlsAdjTo!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+
+            ref readonly RigidStructurePiece self = ref pieces[idx];
+            StructuralElementRole selfRole = ResolvePieceRole(in self, idx, pieceRoles);
+            MortarType selfMortar = ResolvePieceMortarType(in self, idx, pieceMortarTypes, bonds);
+            float selfCure = ResolvePieceCureRatio(idx, pieceCureRatios01);
+
+            hasLintelOrArchSupport = selfRole == StructuralElementRole.StoneOrWoodLintel;
+            hasCenteringOrFormwork = false;
+            hasKeystoneLocked = selfRole == StructuralElementRole.ArchKeystone;
+            stackedUncuredCourses = 1;
+            clearSpanM = 0f;
+            archTotalLoadN = (float)(accumLoadKg[idx] * WoodSpeciesPhysicsLut.GravityMps2);
+            archSpanM = 0f;
+            archRiseM = 0.5f;
+            availableAbutmentCapN = float.MaxValue;
+
+            bool hasDirectLowerSupport = (self.Flags & 2) != 0;
+            for (int e = adjHead[idx]; e >= 0; e = adjNext[e])
+            {
+                int b = adjBondIdx[e];
+                if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                int nb = adjTo[e];
+                if (nb < 0 || pieces[nb].State != RigidTimberState.StaticAnchored) continue;
+
+                if (IsTemporaryCenteringOrProp(in pieces[nb], nb, pieceRoles, pieceTempFlags))
+                {
+                    hasCenteringOrFormwork = true;
+                    hasLintelOrArchSupport = true;
+                }
+
+                if (bonds[b].LoadRole == StructuralBondLoadRole.LoadBearingVerticalOrSeat &&
+                    pieces[nb].Position.Y < self.Position.Y - 0.05f)
+                {
+                    hasDirectLowerSupport = true;
+                }
+
+                StructuralElementRole nbRole = ResolvePieceRole(in pieces[nb], nb, pieceRoles);
+                if (nbRole == StructuralElementRole.ArchKeystone ||
+                    pieces[nb].Kind == RigidTimberPieceKind.ArchKeystone ||
+                    bonds[b].Joinery == TimberJoineryKind.KeystoneLock)
+                {
+                    hasKeystoneLocked = true;
+                    hasLintelOrArchSupport = true;
+                }
+            }
+
+            if (hasDirectLowerSupport)
+            {
+                hasLintelOrArchSupport = true;
+            }
+
+            // Islak harc alt sira sayimi (ust uste >= 3 islak sira ezilme/kayma kontrolu)
+            if (selfMortar != MortarType.None &&
+                selfMortar != MortarType.RammedEarthCompact &&
+                selfCure < MortarConstants.WetCureThreshold)
+            {
+                int cur = idx;
+                for (int step = 0; step < 8; step++)
+                {
+                    int nextLower = -1;
+                    for (int e = adjHead[cur]; e >= 0; e = adjNext[e])
+                    {
+                        int b = adjBondIdx[e];
+                        if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                        if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+
+                        int nb = adjTo[e];
+                        if (nb < 0 || pieces[nb].State != RigidTimberState.StaticAnchored) continue;
+                        if (pieces[nb].Position.Y >= pieces[cur].Position.Y - 0.08f) continue;
+                        if (IsTemporaryCenteringOrProp(in pieces[nb], nb, pieceRoles, pieceTempFlags)) continue;
+
+                        MortarType nbMortar = ResolvePieceMortarType(in pieces[nb], nb, pieceMortarTypes, bonds);
+                        if (nbMortar == MortarType.None || nbMortar == MortarType.RammedEarthCompact) continue;
+
+                        float nbCure = ResolvePieceCureRatio(nb, pieceCureRatios01);
+                        if (nbCure < MortarConstants.WetCureThreshold)
+                        {
+                            nextLower = nb;
+                            break;
+                        }
+                    }
+
+                    if (nextLower < 0) break;
+                    stackedUncuredCourses++;
+                    cur = nextLower;
+                }
+            }
+
+            float pieceSpanM = MathF.Max(
+                self.LengthM,
+                MathF.Max(self.HalfExtents.X, self.HalfExtents.Z) * 2.0f);
+            if (!hasDirectLowerSupport &&
+                pieceSpanM > MaxUnreinforcedFlatMasonrySpanMeters &&
+                selfRole is StructuralElementRole.RubbleMasonryCourse
+                    or StructuralElementRole.AshlarMasonryWall
+                    or StructuralElementRole.EnglishBondBrickWall
+                    or StructuralElementRole.RammedEarthWall
+                    or StructuralElementRole.CobCurvedWall
+                    or StructuralElementRole.RawCrystalMassSegment)
+            {
+                clearSpanM = pieceSpanM;
+            }
+
+            if (selfRole is StructuralElementRole.ArchVoussoir or StructuralElementRole.ArchKeystone)
+            {
+                Span<int> archQueue = stackalloc int[32];
+                Span<int> abutmentNodes = stackalloc int[16];
+                int archCount = 0;
+                int abutmentCount = 0;
+                archQueue[archCount++] = idx;
+
+                float minX = self.Position.X, maxX = self.Position.X;
+                float minY = self.Position.Y, maxY = self.Position.Y;
+                float minZ = self.Position.Z, maxZ = self.Position.Z;
+                double sumLoadKg = 0.0;
+                hasKeystoneLocked = false;
+
+                for (int aq = 0; aq < archCount; aq++)
+                {
+                    int a = archQueue[aq];
+                    ref readonly RigidStructurePiece ap = ref pieces[a];
+                    sumLoadKg += Math.Max(0.0, accumLoadKg[a]);
+
+                    if (ap.Position.X < minX) minX = ap.Position.X;
+                    if (ap.Position.X > maxX) maxX = ap.Position.X;
+                    if (ap.Position.Y < minY) minY = ap.Position.Y;
+                    if (ap.Position.Y > maxY) maxY = ap.Position.Y;
+                    if (ap.Position.Z < minZ) minZ = ap.Position.Z;
+                    if (ap.Position.Z > maxZ) maxZ = ap.Position.Z;
+
+                    StructuralElementRole aRole = ResolvePieceRole(in ap, a, pieceRoles);
+                    if (aRole == StructuralElementRole.ArchKeystone)
+                    {
+                        int intactLinks = 0;
+                        for (int e = adjHead[a]; e >= 0; e = adjNext[e])
+                        {
+                            int b = adjBondIdx[e];
+                            if (bonds[b].IsActive != 0 && bonds[b].IntactCornerCount() > 0)
+                            {
+                                int nb = adjTo[e];
+                                if (nb >= 0 && pieces[nb].State == RigidTimberState.StaticAnchored)
+                                {
+                                    intactLinks++;
+                                }
+                            }
+                        }
+                        if (intactLinks >= 2 || ap.NotchFlags == TimberJoineryKind.KeystoneLock)
+                        {
+                            hasKeystoneLocked = true;
+                            hasLintelOrArchSupport = true;
+                        }
+                    }
+
+                    for (int e = adjHead[a]; e >= 0; e = adjNext[e])
+                    {
+                        int b = adjBondIdx[e];
+                        if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                        int nb = adjTo[e];
+                        if (nb < 0 || pieces[nb].State != RigidTimberState.StaticAnchored) continue;
+
+                        if (IsTemporaryCenteringOrProp(in pieces[nb], nb, pieceRoles, pieceTempFlags))
+                        {
+                            hasCenteringOrFormwork = true;
+                            hasLintelOrArchSupport = true;
+                            continue;
+                        }
+
+                        StructuralElementRole nbRole = ResolvePieceRole(in pieces[nb], nb, pieceRoles);
+                        if (nbRole is StructuralElementRole.ArchVoussoir or StructuralElementRole.ArchKeystone)
+                        {
+                            bool seen = false;
+                            for (int k = 0; k < archCount; k++)
+                            {
+                                if (archQueue[k] == nb) { seen = true; break; }
+                            }
+                            if (!seen && archCount < archQueue.Length)
+                            {
+                                archQueue[archCount++] = nb;
+                            }
+                        }
+                        else
+                        {
+                            bool seenAb = false;
+                            for (int k = 0; k < abutmentCount; k++)
+                            {
+                                if (abutmentNodes[k] == nb) { seenAb = true; break; }
+                            }
+                            if (!seenAb && abutmentCount < abutmentNodes.Length)
+                            {
+                                abutmentNodes[abutmentCount++] = nb;
+                            }
+                        }
+                    }
+                }
+
+                archTotalLoadN = (float)(sumLoadKg * WoodSpeciesPhysicsLut.GravityMps2);
+                float xzSpan = MathF.Max(maxX - minX, maxZ - minZ);
+                archSpanM = MathF.Max(self.LengthM, xzSpan + 0.40f);
+                archRiseM = MathF.Max(0.25f, (maxY - minY) + 0.15f);
+
+                float capN = 0f;
+                for (int k = 0; k < abutmentCount; k++)
+                {
+                    int ab = abutmentNodes[k];
+                    ref readonly RigidStructurePiece abPiece = ref pieces[ab];
+                    float abNormalN = (float)(Math.Max(abPiece.MassKg, accumLoadKg[ab]) * WoodSpeciesPhysicsLut.GravityMps2);
+                    bool abGrounded = (abPiece.Flags & 2) != 0;
+                    MortarType abMortar = ResolvePieceMortarType(in abPiece, ab, pieceMortarTypes, bonds);
+                    float abCure = ResolvePieceCureRatio(ab, pieceCureRatios01);
+                    float muEff = abMortar == MortarType.None ? 0.72f : (0.72f + 1.15f * abCure);
+                    float shearResN = abMortar != MortarType.None
+                        ? (0.30f * 1.4e6f * MortarConstants.EvaluateMortarStrengthFactor(abMortar, abCure) * 0.08f)
+                        : 0f;
+                    float pierCap = (abNormalN * muEff) + shearResN;
+                    if (!abGrounded) pierCap *= 0.35f;
+                    capN += pierCap;
+                }
+
+                for (int ip = 0; ip < islandPieceCount; ip++)
+                {
+                    int tieIdx = islandPieces[ip];
+                    if (pieces[tieIdx].State != RigidTimberState.StaticAnchored) continue;
+                    StructuralElementRole tieRole = ResolvePieceRole(in pieces[tieIdx], tieIdx, pieceRoles);
+                    byte tieMat = (uint)tieIdx < (uint)pieceMaterialIds.Length ? pieceMaterialIds[tieIdx] : (byte)0;
+                    if (tieRole == StructuralElementRole.IronTieRod || tieMat == MaterialIdCatalog.IronTieBeamBlock)
+                    {
+                        capN += 250_000f;
+                    }
+                    else if (pieces[tieIdx].Kind == RigidTimberPieceKind.TieBeam)
+                    {
+                        capN += 85_000f;
+                    }
+                }
+
+                availableAbutmentCapN = capN;
+            }
+        }
+
+        private static Vector3 ComputeArchOutwardKickDirXZ(
+            in RigidStructurePiece p,
+            Span<RigidStructurePiece> pieces,
+            int idx,
+            int[] islandPieces,
+            int islandPieceCount)
+        {
+            float cx = 0f;
+            float cz = 0f;
+            int count = 0;
+            for (int ip = 0; ip < islandPieceCount; ip++)
+            {
+                int k = islandPieces[ip];
+                if (pieces[k].Kind is RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone)
+                {
+                    cx += pieces[k].Position.X;
+                    cz += pieces[k].Position.Z;
+                    count++;
+                }
+            }
+            if (count > 0)
+            {
+                cx /= count;
+                cz /= count;
+                Vector3 dir = new Vector3(p.Position.X - cx, 0f, p.Position.Z - cz);
+                if (dir.LengthSquared() > 1e-4f)
+                {
+                    return Vector3.Normalize(dir);
+                }
+            }
+            return new Vector3(0.75f, 0f, 0f);
         }
 
         private static void EnsureScratchBuffers(int n, int bondCount)

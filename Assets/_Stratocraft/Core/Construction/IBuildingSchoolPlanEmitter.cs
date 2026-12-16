@@ -12,7 +12,8 @@ namespace Stratocraft.Core.Construction
         RidgeOrTieBeam = 3,
         FloorPlank = 4,
         Rafter = 5,
-        RoofSheathing = 6
+        RoofSheathing = 6,
+        VerticalLadderHatch = 7
     }
 
     public struct PlanElementEmit

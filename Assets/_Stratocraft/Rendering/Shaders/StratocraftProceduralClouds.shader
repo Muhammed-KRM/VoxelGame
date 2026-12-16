@@ -70,6 +70,7 @@ Shader "Stratocraft/ProceduralClouds"
             float4 _CloudSlabParams;           // x = bulut taban Y, y = bulut tepe Y, z = yagmur zemin Y, w = genel ortu (0..1)
             float _GlobalPrecipKind;           // 0 = None, 1 = Rain, 2 = Snow, 3 = Hail
             float _GlobalBlizzardFactor01;     // 0..1 tipi / bora beyazlama siddeti
+            float _PlayerUnderRoof01;          // 0 = acik gokyuzu, 1 = cati/ic mekan alti (<= 12m yagis maskelenir)
             float _CloudWater81[81];
             float _CloudPrecip81[81];
 
@@ -276,6 +277,7 @@ Shader "Stratocraft/ProceduralClouds"
                 if (input.vtxColor.r >= 0.5)
                 {
                     float segLen = min(tExit - tEnter, 220.0);
+                    float closeIndoorFade = 1.0 - saturate(_PlayerUnderRoof01) * 0.92;
                     float haze = 0.0;
                     [unroll]
                     for (int s = 0; s < 5; s++)
@@ -283,7 +285,8 @@ Shader "Stratocraft/ProceduralClouds"
                         float tt = tEnter + segLen * ((s + jitter) / 5.0);
                         float3 p = ro + rd * tt;
                         float precipMm = SamplePrecipGrid(p.xz);
-                        haze += saturate(precipMm / (isSnow ? 5.0 : 10.0)) * (segLen / 5.0);
+                        float closeMask = lerp(closeIndoorFade, 1.0, smoothstep(8.0, 12.0, tt));
+                        haze += saturate(precipMm / (isSnow ? 5.0 : 10.0)) * (segLen / 5.0) * closeMask;
                     }
                     float hazeRate = isSnow ? lerp(0.0085, 0.024, blizzard01) : 0.0065;
                     float hazeAlpha = 1.0 - exp(-haze * hazeRate);
@@ -322,7 +325,8 @@ Shader "Stratocraft/ProceduralClouds"
                                 ? smoothstep(0.25, 0.85, frac(fall + h * 5.3))
                                 : smoothstep(0.6, 0.95, frac(fall + h * 5.3));
                             float densityGate = isSnow ? step(lerp(0.45, 0.15, blizzard01), h) : step(0.55, h);
-                            streak += core * pulse * densityGate * precip01;
+                            float streakMask = lerp(closeIndoorFade, 1.0, smoothstep(8.0, 12.0, tt));
+                            streak += core * pulse * densityGate * precip01 * streakMask;
                         }
                     }
 

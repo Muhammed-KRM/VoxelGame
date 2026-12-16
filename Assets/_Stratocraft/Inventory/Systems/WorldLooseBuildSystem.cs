@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Stratocraft.Core.Constants;
 using Stratocraft.Inventory.Data;
 #if !UNITY_5_3_OR_NEWER
 using Stratocraft.Physics.Data;
@@ -583,7 +584,7 @@ namespace Stratocraft.Inventory.Systems
             float currentSeaLevelPressureHpa,
             double totalSimulatedGameSeconds)
         {
-            const double historyShiftIntervalGameSec = 2700.0; // 45 oyun dakikasi * 4 = 3 oyun saati (10.800 sn)
+            const double historyShiftIntervalGameSec = StratocraftConstants.SecondsPerInGameDay * (3.0 / 24.0) * 0.25; // 112.5 oyun sn * 4 = 450 sn (3 oyun saati)
 
             if (rec.LastPressureSampleGameSec <= 0.0)
             {
@@ -595,12 +596,13 @@ namespace Stratocraft.Inventory.Systems
             }
             else
             {
+                float previousP0 = rec.P0Hpa > 0f ? rec.P0Hpa : currentSeaLevelPressureHpa;
                 rec.P0Hpa = currentSeaLevelPressureHpa;
                 while (totalSimulatedGameSeconds - rec.LastPressureSampleGameSec >= historyShiftIntervalGameSec)
                 {
                     rec.P3Hpa = rec.P2Hpa;
                     rec.P2Hpa = rec.P1Hpa;
-                    rec.P1Hpa = currentSeaLevelPressureHpa;
+                    rec.P1Hpa = previousP0;
                     rec.LastPressureSampleGameSec += historyShiftIntervalGameSec;
                 }
             }
@@ -838,12 +840,13 @@ namespace Stratocraft.Inventory.Systems
                     out _,
                     out string compassCode,
                     out string compassFullName);
-                float windDeg = MathF.Atan2(cell.WindVelX, cell.WindVelZ) * (180.0f / MathF.PI);
+                float windDeg = MathF.Atan2(-cell.WindVelX, -cell.WindVelZ) * (180.0f / MathF.PI);
                 if (windDeg < 0.0f) windDeg += 360.0f;
 
                 WeatherForecastInstrumentsSystem.StepRainGaugeAccumulation(
                     ref rec.CurrentStormAccumulatedMm,
                     ref rec.Rolling24hAccumulatedMm,
+                    ref rec.DryGapTimerGameSec,
                     cell.SurfacePrecipMmPerHour,
                     rec.HasOpenSkyAbove,
                     gameDeltaSeconds);

@@ -38,7 +38,21 @@ namespace Stratocraft.Character
         public BlueprintDependencyDag DependencyDag { get; } = new(2048, 4096);
 
         private readonly PostAndFillLogCabinEmitter _postAndFillEmitter = new();
+        private readonly NotchedLogCabinEmitter _notchedLogEmitter = new();
+        private readonly MasonryPlanEmitter _masonryEmitter = new();
+        private readonly ReinforcedConcretePlanEmitter _reinforcedConcreteEmitter = new();
         private readonly ModularRoofFramingSolver _modularRoofSolver = new();
+
+        private IBuildingSchoolPlanEmitter GetActiveSchoolEmitter()
+        {
+            return ModularPlanGraph.School switch
+            {
+                BuildingSchoolPlanKind.LogCabinNotched => _notchedLogEmitter,
+                BuildingSchoolPlanKind.StoneMasonry => _masonryEmitter,
+                BuildingSchoolPlanKind.ReinforcedConcrete => _reinforcedConcreteEmitter,
+                _ => _postAndFillEmitter
+            };
+        }
         private readonly ModularRoofFramingResult _modularRoofResult = new();
 
         private readonly List<PlanElementEmit> _emittedElements = new(1024);
@@ -59,6 +73,7 @@ namespace Stratocraft.Character
         private string _lastPresetLogName = "Custom";
         private float _plannerYawDeg;
         private byte _stairwellDirection4;
+        private ModularStairKind _selectedStairKind = ModularStairKind.Staircase13Step;
 
         // V Rising otomatik ust-kat kesiti: ActiveStory < StoryCount - 1 iken ust katlar %5 siluet
         private bool _autoStoryCutaway = true;
@@ -192,6 +207,37 @@ namespace Stratocraft.Character
             RoofStylePreset.Shed,
             RoofStylePreset.FlatTerrace
         };
+
+        private static readonly GUIContent ContentSchoolLbl = new("Ekol:");
+        private static readonly BuildingSchoolPlanKind[] SchoolOrder =
+        {
+            BuildingSchoolPlanKind.LogPostAndFill,
+            BuildingSchoolPlanKind.LogCabinNotched,
+            BuildingSchoolPlanKind.StoneMasonry,
+            BuildingSchoolPlanKind.ReinforcedConcrete
+        };
+        private static readonly GUIContent[] SchoolBtnContents =
+        {
+            new("Sütunlu Kütük"),
+            new("Yığma Çantı"),
+            new("Taş/Tuğla"),
+            new("Betonarme")
+        };
+        private static readonly GUIContent ContentConcreteVariantBtn = new("Beton / Çelik");
+        private static readonly GUIContent ContentSteelVariantBtn = new("Çelik İskelet");
+        private static readonly string[] SchoolRectKeys =
+        {
+            "schoolPostFillRect",
+            "schoolNotchedRect",
+            "schoolMasonryRect",
+            "schoolConcreteRect"
+        };
+
+        private static bool IsBuildingSchoolImplemented(BuildingSchoolPlanKind school) =>
+            school == BuildingSchoolPlanKind.LogPostAndFill ||
+            school == BuildingSchoolPlanKind.LogCabinNotched ||
+            school == BuildingSchoolPlanKind.StoneMasonry ||
+            school == BuildingSchoolPlanKind.ReinforcedConcrete;
 
         public bool IsPointerOverPlannerUi { get; private set; }
         public int CurrentActiveBuildStage => DependencyDag.ReadyDigCount > 0 ? 1 : (DependencyDag.ReadyBuildCount > 0 ? 2 : 4);
@@ -389,6 +435,7 @@ namespace Stratocraft.Character
 
             _activeModularTool = ModularPlannerTool.RoomDrag;
             _selectedRoofStyle = RoofStylePreset.Gable;
+            _selectedStairKind = ModularStairKind.Staircase13Step;
             _lastRoofBtnStyle = -1;
             _lastPresetLogName = "Custom";
             _hoveredWallBayId = -1;
@@ -512,7 +559,7 @@ namespace Stratocraft.Character
             LockBuiltRegionsInModularGraphZeroGc();
 
             // 1) Tek gecisli kanonik parca, makro hacim, cati (0.24m tahtalar) ve CSR DAG kenar uretimi
-            _postAndFillEmitter.EmitModular(
+            GetActiveSchoolEmitter().EmitModular(
                 ModularPlanGraph,
                 _modularRoofSolver,
                 _modularRoofResult,
@@ -551,6 +598,7 @@ namespace Stratocraft.Character
                 placed.WallBayId = el.WallBayId;
                 placed.SlotRoleHash32 = 0u;
                 placed.BuildStage = el.Stage;
+                placed.ElementKind = el.Kind;
                 placed.StoryIndex = el.StoryIndex;
                 placed.IsPerimeterKeyAnchor = el.Kind == PlanElementKind.Post || el.Kind == PlanElementKind.RidgeOrTieBeam;
                 placed.DagNodeId = -1;
@@ -610,7 +658,9 @@ namespace Stratocraft.Character
             }
 
             // 6) Statik yapisal dogrulama (yalnizca plan degistiginde bir kez calisir)
+            TimberBlueprintStructuralAnalyzer.ActivePlanSchoolHint = ModularPlanGraph.School;
             ReanalyzeAllPlacedNodes();
+            SyncBuiltArchitectLaddersToSiteRig();
 
             long gcDelta = Math.Max(0L, GC.GetTotalMemory(false) - gcBefore);
             LastRebuildMs = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
@@ -707,6 +757,7 @@ namespace Stratocraft.Character
             PlanElementKind.FloorBeam => BlueprintPieceKind.FloorBeam,
             PlanElementKind.RidgeOrTieBeam => BlueprintPieceKind.RidgeOrTieBeam,
             PlanElementKind.FloorPlank => BlueprintPieceKind.FloorDeck,
+            PlanElementKind.VerticalLadderHatch => BlueprintPieceKind.FloorDeck,
             PlanElementKind.Rafter => BlueprintPieceKind.RoofSlope,
             PlanElementKind.RoofSheathing => BlueprintPieceKind.RoofSlope,
             _ => BlueprintPieceKind.WallLog
@@ -883,10 +934,27 @@ namespace Stratocraft.Character
             {
                 if (_activeModularTool == ModularPlannerTool.OpeningOrStair && ModularPlanGraph.StoryCount >= 2)
                 {
-                    _stairwellDirection4 = (byte)((_stairwellDirection4 + 1) & 3);
+                    if (shiftHeld)
+                    {
+                        _selectedStairKind = _selectedStairKind == ModularStairKind.Staircase13Step
+                            ? ModularStairKind.VerticalLadderHatch
+                            : ModularStairKind.Staircase13Step;
+                    }
+                    else
+                    {
+                        _stairwellDirection4 = (byte)((_stairwellDirection4 + 1) & 3);
+                        if (_stairwellDirection4 == 0)
+                        {
+                            _selectedStairKind = _selectedStairKind == ModularStairKind.Staircase13Step
+                                ? ModularStairKind.VerticalLadderHatch
+                                : ModularStairKind.Staircase13Step;
+                        }
+                    }
                     _hologramDirty = true;
                     _lastTooltipHash = int.MinValue;
-                    miningCtrl.LastFeedbackText = $"13-Basamak merdiven yönü: {GetDir4Label(_stairwellDirection4)}";
+                    miningCtrl.LastFeedbackText = _selectedStairKind == ModularStairKind.VerticalLadderHatch
+                        ? $"1×1 Dik Tırmanma Merdiveni (Sırt Duvarı: {GetDir4Label(_stairwellDirection4)})"
+                        : $"13-Basamaklı merdiven yönü: {GetDir4Label(_stairwellDirection4)}";
                 }
                 else
                 {
@@ -1038,15 +1106,44 @@ namespace Stratocraft.Character
                         _activeStoryIndex < ModularPlanGraph.StoryCount - 1 &&
                         ModularPlanGraph.IsCellOccupied(_activeStoryIndex, snappedCell))
                     {
-                        if (ModularPlanGraph.TryPlaceOrRotateStairwell(_activeStoryIndex, snappedCell, _stairwellDirection4))
+                        ModularStairKind targetKind = _selectedStairKind;
+                        for (int si = 0; si < ModularPlanGraph.Stairwells.Count; si++)
+                        {
+                            ModularStairwellSpec existing = ModularPlanGraph.Stairwells[si];
+                            if (existing.IsValid &&
+                                existing.FromStory == _activeStoryIndex &&
+                                existing.OriginCell.Equals(snappedCell))
+                            {
+                                targetKind = existing.StairKind == ModularStairKind.Staircase13Step
+                                    ? ModularStairKind.VerticalLadderHatch
+                                    : ModularStairKind.Staircase13Step;
+                                _selectedStairKind = targetKind;
+                                break;
+                            }
+                        }
+
+                        bool placed = ModularPlanGraph.TryPlaceOrRotateStairwell(_activeStoryIndex, snappedCell, _stairwellDirection4, targetKind);
+                        if (!placed && targetKind == ModularStairKind.Staircase13Step)
+                        {
+                            if (ModularPlanGraph.TryPlaceOrRotateStairwell(_activeStoryIndex, snappedCell, _stairwellDirection4, ModularStairKind.VerticalLadderHatch))
+                            {
+                                targetKind = ModularStairKind.VerticalLadderHatch;
+                                _selectedStairKind = targetKind;
+                                placed = true;
+                            }
+                        }
+
+                        if (placed)
                         {
                             _lastPresetLogName = "Custom";
                             ApplyModularPlanToWorldNodes(rigidTimberBridge, worldChunks);
-                            miningCtrl.LastFeedbackText = $"13-Basamaklı merdiven yerleştirildi ({_activeStoryIndex + 1}. -> {_activeStoryIndex + 2}. Kat, Yön: {GetDir4Label(_stairwellDirection4)}).";
+                            miningCtrl.LastFeedbackText = targetKind == ModularStairKind.VerticalLadderHatch
+                                ? $"1×1 Dik Tırmanma Merdiveni + Kapak yerleştirildi ({_activeStoryIndex + 1}. -> {_activeStoryIndex + 2}. Kat, Sırt: {GetDir4Label(_stairwellDirection4)})."
+                                : $"13-Basamaklı merdiven yerleştirildi ({_activeStoryIndex + 1}. -> {_activeStoryIndex + 2}. Kat, Yön: {GetDir4Label(_stairwellDirection4)}).";
                         }
                         else
                         {
-                            miningCtrl.LastFeedbackText = "Merdiven için 1.6m × 3.2m (2 hücre) geçerli iç zemin gerekir — [R] ile yön değiştir.";
+                            miningCtrl.LastFeedbackText = "Merdiven için geçerli iç zemin gerekir — [R] ile yön/tür değiştir.";
                         }
                         return true;
                     }
@@ -1771,7 +1868,8 @@ namespace Stratocraft.Character
                         (isFpsPreview ? (1 << 12) : 0) |
                         (showPresetsRow ? (1 << 13) : 0) |
                         (canConfirm ? (1 << 14) : 0) |
-                        (_autoStoryCutaway ? (1 << 15) : 0);
+                        (_autoStoryCutaway ? (1 << 15) : 0) |
+                        (((int)ModularPlanGraph.School & 3) << 16);
 
             bool shouldLogUiRects = evType == EventType.Repaint &&
                                     (_uiRectsDirty ||
@@ -1789,6 +1887,7 @@ namespace Stratocraft.Character
                     .Append(" tool=").Append(_activeModularTool)
                     .Append(" story=").Append(_activeStoryIndex + 1)
                     .Append(" stories=").Append(ModularPlanGraph.StoryCount)
+                    .Append(" school=").Append(ModularPlanGraph.School)
                     .Append(" cells=").Append(ModularPlanGraph.OccupiedCells.Count);
             }
 
@@ -2106,7 +2205,20 @@ namespace Stratocraft.Character
                 if (_activeModularTool == ModularPlannerTool.OpeningOrStair && ModularPlanGraph.StoryCount >= 2)
                 {
                     _stairwellDirection4 = (byte)((_stairwellDirection4 + 1) & 3);
+                    if (_stairwellDirection4 == 0)
+                    {
+                        _selectedStairKind = _selectedStairKind == ModularStairKind.Staircase13Step
+                            ? ModularStairKind.VerticalLadderHatch
+                            : ModularStairKind.Staircase13Step;
+                    }
                     _hologramDirty = true;
+                    _lastTooltipHash = int.MinValue;
+                    if (_cachedMiningCtrlForUi != null)
+                    {
+                        _cachedMiningCtrlForUi.LastFeedbackText = _selectedStairKind == ModularStairKind.VerticalLadderHatch
+                            ? $"1×1 Dik Tırmanma Merdiveni (Sırt Duvarı: {GetDir4Label(_stairwellDirection4)})"
+                            : $"13-Basamaklı merdiven yönü: {GetDir4Label(_stairwellDirection4)}";
+                    }
                 }
                 else
                 {
@@ -2122,6 +2234,103 @@ namespace Stratocraft.Character
             }
             GUI.backgroundColor = Color.white;
             nextRowY += row2H + 4f;
+
+            // =========================================================================
+            // SATIR 2E: Yapi Ekolu Secici (Sutunlu Kutuk | Yigma Canti | Tas/Tugla | Betonarme [+ Beton/Celik])
+            // =========================================================================
+            bool isConcreteSchoolSelected = ModularPlanGraph.School == BuildingSchoolPlanKind.ReinforcedConcrete;
+            float schoolBarW = isConcreteSchoolSelected ? 656f : 540f;
+            const float schoolBarH = 30f;
+            float schoolX = Mathf.Max(6f, (Screen.width - schoolBarW) * 0.5f);
+            Rect schoolRect = new Rect(schoolX, nextRowY, schoolBarW, schoolBarH);
+            RegisterPlannerUiRect(schoolRect, guiMouse, evType);
+
+            GUI.backgroundColor = new Color(0.10f, 0.14f, 0.18f, 0.90f);
+            GUI.Box(schoolRect, GUIContent.none, _barBgStyle!);
+            GUI.backgroundColor = Color.white;
+
+            float sx = schoolX + 8f;
+            float sy = nextRowY + 3f;
+            GUI.Label(new Rect(sx, sy, 40f, 24f), ContentSchoolLbl, _stripLabelStyle!);
+            sx += 44f;
+
+            for (int i = 0; i < SchoolOrder.Length; i++)
+            {
+                BuildingSchoolPlanKind sk = SchoolOrder[i];
+                float sw = i == 0 ? 118f : (i == 1 ? 112f : (i == 2 ? 100f : 110f));
+                Rect sr = new Rect(sx, sy, sw, 24f);
+                if (shouldLogUiRects) AppendButtonCenterForLog(SchoolRectKeys[i], sr);
+
+                bool implemented = IsBuildingSchoolImplemented(sk);
+                bool selected = ModularPlanGraph.School == sk;
+                GUI.backgroundColor = selected
+                    ? activeCol
+                    : (implemented ? idleCol : new Color(0.50f, 0.55f, 0.62f, 0.85f));
+                if (StratocraftDualInput.DualGuiButton(sr, SchoolBtnContents[i], _btnNormalStyle!))
+                {
+                    ConsumedClickThisFrame = true;
+                    if (implemented)
+                    {
+                        bool changed = ModularPlanGraph.TrySetBuildingSchool(sk);
+                        if (changed && hasPlan)
+                        {
+                            ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                        }
+                        if (_cachedMiningCtrlForUi != null)
+                        {
+                            _cachedMiningCtrlForUi.LastFeedbackText = sk switch
+                            {
+                                BuildingSchoolPlanKind.LogCabinNotched => "Yapı Ekolü: Yığma Çantı (Aktif — Sütunsuz Boğaz Kütük).",
+                                BuildingSchoolPlanKind.StoneMasonry => "Taş & Tuğla (Yığma Kâgir) aktif: >=0.60m temel, şaşırtmalı harçlı duvar, >2.20m kemer kalıbı & kilit taşı.",
+                                BuildingSchoolPlanKind.ReinforcedConcrete => _reinforcedConcreteEmitter.IsSteelFrameVariant
+                                    ? "Betonarme & Çelik (Çelik İskelet) aktif: ankraj pabucu, H-profil kolon/kiriş, dikmesiz oluklu sac."
+                                    : "Betonarme & Çelik (Betonarme) aktif: >=0.70m grobeton, kalıp/donatı, döşeme dikmesi & Nurse-Saul priz.",
+                                _ => "Yapı Ekolü: Sütunlu Kütük (Aktif)."
+                            };
+                        }
+                        _uiRectsDirty = true;
+                        _hologramDirty = true;
+                        Debug.Log($"[PLANNER-CONTRACT][UI] SchoolSelect school={sk} implemented=true");
+                    }
+                    else
+                    {
+                        if (_cachedMiningCtrlForUi != null)
+                        {
+                            _cachedMiningCtrlForUi.LastFeedbackText = "Seçilen yapı ekolü henüz aktif değil.";
+                        }
+                        Debug.Log($"[PLANNER-CONTRACT][UI] SchoolSelect school={sk} implemented=false");
+                    }
+                }
+                sx += sw + 6f;
+            }
+
+            if (isConcreteSchoolSelected)
+            {
+                Rect variantRect = new Rect(sx, sy, 110f, 24f);
+                if (shouldLogUiRects) AppendButtonCenterForLog("concreteVariantRect", variantRect);
+                bool isSteel = _reinforcedConcreteEmitter.IsSteelFrameVariant;
+                GUI.backgroundColor = isSteel ? activeCol : idleCol;
+                if (StratocraftDualInput.DualGuiButton(variantRect, isSteel ? ContentSteelVariantBtn : ContentConcreteVariantBtn, _btnNormalStyle!))
+                {
+                    ConsumedClickThisFrame = true;
+                    _reinforcedConcreteEmitter.IsSteelFrameVariant = !isSteel;
+                    if (hasPlan)
+                    {
+                        ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                    }
+                    if (_cachedMiningCtrlForUi != null)
+                    {
+                        _cachedMiningCtrlForUi.LastFeedbackText = _reinforcedConcreteEmitter.IsSteelFrameVariant
+                            ? "Beton/Çelik Varyantı: Çelik H-Profil İskelet (Dikmesiz oluklu sac & çapraz gergi)."
+                            : "Beton/Çelik Varyantı: Betonarme (Kalıp, donatı, taze beton, vibratör & döşeme dikmesi).";
+                    }
+                    _uiRectsDirty = true;
+                    _hologramDirty = true;
+                    Debug.Log($"[PLANNER-CONTRACT][UI] ConcreteVariant steel={_reinforcedConcreteEmitter.IsSteelFrameVariant}");
+                }
+            }
+            GUI.backgroundColor = Color.white;
+            nextRowY += schoolBarH + 4f;
 
             // =========================================================================
             // SATIR 2B: [4] Hazir Baslangic Sablonlari (4 Kanonik Sablon -> %100 Duzenlenebilir)
@@ -2228,14 +2437,18 @@ namespace Stratocraft.Character
 
             float spanX = hasPlan ? (ModularPlanGraph.LocalBoundsMaxXZ.X - ModularPlanGraph.LocalBoundsMinXZ.X) : 0f;
             float spanZ = hasPlan ? (ModularPlanGraph.LocalBoundsMaxXZ.Y - ModularPlanGraph.LocalBoundsMinXZ.Y) : 0f;
+            int displayPostCount = ModularPlanGraph.School == BuildingSchoolPlanKind.LogCabinNotched
+                ? 0
+                : ModularPlanGraph.Posts.Count;
             int sumHash = ((int)_activeModularTool) ^
                           ((_activeStoryIndex + 1) << 4) ^
                           (ModularPlanGraph.StoryCount << 8) ^
-                          (ModularPlanGraph.Posts.Count << 12) ^
+                          (displayPostCount << 12) ^
                           (_nodes.Count << 18) ^
                           (LastSummary.OverallStabilityPct << 24) ^
                           (IsUpperStoryCutawayActive ? (1 << 30) : 0) ^
                           (showTopStoryStairHint ? (1 << 31) : 0) ^
+                          (((int)ModularPlanGraph.School & 3) * 199) ^
                           (Mathf.RoundToInt(spanX * 10f) * 31) ^
                           (Mathf.RoundToInt(spanZ * 10f) * 131);
 
@@ -2253,7 +2466,7 @@ namespace Stratocraft.Character
                 if (hasPlan)
                 {
                     _uiSb.Append(" | ").Append(spanX.ToString("F1")).Append('x').Append(spanZ.ToString("F1")).Append(" m")
-                        .Append(" | Direk:").Append(ModularPlanGraph.Posts.Count)
+                        .Append(" | Direk:").Append(displayPostCount)
                         .Append(" Parça:").Append(_nodes.Count)
                         .Append(LastSummary.WillStand ? " | SAĞLAM (%" : " | RİSK (%")
                         .Append(LastSummary.OverallStabilityPct).Append(')');
@@ -2306,6 +2519,7 @@ namespace Stratocraft.Character
                 {
                     tipState = 6;
                     tipParamA = _stairwellDirection4;
+                    tipParamB = (int)_selectedStairKind;
                 }
                 else if (_activeModularTool == ModularPlannerTool.WallLine && (Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift)))
                 {
@@ -2347,7 +2561,14 @@ namespace Stratocraft.Character
                             _uiSb.Append("Açıklık: ").Append(GetOpeningTurkishLabel((WallOpeningKind)tipParamB)).Append(" (Tık: Değiştir)");
                             break;
                         case 6:
-                            _uiSb.Append("13-Basamak Merdiven (Yön: ").Append(GetDir4Label(_stairwellDirection4)).Append(") | [R] Döndür");
+                            if ((ModularStairKind)tipParamB == ModularStairKind.VerticalLadderHatch)
+                            {
+                                _uiSb.Append("1×1 Dik Merdiven (Sırt: ").Append(GetDir4Label(_stairwellDirection4)).Append(") | Tık: Koy | [R] Döndür/Tür");
+                            }
+                            else
+                            {
+                                _uiSb.Append("13-Basamak Merdiven (Yön: ").Append(GetDir4Label(_stairwellDirection4)).Append(") | Tık: Koy/Dik | [R] Döndür/Tür");
+                            }
                             break;
                         case 7:
                             _uiSb.Append("Shift+Tık: 45° Dış Köşe Pahı");
@@ -2393,7 +2614,7 @@ namespace Stratocraft.Character
             if (targetLenM <= 0.01f && (uint)node.BlueprintNodeIndex < (uint)_nodes.Count)
             {
                 float rawLen = _nodes[node.BlueprintNodeIndex].Spec.LengthM;
-                targetLenM = node.Layer == DagLayer.L2a_WallLog
+                targetLenM = (node.Layer == DagLayer.L2a_WallLog && ModularPlanGraph.School == BuildingSchoolPlanKind.LogPostAndFill)
                     ? Mathf.Max(0.45f, rawLen - CanonicalCarpentrySpec.PostDiameterM + 0.14f)
                     : rawLen;
             }
@@ -2402,6 +2623,10 @@ namespace Stratocraft.Character
             int labelHash = (node.NodeId << 10) ^
                             ((int)node.Layer << 5) ^
                             ((int)node.State << 2) ^
+                            ((int)node.ElementKind << 21) ^
+                            ((int)node.PrimaryTool << 25) ^
+                            (node.NeedsPostGrooveOrMortise ? 0x100000 : 0) ^
+                            (((int)ModularPlanGraph.School & 3) * 197) ^
                             (_crosshairTargetIsToolMatch ? 2 : 0) ^
                             (_hasObservedHeldTool ? ((int)_lastObservedHeldTool << 18) : 0) ^
                             (lenCm * 131);
@@ -2412,34 +2637,71 @@ namespace Stratocraft.Character
                 _uiSb.Clear();
                 if (node.Layer == DagLayer.L0_FoundationPit)
                 {
-                    _uiSb.Append("Temel Çukuru (Kaz >= 0.45m) [Kürek]");
+                    if (ModularPlanGraph.School == BuildingSchoolPlanKind.StoneMasonry)
+                        _uiSb.Append("Temel Hendeği (Kaz >= 0.60m) [Kürek]");
+                    else if (ModularPlanGraph.School == BuildingSchoolPlanKind.ReinforcedConcrete)
+                        _uiSb.Append("Temel Çukuru (Grobeton >= 0.70m) [Kürek]");
+                    else
+                        _uiSb.Append("Temel Çukuru (Kaz >= 0.45m) [Kürek]");
                 }
                 else if (node.Layer == DagLayer.L1_Post && node.State == DagNodeState.Built &&
                          _hasObservedHeldTool && _lastObservedHeldTool == DagRequiredTool.AxeCarpentry)
                 {
                     _uiSb.Append("Direk Oluk / Zıvana Aç [Balta]");
                 }
+                else if (node.Layer == DagLayer.L2a_WallLog && node.NeedsPostGrooveOrMortise &&
+                         _hasObservedHeldTool && _lastObservedHeldTool == DagRequiredTool.AxeCarpentry)
+                {
+                    _uiSb.Append("Çantı Boğaz / Kertik Aç (").Append(targetLenM.ToString("F2")).Append("m) [Balta]");
+                }
+                else if (node.ElementKind == PlanElementKind.VerticalLadderHatch)
+                {
+                    _uiSb.Append("Dik Tırmanma Merdiveni (").Append(targetLenM.ToString("F2")).Append("m) [Kalas/Basamak]");
+                }
                 else
                 {
-                    _uiSb.Append(GetDagLayerTurkishLabel(node.Layer))
-                        .Append(" (").Append(targetLenM.ToString("F2")).Append("m)");
-                    if (node.Layer == DagLayer.L3_FloorDeckOrStair || node.Layer == DagLayer.L4b_RoofPlank)
+                    if (node.Layer == DagLayer.L3_FloorDeckOrStair && node.PrimaryTool == DagRequiredTool.TimberLog)
                     {
-                        _uiSb.Append(" × ").Append(CanonicalCarpentrySpec.PlankWidthM.ToString("F2")).Append("m [Kalas]");
-                    }
-                    else if (node.Layer == DagLayer.L4c_RidgeCap)
-                    {
-                        _uiSb.Append(" × ").Append(CanonicalCarpentrySpec.RidgeCapWidthM.ToString("F2")).Append("m [Kalas]");
+                        _uiSb.Append("Merdiven Taşıyıcı / Dik Çıta (").Append(targetLenM.ToString("F2")).Append("m) [Kütük/Sırık]");
                     }
                     else
                     {
-                        _uiSb.Append(" [Kütük]");
+                        _uiSb.Append(GetDagLayerTurkishLabel(node.Layer))
+                            .Append(" (").Append(targetLenM.ToString("F2")).Append("m)");
+                        if (node.Layer == DagLayer.L3_FloorDeckOrStair || node.Layer == DagLayer.L4b_RoofPlank)
+                        {
+                            _uiSb.Append(" × ").Append(CanonicalCarpentrySpec.PlankWidthM.ToString("F2")).Append("m [Kalas]");
+                        }
+                        else if (node.Layer == DagLayer.L4c_RidgeCap)
+                        {
+                            _uiSb.Append(" × ").Append(CanonicalCarpentrySpec.RidgeCapWidthM.ToString("F2")).Append("m [Kalas]");
+                        }
+                        else if (ModularPlanGraph.School == BuildingSchoolPlanKind.StoneMasonry && node.Layer == DagLayer.L2a_WallLog)
+                        {
+                            _uiSb.Append(node.ElementKind == PlanElementKind.FloorBeam
+                                ? " [Kemer Kalıbı / Lento]"
+                                : " [Taş/Tuğla + Harç]");
+                        }
+                        else if (ModularPlanGraph.School == BuildingSchoolPlanKind.ReinforcedConcrete && node.Layer == DagLayer.L2a_WallLog)
+                        {
+                            _uiSb.Append(_reinforcedConcreteEmitter.IsSteelFrameVariant
+                                ? " [Çelik Kuşak / Perde]"
+                                : " [Kalıp / Betonarme Perde]");
+                        }
+                        else if (node.Layer == DagLayer.L2a_WallLog && node.NeedsPostGrooveOrMortise)
+                        {
+                            _uiSb.Append(" [Kertikli Kütük]");
+                        }
+                        else
+                        {
+                            _uiSb.Append(" [Kütük]");
+                        }
                     }
                 }
                 _crosshairTargetContent.text = _uiSb.ToString();
             }
 
-            float w = Mathf.Clamp(_crosshairTargetContent.text.Length * 7.6f + 24f, 180f, 380f);
+            float w = Mathf.Clamp(_crosshairTargetContent.text.Length * 7.6f + 24f, 180f, 440f);
             Rect r = new Rect((Screen.width - w) * 0.5f, Screen.height * 0.5f + 26f, w, 26f);
             GUI.backgroundColor = _crosshairTargetIsToolMatch
                 ? new Color(0.52f, 0.38f, 0.04f, 0.88f)

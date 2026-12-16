@@ -2,6 +2,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using Stratocraft.Core.Construction;
+using Stratocraft.Core.Structures;
 using Stratocraft.Physics.RigidTimber;
 #if UNITY_5_3_OR_NEWER
 using System.Collections.Generic;
@@ -51,12 +52,26 @@ namespace Stratocraft.Character
         internal void RaiseWorldPieceAnchored(float worldX, float worldY, float worldZ, RigidTimberPieceKind rigidKind)
         {
             WorldPieceAnchored?.Invoke(worldX, worldY, worldZ, MapRigidKindToBlueprintKind(rigidKind));
+#if UNITY_5_3_OR_NEWER
+            if (SiteRigControllerRef != null &&
+                (rigidKind == RigidTimberPieceKind.Beam || rigidKind == RigidTimberPieceKind.Plank))
+            {
+                SyncBuiltArchitectLaddersToSiteRigCtrl(SiteRigControllerRef);
+            }
+#endif
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void RaiseWorldPieceDemolished(float worldX, float worldY, float worldZ, RigidTimberPieceKind rigidKind)
         {
             WorldPieceDemolished?.Invoke(worldX, worldY, worldZ, MapRigidKindToBlueprintKind(rigidKind));
+#if UNITY_5_3_OR_NEWER
+            if (SiteRigControllerRef != null &&
+                (rigidKind == RigidTimberPieceKind.Beam || rigidKind == RigidTimberPieceKind.Plank))
+            {
+                SyncBuiltArchitectLaddersToSiteRigCtrl(SiteRigControllerRef);
+            }
+#endif
         }
 
         /// <summary>
@@ -529,6 +544,11 @@ namespace Stratocraft.Character
         private float[] _pieceDynamicAgeSec = new float[128];
         private Vector3[] _pieceHalfExtents = new Vector3[128];
         private byte[] _pieceMaterialIds = new byte[128];
+        private byte[] _pieceRole = new byte[128];              // StructuralElementRole (0..63)
+        private byte[] _pieceMortarType = new byte[128];        // MortarType (0..6)
+        private float[] _pieceCureRatio01 = CreateFilledFloatArray(128, 1f); // [0..1], default 1f (ahsap) veya 0f (harcli/beton)
+        private float[] _pieceMaturityDegSec = new float[128];  // Nurse-Saul M(t)
+        private byte[] _pieceTempFlags = new byte[128];         // TemporarySupportFlags
         private float[] _prevVerticalVel = new float[128];
         private byte[] _pieceRemoved = new byte[128];
         private byte[] _pieceAnchoredNotified = new byte[128];
@@ -595,6 +615,14 @@ namespace Stratocraft.Character
 
         private int _pieceCount;
         private int _wetPlasterCount;
+        private int _mortarCureScanCursor;
+        public bool WeatherUnderRain { get; set; }
+        public float WeatherAmbientTempC { get; set; } = 20.0f;
+        public bool IsCreativeCuringMode { get; set; }
+        private readonly uint[] _registeredBridgeArchLadderTokens = new uint[16];
+        private readonly int[] _archLadderRailIndicesScratch = new int[32];
+        private int _registeredBridgeArchLadderCount;
+        public Stage1TimberSiteRigController? SiteRigControllerRef { get; set; }
         private int _bondCount;
         private uint _nextPieceId = 10000;
         private uint _nextBondId = 1;
@@ -619,6 +647,71 @@ namespace Stratocraft.Character
             int[] arr = new int[length];
             Array.Fill(arr, value);
             return arr;
+        }
+
+        private static float[] CreateFilledFloatArray(int length, float value)
+        {
+            float[] arr = new float[length];
+            Array.Fill(arr, value);
+            return arr;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void ResetPieceStructuralMetadataSlot(int idx)
+        {
+            _pieceRole[idx] = 0;
+            _pieceMortarType[idx] = 0;
+            _pieceCureRatio01[idx] = 1f;
+            _pieceMaturityDegSec[idx] = 0f;
+            _pieceTempFlags[idx] = 0;
+        }
+
+        /// <summary>
+        /// Faz 3.2+: Parca icin cok-ekollu yapisal rol, harc turu, baslangic kur orani ve gecici kalip/dikme bayraklarini 0-GC olarak atar.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void SetPieceStructuralMetadata(int pieceIdx, byte role, byte mortarType, float initialCure01, byte tempFlags)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0) return;
+            _pieceRole[pieceIdx] = role;
+            _pieceMortarType[pieceIdx] = mortarType;
+            float clampedCure = Mathf.Clamp01(initialCure01);
+            _pieceCureRatio01[pieceIdx] = clampedCure;
+            if (clampedCure <= 0f)
+            {
+                _pieceMaturityDegSec[pieceIdx] = 0f;
+            }
+            _pieceTempFlags[pieceIdx] = tempFlags;
+        }
+
+        /// <summary>
+        /// Faz 3.2+: Parcanin cok-ekollu yapisal rol, harc, kur orani, Nurse-Saul olgunluk ve gecici destek bayraklarini 0-GC olarak okur.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetPieceStructuralMetadata(
+            int pieceIdx,
+            out byte role,
+            out byte mortarType,
+            out float cure01,
+            out float maturityDegSec,
+            out byte tempFlags)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                role = 0;
+                mortarType = 0;
+                cure01 = 1f;
+                maturityDegSec = 0f;
+                tempFlags = 0;
+                return false;
+            }
+
+            role = _pieceRole[pieceIdx];
+            mortarType = _pieceMortarType[pieceIdx];
+            cure01 = _pieceCureRatio01[pieceIdx];
+            maturityDegSec = _pieceMaturityDegSec[pieceIdx];
+            tempFlags = _pieceTempFlags[pieceIdx];
+            return true;
         }
 
         private void RegisterActiveDynamicPiece(int idx)
@@ -672,13 +765,16 @@ namespace Stratocraft.Character
                 int recycled = _freePieceSlots.Pop();
                 if ((uint)recycled < (uint)_pieceCount && _pieceRemoved[recycled] != 0)
                 {
+                    ResetPieceStructuralMetadataSlot(recycled);
                     _livePieceCount++;
                     return recycled;
                 }
             }
             EnsurePieceCapacity(_pieceCount + 1);
+            int slot = _pieceCount++;
+            ResetPieceStructuralMetadataSlot(slot);
             _livePieceCount++;
-            return _pieceCount++;
+            return slot;
         }
 
         private void TrimTrailingRemovedPieces()
@@ -783,12 +879,19 @@ namespace Stratocraft.Character
                 }
             }
             _pieceCount = 0;
+            _wetPlasterCount = 0;
             _livePieceCount = 0;
+            ClearRegisteredBridgeArchLadders();
             _bondCount = 0;
             _hasDynamicPieces = false;
             _activeDynamicPieceIndices.Clear();
             Array.Fill(_activeDynamicSlotOfPiece, -1);
             Array.Clear(_pieceAnchoredNotified, 0, _pieceAnchoredNotified.Length);
+            Array.Clear(_pieceRole, 0, _pieceRole.Length);
+            Array.Clear(_pieceMortarType, 0, _pieceMortarType.Length);
+            Array.Fill(_pieceCureRatio01, 1f);
+            Array.Clear(_pieceMaturityDegSec, 0, _pieceMaturityDegSec.Length);
+            Array.Clear(_pieceTempFlags, 0, _pieceTempFlags.Length);
             _freePieceSlots.Clear();
             _unloadedPieceIdsScratch.Clear();
             _unloadIslandIdsScratch.Clear();
@@ -870,6 +973,12 @@ namespace Stratocraft.Character
             Array.Resize(ref _pieceDynamicAgeSec, newCap);
             Array.Resize(ref _pieceHalfExtents, newCap);
             Array.Resize(ref _pieceMaterialIds, newCap);
+            Array.Resize(ref _pieceRole, newCap);
+            Array.Resize(ref _pieceMortarType, newCap);
+            Array.Resize(ref _pieceCureRatio01, newCap);
+            Array.Fill(_pieceCureRatio01, 1f, oldCap, newCap - oldCap);
+            Array.Resize(ref _pieceMaturityDegSec, newCap);
+            Array.Resize(ref _pieceTempFlags, newCap);
             Array.Resize(ref _prevVerticalVel, newCap);
             Array.Resize(ref _pieceRemoved, newCap);
             Array.Resize(ref _pieceAnchoredNotified, newCap);
@@ -5529,6 +5638,13 @@ namespace Stratocraft.Character
                 if (MathF.Abs(fwdW.Y) > 0.25f && half.x <= 0.08f && half.y <= 0.14f)
                     return false;
             }
+            else if (kind == RigidTimberPieceKind.Beam && _pieceGeometryShapeKind[idx] == 0)
+            {
+                // 1x1 Dik tirmanma merdiveni (VerticalLadderHatch) dikey yan citalari yatay duvar engeli degildir
+                SysVec3 upW = SysVec3.Transform(SysVec3.UnitY, _pieces[idx].Rotation);
+                if (half.x <= 0.08f && MathF.Abs(upW.Y) >= 0.72f)
+                    return false;
+            }
 
             return true;
         }
@@ -5729,9 +5845,13 @@ namespace Stratocraft.Character
                     Vector3 worldUp = rot * Vector3.up;
 
                     // 1) Yalnizca yurunebilir yuzeylerde basamak cikma (toplam frame yukselme <= 0.52m!)
-                    if (pKind == RigidTimberPieceKind.Plank ||
+                    bool isNarrowLadderRung = pKind == RigidTimberPieceKind.Plank &&
+                                              Mathf.Min(half.x, half.z) <= 0.055f &&
+                                              Mathf.Max(half.x, half.z) <= 0.35f;
+                    if (!isNarrowLadderRung &&
+                        (pKind == RigidTimberPieceKind.Plank ||
                         (pKind == RigidTimberPieceKind.RoofSheathing && pPos.y >= center.y - 0.20f) ||
-                        (pKind == RigidTimberPieceKind.Beam && _pieceGeometryShapeKind[i] == 1 && (_interiorRoleFlags[i] & 8) == 0))
+                        (pKind == RigidTimberPieceKind.Beam && _pieceGeometryShapeKind[i] == 1 && (_interiorRoleFlags[i] & 8) == 0)))
                     {
                         float minUp = pKind == RigidTimberPieceKind.RoofSheathing ? 0.35f : 0.72f;
                         if (Mathf.Abs(worldUp.y) >= minUp)
@@ -6480,6 +6600,11 @@ namespace Stratocraft.Character
             }
             _simTick++;
 
+            if (dt > 0f)
+            {
+                StepStructuralMortarAndConcreteCuring(dt, WeatherUnderRain, WeatherAmbientTempC, IsCreativeCuringMode);
+            }
+
             if (_bakedChunks.Count > 0 && PlayerTransformRef != null)
             {
                 Vector3 pPosSh = PlayerTransformRef.position;
@@ -6920,13 +7045,19 @@ namespace Stratocraft.Character
                 }
                 foreach (int isl in _clearedIslandsScratch)
                 {
-                    totalWoken += _staticSolver.EvaluateDirtyIsland(
+                    totalWoken += _staticSolver.EvaluateDirtyIslandWithSnow(
                         isl,
                         _pieces.AsSpan(0, _pieceCount),
                         _soilProfiles.AsSpan(0, _pieceCount),
                         _bonds.AsSpan(0, _bondCount),
                         SysVec3.Zero,
                         _simTick,
+                        roofSnowLoadKgPerSqM: 0f,
+                        _pieceMaterialIds.AsSpan(0, _pieceCount),
+                        _pieceRole.AsSpan(0, _pieceCount),
+                        _pieceMortarType.AsSpan(0, _pieceCount),
+                        _pieceCureRatio01.AsSpan(0, _pieceCount),
+                        _pieceTempFlags.AsSpan(0, _pieceCount),
                         RigidTimberPhysicsTraceRecorder.Shared);
                 }
             }
@@ -6934,13 +7065,19 @@ namespace Stratocraft.Character
             {
                 for (int d = 0; d < _dirtyIslandIdsScratch.Count; d++)
                 {
-                    totalWoken += _staticSolver.EvaluateDirtyIsland(
+                    totalWoken += _staticSolver.EvaluateDirtyIslandWithSnow(
                         _dirtyIslandIdsScratch[d],
                         _pieces.AsSpan(0, _pieceCount),
                         _soilProfiles.AsSpan(0, _pieceCount),
                         _bonds.AsSpan(0, _bondCount),
                         SysVec3.Zero,
                         _simTick,
+                        roofSnowLoadKgPerSqM: 0f,
+                        _pieceMaterialIds.AsSpan(0, _pieceCount),
+                        _pieceRole.AsSpan(0, _pieceCount),
+                        _pieceMortarType.AsSpan(0, _pieceCount),
+                        _pieceCureRatio01.AsSpan(0, _pieceCount),
+                        _pieceTempFlags.AsSpan(0, _pieceCount),
                         RigidTimberPhysicsTraceRecorder.Shared);
                 }
             }
@@ -7042,6 +7179,7 @@ namespace Stratocraft.Character
             _interiorRoleFlags[idx] = 0;
             _plankStripCount[idx] = 1;
             _pieceMaterialIds[idx] = materialId;
+            ResetPieceStructuralMetadataSlot(idx);
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
             float r = diameterM * 0.5f;
             _pieceHalfExtents[idx] = new Vector3(r, lengthM * 0.5f, r);
@@ -7092,6 +7230,7 @@ namespace Stratocraft.Character
             _interiorRoleFlags[idx] = 0;
             _plankStripCount[idx] = 1;
             _pieceMaterialIds[idx] = materialId;
+            ResetPieceStructuralMetadataSlot(idx);
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
             _pieceHalfExtents[idx] = fullSize * 0.5f;
             if (islandId > 0) _dirtyIslandIds.Add(islandId);
@@ -7484,6 +7623,7 @@ namespace Stratocraft.Character
                         if (cur >= (byte)WallPlasterStage.ClayStrawPlasterWet) continue;
                         _wallPlasterStage[idx] = (byte)WallPlasterStage.ClayStrawPlasterWet;
                         _wallPlasterCure01[idx] = 0f;
+                        _wetPlasterCount++;
                         RebuildPieceMeshVisual(idx);
                         affectedCount++;
                     }
@@ -7592,6 +7732,135 @@ namespace Stratocraft.Character
             }
             _wetPlasterCount = remainingWet;
             return curedCount;
+        }
+
+        /// <summary>
+        /// Faz 3.3+: 0-GC butceli halka taramasiyla harc/beton/toprak parcalarinin canli kurlenmesini ilerletir.
+        /// Acik yagmurda Kil/Kirec harci yikanir (Horasan bagisiktir); -3 C altinda don hasari olusur.
+        /// </summary>
+        public void StepStructuralMortarAndConcreteCuring(float dtGameSec, bool underRain, float ambientTempC, bool isCreative)
+        {
+            int total = _pieceCount;
+            if (total <= 0) return;
+            if (!isCreative && dtGameSec <= 0f) return;
+
+            const int BudgetPerCall = 128;
+            int scanCount = Math.Min(total, BudgetPerCall);
+            float scaledDt = total <= BudgetPerCall ? dtGameSec : dtGameSec * ((float)total / BudgetPerCall);
+
+            if ((uint)_mortarCureScanCursor >= (uint)total)
+            {
+                _mortarCureScanCursor = 0;
+            }
+
+            float rainIntensity = underRain ? 0.85f : 0f;
+            bool isSheltered = !underRain;
+            bool anyIslandNeedsReeval = false;
+
+            for (int s = 0; s < scanCount; s++)
+            {
+                int idx = _mortarCureScanCursor++;
+                if (_mortarCureScanCursor >= total) _mortarCureScanCursor = 0;
+
+                if (_pieceRemoved[idx] != 0) continue;
+                byte mortarRaw = _pieceMortarType[idx];
+                if (mortarRaw == 0) continue;
+
+                float cur = _pieceCureRatio01[idx];
+                if (cur >= 1.0f) continue;
+
+                if (isCreative)
+                {
+                    _pieceCureRatio01[idx] = 1.0f;
+                    _pieceTempFlags[idx] |= (byte)TemporarySupportFlags.IsCompactedOrCured;
+                    continue;
+                }
+
+                MortarType mortar = (MortarType)mortarRaw;
+                if (mortar == MortarType.PortlandConcrete)
+                {
+                    TimberStaticEquilibriumSolver.StepNurseSaulConcreteMaturity(
+                        ref _pieceMaturityDegSec[idx],
+                        ref _pieceCureRatio01[idx],
+                        ref _pieceTempFlags[idx],
+                        ambientTempC,
+                        scaledDt,
+                        isCreative: false);
+                    if (_pieceCureRatio01[idx] >= 1.0f)
+                    {
+                        _pieceTempFlags[idx] |= (byte)TemporarySupportFlags.IsCompactedOrCured;
+                    }
+                    continue;
+                }
+
+                float next = TimberStaticEquilibriumSolver.StepMortarCuringDetailed(
+                    mortar,
+                    cur,
+                    scaledDt,
+                    rainIntensity,
+                    isSheltered,
+                    ambientTempC,
+                    isCreativeMode: false,
+                    out bool rainWashed,
+                    out bool frostCracked);
+
+                _pieceCureRatio01[idx] = next;
+                if (next >= 1.0f)
+                {
+                    _pieceTempFlags[idx] |= (byte)TemporarySupportFlags.IsCompactedOrCured;
+                }
+
+                if ((rainWashed || frostCracked) &&
+                    next < MortarConstants.WetCureThreshold &&
+                    _pieces[idx].State == RigidTimberState.StaticAnchored &&
+                    _pieces[idx].IslandId > 0)
+                {
+                    MarkIslandDirty(_pieces[idx].IslandId);
+                    anyIslandNeedsReeval = true;
+                }
+            }
+
+            if (anyIslandNeedsReeval)
+            {
+                _needsStaticReeval = true;
+            }
+        }
+
+        /// <summary>
+        /// Faz 3.4: Taze dokulmus PortlandConcrete parcasina beton vibrasyonu uygular (IsVibratedConcrete).
+        /// Vibrasyon uygulanmamis beton Nurse-Saul olgunlugunda %55 tavaninda kalir; uygulandiginda %100'e ulasir.
+        /// </summary>
+        public bool TryApplyConcreteVibratorToPiece(int pieceIdx)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                return false;
+            }
+            if (_pieceMortarType[pieceIdx] != (byte)MortarType.PortlandConcrete)
+            {
+                return false;
+            }
+
+            _pieceTempFlags[pieceIdx] |= (byte)TemporarySupportFlags.IsVibratedConcrete;
+            if (_pieceMaturityDegSec[pieceIdx] > 0f)
+            {
+                float unlockedCure = System.Math.Clamp(_pieceMaturityDegSec[pieceIdx] / 8000.0f, 0f, 1.0f);
+                if (unlockedCure > _pieceCureRatio01[pieceIdx])
+                {
+                    _pieceCureRatio01[pieceIdx] = unlockedCure;
+                }
+                if (_pieceCureRatio01[pieceIdx] >= 1.0f)
+                {
+                    _pieceTempFlags[pieceIdx] |= (byte)TemporarySupportFlags.IsCompactedOrCured;
+                }
+            }
+
+            if (_pieces[pieceIdx].State == RigidTimberState.StaticAnchored && _pieces[pieceIdx].IslandId > 0)
+            {
+                MarkIslandDirty(_pieces[pieceIdx].IslandId);
+                _needsStaticReeval = true;
+            }
+            return true;
         }
 
         public void GetInteriorPlasterCoverageNear(
@@ -7796,6 +8065,7 @@ namespace Stratocraft.Character
             _interiorRoleFlags[idx] = 0;
             _plankStripCount[idx] = 1;
             _pieceMaterialIds[idx] = matId;
+            ResetPieceStructuralMetadataSlot(idx);
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
             _pieceHalfExtents[idx] = halfExtents;
             if (islandId > 0) _dirtyIslandIds.Add(islandId);
@@ -10373,6 +10643,7 @@ namespace Stratocraft.Character
             _pieceCustomLocalTris[idx] = null;
             _pieceFastenerPins[idx] = default;
             _pieceRafterHardware[idx] = default;
+            ResetPieceStructuralMetadataSlot(idx);
             DestroyPieceIndividualVisual(idx);
             if (wasLive)
             {
@@ -10453,14 +10724,124 @@ namespace Stratocraft.Character
             return false;
         }
 
+        /// <summary>
+        /// Kemer tasi (ArchVoussoir / ArchKeystone) veya yontma tas (Ashlar) parcasi icin 0-VRAM Color32 yamuk/pahli prizmayi
+        /// _pieceCustomLocalTris[idx] uzerine piser ve ShapeKind = 2 olarak isaretler.
+        /// </summary>
+        public void BakeCustomArchOrAshlarMesh(int idx)
+        {
+            if ((uint)idx >= (uint)_pieceCount || _pieceRemoved[idx] != 0) return;
+            RigidTimberPieceKind kind = _pieces[idx].Kind;
+            byte matId = _pieceMaterialIds[idx] != 0 ? _pieceMaterialIds[idx] : MaterialIdCatalog.CutAshlarStone;
+            _meshScratch.Clear();
+            EmitArchWedgeOrAshlarCustomTris(kind, _pieceHalfExtents[idx], matId, _pieceMortarType[idx], _meshScratch);
+            _pieceCustomLocalTris[idx] = CopyTrianglesToArray(_meshScratch);
+            _pieceGeometryShapeKind[idx] = 2;
+            if (_pieceVisuals[idx] != null)
+            {
+                var mf = _pieceVisuals[idx]!.GetComponent<MeshFilter>();
+                if (mf != null)
+                {
+                    mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"MasonryCustom_{_pieces[idx].PieceId}");
+                }
+            }
+            else
+            {
+                MarkBakedPieceMutatedInPlace(idx);
+            }
+        }
+
+        private static void EmitArchWedgeOrAshlarCustomTris(
+            RigidTimberPieceKind kind,
+            Vector3 he,
+            byte matId,
+            byte mortarType,
+            List<FacetedVoxelTriangle> dst)
+        {
+            float xH = Mathf.Max(0.04f, he.x);
+            float yH = Mathf.Max(0.04f, he.y);
+            float zH = Mathf.Max(0.04f, he.z);
+
+            if (kind is RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone)
+            {
+                float yBot = Mathf.Max(0.04f, yH * (kind == RigidTimberPieceKind.ArchKeystone ? 0.78f : 0.84f));
+                float yTop = Mathf.Max(yBot + 0.01f, yH * (kind == RigidTimberPieceKind.ArchKeystone ? 1.16f : 1.04f));
+
+                Vector3 b0 = new Vector3(-xH, -yBot, -zH);
+                Vector3 b1 = new Vector3( xH, -yBot, -zH);
+                Vector3 b2 = new Vector3( xH,  yBot, -zH);
+                Vector3 b3 = new Vector3(-xH,  yBot, -zH);
+
+                Vector3 t0 = new Vector3(-xH, -yTop,  zH);
+                Vector3 t1 = new Vector3( xH, -yTop,  zH);
+                Vector3 t2 = new Vector3( xH,  yTop,  zH);
+                Vector3 t3 = new Vector3(-xH,  yTop,  zH);
+
+                EmitQuadOutward(dst, b0, b1, b2, b3, Vector3.back, matId);
+                EmitQuadOutward(dst, t0, t3, t2, t1, Vector3.forward, matId);
+                EmitQuadOutward(dst, b0, b3, t3, t0, Vector3.left, matId);
+                EmitQuadOutward(dst, b2, b1, t1, t2, Vector3.right, matId);
+
+                Vector3 nNegY = Vector3.Cross(t0 - b0, b1 - b0);
+                if (nNegY.y > 0f) nNegY = -nNegY;
+                EmitQuadOutward(dst, b0, t0, t1, b1, nNegY.sqrMagnitude > 1e-6f ? nNegY.normalized : Vector3.down, matId);
+
+                Vector3 nPosY = Vector3.Cross(t3 - b3, b2 - b3);
+                if (nPosY.y < 0f) nPosY = -nPosY;
+                EmitQuadOutward(dst, b2, t2, t3, b3, nPosY.sqrMagnitude > 1e-6f ? nPosY.normalized : Vector3.up, matId);
+
+                if (mortarType != 0)
+                {
+                    byte mortarMat = MaterialIdCatalog.LimeWashPlaster;
+                    float mxH = xH + 0.003f;
+                    EmitQuadOutward(dst,
+                        new Vector3(-mxH, -yBot - 0.012f, -zH * 0.92f),
+                        new Vector3(-mxH, -yTop - 0.012f,  zH * 0.92f),
+                        new Vector3(-mxH, -yTop + 0.008f,  zH * 0.92f),
+                        new Vector3(-mxH, -yBot + 0.008f, -zH * 0.92f),
+                        Vector3.left, mortarMat);
+                    EmitQuadOutward(dst,
+                        new Vector3(mxH, -yBot + 0.008f, -zH * 0.92f),
+                        new Vector3(mxH, -yTop + 0.008f,  zH * 0.92f),
+                        new Vector3(mxH, -yTop - 0.012f,  zH * 0.92f),
+                        new Vector3(mxH, -yBot - 0.012f, -zH * 0.92f),
+                        Vector3.right, mortarMat);
+                }
+                return;
+            }
+
+            // Ashlar / MasonryBlock pahli kesme tas prizma + harc derzi seridi
+            float bevel = Mathf.Min(0.014f, Mathf.Min(xH, Mathf.Min(yH, zH)) * 0.15f);
+            Vector3 coreHe = new Vector3(xH - bevel * 0.35f, yH - bevel * 0.35f, zH - bevel * 0.35f);
+            EmitBox(dst, -coreHe, coreHe, matId);
+            if (mortarType != 0)
+            {
+                EmitBox(
+                    dst,
+                    new Vector3(-xH * 0.96f, -yH, -zH),
+                    new Vector3(xH * 0.96f, yH, -zH + Mathf.Min(0.025f, zH * 0.20f)),
+                    MaterialIdCatalog.LimeWashPlaster);
+            }
+        }
+
         private void EmitPieceCompleteLocalTriangles(int idx, List<FacetedVoxelTriangle> dst, bool includeHardwareAndPins)
         {
             FacetedVoxelTriangle[]? customTris = _pieceCustomLocalTris[idx];
-            if (_pieceGeometryShapeKind[idx] == 2 && customTris != null && customTris.Length > 0)
+            if (_pieceGeometryShapeKind[idx] == 2)
             {
-                for (int t = 0; t < customTris.Length; t++)
+                if (customTris != null && customTris.Length > 0)
                 {
-                    dst.Add(customTris[t]);
+                    for (int t = 0; t < customTris.Length; t++)
+                    {
+                        dst.Add(customTris[t]);
+                    }
+                }
+                else if (_pieces[idx].Kind is RigidTimberPieceKind.ArchVoussoir
+                    or RigidTimberPieceKind.ArchKeystone
+                    or RigidTimberPieceKind.MasonryBlock)
+                {
+                    byte matId = _pieceMaterialIds[idx] != 0 ? _pieceMaterialIds[idx] : MaterialIdCatalog.CutAshlarStone;
+                    EmitArchWedgeOrAshlarCustomTris(_pieces[idx].Kind, _pieceHalfExtents[idx], matId, _pieceMortarType[idx], dst);
                 }
             }
             else if (_pieceGeometryShapeKind[idx] == 1)
@@ -11578,6 +11959,127 @@ namespace Stratocraft.Character
             return false;
         }
 
+        private void ClearRegisteredBridgeArchLadders()
+        {
+            if (SiteRigControllerRef != null)
+            {
+                for (int i = 0; i < _registeredBridgeArchLadderCount; i++)
+                {
+                    SiteRigControllerRef.UnregisterArchitectLadderVolume(_registeredBridgeArchLadderTokens[i]);
+                }
+            }
+            Array.Clear(_registeredBridgeArchLadderTokens, 0, _registeredBridgeArchLadderTokens.Length);
+            _registeredBridgeArchLadderCount = 0;
+        }
+
+        /// <summary>
+        /// Dunyadaki gercek insa edilmis 1x1 Dik Tirmanma Merdiveni (VerticalLadderHatch) dikey yan citalarini
+        /// 0-GC ile eslestirip Stage1TimberSiteRigController tirmanma hacimlerine senkronlar.
+        /// </summary>
+        public void SyncBuiltArchitectLaddersToSiteRigCtrl(Stage1TimberSiteRigController? rigCtrl = null)
+        {
+            Stage1TimberSiteRigController? target = rigCtrl ?? SiteRigControllerRef;
+            if (target == null) return;
+
+            for (int i = 0; i < _registeredBridgeArchLadderCount; i++)
+            {
+                target.UnregisterArchitectLadderVolume(_registeredBridgeArchLadderTokens[i]);
+            }
+            _registeredBridgeArchLadderCount = 0;
+
+            int railCount = 0;
+            for (int i = 0; i < _pieceCount && railCount < _archLadderRailIndicesScratch.Length; i++)
+            {
+                if (_pieceRemoved[i] != 0) continue;
+                ref readonly RigidStructurePiece p = ref _pieces[i];
+                if (p.State != RigidTimberState.StaticAnchored ||
+                    p.Kind != RigidTimberPieceKind.Beam ||
+                    _pieceGeometryShapeKind[i] != 0)
+                    continue;
+                Vector3 half = _pieceHalfExtents[i];
+                if (half.x > 0.08f || half.y < 1.20f) continue;
+                SysVec3 upW = SysVec3.Transform(SysVec3.UnitY, p.Rotation);
+                if (MathF.Abs(upW.Y) < 0.72f) continue;
+                _archLadderRailIndicesScratch[railCount++] = i;
+            }
+
+            if (railCount < 2) return;
+
+            uint pairedMask = 0u;
+            for (int a = 0; a < railCount && _registeredBridgeArchLadderCount < 16; a++)
+            {
+                if ((pairedMask & (1u << a)) != 0u) continue;
+                int ia = _archLadderRailIndicesScratch[a];
+                Vector3 pa = ToUnityVec3(_pieces[ia].Position);
+                float baseYa = pa.y - _pieceHalfExtents[ia].y;
+
+                int bestB = -1;
+                float bestDistSq = 0.78f * 0.78f;
+                for (int b = a + 1; b < railCount; b++)
+                {
+                    if ((pairedMask & (1u << b)) != 0u) continue;
+                    int ib = _archLadderRailIndicesScratch[b];
+                    Vector3 pb = ToUnityVec3(_pieces[ib].Position);
+                    float baseYb = pb.y - _pieceHalfExtents[ib].y;
+                    if (Mathf.Abs(baseYa - baseYb) > 0.35f) continue;
+                    float dx = pb.x - pa.x;
+                    float dz = pb.z - pa.z;
+                    float dSq = dx * dx + dz * dz;
+                    if (dSq >= 0.40f * 0.40f && dSq <= bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestB = b;
+                    }
+                }
+
+                if (bestB < 0) continue;
+                pairedMask |= (1u << a) | (1u << bestB);
+                int ibMatch = _archLadderRailIndicesScratch[bestB];
+                Vector3 pbMatch = ToUnityVec3(_pieces[ibMatch].Position);
+                Vector3 mid = (pa + pbMatch) * 0.5f;
+                float baseY = Mathf.Min(baseYa, pbMatch.y - _pieceHalfExtents[ibMatch].y);
+                float heightM = Mathf.Max(2.60f, _pieceHalfExtents[ia].y * 2f - 0.35f);
+
+                Vector3 span = pbMatch - pa;
+                span.y = 0f;
+                float yawDeg = span.sqrMagnitude > 1e-4f
+                    ? Mathf.Atan2(-span.z, span.x) * Mathf.Rad2Deg
+                    : 0f;
+
+                // Basamak varsa basamagin ileri yonunu tercih et
+                for (int r = 0; r < _pieceCount; r++)
+                {
+                    if (_pieceRemoved[r] != 0) continue;
+                    ref readonly RigidStructurePiece rp = ref _pieces[r];
+                    if (rp.State != RigidTimberState.StaticAnchored || rp.Kind != RigidTimberPieceKind.Plank) continue;
+                    Vector3 rHalf = _pieceHalfExtents[r];
+                    if (Mathf.Min(rHalf.x, rHalf.z) > 0.055f || Mathf.Max(rHalf.x, rHalf.z) > 0.35f) continue;
+                    float rdx = rp.Position.X - mid.x;
+                    float rdz = rp.Position.Z - mid.z;
+                    if (rdx * rdx + rdz * rdz <= 0.35f * 0.35f &&
+                        rp.Position.Y >= baseY &&
+                        rp.Position.Y <= baseY + heightM + 0.45f)
+                    {
+                        Vector3 rungFwd = ToUnityQuat(rp.Rotation) * Vector3.forward;
+                        rungFwd.y = 0f;
+                        if (rungFwd.sqrMagnitude > 1e-4f)
+                        {
+                            yawDeg = Mathf.Atan2(rungFwd.x, rungFwd.z) * Mathf.Rad2Deg;
+                        }
+                        break;
+                    }
+                }
+
+                uint token = 0x42520000u | (_pieces[ia].PieceId & 0xFFFFu);
+                if (token == 0u) token = 0x42520001u;
+                Vector3 baseWorld = new Vector3(mid.x, baseY, mid.z);
+                if (target.RegisterOrUpdateArchitectLadderVolume(token, baseWorld, yawDeg, heightM))
+                {
+                    _registeredBridgeArchLadderTokens[_registeredBridgeArchLadderCount++] = token;
+                }
+            }
+        }
+
         public float ComputePlanZoneCoverageRatio(
             Vector3 zoneCenter,
             Quaternion zoneRot,
@@ -11763,8 +12265,8 @@ namespace Stratocraft.Character
                 bw.Write(_interiorRoleFlags[i]);
                 bw.Write(_plankStripCount[i]);
 
-                // Kalkan duvar/kirik ucgen gibi ozel meshler varsa dogrudan _pieceCustomLocalTris[i] verisinden sakla (0 _pieceVisuals bagimliligi!)
-                FacetedVoxelTriangle[]? customTris = _gablePieceRole[i] != 0 ? _pieceCustomLocalTris[i] : null;
+                // Kalkan duvar/kirik ucgen/kemer voussoir gibi ozel meshler varsa dogrudan _pieceCustomLocalTris[i] verisinden sakla (0 _pieceVisuals bagimliligi!)
+                FacetedVoxelTriangle[]? customTris = (_gablePieceRole[i] != 0 || _pieceGeometryShapeKind[i] == 2) ? _pieceCustomLocalTris[i] : null;
                 if (customTris != null && customTris.Length > 0)
                 {
                     int safeTriCount = Math.Min(customTris.Length, 21845); // 21845 * 3 = 65535 max verts
@@ -11963,6 +12465,7 @@ namespace Stratocraft.Character
                 _pieceSettlementFlags[i] = 0;
                 _activeDynamicSlotOfPiece[i] = -1;
                 _pieceHalfExtents[i] = ToUnityVec3(p.HalfExtents);
+                ResetPieceStructuralMetadataSlot(i);
                 if (_pieceRemoved[i] == 0) _livePieceCount++;
 
                 if (p.State == RigidTimberState.StaticLooseEntity)

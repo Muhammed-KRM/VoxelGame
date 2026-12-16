@@ -125,11 +125,19 @@ namespace Stratocraft.Core.Construction
         public PostRoleFlags Roles;
     }
 
+    public enum ModularStairKind : byte
+    {
+        Staircase13Step = 0,      // 1x2 hucre: 13 basamakli ahsap merdiven
+        VerticalLadderHatch = 1   // 1x1 hucre: dar/kucuk odalar icin dik tirmanma merdiveni + tavan kapagi
+    }
+
     public struct ModularStairwellSpec
     {
-        public CellCoord OriginCell;   // 1x2 hucre (1.60m x 3.20m)
+        public CellCoord OriginCell;   // 1x2 ise baslangic hucresi (c0), 1x1 ise tek delik hucresi
         public byte FromStory;
-        public byte Direction4;        // 0=+Z, 1=+X, 2=-Z, 3=-X
+        public byte Direction4;        // 0=+Z, 1=+X, 2=-Z, 3=-X (dik merdivende sirt duvari yonu)
+        public ModularStairKind StairKind;
+        public byte ComponentIndex;
         public bool IsValid;
     }
 
@@ -193,6 +201,7 @@ namespace Stratocraft.Core.Construction
         public const int GridDim = 24;
         public const int VertexDim = GridDim + 1; // 25
         public const int MaxStories = 4;
+        public const int MaxStairwellSlots = 16;
         public const int MaxUndoDepth = 32;
 
         private const int CellsPerStory = GridDim * GridDim;           // 576
@@ -219,6 +228,7 @@ namespace Stratocraft.Core.Construction
         public float PrimaryYawRad { get; private set; }
         public float BaseGroundY { get; private set; }
         public int StoryCount { get; private set; } = 1;
+        public BuildingSchoolPlanKind School { get; private set; } = BuildingSchoolPlanKind.LogPostAndFill;
         public RoofStylePreset RoofStyle { get; set; } = RoofStylePreset.Gable;
         public float StoryHeightM { get; set; } = CanonicalCarpentrySpec.DefaultStoryHeightM;
         public float RoofPitchDeg { get; set; } = CanonicalCarpentrySpec.DefaultRoofPitchDeg;
@@ -240,7 +250,7 @@ namespace Stratocraft.Core.Construction
         private readonly byte[] _edgeExplicit = new byte[TotalEdges];
         private readonly WallOpeningKind[] _edgeOpenings = new WallOpeningKind[TotalEdges];
         private readonly byte[] _edgeBuiltLocked = new byte[TotalEdges];
-        private readonly ModularStairwellSpec[] _stairwellSlots = new ModularStairwellSpec[MaxStories];
+        private readonly ModularStairwellSpec[] _stairwellSlots = new ModularStairwellSpec[MaxStairwellSlots];
         private int _stairwellCount;
 
         // Sabit 33-yuvali 0-GC Undo/Redo halka tamponu
@@ -260,6 +270,8 @@ namespace Stratocraft.Core.Construction
         private readonly byte[] _scratchFlood = new byte[CellsPerStory];       // 0=courtyard, 1=outer, 2=occupied
         private readonly byte[] _courtyardMap = new byte[TotalCells];          // 1 if enclosed courtyard cell
         private readonly int[] _scratchQueue = new int[CellsPerStory * 2];
+        private readonly byte[] _scratchCompIds = new byte[CellsPerStory];     // 576 B -> 0 B/kare GC
+        private readonly short[] _scratchBfsQueue = new short[CellsPerStory];
         private readonly byte[] _scratchOldOcc = new byte[CellsPerStory];
         private readonly byte[] _scratchManDist = new byte[CellsPerStory];
         private readonly ModularEdgeKind[] _scratchEdgeKind = new ModularEdgeKind[EdgesPerStory];
@@ -295,11 +307,12 @@ namespace Stratocraft.Core.Construction
             public readonly byte[] EdgeExplicit = new byte[TotalEdges];
             public readonly WallOpeningKind[] EdgeOpenings = new WallOpeningKind[TotalEdges];
             public readonly byte[] EdgeBuiltLocked = new byte[TotalEdges];
-            public readonly ModularStairwellSpec[] Stairwells = new ModularStairwellSpec[MaxStories];
+            public readonly ModularStairwellSpec[] Stairwells = new ModularStairwellSpec[MaxStairwellSlots];
             public int StairwellCount;
             public Vector2 OriginXZ;
             public float PrimaryYawRad;
             public int StoryCount;
+            public BuildingSchoolPlanKind School;
             public RoofStylePreset RoofStyle;
             public short GridOriginX;
             public short GridOriginZ;
@@ -623,6 +636,17 @@ namespace Stratocraft.Core.Construction
             return true;
         }
 
+        public bool TrySetBuildingSchool(BuildingSchoolPlanKind school)
+        {
+            if (School == school) return false;
+            School = school;
+            if (OccupiedCells.Count > 0 || WallBays.Count > 0)
+            {
+                PushUndoSnapshot();
+            }
+            return true;
+        }
+
         public void Clear()
         {
             Array.Clear(_cells, 0, TotalCells);
@@ -633,6 +657,7 @@ namespace Stratocraft.Core.Construction
             Array.Clear(_edgeOpenings, 0, TotalEdges);
             Array.Clear(_edgeBuiltLocked, 0, TotalEdges);
             Array.Clear(_courtyardMap, 0, TotalCells);
+            Array.Clear(_stairwellSlots, 0, MaxStairwellSlots);
             _stairwellCount = 0;
             _gridOriginX = -(GridDim / 2);
             _gridOriginZ = -(GridDim / 2);
@@ -798,9 +823,25 @@ namespace Stratocraft.Core.Construction
 
             bool baseStoryHasCells = GetOccupiedCellCount(minStory) > 0;
             bool buildingHasCells = HasAnyOccupiedCells();
+            bool allSupportedBelow = minStory > 0;
+            if (allSupportedBelow)
+            {
+                for (int cz = minZ; cz <= maxZ && allSupportedBelow; cz++)
+                {
+                    for (int cx = minX; cx <= maxX; cx++)
+                    {
+                        if (!IsCellOccupied(minStory - 1, new CellCoord(cx, cz)))
+                        {
+                            allSupportedBelow = false;
+                            break;
+                        }
+                    }
+                }
+            }
 
-            // S-01: Yeni bina baslatilirken (veya tek bagimsiz oda) 1x1 (1.6m) en kucuk gecerli 2x2 (3.20m x 3.20m) odaya kenetlenir
-            if (!buildingHasCells || !baseStoryHasCells || !TouchesOrOverlapsExistingOnStory(minStory, minX, maxX, minZ, maxZ))
+            // S-01: Yeni bina baslatilirken (veya tek bagimsiz zemin odasi) 1x1 en kucuk gecerli 2x2 (3.20m x 3.20m) odaya kenetlenir;
+            // ancak alt kati dolu olan ust kat 1x1 kule hucreleri zorla buyutulmez.
+            if (!allSupportedBelow && (!buildingHasCells || !baseStoryHasCells || !TouchesOrOverlapsExistingOnStory(minStory, minX, maxX, minZ, maxZ)))
             {
                 if (maxX - minX + 1 < 2) maxX = minX + 1;
                 if (maxZ - minZ + 1 < 2) maxZ = minZ + 1;
@@ -1101,6 +1142,11 @@ namespace Stratocraft.Core.Construction
                 StoryCount = story + 1;
             }
 
+            if (StoryCount > 1)
+            {
+                AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
+            }
+
             RebuildTopologyAndPostsSinglePass(in terrainSampler);
             PushUndoSnapshot();
             return true;
@@ -1120,6 +1166,10 @@ namespace Stratocraft.Core.Construction
             {
                 _cellChamfers[cIdx] = CornerChamferMask.None;
                 _chamferOpenings[cIdx] = WallOpeningKind.Solid;
+                if (StoryCount > 1)
+                {
+                    AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
+                }
                 RebuildTopologyAndPostsFromCache();
                 PushUndoSnapshot();
                 return true;
@@ -1133,6 +1183,10 @@ namespace Stratocraft.Core.Construction
 
             _cellChamfers[cIdx] = validMask;
             _chamferOpenings[cIdx] = WallOpeningKind.Solid;
+            if (StoryCount > 1)
+            {
+                AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
+            }
             RebuildTopologyAndPostsFromCache();
             PushUndoSnapshot();
             return true;
@@ -1205,20 +1259,40 @@ namespace Stratocraft.Core.Construction
             return true;
         }
 
-        public bool TryPlaceOrRotateStairwell(int fromStory, CellCoord cell, byte direction4)
+        public bool TryPlaceOrRotateStairwell(
+            int fromStory,
+            CellCoord cell,
+            byte direction4,
+            ModularStairKind kind = ModularStairKind.Staircase13Step)
         {
             if (fromStory < 0 || fromStory >= StoryCount - 1 || fromStory >= MaxStories - 1)
                 return false;
 
             byte dir = (byte)(direction4 & 3);
-            if (!IsValidStairwellPlacement(fromStory, cell, dir))
+            if (kind == ModularStairKind.Staircase13Step)
+            {
+                if (!IsValidStairwellPlacement(fromStory, cell, dir))
+                    return false;
+            }
+            else
+            {
+                if (!IsValidVerticalLadderPlacement(fromStory, cell))
+                    return false;
+            }
+
+            LabelStoryComponentsZeroGc(fromStory + 1);
+            if (!TryCellToGridIndex(cell, out int gx, out int gz))
+                return false;
+            byte cid = _scratchCompIds[gz * GridDim + gx];
+            if (cid == 0)
                 return false;
 
-            // Ayni kat icin mevcut merdiven varsa guncelle, yoksa ekle
+            // Ayni kat ve ayni bagimsiz bilesen icin mevcut merdiven varsa guncelle, yoksa ekle
             int existing = -1;
             for (int i = 0; i < _stairwellCount; i++)
             {
-                if (_stairwellSlots[i].FromStory == (byte)fromStory)
+                if (_stairwellSlots[i].FromStory == (byte)fromStory &&
+                    GetSlotComponentIdFromScratch(in _stairwellSlots[i]) == cid)
                 {
                     existing = i;
                     break;
@@ -1230,6 +1304,8 @@ namespace Stratocraft.Core.Construction
                 OriginCell = cell,
                 FromStory = (byte)fromStory,
                 Direction4 = dir,
+                StairKind = kind,
+                ComponentIndex = cid,
                 IsValid = true
             };
 
@@ -1237,7 +1313,7 @@ namespace Stratocraft.Core.Construction
             {
                 _stairwellSlots[existing] = spec;
             }
-            else if (_stairwellCount < MaxStories)
+            else if (_stairwellCount < MaxStairwellSlots)
             {
                 _stairwellSlots[_stairwellCount++] = spec;
             }
@@ -1297,6 +1373,10 @@ namespace Stratocraft.Core.Construction
                     bay.EdgeKind == ModularEdgeKind.OpenFreestandingWall)
                 {
                     ClearExplicitWallBayRef(bref);
+                    if (StoryCount > 1)
+                    {
+                        AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
+                    }
                     RebuildTopologyAndPostsSinglePass(in terrainSampler);
                     PushUndoSnapshot();
                     return true;
@@ -1308,6 +1388,10 @@ namespace Stratocraft.Core.Construction
                     if ((_cells[bref.ChamferCellFlatIdx] & GridCellFlags.BuiltLocked) != 0)
                         return false;
                     _cellChamfers[bref.ChamferCellFlatIdx] = CornerChamferMask.None;
+                    if (StoryCount > 1)
+                    {
+                        AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
+                    }
                     RebuildTopologyAndPostsSinglePass(in terrainSampler);
                     PushUndoSnapshot();
                     return true;
@@ -1342,6 +1426,11 @@ namespace Stratocraft.Core.Construction
             while (StoryCount > 1 && GetOccupiedCellCount(StoryCount - 1) == 0)
             {
                 StoryCount--;
+            }
+
+            if (StoryCount > 1)
+            {
+                AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
             }
 
             RebuildTopologyAndPostsSinglePass(in terrainSampler);
@@ -1781,21 +1870,27 @@ namespace Stratocraft.Core.Construction
             bool missingStairHint = false;
             if (StoryCount >= 2)
             {
-                for (int fs = 0; fs < StoryCount - 1; fs++)
+                for (int fs = 0; fs < StoryCount - 1 && !missingStairHint; fs++)
                 {
-                    bool found = false;
-                    for (int i = 0; i < Stairwells.Count; i++)
+                    int compCount = LabelStoryComponentsZeroGc(fs + 1);
+                    for (byte cid = 1; cid <= compCount; cid++)
                     {
-                        if (Stairwells[i].FromStory == fs && Stairwells[i].IsValid)
+                        bool found = false;
+                        for (int i = 0; i < Stairwells.Count; i++)
                         {
-                            found = true;
+                            ModularStairwellSpec st = Stairwells[i];
+                            if (!st.IsValid || st.FromStory != fs) continue;
+                            if (st.ComponentIndex == cid || GetSlotComponentIdFromScratch(in st) == cid)
+                            {
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (!found)
+                        {
+                            missingStairHint = true;
                             break;
                         }
-                    }
-                    if (!found)
-                    {
-                        missingStairHint = true;
-                        break;
                     }
                 }
             }
@@ -2643,12 +2738,92 @@ namespace Stratocraft.Core.Construction
         // ==================== MERDIVEN KUYUSU DOGRULAMA & YENIDEN KONUMLANDIRMA (S-08) ====================
 
         /// <summary>
-        /// 2+ katli yapilarda merdiveni eksik olan her ara kat gecisi icin alt katin merdiven boslugunu
-        /// (c0/c1) kesmeyen, tercihen ters donuslu (switchback) ve kapilardan uzak bir 1x2 merdiven kuyusu uretir.
+        /// 2+ katli yapilarda merdiveni eksik olan her bagimsiz ust-kat oda bileseni (cid) icin
+        /// once 1x2 donuslu 13-basamakli merdiven (Staircase13Step), sigmazsa zorunlu yedek olarak
+        /// 1x1 dik tirmanma merdiveni (VerticalLadderHatch) uretir.
         /// </summary>
         public int AutoEnsureStairwellsForAllStories()
         {
             return AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: true);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool CanPassBetweenAdjacentCells(int story, int gx1, int gz1, int gx2, int gz2)
+        {
+            int eIdx = gx1 == gx2
+                ? HorizEdgeIdx(story, gx1, gz1 > gz2 ? gz1 : gz2)
+                : VertEdgeIdx(story, gx1 > gx2 ? gx1 : gx2, gz1);
+            if (_edgeExplicit[eIdx] != PartitionInterior)
+                return true;
+            return IsDoorOpeningEdge(eIdx);
+        }
+
+        private int LabelStoryComponentsZeroGc(int story)
+        {
+            Array.Clear(_scratchCompIds, 0, CellsPerStory);
+            if ((uint)story >= MaxStories) return 0;
+
+            byte compCount = 0;
+            int off = story * CellsPerStory;
+
+            for (int gz = 0; gz < GridDim; gz++)
+            {
+                for (int gx = 0; gx < GridDim; gx++)
+                {
+                    int idx = gz * GridDim + gx;
+                    if (_scratchCompIds[idx] != 0 || (_cells[off + idx] & GridCellFlags.OccupiedRoom) == 0)
+                        continue;
+                    if (compCount >= MaxStairwellSlots)
+                        return compCount;
+
+                    compCount++;
+                    int qHead = 0, qTail = 0;
+                    _scratchCompIds[idx] = compCount;
+                    _scratchBfsQueue[qTail++] = (short)idx;
+
+                    while (qHead < qTail)
+                    {
+                        int cur = _scratchBfsQueue[qHead++];
+                        int cx = cur % GridDim;
+                        int cz = cur / GridDim;
+
+                        for (int d = 0; d < 4; d++)
+                        {
+                            int nx = cx + (d == 1 ? 1 : d == 3 ? -1 : 0);
+                            int nz = cz + (d == 0 ? 1 : d == 2 ? -1 : 0);
+                            if ((uint)nx >= GridDim || (uint)nz >= GridDim) continue;
+                            int nIdx = nz * GridDim + nx;
+                            if (_scratchCompIds[nIdx] != 0 || (_cells[off + nIdx] & GridCellFlags.OccupiedRoom) == 0)
+                                continue;
+                            if (!CanPassBetweenAdjacentCells(story, cx, cz, nx, nz))
+                                continue;
+
+                            _scratchCompIds[nIdx] = compCount;
+                            _scratchBfsQueue[qTail++] = (short)nIdx;
+                        }
+                    }
+                }
+            }
+
+            return compCount;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private byte GetSlotComponentIdFromScratch(in ModularStairwellSpec st)
+        {
+            if (TryCellToGridIndex(st.OriginCell, out int gx, out int gz))
+            {
+                return _scratchCompIds[gz * GridDim + gx];
+            }
+            return 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool IsValidStairwellSpec(int fromStory, in ModularStairwellSpec st)
+        {
+            return st.StairKind == ModularStairKind.VerticalLadderHatch
+                ? IsValidVerticalLadderPlacement(fromStory, st.OriginCell)
+                : IsValidStairwellPlacement(fromStory, st.OriginCell, st.Direction4);
         }
 
         private int AutoEnsureStairwellsForAllStoriesInternal(bool rebuildIfAdded)
@@ -2658,37 +2833,82 @@ namespace Stratocraft.Core.Construction
             int added = 0;
             for (int s = 0; s < StoryCount - 1; s++)
             {
-                int existingIdx = -1;
-                bool alreadyValid = false;
-                for (int i = 0; i < _stairwellCount; i++)
+                int compCount = LabelStoryComponentsZeroGc(s + 1);
+                for (byte cid = 1; cid <= compCount; cid++)
                 {
-                    if (_stairwellSlots[i].FromStory == (byte)s)
+                    int replaceSlotIdx = -1;
+                    bool alreadyValid = false;
+                    for (int i = 0; i < _stairwellCount; i++)
                     {
-                        existingIdx = i;
-                        if (IsValidStairwellPlacement(s, _stairwellSlots[i].OriginCell, _stairwellSlots[i].Direction4))
+                        if (_stairwellSlots[i].FromStory != (byte)s) continue;
+                        byte slotCid = GetSlotComponentIdFromScratch(in _stairwellSlots[i]);
+                        if (slotCid == cid)
                         {
-                            alreadyValid = true;
+                            if (IsValidStairwellSpec(s, in _stairwellSlots[i]))
+                            {
+                                _stairwellSlots[i].ComponentIndex = cid;
+                                _stairwellSlots[i].IsValid = true;
+                                alreadyValid = true;
+                                break;
+                            }
+                            replaceSlotIdx = i;
                         }
-                        break;
+                        else if (slotCid == 0 && replaceSlotIdx < 0 && _stairwellSlots[i].ComponentIndex == cid)
+                        {
+                            replaceSlotIdx = i;
+                        }
                     }
-                }
 
-                if (alreadyValid) continue;
+                    if (alreadyValid) continue;
 
-                if (TryFindBestSwitchbackStairwell(s, out CellCoord bestCell, out byte bestDir))
-                {
-                    var spec = new ModularStairwellSpec
+                    if (replaceSlotIdx < 0)
                     {
-                        OriginCell = bestCell,
-                        FromStory = (byte)s,
-                        Direction4 = bestDir,
-                        IsValid = true
-                    };
-                    if (existingIdx >= 0)
-                    {
-                        _stairwellSlots[existingIdx] = spec;
+                        for (int i = 0; i < _stairwellCount; i++)
+                        {
+                            if (_stairwellSlots[i].FromStory == (byte)s &&
+                                GetSlotComponentIdFromScratch(in _stairwellSlots[i]) == 0)
+                            {
+                                replaceSlotIdx = i;
+                                break;
+                            }
+                        }
                     }
-                    else if (_stairwellCount < MaxStories)
+
+                    ModularStairwellSpec spec;
+                    if (TryFindBestSwitchbackStairwellForComponent(s, cid, out CellCoord bestC0, out byte bestDir))
+                    {
+                        spec = new ModularStairwellSpec
+                        {
+                            OriginCell = bestC0,
+                            FromStory = (byte)s,
+                            Direction4 = bestDir,
+                            StairKind = ModularStairKind.Staircase13Step,
+                            ComponentIndex = cid,
+                            IsValid = true
+                        };
+                    }
+                    else if (TryFindBestVerticalLadderCellForComponent(s, cid, out CellCoord ladderCell, out byte wallDir))
+                    {
+                        spec = new ModularStairwellSpec
+                        {
+                            OriginCell = ladderCell,
+                            FromStory = (byte)s,
+                            Direction4 = wallDir,
+                            StairKind = ModularStairKind.VerticalLadderHatch,
+                            ComponentIndex = cid,
+                            IsValid = true
+                        };
+                    }
+                    else
+                    {
+                        continue;
+                    }
+
+                    if (replaceSlotIdx >= 0)
+                    {
+                        _stairwellSlots[replaceSlotIdx] = spec;
+                    }
+                    else if (_stairwellCount < MaxStairwellSlots)
                     {
                         _stairwellSlots[_stairwellCount++] = spec;
                     }
@@ -2696,6 +2916,7 @@ namespace Stratocraft.Core.Construction
                     {
                         continue;
                     }
+
                     added++;
                 }
             }
@@ -2709,45 +2930,118 @@ namespace Stratocraft.Core.Construction
 
         private void ValidateAndRelocateStairwells()
         {
-            Span<ModularStairwellSpec> byStory = stackalloc ModularStairwellSpec[MaxStories];
-            Span<byte> hasStory = stackalloc byte[MaxStories];
-
-            for (int i = 0; i < _stairwellCount; i++)
+            if (StoryCount < 2)
             {
-                ModularStairwellSpec st = _stairwellSlots[i];
-                if (st.FromStory < StoryCount - 1 && st.FromStory < MaxStories)
-                {
-                    byStory[st.FromStory] = st;
-                    hasStory[st.FromStory] = 1;
-                }
+                Stairwells.Clear();
+                _stairwellCount = 0;
+                Array.Clear(_stairwellSlots, 0, MaxStairwellSlots);
+                return;
+            }
+
+            int prevCount = _stairwellCount < MaxStairwellSlots ? _stairwellCount : MaxStairwellSlots;
+            Span<ModularStairwellSpec> prevSlots = stackalloc ModularStairwellSpec[MaxStairwellSlots];
+            Span<byte> handled = stackalloc byte[MaxStairwellSlots];
+            for (int i = 0; i < prevCount; i++)
+            {
+                prevSlots[i] = _stairwellSlots[i];
+                handled[i] = 0;
             }
 
             Stairwells.Clear();
             _stairwellCount = 0;
 
-            for (int s = 0; s < StoryCount - 1 && s < MaxStories; s++)
+            Span<byte> compHasStair = stackalloc byte[MaxStairwellSlots + 1];
+
+            for (int s = 0; s < StoryCount - 1 && s < MaxStories - 1; s++)
             {
-                if (hasStory[s] == 0) continue;
+                int compCount = LabelStoryComponentsZeroGc(s + 1);
+                compHasStair.Clear();
 
-                ModularStairwellSpec st = byStory[s];
-                if (IsValidStairwellPlacement(s, st.OriginCell, st.Direction4))
+                // 1) Gecerli tum mevcut merdiven ve dik merdivenleri koru
+                for (int i = 0; i < prevCount; i++)
                 {
-                    st.IsValid = true;
-                    _stairwellSlots[_stairwellCount++] = st;
-                    Stairwells.Add(st);
-                    continue;
+                    if (handled[i] != 0 || prevSlots[i].FromStory != (byte)s) continue;
+                    ModularStairwellSpec st = prevSlots[i];
+                    if (!IsValidStairwellSpec(s, in st)) continue;
+
+                    byte cid = GetSlotComponentIdFromScratch(in st);
+                    if (cid == 0 || cid > MaxStairwellSlots || compHasStair[cid] != 0) continue;
+
+                    if (_stairwellCount < MaxStairwellSlots)
+                    {
+                        st.ComponentIndex = cid;
+                        st.IsValid = true;
+                        _stairwellSlots[_stairwellCount++] = st;
+                        Stairwells.Add(st);
+                        compHasStair[cid] = 1;
+                    }
+                    handled[i] = 1;
                 }
 
-                // S-08: Sigmiyorsa en yakin gecerli 1x2 ic hucre ciftine kaydir!
-                if (TryFindNearestValidStairwell(s, st.OriginCell, out CellCoord bestCell, out byte bestDir))
+                // 2) S-08: Gecersiz kalan yuvalari kendi bileseni icinde en yakin yuvaya kaydir (gerekirse VerticalLadderHatch yedegine dus)
+                for (int i = 0; i < prevCount; i++)
                 {
-                    st.OriginCell = bestCell;
-                    st.Direction4 = bestDir;
-                    st.IsValid = true;
-                    _stairwellSlots[_stairwellCount++] = st;
-                    Stairwells.Add(st);
+                    if (handled[i] != 0 || prevSlots[i].FromStory != (byte)s) continue;
+                    handled[i] = 1;
+
+                    ModularStairwellSpec st = prevSlots[i];
+                    byte cid = GetSlotComponentIdFromScratch(in st);
+                    if (cid == 0 || cid > compCount || compHasStair[cid] != 0)
+                    {
+                        if (st.ComponentIndex >= 1 && st.ComponentIndex <= compCount && compHasStair[st.ComponentIndex] == 0)
+                        {
+                            cid = st.ComponentIndex;
+                        }
+                        else
+                        {
+                            cid = 0;
+                            for (byte c = 1; c <= compCount; c++)
+                            {
+                                if (compHasStair[c] == 0)
+                                {
+                                    cid = c;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (cid == 0) continue;
+
+                    if (st.StairKind == ModularStairKind.Staircase13Step &&
+                        TryFindNearestValidStairwellForComponent(s, cid, st.OriginCell, out CellCoord bestCell, out byte bestDir))
+                    {
+                        st.OriginCell = bestCell;
+                        st.Direction4 = bestDir;
+                        st.ComponentIndex = cid;
+                        st.IsValid = true;
+                        if (_stairwellCount < MaxStairwellSlots)
+                        {
+                            _stairwellSlots[_stairwellCount++] = st;
+                            Stairwells.Add(st);
+                            compHasStair[cid] = 1;
+                        }
+                    }
+                    else if (TryFindBestVerticalLadderCellForComponent(s, cid, out CellCoord ladderCell, out byte wallDir))
+                    {
+                        st.OriginCell = ladderCell;
+                        st.Direction4 = wallDir;
+                        st.StairKind = ModularStairKind.VerticalLadderHatch;
+                        st.ComponentIndex = cid;
+                        st.IsValid = true;
+                        if (_stairwellCount < MaxStairwellSlots)
+                        {
+                            _stairwellSlots[_stairwellCount++] = st;
+                            Stairwells.Add(st);
+                            compHasStair[cid] = 1;
+                        }
+                    }
                 }
-                // Hic sigacak yuva kalmadiysa temizce kaldir (0 cokme!)
+            }
+
+            for (int i = _stairwellCount; i < MaxStairwellSlots; i++)
+            {
+                _stairwellSlots[i] = default;
             }
         }
 
@@ -2762,7 +3056,7 @@ namespace Stratocraft.Core.Construction
                 return false;
             }
 
-            // Ust kat merdiveninin baslangic hucresi (c0), alt katin merdiven kuyusu bosluguna (c0 veya c1) basmamalidir
+            // Ust kat merdiveninin baslangic hucresi (c0), alt katin merdiven kuyusu bosluguna (c0 veya 1x2'de c1) basmamalidir
             if (fromStory > 0)
             {
                 for (int i = 0; i < _stairwellCount; i++)
@@ -2770,8 +3064,10 @@ namespace Stratocraft.Core.Construction
                     ModularStairwellSpec prev = _stairwellSlots[i];
                     if (prev.FromStory != (byte)(fromStory - 1)) continue;
                     CellCoord prevC0 = prev.OriginCell;
-                    CellCoord prevC1 = StepCellDir4(prevC0, prev.Direction4);
-                    if (cell == prevC0 || cell == prevC1)
+                    if (cell == prevC0)
+                        return false;
+                    if (prev.StairKind == ModularStairKind.Staircase13Step &&
+                        cell == StepCellDir4(prevC0, prev.Direction4))
                         return false;
                 }
             }
@@ -2792,37 +3088,53 @@ namespace Stratocraft.Core.Construction
             return true;
         }
 
-        private bool TryFindBestSwitchbackStairwell(int fromStory, out CellCoord bestCell, out byte bestDir)
+        private bool IsValidVerticalLadderPlacement(int fromStory, CellCoord cell)
+        {
+            if (fromStory < 0 || fromStory + 1 >= StoryCount) return false;
+            if (!TryCellToGridIndex(cell, out int gx, out int gz)) return false;
+
+            if (fromStory > 0)
+            {
+                for (int i = 0; i < _stairwellCount; i++)
+                {
+                    ModularStairwellSpec prev = _stairwellSlots[i];
+                    if (prev.FromStory != (byte)(fromStory - 1)) continue;
+                    if (prev.StairKind == ModularStairKind.Staircase13Step)
+                    {
+                        CellCoord prevC0 = prev.OriginCell;
+                        CellCoord prevC1 = StepCellDir4(prevC0, prev.Direction4);
+                        if (cell == prevC0 || cell == prevC1)
+                            return false;
+                    }
+                }
+            }
+
+            for (int s = fromStory; s <= fromStory + 1; s++)
+            {
+                int idx = CellIdx(s, gx, gz);
+                if ((_cells[idx] & GridCellFlags.OccupiedRoom) == 0)
+                    return false;
+                if (_cellChamfers[idx] != CornerChamferMask.None)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private bool TryFindBestSwitchbackStairwellForComponent(int fromStory, byte compId, out CellCoord bestCell, out byte bestDir)
         {
             bestCell = default;
             bestDir = 0;
             int bestScore = int.MaxValue;
             bool found = false;
 
-            bool hasPrev = false;
-            ModularStairwellSpec prev = default;
-            CellCoord prevC0 = default;
-            CellCoord prevC1 = default;
-            if (fromStory > 0)
-            {
-                for (int i = 0; i < _stairwellCount; i++)
-                {
-                    if (_stairwellSlots[i].FromStory == (byte)(fromStory - 1))
-                    {
-                        hasPrev = true;
-                        prev = _stairwellSlots[i];
-                        prevC0 = prev.OriginCell;
-                        prevC1 = StepCellDir4(prevC0, prev.Direction4);
-                        break;
-                    }
-                }
-            }
-
             for (int gz = 0; gz < GridDim; gz++)
             {
                 for (int gx = 0; gx < GridDim; gx++)
                 {
+                    if (_scratchCompIds[gz * GridDim + gx] != compId) continue;
                     if (!IsCellOccupiedLocalIndex(fromStory, gx, gz)) continue;
+
                     CellCoord cand = new CellCoord(gx + _gridOriginX, gz + _gridOriginZ);
                     bool doorAtOrigin = HasDoorwayAdjacentToCell(fromStory, gx, gz);
 
@@ -2835,17 +3147,42 @@ namespace Stratocraft.Core.Construction
                         int gz2 = candC1.Z - _gridOriginZ;
                         int score = 0;
 
-                        if (hasPrev)
+                        if (fromStory > 0)
                         {
-                            if (candC1 == prevC0 || candC1 == prevC1)
-                                score += 10000;
+                            int bestPrevDist = int.MaxValue;
+                            ModularStairwellSpec nearestPrev = default;
+                            bool hasNearestPrev = false;
 
-                            int landingDist = System.Math.Abs(cand.X - prevC1.X) + System.Math.Abs(cand.Z - prevC1.Z);
-                            score += landingDist == 1 ? 0 : (landingDist == 2 ? 5 : landingDist * 10);
+                            for (int i = 0; i < _stairwellCount; i++)
+                            {
+                                ModularStairwellSpec prev = _stairwellSlots[i];
+                                if (prev.FromStory != (byte)(fromStory - 1)) continue;
 
-                            if (d == ((prev.Direction4 + 2) & 3)) score += 0;
-                            else if ((d & 1) != (prev.Direction4 & 1)) score += 4;
-                            else score += 12;
+                                CellCoord prevC0 = prev.OriginCell;
+                                CellCoord prevC1 = prev.StairKind == ModularStairKind.Staircase13Step
+                                    ? StepCellDir4(prevC0, prev.Direction4)
+                                    : prevC0;
+
+                                if (candC1 == prevC0 || candC1 == prevC1)
+                                    score += 10000;
+
+                                int dist = System.Math.Abs(cand.X - prevC1.X) + System.Math.Abs(cand.Z - prevC1.Z);
+                                if (dist < bestPrevDist)
+                                {
+                                    bestPrevDist = dist;
+                                    nearestPrev = prev;
+                                    hasNearestPrev = true;
+                                }
+                            }
+
+                            if (hasNearestPrev)
+                            {
+                                score += bestPrevDist == 1 ? 0 : (bestPrevDist == 2 ? 5 : bestPrevDist * 10);
+
+                                if (d == ((nearestPrev.Direction4 + 2) & 3)) score += 0;
+                                else if ((d & 1) != (nearestPrev.Direction4 & 1)) score += 4;
+                                else score += 12;
+                            }
                         }
 
                         if (doorAtOrigin) score += 500;
@@ -2866,6 +3203,82 @@ namespace Stratocraft.Core.Construction
             return found;
         }
 
+        private bool TryFindBestVerticalLadderCellForComponent(int fromStory, byte compId, out CellCoord bestCell, out byte bestWallDir)
+        {
+            bestCell = default;
+            bestWallDir = 0;
+            int bestScore = int.MaxValue;
+            bool found = false;
+
+            for (int gz = 0; gz < GridDim; gz++)
+            {
+                for (int gx = 0; gx < GridDim; gx++)
+                {
+                    if (_scratchCompIds[gz * GridDim + gx] != compId) continue;
+                    CellCoord cand = new CellCoord(gx + _gridOriginX, gz + _gridOriginZ);
+                    if (!IsValidVerticalLadderPlacement(fromStory, cand)) continue;
+
+                    int cellBaseScore = 0;
+                    if (fromStory > 0)
+                    {
+                        for (int i = 0; i < _stairwellCount; i++)
+                        {
+                            ModularStairwellSpec prev = _stairwellSlots[i];
+                            if (prev.FromStory != (byte)(fromStory - 1)) continue;
+                            CellCoord prevC0 = prev.OriginCell;
+                            if (cand == prevC0 ||
+                                (prev.StairKind == ModularStairKind.Staircase13Step && cand == StepCellDir4(prevC0, prev.Direction4)))
+                            {
+                                cellBaseScore += 10000;
+                            }
+                        }
+                    }
+
+                    if (HasDoorwayAdjacentToCell(fromStory, gx, gz) || HasDoorwayAdjacentToCell(fromStory + 1, gx, gz))
+                    {
+                        cellBaseScore += 40;
+                    }
+
+                    for (byte d = 0; d < 4; d++)
+                    {
+                        int dirScore = cellBaseScore
+                            + ScoreLadderBackingWallEdge(fromStory, gx, gz, d)
+                            + ScoreLadderBackingWallEdge(fromStory + 1, gx, gz, d);
+
+                        if (dirScore < bestScore)
+                        {
+                            bestScore = dirScore;
+                            bestCell = cand;
+                            bestWallDir = d;
+                            found = true;
+                        }
+                    }
+                }
+            }
+
+            return found;
+        }
+
+        private int ScoreLadderBackingWallEdge(int story, int gx, int gz, byte dir4)
+        {
+            int nx = gx + (dir4 == 1 ? 1 : dir4 == 3 ? -1 : 0);
+            int nz = gz + (dir4 == 0 ? 1 : dir4 == 2 ? -1 : 0);
+            int eIdx = (dir4 & 1) == 0
+                ? HorizEdgeIdx(story, gx, dir4 == 0 ? gz + 1 : gz)
+                : VertEdgeIdx(story, dir4 == 1 ? gx + 1 : gx, gz);
+
+            bool neighborOcc = (uint)nx < GridDim && (uint)nz < GridDim && IsCellOccupiedLocalIndex(story, nx, nz);
+            if (!neighborOcc || _edgeExplicit[eIdx] == PartitionInterior)
+            {
+                WallOpeningKind k = _edgeOpenings[eIdx];
+                if (k == WallOpeningKind.Door || k == WallOpeningKind.WideArchPortal) return 400;
+                if (k == WallOpeningKind.SingleWindow || k == WallOpeningKind.DoubleWindow) return 60;
+                return neighborOcc ? 10 : 0;
+            }
+
+            return 250;
+        }
+
         private bool HasDoorwayAdjacentToCell(int story, int gx, int gz)
         {
             if (IsDoorOpeningEdge(HorizEdgeIdx(story, gx, gz))) return true;
@@ -2882,7 +3295,7 @@ namespace Stratocraft.Core.Construction
             return k == WallOpeningKind.Door || k == WallOpeningKind.WideArchPortal;
         }
 
-        private bool TryFindNearestValidStairwell(int fromStory, CellCoord oldOrigin, out CellCoord bestCell, out byte bestDir)
+        private bool TryFindNearestValidStairwellForComponent(int fromStory, byte compId, CellCoord oldOrigin, out CellCoord bestCell, out byte bestDir)
         {
             bestCell = default;
             bestDir = 0;
@@ -2893,6 +3306,7 @@ namespace Stratocraft.Core.Construction
             {
                 for (int gx = 0; gx < GridDim; gx++)
                 {
+                    if (_scratchCompIds[gz * GridDim + gx] != compId) continue;
                     if (!IsCellOccupiedLocalIndex(fromStory, gx, gz)) continue;
                     CellCoord cand = new CellCoord(gx + _gridOriginX, gz + _gridOriginZ);
                     int dx = cand.X - oldOrigin.X;
@@ -3035,6 +3449,10 @@ namespace Stratocraft.Core.Construction
                 }
 
                 if (!anyAdded) return false;
+                if (StoryCount > 1)
+                {
+                    AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
+                }
                 RebuildTopologyAndPostsSinglePass(in terrainSampler);
                 PushUndoSnapshot();
                 return true;
@@ -3121,6 +3539,10 @@ namespace Stratocraft.Core.Construction
                 }
 
                 if (!anyRemoved) return false;
+                if (StoryCount > 1)
+                {
+                    AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
+                }
                 RebuildTopologyAndPostsSinglePass(in terrainSampler);
                 PushUndoSnapshot();
                 return true;
@@ -3229,6 +3651,11 @@ namespace Stratocraft.Core.Construction
                         }
                     }
                 }
+            }
+
+            if (StoryCount > 1)
+            {
+                AutoEnsureStairwellsForAllStoriesInternal(rebuildIfAdded: false);
             }
 
             RebuildTopologyAndPostsSinglePass(in terrainSampler);
@@ -3898,11 +4325,12 @@ namespace Stratocraft.Core.Construction
             Array.Copy(_edgeExplicit, dst.EdgeExplicit, TotalEdges);
             Array.Copy(_edgeOpenings, dst.EdgeOpenings, TotalEdges);
             Array.Copy(_edgeBuiltLocked, dst.EdgeBuiltLocked, TotalEdges);
-            Array.Copy(_stairwellSlots, dst.Stairwells, MaxStories);
+            Array.Copy(_stairwellSlots, dst.Stairwells, MaxStairwellSlots);
             dst.StairwellCount = _stairwellCount;
             dst.OriginXZ = OriginXZ;
             dst.PrimaryYawRad = PrimaryYawRad;
             dst.StoryCount = StoryCount;
+            dst.School = School;
             dst.RoofStyle = RoofStyle;
             dst.GridOriginX = _gridOriginX;
             dst.GridOriginZ = _gridOriginZ;
@@ -3919,11 +4347,12 @@ namespace Stratocraft.Core.Construction
             Array.Copy(src.EdgeExplicit, _edgeExplicit, TotalEdges);
             Array.Copy(src.EdgeOpenings, _edgeOpenings, TotalEdges);
             Array.Copy(src.EdgeBuiltLocked, _edgeBuiltLocked, TotalEdges);
-            Array.Copy(src.Stairwells, _stairwellSlots, MaxStories);
+            Array.Copy(src.Stairwells, _stairwellSlots, MaxStairwellSlots);
             _stairwellCount = src.StairwellCount;
             OriginXZ = src.OriginXZ;
             PrimaryYawRad = src.PrimaryYawRad;
             StoryCount = src.StoryCount;
+            School = src.School;
             RoofStyle = src.RoofStyle;
             _gridOriginX = src.GridOriginX;
             _gridOriginZ = src.GridOriginZ;

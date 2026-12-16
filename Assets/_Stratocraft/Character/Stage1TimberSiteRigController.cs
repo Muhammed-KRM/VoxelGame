@@ -109,7 +109,8 @@ namespace Stratocraft.Character
         {
             PrimitiveCraftOutputId.CutAshlarStone,
             PrimitiveCraftOutputId.DressedMarbleBlock,
-            PrimitiveCraftOutputId.CrushedLimeAggregate
+            PrimitiveCraftOutputId.CrushedLimeAggregate,
+            PrimitiveCraftOutputId.PortlandCementBag
         };
 
         private static readonly PrimitiveCraftOutputId[] GlassFurnaceProfiles =
@@ -397,7 +398,7 @@ namespace Stratocraft.Character
                 selectedOutput = st.ActiveOutputId;
 
                 string outTitle = PrimitiveSurvivalCraftingCatalog.TryGetBuildingProcessRecipe(st.ActiveOutputId, out BuildingProcessRecipe rec)
-                    ? rec.DisplayName
+                    ? $"{rec.DisplayName} [{rec.IngredientsSummary}]"
                     : st.ActiveOutputId.ToString();
                 feedback = $"🔄 {GetStationTurkishName(st.StationType)} Profil [{next + 1}/{profiles.Length}]: {outTitle}";
                 return true;
@@ -516,7 +517,8 @@ namespace Stratocraft.Character
                 }
 
                 byte req = Math.Max((byte)1, st.RequiredToolStrikes);
-                st.CurrentToolStrikes = isCreativeMode ? req : (byte)(st.CurrentToolStrikes + 1);
+                bool hotForge = st.StationType == ArchitecturalStationType.SteelRebarBench && st.FuelCount > 0;
+                st.CurrentToolStrikes = (isCreativeMode || hotForge) ? req : (byte)(st.CurrentToolStrikes + 1);
                 if (st.CurrentToolStrikes < req)
                 {
                     feedback = $"🔨 {GetStationTurkishName(st.StationType)} işleniyor ({st.CurrentToolStrikes}/{req} vuruş)...";
@@ -524,6 +526,10 @@ namespace Stratocraft.Character
                 }
 
                 st.CurrentToolStrikes = 0;
+                if (!isCreativeMode && hotForge && st.FuelCount > 0)
+                {
+                    st.FuelCount--;
+                }
                 if (!isCreativeMode && st.LoadedRawCount > 0)
                 {
                     st.LoadedRawCount--;
@@ -553,6 +559,20 @@ namespace Stratocraft.Character
                 outputId = st.ActiveOutputId;
                 collectedCount = st.ReadyOutputCount;
                 st.ReadyOutputCount = 0;
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryRemoveArchitecturalStation(uint stationId, out ArchitecturalStationType removedType)
+        {
+            removedType = default;
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                if (!_stations[i].IsActive || _stations[i].Id != stationId) continue;
+                removedType = _stations[i].StationType;
+                _stations[i] = default;
+                if (ActiveArchitecturalStationCount > 0) ActiveArchitecturalStationCount--;
                 return true;
             }
             return false;
@@ -700,6 +720,15 @@ namespace Stratocraft.Character
         SimpleWoodenLadder = 4
     }
 
+    public struct ArchitectLadderVolume
+    {
+        public Vector3 BaseWorldPos;
+        public float YawDeg;
+        public float HeightM;
+        public uint OwnerToken;
+        public bool IsActive;
+    }
+
     /// <summary>
     /// Asama 1.3: Survival Şantiye Kaldırma & Erişim Araçları (0 yeni doku VRAM):
     /// - Ahşap İskele (2x2x2m yürünebilir platform + tırmanma merdiveni, %100 iadeli söküm)
@@ -735,6 +764,7 @@ namespace Stratocraft.Character
         }
 
         private readonly List<SiteRigInstance> _rigs = new(16);
+        private readonly ArchitectLadderVolume[] _archLadders = new ArchitectLadderVolume[16];
         private readonly List<FacetedVoxelTriangle> _meshScratch = new(256);
         private readonly GameObject?[] _stationVisuals = new GameObject?[SiteStationAndPileRegistry.MaxArchitecturalStations];
         private readonly GameObject?[] _pileVisuals = new GameObject?[SiteStationAndPileRegistry.MaxSitePiles];
@@ -744,7 +774,65 @@ namespace Stratocraft.Character
         public readonly SiteStationAndPileRegistry StationsAndPiles = new();
 
         public int RigCount => _rigs.Count;
+        public int ActiveArchLadderCount { get; private set; }
         public bool IsHoldingOnLadder { get; private set; }
+
+        public void ClearArchitectLadderVolumes()
+        {
+            Array.Clear(_archLadders, 0, _archLadders.Length);
+            ActiveArchLadderCount = 0;
+        }
+
+        public bool RegisterOrUpdateArchitectLadderVolume(uint ownerToken, Vector3 baseWorldPos, float yawDeg, float heightM)
+        {
+            if (ownerToken == 0u) return false;
+
+            int freeIdx = -1;
+            for (int i = 0; i < _archLadders.Length; i++)
+            {
+                if (_archLadders[i].IsActive)
+                {
+                    if (_archLadders[i].OwnerToken == ownerToken)
+                    {
+                        _archLadders[i].BaseWorldPos = baseWorldPos;
+                        _archLadders[i].YawDeg = yawDeg;
+                        _archLadders[i].HeightM = Mathf.Max(1.0f, heightM);
+                        return true;
+                    }
+                }
+                else if (freeIdx < 0)
+                {
+                    freeIdx = i;
+                }
+            }
+
+            if (freeIdx < 0) return false;
+            _archLadders[freeIdx] = new ArchitectLadderVolume
+            {
+                BaseWorldPos = baseWorldPos,
+                YawDeg = yawDeg,
+                HeightM = Mathf.Max(1.0f, heightM),
+                OwnerToken = ownerToken,
+                IsActive = true
+            };
+            ActiveArchLadderCount++;
+            return true;
+        }
+
+        public bool UnregisterArchitectLadderVolume(uint ownerToken)
+        {
+            if (ownerToken == 0u) return false;
+            for (int i = 0; i < _archLadders.Length; i++)
+            {
+                if (_archLadders[i].IsActive && _archLadders[i].OwnerToken == ownerToken)
+                {
+                    _archLadders[i] = default;
+                    if (ActiveArchLadderCount > 0) ActiveArchLadderCount--;
+                    return true;
+                }
+            }
+            return false;
+        }
 
         /// <summary>
         /// Faz M4: Oyuncu 2. veya 3. katta dururken 12.5m yakinindaki Parbuckle Rampa veya Gin Pole Vincin
@@ -816,6 +904,8 @@ namespace Stratocraft.Character
             return true;
         }
 
+        public void Clear() => DisposeAll();
+
         public void DisposeAll()
         {
             for (int i = 0; i < _rigs.Count; i++)
@@ -823,6 +913,7 @@ namespace Stratocraft.Character
                 if (_rigs[i].RootGo != null) UnityEngine.Object.Destroy(_rigs[i].RootGo);
             }
             _rigs.Clear();
+            ClearArchitectLadderVolumes();
             IsHoldingOnLadder = false;
             _heldLadderY = 0f;
 
@@ -897,6 +988,17 @@ namespace Stratocraft.Character
                 go.AddComponent<MeshFilter>().sharedMesh = m;
                 MeshRenderer mr = go.AddComponent<MeshRenderer>();
                 if (sharedVoxelMat != null) mr.sharedMaterial = sharedVoxelMat;
+                BoxCollider bc = go.AddComponent<BoxCollider>();
+                if (stationType == ArchitecturalStationType.MasonryKiln || stationType == ArchitecturalStationType.GlassPotFurnace)
+                {
+                    bc.center = new Vector3(0f, 0.78f, 0f);
+                    bc.size = new Vector3(1.50f, 1.56f, 1.50f);
+                }
+                else
+                {
+                    bc.center = new Vector3(0f, 0.48f, 0f);
+                    bc.size = new Vector3(1.60f, 0.96f, 0.96f);
+                }
                 _stationVisuals[i] = go;
                 break;
             }
@@ -1140,7 +1242,10 @@ namespace Stratocraft.Character
         {
             feedback = string.Empty;
             int idx = FindNearestRig(playerPos, 3.8f);
-            if (idx < 0) return false;
+            if (idx < 0)
+            {
+                return TryDismantleNearestStationKeyK(playerPos, holsterCtrl, miningCtrl, out feedback);
+            }
             SiteRigInstance rig = _rigs[idx];
             RefundRigMaterials(rig, holsterCtrl, miningCtrl);
             if (rig.HoistedLogGo != null) UnityEngine.Object.Destroy(rig.HoistedLogGo);
@@ -1151,8 +1256,55 @@ namespace Stratocraft.Character
             return true;
         }
 
+        private bool TryDismantleNearestStationKeyK(
+            Vector3 playerPos,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            int stIdx = FindNearestStationIndex(playerPos, 3.4f);
+            if (stIdx < 0) return false;
+
+            ReadOnlySpan<ArchitecturalStationRecord> span = StationsAndPiles.StationsSpan;
+            ArchitecturalStationRecord st = span[stIdx];
+            if (!StationsAndPiles.TryRemoveArchitecturalStation(st.Id, out ArchitecturalStationType removedType))
+            {
+                return false;
+            }
+
+            if (_stationVisuals[stIdx] != null)
+            {
+                UnityEngine.Object.Destroy(_stationVisuals[stIdx]);
+                _stationVisuals[stIdx] = null;
+            }
+
+            if (holsterCtrl != null && holsterCtrl.InventoryUi != null)
+            {
+                switch (removedType)
+                {
+                    case ArchitecturalStationType.MasonryKiln:
+                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Stone, 4, miningCtrl);
+                        break;
+                    case ArchitecturalStationType.MasonsChiselTable:
+                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Stone, 2, miningCtrl);
+                        break;
+                    case ArchitecturalStationType.GlassPotFurnace:
+                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.FiredBrick, 0, 4, miningCtrl);
+                        break;
+                    case ArchitecturalStationType.SteelRebarBench:
+                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WroughtIronBar, 0, 2, miningCtrl);
+                        break;
+                }
+            }
+
+            feedback = $"♻️ {SiteStationAndPileRegistry.GetStationTurkishName(removedType)} [K] ile %100 malzeme iadesiyle söküldü!";
+            return true;
+        }
+
         /// <summary>
-        /// [E] ile Rampa veya Gin Pole'a kütük yükler / halat çekerek 3B yukarı kaldırır! (Söküm yalnızca bağımsız [K] tuşundadır — koşarken Shift+E ile yanlışlıkla sökülmez!)
+        /// [E] ile Rampa veya Gin Pole'a kütük yükler / halat çekerek 3B yukarı kaldırır;
+        /// yakınında MasonryKiln / MasonsChiselTable / Cam Ocağı / Çelik Tezgâhı varsa profil seçer, yükler, yakar, işler ve ürün alır!
         /// </summary>
         public bool TryInteractWithRig(
             Vector3 playerPos,
@@ -1168,13 +1320,28 @@ namespace Stratocraft.Character
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
             out string feedback)
         {
-            _ = shiftHeld;
             feedback = string.Empty;
             int idx = FindNearestRig(playerPos, 3.8f);
-            if (idx < 0) return false;
+            if (idx < 0)
+            {
+                if (!eHeldContinuous &&
+                    TryInteractWithNearestStation(playerPos, shiftHeld, holsterCtrl, miningCtrl, out feedback))
+                {
+                    return true;
+                }
+                return false;
+            }
 
             SiteRigInstance rig = _rigs[idx];
-            if (rig.Kind == TimberSiteRigKind.WoodScaffolding || rig.Kind == TimberSiteRigKind.SimpleWoodenLadder) return false;
+            if (rig.Kind == TimberSiteRigKind.WoodScaffolding || rig.Kind == TimberSiteRigKind.SimpleWoodenLadder)
+            {
+                if (!eHeldContinuous &&
+                    TryInteractWithNearestStation(playerPos, shiftHeld, holsterCtrl, miningCtrl, out feedback))
+                {
+                    return true;
+                }
+                return false;
+            }
 
             // Rampa veya Gin Pole'a GERCEK kutuk yukleme (havadan sahte kutuk yaratilmaz!)
             if (!rig.HasLoadedLog)
@@ -1389,6 +1556,34 @@ namespace Stratocraft.Character
                         bestPlatformIdx = i;
                         bestPlatformRot = scafRot;
                         bestPlatformInvRot = scafInvRot;
+                    }
+                }
+            }
+
+            if (ActiveArchLadderCount > 0)
+            {
+                for (int i = 0; i < _archLadders.Length; i++)
+                {
+                    if (!_archLadders[i].IsActive) continue;
+                    ref readonly ArchitectLadderVolume lv = ref _archLadders[i];
+                    Quaternion lvRot = Quaternion.Euler(0f, lv.YawDeg, 0f);
+                    Vector3 local = Quaternion.Inverse(lvRot) * (pPos - lv.BaseWorldPos);
+                    if (local.y >= -0.20f && local.y <= lv.HeightM + 0.15f &&
+                        Mathf.Abs(local.x) <= 0.46f + playerRadius &&
+                        Mathf.Abs(local.z) <= 0.56f + playerRadius)
+                    {
+                        float rigFloorY = lv.BaseWorldPos.y;
+                        float rigCeilY = lv.BaseWorldPos.y + lv.HeightM;
+                        onAnyLadder = true;
+                        onSimpleLadder = true;
+                        if (rigCeilY > maxLadderCeilingY) maxLadderCeilingY = rigCeilY;
+                        if (rigFloorY < minLadderFloorY) minLadderFloorY = rigFloorY;
+                        if (rigCeilY > simpleLadderCeilingY)
+                        {
+                            simpleLadderCeilingY = rigCeilY;
+                            simpleLadderLocalZ = local.z;
+                            simpleLadderForward = lvRot * Vector3.forward;
+                        }
                     }
                 }
             }
@@ -1814,6 +2009,7 @@ namespace Stratocraft.Character
                     return true;
                 case ArchitecturalStationType.GlassPotFurnace:
                     if (!inv.TryConsumeItemFromInventory(InventoryItemKind.FiredBrick, 0, 4, miningCtrl, ignoreSubId: true) &&
+                        !inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.FiredClayBrick, 4, miningCtrl) &&
                         !inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 4, miningCtrl, ignoreSubId: true))
                     {
                         missingMessage = "⚠️ Cam Ergitme Ocağı için 4x Pişmiş Tuğla / Taş gerekli!";
@@ -1821,10 +2017,9 @@ namespace Stratocraft.Character
                     }
                     return true;
                 case ArchitecturalStationType.SteelRebarBench:
-                    if (!inv.TryConsumeItemFromInventory(InventoryItemKind.MetalIngot, 3, 2, miningCtrl) &&
-                        !inv.TryConsumeItemFromInventory(InventoryItemKind.WroughtIronBar, 0, 2, miningCtrl, ignoreSubId: true))
+                    if (!TryConsumeSteelOrIronUnits(inv, miningCtrl, 2, includeHardware: true))
                     {
-                        missingMessage = "⚠️ Çelik Hadde & Donatı Tezgâhı için 2x Çelik / Dövme Demir Külçe gerekli!";
+                        missingMessage = "⚠️ Çelik Hadde & Donatı Tezgâhı için 2× Çelik / Demir Külçe veya Demir Donanım gerekir!";
                         return false;
                     }
                     return true;
@@ -1864,6 +2059,416 @@ namespace Stratocraft.Character
             EmitQuad(dst, new Vector3(max.x, min.y, min.z), new Vector3(max.x, max.y, min.z), new Vector3(max.x, max.y, max.z), new Vector3(max.x, min.y, max.z), Vector3.right, matId);
             EmitQuad(dst, new Vector3(min.x, max.y, min.z), new Vector3(min.x, max.y, max.z), new Vector3(max.x, max.y, max.z), new Vector3(max.x, max.y, min.z), Vector3.up, matId);
             EmitQuad(dst, new Vector3(min.x, min.y, max.z), new Vector3(min.x, min.y, min.z), new Vector3(max.x, min.y, min.z), new Vector3(max.x, min.y, max.z), Vector3.down, matId);
+        }
+
+        private int FindNearestStationIndex(Vector3 pos, float maxDistM)
+        {
+            ReadOnlySpan<ArchitecturalStationRecord> span = StationsAndPiles.StationsSpan;
+            float bestSq = maxDistM * maxDistM;
+            int best = -1;
+            for (int i = 0; i < span.Length; i++)
+            {
+                ref readonly ArchitecturalStationRecord st = ref span[i];
+                if (!st.IsActive) continue;
+                Vector3 stPos = new Vector3(st.Position.X, st.Position.Y, st.Position.Z);
+                float dSq = (pos - stPos).sqrMagnitude;
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        public bool TryInteractWithNearestStation(
+            Vector3 playerPos,
+            bool shiftHeld,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            int stIdx = FindNearestStationIndex(playerPos, 3.4f);
+            if (stIdx < 0) return false;
+
+            ReadOnlySpan<ArchitecturalStationRecord> span = StationsAndPiles.StationsSpan;
+            ArchitecturalStationRecord st = span[stIdx];
+            Stage1VisualHotbarAndInventoryUi inv = holsterCtrl.InventoryUi;
+            VisualInventorySlot held = inv.GetActiveHotbarSlot();
+            bool isCreative = holsterCtrl.IsCreativeMode;
+
+            // [Shift+E]: Profil degistir (Quicklime / FiredClayBrick / RoofClayTile / CutAshlarStone vb.)
+            if (shiftHeld)
+            {
+                return StationsAndPiles.CycleStationProfile(st.Id, 1, out _, out feedback);
+            }
+
+            // 1) Hazir ciktilar varsa once topla
+            if (st.ReadyOutputCount > 0 &&
+                StationsAndPiles.TryCollectStationOutput(st.Id, out PrimitiveCraftOutputId outId, out int collectedCount))
+            {
+                VisualInventorySlot outSlot = Stage1VisualHotbarAndInventoryUi.BuildSlotForCraftOutput(outId);
+                if (outSlot.IsEmpty)
+                {
+                    outSlot = new VisualInventorySlot { Kind = InventoryItemKind.AshlarBlock, SubId = 0, Count = collectedCount, Durability01 = 1f };
+                }
+                inv.TryAddHarvestedWorldItem(outSlot.Kind, outSlot.SubId, collectedCount, miningCtrl, outSlot.ShapeDna);
+                string itemName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in outSlot);
+                feedback = $"📦 {SiteStationAndPileRegistry.GetStationTurkishName(st.StationType)}: +{collectedCount}× {itemName} alındı!";
+                return true;
+            }
+
+            bool isThermal = SiteStationAndPileRegistry.IsThermalFurnaceStation(st.StationType);
+
+            // 2) Termal firin veya SteelRebarBench: Koruk takma / Yakit yukleme
+            if (isThermal || st.StationType == ArchitecturalStationType.SteelRebarBench)
+            {
+                if (isThermal && !held.IsEmpty && held.Kind == InventoryItemKind.LeatherBellows && !st.HasBellowsAttached)
+                {
+                    if (!isCreative && !inv.TryConsumeActiveHotbarSlot(1))
+                        return false;
+                    return StationsAndPiles.TryLoadStationInput(st.Id, 0, 0, attachBellows: true, out feedback);
+                }
+
+                if (!held.IsEmpty &&
+                    (held.Kind == InventoryItemKind.CharcoalChunk ||
+                     held.Kind == InventoryItemKind.SplitFirewood ||
+                     held.Kind == InventoryItemKind.Stick))
+                {
+                    int addFuel = held.Kind == InventoryItemKind.CharcoalChunk ? 3 : 2;
+                    if (!isCreative && !inv.TryConsumeActiveHotbarSlot(1))
+                        return false;
+                    return StationsAndPiles.TryLoadStationInput(st.Id, 0, addFuel, attachBellows: false, out feedback);
+                }
+            }
+
+            // 3) Hammadde yukleme (bos ise veya elde uygun hammadde varsa — isleme aleti tutmuyorsa)
+            bool holdingFlint = !held.IsEmpty && held.Kind == InventoryItemKind.FlintStone;
+            bool holdingBellows = !held.IsEmpty && held.Kind == InventoryItemKind.LeatherBellows;
+            bool holdingOperateTool = !held.IsEmpty &&
+                (held.Kind == InventoryItemKind.ToolStoneHammer ||
+                 held.Kind == InventoryItemKind.ToolMasonChisel ||
+                 held.Kind == InventoryItemKind.ToolMicroChisel ||
+                 held.Kind == InventoryItemKind.ToolTorqueWrench ||
+                 held.Kind == InventoryItemKind.ToolPickaxe);
+            if (!holdingFlint && !holdingBellows && !holdingOperateTool && (st.LoadedRawCount == 0 || !held.IsEmpty))
+            {
+                if (TryConsumeStationRawBatch(st.ActiveOutputId, inv, miningCtrl, isCreative, out int rawUnitsLoaded, out string missingRawMsg))
+                {
+                    int autoFuel = 0;
+                    if ((isThermal || st.StationType == ArchitecturalStationType.SteelRebarBench) && st.FuelCount == 0)
+                    {
+                        if (isCreative ||
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.CharcoalChunk, 0, 1, miningCtrl, ignoreSubId: true) ||
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.SplitFirewood, 0, 1, miningCtrl, ignoreSubId: true))
+                        {
+                            autoFuel = isThermal ? 2 : 1;
+                        }
+                    }
+
+                    StationsAndPiles.TryLoadStationInput(st.Id, rawUnitsLoaded, autoFuel, attachBellows: false, out string loadMsg);
+
+                    if (!isThermal)
+                    {
+                        if (st.StationType == ArchitecturalStationType.MasonsChiselTable)
+                        {
+                            bool hasChisel = inv.CountItemInInventory(InventoryItemKind.ToolMasonChisel, 0, ignoreSubId: true) > 0 ||
+                                             inv.CountItemInInventory(InventoryItemKind.ToolMicroChisel, 0, ignoreSubId: true) > 0;
+                            if (isCreative || hasChisel)
+                            {
+                                StationsAndPiles.TryStrikeOrOperateStation(st.Id, false, false, isCreativeMode: true, out _, out _, out feedback);
+                                return true;
+                            }
+                        }
+                        else if (st.StationType == ArchitecturalStationType.SteelRebarBench)
+                        {
+                            bool hasHammer = inv.CountItemInInventory(InventoryItemKind.ToolStoneHammer, 0, ignoreSubId: true) > 0 ||
+                                             inv.CountItemInInventory(InventoryItemKind.ToolTorqueWrench, 0, ignoreSubId: true) > 0;
+                            if (isCreative)
+                            {
+                                StationsAndPiles.TryStrikeOrOperateStation(st.Id, false, false, isCreativeMode: true, out _, out _, out feedback);
+                                return true;
+                            }
+                            if (hasHammer)
+                            {
+                                StationsAndPiles.TryStrikeOrOperateStation(st.Id, false, false, isCreativeMode: false, out _, out _, out feedback);
+                                return true;
+                            }
+                        }
+                    }
+
+                    feedback = loadMsg;
+                    return true;
+                }
+                else if (st.LoadedRawCount == 0)
+                {
+                    feedback = missingRawMsg;
+                    return true;
+                }
+            }
+
+            // 4) Termal firin: Yakma veya koruk pompalama / durum okuma
+            if (isThermal)
+            {
+                if (!st.IsLit)
+                {
+                    bool hasFlint = holdingFlint || inv.CountItemInInventory(InventoryItemKind.FlintStone, 0, ignoreSubId: true) > 0;
+                    if (!isCreative && st.FuelCount == 0)
+                    {
+                        if (inv.TryConsumeItemFromInventory(InventoryItemKind.CharcoalChunk, 0, 1, miningCtrl, ignoreSubId: true) ||
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.SplitFirewood, 0, 1, miningCtrl, ignoreSubId: true))
+                        {
+                            StationsAndPiles.TryLoadStationInput(st.Id, 0, 2, attachBellows: false, out _);
+                        }
+                    }
+                    StationsAndPiles.TryStrikeOrOperateStation(st.Id, isSparkIgnition: hasFlint, isBellowsPump: false, isCreativeMode: isCreative, out _, out _, out feedback);
+                    return true;
+                }
+
+                bool canPumpBellows = holdingBellows || (st.HasBellowsAttached && st.TargetTempCelsius >= 1400f);
+                StationsAndPiles.TryStrikeOrOperateStation(st.Id, isSparkIgnition: false, isBellowsPump: canPumpBellows, isCreativeMode: isCreative, out _, out _, out feedback);
+                return true;
+            }
+
+            // 5) Mekanik tezgah (MasonsChiselTable / SteelRebarBench): Alet darbesi
+            if (st.StationType == ArchitecturalStationType.MasonsChiselTable && !isCreative)
+            {
+                bool hasMasonChisel =
+                    (!held.IsEmpty && (held.Kind == InventoryItemKind.ToolMasonChisel || held.Kind == InventoryItemKind.ToolMicroChisel)) ||
+                    inv.CountItemInInventory(InventoryItemKind.ToolMasonChisel, 0, ignoreSubId: true) > 0;
+                bool hasStrikeTool = hasMasonChisel ||
+                    inv.CountItemInInventory(InventoryItemKind.ToolStoneHammer, 0, ignoreSubId: true) > 0 ||
+                    inv.CountItemInInventory(InventoryItemKind.ToolPickaxe, 0, ignoreSubId: true) > 0;
+                if (!hasStrikeTool)
+                {
+                    feedback = "⚒️ Taşçı Yontma Tezgâhı için çantada Taşçı Keskisi (ToolMasonChisel) veya Çekiç/Kazma gerekir!";
+                    return true;
+                }
+
+                // Tasci Keskisi tek vuruşta hassas kesme taş çıkarır!
+                if (hasMasonChisel)
+                {
+                    StationsAndPiles.TryStrikeOrOperateStation(st.Id, false, false, isCreativeMode: false, out _, out _, out _);
+                }
+            }
+            else if (st.StationType == ArchitecturalStationType.SteelRebarBench && !isCreative)
+            {
+                bool hasHammerOrWrench =
+                    (!held.IsEmpty && (held.Kind == InventoryItemKind.ToolStoneHammer || held.Kind == InventoryItemKind.ToolTorqueWrench || held.Kind == InventoryItemKind.ToolPickaxe)) ||
+                    inv.CountItemInInventory(InventoryItemKind.ToolStoneHammer, 0, ignoreSubId: true) > 0 ||
+                    inv.CountItemInInventory(InventoryItemKind.ToolTorqueWrench, 0, ignoreSubId: true) > 0 ||
+                    inv.CountItemInInventory(InventoryItemKind.ToolPickaxe, 0, ignoreSubId: true) > 0;
+                if (!hasHammerOrWrench)
+                {
+                    feedback = "🔨 Çelik Hadde & Donatı Tezgâhı için çantada veya elde Çekiç (ToolStoneHammer) gerekir!";
+                    return true;
+                }
+            }
+
+            StationsAndPiles.TryStrikeOrOperateStation(st.Id, isSparkIgnition: false, isBellowsPump: false, isCreativeMode: isCreative, out _, out _, out feedback);
+            return true;
+        }
+
+        private static int CountSteelOrIronUnits(Stage1VisualHotbarAndInventoryUi inv, bool includeHardware)
+        {
+            int total = inv.CountItemInInventory(InventoryItemKind.MetalIngot, 3)
+                      + inv.CountItemInInventory(InventoryItemKind.MetalIngot, 2)
+                      + inv.CountItemInInventory(InventoryItemKind.WroughtIronBar, 0, ignoreSubId: true);
+            if (includeHardware)
+            {
+                total += inv.CountItemInInventory(InventoryItemKind.IronHardware, 0, ignoreSubId: true);
+            }
+            return total;
+        }
+
+        private static bool TryConsumeSteelOrIronUnits(
+            Stage1VisualHotbarAndInventoryUi inv,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            int requiredCount,
+            bool includeHardware)
+        {
+            if (requiredCount <= 0) return true;
+            if (CountSteelOrIronUnits(inv, includeHardware) < requiredCount) return false;
+
+            int rem = requiredCount;
+            while (rem > 0)
+            {
+                if (inv.TryConsumeItemFromInventory(InventoryItemKind.MetalIngot, 3, 1, miningCtrl)) { rem--; continue; }
+                if (inv.TryConsumeItemFromInventory(InventoryItemKind.MetalIngot, 2, 1, miningCtrl)) { rem--; continue; }
+                if (inv.TryConsumeItemFromInventory(InventoryItemKind.WroughtIronBar, 0, 1, miningCtrl, ignoreSubId: true)) { rem--; continue; }
+                if (includeHardware && inv.TryConsumeItemFromInventory(InventoryItemKind.IronHardware, 0, 1, miningCtrl, ignoreSubId: true)) { rem--; continue; }
+                break;
+            }
+            return rem == 0;
+        }
+
+        private static bool TryConsumeStationRawBatch(
+            PrimitiveCraftOutputId activeOutput,
+            Stage1VisualHotbarAndInventoryUi inv,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            bool isCreative,
+            out int rawUnitsLoaded,
+            out string missingMessage)
+        {
+            rawUnitsLoaded = 1;
+            missingMessage = string.Empty;
+            if (isCreative) return true;
+
+            switch (activeOutput)
+            {
+                case PrimitiveCraftOutputId.QuicklimePowder:
+                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.LimestoneChunk, 0, 2, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Limestone, 2, miningCtrl) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Limestone, 2, miningCtrl))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ Sönmemiş Kireç (900°C) için 2× Kireçtaşı (Limestone ID=20) gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.FiredClayBrick:
+                case PrimitiveCraftOutputId.RoofClayTile:
+                case PrimitiveCraftOutputId.EnglishBondBrickMasonry:
+                    if (inv.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true) >= 2 &&
+                        inv.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true) >= 1)
+                    {
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 0, 2, miningCtrl, ignoreSubId: true);
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 1, miningCtrl, ignoreSubId: true);
+                        return true;
+                    }
+                    missingMessage = "⚠️ Pişmiş Tuğla / Kiremit (950°C) için 2× Kil Topağı + 1× Kum Öbeği gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.CementClinkerNodule:
+                    if (inv.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true) >= 1 &&
+                        (inv.CountItemInInventory(InventoryItemKind.LimestoneChunk, 0, ignoreSubId: true) >= 2 ||
+                         inv.CountItemInInventory(InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Limestone) >= 2 ||
+                         inv.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Limestone) >= 2))
+                    {
+                        if (!inv.TryConsumeItemFromInventory(InventoryItemKind.LimestoneChunk, 0, 2, miningCtrl, ignoreSubId: true) &&
+                            !inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Limestone, 2, miningCtrl))
+                        {
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Limestone, 2, miningCtrl);
+                        }
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 0, 1, miningCtrl, ignoreSubId: true);
+                        return true;
+                    }
+                    missingMessage = "⚠️ Çimento Klinkeri (1450°C) için 2× Kireçtaşı + 1× Kil Topağı gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.PortlandCementBag:
+                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.PortlandCementBag, 1, 2, miningCtrl))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ Portland Çimentosu öğütmek için 2× Çimento Klinkeri (1450°C Fırın çıktısı) gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.DressedMarbleBlock:
+                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Marble, 1, miningCtrl) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Marble, 1, miningCtrl))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ İşlenmiş Mermer için 1× Doğal Mermer gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.CutAshlarStone:
+                case PrimitiveCraftOutputId.CrushedLimeAggregate:
+                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 1, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.LimestoneChunk, 0, 1, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Stone, 1, miningCtrl) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Cobblestone, 1, miningCtrl) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.Limestone, 1, miningCtrl))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ Kesme Taş / Kemer Taşı yontmak için 1× Kaba Taş veya Kireçtaşı gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.LeadedGlassPane:
+                    if (inv.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true) >= 2)
+                    {
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 2, miningCtrl, ignoreSubId: true);
+                        return true;
+                    }
+                    missingMessage = "⚠️ Kurşunlu Cam (1150°C) için 2× Kum Öbeği gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.SteelRebarBundle:
+                case PrimitiveCraftOutputId.SteelXBraceAndDeck:
+                    if (TryConsumeSteelOrIronUnits(inv, miningCtrl, 2, includeHardware: false))
+                    {
+                        return true;
+                    }
+                    missingMessage = activeOutput == PrimitiveCraftOutputId.SteelRebarBundle
+                        ? "⚠️ İnşaat Demiri Paketi (Rebar) için 2× Çelik / Demir Külçe gerekir!"
+                        : "⚠️ Çelik X-Çapraz & Trapez Sac için 2× Çelik / Demir Külçe gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.TelescopicShoringProp:
+                {
+                    int metal = CountSteelOrIronUnits(inv, includeHardware: true);
+                    int osb = inv.CountItemInInventory(InventoryItemKind.PlywoodSheathingPanel, 0, ignoreSubId: true)
+                            + inv.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlywoodOsbPanel)
+                            + inv.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true)
+                            + inv.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.WoodPlank);
+                    if (metal >= 2 && osb >= 2)
+                    {
+                        TryConsumeSteelOrIronUnits(inv, miningCtrl, 2, includeHardware: true);
+                        int remOsb = 2;
+                        while (remOsb > 0)
+                        {
+                            if (inv.TryConsumeItemFromInventory(InventoryItemKind.PlywoodSheathingPanel, 0, 1, miningCtrl, ignoreSubId: true)) { remOsb--; continue; }
+                            if (inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlywoodOsbPanel, 1, miningCtrl)) { remOsb--; continue; }
+                            if (inv.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 1, miningCtrl, ignoreSubId: true)) { remOsb--; continue; }
+                            if (inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.WoodPlank, 1, miningCtrl)) { remOsb--; continue; }
+                            break;
+                        }
+                        return true;
+                    }
+                    missingMessage = $"⚠️ Teleskopik Dikme için 2× Çelik/Demir ({metal}/2) + 2× OSB Panel veya Kalas ({osb}/2) gerekir!";
+                    return false;
+                }
+
+                case PrimitiveCraftOutputId.SteelHBeamColumn:
+                    if (TryConsumeSteelOrIronUnits(inv, miningCtrl, 3, includeHardware: true))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ Çelik H/I Kolon & Kiriş için 3× Çelik / Demir Külçe (veya Donanım) gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.SteelAnchorBoltSet:
+                case PrimitiveCraftOutputId.FloorJoistIronStrap:
+                case PrimitiveCraftOutputId.SteelGuyWireBrace:
+                    if (TryConsumeSteelOrIronUnits(inv, miningCtrl, 1, includeHardware: true))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ Ankraj / Gergi Halatı / Şeridi için 1× Çelik / Demir Külçe veya Donanım gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.ToolConcreteVibrator:
+                case PrimitiveCraftOutputId.ToolTorqueWrench:
+                    if (TryConsumeSteelOrIronUnits(inv, miningCtrl, 2, includeHardware: true))
+                    {
+                        return true;
+                    }
+                    missingMessage = activeOutput == PrimitiveCraftOutputId.ToolConcreteVibrator
+                        ? "⚠️ Beton Vibratör Çubuğu için 2× Çelik / Demir Külçe veya Donanım gerekir!"
+                        : "⚠️ Çelik Tork Anahtarı için 1× Çelik/Demir Külçe + 1× Demir Donanım/Külçe gerekir!";
+                    return false;
+
+                default:
+                    if (TryConsumeSteelOrIronUnits(inv, miningCtrl, 1, includeHardware: true))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ Çelik Donatı Tezgâhı için 1× Çelik / Dövme Demir Külçesi gerekir!";
+                    return false;
+            }
         }
 
         private static void EmitQuad(List<FacetedVoxelTriangle> dst, Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 n, byte matId)

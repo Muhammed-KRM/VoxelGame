@@ -2,6 +2,7 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using Stratocraft.Core.Structures;
 
 namespace Stratocraft.Physics.RigidTimber
 {
@@ -50,6 +51,21 @@ namespace Stratocraft.Physics.RigidTimber
         private static readonly JoineryStrengthSpec RopeLashedSpec = new(5.5e5f, 6.2e5f, 1.50f, 22e6f, 3.2e-7f);
         // Islak Harc / Siva Bagi (MortarBonded — tas & tugla yapilar icin)
         private static readonly JoineryStrengthSpec MortarBondedSpec = new(9.5e5f, 1.4e6f, 1.90f, 30e6f, 1.9e-7f);
+        // Kuru Tas Kenetleme (DryStoneInterlock — yuksek basinc & surtunme, cekme yok)
+        private static readonly JoineryStrengthSpec DryStoneInterlockSpec = new(0f, 0f, 0.72f, 35e6f, 3.0e-7f);
+        // Kemer Kilit Tasi (KeystoneLock — yuksek basinc ve kilit surtunmesi)
+        private static readonly JoineryStrengthSpec KeystoneLockSpec = new(1.5e5f, 4.5e5f, 1.85f, 45e6f, 1.8e-7f);
+        // Monolitik Betonarme Dokum (ConcreteMonolithicPour — yuksek cekme/kesme/basinc)
+        private static readonly JoineryStrengthSpec ConcreteMonolithicPourSpec = new(2.8e6f, 4.2e6f, 2.60f, 35e6f, 1.0e-7f);
+        // Celik Bulon Baglantisi (SteelTorqueBolt — torklanmis celik yapi bulonu)
+        private static readonly JoineryStrengthSpec SteelTorqueBoltSpec = new(8.5e6f, 7.2e6f, 2.10f, 120e6f, 0.8e-7f);
+
+        /// <summary>Anlik kurlenme oranina (0..1) bagli harc dayaniklilik olcegi [0.28 .. 1.0].</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float EvaluateCureStrengthScale(float cureRatio01)
+        {
+            return MortarConstants.EvaluateMortarStrengthFactor(MortarType.Lime, cureRatio01);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static JoineryStrengthSpec GetJoinerySpec(TimberJoineryKind kind)
@@ -65,6 +81,10 @@ namespace Stratocraft.Physics.RigidTimber
                 TimberJoineryKind.IronNailed => IronNailedSpec,
                 TimberJoineryKind.RopeLashed => RopeLashedSpec,
                 TimberJoineryKind.MortarBonded => MortarBondedSpec,
+                TimberJoineryKind.DryStoneInterlock => DryStoneInterlockSpec,
+                TimberJoineryKind.KeystoneLock => KeystoneLockSpec,
+                TimberJoineryKind.ConcreteMonolithicPour => ConcreteMonolithicPourSpec,
+                TimberJoineryKind.SteelTorqueBolt => SteelTorqueBoltSpec,
                 _ => FrictionOnlySpec
             };
         }
@@ -130,17 +150,21 @@ namespace Stratocraft.Physics.RigidTimber
             float substepDt,
             int islandId,
             long currentTick,
-            IRigidPhysicsTraceSink? traceSink = null)
+            IRigidPhysicsTraceSink? traceSink = null,
+            float cureRatio01 = 1.0f)
         {
             if (bond.IsActive == 0) return false;
 
             float invH2 = 1.0f / MathF.Max(1e-8f, substepDt * substepDt);
             JoineryStrengthSpec spec = GetJoinerySpec(bond.Joinery);
             float cornerArea = MathF.Max(0.005f, bond.ContactAreaM2 * 0.25f);
+            float cureScale = bond.Joinery == TimberJoineryKind.MortarBonded
+                ? EvaluateCureStrengthScale(cureRatio01)
+                : 1.0f;
 
-            float maxTensileN = spec.TensileStrengthPa * cornerArea;
+            float maxTensileN = spec.TensileStrengthPa * cornerArea * cureScale;
             float maxCompN = spec.CompressionStrengthPa * cornerArea;
-            float baseShearN = spec.CohesionPa * cornerArea;
+            float baseShearN = spec.CohesionPa * cornerArea * cureScale;
 
             byte prevMask = bond.CornerBrokenMask;
             float worstRatio = 0f;

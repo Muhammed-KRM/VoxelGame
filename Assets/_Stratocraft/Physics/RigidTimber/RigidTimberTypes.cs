@@ -37,7 +37,17 @@ namespace Stratocraft.Physics.RigidTimber
         Brace = 5,
         TieBeam = 6,
         RidgeBeam = 7,
-        RoofSheathing = 8
+        RoofSheathing = 8,
+        MasonryBlock = 9,
+        ArchVoussoir = 10,
+        ArchKeystone = 11,
+        FormworkPanel = 12,
+        ShoringProp = 13,
+        RebarCage = 14,
+        ConcreteElement = 15,
+        SteelHBeam = 16,
+        SteelDeck = 17,
+        LadderRungFrame = 18
     }
 
     /// <summary>Agac turleri — gercek yogunluk (kg/m^3), E (Pa) ve egilme dayanimi f_b (Pa) icin (DOK3 Bolum 5.2).</summary>
@@ -50,7 +60,7 @@ namespace Stratocraft.Physics.RigidTimber
         Ironwood = 4
     }
 
-    /// <summary>Iki tek-parca eleman arasindaki birlesim / kertik / baglanti turu (DOK4 Bolum 4 + Faz F2).</summary>
+    /// <summary>Iki tek-parca eleman arasindaki birlesim / kertik / baglanti turu (DOK4 Bolum 4 + Faz F2 + Faz 3.2).</summary>
     public enum TimberJoineryKind : byte
     {
         FrictionOnly = 0,
@@ -62,7 +72,11 @@ namespace Stratocraft.Physics.RigidTimber
         SideMortisePegged = 6,
         IronNailed = 7,
         RopeLashed = 8,
-        MortarBonded = 9
+        MortarBonded = 9,
+        DryStoneInterlock = 10,
+        KeystoneLock = 11,
+        ConcreteMonolithicPour = 12,
+        SteelTorqueBolt = 13
     }
 
     /// <summary>

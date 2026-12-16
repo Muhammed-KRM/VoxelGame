@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using Stratocraft.Core.Modding;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.RigidTimber;
@@ -61,6 +62,11 @@ namespace Stratocraft.Character
         {
             get
             {
+                if (HubTabIndex == 3 && !string.IsNullOrWhiteSpace(_searchQuery))
+                {
+                    int matchCount = GetSearchMatchedCount();
+                    return Math.Max(1, (matchCount + EntriesPerSpread - 1) / EntriesPerSpread);
+                }
                 int activeTab = SurvivalRecipeBookCatalog.ClampTabIndex(SelectedTabIndex);
                 int entryCount = SurvivalRecipeBookCatalog.GetEntriesForTab(activeTab).Length;
                 return Math.Max(1, (entryCount + EntriesPerSpread - 1) / EntriesPerSpread);
@@ -96,6 +102,7 @@ namespace Stratocraft.Character
             if (!IsOpen) return;
             IsOpen = false;
 #if UNITY_5_3_OR_NEWER
+            _isSearchFieldFocused = false;
             if (restoreCursorLock)
             {
                 Cursor.lockState = CursorLockMode.Locked;
@@ -147,6 +154,7 @@ namespace Stratocraft.Character
         public Action<TimberBuildPreviewKind, bool>? OnSiteOrFixtureAction;
         public Action<MindStructureBlueprintId>? OnValidateMindClusterAction;
         public Action<int>? OnSelectSawhorseRecipeAction;
+        public Action<ArchitecturalStationType>? OnBuildArchitecturalStationAction;
         public Action? OnOpenAdvanced9SchoolMenuAction;
 
         private static readonly GUIContent[] s_HubTabLabels =
@@ -240,6 +248,15 @@ namespace Stratocraft.Character
         private Vector2 _leftPageScroll;
         private Vector2 _rightPageScroll;
         private bool _stylesInitialized;
+        private const string SearchInputControlName = "StratocraftRecipeBookSearchInput";
+        private string _searchQuery = string.Empty;
+        private string _cachedSearchQuery = string.Empty;
+        private bool _searchCacheDirty = true;
+        private bool _isSearchFieldFocused;
+        private readonly List<SurvivalRecipeBookEntry> _searchEntryScratch = new(32);
+        private CachedEntryGuiContent[] _searchMatchesArray = Array.Empty<CachedEntryGuiContent>();
+        private GUIStyle? _searchFieldStyle;
+        private GUIStyle? _searchLabelStyle;
 
         private GUIStyle? _runningHeaderStyle;
         private GUIStyle? _pageTitleStyle;
@@ -288,6 +305,25 @@ namespace Stratocraft.Character
             bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
+
+            if (IsOpen && _isSearchFieldFocused)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape))
+                {
+                    if (!string.IsNullOrEmpty(_searchQuery))
+                    {
+                        _searchQuery = string.Empty;
+                        _isSearchFieldFocused = false;
+                        CurrentSpreadIndex = 0;
+                    }
+                    else
+                    {
+                        Close(restoreCursorLock: true);
+                    }
+                    return true;
+                }
+                return false;
+            }
 
             if (!ctrlHeld && !shiftHeld && !altHeld && Input.ConsumeKeyDown(KeyCode.B))
             {
@@ -615,22 +651,60 @@ namespace Stratocraft.Character
                 }
 
                 Rect bookLeftBody = new Rect(leftBodyRect.x, leftBodyRect.y + subBarH + 6f, leftBodyRect.width, Mathf.Max(80f, leftBodyRect.height - subBarH - 6f));
-                CachedEntryGuiContent[] entries = _cachedTabEntries![activeTab];
+                const float searchBarH = 26f;
+                Rect searchRow = new Rect(rightBodyRect.x, rightBodyRect.y, rightBodyRect.width, searchBarH);
+                DrawFramedRect(searchRow, ColCardFill, ColCardBorder, 1f);
+                GUI.Label(new Rect(searchRow.x + 6f, searchRow.y + 2f, 58f, searchBarH - 4f), "🔍 Ara:", _searchLabelStyle!);
+                Rect inputRect = new Rect(searchRow.x + 64f, searchRow.y + 2f, Mathf.Max(80f, searchRow.width - 98f), searchBarH - 4f);
+                GUI.SetNextControlName(SearchInputControlName);
+                string nextQuery = GUI.TextField(inputRect, _searchQuery, 48, _searchFieldStyle!);
+                if (!string.Equals(nextQuery, _searchQuery, StringComparison.Ordinal))
+                {
+                    _searchQuery = nextQuery;
+                    _searchCacheDirty = true;
+                    CurrentSpreadIndex = 0;
+                    _leftPageScroll = Vector2.zero;
+                    _rightPageScroll = Vector2.zero;
+                }
+                _isSearchFieldFocused = string.Equals(GUI.GetNameOfFocusedControl(), SearchInputControlName, StringComparison.Ordinal);
+                Rect clearSearchRect = new Rect(searchRow.xMax - 30f, searchRow.y + 2f, 26f, searchBarH - 4f);
+                DrawFramedRect(clearSearchRect, ColNavBtnActiveFill, ColNavBtnActiveBorder, 1f);
+                GUI.Label(clearSearchRect, "✕", _navButtonActiveStyle!);
+                if (GUI.Button(clearSearchRect, GUIContent.none, GUIStyle.none) && !string.IsNullOrEmpty(_searchQuery))
+                {
+                    _searchQuery = string.Empty;
+                    _searchCacheDirty = true;
+                    CurrentSpreadIndex = 0;
+                }
+
+                Rect bookRightBody = new Rect(rightBodyRect.x, rightBodyRect.y + searchBarH + 6f, rightBodyRect.width, Mathf.Max(80f, rightBodyRect.height - searchBarH - 6f));
+                CachedEntryGuiContent[] entries = !string.IsNullOrWhiteSpace(_searchQuery)
+                    ? GetSearchMatchedGuiEntries()
+                    : _cachedTabEntries![activeTab];
+                totalSpreads = Math.Max(1, (entries.Length + EntriesPerSpread - 1) / EntriesPerSpread);
+                if (CurrentSpreadIndex >= totalSpreads) CurrentSpreadIndex = Math.Max(0, totalSpreads - 1);
                 int baseEntryIdx = CurrentSpreadIndex * EntriesPerSpread;
 
-                DrawPageCards(
-                    bookLeftBody,
-                    entries,
-                    startIndex: baseEntryIdx,
-                    count: EntriesPerPage,
-                    ref _leftPageScroll);
+                if (entries.Length == 0)
+                {
+                    GUI.Label(bookLeftBody, "Aranan ifadeyle eşleşen tarif bulunamadı.", _subtitleStyle!);
+                }
+                else
+                {
+                    DrawPageCards(
+                        bookLeftBody,
+                        entries,
+                        startIndex: baseEntryIdx,
+                        count: EntriesPerPage,
+                        ref _leftPageScroll);
 
-                DrawPageCards(
-                    rightBodyRect,
-                    entries,
-                    startIndex: baseEntryIdx + EntriesPerPage,
-                    count: EntriesPerPage,
-                    ref _rightPageScroll);
+                    DrawPageCards(
+                        bookRightBody,
+                        entries,
+                        startIndex: baseEntryIdx + EntriesPerPage,
+                        count: EntriesPerPage,
+                        ref _rightPageScroll);
+                }
             }
 
             // 12) Alt Cetvel Cizgisi + Sayfa Numaralari (0 B GC) + Yaprak Cevirme Butonlari + Kisayol Ipucu
@@ -858,7 +932,7 @@ namespace Stratocraft.Character
         private void DrawDoorsFurnitureAndKilnsHubSpread(Rect leftBody, Rect rightBody)
         {
             const float gap = 5f;
-            float lH = Mathf.Floor((leftBody.height - gap * 7f) / 8f);
+            float lH = Mathf.Floor((leftBody.height - gap * 8f) / 9f);
             void FBtn(int idx, TimberBuildPreviewKind kind, string title, string desc)
             {
                 Rect r = new Rect(leftBody.x, leftBody.y + idx * (lH + gap), leftBody.width, lH);
@@ -870,7 +944,7 @@ namespace Stratocraft.Character
             }
 
             FBtn(0, TimberBuildPreviewKind.SawhorseBench, "🪚 Bıçkı Sehpası & Mekanik Hızar", "[I] Bezi (2 Odun+2 Dal+2 Lif) | Kalas: Kama(2×)->Testere(4×)->Hızar(6×)");
-            FBtn(1, TimberBuildPreviewKind.MortarMixingTrough, "🥣 Harç Teknesi ([I] 0 Demir: 2 Odun+1 Kil+2 Lif)", "[E] 2 Kil+2 Lif = 3× Kil Sıva Harcı | [Shift+E] Kireç Badana | Taş Keser: Çakmak+Dal+Lif");
+            FBtn(1, TimberBuildPreviewKind.MortarMixingTrough, "🥣 Harç & Beton Teknesi ([I] 0 Demir: 2 Odun+1 Kil+2 Lif)", "[E] Çimento->Taze Beton | Kireç Harcı | Horasan | Kil | [Shift+E] Mod / Kireç Söndür");
             FBtn(2, TimberBuildPreviewKind.HingedDoor, "🚪 Kapı & Pencere (+Deri Perde)", "Gereken: Kapı/Pencere Kiti (Pencereye [E] Ham Deri gerilebilir)");
             FBtn(3, TimberBuildPreviewKind.StoneFireplace, "🔥 Taş Şömine, Odun Rafı & Kazan", "8 Taş+4 Kil (Odun kurutma rafı ve et/çorba kazanı takılır)");
             FBtn(4, TimberBuildPreviewKind.RainWaterBarrel, "🛢️ Yağmur Fıçısı & Zemin Kileri", "Oluk altında yağmurda dolar; kiler kapağı bozulmayı %70 yavaşlatır");
@@ -878,7 +952,28 @@ namespace Stratocraft.Character
             FBtn(6, TimberBuildPreviewKind.WovenRugAndHideMat, "🧶 Hasır Halı & Dumansız Yağ Kandili", "Zemin soğuğunu keser; kandil kapalı odada dumansız ışık verir");
             FBtn(7, TimberBuildPreviewKind.MechanicalSawmill, "⚙️ Yel Değirmenli Mekanik Hızar", "Dönen Yel Değirmeni yanında 1 Odun -> 6× Uzun Kalas keser!");
 
-            float rH = Mathf.Floor((rightBody.height - gap * 7f) / 8f);
+            Rect kilnRect = new Rect(leftBody.x, leftBody.y + 8f * (lH + gap), leftBody.width, lH);
+            if (DrawHubCardButton(
+                    kilnRect,
+                    "🔥 Kireç, Tuğla & Çimento Fırını (MasonryKiln)",
+                    "4× Taş | [Shift+E] Kireç (900°C) / Tuğla (950°C) / Çimento Klinkeri (1450°C) | [E] Al",
+                    OnBuildArchitecturalStationAction != null ? "Kur" : "Rehbere Git",
+                    null,
+                    out _))
+            {
+                if (OnBuildArchitecturalStationAction != null)
+                {
+                    OnBuildArchitecturalStationAction.Invoke(ArchitecturalStationType.MasonryKiln);
+                    Close(restoreCursorLock: true);
+                }
+                else
+                {
+                    SelectHubTab(3);
+                    SelectTab(SurvivalRecipeBookTab.MindBuildingStructures);
+                }
+            }
+
+            float rH = Mathf.Floor((rightBody.height - gap * 9f) / 10f);
             void SRecipeBtn(int slot, int recipeIdx, string title, string cost)
             {
                 Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
@@ -891,12 +986,54 @@ namespace Stratocraft.Character
 
             SRecipeBtn(0, 0, "🪵 Kalas Biç/Yar (3 Kademeli)", "ModRegistry: İlkel Kama(2×) | El Testeresi(4×) | Yel Değirmenli Hızar(6×)");
             SRecipeBtn(1, 1, "🚪 Kapı & 🪟 Pencere & 🪜 Merdiven", "Çivi/Kavela + Çekiç/Balta gerekir (Bıçkıda [Shift+E] 20 tarif)");
-            SRecipeBtn(2, 10, "🥣 Harç Teknesi Kiti (İç Sıva İçin)", "1 Odun + 3 Kalas + 2 Dal + 1 Lif + 4 Çivi/Kavela -> Kil Sıva");
+            SRecipeBtn(2, 10, "🥣 Harç Teknesi Kiti (Kireç, Horasan & Beton)", "1 Odun + 3 Kalas + 2 Dal + 1 Lif + 4 Çivi -> Taze Beton/Kireç/Horasan");
             SRecipeBtn(3, 11, "🪵 Odun Rafı & 🍲 Ocak Kazanı Kiti", "Çivi/Kavela ile sabitle: odun kurutur, eti dumansız tütsüler");
             SRecipeBtn(4, 13, "🛢️ Yağmur Fıçısı & 🕳️ Kiler Kapağı", "4 Çivi/Kavela ile çemberle; yağmur biriktirir & kiler açar");
             SRecipeBtn(5, 14, "🏺 Kiler Rafı & 🪝 Alet Askısı Kiti", "Duvara çivili alet/silah askısı ve toprak küp depolama rafı");
             SRecipeBtn(6, 15, "🧶 Hasır Halı & 🪔 Yağ Kandili Kiti", "Isı konforu artırıcı post halı + temiz iç mekan kandili");
             SRecipeBtn(7, 19, "⚙️ Yel Değirmenli Mekanik Hızar Kiti", "2 Odun + 6 Kalas + 4 Dal + 4 Lif + 8 Çivi/Kavela ([Shift+E])");
+
+            Rect chiselRect = new Rect(rightBody.x, rightBody.y + 8f * (rH + gap), rightBody.width, rH);
+            if (DrawHubCardButton(
+                    chiselRect,
+                    "⚒️ Taşçı Yontma Tezgâhı (MasonsChiselTable)",
+                    "2× Taş | Kesme Taş, Mermer & Çimento Öğütme ([E] Yont | [Shift+E] Profil)",
+                    OnBuildArchitecturalStationAction != null ? "Kur" : "Rehbere Git",
+                    null,
+                    out _))
+            {
+                if (OnBuildArchitecturalStationAction != null)
+                {
+                    OnBuildArchitecturalStationAction.Invoke(ArchitecturalStationType.MasonsChiselTable);
+                    Close(restoreCursorLock: true);
+                }
+                else
+                {
+                    SelectHubTab(3);
+                    SelectTab(SurvivalRecipeBookTab.MindBuildingStructures);
+                }
+            }
+
+            Rect rebarRect = new Rect(rightBody.x, rightBody.y + 9f * (rH + gap), rightBody.width, rH);
+            if (DrawHubCardButton(
+                    rebarRect,
+                    "🔩 Çelik Hadde & Donatı Tezgâhı (SteelRebarBench)",
+                    "2× Çelik/Demir | Rebar, Dikme, Ankraj, H-Kolon, X-Sac, Vibratör & Tork ([Shift+E]/[E])",
+                    OnBuildArchitecturalStationAction != null ? "Kur" : "Rehbere Git",
+                    null,
+                    out _))
+            {
+                if (OnBuildArchitecturalStationAction != null)
+                {
+                    OnBuildArchitecturalStationAction.Invoke(ArchitecturalStationType.SteelRebarBench);
+                    Close(restoreCursorLock: true);
+                }
+                else
+                {
+                    SelectHubTab(3);
+                    SelectTab(SurvivalRecipeBookTab.MindBuildingStructures);
+                }
+            }
         }
 
         private void DrawPageCards(
@@ -1299,6 +1436,23 @@ namespace Stratocraft.Character
                 normal = { textColor = ColEntryTitleText }
             };
 
+            _searchLabelStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleLeft,
+                wordWrap = false,
+                normal = { textColor = ColEntryTitleText }
+            };
+
+            _searchFieldStyle = new GUIStyle(GUI.skin.textField)
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Normal,
+                alignment = TextAnchor.MiddleLeft,
+                normal = { textColor = ColEntryTitleText }
+            };
+
             _ingredientsHeaderContent = new GUIContent("Gerekenler:");
             _previewLoadingContent = new GUIContent("Görsel hazırlanıyor…");
 
@@ -1335,7 +1489,66 @@ namespace Stratocraft.Character
                 _cachedTabEntries[t] = cachedList;
             }
         }
+
+        private int GetSearchMatchedCount()
+        {
+            if (string.IsNullOrWhiteSpace(_searchQuery)) return 0;
+            SurvivalRecipeBookCatalog.SearchEntries(_searchQuery, _searchEntryScratch);
+            return _searchEntryScratch.Count;
+        }
+
+        private CachedEntryGuiContent[] GetSearchMatchedGuiEntries()
+        {
+            if (!_searchCacheDirty && string.Equals(_searchQuery, _cachedSearchQuery, StringComparison.Ordinal))
+            {
+                return _searchMatchesArray;
+            }
+
+            _cachedSearchQuery = _searchQuery;
+            _searchCacheDirty = false;
+            SurvivalRecipeBookCatalog.SearchEntries(_searchQuery, _searchEntryScratch);
+            if (_searchEntryScratch.Count == 0)
+            {
+                _searchMatchesArray = Array.Empty<CachedEntryGuiContent>();
+                return _searchMatchesArray;
+            }
+
+            var arr = new CachedEntryGuiContent[_searchEntryScratch.Count];
+            for (int i = 0; i < _searchEntryScratch.Count; i++)
+            {
+                arr[i] = FindCachedGuiEntry(_searchEntryScratch[i]);
+            }
+            _searchMatchesArray = arr;
+            return _searchMatchesArray;
+        }
+
+        private CachedEntryGuiContent FindCachedGuiEntry(in SurvivalRecipeBookEntry entry)
+        {
+            if (_cachedTabEntries != null)
+            {
+                int t = SurvivalRecipeBookCatalog.ClampTabIndex((int)entry.Tab);
+                CachedEntryGuiContent[] tabArr = _cachedTabEntries[t];
+                for (int i = 0; i < tabArr.Length; i++)
+                {
+                    if (string.Equals(tabArr[i].Id, entry.Id, StringComparison.Ordinal))
+                    {
+                        return tabArr[i];
+                    }
+                }
+            }
+            return new CachedEntryGuiContent(in entry);
+        }
 #else
+        private string _searchQuery = string.Empty;
+        private readonly List<SurvivalRecipeBookEntry> _searchEntryScratch = new(32);
+
+        private int GetSearchMatchedCount()
+        {
+            if (string.IsNullOrWhiteSpace(_searchQuery)) return 0;
+            SurvivalRecipeBookCatalog.SearchEntries(_searchQuery, _searchEntryScratch);
+            return _searchEntryScratch.Count;
+        }
+
         public bool StepHotkeys(bool externalUiBlocked = false)
         {
             if (externalUiBlocked && IsOpen)

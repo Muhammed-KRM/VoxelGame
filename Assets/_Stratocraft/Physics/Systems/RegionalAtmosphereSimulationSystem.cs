@@ -43,9 +43,12 @@ namespace Stratocraft.Physics.Systems
         private float[] _biomeTempOffsetCelsius = new float[TotalCells];
         private float[] _biomeTempOffsetBack = new float[TotalCells];
         private readonly float[] _seaLevelPressureAnomHpa = new float[TotalCells];
+        private readonly float[] _synopticUpdraftMps = new float[TotalCells];
+        private readonly float[] _synopticBoundaryRh = new float[TotalCells];
         private readonly float[] _evaporationRateMmPerHour = new float[TotalCells];
         private AtmosphereTerrainSamplerDelegate? _terrainSampler;
         private float _lastBaseSynopticLandTempC = 17.5f;
+        private readonly int _worldSeed;
 
         private float _originWorldX = -0.5f * DomainSizeMeters; // -1024m
         private float _originWorldZ = -0.5f * DomainSizeMeters; // -1024m
@@ -72,6 +75,7 @@ namespace Stratocraft.Physics.Systems
 
         public RegionalAtmosphereSimulationSystem(int worldSeed = 14532026)
         {
+            _worldSeed = worldSeed;
             _ensoState = EnsoRechargeOscillatorState.CreateDefault(worldSeed);
             InitializeDefaultMesoscaleTerrain(worldSeed);
             InitializeEquilibriumAtmosphere(totalWorldSeconds: 1800.0);
@@ -167,7 +171,8 @@ namespace Stratocraft.Physics.Systems
                 {
                     ref AtmosphereCellState cell = ref _cellsFront[i];
                     float h = _terrainHeightMeters[i];
-                    cell.StationPressureHpa = ComputeHydrostaticStationPressureHpa(1013.25f, h, cell.AirTempCelsius);
+                    float slp = Math.Clamp(1013.25f + _seaLevelPressureAnomHpa[i], 960.0f, 1050.0f);
+                    cell.StationPressureHpa = ComputeHydrostaticStationPressureHpa(slp, h, cell.AirTempCelsius);
                     float td = ComputeDewPointCelsius(cell.AirTempCelsius, cell.VaporPressureHpa);
                     cell.CloudBaseWorldY = (ushort)Math.Clamp((int)MathF.Round(ComputeLclCloudBaseWorldY(h, cell.AirTempCelsius, td)), 0, 65535);
                 }
@@ -188,36 +193,66 @@ namespace Stratocraft.Physics.Systems
             float baseSeaLevelTempC = 18.5f + (9.5f * (declDeg / StratocraftConstants.SolarAxialTiltDegrees)) + (1.4f * _ensoState.TeAnomalyK);
             _lastBaseSynopticLandTempC = baseSeaLevelTempC;
 
-            for (int i = 0; i < TotalCells; i++)
+            for (int cz = 0; cz < GridSideCells; cz++)
             {
-                float h = _terrainHeightMeters[i];
-                float sea = _seaFraction01[i];
-                float airT = Math.Clamp(baseSeaLevelTempC + _biomeTempOffsetCelsius[i] - (0.0065f * h), -60.0f, 65.0f);
-                float surfT = airT + ((1.0f - sea) * (clearSkyWm2 * 0.003f));
-                float pStation = ComputeHydrostaticStationPressureHpa(1013.25f, h, airT);
-                float es = ComputeTetensSaturationVaporHpa(airT);
-                float rhInit = (0.84f * sea) + (0.52f * (1.0f - sea));
-                float ea = es * rhInit;
-                float td = ComputeDewPointCelsius(airT, ea);
-                float lcl = ComputeLclCloudBaseWorldY(h, airT, td);
-                ushort baseY = (ushort)Math.Clamp((int)MathF.Round(lcl), 0, ushort.MaxValue);
-
-                _cellsFront[i] = new AtmosphereCellState
+                float worldZ = _originWorldZ + ((cz + 0.5f) * CellSizeMeters);
+                for (int cx = 0; cx < GridSideCells; cx++)
                 {
-                    SurfaceTempCelsius = surfT,
-                    AirTempCelsius = airT,
-                    StationPressureHpa = pStation,
-                    VaporPressureHpa = ea,
-                    CloudWaterKgPerM2 = sea > 0.5f ? 0.12f : 0.02f,
-                    SurfacePrecipMmPerHour = 0.0f,
-                    WindVelX = PrevailingWindX,
-                    WindVelZ = PrevailingWindZ,
-                    CloudBaseWorldY = baseY,
-                    CloudTopWorldY = sea > 0.5f ? (ushort)Math.Min(65535, baseY + 128) : baseY,
-                    CapeJPerKg = 0,
-                    ActiveKind = PrecipitationKind.None,
-                    Hazards = AtmosphericHazardFlags.None
-                };
+                    int i = (cz * GridSideCells) + cx;
+                    float worldX = _originWorldX + ((cx + 0.5f) * CellSizeMeters);
+                    EvaluateSynopticFieldAt(
+                        worldX,
+                        worldZ,
+                        totalWorldSeconds,
+                        _worldSeed,
+                        _ensoState.TeAnomalyK,
+                        out float synopticDeltaHpa,
+                        out float gradPdx,
+                        out float gradPdz,
+                        out float frontUpdraftMps,
+                        out float boundaryMoistureBoostRh);
+
+                    float h = _terrainHeightMeters[i];
+                    float sea = _seaFraction01[i];
+                    float airT = Math.Clamp(baseSeaLevelTempC + _biomeTempOffsetCelsius[i] - (0.0065f * h), -60.0f, 65.0f);
+                    float surfT = airT + ((1.0f - sea) * (clearSkyWm2 * 0.003f));
+                    float slpAnom = Math.Clamp(synopticDeltaHpa, -42.0f, 34.0f);
+                    _seaLevelPressureAnomHpa[i] = slpAnom;
+                    _synopticUpdraftMps[i] = frontUpdraftMps;
+                    _synopticBoundaryRh[i] = boundaryMoistureBoostRh;
+
+                    float pStation = ComputeHydrostaticStationPressureHpa(1013.25f + slpAnom, h, airT);
+                    float es = ComputeTetensSaturationVaporHpa(airT);
+                    float rhLand = Math.Clamp((0.55f * 0.52f) + (0.45f * boundaryMoistureBoostRh), 0.30f, 0.90f);
+                    float rhInit = (0.84f * sea) + (rhLand * (1.0f - sea));
+                    float ea = es * rhInit;
+                    float td = ComputeDewPointCelsius(airT, ea);
+                    float lcl = ComputeLclCloudBaseWorldY(h, airT, td);
+                    ushort baseY = (ushort)Math.Clamp((int)MathF.Round(lcl), 0, ushort.MaxValue);
+
+                    float uInit = PrevailingWindX - (240.0f * gradPdx) - (165.0f * gradPdz);
+                    float vInit = PrevailingWindZ - (240.0f * gradPdz) + (165.0f * gradPdx);
+                    ClampWindVector(ref uInit, ref vInit, 35.0f);
+
+                    float initCloudKg = sea > 0.5f ? 0.12f : (frontUpdraftMps > 0.2f ? 0.18f : 0.02f);
+
+                    _cellsFront[i] = new AtmosphereCellState
+                    {
+                        SurfaceTempCelsius = surfT,
+                        AirTempCelsius = airT,
+                        StationPressureHpa = pStation,
+                        VaporPressureHpa = ea,
+                        CloudWaterKgPerM2 = initCloudKg,
+                        SurfacePrecipMmPerHour = 0.0f,
+                        WindVelX = uInit,
+                        WindVelZ = vInit,
+                        CloudBaseWorldY = baseY,
+                        CloudTopWorldY = initCloudKg > 0.05f ? (ushort)Math.Min(65535, baseY + 128) : baseY,
+                        CapeJPerKg = 0,
+                        ActiveKind = PrecipitationKind.None,
+                        Hazards = AtmosphericHazardFlags.None
+                    };
+                }
             }
         }
 
@@ -665,6 +700,92 @@ namespace Stratocraft.Physics.Systems
             StepAtmosphere(worldTimeSeconds, realDeltaTime * clampedScale);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float WrapPeriodic(float delta, float period)
+        {
+            float half = 0.5f * period;
+            float wrapped = (delta + half) % period;
+            if (wrapped < 0.0f)
+            {
+                wrapped += period;
+            }
+            return wrapped - half;
+        }
+
+        /// <summary>
+        /// Deterministik, 0-RNG, 0-GC gezici sinoptik atmosfer alani (4 siklon/antisiklon merkezi + Rossby dalgasi + ENSO).
+        /// </summary>
+        public static void EvaluateSynopticFieldAt(
+            float worldX,
+            float worldZ,
+            double simTimeSeconds,
+            int worldSeed,
+            float ensoTe,
+            out float synopticDeltaHpa,
+            out float gradPdxHpaPerM,
+            out float gradPdzHpaPerM,
+            out float frontConvergenceUpdraftMps,
+            out float boundaryMoistureBoostRh)
+        {
+            double tSec = double.IsFinite(simTimeSeconds) ? Math.Max(0.0, simTimeSeconds) : 0.0;
+            float safeX = float.IsFinite(worldX) ? worldX : 0.0f;
+            float safeZ = float.IsFinite(worldZ) ? worldZ : 0.0f;
+            float safeEnso = float.IsFinite(ensoTe) ? Math.Clamp(ensoTe, -3.0f, 3.0f) : 0.0f;
+
+            // 4 gezici merkez (2 Alcak/Siklon, 2 Yuksek/Antisiklon) + gezegen olcekli Rossby dalgasi
+            const float uPhase = 3.2f;
+            const float domainW = 6400.0f;
+            float seedOff = (worldSeed & 0x3FF) * 3.17f;
+
+            synopticDeltaHpa = 0.0f;
+            gradPdxHpaPerM = 0.0f;
+            gradPdzHpaPerM = 0.0f;
+            frontConvergenceUpdraftMps = 0.0f;
+
+            for (int k = 0; k < 4; k++)
+            {
+                bool isLow = (k & 1) == 0;
+                float ensoScale = isLow
+                    ? Math.Clamp(1.0f - (0.14f * safeEnso), 0.72f, 1.38f)  // La Nina derin firtina
+                    : Math.Clamp(1.0f + (0.14f * safeEnso), 0.72f, 1.38f); // El Nino yuksek basinc sirti
+                float ampHpa = (isLow ? -24.5f : +13.0f) * ensoScale;
+                float radiusM = isLow ? 580.0f : 700.0f;
+
+                double rawCenterX = (tSec * uPhase) + (k * 1600.0) + (seedOff * (k + 1));
+                double modCenterX = ((rawCenterX % domainW) + domainW) % domainW;
+                float centerX = (float)(modCenterX - (domainW * 0.5));
+                float centerZ = MathF.Sin((float)(tSec * 0.00024) + (k * 1.57f) + seedOff) * 520.0f;
+
+                float dx = WrapPeriodic(safeX - centerX, domainW);
+                float dz = safeZ - centerZ;
+                float inv2R2 = 1.0f / (2.0f * radiusM * radiusM);
+                float gauss = MathF.Exp(-((dx * dx) + (dz * dz)) * inv2R2);
+                float contrib = ampHpa * gauss;
+
+                synopticDeltaHpa += contrib;
+                gradPdxHpaPerM += contrib * (-2.0f * dx * inv2R2);
+                gradPdzHpaPerM += contrib * (-2.0f * dz * inv2R2);
+
+                if (isLow && gauss > 0.22f)
+                {
+                    frontConvergenceUpdraftMps += (gauss - 0.22f) * 1.35f;
+                }
+            }
+
+            // Cok-gunlu (2.5-4.0 oyun gunu) nazik Rossby gezegen dalgasi
+            const float rossbyK = (2.0f * MathF.PI) / 6400.0f;
+            const float rossbyKz = 0.0006f;
+            const float rossbySpeed = 0.56f;
+            float rossbyPhase = (rossbyK * (safeX - (float)(tSec * rossbySpeed))) + (rossbyKz * safeZ) + (seedOff * 0.37f);
+            const float rossbyAmp = 3.8f;
+            synopticDeltaHpa += rossbyAmp * MathF.Sin(rossbyPhase);
+            float dRossby = rossbyAmp * MathF.Cos(rossbyPhase);
+            gradPdxHpaPerM += dRossby * rossbyK;
+            gradPdzHpaPerM += dRossby * rossbyKz;
+
+            boundaryMoistureBoostRh = Math.Clamp(0.62f - (synopticDeltaHpa * 0.012f), 0.30f, 0.94f);
+        }
+
         private void StepSingleSubstep(double simTimeSeconds, float dt)
         {
             // 1) Cok yillik Jin (1997) ENSO osilatorunu analitik matris usteliyle ilerlet
@@ -687,31 +808,52 @@ namespace Stratocraft.Physics.Systems
             float alphaCondense = 1.0f - MathF.Exp(-dt / 75.0f);
             float alphaCloudEvap = 1.0f - MathF.Exp(-dt / 220.0f);
 
-            // 3) Radyatif yuzey isinmasi ve deniz seviyesi termal basinc anomalisi on-adimi
-            for (int i = 0; i < TotalCells; i++)
+            // 3) Radyatif yuzey isinmasi ve gezici sinoptik + termal basinc anomalisi on-adimi
+            for (int cz = 0; cz < GridSideCells; cz++)
             {
-                ref AtmosphereCellState cell = ref _cellsFront[i];
-                float h = _terrainHeightMeters[i];
-                float sea = _seaFraction01[i];
-                float albedo = _surfaceAlbedo01[i];
+                float worldZ = _originWorldZ + ((cz + 0.5f) * CellSizeMeters);
+                for (int cx = 0; cx < GridSideCells; cx++)
+                {
+                    int i = (cz * GridSideCells) + cx;
+                    float worldX = _originWorldX + ((cx + 0.5f) * CellSizeMeters);
 
-                float cloudAlbedo = Math.Clamp(cell.CloudWaterKgPerM2 / (cell.CloudWaterKgPerM2 + 1.8f), 0.0f, 0.78f);
-                float netShortwaveWm2 = clearSkyWm2 * (1.0f - cloudAlbedo) * (1.0f - albedo);
+                    ref AtmosphereCellState cell = ref _cellsFront[i];
+                    float h = _terrainHeightMeters[i];
+                    float sea = _seaFraction01[i];
+                    float albedo = _surfaceAlbedo01[i];
 
-                float eqSeaTs = baseSeaTempC + (0.0022f * netShortwaveWm2);
-                float nightLongwaveCooling = clearSkyWm2 <= 0.0f ? (-6.8f * (1.0f - (0.65f * cloudAlbedo))) : -2.2f;
-                float eqLandTs = baseSynopticLandTempC + _biomeTempOffsetCelsius[i] - (0.0065f * h) + (0.0185f * netShortwaveWm2) + nightLongwaveCooling;
+                    float cloudAlbedo = Math.Clamp(cell.CloudWaterKgPerM2 / (cell.CloudWaterKgPerM2 + 1.8f), 0.0f, 0.78f);
+                    float netShortwaveWm2 = clearSkyWm2 * (1.0f - cloudAlbedo) * (1.0f - albedo);
 
-                float eqTs = (sea * eqSeaTs) + ((1.0f - sea) * eqLandTs);
-                float alphaTs = (sea * alphaSeaSurf) + ((1.0f - sea) * alphaLandSurf);
-                cell.SurfaceTempCelsius = ClampFinite(cell.SurfaceTempCelsius + (alphaTs * (eqTs - cell.SurfaceTempCelsius)), -65.0f, 70.0f);
+                    float eqSeaTs = baseSeaTempC + (0.0022f * netShortwaveWm2);
+                    float nightLongwaveCooling = clearSkyWm2 <= 0.0f ? (-6.8f * (1.0f - (0.65f * cloudAlbedo))) : -2.2f;
+                    float eqLandTs = baseSynopticLandTempC + _biomeTempOffsetCelsius[i] - (0.0065f * h) + (0.0185f * netShortwaveWm2) + nightLongwaveCooling;
 
-                // Deniz seviyesine indirgenmis termal + gizli isi basinc anomalisi (dag hidrostatik hatasindan arindirilmis!)
-                float thermalLow = -0.38f * (cell.SurfaceTempCelsius - baseSeaTempC);
-                float latentCloudLow = -0.90f * cell.CloudWaterKgPerM2;
-                float vaporLow = -0.16f * (cell.VaporPressureHpa - 12.0f);
-                float ensoPressure = 1.15f * ensoTe;
-                _seaLevelPressureAnomHpa[i] = Math.Clamp(thermalLow + latentCloudLow + vaporLow + ensoPressure, -38.0f, 32.0f);
+                    float eqTs = (sea * eqSeaTs) + ((1.0f - sea) * eqLandTs);
+                    float alphaTs = (sea * alphaSeaSurf) + ((1.0f - sea) * alphaLandSurf);
+                    cell.SurfaceTempCelsius = ClampFinite(cell.SurfaceTempCelsius + (alphaTs * (eqTs - cell.SurfaceTempCelsius)), -65.0f, 70.0f);
+
+                    EvaluateSynopticFieldAt(
+                        worldX,
+                        worldZ,
+                        simTimeSeconds,
+                        _worldSeed,
+                        ensoTe,
+                        out float synopticDeltaHpa,
+                        out _,
+                        out _,
+                        out float frontConvergenceUpdraftMps,
+                        out float boundaryMoistureBoostRh);
+
+                    // Deniz seviyesine indirgenmis gezici sinoptik + termal + gizli isi basinc anomalisi
+                    float thermalLow = -0.08f * (cell.SurfaceTempCelsius - baseSeaTempC);
+                    float latentCloudLow = -0.90f * cell.CloudWaterKgPerM2;
+                    float vaporLow = -0.16f * (cell.VaporPressureHpa - 12.0f);
+                    float ensoPressure = 1.15f * ensoTe;
+                    _seaLevelPressureAnomHpa[i] = Math.Clamp(synopticDeltaHpa + thermalLow + latentCloudLow + vaporLow + ensoPressure, -42.0f, 34.0f);
+                    _synopticUpdraftMps[i] = frontConvergenceUpdraftMps;
+                    _synopticBoundaryRh[i] = boundaryMoistureBoostRh;
+                }
             }
 
             // 4) Ruzgar guncelleme + Yari-Lagrange adveksiyon + Orografi/Fohn + LCL + Kessler yagmur + CAPE
@@ -742,16 +884,18 @@ namespace Stratocraft.Physics.Systems
                     float dTsdx = (_cellsFront[(cz * GridSideCells) + xNext].SurfaceTempCelsius - _cellsFront[(cz * GridSideCells) + xPrev].SurfaceTempCelsius) * invSpanX;
                     float dTsdz = (_cellsFront[(zNext * GridSideCells) + cx].SurfaceTempCelsius - _cellsFront[(zPrev * GridSideCells) + cx].SurfaceTempCelsius) * invSpanZ;
 
-                    float targetU = prevWindX - (220.0f * dPdx) + (42.0f * dTsdx);
-                    float targetV = prevWindZ - (220.0f * dPdz) + (42.0f * dTsdz);
+                    float targetU = prevWindX - (240.0f * dPdx) - (165.0f * dPdz) + (32.0f * dTsdx);
+                    float targetV = prevWindZ - (240.0f * dPdz) + (165.0f * dPdx) + (32.0f * dTsdz);
 
                     float u = cur.WindVelX + (alphaWind * (targetU - cur.WindVelX));
                     float v = cur.WindVelZ + (alphaWind * (targetV - cur.WindVelZ));
                     ClampWindVector(ref u, ref v, 35.0f);
 
                     // Yari-Lagrange geriye iz surme: x_dep = x - v_w * dt / 64m (Kosulsuz kararli!)
-                    float depX = Math.Clamp(cx - (u * dt * InvCellSize), 0.0f, GridSideCells - 1.0001f);
-                    float depZ = Math.Clamp(cz - (v * dt * InvCellSize), 0.0f, GridSideCells - 1.0001f);
+                    float rawDepX = cx - (u * dt * InvCellSize);
+                    float rawDepZ = cz - (v * dt * InvCellSize);
+                    float depX = Math.Clamp(rawDepX, 0.0f, GridSideCells - 1.0001f);
+                    float depZ = Math.Clamp(rawDepZ, 0.0f, GridSideCells - 1.0001f);
 
                     SampleAdvectedFields(
                         depX,
@@ -760,6 +904,22 @@ namespace Stratocraft.Physics.Systems
                         out float advCloudKgM2,
                         out float advAirTempC,
                         out float depTerrainH);
+
+                    if (rawDepX <= 0.01f || rawDepX >= GridSideCells - 1.01f || rawDepZ <= 0.01f || rawDepZ >= GridSideCells - 1.01f)
+                    {
+                        float boundaryEs = ComputeTetensSaturationVaporHpa(advAirTempC);
+                        float targetBoundaryEa = _synopticBoundaryRh[idx] * boundaryEs;
+                        advVaporHpa += 0.55f * (targetBoundaryEa - advVaporHpa);
+                        float synUp = _synopticUpdraftMps[idx];
+                        if (synUp > 0.12f)
+                        {
+                            advCloudKgM2 = MathF.Max(advCloudKgM2, Math.Clamp((synUp - 0.12f) * 0.45f, 0.0f, 0.45f));
+                        }
+                        else if (_synopticBoundaryRh[idx] < 0.48f)
+                        {
+                            advCloudKgM2 *= 0.85f;
+                        }
+                    }
 
                     // Orografik dikey hiz w_oro = v_w . grad(h) ve adim boyu tirmanis Delta_h
                     float dhDx = (_terrainHeightMeters[(cz * GridSideCells) + xNext] - _terrainHeightMeters[(cz * GridSideCells) + xPrev]) * invSpanX;
@@ -831,7 +991,8 @@ namespace Stratocraft.Physics.Systems
                     float windConvergence = -(dUdx + dVdz);
                     float wConvective = MathF.Max(0.0f, 0.28f * (cur.SurfaceTempCelsius - nextAirTempC - 1.2f));
                     float wConvergence = Math.Clamp(windConvergence * 85.0f, -0.6f, 2.5f);
-                    float totalUpdraftMps = wOrographic + wConvective + wConvergence;
+                    float wSynoptic = Math.Clamp(_synopticUpdraftMps[idx], 0.0f, 1.15f);
+                    float totalUpdraftMps = wOrographic + wConvective + wConvergence + wSynoptic;
 
                     // Yukselme sogumasiyla bulut yogusmasi vs Fohn/cokme altinda bulut buharlasmasi (kutle korunumlu!)
                     float liftedCoolingC = totalUpdraftMps > 0.0f
@@ -1140,12 +1301,12 @@ namespace Stratocraft.Physics.Systems
         private static float FastExp(float x)
         {
             float xc = Math.Clamp(x, -20.0f, 20.0f);
-            // 2^(x * log2(e)) IEEE-754 aralik indirgeme + 4. derece minimax polinom (< 2e-6 bagil hata)
+            // 2^(x * log2(e)) IEEE-754 aralik indirgeme (f in [-0.5, +0.5]) + 5. derece Taylor polinomi
             float t = xc * 1.44269504089f;
-            float kf = MathF.Floor(t);
+            float kf = MathF.Round(t);
             float f = t - kf;
             int ki = (int)kf;
-            float poly = 1.0f + (f * (0.69314718f + (f * (0.24022651f + (f * (0.05550411f + (f * 0.00961813f)))))));
+            float poly = 1.0f + (f * (0.69314718f + (f * (0.24022651f + (f * (0.05550411f + (f * (0.00961813f + (f * 0.00133336f)))))))));
             return BitConverter.Int32BitsToSingle((ki + 127) << 23) * poly;
         }
 
@@ -1213,7 +1374,7 @@ namespace Stratocraft.Physics.Systems
             double dayInYear = dayExact % StratocraftConstants.DaysPerYear;
             double dayFraction = dayExact - Math.Floor(dayExact);
 
-            double orbitalRad = (2.0 * Math.PI * (dayInYear - 80.0)) / StratocraftConstants.DaysPerYear;
+            double orbitalRad = (2.0 * Math.PI * dayInYear) / StratocraftConstants.DaysPerYear;
             declinationDeg = StratocraftConstants.SolarAxialTiltDegrees * (float)Math.Sin(orbitalRad);
             float declRad = declinationDeg * DegToRad;
 

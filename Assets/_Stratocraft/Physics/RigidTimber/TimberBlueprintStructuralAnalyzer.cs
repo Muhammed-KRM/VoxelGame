@@ -3,6 +3,8 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Stratocraft.Core.Construction;
+using Stratocraft.Core.Structures;
 
 namespace Stratocraft.Physics.RigidTimber
 {
@@ -98,6 +100,8 @@ namespace Stratocraft.Physics.RigidTimber
         public const float CautionUnsupportedSpanM = 3.40f;
         public const float MaxSafeRoofTieSpanM = 6.60f;
         public const float CautionRoofTieSpanM = 5.40f;
+        public const float MaxSafeReinforcedConcreteSpanM = 8.50f;
+        public const float CautionReinforcedConcreteSpanM = 7.00f;
 
         private const float SpatialCellSizeM = 2.0f;
         private const float InvSpatialCellSize = 1.0f / SpatialCellSizeM;
@@ -138,6 +142,16 @@ namespace Stratocraft.Physics.RigidTimber
         // Son analizde coken dugumlerin tanilama ozeti
         [ThreadStatic] private static BlueprintFailureDiagnostic[]? _tlsFailureDiags;
         [ThreadStatic] private static int _tlsFailureDiagCount;
+        [ThreadStatic] private static BuildingSchoolPlanKind _tlsActivePlanSchool;
+
+        /// <summary>
+        /// 2-argumanli AnalyzePlan cagrisinda kullanilacak varsayilan yapi ekolu ipucu (thread-local, 0 B GC).
+        /// </summary>
+        public static BuildingSchoolPlanKind ActivePlanSchoolHint
+        {
+            get => _tlsActivePlanSchool;
+            set => _tlsActivePlanSchool = value;
+        }
 
         public static int GetLastFailureDiagnostics(Span<BlueprintFailureDiagnostic> outDiagnostics)
         {
@@ -181,6 +195,14 @@ namespace Stratocraft.Physics.RigidTimber
             ReadOnlySpan<BlueprintNodeSpec> nodes,
             Span<BlueprintNodeEvaluation> outEvals)
         {
+            return AnalyzePlan(nodes, outEvals, _tlsActivePlanSchool);
+        }
+
+        public static BlueprintPlanSummary AnalyzePlan(
+            ReadOnlySpan<BlueprintNodeSpec> nodes,
+            Span<BlueprintNodeEvaluation> outEvals,
+            BuildingSchoolPlanKind school)
+        {
             int n = nodes.Length;
             BlueprintPlanSummary summary = default;
             summary.TotalPieces = n;
@@ -221,7 +243,7 @@ namespace Stratocraft.Physics.RigidTimber
                 bool thin = IsThinPanelNode(in nd);
                 isThinPanel[i] = thin ? (byte)1 : (byte)0;
 
-                RigidTimberPieceKind rKind = MapToRigidKind(nd.Kind, in nd, thin);
+                RigidTimberPieceKind rKind = MapToRigidKind(nd.Kind, in nd, thin, school);
                 float diam = MathF.Max(0.16f, nd.DiameterM);
                 float len = MathF.Max(0.50f, nd.LengthM);
                 Vector3 he = nd.HalfExtents.LengthSquared() > 1e-4f
@@ -240,10 +262,21 @@ namespace Stratocraft.Physics.RigidTimber
                     ? MathF.Max(14f, (he.X * 2f) * (he.Y * 2f) * (he.Z * 2f) * spec.DryDensityKgPerM3 * 0.65f)
                     : WoodSpeciesPhysicsLut.ComputeCylinderMassKg(nd.Species, len, diam);
 
+                bool isMasonryOrNotchedBaseLog =
+                    nd.Kind == BlueprintPieceKind.WallLog &&
+                    nd.IsGrounded &&
+                    (school == BuildingSchoolPlanKind.StoneMasonry ||
+                     school == BuildingSchoolPlanKind.LogCabinNotched ||
+                     school == BuildingSchoolPlanKind.ReinforcedConcrete);
+
                 bool validGround =
                     (nd.Kind == BlueprintPieceKind.Post && nd.IsGrounded && nd.PlannedEmbedDepthM >= MinSafePostEmbedDepthM) ||
-                    (nd.Kind == BlueprintPieceKind.FloorDeck && nd.IsGrounded);
-                if (nd.Kind == BlueprintPieceKind.Post && validGround) summary.GroundedPosts++;
+                    (nd.Kind == BlueprintPieceKind.FloorDeck && nd.IsGrounded) ||
+                    isMasonryOrNotchedBaseLog;
+                if (validGround && (nd.Kind == BlueprintPieceKind.Post || isMasonryOrNotchedBaseLog))
+                {
+                    summary.GroundedPosts++;
+                }
 
                 simPieces[i] = new RigidStructurePiece
                 {
@@ -372,7 +405,13 @@ namespace Stratocraft.Physics.RigidTimber
                                     nodes[j].Kind == BlueprintPieceKind.WallLog &&
                                     MathF.Abs(nodes[i].Position.Y - nodes[j].Position.Y) < 0.14f)
                                 {
-                                    continue;
+                                    bool allowArchCrownBond =
+                                        school == BuildingSchoolPlanKind.StoneMasonry &&
+                                        (MathF.Abs(axisY[i].Y) >= 0.12f || MathF.Abs(axisY[j].Y) >= 0.12f);
+                                    if (!allowArchCrownBond)
+                                    {
+                                        continue;
+                                    }
                                 }
 
                                 // Hizli AABB elemesi
@@ -469,7 +508,8 @@ namespace Stratocraft.Physics.RigidTimber
                 int cur = queue[qHead++];
                 int nextHop = hopDist[cur] + 1;
                 bool curIsDeck = simPieces[cur].Kind == RigidTimberPieceKind.Plank ||
-                                 simPieces[cur].Kind == RigidTimberPieceKind.RoofSheathing;
+                                 simPieces[cur].Kind == RigidTimberPieceKind.RoofSheathing ||
+                                 simPieces[cur].Kind == RigidTimberPieceKind.SteelDeck;
 
                 for (int e = adjHead[cur]; e >= 0; e = adjNextArr[e])
                 {
@@ -531,7 +571,42 @@ namespace Stratocraft.Physics.RigidTimber
                 else
                 {
                     // Yatay/egimli elemanlarda desteksiz aciklik ve egilme momenti kontrolu
-                    if (nd.Kind is BlueprintPieceKind.WallLog or BlueprintPieceKind.FloorBeam
+                    if (school == BuildingSchoolPlanKind.StoneMasonry && nd.Kind == BlueprintPieceKind.WallLog)
+                    {
+                        float masonrySpan = MathF.Max(nd.LengthM, MathF.Max(nd.HalfExtents.X, nd.HalfExtents.Z) * 2f);
+                        measuredSpanM = masonrySpan;
+                        ev.PredictedSagMm = 0f;
+                        if (nd.IsGrounded)
+                        {
+                            ev.Tier = BlueprintStabilityTier.GroundedBlue;
+                            ev.StabilityPct = 100;
+                            ev.StressRatio01 = 0.08f;
+                        }
+                        else if (masonrySpan > TimberStaticEquilibriumSolver.MaxUnreinforcedFlatMasonrySpanMeters)
+                        {
+                            ev.Tier = BlueprintStabilityTier.CriticalRed;
+                            ev.StabilityPct = 10;
+                            ev.StressRatio01 = 1.0f;
+                            ev.WillCollapse = true;
+                            ev.Reason = BlueprintFailureReason.UnsupportedSpanTooLong;
+                        }
+                        else
+                        {
+                            int hopPenalty = Math.Min(28, hopDist[i] * 5);
+                            ev.Tier = BlueprintStabilityTier.SafeGreen;
+                            ev.StabilityPct = Math.Clamp(96 - hopPenalty, 72, 98);
+                            ev.StressRatio01 = 0.16f;
+                        }
+                    }
+                    else if (school == BuildingSchoolPlanKind.ReinforcedConcrete && nd.Kind == BlueprintPieceKind.WallLog && nd.IsGrounded)
+                    {
+                        measuredSpanM = MathF.Max(nd.LengthM, MathF.Max(nd.HalfExtents.X, nd.HalfExtents.Z) * 2f);
+                        ev.PredictedSagMm = 0f;
+                        ev.Tier = BlueprintStabilityTier.GroundedBlue;
+                        ev.StabilityPct = 100;
+                        ev.StressRatio01 = 0.08f;
+                    }
+                    else if (nd.Kind is BlueprintPieceKind.WallLog or BlueprintPieceKind.FloorBeam
                         or BlueprintPieceKind.FloorDeck or BlueprintPieceKind.RoofSlope
                         or BlueprintPieceKind.RidgeOrTieBeam)
                     {
@@ -539,22 +614,32 @@ namespace Stratocraft.Physics.RigidTimber
                             i, nodes, isThinPanel[i] != 0, postIndices, postCount);
                         measuredSpanM = clearSpan;
 
+                        bool isReinforcedSchool = school == BuildingSchoolPlanKind.ReinforcedConcrete;
                         double wDist = (sp.MassKg * WoodSpeciesPhysicsLut.GravityMps2) / Math.Max(0.5, clearSpan);
                         double sagM = TimberStaticEquilibriumSolver.ComputeBeamMidpointSagMeters(
                             nd.Species, clearSpan, sp.DiameterM, wDist, centerPointLoadN: 0.0);
                         double mMax = (wDist * clearSpan * clearSpan) / 8.0;
                         double panelFactor = (nd.Kind == BlueprintPieceKind.FloorDeck || isThinPanel[i] != 0) ? 2.2 : 1.0;
                         double mYield = Math.Max(1.0, WoodSpeciesPhysicsLut.ComputeYieldMomentNm(nd.Species, sp.DiameterM) * panelFactor);
+                        if (isReinforcedSchool)
+                        {
+                            sagM *= 0.10;
+                            mYield *= 12.0;
+                        }
                         float stress = (float)Math.Clamp(mMax / mYield, 0.0, 1.5);
 
                         ev.PredictedSagMm = (float)(sagM * 1000.0);
                         ev.StressRatio01 = Math.Clamp(stress, 0f, 1f);
 
-                        // Yurunebilir kat kirisleri (FloorBeam) 4.20m sinirinda kalirken, cati makasi alt gergi kirisi
-                        // (RidgeOrTieBeam, King-Post Truss chord) tek katli 6.4m x 6.4m acik kabinlerde 6.60m'ye kadar guvenle calisir.
+                        // Yurunebilir kat kirisleri (FloorBeam) ahsapta 4.20m sinirinda kalirken,
+                        // Betonarme & Celik Iskelet (ReinforcedConcrete) ekolu 8.50m acikliga kadar guvenle calisir.
                         bool isRoofTrussChord = nd.Kind == BlueprintPieceKind.RidgeOrTieBeam;
-                        float maxSafeSpan = isRoofTrussChord ? MaxSafeRoofTieSpanM : MaxSafeUnsupportedSpanM;
-                        float cautionSpan = isRoofTrussChord ? CautionRoofTieSpanM : CautionUnsupportedSpanM;
+                        float maxSafeSpan = isReinforcedSchool
+                            ? MaxSafeReinforcedConcreteSpanM
+                            : (isRoofTrussChord ? MaxSafeRoofTieSpanM : MaxSafeUnsupportedSpanM);
+                        float cautionSpan = isReinforcedSchool
+                            ? CautionReinforcedConcreteSpanM
+                            : (isRoofTrussChord ? CautionRoofTieSpanM : CautionUnsupportedSpanM);
 
                         if (clearSpan > maxSafeSpan)
                         {
@@ -572,7 +657,7 @@ namespace Stratocraft.Physics.RigidTimber
                         }
                         else if (clearSpan > cautionSpan || stress >= 0.70f)
                         {
-                            float spanBase = isRoofTrussChord ? 4.6f : 2.6f;
+                            float spanBase = isReinforcedSchool ? 5.6f : (isRoofTrussChord ? 4.6f : 2.6f);
                             float spanRange = MathF.Max(1.0f, maxSafeSpan - spanBase + 0.6f);
                             ev.Tier = BlueprintStabilityTier.CautionYellow;
                             ev.StabilityPct = Math.Clamp((int)MathF.Round((1f - MathF.Max(stress, (clearSpan - spanBase) / spanRange)) * 100f), 38, 68);
@@ -586,7 +671,7 @@ namespace Stratocraft.Physics.RigidTimber
                         }
 
                         // Cati disa itme kontrolu (mahya/gergi kirisi yoksa uyar)
-                        if (!ev.WillCollapse && nd.Kind == BlueprintPieceKind.RoofSlope && roofCount >= 2 && !hasRidgeOrTie)
+                        if (!ev.WillCollapse && !isReinforcedSchool && nd.Kind == BlueprintPieceKind.RoofSlope && roofCount >= 2 && !hasRidgeOrTie)
                         {
                             if (ev.Tier == BlueprintStabilityTier.SafeGreen)
                             {
@@ -703,14 +788,28 @@ namespace Stratocraft.Physics.RigidTimber
         private static RigidTimberPieceKind MapToRigidKind(
             BlueprintPieceKind kind,
             in BlueprintNodeSpec nd,
-            bool isThinPanel) => kind switch
+            bool isThinPanel,
+            BuildingSchoolPlanKind school) => kind switch
         {
             BlueprintPieceKind.Post => RigidTimberPieceKind.Post,
-            BlueprintPieceKind.WallLog => RigidTimberPieceKind.Log,
-            BlueprintPieceKind.FloorBeam => RigidTimberPieceKind.Beam,
-            BlueprintPieceKind.FloorDeck => RigidTimberPieceKind.Plank,
-            BlueprintPieceKind.RoofSlope => isThinPanel ? RigidTimberPieceKind.RoofSheathing : RigidTimberPieceKind.Rafter,
-            BlueprintPieceKind.RidgeOrTieBeam => (nd.DiameterM <= 0.24f ? RigidTimberPieceKind.TieBeam : RigidTimberPieceKind.RidgeBeam),
+            BlueprintPieceKind.WallLog => school switch
+            {
+                BuildingSchoolPlanKind.StoneMasonry => RigidTimberPieceKind.MasonryBlock,
+                BuildingSchoolPlanKind.ReinforcedConcrete => RigidTimberPieceKind.ConcreteElement,
+                _ => RigidTimberPieceKind.Log
+            },
+            BlueprintPieceKind.FloorBeam => school == BuildingSchoolPlanKind.ReinforcedConcrete
+                ? RigidTimberPieceKind.ConcreteElement
+                : RigidTimberPieceKind.Beam,
+            BlueprintPieceKind.FloorDeck => school == BuildingSchoolPlanKind.ReinforcedConcrete
+                ? RigidTimberPieceKind.SteelDeck
+                : RigidTimberPieceKind.Plank,
+            BlueprintPieceKind.RoofSlope => school == BuildingSchoolPlanKind.ReinforcedConcrete
+                ? (isThinPanel ? RigidTimberPieceKind.SteelDeck : RigidTimberPieceKind.ConcreteElement)
+                : (isThinPanel ? RigidTimberPieceKind.RoofSheathing : RigidTimberPieceKind.Rafter),
+            BlueprintPieceKind.RidgeOrTieBeam => school == BuildingSchoolPlanKind.ReinforcedConcrete
+                ? RigidTimberPieceKind.ConcreteElement
+                : (nd.DiameterM <= 0.24f ? RigidTimberPieceKind.TieBeam : RigidTimberPieceKind.RidgeBeam),
             _ => RigidTimberPieceKind.Log
         };
 
@@ -719,8 +818,12 @@ namespace Stratocraft.Physics.RigidTimber
             in RigidStructurePiece b,
             Vector3 contactPt)
         {
-            bool aDeck = a.Kind == RigidTimberPieceKind.Plank || a.Kind == RigidTimberPieceKind.RoofSheathing;
-            bool bDeck = b.Kind == RigidTimberPieceKind.Plank || b.Kind == RigidTimberPieceKind.RoofSheathing;
+            bool aDeck = a.Kind == RigidTimberPieceKind.Plank ||
+                         a.Kind == RigidTimberPieceKind.RoofSheathing ||
+                         a.Kind == RigidTimberPieceKind.SteelDeck;
+            bool bDeck = b.Kind == RigidTimberPieceKind.Plank ||
+                         b.Kind == RigidTimberPieceKind.RoofSheathing ||
+                         b.Kind == RigidTimberPieceKind.SteelDeck;
 
             // Kalas<->Kalas veya Kaplama<->Kaplama yanal dikis: asla dikey yuk tasimaz veya BFS aktarmaz!
             if (aDeck && bDeck)
@@ -728,9 +831,11 @@ namespace Stratocraft.Physics.RigidTimber
                 return StructuralBondLoadRole.LateralStitchOnly;
             }
 
-            // Ince kat doseme tahtasi (0.045m Plank) yanindaki duvar kutugunun (Log) dikey istif yukunu tasimaz!
-            if ((a.Kind == RigidTimberPieceKind.Plank && b.Kind == RigidTimberPieceKind.Log) ||
-                (b.Kind == RigidTimberPieceKind.Plank && a.Kind == RigidTimberPieceKind.Log))
+            // Ince kat doseme tahtasi (0.045m Plank / SteelDeck) yanindaki duvar kutugunun/tas blogunun dikey istif yukunu tasimaz!
+            if (((a.Kind == RigidTimberPieceKind.Plank || a.Kind == RigidTimberPieceKind.SteelDeck) &&
+                 (b.Kind == RigidTimberPieceKind.Log || b.Kind == RigidTimberPieceKind.MasonryBlock)) ||
+                ((b.Kind == RigidTimberPieceKind.Plank || b.Kind == RigidTimberPieceKind.SteelDeck) &&
+                 (a.Kind == RigidTimberPieceKind.Log || a.Kind == RigidTimberPieceKind.MasonryBlock)))
             {
                 return StructuralBondLoadRole.LateralStitchOnly;
             }

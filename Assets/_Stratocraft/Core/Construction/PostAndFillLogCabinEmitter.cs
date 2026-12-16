@@ -2510,36 +2510,40 @@ namespace Stratocraft.Core.Construction
 
             if (maxGx < minGx) return;
 
-            // Merdiven kuyularini isaretle (1.60m x 3.20m = 2 bitisik hucre) + kuyunun icindeki kirisi engelle
+            // Merdiven kuyularini isaretle (1x2 Staircase13Step icin 2 hucre + orta kiris engeli; 1x1 VerticalLadderHatch icin tek hucre)
             for (int i = 0; i < graph.Stairwells.Count; i++)
             {
                 ModularStairwellSpec st = graph.Stairwells[i];
                 if (!st.IsValid || st.FromStory != supportStory) continue;
 
                 CellCoord c0 = st.OriginCell;
-                CellCoord c1 = ModularBuildingPlanGraph.StepCellDir4(c0, st.Direction4);
                 int gx0 = c0.X - graph.GridOriginX;
                 int gz0 = c0.Z - graph.GridOriginZ;
-                int gx1 = c1.X - graph.GridOriginX;
-                int gz1 = c1.Z - graph.GridOriginZ;
-
                 if ((uint)gx0 < GridDim && (uint)gz0 < GridDim) _stairCutMask[gz0 * GridDim + gx0] = 1;
-                if ((uint)gx1 < GridDim && (uint)gz1 < GridDim) _stairCutMask[gz1 * GridDim + gx1] = 1;
 
-                if (gx0 == gx1)
+                if (st.StairKind == ModularStairKind.Staircase13Step)
                 {
-                    int sharedVz = gz0 > gz1 ? gz0 : gz1;
-                    if ((uint)gx0 < GridDim && (uint)sharedVz < VertexDim)
+                    CellCoord c1 = ModularBuildingPlanGraph.StepCellDir4(c0, st.Direction4);
+                    int gx1 = c1.X - graph.GridOriginX;
+                    int gz1 = c1.Z - graph.GridOriginZ;
+
+                    if ((uint)gx1 < GridDim && (uint)gz1 < GridDim) _stairCutMask[gz1 * GridDim + gx1] = 1;
+
+                    if (gx0 == gx1)
                     {
-                        _horizBeamBlockedByStair[sharedVz * GridDim + gx0] = 1;
+                        int sharedVz = gz0 > gz1 ? gz0 : gz1;
+                        if ((uint)gx0 < GridDim && (uint)sharedVz < VertexDim)
+                        {
+                            _horizBeamBlockedByStair[sharedVz * GridDim + gx0] = 1;
+                        }
                     }
-                }
-                else if (gz0 == gz1)
-                {
-                    int sharedVx = gx0 > gx1 ? gx0 : gx1;
-                    if ((uint)sharedVx < VertexDim && (uint)gz0 < GridDim)
+                    else if (gz0 == gz1)
                     {
-                        _vertBeamBlockedByStair[gz0 * VertexDim + sharedVx] = 1;
+                        int sharedVx = gx0 > gx1 ? gx0 : gx1;
+                        if ((uint)sharedVx < VertexDim && (uint)gz0 < GridDim)
+                        {
+                            _vertBeamBlockedByStair[gz0 * VertexDim + sharedVx] = 1;
+                        }
                     }
                 }
             }
@@ -2878,21 +2882,36 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
-            // 6) 13-basamakli merdiven uretimi (L3_FloorDeckOrStair)
+            // 6) 13-basamakli merdiven ve 1x1 dik merdiven uretimi (L3_FloorDeckOrStair)
             for (int i = 0; i < graph.Stairwells.Count; i++)
             {
                 ModularStairwellSpec st = graph.Stairwells[i];
                 if (!st.IsValid || st.FromStory != supportStory) continue;
 
-                EmitModularStaircase13Step(
-                    graph,
-                    in st,
-                    deckY,
-                    qYaw,
-                    outElements,
-                    outMacroVolumes,
-                    outDagEmits,
-                    outDagEdges);
+                if (st.StairKind == ModularStairKind.VerticalLadderHatch)
+                {
+                    EmitModularVerticalLadderHatch(
+                        graph,
+                        in st,
+                        deckY,
+                        qYaw,
+                        outElements,
+                        outMacroVolumes,
+                        outDagEmits,
+                        outDagEdges);
+                }
+                else
+                {
+                    EmitModularStaircase13Step(
+                        graph,
+                        in st,
+                        deckY,
+                        qYaw,
+                        outElements,
+                        outMacroVolumes,
+                        outDagEmits,
+                        outDagEdges);
+                }
             }
         }
 
@@ -3115,6 +3134,156 @@ namespace Stratocraft.Core.Construction
 
                 AddDagEdge(outDagEdges, leftStringerDag, treadDag);
                 AddDagEdge(outDagEdges, rightStringerDag, treadDag);
+            }
+        }
+
+        private void EmitModularVerticalLadderHatch(
+            ModularBuildingPlanGraph graph,
+            in ModularStairwellSpec st,
+            float upperDeckY,
+            Quaternion qYaw,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            CellCoord c0 = st.OriginCell;
+            Vector2 c0Mid = ModularBuildingPlanGraph.CellToLocalCenterXZ(c0);
+            Vector2 wallDir2 = (st.Direction4 & 3) switch
+            {
+                0 => new Vector2(0f, 1f),
+                1 => new Vector2(1f, 0f),
+                2 => new Vector2(0f, -1f),
+                _ => new Vector2(-1f, 0f)
+            };
+            Vector2 side2 = new Vector2(wallDir2.Y, -wallDir2.X);
+            Vector2 ladderXZ = c0Mid + wallDir2 * 0.50f;
+
+            float lowerBaseY = graph.BaseGroundY + st.FromStory * graph.StoryHeightM;
+            float railLen = graph.StoryHeightM + 0.35f;
+            float railMidY = lowerBaseY + 0.02f + railLen * 0.5f;
+            const float railHalfSpan = 0.29f;
+            const float railDiam = 0.11f;
+
+            Vector2 headerMidLocal = c0Mid + wallDir2 * (ModularBuildingPlanGraph.HalfModuleM * 0.5f);
+            int headerBeamDag = FindSupportingStoryBeamDag(st.FromStory, headerMidLocal, 0.90f);
+            if (headerBeamDag < 0)
+            {
+                headerBeamDag = FindAnyNearestStoryBeamDag(st.FromStory, headerMidLocal);
+            }
+
+            int lowerSupportDag = -1;
+            if (st.FromStory > 0)
+            {
+                lowerSupportDag = FindSupportingStoryBeamDag(st.FromStory - 1, ladderXZ, 1.20f);
+                if (lowerSupportDag < 0)
+                {
+                    lowerSupportDag = FindAnyNearestStoryBeamDag(st.FromStory - 1, ladderXZ);
+                }
+            }
+
+            int leftRailDag = -1;
+            int rightRailDag = -1;
+            for (int side = -1; side <= 1; side += 2)
+            {
+                Vector2 railLocalXZ = ladderXZ + side2 * (side * railHalfSpan);
+                Vector3 railWorld = graph.LocalToWorld3D(new Vector3(railLocalXZ.X, railMidY, railLocalXZ.Y));
+                Vector3 he = new Vector3(railDiam * 0.5f, railLen * 0.5f, railDiam * 0.5f);
+
+                int railDag = AppendPhysicalElementAndDag(
+                    outElements,
+                    outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.FloorBeam,
+                        Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                        StoryIndex = st.FromStory,
+                        WallBayId = 0,
+                        Position = railWorld,
+                        Rotation = Quaternion.Identity,
+                        LengthM = railLen,
+                        DiameterM = railDiam,
+                        HalfExtents = he,
+                        IsGrounded = false,
+                        IsBuiltLocked = false
+                    },
+                    DagLayer.L3_FloorDeckOrStair,
+                    DagRequiredTool.TimberLog,
+                    courseIndex: side < 0 ? 0 : 1,
+                    plannedEmbedDepthM: 0f,
+                    needsPostGrooveOrMortise: false);
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = railWorld,
+                    Rotation = Quaternion.Identity,
+                    HalfExtents = he,
+                    Kind = PlanElementKind.FloorBeam,
+                    Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                    StoryIndex = st.FromStory,
+                    IsCylinder = true
+                });
+
+                AddDagEdge(outDagEdges, headerBeamDag, railDag);
+                if (lowerSupportDag >= 0) AddDagEdge(outDagEdges, lowerSupportDag, railDag);
+
+                if (side < 0) leftRailDag = railDag;
+                else rightRailDag = railDag;
+            }
+
+            Vector3 sideW3 = Vector3.Transform(new Vector3(side2.X, 0f, side2.Y), qYaw);
+            Quaternion rungRot = CreateBasisRotation(sideW3, Vector3.UnitY, Vector3.Cross(sideW3, Vector3.UnitY));
+
+            const float rungWidthM = 0.58f;
+            const float rungDepthM = 0.08f;
+            const float rungSpacingM = 0.28f;
+            float rungThickM = CanonicalCarpentrySpec.PlankThicknessM;
+            Vector3 rungHe = new Vector3(rungWidthM * 0.5f, rungThickM * 0.5f, rungDepthM * 0.5f);
+
+            int rungCount = System.Math.Clamp((int)MathF.Floor((graph.StoryHeightM + 0.05f) / rungSpacingM), 10, 12);
+            for (int r = 0; r < rungCount; r++)
+            {
+                float y = lowerBaseY + (r + 1) * rungSpacingM;
+                if (y > upperDeckY + 0.12f) break;
+                Vector3 rungWorld = graph.LocalToWorld3D(new Vector3(ladderXZ.X, y, ladderXZ.Y));
+                bool groundedStarter = r == 0 && st.FromStory == 0;
+
+                int rungDag = AppendPhysicalElementAndDag(
+                    outElements,
+                    outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.VerticalLadderHatch,
+                        Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                        StoryIndex = st.FromStory,
+                        WallBayId = 0,
+                        Position = rungWorld,
+                        Rotation = rungRot,
+                        LengthM = rungWidthM,
+                        DiameterM = rungDepthM,
+                        HalfExtents = rungHe,
+                        IsGrounded = groundedStarter,
+                        IsBuiltLocked = false
+                    },
+                    DagLayer.L3_FloorDeckOrStair,
+                    DagRequiredTool.TimberPlank,
+                    courseIndex: r,
+                    plannedEmbedDepthM: 0f,
+                    needsPostGrooveOrMortise: false);
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = rungWorld,
+                    Rotation = rungRot,
+                    HalfExtents = rungHe,
+                    Kind = PlanElementKind.VerticalLadderHatch,
+                    Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                    StoryIndex = st.FromStory,
+                    IsCylinder = false
+                });
+
+                AddDagEdge(outDagEdges, leftRailDag, rungDag);
+                AddDagEdge(outDagEdges, rightRailDag, rungDag);
             }
         }
 

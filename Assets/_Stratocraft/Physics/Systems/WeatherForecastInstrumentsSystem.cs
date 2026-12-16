@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using Stratocraft.Core.Constants;
 using Stratocraft.WorldGen;
 
 namespace Stratocraft.Physics.Systems
@@ -453,8 +454,8 @@ namespace Stratocraft.Physics.Systems
                 return;
             }
 
-            // Ruzgar gulu ok ucu ruzgarin gittigi/estigi eksene gore 0..360 derece (0 = Kuzey/+Z, 90 = Dogu/+X)
-            float angleDeg = MathF.Atan2(vx, vz) * (180.0f / MathF.PI);
+            // Meteorolojik ruzgar gulu ruzgarin GELDIGI yonu raporlar: 0 = Kuzey (+Z'den esen), 90 = Dogu (+X'ten esen), 270 = Bati (-X'ten esen)
+            float angleDeg = MathF.Atan2(-vx, -vz) * (180.0f / MathF.PI);
             if (angleDeg < 0.0f) angleDeg += 360.0f;
 
             octantIndex0To7 = ((int)MathF.Floor((angleDeg + 22.5f) / 45.0f)) & 7;
@@ -484,8 +485,43 @@ namespace Stratocraft.Physics.Systems
             // 24 saatlik pencere gevsemesi (1 oyun gunu = 3600 sn)
             if (rolling24hMm > 0.0f && (!hasOpenSkyAbove || precipitationMmPerHour <= 0.01f))
             {
-                float decay = MathF.Exp(-gameDeltaSeconds / 86400.0f);
+                float decay = MathF.Exp(-gameDeltaSeconds / (float)StratocraftConstants.SecondsPerInGameDay);
                 rolling24hMm *= decay;
+            }
+        }
+
+        /// <summary>
+        /// Yagmur Olcer (Pluviyometre) tupundeki yagis birikimini (mm) ve 3 kuru oyun saati (450 sn) firtina sifirlama sayacini ilerletir.
+        /// </summary>
+        public static void StepRainGaugeAccumulation(
+            ref float currentStormMm,
+            ref float rolling24hMm,
+            ref float dryGapTimerGameSec,
+            float precipitationMmPerHour,
+            bool hasOpenSkyAbove,
+            float gameDeltaSeconds)
+        {
+            StepRainGaugeAccumulation(
+                ref currentStormMm,
+                ref rolling24hMm,
+                precipitationMmPerHour,
+                hasOpenSkyAbove,
+                gameDeltaSeconds);
+
+            if (gameDeltaSeconds <= 0.0f) return;
+
+            if (!hasOpenSkyAbove || precipitationMmPerHour <= 0.01f)
+            {
+                dryGapTimerGameSec += gameDeltaSeconds;
+                const float threeDryHoursGameSec = (float)(StratocraftConstants.SecondsPerInGameDay * (3.0 / 24.0));
+                if (dryGapTimerGameSec >= threeDryHoursGameSec)
+                {
+                    currentStormMm = 0.0f;
+                }
+            }
+            else
+            {
+                dryGapTimerGameSec = 0.0f;
             }
         }
     }
