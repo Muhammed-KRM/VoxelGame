@@ -266,6 +266,8 @@ namespace Stratocraft.Character
         private GUIStyle? _closeButtonLabelStyle;
         private GUIStyle? _badgeStyle;
         private GUIStyle? _entryTitleStyle;
+        private GUIStyle? _hubCardTitleStyle;
+        private GUIStyle? _hubCardSubStyle;
         private GUIStyle? _sourceLineStyle;
         private GUIStyle? _keybindLineStyle;
         private GUIStyle? _guideBodyStyle;
@@ -758,11 +760,13 @@ namespace Stratocraft.Character
             Rect rightPageNumRect = new Rect(rightInnerFrame.xMax - 104f, rightFooterY + 6f, 92f, 26f);
             GUI.Label(rightPageNumRect, _cachedPageNumberContents![rightPageNumberZeroBased], _pageNumberRightStyle!);
 
-            // Alt kisayol seridi (Sol ve sag sayfa altinda)
-            Rect leftHintRect = new Rect(leftInnerFrame.x + 10f, leftFooterY + 32f, leftInnerFrame.width - 20f, 18f);
-            Rect rightHintRect = new Rect(rightInnerFrame.x + 10f, rightFooterY + 32f, rightInnerFrame.width - 20f, 18f);
-            GUI.Label(leftHintRect, _footerHintContent!, _footerHintStyle!);
-            GUI.Label(rightHintRect, _footerHintContent!, _footerHintStyle!);
+            // Alt kisayol seridi (iki sayfa altinda tek birlesik serit - ust uste binmez)
+            Rect fullFooterHintRect = new Rect(
+                leftInnerFrame.x + 10f,
+                leftFooterY + 32f,
+                Mathf.Max(200f, rightInnerFrame.xMax - leftInnerFrame.x - 20f),
+                18f);
+            GUI.Label(fullFooterHintRect, _footerHintContent!, _footerHintStyle!);
 
             GUI.color = prevColor;
         }
@@ -774,8 +778,8 @@ namespace Stratocraft.Character
             float btnW = secondaryLabel != null ? 104f : 122f;
             float textW = Mathf.Max(80f, rect.width - btnW - (secondaryLabel != null ? btnW + 22f : 18f));
 
-            GUI.Label(new Rect(rect.x + 8f, rect.y + 4f, textW, 20f), title, _entryTitleStyle!);
-            GUI.Label(new Rect(rect.x + 8f, rect.y + 24f, textW, Mathf.Max(16f, rect.height - 28f)), sub, _guideBodyStyle!);
+            GUI.Label(new Rect(rect.x + 8f, rect.y + 2f, textW, 18f), title, _hubCardTitleStyle ?? _entryTitleStyle!);
+            GUI.Label(new Rect(rect.x + 8f, rect.y + 19f, textW, Mathf.Max(14f, rect.height - 21f)), sub, _hubCardSubStyle ?? _guideBodyStyle!);
 
             Rect btn1 = new Rect(rect.xMax - btnW - 8f, rect.y + (rect.height - 28f) * 0.5f, btnW, 28f);
             DrawFramedRect(btn1, ColNavBtnActiveFill, ColNavBtnActiveBorder, 1.5f);
@@ -813,7 +817,7 @@ namespace Stratocraft.Character
                 }
             }
 
-            Btn(0, 7, "🏡 Oto Ev Planı (İstenen Boyut — 1..3 Kat Kabuk)", "Köşe A->B çek: duvar, kapı/pencere, döşeme, çatı & şömine köşesi");
+            Btn(0, 7, "🏡 Oto Ev Planı (1..3 Kat)", "Köşe A->B çek: duvar, kapı/pencere, döşeme, çatı & şömine köşesi");
             Btn(1, 0, "📐 Duvar Hattı Çiz (Tekli / Zincir)", "[Sol Tık] Başlat & Uzat | [Ctrl] 90° Dik");
             Btn(2, 1, "🏠 Dikdörtgen Oda Planı", "Köşe A -> Köşe B tek çekişte tam oda iskeleti");
             Btn(3, 2, "🟫 Kat Döşemesi Alanı", "Üst kat yürüyüş döşemesi & merdiven açıklığı planı");
@@ -872,12 +876,12 @@ namespace Stratocraft.Character
 
             Rect guide = new Rect(leftBody.x, leftBody.y, leftBody.width, lH * 1.35f);
             DrawFramedRect(guide, ColCardFill, ColCardBorder, 1.5f);
-            GUI.Label(new Rect(guide.x + 8f, guide.y + 4f, guide.width - 16f, 20f), "🏕️ İLKEL BARINAK & 4 YÖNTEMLİ ÇATI ARASI KALKAN REHBERİ (0 METAL)", _entryTitleStyle!);
-            GUI.Label(new Rect(guide.x + 8f, guide.y + 24f, guide.width - 16f, guide.height - 28f),
+            GUI.Label(new Rect(guide.x + 8f, guide.y + 3f, guide.width - 16f, 18f), "🏕️ İLKEL BARINAK & KALKAN REHBERİ (0 METAL)", _hubCardTitleStyle ?? _entryTitleStyle!);
+            GUI.Label(new Rect(guide.x + 8f, guide.y + 21f, guide.width - 16f, Mathf.Max(16f, guide.height - 23f)),
                 "• 1) Açılı Kalkan Kütüğü: Kütük al -> Açık üçgene tut -> Sol Tık (+2× Lif yosun, artan düşer)\n" +
                 "• 2) Düşey Bindirme (Board&Batten): [Kalas] Otomatik modda üçgene Sol Tık (4 Kalas+2 Dal)\n" +
                 "• 3) Dal Örgü + Kil Sıva: 2× Örgü Paneli ör -> [E] 4× Kil + 2× Lif ile sızdırmaz sıva\n" +
-                "• 4) Alın Tahtası ([V] Kalas Mod 4: 2 Kalas+1 Dal) veya [B] Kırma Çatı (0 üçgen açık!)", _guideBodyStyle!);
+                "• 4) Alın Tahtası ([V] Kalas Mod 4: 2 Kalas+1 Dal) veya [B] Kırma Çatı (0 üçgen açık!)", _hubCardSubStyle ?? _guideBodyStyle!);
 
             float startY = leftBody.y + guide.height + gap;
             float remH = (leftBody.yMax - startY - gap * 4f) / 5f;
@@ -932,7 +936,7 @@ namespace Stratocraft.Character
         private void DrawDoorsFurnitureAndKilnsHubSpread(Rect leftBody, Rect rightBody)
         {
             const float gap = 5f;
-            float lH = Mathf.Floor((leftBody.height - gap * 8f) / 9f);
+            float lH = Mathf.Floor((leftBody.height - gap * 9f) / 10f);
             void FBtn(int idx, TimberBuildPreviewKind kind, string title, string desc)
             {
                 Rect r = new Rect(leftBody.x, leftBody.y + idx * (lH + gap), leftBody.width, lH);
@@ -944,7 +948,7 @@ namespace Stratocraft.Character
             }
 
             FBtn(0, TimberBuildPreviewKind.SawhorseBench, "🪚 Bıçkı Sehpası & Mekanik Hızar", "[I] Bezi (2 Odun+2 Dal+2 Lif) | Kalas: Kama(2×)->Testere(4×)->Hızar(6×)");
-            FBtn(1, TimberBuildPreviewKind.MortarMixingTrough, "🥣 Harç & Beton Teknesi ([I] 0 Demir: 2 Odun+1 Kil+2 Lif)", "[E] Çimento->Taze Beton | Kireç Harcı | Horasan | Kil | [Shift+E] Mod / Kireç Söndür");
+            FBtn(1, TimberBuildPreviewKind.MortarMixingTrough, "🥣 Harç & Beton Teknesi", "0 Demir (2 Odun+1 Kil+2 Lif) | [E] Beton/Kireç/Horasan | [Shift+E] Mod");
             FBtn(2, TimberBuildPreviewKind.HingedDoor, "🚪 Kapı & Pencere (+Deri Perde)", "Gereken: Kapı/Pencere Kiti (Pencereye [E] Ham Deri gerilebilir)");
             FBtn(3, TimberBuildPreviewKind.StoneFireplace, "🔥 Taş Şömine, Odun Rafı & Kazan", "8 Taş+4 Kil (Odun kurutma rafı ve et/çorba kazanı takılır)");
             FBtn(4, TimberBuildPreviewKind.RainWaterBarrel, "🛢️ Yağmur Fıçısı & Zemin Kileri", "Oluk altında yağmurda dolar; kiler kapağı bozulmayı %70 yavaşlatır");
@@ -956,7 +960,7 @@ namespace Stratocraft.Character
             if (DrawHubCardButton(
                     kilnRect,
                     "🔥 Kireç, Tuğla & Çimento Fırını (MasonryKiln)",
-                    "4× Taş | [Shift+E] Kireç (900°C) / Tuğla (950°C) / Çimento Klinkeri (1450°C) | [E] Al",
+                    "4× Taş | [Shift+E] Kireç 900°C / Tuğla 950°C / Klinker 1450°C | [E] Al",
                     OnBuildArchitecturalStationAction != null ? "Kur" : "Rehbere Git",
                     null,
                     out _))
@@ -964,6 +968,27 @@ namespace Stratocraft.Character
                 if (OnBuildArchitecturalStationAction != null)
                 {
                     OnBuildArchitecturalStationAction.Invoke(ArchitecturalStationType.MasonryKiln);
+                    Close(restoreCursorLock: true);
+                }
+                else
+                {
+                    SelectHubTab(3);
+                    SelectTab(SurvivalRecipeBookTab.MindBuildingStructures);
+                }
+            }
+
+            Rect glassRect = new Rect(leftBody.x, leftBody.y + 9f * (lH + gap), leftBody.width, lH);
+            if (DrawHubCardButton(
+                    glassRect,
+                    "🪟 Cam Ergitme Ocağı (GlassPotFurnace)",
+                    "4× Tuğla | 1150°C Kurşunlu Pencere Camı | [E] Yükle/Yak/Al",
+                    OnBuildArchitecturalStationAction != null ? "Kur" : "Rehbere Git",
+                    null,
+                    out _))
+            {
+                if (OnBuildArchitecturalStationAction != null)
+                {
+                    OnBuildArchitecturalStationAction.Invoke(ArchitecturalStationType.GlassPotFurnace);
                     Close(restoreCursorLock: true);
                 }
                 else
@@ -1018,7 +1043,7 @@ namespace Stratocraft.Character
             if (DrawHubCardButton(
                     rebarRect,
                     "🔩 Çelik Hadde & Donatı Tezgâhı (SteelRebarBench)",
-                    "2× Çelik/Demir | Rebar, Dikme, Ankraj, H-Kolon, X-Sac, Vibratör & Tork ([Shift+E]/[E])",
+                    "2× Çelik/Demir | Rebar, Dikme, H-Kolon, X-Sac, Vibratör & Tork | [Shift+E]/[E]",
                     OnBuildArchitecturalStationAction != null ? "Kur" : "Rehbere Git",
                     null,
                     out _))
@@ -1325,6 +1350,26 @@ namespace Stratocraft.Character
                 wordWrap = true,
                 clipping = TextClipping.Overflow,
                 normal = { textColor = ColEntryTitleText }
+            };
+
+            _hubCardTitleStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.UpperLeft,
+                wordWrap = false,
+                clipping = TextClipping.Clip,
+                normal = { textColor = ColEntryTitleText }
+            };
+
+            _hubCardSubStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 10,
+                fontStyle = FontStyle.Normal,
+                alignment = TextAnchor.UpperLeft,
+                wordWrap = true,
+                clipping = TextClipping.Clip,
+                normal = { textColor = ColGuideBodyText }
             };
 
             _sourceLineStyle = new GUIStyle(GUI.skin.label)

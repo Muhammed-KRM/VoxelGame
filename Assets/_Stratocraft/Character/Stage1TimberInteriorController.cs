@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Construction;
 using Stratocraft.Core.Modding;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Rendering;
@@ -337,22 +338,125 @@ namespace Stratocraft.Character
             return k == InteriorFixtureKind.MortarMixingTrough || k == InteriorFixtureKind.RainWaterBarrel;
         }
 
+        private static bool TryRaycastFixtureObb(
+            InteriorFixture fx,
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            float maxDist,
+            out float hitDist,
+            out Vector3 obbCenterWorld)
+        {
+            hitDist = float.MaxValue;
+            obbCenterWorld = fx.Position + Vector3.up * 0.55f;
+
+            if (!TryBuildFixturePrimaryObb(fx, includeOpenDoors: true, out OrientedBox3D obb, out _))
+            {
+                return false;
+            }
+
+            if ((fx.Kind == InteriorFixtureKind.HingedDoor || fx.Kind == InteriorFixtureKind.WindowShutter) && fx.IsOpenOrLit)
+            {
+                float openYaw = fx.BaseYawDeg - 90f;
+                Quaternion openRot = Quaternion.Euler(0f, openYaw, 0f);
+                float panelW = fx.DoorWidthM > 0.5f ? fx.DoorWidthM : (fx.Kind == InteriorFixtureKind.WindowShutter ? 1.70f : 1.90f);
+                float panelH = fx.PanelHeightM > 0.4f ? fx.PanelHeightM : (fx.Kind == InteriorFixtureKind.WindowShutter ? 1.00f : 2.15f);
+                Vector3 c = fx.Position + openRot * new Vector3(panelW * 0.5f, panelH * 0.5f, 0f);
+                Vector3 ax = openRot * Vector3.right;
+                Vector3 ay = openRot * Vector3.up;
+                Vector3 az = openRot * Vector3.forward;
+                obb = new OrientedBox3D(
+                    new SysVec3(c.x, c.y, c.z),
+                    new SysVec3(ax.x, ax.y, ax.z),
+                    new SysVec3(ay.x, ay.y, ay.z),
+                    new SysVec3(az.x, az.y, az.z),
+                    new SysVec3(panelW * 0.5f, panelH * 0.5f, 0.08f));
+            }
+
+            obbCenterWorld = new Vector3(obb.Center.X, obb.Center.Y, obb.Center.Z);
+            Vector3 dOrigin = rayOrigin - obbCenterWorld;
+            Vector3 axX = new Vector3(obb.AxisX.X, obb.AxisX.Y, obb.AxisX.Z);
+            Vector3 axY = new Vector3(obb.AxisY.X, obb.AxisY.Y, obb.AxisY.Z);
+            Vector3 axZ = new Vector3(obb.AxisZ.X, obb.AxisZ.Y, obb.AxisZ.Z);
+            float pad = (fx.Kind == InteriorFixtureKind.HingedDoor || fx.Kind == InteriorFixtureKind.WindowShutter) ? 0.06f : 0.03f;
+            float hx = obb.HalfExtents.X + pad;
+            float hy = obb.HalfExtents.Y + pad;
+            float hz = obb.HalfExtents.Z + pad;
+
+            float ox = Vector3.Dot(dOrigin, axX);
+            float oy = Vector3.Dot(dOrigin, axY);
+            float oz = Vector3.Dot(dOrigin, axZ);
+            float dx = Vector3.Dot(rayDir, axX);
+            float dy = Vector3.Dot(rayDir, axY);
+            float dz = Vector3.Dot(rayDir, axZ);
+
+            float tMin = 0f;
+            float tMax = maxDist;
+
+            static bool ClipSlab(float o, float d, float h, ref float t0, ref float t1)
+            {
+                if (Mathf.Abs(d) < 1e-6f)
+                {
+                    return o >= -h && o <= h;
+                }
+                float inv = 1f / d;
+                float s0 = (-h - o) * inv;
+                float s1 = (h - o) * inv;
+                if (s0 > s1) { float tmp = s0; s0 = s1; s1 = tmp; }
+                if (s0 > t0) t0 = s0;
+                if (s1 < t1) t1 = s1;
+                return t0 <= t1;
+            }
+
+            if (!ClipSlab(ox, dx, hx, ref tMin, ref tMax)) return false;
+            if (!ClipSlab(oy, dy, hy, ref tMin, ref tMax)) return false;
+            if (!ClipSlab(oz, dz, hz, ref tMin, ref tMax)) return false;
+
+            hitDist = tMin > 0.02f ? tMin : tMax;
+            return hitDist > 0.02f && hitDist <= maxDist;
+        }
+
         private int FindTargetedOrNearestFixture(Vector3 playerPos, Vector3 camPos, Vector3 camFwd, float maxDist = 3.2f)
         {
-            int chosen = -1;
-            float bestScore = float.MaxValue;
             Vector3 fwd = camFwd.sqrMagnitude > 0.001f ? camFwd.normalized : Vector3.forward;
+            float reach = maxDist + 0.5f;
+
+            // 1) Gercek 3B isin-OBB kesismesi: kapali kapi arkadaki ic mekan esyalarini engeller!
+            int rayChosen = -1;
+            float bestRayDist = float.MaxValue;
             for (int i = 0; i < _fixtures.Count; i++)
             {
-                Vector3 center = _fixtures[i].Position + Vector3.up * 0.55f;
+                if (TryRaycastFixtureObb(_fixtures[i], camPos, fwd, reach, out float hitDist, out _))
+                {
+                    if (hitDist < bestRayDist)
+                    {
+                        bestRayDist = hitDist;
+                        rayChosen = i;
+                    }
+                }
+            }
+            if (rayChosen >= 0)
+            {
+                return rayChosen;
+            }
+
+            // 2) Koni geri dususu: OBB merkezini kullan (HingedDoor/WindowShutter panel ortasi)
+            int chosen = -1;
+            float bestScore = float.MaxValue;
+            for (int i = 0; i < _fixtures.Count; i++)
+            {
+                TryRaycastFixtureObb(_fixtures[i], camPos, fwd, reach, out _, out Vector3 center);
                 Vector3 toFx = center - camPos;
                 float d = toFx.magnitude;
-                if (d <= maxDist + 0.5f && d > 0.08f)
+                if (d <= reach && d > 0.08f)
                 {
                     float dot = Vector3.Dot(toFx / d, fwd);
                     if (dot >= 0.85f)
                     {
                         float s = d * (1.25f - dot);
+                        if (_fixtures[i].Kind == InteriorFixtureKind.WovenRugAndHideMat)
+                        {
+                            s += 1.5f;
+                        }
                         if (s < bestScore)
                         {
                             bestScore = s;
@@ -1434,6 +1538,253 @@ namespace Stratocraft.Character
             RecomputeThermalState(rigidTimberBridge);
         }
 
+        public InteriorFixture SpawnSiteMortarTrough(Vector3 pos, float yawDeg, Material? sharedMat)
+        {
+            InteriorFixture fx = SpawnFixtureInternal(InteriorFixtureKind.MortarMixingTrough, pos, yawDeg, sharedMat, hasChimney: false);
+            fx.IsDetachedFalling = false;
+            fx.ToppleTiltDeg = 0f;
+            fx.ToppleAngularVelDeg = 0f;
+            return fx;
+        }
+
+        public InteriorFixture SpawnStockedSiteSupplyChest(
+            Vector3 pos,
+            float yawDeg,
+            Material? sharedMat,
+            ReadOnlySpan<(InventoryItemKind Kind, byte SubId, int Count)> items)
+        {
+            InteriorFixture fx = SpawnFixtureInternal(InteriorFixtureKind.StorageChest, pos, yawDeg, sharedMat, hasChimney: false);
+            fx.IsDetachedFalling = false;
+            fx.ToppleTiltDeg = 0f;
+            fx.ToppleAngularVelDeg = 0f;
+            int slotCap = Mathf.Max(12, items.Length);
+            fx.StoredSlots = new VisualInventorySlot[slotCap];
+            for (int i = 0; i < items.Length; i++)
+            {
+                var it = items[i];
+                if (it.Kind == InventoryItemKind.Empty || it.Count <= 0) continue;
+                fx.StoredSlots[i] = new VisualInventorySlot
+                {
+                    Kind = it.Kind,
+                    SubId = it.SubId,
+                    Count = it.Count,
+                    Durability01 = 1.0f,
+                    ShapeDna = PhysicalItemShapeDna.CreateNatural(((uint)it.Kind * 73856093u) ^ ((uint)it.SubId * 19349663u) ^ (uint)(i + 7))
+                };
+            }
+            return fx;
+        }
+
+        /// <summary>
+        /// [F2] Moduler aile evi (6.4x6.4m) ve ekol acikliklariyla birebir hizali kapi/pencere + zemine tam oturan mobilya + yasam istasyonlari yerlestirir.
+        /// </summary>
+        public void SpawnStagedSchoolFixtures(
+            int stage,
+            Vector3 cabinOrigin,
+            float groundY,
+            float yawDeg,
+            IReadOnlyList<PlanOpeningEmit>? openings,
+            Material? sharedMat,
+            Stage1RigidTimberBridge? rigidTimberBridge = null,
+            byte stagedPaintColorId = 0)
+        {
+            if (stage < 7) return;
+            Quaternion rotY = Quaternion.Euler(0f, yawDeg, 0f);
+            Vector3 ToW(Vector3 local) => new Vector3(cabinOrigin.x, groundY, cabinOrigin.z) + (rotY * local);
+
+            Vector3 SnapFloor(Vector3 localXZ, float approxRelY)
+            {
+                Vector3 w = ToW(new Vector3(localXZ.x, approxRelY, localXZ.z));
+                if (rigidTimberBridge != null &&
+                    rigidTimberBridge.TrySampleSupportingFloorTopY(w.x, w.z, w.y + 0.55f, out float deckY) &&
+                    deckY >= w.y - 0.80f && deckY <= w.y + 0.55f)
+                {
+                    w.y = deckY + 0.005f;
+                }
+                else if (approxRelY < 1.20f)
+                {
+                    w.y = groundY + 0.01f;
+                }
+                return w;
+            }
+
+            InteriorFixture SpawnGrounded(
+                InteriorFixtureKind kind,
+                Vector3 worldPos,
+                float fyaw,
+                bool hasChimney = false,
+                float chimneyTop = 7.05f,
+                float roofExit = -1f)
+            {
+                InteriorFixture fx = SpawnFixtureInternal(
+                    kind, worldPos, fyaw, sharedMat,
+                    hasChimney: hasChimney,
+                    chimneyTopLocalY: chimneyTop,
+                    roofExitLocalY: roofExit);
+                fx.IsDetachedFalling = false;
+                fx.ToppleTiltDeg = 0f;
+                fx.ToppleAngularVelDeg = 0f;
+                fx.VerticalVelocityY = 0f;
+                return fx;
+            }
+
+            bool spawnedDoorFromOpenings = false;
+            if (openings != null && openings.Count > 0)
+            {
+                for (int i = 0; i < openings.Count; i++)
+                {
+                    PlanOpeningEmit op = openings[i];
+                    if (op.StoryIndex >= 2) continue;
+
+                    Quaternion opRot = new Quaternion(op.Rotation.X, op.Rotation.Y, op.Rotation.Z, op.Rotation.W);
+                    Vector3 wallDir = opRot * Vector3.up;
+                    wallDir.y = 0f;
+                    if (wallDir.sqrMagnitude < 1e-4f)
+                    {
+                        wallDir = opRot * Vector3.right;
+                        wallDir.y = 0f;
+                    }
+                    if (wallDir.sqrMagnitude < 1e-4f) wallDir = rotY * Vector3.right;
+                    wallDir.Normalize();
+
+                    // HingedDoor & WindowShutter yerel +X boyunca [0..W] uzanir -> Euler(0, yaw, 0)*right == wallDir
+                    float opYaw = Mathf.Atan2(-wallDir.z, wallDir.x) * Mathf.Rad2Deg;
+                    Vector3 opCenter = new Vector3(op.BaseCenter.X, op.BaseCenter.Y, op.BaseCenter.Z);
+
+                    if (!op.IsWindow)
+                    {
+                        float dw = Mathf.Clamp(op.SpanM > 0.3f ? op.SpanM : 1.48f, 1.00f, 1.75f);
+                        Vector3 hingePos = opCenter - wallDir * (dw * 0.5f);
+                        if (op.StoryIndex == 0) hingePos.y = Mathf.Max(hingePos.y, groundY + 0.02f);
+                        InteriorFixture doorFx = SpawnFixtureInternal(InteriorFixtureKind.HingedDoor, hingePos, opYaw, sharedMat, hasChimney: false, doorWidthM: dw, doorHeightM: 2.16f);
+                        doorFx.IsDetachedFalling = false;
+                        doorFx.ToppleTiltDeg = 0f;
+                        spawnedDoorFromOpenings = true;
+                    }
+                    else
+                    {
+                        float ww = Mathf.Clamp(op.SpanM > 0.3f ? op.SpanM : 1.24f, 0.85f, 1.70f);
+                        Vector3 hingePos = opCenter - wallDir * (ww * 0.5f);
+                        InteriorFixture winFx = SpawnFixtureInternal(InteriorFixtureKind.WindowShutter, hingePos, opYaw, sharedMat, hasChimney: false, doorWidthM: ww, doorHeightM: 0.90f, sourceSubId: 1);
+                        winFx.IsDetachedFalling = false;
+                        winFx.ToppleTiltDeg = 0f;
+                    }
+                }
+            }
+
+            if (!spawnedDoorFromOpenings)
+            {
+                InteriorFixture fbDoor = SpawnFixtureInternal(
+                    InteriorFixtureKind.HingedDoor,
+                    ToW(new Vector3(-2.35f, 0.04f, -3.20f)),
+                    yawDeg,
+                    sharedMat,
+                    hasChimney: false,
+                    doorWidthM: 1.48f,
+                    doorHeightM: 2.16f);
+                fbDoor.IsDetachedFalling = false;
+            }
+
+            if (stage >= 8)
+            {
+                Vector3 fpPos = SnapFloor(new Vector3(-2.15f, 0f, 2.15f), 0.24f);
+                InteriorFixture fp = SpawnGrounded(
+                    InteriorFixtureKind.StoneFireplaceWithChimney,
+                    fpPos,
+                    yawDeg,
+                    hasChimney: true,
+                    chimneyTop: 7.05f,
+                    roofExit: 5.95f);
+                fp.IsOpenOrLit = true;
+                if (fp.PointLight != null) fp.PointLight.enabled = true;
+                if (fp.FlameGo != null) fp.FlameGo.SetActive(true);
+
+                Vector3 sawhorsePos = SnapFloor(new Vector3(-1.95f, 0f, -1.35f), 0.24f);
+                SpawnGrounded(InteriorFixtureKind.SawhorseBench, sawhorsePos, yawDeg);
+
+                Vector3 tablePos = SnapFloor(new Vector3(0.55f, 0f, -2.05f), 0.24f);
+                SpawnGrounded(InteriorFixtureKind.TableAndBench, tablePos, yawDeg);
+
+                Vector3 chest1Pos = SnapFloor(new Vector3(-2.45f, 0f, 0.25f), 0.24f);
+                SpawnGrounded(InteriorFixtureKind.StorageChest, chest1Pos, yawDeg + 90f);
+
+                Vector3 torch1Pos = ToW(new Vector3(-2.90f, 1.90f, 0.20f));
+                InteriorFixture t1 = SpawnGrounded(InteriorFixtureKind.WallTorchSconce, torch1Pos, yawDeg + 90f);
+                if (rigidTimberBridge != null && !HasStaticWallSupportForWallFixture(t1, rigidTimberBridge, null))
+                {
+                    t1.Position = ToW(new Vector3(-3.00f, 1.90f, 0.20f));
+                    if (t1.RootGo != null) t1.RootGo.transform.position = t1.Position;
+                }
+
+                Vector3 bedPos = SnapFloor(new Vector3(-2.15f, 0f, -1.00f), 2.91f);
+                SpawnGrounded(InteriorFixtureKind.WoodBed, bedPos, yawDeg);
+
+                Vector3 chest2Pos = SnapFloor(new Vector3(-0.65f, 0f, -2.10f), 2.91f);
+                SpawnGrounded(InteriorFixtureKind.StorageChest, chest2Pos, yawDeg);
+
+                Vector3 torch2Pos = ToW(new Vector3(0.0f, 4.45f, 2.90f));
+                InteriorFixture t2 = SpawnGrounded(InteriorFixtureKind.WallTorchSconce, torch2Pos, yawDeg);
+                if (rigidTimberBridge != null && !HasStaticWallSupportForWallFixture(t2, rigidTimberBridge, null))
+                {
+                    t2.Position = ToW(new Vector3(0.0f, 4.45f, 3.00f));
+                    if (t2.RootGo != null) t2.RootGo.transform.position = t2.Position;
+                }
+            }
+
+            if (stage >= 9)
+            {
+                SpawnGrounded(InteriorFixtureKind.MortarMixingTrough, SnapFloor(new Vector3(4.55f, 0f, -3.30f), 0.02f), yawDeg);
+                for (int fi = 0; fi < _fixtures.Count; fi++)
+                {
+                    if (_fixtures[fi].Kind == InteriorFixtureKind.WindowShutter && _fixtures[fi].SourceSubId != 1)
+                        _fixtures[fi].HasOiledHidePane = true;
+                }
+
+                if (rigidTimberBridge != null)
+                {
+                    byte targetPlasterStage = stage >= 10
+                        ? (byte)WallPlasterStage.LimeWashedPlaster
+                        : (byte)WallPlasterStage.ClayStrawPlasterCured;
+                    byte targetPaint = stage >= 10 ? stagedPaintColorId : (byte)0;
+                    rigidTimberBridge.ApplyStagedPlasterAndPaintFinish(cabinOrigin, 12.0f, targetPlasterStage, targetPaint);
+                }
+            }
+
+            if (stage >= 10)
+            {
+                SpawnGrounded(InteriorFixtureKind.FirewoodDryingRack, SnapFloor(new Vector3(-0.85f, 0f, 2.35f), 0.24f), yawDeg).DrynessOrFill01 = 0.85f;
+                SpawnGrounded(InteriorFixtureKind.HearthPotAndDryingPole, SnapFloor(new Vector3(-2.05f, 0f, 1.25f), 0.24f), yawDeg).DrynessOrFill01 = 0.70f;
+                SpawnGrounded(InteriorFixtureKind.PantryShelfAndJars, SnapFloor(new Vector3(0.95f, 0f, 2.45f), 0.24f), yawDeg);
+
+                Vector3 rackPos = ToW(new Vector3(1.55f, 1.50f, -2.95f));
+                SpawnGrounded(InteriorFixtureKind.WallToolAndWeaponRack, rackPos, yawDeg);
+
+                Vector3 rug1Pos = SnapFloor(new Vector3(-0.45f, 0f, -0.75f), 0.24f);
+                rug1Pos.y += 0.01f;
+                SpawnGrounded(InteriorFixtureKind.WovenRugAndHideMat, rug1Pos, yawDeg);
+
+                SpawnGrounded(InteriorFixtureKind.RootCellarTrapdoor, SnapFloor(new Vector3(0.95f, 0f, 1.40f), 0.24f), yawDeg);
+
+                Vector3 tableLampPos = SnapFloor(new Vector3(0.55f, 0f, -2.05f), 0.24f) + Vector3.up * 0.82f;
+                SpawnGrounded(InteriorFixtureKind.OilTallowLamp, tableLampPos, yawDeg);
+
+                Vector3 rug2Pos = SnapFloor(new Vector3(-1.25f, 0f, -1.00f), 2.91f);
+                rug2Pos.y += 0.01f;
+                SpawnGrounded(InteriorFixtureKind.WovenRugAndHideMat, rug2Pos, yawDeg + 90f);
+
+                Vector3 chestLampPos = SnapFloor(new Vector3(-0.65f, 0f, -2.10f), 2.91f) + Vector3.up * 0.60f;
+                SpawnGrounded(InteriorFixtureKind.OilTallowLamp, chestLampPos, yawDeg);
+
+                Vector3 brlPos = SnapFloor(new Vector3(-3.85f, 0f, -3.45f), 0.02f);
+                SpawnGrounded(InteriorFixtureKind.RainWaterBarrel, brlPos, yawDeg).DrynessOrFill01 = 0.65f;
+
+                Vector3 millPos = SnapFloor(new Vector3(5.25f, 0f, -2.25f), 0.02f);
+                SpawnGrounded(InteriorFixtureKind.MechanicalSawmill, millPos, yawDeg);
+            }
+
+            RecomputeThermalState(rigidTimberBridge);
+        }
+
         public bool TryCheckAnyFixtureSatCollision(
             Vector3 center,
             Quaternion rot,
@@ -1971,13 +2322,59 @@ namespace Stratocraft.Character
                 if (held.Kind == InventoryItemKind.CobMudBall || held.Kind == InventoryItemKind.ToolTrowel)
                 {
                     int haveCob = holster.InventoryUi.CountItemInInventory(InventoryItemKind.CobMudBall, 0, ignoreSubId: true);
+                    int haveLime = holster.InventoryUi.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0, ignoreSubId: true) +
+                                   holster.InventoryUi.CountItemInInventory(InventoryItemKind.QuicklimePowder, 0, ignoreSubId: true);
+                    bool hasTrowel = held.Kind == InventoryItemKind.ToolTrowel ||
+                                     holster.InventoryUi.CountItemInInventory(InventoryItemKind.ToolTrowel, 0, ignoreSubId: true) >= 1;
+
+                    if (held.Kind == InventoryItemKind.ToolTrowel && (isCreativeMode || haveLime > 0) &&
+                        rigidTimberBridge.TryRaycastAimedPiece(new Ray(rOrigin, rFwd), 5.2f, out int limeAimIdx, out _) &&
+                        rigidTimberBridge.TryApplyUniversalWallPlaster(
+                            limeAimIdx,
+                            (byte)WallPlasterStage.LimeWashedPlaster,
+                            batchWallFace: false,
+                            hasTrowel,
+                            isCreativeMode ? 8 : haveLime,
+                            out int usedLime,
+                            out _,
+                            out string limeUnivMsg))
+                    {
+                        if (!isCreativeMode && usedLime > 0)
+                        {
+                            if (!holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SlakedLimePaste, 0, usedLime, miningCtrl, ignoreSubId: true))
+                                holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.QuicklimePowder, 0, usedLime, miningCtrl, ignoreSubId: true);
+                        }
+                        RecomputeThermalState(rigidTimberBridge, playerPos);
+                        feedback = $"{limeUnivMsg} (Termal Yalıtım: %{_lastThermalState.SealFactor01 * 100f:0})";
+                        return true;
+                    }
+
                     if (!isCreativeMode && haveCob < 1)
                     {
                         feedback = "🧱 İç duvarı sıvamak için önce Harç Teknesinde yoğrulmuş 1× Samanlı Kil Harcı (CobMudBall) gerekir!";
                         return true;
                     }
-                    bool hasTrowel = held.Kind == InventoryItemKind.ToolTrowel ||
-                                     holster.InventoryUi.CountItemInInventory(InventoryItemKind.ToolTrowel, 0, ignoreSubId: true) >= 1;
+
+                    if (rigidTimberBridge.TryRaycastAimedPiece(new Ray(rOrigin, rFwd), 5.2f, out int cobAimIdx, out _) &&
+                        rigidTimberBridge.TryApplyUniversalWallPlaster(
+                            cobAimIdx,
+                            (byte)WallPlasterStage.ClayStrawPlasterWet,
+                            batchWallFace: false,
+                            hasTrowel,
+                            isCreativeMode ? 8 : haveCob,
+                            out int usedCob,
+                            out _,
+                            out string cobUnivMsg))
+                    {
+                        if (!isCreativeMode && usedCob > 0)
+                        {
+                            holster.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.CobMudBall, 0, usedCob, miningCtrl, ignoreSubId: true);
+                        }
+                        RecomputeThermalState(rigidTimberBridge, playerPos);
+                        feedback = $"{cobUnivMsg} (Termal Yalıtım: %{_lastThermalState.SealFactor01 * 100f:0})";
+                        return true;
+                    }
+
                     if (rigidTimberBridge.TryApplyInteriorWallPlasterAimed(
                             playerPos, rOrigin, rFwd, 5.2f, hasTrowel,
                             (byte)WallPlasterStage.ClayStrawPlasterWet, out _, out string cobMsg))
@@ -1993,6 +2390,23 @@ namespace Stratocraft.Character
                 }
                 else if (held.Kind == InventoryItemKind.SlakedLimePaste || held.Kind == InventoryItemKind.QuicklimePowder)
                 {
+                    if (rigidTimberBridge.TryRaycastAimedPiece(new Ray(rOrigin, rFwd), 5.2f, out int pasteAimIdx, out _) &&
+                        rigidTimberBridge.TryApplyUniversalWallPlaster(
+                            pasteAimIdx,
+                            (byte)WallPlasterStage.LimeWashedPlaster,
+                            batchWallFace: false,
+                            hasTrowel: true,
+                            isCreativeMode ? 8 : Math.Max(1, held.Count),
+                            out int usedPaste,
+                            out _,
+                            out string pasteUnivMsg))
+                    {
+                        if (usedPaste > 0 && !isCreativeMode)
+                            holster.InventoryUi.TryConsumeActiveHotbarSlot(usedPaste);
+                        RecomputeThermalState(rigidTimberBridge, playerPos);
+                        feedback = $"{pasteUnivMsg} (Termal Yalıtım: %{_lastThermalState.SealFactor01 * 100f:0})";
+                        return true;
+                    }
                     if (rigidTimberBridge.TryApplyInteriorWallPlasterAimed(
                             playerPos, rOrigin, rFwd, 5.2f, hasTrowel: true,
                             (byte)WallPlasterStage.LimeWashedPlaster, out int appliedLime, out string limeMsg))
@@ -2931,7 +3345,7 @@ namespace Stratocraft.Character
             return _lastThermalState;
         }
 
-        private void RecomputeThermalState(Stage1RigidTimberBridge? rigidTimberBridge = null, Vector3 refPos = default)
+        internal void RecomputeThermalState(Stage1RigidTimberBridge? rigidTimberBridge = null, Vector3 refPos = default)
         {
             int openings = 0, closed = 0, oiledPanes = 0, rugs = 0;
             bool litFire = false, hasChimney = false;

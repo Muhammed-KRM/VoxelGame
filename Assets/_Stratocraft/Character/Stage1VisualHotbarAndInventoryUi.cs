@@ -601,11 +601,20 @@ namespace Stratocraft.Character
             if (kind == InventoryItemKind.PlaceableCampfire || kind == InventoryItemKind.ScrollMartialStance) return 4;
             if (kind == InventoryItemKind.SimpleWoodenLadder) return 4;
             if (kind == InventoryItemKind.PlaceableStoneKiln) return 2;
-            if (kind == InventoryItemKind.AshlarBlock || kind == InventoryItemKind.FiredBrick || kind == InventoryItemKind.RoofTile) return 64;
-            if (kind == InventoryItemKind.MortarBucket || kind == InventoryItemKind.RammedEarthMixBucket) return 16;
+            if (kind == InventoryItemKind.AshlarBlock || kind == InventoryItemKind.FiredBrick || kind == InventoryItemKind.RoofTile || kind == InventoryItemKind.AdobeBrick) return 64;
+            if (kind == InventoryItemKind.MortarBucket || kind == InventoryItemKind.RammedEarthMixBucket || kind == InventoryItemKind.FreshConcreteBucket) return 16;
+            if (kind == InventoryItemKind.PortlandCementBag || kind == InventoryItemKind.QuicklimePowder || kind == InventoryItemKind.SlakedLimePaste ||
+                kind == InventoryItemKind.CobMudBall || kind == InventoryItemKind.ChinkingMossClay) return 32;
+            if (kind == InventoryItemKind.PlywoodSheathingPanel || kind == InventoryItemKind.SlidingEarthFormwork ||
+                kind == InventoryItemKind.SteelRebarBundle || kind == InventoryItemKind.TelescopicShoringProp ||
+                kind == InventoryItemKind.SteelAnchorBoltSet || kind == InventoryItemKind.SteelHBeamColumn ||
+                kind == InventoryItemKind.SteelGuyWireBrace || kind == InventoryItemKind.SteelXBraceAndDeck ||
+                kind == InventoryItemKind.GroovedTimberPost || kind == InventoryItemKind.TemporaryWoodBrace ||
+                kind == InventoryItemKind.GlassPane || kind == InventoryItemKind.FloorJoistIronStrap) return 32;
             if (kind == InventoryItemKind.WoodenArchCentering) return 8;
-            if (kind == InventoryItemKind.FloorJoistIronStrap) return 32;
-            if (kind == InventoryItemKind.ToolMasonChisel || kind == InventoryItemKind.ToolChalkLine || kind == InventoryItemKind.ToolPlumbAndLevel) return 1;
+            if (kind == InventoryItemKind.ToolMasonChisel || kind == InventoryItemKind.ToolChalkLine ||
+                kind == InventoryItemKind.ToolPlumbAndLevel || kind == InventoryItemKind.ToolConcreteVibrator ||
+                kind == InventoryItemKind.ToolTorqueWrench || kind == InventoryItemKind.ToolTrowel) return 1;
 
             PhysicalItemArchetype arch = VisualInventorySlot.MapToPhysicalArchetype(kind, subId);
             if (arch != PhysicalItemArchetype.None &&

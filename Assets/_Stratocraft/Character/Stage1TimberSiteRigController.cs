@@ -711,6 +711,43 @@ namespace Stratocraft.Character
         }
     }
 
+    public enum HoistPayloadKind : byte
+    {
+        None = 0,
+        TimberLog = 1,
+        ConcreteBucketBatch = 2,
+        MasonryPallet = 3,
+        RebarBundle = 4,
+        SteelBeam = 5
+    }
+
+    public static class HoistPayloadCatalog
+    {
+        public static float EstimatePayloadMassKg(HoistPayloadKind kind, int count)
+        {
+            int c = Math.Max(1, count);
+            return kind switch
+            {
+                HoistPayloadKind.ConcreteBucketBatch => Math.Clamp(c * 22f, 40f, 240f),
+                HoistPayloadKind.MasonryPallet => Math.Clamp(c * 12f, 40f, 240f),
+                HoistPayloadKind.RebarBundle => Math.Clamp(c * 32f, 45f, 240f),
+                HoistPayloadKind.SteelBeam => Math.Clamp(c * 40f, 50f, 240f),
+                HoistPayloadKind.TimberLog => Math.Clamp(c * 90f, 60f, 280f),
+                _ => 120f
+            };
+        }
+
+        public static string GetTurkishLabel(HoistPayloadKind kind) => kind switch
+        {
+            HoistPayloadKind.ConcreteBucketBatch => "Taze Beton Kovası Grubu",
+            HoistPayloadKind.MasonryPallet => "Tuğla / Taş Paleti",
+            HoistPayloadKind.RebarBundle => "Donatı Demiri Demeti",
+            HoistPayloadKind.SteelBeam => "Çelik Kiriş / Sac Paketi",
+            HoistPayloadKind.TimberLog => "Yapı Kütüğü",
+            _ => "Boş Sepet"
+        };
+    }
+
 #if UNITY_5_3_OR_NEWER
     public enum TimberSiteRigKind : byte
     {
@@ -758,9 +795,16 @@ namespace Stratocraft.Character
             public bool IsPulleyCraneKit;
             public bool BuiltFromPackagedKit;
             public bool HasLoadedLog;
+            public HoistPayloadKind PayloadKind;
+            public byte LoadedItemKind;
+            public byte LoadedItemSubId;
+            public int LoadedItemCount;
+            public byte LoadedMaterialId;
             public float LoadedLogLengthM;
             public float LoadedLogDiamM;
             public byte LoadedWoodMat;
+
+            public bool HasLoadedPayload => HasLoadedLog || PayloadKind != HoistPayloadKind.None;
         }
 
         private readonly List<SiteRigInstance> _rigs = new(16);
@@ -896,6 +940,8 @@ namespace Stratocraft.Character
             diameterM = Mathf.Clamp(chosen.LoadedLogDiamM, 0.34f, 0.56f);
             woodMat = chosen.LoadedWoodMat != 0 ? chosen.LoadedWoodMat : MaterialIdCatalog.OakWood;
             chosen.HasLoadedLog = false;
+            chosen.PayloadKind = HoistPayloadKind.None;
+            chosen.LoadedItemCount = 0;
             if (chosen.HoistedLogGo != null)
             {
                 UnityEngine.Object.Destroy(chosen.HoistedLogGo);
@@ -1234,6 +1280,46 @@ namespace Stratocraft.Character
             return true;
         }
 
+        public bool HasActiveCraneInRange(Vector3 worldPos, float rangeMeters = 14.0f)
+        {
+            float rSq = rangeMeters * rangeMeters;
+            for (int i = 0; i < _rigs.Count; i++)
+            {
+                SiteRigInstance rig = _rigs[i];
+                if (rig.Kind != TimberSiteRigKind.GinPoleHoist) continue;
+                float dx = rig.Position.x - worldPos.x;
+                float dz = rig.Position.z - worldPos.z;
+                if (dx * dx + dz * dz <= rSq)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool TryCycleNearestStationProfile(Vector3 playerPos, out string feedback)
+        {
+            feedback = string.Empty;
+            int stIdx = FindNearestStationIndex(playerPos, 3.4f);
+            if (stIdx < 0) return false;
+            ArchitecturalStationRecord st = StationsAndPiles.StationsSpan[stIdx];
+            return StationsAndPiles.CycleStationProfile(st.Id, 1, out _, out feedback);
+        }
+
+        public bool TryGetNearestStationHudHint(Vector3 playerPos, out string hudHint)
+        {
+            hudHint = string.Empty;
+            int stIdx = FindNearestStationIndex(playerPos, 3.4f);
+            if (stIdx < 0) return false;
+            ref readonly ArchitecturalStationRecord st = ref StationsAndPiles.StationsSpan[stIdx];
+            string stName = SiteStationAndPileRegistry.GetStationTurkishName(st.StationType);
+            string outName = st.ActiveOutputId.ToString();
+            hudHint = st.ReadyOutputCount > 0
+                ? $"🏭 {stName} [{outName}] HAZIR: {st.ReadyOutputCount}× — [E] Topla | [Shift+E]/[R] Tarif Değiştir | [K] Sök"
+                : $"🏭 {stName} [{outName}] (Ham:{st.LoadedRawCount} Yakıt:{st.FuelCount} {st.CurrentTempCelsius:0}°C) — [E] Yükle/İşle | [Shift+E]/[R] Tarif | [K] Sök";
+            return true;
+        }
+
         public bool TryDismantleNearestRigKeyK(
             Vector3 playerPos,
             Stage1HolsterAndBackpackController holsterCtrl,
@@ -1247,6 +1333,18 @@ namespace Stratocraft.Character
                 return TryDismantleNearestStationKeyK(playerPos, holsterCtrl, miningCtrl, out feedback);
             }
             SiteRigInstance rig = _rigs[idx];
+            if (!holsterCtrl.IsCreativeMode &&
+                rig.PayloadKind != HoistPayloadKind.None &&
+                rig.PayloadKind != HoistPayloadKind.TimberLog &&
+                rig.LoadedItemCount > 0 &&
+                rig.LoadedItemKind != 0)
+            {
+                holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(
+                    (InventoryItemKind)rig.LoadedItemKind,
+                    rig.LoadedItemSubId,
+                    rig.LoadedItemCount,
+                    miningCtrl);
+            }
             RefundRigMaterials(rig, holsterCtrl, miningCtrl);
             if (rig.HoistedLogGo != null) UnityEngine.Object.Destroy(rig.HoistedLogGo);
             if (rig.RootGo != null) UnityEngine.Object.Destroy(rig.RootGo);
@@ -1343,10 +1441,37 @@ namespace Stratocraft.Character
                 return false;
             }
 
-            // Rampa veya Gin Pole'a GERCEK kutuk yukleme (havadan sahte kutuk yaratilmaz!)
-            if (!rig.HasLoadedLog)
+            // Rampa veya Gin Pole'a GERCEK kutuk veya coklu santiye yuku baglama
+            if (!rig.HasLoadedPayload)
             {
                 if (eHeldContinuous) return false;
+
+                if (rig.Kind == TimberSiteRigKind.GinPoleHoist && holsterCtrl != null)
+                {
+                    VisualInventorySlot heldPayload = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+                    if (!heldPayload.IsEmpty && TryResolveHoistPayloadSpec(heldPayload.Kind, out HoistPayloadKind payloadKind, out int maxBatch, out byte payloadMat))
+                    {
+                        int desiredBatch = shiftHeld ? maxBatch : Math.Min(maxBatch, Math.Max(1, heldPayload.Count));
+                        int loadCount = holsterCtrl.IsCreativeMode ? maxBatch : Math.Min(desiredBatch, heldPayload.Count);
+                        if (loadCount > 0 && (holsterCtrl.IsCreativeMode || holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(loadCount)))
+                        {
+                            float payloadLiftHeightM = rig.MaxLiftHeightM > 1.0f ? rig.MaxLiftHeightM : DefaultGinPoleLiftHeightM;
+                            int payloadSheaves = rig.IsPulleyCraneKit ? 6 : 4;
+                            float massKg = HoistPayloadCatalog.EstimatePayloadMassKg(payloadKind, loadCount);
+                            rig.HasLoadedLog = false;
+                            rig.PayloadKind = payloadKind;
+                            rig.LoadedItemKind = (byte)heldPayload.Kind;
+                            rig.LoadedItemSubId = heldPayload.SubId;
+                            rig.LoadedItemCount = loadCount;
+                            rig.LoadedMaterialId = payloadMat;
+                            rig.HoistState = TimberHoistPhysics.CreateGinPole(rig.RigId, 0, massKg, payloadLiftHeightM, payloadSheaves);
+                            SpawnHoistedPayloadVisual(rig, sharedVoxelMat, payloadKind, payloadMat);
+                            string rigLabel = rig.IsPulleyCraneKit ? "Şantiye Vinci" : "Gin Pole";
+                            feedback = $"🏗️ {loadCount}× {HoistPayloadCatalog.GetTurkishLabel(payloadKind)} {rigLabel} sepetine yüklendi ({payloadLiftHeightM:F1}m)! [E Basılı Tut] ile yukarı çekin.";
+                            return true;
+                        }
+                    }
+                }
 
                 float realLen = 0f;
                 float realDiam = 0.42f;
@@ -1376,7 +1501,7 @@ namespace Stratocraft.Character
                     realMat = rMat;
                     acquiredRealLog = true;
                 }
-                else if (holsterCtrl.IsCreativeMode)
+                else if (holsterCtrl != null && holsterCtrl.IsCreativeMode)
                 {
                     realLen = 4.4f;
                     realDiam = 0.44f;
@@ -1391,6 +1516,11 @@ namespace Stratocraft.Character
                 }
 
                 rig.HasLoadedLog = true;
+                rig.PayloadKind = HoistPayloadKind.TimberLog;
+                rig.LoadedItemKind = (byte)InventoryItemKind.LogDebarked;
+                rig.LoadedItemSubId = 0;
+                rig.LoadedItemCount = 1;
+                rig.LoadedMaterialId = realMat != 0 ? realMat : MaterialIdCatalog.OakWood;
                 rig.LoadedLogLengthM = Mathf.Clamp(realLen, 1.5f, 14.0f);
                 rig.LoadedLogDiamM = Mathf.Clamp(realDiam, 0.34f, 0.56f);
                 rig.LoadedWoodMat = realMat != 0 ? realMat : MaterialIdCatalog.OakWood;
@@ -1418,17 +1548,47 @@ namespace Stratocraft.Character
                     return true;
                 }
                 float pct = Mathf.Clamp01(rig.HoistState.ProgressM / Mathf.Max(0.1f, rig.HoistState.RampLengthM)) * 100f;
-                feedback = rig.HoistState.IsCompleted != 0
-                    ? "✅ Kütük üst kata ulaştı ve mandalla kilitlendi! Üst kata çıkıp doğrudan oluğa sürebilir veya [E] ile döşemeye indirebilirsiniz."
-                    : $"🪢 Halat çekiliyor... %{pct:0} ({rig.HoistState.ProgressM:F1}m / {rig.HoistState.RampLengthM:F1}m | Gerilim: {rig.HoistState.RopeTensionN:0} N)";
+                if (rig.HoistState.IsCompleted != 0)
+                {
+                    feedback = rig.PayloadKind != HoistPayloadKind.None && rig.PayloadKind != HoistPayloadKind.TimberLog
+                        ? $"✅ {rig.LoadedItemCount}× {HoistPayloadCatalog.GetTurkishLabel(rig.PayloadKind)} üst kata ulaştı! [E] ile teslim alın."
+                        : "✅ Kütük üst kata ulaştı ve mandalla kilitlendi! Üst kata çıkıp doğrudan oluğa sürebilir veya [E] ile döşemeye indirebilirsiniz.";
+                }
+                else
+                {
+                    feedback = $"🪢 Halat çekiliyor... %{pct:0} ({rig.HoistState.ProgressM:F1}m / {rig.HoistState.RampLengthM:F1}m | Gerilim: {rig.HoistState.RopeTensionN:0} N)";
+                }
                 return true;
             }
 
             if (rig.HoistState.IsCompleted != 0)
             {
+                if (rig.PayloadKind != HoistPayloadKind.None && rig.PayloadKind != HoistPayloadKind.TimberLog)
+                {
+                    InventoryItemKind itemKind = (InventoryItemKind)rig.LoadedItemKind;
+                    byte subId = rig.LoadedItemSubId;
+                    int deliverCount = Math.Max(1, rig.LoadedItemCount);
+                    HoistPayloadKind deliveredKind = rig.PayloadKind;
+
+                    rig.HasLoadedLog = false;
+                    rig.PayloadKind = HoistPayloadKind.None;
+                    rig.LoadedItemCount = 0;
+                    if (rig.HoistedLogGo != null)
+                    {
+                        UnityEngine.Object.Destroy(rig.HoistedLogGo);
+                        rig.HoistedLogGo = null;
+                    }
+
+                    holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(itemKind, subId, deliverCount, miningCtrl);
+                    feedback = $"📦 {deliverCount}× {HoistPayloadCatalog.GetTurkishLabel(deliveredKind)} üst katta vinç sepetinden teslim alındı!";
+                    return true;
+                }
+
                 // Eger oyuncu tepede mandalli bekleyen kutugu [E] ile cozmek isterse ust kat dosemesinin ustune gercek kutuk olarak indirir!
                 // (Veya oyuncu dogrudan 2./3. kata cikip iki oluklu direk arasina [Sol Tik] yaparsa dogrudan askidan alip oluga surer!)
                 rig.HasLoadedLog = false;
+                rig.PayloadKind = HoistPayloadKind.None;
+                rig.LoadedItemCount = 0;
                 if (rig.HoistedLogGo != null)
                 {
                     UnityEngine.Object.Destroy(rig.HoistedLogGo);
@@ -1714,7 +1874,7 @@ namespace Stratocraft.Character
                 Vector3 closest = segA + ab * t;
                 float dSq = (pos - closest).sqrMagnitude;
 
-                if (rig.HasLoadedLog && rig.HoistedLogGo != null)
+                if (rig.HasLoadedPayload && rig.HoistedLogGo != null)
                 {
                     float logDSq = (pos - rig.HoistedLogGo.transform.position).sqrMagnitude;
                     if (logDSq < dSq) dSq = logDSq;
@@ -1727,6 +1887,90 @@ namespace Stratocraft.Character
                 }
             }
             return best;
+        }
+
+        private static bool TryResolveHoistPayloadSpec(
+            InventoryItemKind kind,
+            out HoistPayloadKind payloadKind,
+            out int maxBatch,
+            out byte materialId)
+        {
+            switch (kind)
+            {
+                case InventoryItemKind.FreshConcreteBucket:
+                    payloadKind = HoistPayloadKind.ConcreteBucketBatch;
+                    maxBatch = 8;
+                    materialId = MaterialIdCatalog.WetPortlandConcrete;
+                    return true;
+                case InventoryItemKind.FiredBrick:
+                    payloadKind = HoistPayloadKind.MasonryPallet;
+                    maxBatch = 16;
+                    materialId = MaterialIdCatalog.FiredClayBrick;
+                    return true;
+                case InventoryItemKind.AshlarBlock:
+                    payloadKind = HoistPayloadKind.MasonryPallet;
+                    maxBatch = 16;
+                    materialId = MaterialIdCatalog.CutAshlarStone;
+                    return true;
+                case InventoryItemKind.RoofTile:
+                    payloadKind = HoistPayloadKind.MasonryPallet;
+                    maxBatch = 16;
+                    materialId = MaterialIdCatalog.RoofClayTile;
+                    return true;
+                case InventoryItemKind.SteelRebarBundle:
+                    payloadKind = HoistPayloadKind.RebarBundle;
+                    maxBatch = 4;
+                    materialId = MaterialIdCatalog.SteelRebarMesh;
+                    return true;
+                case InventoryItemKind.SteelHBeamColumn:
+                case InventoryItemKind.SteelXBraceAndDeck:
+                    payloadKind = HoistPayloadKind.SteelBeam;
+                    maxBatch = 4;
+                    materialId = MaterialIdCatalog.StructuralSteelHBeam;
+                    return true;
+                default:
+                    payloadKind = HoistPayloadKind.None;
+                    maxBatch = 0;
+                    materialId = 0;
+                    return false;
+            }
+        }
+
+        private void SpawnHoistedPayloadVisual(SiteRigInstance rig, Material? sharedMat, HoistPayloadKind payloadKind, byte payloadMat)
+        {
+            if (rig.HoistedLogGo != null) UnityEngine.Object.Destroy(rig.HoistedLogGo);
+            GameObject go = new GameObject($"HoistedPayload_{payloadKind}_{rig.RigId}");
+            if (rig.RootGo != null) go.transform.SetParent(rig.RootGo.transform, false);
+
+            _meshScratch.Clear();
+            switch (payloadKind)
+            {
+                case HoistPayloadKind.ConcreteBucketBatch:
+                    EmitBox(_meshScratch, new Vector3(-0.42f, -0.25f, -0.42f), new Vector3(0.42f, 0.25f, 0.42f), MaterialIdCatalog.Steel);
+                    EmitBox(_meshScratch, new Vector3(-0.34f, 0.05f, -0.34f), new Vector3(0.34f, 0.30f, 0.34f), payloadMat);
+                    break;
+                case HoistPayloadKind.MasonryPallet:
+                    EmitBox(_meshScratch, new Vector3(-0.55f, -0.24f, -0.55f), new Vector3(0.55f, -0.14f, 0.55f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.48f, -0.14f, -0.48f), new Vector3(0.48f, 0.36f, 0.48f), payloadMat);
+                    break;
+                case HoistPayloadKind.RebarBundle:
+                    EmitBox(_meshScratch, new Vector3(-1.45f, -0.14f, -0.14f), new Vector3(1.45f, 0.14f, 0.14f), MaterialIdCatalog.SteelRebarMesh);
+                    break;
+                case HoistPayloadKind.SteelBeam:
+                    EmitBox(_meshScratch, new Vector3(-1.80f, -0.18f, -0.18f), new Vector3(1.80f, 0.18f, 0.18f), MaterialIdCatalog.StructuralSteelHBeam);
+                    break;
+                default:
+                    EmitBox(_meshScratch, new Vector3(-2.1f, -0.22f, -0.22f), new Vector3(2.1f, 0.22f, 0.22f), MaterialIdCatalog.OakWood);
+                    break;
+            }
+
+            Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_HoistedPayload_{rig.RigId}");
+            go.AddComponent<MeshFilter>().sharedMesh = m;
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            if (sharedMat != null) mr.sharedMaterial = sharedMat;
+
+            rig.HoistedLogGo = go;
+            UpdateHoistedLogTransform(rig);
         }
 
         private void SpawnHoistedLogVisual(SiteRigInstance rig, Material? sharedMat)

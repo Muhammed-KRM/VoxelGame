@@ -131,10 +131,10 @@ namespace Stratocraft.Character
 
         private static void OnInputSystemAfterUpdate()
         {
-            // Yalnizca Dynamic (ve acikca tetiklenen Manual) guncelleme fazlarini kabul et;
-            // Fixed / BeforeRender / Editor alt-guncelleme yankilarini yoksay.
+            // Fixed / BeforeRender fazlarini yoksay; Dynamic, Manual ve Editor fazlarindan gelen
+            // InputSystem olaylarini kabul et (ayni karede gelen yankilar coalescer ile ayiklanir).
             InputUpdateType updateType = InputState.currentUpdateType;
-            if (updateType != InputUpdateType.Dynamic && updateType != InputUpdateType.Manual)
+            if (updateType == InputUpdateType.Fixed || updateType == InputUpdateType.BeforeRender)
             {
                 return;
             }

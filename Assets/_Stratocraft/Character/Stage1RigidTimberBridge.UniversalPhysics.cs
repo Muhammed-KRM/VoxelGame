@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Construction;
 using Stratocraft.Core.Structures;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
@@ -2224,6 +2225,8 @@ namespace Stratocraft.Character
         /// <summary>
         /// Cok-ekollu plan (Tas/Tugla, Kemer, Betonarme, Celik Iskelet) hazir DAG dugumunu fiziksel dunyaya yerlestirir (0 B GC).
         /// </summary>
+        private const int MaxSchoolTotalLivePieces = 24576;
+
         public bool TryPlaceArchitecturalSchoolPiece(
             Vector3 worldPos,
             Quaternion worldRot,
@@ -2241,7 +2244,7 @@ namespace Stratocraft.Character
             out int pieceIdx)
         {
             pieceIdx = -1;
-            if (_pieceCount >= MaxActivePiecesCap) return false;
+            if (_livePieceCount >= MaxSchoolTotalLivePieces) return false;
 
             _soilSampler.WorldChunks = worldChunks;
             Vector3 safeHe = new Vector3(
@@ -2311,9 +2314,9 @@ namespace Stratocraft.Character
                         : TimberJoineryKind.IronNailed));
 
             int addedBonds = 0;
-            for (int i = 0; i < pieceIdx && addedBonds < 4; i++)
+            for (int i = 0; i < _pieceCount && addedBonds < 16; i++)
             {
-                if (_pieceRemoved[i] != 0) continue;
+                if (i == pieceIdx || _pieceRemoved[i] != 0) continue;
                 RigidTimberState st = _pieces[i].State;
                 if (st != RigidTimberState.StaticAnchored && st != RigidTimberState.PendingFastening) continue;
                 Vector3 otherPos = ToUnityVec3(_pieces[i].Position);
@@ -2329,6 +2332,516 @@ namespace Stratocraft.Character
             ReevaluateStaticEquilibrium(worldChunks);
             FlushDirtyStaticTimberChunks(sharedVoxelMat, maxChunksBudget: 1);
             return true;
+        }
+
+        /// <summary>
+        /// [F2] Coklu ekol plan ciktilari (_emittedElements) uzerinden secili 1..10 asamadaki tum elemanlari
+        /// tek adada topluca (0 per-piece Reeval/Flush takilmasi olmadan) fiziksel dunyaya yerlestirir (0 B GC).
+        /// </summary>
+        public int SpawnStagedSchoolHouseFromEmits(
+            BuildingSchoolPlanKind school,
+            bool isSteelFrameVariant,
+            int stage,
+            IReadOnlyList<PlanElementEmit>? elements,
+            float buildingBaseY,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Material? sharedVoxelMat)
+        {
+            if (stage < 3 || elements == null || elements.Count == 0) return 0;
+
+            static Vector3 ComputeWorldAabbHalf(Quaternion rot, Vector3 he)
+            {
+                Vector3 ax = rot * Vector3.right;
+                Vector3 ay = rot * Vector3.up;
+                Vector3 az = rot * Vector3.forward;
+                return new Vector3(
+                    Mathf.Abs(ax.x) * he.x + Mathf.Abs(ay.x) * he.y + Mathf.Abs(az.x) * he.z,
+                    Mathf.Abs(ax.y) * he.x + Mathf.Abs(ay.y) * he.y + Mathf.Abs(az.y) * he.z,
+                    Mathf.Abs(ax.z) * he.x + Mathf.Abs(ay.z) * he.y + Mathf.Abs(az.z) * he.z);
+            }
+
+            _soilSampler.WorldChunks = worldChunks;
+            int islandId = _nextIslandId++;
+            int[] batchIndices = new int[elements.Count];
+            Vector3[] batchPos = new Vector3[elements.Count];
+            Vector3[] batchHalf = new Vector3[elements.Count];
+            int[] bondCounts = new int[elements.Count];
+            int batchCount = 0;
+
+            for (int i = 0; i < elements.Count; i++)
+            {
+                if (_livePieceCount >= MaxSchoolTotalLivePieces) break;
+
+                PlanElementEmit el = elements[i];
+                if (!SchoolStagingStageFilter.ShouldSpawnElementAtStage(school, isSteelFrameVariant, stage, in el, buildingBaseY))
+                {
+                    continue;
+                }
+
+                ResolveSchoolEmitPieceSpec(
+                    school,
+                    isSteelFrameVariant,
+                    in el,
+                    out RigidTimberPieceKind kind,
+                    out byte matId,
+                    out StructuralElementRole role,
+                    out MortarType mortar,
+                    out float cureRatio01,
+                    out TemporarySupportFlags tempFlags,
+                    out bool isCylinder);
+
+                Vector3 safeHe = new Vector3(
+                    Mathf.Max(0.025f, el.HalfExtents.X),
+                    Mathf.Max(0.025f, el.HalfExtents.Y),
+                    Mathf.Max(0.025f, el.HalfExtents.Z));
+                if (el.HalfExtents.LengthSquared() < 1e-6f)
+                {
+                    float rad = Mathf.Max(0.06f, el.DiameterM * 0.5f);
+                    safeHe = new Vector3(rad, Mathf.Max(0.10f, el.LengthM * 0.5f), rad);
+                }
+
+                float lenM = Mathf.Max(0.10f, el.LengthM > 0.05f ? el.LengthM : Mathf.Max(safeHe.x, Mathf.Max(safeHe.y, safeHe.z)) * 2f);
+                float diamM = Mathf.Max(0.08f, el.DiameterM > 0.04f ? el.DiameterM : Mathf.Min(safeHe.x, safeHe.z) * 2f);
+                if (isCylinder)
+                {
+                    // AddCylinderPieceInternal yerel-Y ekseninde silindir uretir: yari boyut (diam/2, len/2, diam/2) olmali
+                    safeHe = new Vector3(diamM * 0.5f, lenM * 0.5f, diamM * 0.5f);
+                }
+
+                Vector3 worldPos = new Vector3(el.Position.X, el.Position.Y, el.Position.Z);
+                Quaternion worldRot = new Quaternion(el.Rotation.X, el.Rotation.Y, el.Rotation.Z, el.Rotation.W);
+
+                int pIdx;
+                if (isCylinder)
+                {
+                    pIdx = AddCylinderPieceInternal(
+                        kind,
+                        TimberWoodSpecies.Oak,
+                        lenM,
+                        diamM,
+                        ToSysVec3(worldPos),
+                        ToSysQuat(worldRot),
+                        islandId,
+                        matId,
+                        sharedVoxelMat);
+                }
+                else
+                {
+                    pIdx = AddBoxPieceInternal(
+                        kind,
+                        TimberWoodSpecies.Oak,
+                        safeHe * 2f,
+                        ToSysVec3(worldPos),
+                        ToSysQuat(worldRot),
+                        islandId,
+                        matId,
+                        sharedVoxelMat);
+                }
+
+                _pieces[pIdx].HalfExtents = ToSysVec3(safeHe);
+                _pieceHalfExtents[pIdx] = safeHe;
+                _pieceSettlementFlags[pIdx] |= 1;
+
+                Vector3 wHalf = ComputeWorldAabbHalf(worldRot, safeHe);
+                bool grounded = el.IsGrounded || (worldPos.y - wHalf.y) <= buildingBaseY + 0.35f;
+                if (grounded)
+                {
+                    _pieces[pIdx].Flags |= 2;
+                    if (kind == RigidTimberPieceKind.Post)
+                    {
+                        _soilProfiles[pIdx] = SoilEmbedmentEvaluator.BuildUniformEmbeddedProfile(
+                            in _pieces[pIdx],
+                            0.65f,
+                            matId,
+                            compactionFactor: 0.92f,
+                            hasStoneCollar: true);
+                    }
+                }
+
+                SetPieceStructuralMetadata(pIdx, (byte)role, (byte)mortar, cureRatio01, (byte)tempFlags);
+                batchIndices[batchCount] = pIdx;
+                batchPos[batchCount] = worldPos;
+                batchHalf[batchCount] = wHalf;
+                batchCount++;
+            }
+
+            if (batchCount == 0) return 0;
+
+            TimberJoineryKind defaultJoinery = school switch
+            {
+                BuildingSchoolPlanKind.ReinforcedConcrete when isSteelFrameVariant => TimberJoineryKind.SteelTorqueBolt,
+                BuildingSchoolPlanKind.ReinforcedConcrete => TimberJoineryKind.ConcreteMonolithicPour,
+                BuildingSchoolPlanKind.StoneMasonry => TimberJoineryKind.MortarBonded,
+                BuildingSchoolPlanKind.LogCabinNotched => TimberJoineryKind.SaddleNotch,
+                _ => TimberJoineryKind.IronNailed
+            };
+
+            const float touchPadM = 0.18f;
+            const int maxBondsPerPiece = 64;
+
+            // Gecis A (Dusey oturma oncelikli) + Gecis B (Yatay/kemer yan temaslar): benzersiz ciftler (j < k)
+            for (int pass = 0; pass < 2; pass++)
+            {
+                bool verticalOnly = pass == 0;
+                for (int k = 0; k < batchCount; k++)
+                {
+                    int pIdx = batchIndices[k];
+                    if (_pieceRemoved[pIdx] != 0 || bondCounts[k] >= maxBondsPerPiece) continue;
+
+                    Vector3 posA = batchPos[k];
+                    Quaternion rotA = ToUnityQuat(_pieces[pIdx].Rotation);
+                    Vector3 wHalfA = batchHalf[k];
+                    Vector3 heA = _pieceHalfExtents[pIdx];
+                    float contactDiam = Mathf.Max(0.14f, Mathf.Min(heA.x, heA.z) * 2f);
+
+                    TimberJoineryKind joinery = _pieces[pIdx].Kind switch
+                    {
+                        RigidTimberPieceKind.SteelHBeam or RigidTimberPieceKind.SteelDeck or RigidTimberPieceKind.ShoringProp => TimberJoineryKind.SteelTorqueBolt,
+                        RigidTimberPieceKind.ConcreteElement => TimberJoineryKind.ConcreteMonolithicPour,
+                        RigidTimberPieceKind.MasonryBlock or RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone => TimberJoineryKind.MortarBonded,
+                        _ => defaultJoinery
+                    };
+
+                    for (int j = 0; j < k && bondCounts[k] < maxBondsPerPiece; j++)
+                    {
+                        if (bondCounts[j] >= maxBondsPerPiece) continue;
+                        int otherIdx = batchIndices[j];
+                        if (_pieceRemoved[otherIdx] != 0) continue;
+
+                        Vector3 posB = batchPos[j];
+                        Vector3 wHalfB = batchHalf[j];
+
+                        float dx = Mathf.Abs(posA.x - posB.x);
+                        if (dx > wHalfA.x + wHalfB.x + touchPadM) continue;
+                        float dy = Mathf.Abs(posA.y - posB.y);
+                        if (dy > wHalfA.y + wHalfB.y + touchPadM) continue;
+                        float dz = Mathf.Abs(posA.z - posB.z);
+                        if (dz > wHalfA.z + wHalfB.z + touchPadM) continue;
+
+                        bool isVerticalContact = dy > 0.06f;
+                        if (verticalOnly != isVerticalContact) continue;
+
+                        if (!TryComputeObbTouchContact(
+                                posA, rotA, heA,
+                                posB, ToUnityQuat(_pieces[otherIdx].Rotation), _pieceHalfExtents[otherIdx],
+                                touchPadM,
+                                out Vector3 contact))
+                        {
+                            continue;
+                        }
+                        bool pIsRoofCover = _pieces[pIdx].Kind == RigidTimberPieceKind.RoofSheathing || _pieces[pIdx].Kind == RigidTimberPieceKind.SteelDeck;
+                        bool oIsRoofCover = _pieces[otherIdx].Kind == RigidTimberPieceKind.RoofSheathing || _pieces[otherIdx].Kind == RigidTimberPieceKind.SteelDeck;
+                        bool pIsThin = _pieces[pIdx].Kind == RigidTimberPieceKind.Plank || pIsRoofCover;
+                        bool oIsThin = _pieces[otherIdx].Kind == RigidTimberPieceKind.Plank || oIsRoofCover;
+
+                        // Yapisal tasiyiciya (Mertek/Mahya/Kiris/Direk/Kutuk/Tas/Beton/Celik) oturan doseme/cati kaplamasi daima yuk tasir;
+                        // cati kaplama panelleri kendi aralarinda yalnizca yanal dikis (LateralStitchOnly) bagina sahiptir.
+                        StructuralBondLoadRole bondRole = ((pIsThin && oIsThin && !isVerticalContact) || (pIsRoofCover && oIsRoofCover))
+                            ? StructuralBondLoadRole.LateralStitchOnly
+                            : StructuralBondLoadRole.LoadBearingVerticalOrSeat;
+
+                        AddBondInternalWithRole(otherIdx, pIdx, joinery, contactDiam, ToSysVec3(contact), SysVec3.UnitY, bondRole);
+                        bondCounts[k]++;
+                        bondCounts[j]++;
+                    }
+                }
+            }
+
+            MarkIslandDirty(islandId);
+            MarkStructureDirty();
+            ReevaluateStaticEquilibrium(worldChunks);
+            if (stage >= 9 && batchCount > 0)
+            {
+                Vector3 minP = batchPos[0];
+                Vector3 maxP = batchPos[0];
+                for (int b = 1; b < batchCount; b++)
+                {
+                    Vector3 bp = batchPos[b];
+                    if (bp.x < minP.x) minP.x = bp.x;
+                    if (bp.y < minP.y) minP.y = bp.y;
+                    if (bp.z < minP.z) minP.z = bp.z;
+                    if (bp.x > maxP.x) maxP.x = bp.x;
+                    if (bp.y > maxP.y) maxP.y = bp.y;
+                    if (bp.z > maxP.z) maxP.z = bp.z;
+                }
+                Vector3 finishCenter = (minP + maxP) * 0.5f;
+                float finishRadius = Mathf.Max(6.0f, new Vector2(maxP.x - minP.x, maxP.z - minP.z).magnitude * 0.65f + 2.5f);
+                if (stage == 9)
+                {
+                    ApplyStagedPlasterAndPaintFinish(
+                        finishCenter,
+                        finishRadius,
+                        (byte)WallPlasterStage.ClayStrawPlasterCured,
+                        0);
+                }
+                else
+                {
+                    byte defaultPaint = school switch
+                    {
+                        BuildingSchoolPlanKind.ReinforcedConcrete => (byte)7, // PlasterPaintCream
+                        BuildingSchoolPlanKind.StoneMasonry => (byte)7,       // PlasterPaintCream
+                        _ => (byte)1                                          // PlasterPaintWhite
+                    };
+                    ApplyStagedPlasterAndPaintFinish(
+                        finishCenter,
+                        finishRadius,
+                        (byte)WallPlasterStage.LimeWashedPlaster,
+                        defaultPaint);
+                }
+            }
+            FlushDirtyStaticTimberChunks(sharedVoxelMat, maxChunksBudget: 64);
+            SyncBuiltArchitectLaddersToSiteRigCtrl(SiteRigControllerRef);
+            return batchCount;
+        }
+
+        private static bool TryComputeObbTouchContact(
+            Vector3 posA, Quaternion rotA, Vector3 heA,
+            Vector3 posB, Quaternion rotB, Vector3 heB,
+            float padM,
+            out Vector3 contactWorld)
+        {
+            Quaternion invA = Quaternion.Inverse(rotA);
+            Quaternion invB = Quaternion.Inverse(rotB);
+            Vector3 ptA = posA;
+            Vector3 ptB = posB;
+
+            for (int iter = 0; iter < 4; iter++)
+            {
+                Vector3 locA = invA * (ptB - posA);
+                locA.x = Mathf.Clamp(locA.x, -heA.x, heA.x);
+                locA.y = Mathf.Clamp(locA.y, -heA.y, heA.y);
+                locA.z = Mathf.Clamp(locA.z, -heA.z, heA.z);
+                ptA = posA + (rotA * locA);
+
+                Vector3 locB = invB * (ptA - posB);
+                locB.x = Mathf.Clamp(locB.x, -heB.x, heB.x);
+                locB.y = Mathf.Clamp(locB.y, -heB.y, heB.y);
+                locB.z = Mathf.Clamp(locB.z, -heB.z, heB.z);
+                ptB = posB + (rotB * locB);
+            }
+
+            if ((ptA - ptB).sqrMagnitude > padM * padM)
+            {
+                contactWorld = default;
+                return false;
+            }
+
+            contactWorld = (ptA + ptB) * 0.5f;
+            return true;
+        }
+
+        private static void ResolveSchoolEmitPieceSpec(
+            BuildingSchoolPlanKind school,
+            bool isSteelFrameVariant,
+            in PlanElementEmit el,
+            out RigidTimberPieceKind rKind,
+            out byte matId,
+            out StructuralElementRole role,
+            out MortarType mortar,
+            out float cure01,
+            out TemporarySupportFlags tempFlags,
+            out bool isCyl)
+        {
+            switch (el.Kind)
+            {
+                case PlanElementKind.MasonryWallBlock:
+                    rKind = RigidTimberPieceKind.MasonryBlock;
+                    matId = school == BuildingSchoolPlanKind.ReinforcedConcrete
+                        ? MaterialIdCatalog.FiredClayBrick
+                        : MaterialIdCatalog.CutAshlarStone;
+                    role = StructuralElementRole.AshlarMasonryWall;
+                    mortar = MortarType.Lime;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    return;
+                case PlanElementKind.MasonryPier:
+                    rKind = RigidTimberPieceKind.MasonryBlock;
+                    matId = MaterialIdCatalog.CutAshlarStone;
+                    role = StructuralElementRole.AshlarMasonryWall;
+                    mortar = MortarType.Lime;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    return;
+                case PlanElementKind.ArchCenteringFrame:
+                    rKind = RigidTimberPieceKind.FormworkPanel;
+                    matId = MaterialIdCatalog.FormworkTimberBoard;
+                    role = StructuralElementRole.WoodenArchCentering;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.TemporarySupport;
+                    isCyl = false;
+                    return;
+                case PlanElementKind.ArchVoussoirStone:
+                    rKind = RigidTimberPieceKind.ArchVoussoir;
+                    matId = MaterialIdCatalog.CutAshlarStone;
+                    role = StructuralElementRole.ArchVoussoir;
+                    mortar = MortarType.Lime;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    return;
+                case PlanElementKind.ArchKeystone:
+                    rKind = RigidTimberPieceKind.ArchKeystone;
+                    matId = MaterialIdCatalog.CutAshlarStone;
+                    role = StructuralElementRole.ArchKeystone;
+                    mortar = MortarType.Lime;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    return;
+                case PlanElementKind.ConcreteFoundationSlab:
+                case PlanElementKind.ConcreteSlabDeck:
+                case PlanElementKind.ConcreteColumn:
+                    rKind = RigidTimberPieceKind.ConcreteElement;
+                    matId = MaterialIdCatalog.CuredReinforcedConcrete;
+                    role = StructuralElementRole.TimberRingBeam;
+                    mortar = MortarType.PortlandConcrete;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.IsVibratedConcrete;
+                    isCyl = false;
+                    return;
+                case PlanElementKind.FormworkPanel:
+                    rKind = RigidTimberPieceKind.FormworkPanel;
+                    matId = MaterialIdCatalog.FormworkTimberBoard;
+                    role = StructuralElementRole.ConcreteColumnFormwork;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.TemporarySupport;
+                    isCyl = false;
+                    return;
+                case PlanElementKind.RebarCage:
+                    rKind = RigidTimberPieceKind.ConcreteElement;
+                    matId = MaterialIdCatalog.SteelRebarMesh;
+                    role = StructuralElementRole.RebarColumnCage;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = true;
+                    return;
+                case PlanElementKind.ShoringProp:
+                    rKind = RigidTimberPieceKind.ShoringProp;
+                    matId = MaterialIdCatalog.Steel;
+                    role = StructuralElementRole.TelescopicShoringProp;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.TemporarySupport;
+                    isCyl = true;
+                    return;
+                case PlanElementKind.SteelHColumn:
+                    rKind = RigidTimberPieceKind.SteelHBeam;
+                    matId = MaterialIdCatalog.Steel;
+                    role = StructuralElementRole.SteelHBeamColumn;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    return;
+                case PlanElementKind.SteelXBrace:
+                    rKind = RigidTimberPieceKind.SteelHBeam;
+                    matId = MaterialIdCatalog.Steel;
+                    role = StructuralElementRole.SteelXBrace;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = true;
+                    return;
+                case PlanElementKind.Post:
+                    rKind = RigidTimberPieceKind.Post;
+                    matId = MaterialIdCatalog.OakWood;
+                    role = StructuralElementRole.TimberPost;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = true;
+                    return;
+                case PlanElementKind.WallLog:
+                    rKind = RigidTimberPieceKind.Log;
+                    matId = MaterialIdCatalog.OakWood;
+                    role = StructuralElementRole.NotchedWallLog;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = true;
+                    return;
+                case PlanElementKind.FloorBeam:
+                case PlanElementKind.RidgeOrTieBeam:
+                    if (school == BuildingSchoolPlanKind.ReinforcedConcrete)
+                    {
+                        rKind = isSteelFrameVariant ? RigidTimberPieceKind.SteelHBeam : RigidTimberPieceKind.ConcreteElement;
+                        matId = isSteelFrameVariant ? MaterialIdCatalog.Steel : MaterialIdCatalog.CuredReinforcedConcrete;
+                        role = isSteelFrameVariant ? StructuralElementRole.SteelHBeamColumn : StructuralElementRole.TimberRingBeam;
+                        mortar = isSteelFrameVariant ? MortarType.None : MortarType.PortlandConcrete;
+                        cure01 = 1f;
+                        tempFlags = isSteelFrameVariant ? TemporarySupportFlags.None : TemporarySupportFlags.IsVibratedConcrete;
+                        isCyl = false;
+                    }
+                    else
+                    {
+                        rKind = el.Kind == PlanElementKind.RidgeOrTieBeam ? RigidTimberPieceKind.RidgeBeam : RigidTimberPieceKind.Beam;
+                        matId = MaterialIdCatalog.OakWood;
+                        role = StructuralElementRole.TimberRingBeam;
+                        mortar = MortarType.None;
+                        cure01 = 1f;
+                        tempFlags = TemporarySupportFlags.None;
+                        isCyl = true;
+                    }
+                    return;
+                case PlanElementKind.Rafter:
+                    rKind = RigidTimberPieceKind.Rafter;
+                    matId = MaterialIdCatalog.OakWood;
+                    role = StructuralElementRole.InclinedRoofRafter;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = true;
+                    return;
+                case PlanElementKind.RoofSheathing:
+                    if (school == BuildingSchoolPlanKind.ReinforcedConcrete)
+                    {
+                        SysVec3 roofUp = SysVec3.Transform(SysVec3.UnitY, el.Rotation);
+                        bool isSlopedRoof = el.Stage == PlanBuildStage.Stage4_RaftersAndRoof || MathF.Abs(roofUp.Y) < 0.985f;
+                        if (isSlopedRoof)
+                        {
+                            rKind = isSteelFrameVariant ? RigidTimberPieceKind.SteelDeck : RigidTimberPieceKind.RoofSheathing;
+                            matId = isSteelFrameVariant ? MaterialIdCatalog.CorrugatedSteelDeck : MaterialIdCatalog.RoofClayTile;
+                            role = isSteelFrameVariant ? StructuralElementRole.CorrugatedMetalDeck : StructuralElementRole.RoofCoveringCourse;
+                            mortar = MortarType.None;
+                        }
+                        else
+                        {
+                            rKind = RigidTimberPieceKind.ConcreteElement;
+                            matId = isSteelFrameVariant ? MaterialIdCatalog.Steel : MaterialIdCatalog.CuredReinforcedConcrete;
+                            role = StructuralElementRole.RoofCoveringCourse;
+                            mortar = MortarType.PortlandConcrete;
+                        }
+                    }
+                    else
+                    {
+                        rKind = RigidTimberPieceKind.RoofSheathing;
+                        matId = school == BuildingSchoolPlanKind.StoneMasonry
+                            ? MaterialIdCatalog.RoofClayTile
+                            : MaterialIdCatalog.TimberShingleRoof;
+                        role = StructuralElementRole.RoofCoveringCourse;
+                        mortar = MortarType.None;
+                    }
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    return;
+                case PlanElementKind.FloorPlank:
+                case PlanElementKind.VerticalLadderHatch:
+                default:
+                    rKind = RigidTimberPieceKind.Plank;
+                    matId = MaterialIdCatalog.WoodPlank;
+                    role = StructuralElementRole.TimberRingBeam;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    return;
+            }
         }
 
         private static string GetFastenerDisplayNameTr(FastenerKind k) => k switch

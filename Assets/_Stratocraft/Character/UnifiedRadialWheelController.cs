@@ -218,6 +218,9 @@ namespace Stratocraft.Character
         {
             if (_isOpen)
             {
+                if (Cursor.lockState != CursorLockMode.None) Cursor.lockState = CursorLockMode.None;
+                if (!Cursor.visible) Cursor.visible = true;
+
                 if (Input.GetKeyDown(KeyCode.Escape))
                 {
                     Close(restoreCursorLock: true);
@@ -338,6 +341,8 @@ namespace Stratocraft.Character
                 {
                     _openedAsTapToggle = true;
                     _trackingHoldKey = false;
+                    Cursor.lockState = CursorLockMode.None;
+                    Cursor.visible = true;
                     SuppressMouseActionUntilFrame = Time.frameCount + 2;
                     return;
                 }

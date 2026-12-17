@@ -58,6 +58,8 @@ namespace Stratocraft.Physics.RigidTimber
         [ThreadStatic] private static int[]? _tlsAdjNext;
         [ThreadStatic] private static int[]? _tlsAdjTo;
         [ThreadStatic] private static int[]? _tlsAdjBondIdx;
+        [ThreadStatic] private static int[]? _tlsDownSupportCount;
+        [ThreadStatic] private static int[]? _tlsTopDownOrder;
 
         public static double ComputeBeamMidpointSagMeters(
             TimberWoodSpecies species,
@@ -87,6 +89,60 @@ namespace Stratocraft.Physics.RigidTimber
         /// ve islak harc (>= 3 sira veya taze beton/sikistirilmamis toprak kalip) kuralini tekil fizik cozucusunde dogrular (0 B GC).
         /// </summary>
         public const float MaxUnreinforcedFlatMasonrySpanMeters = 2.50f;
+        public const float RunningBondShearBonusMultiplier = 1.30f;
+
+        /// <summary>
+        /// Eurocode 6 (EN 1996-1-1) uyumlu kagir yatay kesme dayanimi hesabi (0 B GC).
+        /// Sasirtmali orgu (running bond) temas ciftlerine 1.30x (+%30) kesme dayanimi carpani uygular.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeMasonryShearCapacityN(
+            MortarType mortar,
+            float cureRatio01,
+            float bearingAreaM2,
+            float normalCompressionN,
+            bool isRunningBondStaggered)
+        {
+            float area = MathF.Max(0.02f, bearingAreaM2);
+            float normalN = MathF.Max(0f, normalCompressionN);
+            float mu = mortar == MortarType.None ? 0.65f : 0.72f;
+            float baseCohesionPa = mortar switch
+            {
+                MortarType.None => 0f,
+                MortarType.Clay => 4.5e5f,
+                MortarType.CobMud => 4.0e5f,
+                MortarType.Lime => 9.5e5f,
+                MortarType.Horasan => 1.4e6f,
+                MortarType.PortlandConcrete => 2.2e6f,
+                MortarType.RammedEarthCompact => 5.5e5f,
+                _ => 8.0e5f
+            };
+            float cohesionN = baseCohesionPa * area * MortarConstants.EvaluateMortarStrengthFactor(mortar, cureRatio01);
+            float rawShearCapacityN = cohesionN + (mu * normalN);
+            return isRunningBondStaggered ? rawShearCapacityN * RunningBondShearBonusMultiplier : rawShearCapacityN;
+        }
+
+        /// <summary>
+        /// Ust uste iki kagir blok arasindaki temas ciftinin sasirtmali (running bond) yerlesime uyup uymadigini belirler (0 B GC).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsRunningBondContactPair(in RigidStructurePiece lowerPiece, in RigidStructurePiece upperPiece)
+        {
+            bool lowerMasonry = lowerPiece.Kind is RigidTimberPieceKind.MasonryBlock
+                or RigidTimberPieceKind.ArchVoussoir
+                or RigidTimberPieceKind.ArchKeystone;
+            bool upperMasonry = upperPiece.Kind is RigidTimberPieceKind.MasonryBlock
+                or RigidTimberPieceKind.ArchVoussoir
+                or RigidTimberPieceKind.ArchKeystone;
+            if (!lowerMasonry || !upperMasonry) return false;
+            if (MathF.Abs(upperPiece.Position.Y - lowerPiece.Position.Y) <= 0.08f) return false;
+
+            float longHalf = MathF.Max(lowerPiece.HalfExtents.X, MathF.Max(lowerPiece.HalfExtents.Z, lowerPiece.LengthM * 0.5f));
+            float dx = upperPiece.Position.X - lowerPiece.Position.X;
+            float dz = upperPiece.Position.Z - lowerPiece.Position.Z;
+            float horizOffset = MathF.Sqrt((dx * dx) + (dz * dz));
+            return horizOffset >= MathF.Max(0.10f, longHalf * 0.35f) && horizOffset <= longHalf * 1.95f;
+        }
 
         public static MasonrySpanRuleOutcome EvaluateMasonrySpanAndArchRule(
             StructuralElementRole role,
@@ -210,7 +266,9 @@ namespace Stratocraft.Physics.RigidTimber
             float archTotalLoadN = 0f,
             float archSpanMeters = 0f,
             float archRiseMeters = 0.5f,
-            float availableAbutmentOrTieCapacityN = float.MaxValue)
+            float availableAbutmentOrTieCapacityN = float.MaxValue,
+            bool isRunningBondStaggered = false,
+            float lateralShearLoadN = 0f)
         {
             StructureMaterialMechanicsProfile matProf = StructureMaterialCatalog.GetProfile(materialId);
             float safeArea = MathF.Max(0.02f, bearingAreaM2);
@@ -219,6 +277,20 @@ namespace Stratocraft.Physics.RigidTimber
             if (matProf.CompressionStrengthMpa > 0f && compStressPa > maxCompPa)
             {
                 return MasonryStabilityOutcome.CompressionCrush;
+            }
+
+            if (lateralShearLoadN > 0f &&
+                role is StructuralElementRole.RubbleMasonryCourse
+                    or StructuralElementRole.AshlarMasonryWall
+                    or StructuralElementRole.EnglishBondBrickWall
+                    or StructuralElementRole.RammedEarthWall
+                    or StructuralElementRole.CobCurvedWall)
+            {
+                float shearCapN = ComputeMasonryShearCapacityN(mortar, cureRatio01, safeArea, accumulatedLoadN, isRunningBondStaggered);
+                if (lateralShearLoadN > shearCapN)
+                {
+                    return MasonryStabilityOutcome.ArchLateralThrust;
+                }
             }
 
             MasonrySpanRuleOutcome spanOutcome = EvaluateMasonrySpanAndArchRule(
@@ -955,7 +1027,9 @@ namespace Stratocraft.Physics.RigidTimber
                                                 other.Kind == RigidTimberPieceKind.Rafter ||
                                                 other.Kind == RigidTimberPieceKind.TieBeam ||
                                                 other.Kind == RigidTimberPieceKind.RidgeBeam ||
-                                                other.Kind == RigidTimberPieceKind.Log;
+                                                other.Kind == RigidTimberPieceKind.Log ||
+                                                other.Kind == RigidTimberPieceKind.ConcreteElement ||
+                                                other.Kind == RigidTimberPieceKind.SteelHBeam;
                             if (!otherIsFrame && other.Position.Y > p.Position.Y + 0.04f) continue;
                         }
                         else
@@ -1033,60 +1107,88 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                 }
 
+                int[] downCount = _tlsDownSupportCount!;
+                int[] topDownOrder = _tlsTopDownOrder!;
+                for (int ip = 0; ip < islandPieceCount; ip++)
+                {
+                    int i = islandPieces[ip];
+                    downCount[i] = 0;
+                    topDownOrder[ip] = i;
+                }
+
                 for (int ib = 0; ib < islandBondCount; ib++)
                 {
                     int b = islandBondIdx[ib];
-                    ref CornerBond4Interface bond = ref bonds[b];
+                    ref readonly CornerBond4Interface bond = ref bonds[b];
                     if (bond.IsActive == 0 || bond.IntactCornerCount() == 0) continue;
                     if (bond.LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
                     int idxA = islandBondIdxA[ib];
                     int idxB = islandBondIdxB[ib];
                     if (idxA < 0 || idxB < 0 || visited[idxA] == 0 || visited[idxB] == 0) continue;
 
+                    if (TryResolveDownwardLoadPair(idxA, idxB, pieces, soilProfiles, out int upper, out _))
+                    {
+                        downCount[upper]++;
+                    }
+                }
+
+                SortIndicesByPositionYDescending(topDownOrder, islandPieceCount, pieces);
+
+                for (int ip = 0; ip < islandPieceCount; ip++)
+                {
+                    int upper = topDownOrder[ip];
+                    if (visited[upper] == 0) continue;
+                    int dc = downCount[upper];
+                    if (dc <= 0) continue;
+
+                    double factor = dc <= 1 ? 0.55 : (1.0 / dc);
+                    for (int e = adjHead[upper]; e >= 0; e = adjNext[e])
+                    {
+                        int b = adjBondIdx[e];
+                        ref readonly CornerBond4Interface bond = ref bonds[b];
+                        if (bond.IsActive == 0 || bond.IntactCornerCount() == 0) continue;
+                        if (bond.LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+
+                        int nb = adjTo[e];
+                        if (nb < 0 || visited[nb] == 0) continue;
+                        if (TryResolveDownwardLoadPair(upper, nb, pieces, soilProfiles, out int resolvedUpper, out int lower) &&
+                            resolvedUpper == upper)
+                        {
+                            accumLoadKg[lower] += accumLoadKg[upper] * factor;
+                            accumLatN[lower] += accumLatN[upper] * (float)factor;
+                        }
+                    }
+                }
+
+                for (int ib = 0; ib < islandBondCount; ib++)
+                {
+                    int b = islandBondIdx[ib];
+                    ref CornerBond4Interface bond = ref bonds[b];
+                    if (bond.IsActive == 0 || bond.IntactCornerCount() == 0) continue;
+                    if (bond.LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                    if (bond.Joinery != TimberJoineryKind.FrictionOnly) continue;
+
+                    int idxA = islandBondIdxA[ib];
+                    int idxB = islandBondIdxB[ib];
+                    if (idxA < 0 || idxB < 0 || visited[idxA] == 0 || visited[idxB] == 0) continue;
+
                     bool postRootA = IsGroundAnchoredFoundationPostFast(in pieces[idxA], idxA, soilProfiles);
                     bool postRootB = IsGroundAnchoredFoundationPostFast(in pieces[idxB], idxB, soilProfiles);
-                    float dy = pieces[idxA].Position.Y - pieces[idxB].Position.Y;
-                    int upper;
-                    int lower;
-                    bool shouldTransferLoad;
-                    if (postRootA && !postRootB)
-                    {
-                        lower = idxA;
-                        upper = idxB;
-                        shouldTransferLoad = true;
-                    }
-                    else if (postRootB && !postRootA)
-                    {
-                        lower = idxB;
-                        upper = idxA;
-                        shouldTransferLoad = true;
-                    }
-                    else
-                    {
-                        upper = dy >= 0f ? idxA : idxB;
-                        lower = upper == idxA ? idxB : idxA;
-                        shouldTransferLoad = MathF.Abs(dy) > 0.12f;
-                    }
-
-                    if (shouldTransferLoad)
-                    {
-                        accumLoadKg[lower] += accumLoadKg[upper] * 0.55;
-                        accumLatN[lower] += accumLatN[upper] * 0.55f;
-                    }
-
+                    int upper = postRootA && !postRootB
+                        ? idxB
+                        : (postRootB && !postRootA
+                            ? idxA
+                            : (pieces[idxA].Position.Y >= pieces[idxB].Position.Y ? idxA : idxB));
                     // Kertiksiz (FrictionOnly) baglantida yanal kuvvet > mu * N ise kayip dagilir!
-                    if (bond.Joinery == TimberJoineryKind.FrictionOnly)
+                    JoineryStrengthSpec jSpec = ReducedAemBondEvaluator.GetJoinerySpec(TimberJoineryKind.FrictionOnly);
+                    float normalN = (float)(accumLoadKg[upper] * WoodSpeciesPhysicsLut.GravityMps2);
+                    float lateralN = new Vector2(accumLatN[upper].X, accumLatN[upper].Z).Length();
+                    if (lateralN > jSpec.EffectiveFrictionMu * normalN + 15f)
                     {
-                        JoineryStrengthSpec jSpec = ReducedAemBondEvaluator.GetJoinerySpec(TimberJoineryKind.FrictionOnly);
-                        float normalN = (float)(accumLoadKg[upper] * WoodSpeciesPhysicsLut.GravityMps2);
-                        float lateralN = new Vector2(accumLatN[upper].X, accumLatN[upper].Z).Length();
-                        if (lateralN > jSpec.EffectiveFrictionMu * normalN + 15f)
-                        {
-                            bond.CornerBrokenMask = 0x0F;
-                            bond.IsActive = 0;
-                            WakePieceDynamic(ref pieces[upper], new Vector3(accumLatN[upper].X, 0f, accumLatN[upper].Z), currentTick, traceSink);
-                            wokenThisRound++;
-                        }
+                        bond.CornerBrokenMask = 0x0F;
+                        bond.IsActive = 0;
+                        WakePieceDynamic(ref pieces[upper], new Vector3(accumLatN[upper].X, 0f, accumLatN[upper].Z), currentTick, traceSink);
+                        wokenThisRound++;
                     }
                 }
 
@@ -1098,8 +1200,13 @@ namespace Stratocraft.Physics.RigidTimber
                     ref RigidStructurePiece p = ref pieces[i];
                     if (p.State != RigidTimberState.StaticAnchored) continue;
 
-                    if (p.Kind is RigidTimberPieceKind.Beam or RigidTimberPieceKind.Plank or RigidTimberPieceKind.Rafter or RigidTimberPieceKind.RoofSheathing)
+                    if ((p.Flags & 2) == 0 &&
+                        p.Kind is RigidTimberPieceKind.Beam or RigidTimberPieceKind.Plank or RigidTimberPieceKind.Rafter or RigidTimberPieceKind.RoofSheathing)
                     {
+                        bool isVerticalJamb = p.Kind == RigidTimberPieceKind.Beam &&
+                                              !UniversalCollisionAndSupportSolver.IsBoxShape(in p) &&
+                                              MathF.Abs(Vector3.Transform(Vector3.UnitY, p.Rotation).Y) > 0.80f;
+                        if (isVerticalJamb) continue;
                         double wDistNPerM = (p.MassKg * WoodSpeciesPhysicsLut.GravityMps2) / Math.Max(0.5, p.LengthM);
                         double extraCenterN = Math.Max(0.0, (accumLoadKg[i] - p.MassKg) * WoodSpeciesPhysicsLut.GravityMps2);
                         double mMax = (wDistNPerM * p.LengthM * p.LengthM) / 8.0 + (extraCenterN * p.LengthM) / 4.0;
@@ -1190,8 +1297,10 @@ namespace Stratocraft.Physics.RigidTimber
                             out float archTotalLoadN,
                             out float archSpanM,
                             out float archRiseM,
-                            out float availableAbutmentCapN);
+                            out float availableAbutmentCapN,
+                            out bool isRunningBondStaggered);
 
+                        float lateralShearN = new Vector2(accumLatN[i].X, accumLatN[i].Z).Length();
                         MasonryStabilityOutcome mOutcome = EvaluateMasonryPieceStability(
                             role,
                             matId,
@@ -1209,13 +1318,17 @@ namespace Stratocraft.Physics.RigidTimber
                             archTotalLoadN,
                             archSpanM,
                             archRiseM,
-                            availableAbutmentCapN);
+                            availableAbutmentCapN,
+                            isRunningBondStaggered,
+                            lateralShearN);
 
                         if (mOutcome != MasonryStabilityOutcome.Valid)
                         {
                             p.Damage01 = 1.0f;
                             Vector3 kickDir = mOutcome == MasonryStabilityOutcome.ArchLateralThrust
-                                ? ComputeArchOutwardKickDirXZ(in p, pieces, i, islandPieces, islandPieceCount)
+                                ? (lateralShearN > 1f
+                                    ? Vector3.Normalize(new Vector3(accumLatN[i].X, 0f, accumLatN[i].Z))
+                                    : ComputeArchOutwardKickDirXZ(in p, pieces, i, islandPieces, islandPieceCount))
                                 : Vector3.Zero;
                             BreakAllBondsForPieceFast(bonds, i);
                             WakePieceDynamic(ref p, kickDir, currentTick, traceSink);
@@ -1465,7 +1578,14 @@ namespace Stratocraft.Physics.RigidTimber
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool IsGroundAnchoredFoundationPostFast(in RigidStructurePiece p, int pieceIdx, Span<SoilEmbedProfile> soilProfiles)
         {
-            if (p.Kind != RigidTimberPieceKind.Post) return false;
+            if (p.Kind != RigidTimberPieceKind.Post)
+            {
+                return (p.Flags & 2) != 0 &&
+                       p.HalfExtents.Y >= 0.40f &&
+                       p.Kind is RigidTimberPieceKind.MasonryBlock
+                           or RigidTimberPieceKind.ConcreteElement
+                           or RigidTimberPieceKind.SteelHBeam;
+            }
             if ((p.Flags & 2) != 0) return true;
             int soilIdx = FindSoilProfileFast(soilProfiles, pieceIdx, p.PieceId);
             if (soilIdx < 0) return false;
@@ -1726,7 +1846,8 @@ namespace Stratocraft.Physics.RigidTimber
             out float archTotalLoadN,
             out float archSpanM,
             out float archRiseM,
-            out float availableAbutmentCapN)
+            out float availableAbutmentCapN,
+            out bool isRunningBondStaggered)
         {
             int[] adjHead = _tlsAdjHead!;
             int[] adjNext = _tlsAdjNext!;
@@ -1747,8 +1868,10 @@ namespace Stratocraft.Physics.RigidTimber
             archSpanM = 0f;
             archRiseM = 0.5f;
             availableAbutmentCapN = float.MaxValue;
+            isRunningBondStaggered = false;
 
             bool hasDirectLowerSupport = (self.Flags & 2) != 0;
+            int staggeredLowerMasonryCount = 0;
             for (int e = adjHead[idx]; e >= 0; e = adjNext[e])
             {
                 int b = adjBondIdx[e];
@@ -1766,6 +1889,10 @@ namespace Stratocraft.Physics.RigidTimber
                     pieces[nb].Position.Y < self.Position.Y - 0.05f)
                 {
                     hasDirectLowerSupport = true;
+                    if (IsRunningBondContactPair(in pieces[nb], in self))
+                    {
+                        staggeredLowerMasonryCount++;
+                    }
                 }
 
                 StructuralElementRole nbRole = ResolvePieceRole(in pieces[nb], nb, pieceRoles);
@@ -1777,6 +1904,7 @@ namespace Stratocraft.Physics.RigidTimber
                     hasLintelOrArchSupport = true;
                 }
             }
+            isRunningBondStaggered = staggeredLowerMasonryCount >= 1;
 
             if (hasDirectLowerSupport)
             {
@@ -1945,6 +2073,23 @@ namespace Stratocraft.Physics.RigidTimber
                     float shearResN = abMortar != MortarType.None
                         ? (0.30f * 1.4e6f * MortarConstants.EvaluateMortarStrengthFactor(abMortar, abCure) * 0.08f)
                         : 0f;
+                    bool abRunningBond = false;
+                    for (int abe = adjHead[ab]; abe >= 0; abe = adjNext[abe])
+                    {
+                        int abBond = adjBondIdx[abe];
+                        if (bonds[abBond].IsActive == 0 || bonds[abBond].IntactCornerCount() == 0) continue;
+                        int abNb = adjTo[abe];
+                        if (abNb >= 0 && pieces[abNb].State == RigidTimberState.StaticAnchored &&
+                            (IsRunningBondContactPair(in pieces[abNb], in abPiece) || IsRunningBondContactPair(in abPiece, in pieces[abNb])))
+                        {
+                            abRunningBond = true;
+                            break;
+                        }
+                    }
+                    if (abRunningBond)
+                    {
+                        shearResN *= RunningBondShearBonusMultiplier;
+                    }
                     float pierCap = (abNormalN * muEff) + shearResN;
                     if (!abGrounded) pierCap *= 0.35f;
                     capN += pierCap;
@@ -2003,6 +2148,95 @@ namespace Stratocraft.Physics.RigidTimber
             return new Vector3(0.75f, 0f, 0f);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool TryResolveDownwardLoadPair(
+            int idxA,
+            int idxB,
+            Span<RigidStructurePiece> pieces,
+            Span<SoilEmbedProfile> soilProfiles,
+            out int upper,
+            out int lower)
+        {
+            bool postRootA = IsGroundAnchoredFoundationPostFast(in pieces[idxA], idxA, soilProfiles);
+            bool postRootB = IsGroundAnchoredFoundationPostFast(in pieces[idxB], idxB, soilProfiles);
+            float dy = pieces[idxA].Position.Y - pieces[idxB].Position.Y;
+            if (postRootA && !postRootB)
+            {
+                lower = idxA;
+                upper = idxB;
+            }
+            else if (postRootB && !postRootA)
+            {
+                lower = idxB;
+                upper = idxA;
+            }
+            else
+            {
+                upper = dy >= 0f ? idxA : idxB;
+                lower = upper == idxA ? idxB : idxA;
+                if (MathF.Abs(dy) <= 0.12f)
+                {
+                    return false;
+                }
+            }
+
+            bool upperIsWallOrPier = pieces[upper].Kind is RigidTimberPieceKind.Post
+                or RigidTimberPieceKind.MasonryBlock
+                or RigidTimberPieceKind.ConcreteElement
+                or RigidTimberPieceKind.SteelHBeam;
+            bool lowerIsSleeper = (pieces[lower].Flags & 2) != 0 && pieces[lower].Kind == RigidTimberPieceKind.Beam;
+            if (lowerIsSleeper && upperIsWallOrPier)
+            {
+                return false;
+            }
+
+            bool lowerIsTiltedStringer = pieces[lower].Kind == RigidTimberPieceKind.Beam &&
+                !UniversalCollisionAndSupportSolver.IsBoxShape(in pieces[lower]) &&
+                MathF.Abs(Vector3.Transform(Vector3.UnitY, pieces[lower].Rotation).Y) > 0.40f;
+            bool upperIsStairTread = pieces[upper].Kind == RigidTimberPieceKind.Plank;
+            if (lowerIsTiltedStringer && !upperIsStairTread)
+            {
+                return false;
+            }
+
+            bool lowerIsCovering = pieces[lower].Kind is RigidTimberPieceKind.RoofSheathing
+                or RigidTimberPieceKind.Plank
+                or RigidTimberPieceKind.SteelDeck;
+            bool upperIsCovering = pieces[upper].Kind is RigidTimberPieceKind.RoofSheathing
+                or RigidTimberPieceKind.Plank
+                or RigidTimberPieceKind.SteelDeck;
+            if (lowerIsCovering && !upperIsCovering)
+            {
+                return false;
+            }
+            if ((pieces[lower].Kind == RigidTimberPieceKind.RoofSheathing || pieces[lower].Kind == RigidTimberPieceKind.SteelDeck) &&
+                pieces[lower].Kind == pieces[upper].Kind)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static void SortIndicesByPositionYDescending(int[] order, int count, Span<RigidStructurePiece> pieces)
+        {
+            for (int gap = count >> 1; gap > 0; gap >>= 1)
+            {
+                for (int i = gap; i < count; i++)
+                {
+                    int key = order[i];
+                    float keyY = pieces[key].Position.Y;
+                    int j = i;
+                    while (j >= gap && pieces[order[j - gap]].Position.Y < keyY)
+                    {
+                        order[j] = order[j - gap];
+                        j -= gap;
+                    }
+                    order[j] = key;
+                }
+            }
+        }
+
         private static void EnsureScratchBuffers(int n, int bondCount)
         {
             int nodeCap = NextPowerOfTwo(n, 1024);
@@ -2012,6 +2246,8 @@ namespace Stratocraft.Physics.RigidTimber
             if (_tlsAccumLateralN == null || _tlsAccumLateralN.Length < n) _tlsAccumLateralN = new Vector3[nodeCap];
             if (_tlsIslandPieces == null || _tlsIslandPieces.Length < n) _tlsIslandPieces = new int[nodeCap];
             if (_tlsAdjHead == null || _tlsAdjHead.Length < n) _tlsAdjHead = new int[nodeCap];
+            if (_tlsDownSupportCount == null || _tlsDownSupportCount.Length < n) _tlsDownSupportCount = new int[nodeCap];
+            if (_tlsTopDownOrder == null || _tlsTopDownOrder.Length < n) _tlsTopDownOrder = new int[nodeCap];
 
             int reqHashCap = Math.Max(1024, n * 2);
             if (_tlsHashKeys == null || _tlsHashKeys.Length < reqHashCap)

@@ -356,7 +356,7 @@ void ApplyProceduralMortarCureTone(
                              matId == 142u || matId == 143u || matId == 152u);
     bool isEarthOrPlasterMat = (matId == 131u || matId == 138u || matId == 139u ||
                                 matId == 140u || matId == 144u || matId == 150u ||
-                                matId == 151u);
+                                matId == 151u || (matId >= 200u && matId <= 207u));
     bool isArchGlassOrSteel = (matId == 122u || matId == 125u || matId == 134u ||
                                matId == 135u || matId == 145u || matId == 148u ||
                                matId == 149u);
@@ -496,11 +496,11 @@ void ApplyProceduralMortarCureTone(
             float liftSeam = 1.0 - smoothstep(0.03, 0.09, min(frac(p.y * 2.0), 1.0 - frac(p.y * 2.0)));
             albedo *= lerp(0.89, 1.11, strataWave) * lerp(1.0, 0.85, liftSeam * 0.55);
         }
-        else // WattleDaub (131), LimeWashPlaster (144), StrawChinking (150), CrushedLimeAggregate (151)
+        else // WattleDaub (131), LimeWashPlaster (144), StrawChinking (150), CrushedLimeAggregate (151), Paint (200..207)
         {
             float trowelPatch = 0.5 + 0.5 * (sin(p.x * (29.0 * kStep) + p.y * (37.0 * kStep)) *
                                              cos(p.z * (31.0 * kStep) - p.y * (23.0 * kStep)));
-            float spread = (matId == 144u) ? 0.045 : 0.075;
+            float spread = (matId == 144u || (matId >= 200u && matId <= 207u)) ? 0.045 : 0.075;
             albedo *= lerp(1.0 - spread, 1.0 + spread, trowelPatch);
             if (wet > 0.005)
             {

@@ -305,7 +305,7 @@ namespace Stratocraft.Character
 
                 if (!isWater && Stage1LogArchCartController.TryRaycastRenderedTerrainY(wx, wz, _fallbackGroundY + 3.0f, out float meshY))
                 {
-                    if (!hasVoxelY || Mathf.Abs(meshY - groundY) <= 2.5f)
+                    if (!hasVoxelY || Mathf.Abs(meshY - groundY) <= 0.35f)
                     {
                         groundY = meshY;
                     }
@@ -2315,8 +2315,8 @@ namespace Stratocraft.Character
                                 BuildingSchoolPlanKind.LogCabinNotched => "Yapı Ekolü: Yığma Çantı (Aktif — Sütunsuz Boğaz Kütük).",
                                 BuildingSchoolPlanKind.StoneMasonry => "Taş & Tuğla (Yığma Kâgir) aktif: >=0.60m temel, şaşırtmalı harçlı duvar, >2.20m kemer kalıbı & kilit taşı.",
                                 BuildingSchoolPlanKind.ReinforcedConcrete => _reinforcedConcreteEmitter.IsSteelFrameVariant
-                                    ? "Betonarme & Çelik (Çelik İskelet) aktif: ankraj pabucu, H-profil kolon/kiriş, dikmesiz oluklu sac."
-                                    : "Betonarme & Çelik (Betonarme) aktif: >=0.70m grobeton, kalıp/donatı, döşeme dikmesi & Nurse-Saul priz.",
+                                    ? "Betonarme & Çelik (Çelik İskelet) aktif: ankraj pabucu, H-profil kolon/kiriş, dikmesiz oluklu sac (Çatı: Teras / Beşik / Kırma)."
+                                    : "Betonarme & Çelik (Betonarme) aktif: >=0.70m grobeton, kalıp/donatı, döşeme dikmesi & Nurse-Saul priz (Çatı: Teras / Beşik / Kırma).",
                                 _ => "Yapı Ekolü: Sütunlu Kütük (Aktif)."
                             };
                         }
@@ -2815,6 +2815,61 @@ namespace Stratocraft.Character
             5 => "Önce en az 3.2m × 3.2m bir oda çizin.",
             _ => "Plan zemine uygun değil."
         };
+
+        public IReadOnlyList<PlanElementEmit> EmittedElementsView => _emittedElements;
+        public IReadOnlyList<PlanOpeningEmit> EmittedOpeningsView => _emittedOpenings;
+        public IReadOnlyList<StructuredPlanEmit> DagEmitsView => _dagEmits;
+        public float LastStampedBaseY { get; private set; }
+
+        /// <summary>
+        /// [F2] Secilen bina ekolu (Yigma Canti, Tas/Tugla, Betonarme, Celik Iskelet) icin 2 katli kanonik aile evi planini kurar.
+        /// Tum _emittedElements, _emittedOpenings, _dagEmits ve 3B ekol hologramini tek geciste uretir (0-GC).
+        /// </summary>
+        public void BuildStagedSchoolBlueprint(
+            BuildingSchoolPlanKind school,
+            bool isSteelFrameVariant,
+            Vector3 originPos,
+            float yawDeg,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Stage1RigidTimberBridge? bridge = null,
+            RoofStylePreset? preferredRoofStyle = null)
+        {
+            ClearAllNodes(keepUndoHistory: false);
+
+            float refY = SampleGroundY(originPos.x, originPos.z, originPos.y, worldChunks);
+            refY = Mathf.Max(originPos.y, refY);
+            var probe = new TerrainProbeAdapter(worldChunks, refY);
+
+            _selectedStarterPreset = StarterPresetKind.FamilyHouse2Story;
+            _lastPresetLogName = StarterPresetKind.FamilyHouse2Story.ToString();
+            _plannerYawDeg = yawDeg;
+
+            ModularPlanGraph.StampStarterPreset(
+                StarterPresetKind.FamilyHouse2Story,
+                new NumVec2(originPos.x, originPos.z),
+                yawDeg * Mathf.Deg2Rad,
+                in probe);
+
+            bool steelFlag = school == BuildingSchoolPlanKind.ReinforcedConcrete && isSteelFrameVariant;
+            RoofStylePreset targetRoof = preferredRoofStyle ??
+                (school == BuildingSchoolPlanKind.ReinforcedConcrete
+                    ? RoofStylePreset.FlatTerrace
+                    : RoofStylePreset.Gable);
+
+            ModularPlanGraph.TrySetBuildingSchool(school);
+            ModularPlanGraph.TrySetSteelFrameVariant(steelFlag);
+            ModularPlanGraph.TrySetRoofStyle(targetRoof);
+
+            _selectedRoofStyle = ModularPlanGraph.RoofStyle;
+            _lastRoofBtnStyle = -1;
+            _activeStoryIndex = Math.Max(0, ModularPlanGraph.StoryCount - 1);
+            _selectedWallBayId = -1;
+            _selectedWallEdgeIndex = -1;
+            CancelActiveModularDrags();
+
+            LastStampedBaseY = ModularPlanGraph.BaseGroundY;
+            ApplyModularPlanToWorldNodes(bridge, worldChunks);
+        }
 
         private static string GetDagLayerTurkishLabel(DagLayer layer) => layer switch
         {

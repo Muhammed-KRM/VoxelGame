@@ -53,8 +53,7 @@ namespace Stratocraft.Character
         {
             WorldPieceAnchored?.Invoke(worldX, worldY, worldZ, MapRigidKindToBlueprintKind(rigidKind));
 #if UNITY_5_3_OR_NEWER
-            if (SiteRigControllerRef != null &&
-                (rigidKind == RigidTimberPieceKind.Beam || rigidKind == RigidTimberPieceKind.Plank))
+            if (SiteRigControllerRef != null && IsArchitectLadderRelevantKind(rigidKind))
             {
                 SyncBuiltArchitectLaddersToSiteRigCtrl(SiteRigControllerRef);
             }
@@ -66,13 +65,19 @@ namespace Stratocraft.Character
         {
             WorldPieceDemolished?.Invoke(worldX, worldY, worldZ, MapRigidKindToBlueprintKind(rigidKind));
 #if UNITY_5_3_OR_NEWER
-            if (SiteRigControllerRef != null &&
-                (rigidKind == RigidTimberPieceKind.Beam || rigidKind == RigidTimberPieceKind.Plank))
+            if (SiteRigControllerRef != null && IsArchitectLadderRelevantKind(rigidKind))
             {
                 SyncBuiltArchitectLaddersToSiteRigCtrl(SiteRigControllerRef);
             }
 #endif
         }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsArchitectLadderRelevantKind(RigidTimberPieceKind rigidKind)
+            => rigidKind is RigidTimberPieceKind.Beam
+                or RigidTimberPieceKind.Plank
+                or RigidTimberPieceKind.ConcreteElement
+                or RigidTimberPieceKind.SteelHBeam;
 
         /// <summary>
         /// Katı bir ahşap yapı parçasının (OBB) düşey oyuncu silindiri ([playerFootY + bodyMinOffsetY .. playerFootY + bodyMaxOffsetY],
@@ -549,6 +554,8 @@ namespace Stratocraft.Character
         private float[] _pieceCureRatio01 = CreateFilledFloatArray(128, 1f); // [0..1], default 1f (ahsap) veya 0f (harcli/beton)
         private float[] _pieceMaturityDegSec = new float[128];  // Nurse-Saul M(t)
         private byte[] _pieceTempFlags = new byte[128];         // TemporarySupportFlags
+        private float[] _pieceFillRatio01 = CreateFilledFloatArray(128, 1f); // 0.25..1.0 sivi beton dolum orani
+        private byte[] _piecePaintColorId = new byte[128];                   // 0=Boyasiz, 1..8=8 renk paleti
         private float[] _prevVerticalVel = new float[128];
         private byte[] _pieceRemoved = new byte[128];
         private byte[] _pieceAnchoredNotified = new byte[128];
@@ -664,6 +671,8 @@ namespace Stratocraft.Character
             _pieceCureRatio01[idx] = 1f;
             _pieceMaturityDegSec[idx] = 0f;
             _pieceTempFlags[idx] = 0;
+            _pieceFillRatio01[idx] = 1f;
+            _piecePaintColorId[idx] = 0;
         }
 
         /// <summary>
@@ -711,6 +720,34 @@ namespace Stratocraft.Character
             cure01 = _pieceCureRatio01[pieceIdx];
             maturityDegSec = _pieceMaturityDegSec[pieceIdx];
             tempFlags = _pieceTempFlags[pieceIdx];
+            return true;
+        }
+
+        /// <summary>
+        /// Sivi beton dolum oranini [0.20..1.0] ve mineral boya palet kimligini (0=Boyasiz, 1..8) 0-GC olarak atar.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void SetPieceFillAndPaint(int pieceIdx, float fillRatio01, byte paintColorId)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0) return;
+            _pieceFillRatio01[pieceIdx] = Mathf.Clamp(fillRatio01, 0.20f, 1.0f);
+            _piecePaintColorId[pieceIdx] = paintColorId <= 8 ? paintColorId : (byte)0;
+        }
+
+        /// <summary>
+        /// Parcanin sivi beton dolum oranini ve mineral boya palet kimligini (0..8) 0-GC olarak okur.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetPieceFillAndPaint(int pieceIdx, out float fillRatio01, out byte paintColorId)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                fillRatio01 = 1f;
+                paintColorId = 0;
+                return false;
+            }
+            fillRatio01 = _pieceFillRatio01[pieceIdx];
+            paintColorId = _piecePaintColorId[pieceIdx];
             return true;
         }
 
@@ -892,6 +929,8 @@ namespace Stratocraft.Character
             Array.Fill(_pieceCureRatio01, 1f);
             Array.Clear(_pieceMaturityDegSec, 0, _pieceMaturityDegSec.Length);
             Array.Clear(_pieceTempFlags, 0, _pieceTempFlags.Length);
+            Array.Fill(_pieceFillRatio01, 1f);
+            Array.Clear(_piecePaintColorId, 0, _piecePaintColorId.Length);
             _freePieceSlots.Clear();
             _unloadedPieceIdsScratch.Clear();
             _unloadIslandIdsScratch.Clear();
@@ -979,6 +1018,9 @@ namespace Stratocraft.Character
             Array.Fill(_pieceCureRatio01, 1f, oldCap, newCap - oldCap);
             Array.Resize(ref _pieceMaturityDegSec, newCap);
             Array.Resize(ref _pieceTempFlags, newCap);
+            Array.Resize(ref _pieceFillRatio01, newCap);
+            Array.Fill(_pieceFillRatio01, 1f, oldCap, newCap - oldCap);
+            Array.Resize(ref _piecePaintColorId, newCap);
             Array.Resize(ref _prevVerticalVel, newCap);
             Array.Resize(ref _pieceRemoved, newCap);
             Array.Resize(ref _pieceAnchoredNotified, newCap);
@@ -2966,7 +3008,8 @@ namespace Stratocraft.Character
                 Vector3 half = _pieceHalfExtents[i];
                 Vector3 worldUp = rot * Vector3.up;
 
-                if (kind == RigidTimberPieceKind.Plank)
+                if (kind == RigidTimberPieceKind.Plank ||
+                    ((kind == RigidTimberPieceKind.ConcreteElement || kind == RigidTimberPieceKind.SteelDeck) && half.y <= 0.45f))
                 {
                     if (pState != RigidTimberState.StaticAnchored) continue;
                     if (Mathf.Abs(worldUp.y) < 0.72f) continue;
@@ -5628,22 +5671,41 @@ namespace Stratocraft.Character
                 if ((topY - playerFootY) <= 0.68f && (topY - playerFootY) >= -0.15f)
                     return false;
             }
-            else if (kind == RigidTimberPieceKind.Beam && _pieceGeometryShapeKind[idx] == 1)
+            else if (kind is RigidTimberPieceKind.Beam or RigidTimberPieceKind.ConcreteElement or RigidTimberPieceKind.SteelHBeam)
             {
-                // Yerlesim merdiven basamaklari (ince yatay kutu Beam) ve dar egik merdiven yan tasiyicilari (stringer) yurumeyi engellemez
                 SysVec3 upW = SysVec3.Transform(SysVec3.UnitY, _pieces[idx].Rotation);
-                if (half.y <= 0.09f && MathF.Abs(upW.Y) >= 0.72f)
+                // 1x1 Dik tirmanma merdiveni (VerticalLadderHatch) dikey yan citalari (Beam / ConcreteElement / SteelHBeam) yatay duvar engeli degildir
+                if (_pieceRole[idx] != (byte)StructuralElementRole.RebarColumnCage &&
+                    _pieceRole[idx] != (byte)StructuralElementRole.SteelXBrace &&
+                    half.x <= 0.08f &&
+                    half.z <= 0.08f &&
+                    MathF.Abs(upW.Y) >= 0.72f)
+                {
                     return false;
-                SysVec3 fwdW = SysVec3.Transform(SysVec3.UnitZ, _pieces[idx].Rotation);
-                if (MathF.Abs(fwdW.Y) > 0.25f && half.x <= 0.08f && half.y <= 0.14f)
-                    return false;
-            }
-            else if (kind == RigidTimberPieceKind.Beam && _pieceGeometryShapeKind[idx] == 0)
-            {
-                // 1x1 Dik tirmanma merdiveni (VerticalLadderHatch) dikey yan citalari yatay duvar engeli degildir
-                SysVec3 upW = SysVec3.Transform(SysVec3.UnitY, _pieces[idx].Rotation);
-                if (half.x <= 0.08f && MathF.Abs(upW.Y) >= 0.72f)
-                    return false;
+                }
+
+                if (_pieceGeometryShapeKind[idx] == 1)
+                {
+                    // Yatay doseme/temel beton plakalari, merdiven basamaklari ve ince basamak Beam'leri yatay engel degildir
+                    float maxHorizontalHalfY = kind == RigidTimberPieceKind.Beam ? 0.09f : 0.20f;
+                    if (half.y <= maxHorizontalHalfY && MathF.Abs(upW.Y) >= 0.72f)
+                        return false;
+
+                    // Egik merdiven yan tasiyicilari (stringer: timber / betonarme / celik) yurumeyi engellemez
+                    bool isInclinedStringer =
+                        _pieceRole[idx] != (byte)StructuralElementRole.SteelXBrace &&
+                        half.x <= 0.14f &&
+                        half.z <= 0.14f &&
+                        half.y >= 0.85f &&
+                        MathF.Abs(upW.Y) > 0.25f &&
+                        MathF.Abs(upW.Y) < 0.88f;
+                    if (isInclinedStringer)
+                        return false;
+
+                    SysVec3 fwdW = SysVec3.Transform(SysVec3.UnitZ, _pieces[idx].Rotation);
+                    if (kind == RigidTimberPieceKind.Beam && MathF.Abs(fwdW.Y) > 0.25f && half.x <= 0.08f && half.y <= 0.14f)
+                        return false;
+                }
             }
 
             return true;
@@ -5851,7 +5913,8 @@ namespace Stratocraft.Character
                     if (!isNarrowLadderRung &&
                         (pKind == RigidTimberPieceKind.Plank ||
                         (pKind == RigidTimberPieceKind.RoofSheathing && pPos.y >= center.y - 0.20f) ||
-                        (pKind == RigidTimberPieceKind.Beam && _pieceGeometryShapeKind[i] == 1 && (_interiorRoleFlags[i] & 8) == 0)))
+                        (pKind == RigidTimberPieceKind.Beam && _pieceGeometryShapeKind[i] == 1 && (_interiorRoleFlags[i] & 8) == 0) ||
+                        ((pKind == RigidTimberPieceKind.ConcreteElement || pKind == RigidTimberPieceKind.SteelHBeam) && _pieceGeometryShapeKind[i] == 1 && half.y <= 0.20f)))
                     {
                         float minUp = pKind == RigidTimberPieceKind.RoofSheathing ? 0.35f : 0.72f;
                         if (Mathf.Abs(worldUp.y) >= minUp)
@@ -5915,23 +5978,50 @@ namespace Stratocraft.Character
                         }
                     }
 
-                    // 1.5) Tavan & Egimli Cati Alti Kafa Carpmasi (ziplayinca 2. kat tavanindan veya egimli catidan gecilmez!)
-                    Vector3 headWorld = pPos + new Vector3(0f, playerHeight + 0.08f, 0f);
-                    Vector3 headLocal = invRot * (headWorld - center);
-                    bool headInsideXZ = Mathf.Abs(headLocal.x) <= half.x + playerRadius * 0.55f &&
-                                        Mathf.Abs(headLocal.z) <= half.z + playerRadius * 0.55f;
-                    if (headInsideXZ && feetLocal.y < -half.y + 0.28f && headLocal.y > -half.y && headLocal.y < half.y + 0.45f)
+                    // 1.5) Tavan & Egimli Cati Alti Kafa Carpmasi (ziplayinca 2. kat tavanindan veya egimli catidan gecilmez;
+                    //      tirmanma merdiveni basamak/yan citalari ile egik merdiven stringer'lari kafa engeli sayilmaz)
+                    bool isVerticalLadderRail =
+                        (pKind is RigidTimberPieceKind.Beam or RigidTimberPieceKind.ConcreteElement or RigidTimberPieceKind.SteelHBeam) &&
+                        _pieceRole[i] != (byte)StructuralElementRole.RebarColumnCage &&
+                        _pieceRole[i] != (byte)StructuralElementRole.SteelXBrace &&
+                        half.x <= 0.08f &&
+                        half.z <= 0.08f &&
+                        Mathf.Abs(worldUp.y) >= 0.72f;
+                    bool isInclinedStairStringer =
+                        (pKind is RigidTimberPieceKind.Beam or RigidTimberPieceKind.ConcreteElement or RigidTimberPieceKind.SteelHBeam) &&
+                        _pieceRole[i] != (byte)StructuralElementRole.SteelXBrace &&
+                        half.x <= 0.14f &&
+                        half.z <= 0.14f &&
+                        half.y >= 0.85f &&
+                        Mathf.Abs(worldUp.y) > 0.25f &&
+                        Mathf.Abs(worldUp.y) < 0.88f;
+                    if (!isNarrowLadderRung && !isVerticalLadderRail && !isInclinedStairStringer)
                     {
-                        Vector3 slabUpWorld = rot * Vector3.up;
-                        if (slabUpWorld.y > 0.35f)
+                        Vector3 headWorld = pPos + new Vector3(0f, playerHeight + 0.08f, 0f);
+                        Vector3 headLocal = invRot * (headWorld - center);
+                        bool headInsideXZ = Mathf.Abs(headLocal.x) <= half.x + playerRadius * 0.55f &&
+                                            Mathf.Abs(headLocal.z) <= half.z + playerRadius * 0.55f;
+                        if (headInsideXZ && feetLocal.y < -half.y + 0.28f && headLocal.y > -half.y && headLocal.y < half.y + 0.45f)
                         {
-                            float penDownLocal = headLocal.y - (-half.y);
-                            float dropWorldY = (penDownLocal + 0.02f) / Mathf.Max(0.45f, slabUpWorld.y);
-                            pPos.y -= dropWorldY;
-                            if (verticalVelocity > 0f) verticalVelocity = 0f;
-                            modified = true;
-                            anyThisIter = true;
-                            continue;
+                            Vector3 slabUpWorld = worldUp;
+                            if (slabUpWorld.y > 0.35f)
+                            {
+                                float penDownLocal = headLocal.y - (-half.y);
+                                float dropWorldY = (penDownLocal + 0.02f) / Mathf.Max(0.45f, slabUpWorld.y);
+                                float clampedY = pPos.y - dropWorldY;
+                                if (isGroundedFlag != 0 && clampedY < startFootY)
+                                {
+                                    clampedY = startFootY;
+                                }
+                                if (clampedY < pPos.y)
+                                {
+                                    pPos.y = clampedY;
+                                    if (verticalVelocity > 0f) verticalVelocity = 0f;
+                                    modified = true;
+                                    anyThisIter = true;
+                                    continue;
+                                }
+                            }
                         }
                     }
 
@@ -7429,20 +7519,31 @@ namespace Stratocraft.Character
             }
         }
 
-        private static void EmitWallPlasterCoat(
-            List<FacetedVoxelTriangle> dst,
-            float radius,
-            float yMin,
-            float yMax,
-            WallPlasterStage stage)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static byte ResolvePlasterCoatMaterialId(WallPlasterStage stage, byte paintColorId)
         {
-            byte plasterMat = stage switch
+            if (paintColorId >= 1 && paintColorId <= 8)
+            {
+                return (byte)(MaterialIdCatalog.PlasterPaintWhite + (paintColorId - 1));
+            }
+            return stage switch
             {
                 WallPlasterStage.ClayStrawPlasterWet => MaterialIdCatalog.Clay,
                 WallPlasterStage.ClayStrawPlasterCured => MaterialIdCatalog.AdobeBrickBlock,
                 WallPlasterStage.LimeWashedPlaster => MaterialIdCatalog.LimeWashPlaster,
                 _ => MaterialIdCatalog.AdobeBrickBlock
             };
+        }
+
+        private static void EmitWallPlasterCoat(
+            List<FacetedVoxelTriangle> dst,
+            float radius,
+            float yMin,
+            float yMax,
+            WallPlasterStage stage,
+            byte paintColorId = 0)
+        {
+            byte plasterMat = ResolvePlasterCoatMaterialId(stage, paintColorId);
             float coatR = radius + 0.016f;
             float pMin = yMin + 0.05f;
             float pMax = yMax - 0.05f;
@@ -7467,6 +7568,47 @@ namespace Stratocraft.Character
                     nOut,
                     plasterMat);
             }
+        }
+
+        private static void EmitWallPlasterCoatBox(
+            List<FacetedVoxelTriangle> dst,
+            Vector3 he,
+            float yCenterOffset,
+            WallPlasterStage stage,
+            byte paintColorId)
+        {
+            byte plasterMat = ResolvePlasterCoatMaterialId(stage, paintColorId);
+            const float coatOffsetM = 0.010f;
+            float yMin = yCenterOffset - he.y;
+            float yMax = yCenterOffset + he.y;
+            float xOff = he.x + coatOffsetM;
+            float zOff = he.z + coatOffsetM;
+
+            // Z-fighting olmadan yan duvarlarla tam birlesen 4 dikey siva/boya kabugu (+Z, -Z, +X, -X)
+            EmitQuad(dst,
+                new Vector3(-he.x, yMin, -zOff),
+                new Vector3(-he.x, yMax, -zOff),
+                new Vector3(he.x, yMax, -zOff),
+                new Vector3(he.x, yMin, -zOff),
+                Vector3.back, plasterMat);
+            EmitQuad(dst,
+                new Vector3(he.x, yMin, zOff),
+                new Vector3(he.x, yMax, zOff),
+                new Vector3(-he.x, yMax, zOff),
+                new Vector3(-he.x, yMin, zOff),
+                Vector3.forward, plasterMat);
+            EmitQuad(dst,
+                new Vector3(-xOff, yMin, he.z),
+                new Vector3(-xOff, yMax, he.z),
+                new Vector3(-xOff, yMax, -he.z),
+                new Vector3(-xOff, yMin, -he.z),
+                Vector3.left, plasterMat);
+            EmitQuad(dst,
+                new Vector3(xOff, yMin, -he.z),
+                new Vector3(xOff, yMax, -he.z),
+                new Vector3(xOff, yMax, he.z),
+                new Vector3(xOff, yMin, he.z),
+                Vector3.right, plasterMat);
         }
 
         public void ClassifyRainBarrelRoofContext(
@@ -7861,6 +8003,924 @@ namespace Stratocraft.Character
                 _needsStaticReeval = true;
             }
             return true;
+        }
+
+        // ---------- Wave 1B: Cift Hatli Insaat, Beton Dokumu, Siva, Boya ve Sokum Genel API (0 B GC) ----------
+
+        public bool TryRaycastAimedPiece(Ray ray, float maxDist, out int pieceIdx, out Vector3 hitPoint)
+        {
+            return TryRaycastAnyPiece(ray.origin, ray.direction, maxDist, out pieceIdx, out hitPoint, out _, out _);
+        }
+
+        private int FindNearbyConcretePieceForSupport(int supportIdx, float maxDistM)
+        {
+            if ((uint)supportIdx >= (uint)_pieceCount || _pieceRemoved[supportIdx] != 0) return -1;
+            Vector3 srcPos = ToUnityVec3(_pieces[supportIdx].Position);
+            float maxSq = maxDistM * maxDistM;
+            int bestIdx = -1;
+            float bestScore = float.MaxValue;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (i == supportIdx || _pieceRemoved[i] != 0) continue;
+                if (_pieces[i].Kind != RigidTimberPieceKind.ConcreteElement &&
+                    _pieceMortarType[i] != (byte)MortarType.PortlandConcrete)
+                {
+                    continue;
+                }
+                if (_pieceFillRatio01[i] >= 0.999f && _pieceCureRatio01[i] >= 0.999f) continue;
+                float dSq = (ToUnityVec3(_pieces[i].Position) - srcPos).sqrMagnitude;
+                if (dSq <= maxSq && dSq < bestScore)
+                {
+                    bestScore = dSq;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+
+        public bool TryPourConcreteOnPiece(
+            int pieceIdx,
+            float pourStep01,
+            bool isCreative,
+            out float newFillRatio01,
+            out bool isFullPour,
+            out string feedback)
+        {
+            newFillRatio01 = 1f;
+            isFullPour = false;
+            feedback = string.Empty;
+
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                feedback = "Hedef yapı parçası geçersiz.";
+                return false;
+            }
+
+            int targetIdx = pieceIdx;
+            if (_pieces[targetIdx].Kind != RigidTimberPieceKind.ConcreteElement &&
+                _pieceMortarType[targetIdx] != (byte)MortarType.PortlandConcrete)
+            {
+                if (_pieces[targetIdx].Kind is RigidTimberPieceKind.FormworkPanel or RigidTimberPieceKind.RebarCage ||
+                    _pieceMaterialIds[targetIdx] == MaterialIdCatalog.SteelRebarMesh)
+                {
+                    int nearConcrete = FindNearbyConcretePieceForSupport(targetIdx, 1.10f);
+                    if (nearConcrete >= 0)
+                    {
+                        targetIdx = nearConcrete;
+                    }
+                    else
+                    {
+                        feedback = "Kalıp/donatı içinde döküme hazır beton hacmi bulunamadı.";
+                        return false;
+                    }
+                }
+                else
+                {
+                    feedback = "Sıvı beton yalnızca beton kalıbı veya beton elemanı üzerine dökülür.";
+                    return false;
+                }
+            }
+
+            float curFill = Mathf.Clamp(_pieceFillRatio01[targetIdx], 0.20f, 1.0f);
+            if (curFill >= 0.999f)
+            {
+                newFillRatio01 = 1.0f;
+                isFullPour = true;
+                feedback = "Bu beton elemanı zaten %100 dolu.";
+                return false;
+            }
+
+            float step = isCreative ? 1.0f : Mathf.Max(0.05f, pourStep01);
+            float nextFill = isCreative ? 1.0f : Mathf.Clamp(curFill + step, 0.20f, 1.0f);
+            if (nextFill >= 0.999f)
+            {
+                nextFill = 1.0f;
+                isFullPour = true;
+            }
+
+            _pieceFillRatio01[targetIdx] = nextFill;
+            _pieceMortarType[targetIdx] = (byte)MortarType.PortlandConcrete;
+            if (isCreative)
+            {
+                _pieceMaterialIds[targetIdx] = MaterialIdCatalog.CuredReinforcedConcrete;
+                _pieceCureRatio01[targetIdx] = 1.0f;
+                _pieceTempFlags[targetIdx] |= (byte)(TemporarySupportFlags.IsVibratedConcrete | TemporarySupportFlags.IsCompactedOrCured);
+            }
+            else
+            {
+                _pieceMaterialIds[targetIdx] = MaterialIdCatalog.WetPortlandConcrete;
+                if (_pieceCureRatio01[targetIdx] >= 0.99f)
+                {
+                    _pieceCureRatio01[targetIdx] = 0.05f;
+                    _pieceMaturityDegSec[targetIdx] = 0f;
+                }
+            }
+
+            newFillRatio01 = nextFill;
+            RebuildPieceMeshVisual(targetIdx);
+            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
+
+            feedback = isFullPour
+                ? "Beton dökümü %100 tamamlandı! Vibratör ile şişleyip priz almasını bekle."
+                : $"Sıvı beton döküldü: %{(int)Mathf.Round(nextFill * 100f)} doldu.";
+            return true;
+        }
+
+        public bool TryApplyConcreteVibratorWithFeedback(int pieceIdx, out string feedback)
+        {
+            feedback = string.Empty;
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                feedback = "Hedef parça geçersiz.";
+                return false;
+            }
+
+            int targetIdx = pieceIdx;
+            if (_pieceMortarType[targetIdx] != (byte)MortarType.PortlandConcrete)
+            {
+                if (_pieces[targetIdx].Kind is RigidTimberPieceKind.FormworkPanel or RigidTimberPieceKind.RebarCage ||
+                    _pieceMaterialIds[targetIdx] == MaterialIdCatalog.SteelRebarMesh)
+                {
+                    int nearConcrete = FindNearbyConcretePieceForSupport(targetIdx, 1.10f);
+                    if (nearConcrete >= 0) targetIdx = nearConcrete;
+                }
+            }
+
+            if (_pieceMortarType[targetIdx] != (byte)MortarType.PortlandConcrete)
+            {
+                feedback = "Beton vibratörü yalnızca taze Portland betonu üzerinde çalışır.";
+                return false;
+            }
+
+            if ((_pieceTempFlags[targetIdx] & (byte)TemporarySupportFlags.IsVibratedConcrete) != 0)
+            {
+                feedback = "Bu beton zaten vibrasyonlanmış (%100 dayanım kilidi açık).";
+                return false;
+            }
+
+            if (!TryApplyConcreteVibratorToPiece(targetIdx))
+            {
+                feedback = "Beton vibrasyonu uygulanamadı.";
+                return false;
+            }
+
+            RebuildPieceMeshVisual(targetIdx);
+            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
+            feedback = "Beton vibrasyonu tamamlandı! Hava boşlukları giderildi (%100 priz dayanımı açıldı).";
+            return true;
+        }
+
+        private bool IsTemporarySupportPiece(int idx, out bool isArchCentering, out bool isSlabShoringProp, out bool isSteelGuyWire)
+        {
+            isArchCentering = false;
+            isSlabShoringProp = false;
+            isSteelGuyWire = false;
+            if ((uint)idx >= (uint)_pieceCount || _pieceRemoved[idx] != 0) return false;
+
+            RigidTimberPieceKind kind = _pieces[idx].Kind;
+            StructuralElementRole role = (StructuralElementRole)_pieceRole[idx];
+            byte tFlags = _pieceTempFlags[idx];
+
+            isSteelGuyWire = role == StructuralElementRole.SteelGuyWireBrace;
+            isArchCentering = role == StructuralElementRole.WoodenArchCentering ||
+                              (tFlags & (byte)TemporarySupportFlags.ArchCentering) != 0;
+            isSlabShoringProp = kind == RigidTimberPieceKind.ShoringProp ||
+                                role == StructuralElementRole.TelescopicShoringProp;
+
+            if (isSteelGuyWire || isArchCentering || isSlabShoringProp)
+            {
+                return true;
+            }
+
+            return kind == RigidTimberPieceKind.FormworkPanel ||
+                   role == StructuralElementRole.ConcreteColumnFormwork ||
+                   role == StructuralElementRole.SlabDeckFormwork ||
+                   role == StructuralElementRole.TemporaryCenteringScaffold ||
+                   role == StructuralElementRole.SlidingEarthFormwork ||
+                   (tFlags & (byte)(TemporarySupportFlags.TemporarySupport | TemporarySupportFlags.SlidingFormwork)) != 0;
+        }
+
+        public bool TryStripTemporarySupportPiece(
+            int pieceIdx,
+            bool isCreative,
+            bool forceEarlyStrip,
+            out byte refundedMaterialId,
+            out int refundCount,
+            out bool triggeredEarlyCollapse,
+            out string feedback)
+        {
+            refundedMaterialId = 0;
+            refundCount = 0;
+            triggeredEarlyCollapse = false;
+            feedback = string.Empty;
+
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                feedback = "Sökülecek geçici destek parçası bulunamadı.";
+                return false;
+            }
+
+            if (!IsTemporarySupportPiece(pieceIdx, out bool isArchCentering, out bool isSlabShoringProp, out bool isSteelGuyWire))
+            {
+                feedback = "Bu parça geçici kalıp, teleskopik dikme, kemer iskelesi veya gergi değil.";
+                return false;
+            }
+
+            uint supportPid = _pieces[pieceIdx].PieceId;
+            int islandId = _pieces[pieceIdx].IslandId;
+            Vector3 supportPos = ToUnityVec3(_pieces[pieceIdx].Position);
+
+            bool safe = true;
+            string unsafeReason = string.Empty;
+
+            if (!isCreative)
+            {
+                if (isSteelGuyWire)
+                {
+                    bool hasPermanentXBrace = false;
+                    for (int i = 0; i < _pieceCount; i++)
+                    {
+                        if (i == pieceIdx || _pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                        if (_pieces[i].IslandId != islandId && (ToUnityVec3(_pieces[i].Position) - supportPos).sqrMagnitude > 64f) continue;
+                        if ((StructuralElementRole)_pieceRole[i] == StructuralElementRole.SteelXBrace)
+                        {
+                            hasPermanentXBrace = true;
+                            break;
+                        }
+                    }
+                    if (!hasPermanentXBrace)
+                    {
+                        safe = false;
+                        unsafeReason = "Kalıcı Çelik X-Çapraz takılmadan rüzgâr gergisi sökülemez! Zorla sökmek için tekrar [K] bas.";
+                    }
+                }
+                else if (isArchCentering)
+                {
+                    bool hasKeystoneLocked = false;
+                    float minArchCure = 1.0f;
+                    MortarType archMortar = MortarType.Lime;
+                    bool foundArch = false;
+
+                    for (int i = 0; i < _pieceCount; i++)
+                    {
+                        if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                        RigidTimberPieceKind k = _pieces[i].Kind;
+                        StructuralElementRole r = (StructuralElementRole)_pieceRole[i];
+                        bool isArchPiece = k == RigidTimberPieceKind.ArchVoussoir ||
+                                           k == RigidTimberPieceKind.ArchKeystone ||
+                                           r == StructuralElementRole.ArchVoussoir ||
+                                           r == StructuralElementRole.ArchKeystone;
+                        if (!isArchPiece) continue;
+                        if ((ToUnityVec3(_pieces[i].Position) - supportPos).sqrMagnitude > 9.0f) continue;
+
+                        foundArch = true;
+                        if (k == RigidTimberPieceKind.ArchKeystone || r == StructuralElementRole.ArchKeystone)
+                        {
+                            hasKeystoneLocked = true;
+                        }
+                        if (_pieceMortarType[i] != 0)
+                        {
+                            archMortar = (MortarType)_pieceMortarType[i];
+                            if (_pieceCureRatio01[i] < minArchCure) minArchCure = _pieceCureRatio01[i];
+                        }
+                    }
+
+                    if (foundArch && !TimberStaticEquilibriumSolver.CanStripArchOrFormworkSafely(
+                            archMortar, minArchCure, isArchCentering: true, hasKeystoneLocked, isSideFormworkOnly: false))
+                    {
+                        safe = false;
+                        unsafeReason = !hasKeystoneLocked
+                            ? "DİKKAT: Kemer kilit taşı (ArchKeystone) oturmadan kalıp sökülürse kemer çöker! Zorlamak için tekrar [K] bas."
+                            : $"DİKKAT: Kemer harcı henüz yeterince kürlenmedi (%{(int)(minArchCure * 100f)}). Zorla sökmek için tekrar [K] bas.";
+                    }
+                }
+                else
+                {
+                    bool isSideFormwork = !isSlabShoringProp;
+                    float minConcreteCure = 1.0f;
+                    bool foundUncuredConcrete = false;
+                    bool foundIncompletePour = false;
+
+                    for (int b = 0; b < _bondCount; b++)
+                    {
+                        ref readonly CornerBond4Interface bond = ref _bonds[b];
+                        if (bond.IsActive == 0) continue;
+                        int otherIdx = -1;
+                        if (bond.PieceA == supportPid) otherIdx = FindPieceIndexById(bond.PieceB);
+                        else if (bond.PieceB == supportPid) otherIdx = FindPieceIndexById(bond.PieceA);
+                        if (otherIdx < 0 || _pieceRemoved[otherIdx] != 0) continue;
+                        if (_pieceMortarType[otherIdx] != (byte)MortarType.PortlandConcrete) continue;
+
+                        foundUncuredConcrete = true;
+                        if (_pieceFillRatio01[otherIdx] < 0.999f) foundIncompletePour = true;
+                        if (_pieceCureRatio01[otherIdx] < minConcreteCure) minConcreteCure = _pieceCureRatio01[otherIdx];
+                    }
+
+                    if (!foundUncuredConcrete)
+                    {
+                        for (int i = 0; i < _pieceCount; i++)
+                        {
+                            if (i == pieceIdx || _pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                            if (_pieceMortarType[i] != (byte)MortarType.PortlandConcrete) continue;
+                            float reach = isSlabShoringProp ? 2.10f : 1.15f;
+                            if ((ToUnityVec3(_pieces[i].Position) - supportPos).sqrMagnitude > reach * reach) continue;
+                            foundUncuredConcrete = true;
+                            if (_pieceFillRatio01[i] < 0.999f) foundIncompletePour = true;
+                            if (_pieceCureRatio01[i] < minConcreteCure) minConcreteCure = _pieceCureRatio01[i];
+                        }
+                    }
+
+                    if (foundUncuredConcrete && (foundIncompletePour ||
+                        !TimberStaticEquilibriumSolver.CanStripArchOrFormworkSafely(
+                            MortarType.PortlandConcrete, minConcreteCure, isArchCentering: false, hasKeystoneLocked: false, isSideFormworkOnly: isSideFormwork)))
+                    {
+                        safe = false;
+                        int reqPct = isSideFormwork ? 22 : 75;
+                        unsafeReason = foundIncompletePour
+                            ? "DİKKAT: Kalıp içindeki beton dökümü henüz tamamlanmadı! Zorlamak için tekrar [K] bas."
+                            : $"DİKKAT: Beton priz oranı %{(int)(minConcreteCure * 100f)} (gerekli >= %{reqPct})! Erken söküm ÇÖKME yaratır. Zorlamak için tekrar [K] bas.";
+                    }
+                }
+            }
+
+            if (!safe && !forceEarlyStrip)
+            {
+                feedback = unsafeReason;
+                return false;
+            }
+
+            byte expectedRefundMat = isSlabShoringProp || isSteelGuyWire
+                ? (_pieceMaterialIds[pieceIdx] != 0 ? _pieceMaterialIds[pieceIdx] : MaterialIdCatalog.Steel)
+                : MaterialIdCatalog.FormworkTimberBoard;
+
+            // Söküm: geçici desteği ve bağlarını kaldır
+            TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), supportPid);
+            MarkPieceRemovedAndCleanupVisual(pieceIdx);
+
+            // Erken sökümde desteklenen henüz kürlenmemiş elemanları takip et (özellikle yer ankrajlı kolon kalıbında erken slump çöküşü)
+            if (!safe && forceEarlyStrip)
+            {
+                for (int i = 0; i < _pieceCount; i++)
+                {
+                    if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                    if (_pieces[i].IslandId != islandId && (ToUnityVec3(_pieces[i].Position) - supportPos).sqrMagnitude > 6.25f) continue;
+
+                    bool isUnsupportedConcrete = _pieceMortarType[i] == (byte)MortarType.PortlandConcrete &&
+                                                 !TimberStaticEquilibriumSolver.CanStripConcreteFormworkOrShoring(isSlabShoringProp, _pieceCureRatio01[i]);
+                    bool isUnsupportedArch = isArchCentering &&
+                                             (_pieces[i].Kind is RigidTimberPieceKind.ArchVoussoir);
+                    if ((isUnsupportedConcrete || isUnsupportedArch) &&
+                        (ToUnityVec3(_pieces[i].Position) - supportPos).sqrMagnitude <= 4.84f)
+                    {
+                        _pieces[i].Flags = unchecked((byte)(_pieces[i].Flags & ~2));
+                    }
+                }
+            }
+
+            if (islandId > 0) MarkIslandDirty(islandId);
+            MarkStructureDirty();
+            ReevaluateStaticEquilibrium(_soilSampler.WorldChunks);
+
+            if (!safe && forceEarlyStrip)
+            {
+                for (int i = 0; i < _pieceCount; i++)
+                {
+                    if (_pieceRemoved[i] != 0) continue;
+                    if (_pieces[i].State == RigidTimberState.DynamicActive &&
+                        (_pieces[i].IslandId == islandId || (ToUnityVec3(_pieces[i].Position) - supportPos).sqrMagnitude <= 16f))
+                    {
+                        triggeredEarlyCollapse = true;
+                        break;
+                    }
+                }
+                if (!triggeredEarlyCollapse)
+                {
+                    // Güvenlik ağı: erken söküm zorlandıysa en yakın ham beton/kemer parçasını XPBD çöküşüne uyandır
+                    for (int i = 0; i < _pieceCount; i++)
+                    {
+                        if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                        if ((ToUnityVec3(_pieces[i].Position) - supportPos).sqrMagnitude > 6.25f) continue;
+                        if (_pieceMortarType[i] == (byte)MortarType.PortlandConcrete ||
+                            _pieces[i].Kind is RigidTimberPieceKind.ArchVoussoir)
+                        {
+                            TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), _pieces[i].PieceId);
+                            _pieces[i].Flags = unchecked((byte)(_pieces[i].Flags & ~2));
+                            _pieces[i].State = RigidTimberState.DynamicActive;
+                            _pieces[i].InvMass = 1.0f / Mathf.Max(1.0f, _pieces[i].MassKg);
+                            _pieces[i].Damage01 = 1.0f;
+                            RegisterActiveDynamicPiece(i);
+                            SyncPieceVisualLifecycle(i, _lastSharedVoxelMat);
+                            triggeredEarlyCollapse = true;
+                        }
+                    }
+                }
+            }
+
+            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat);
+
+            if (triggeredEarlyCollapse)
+            {
+                refundedMaterialId = 0;
+                refundCount = 0;
+                feedback = "ERKEN KALIP SÖKÜMÜ! Kürlenmemiş yapı elemanı XPBD fiziğiyle çöktü!";
+            }
+            else
+            {
+                refundedMaterialId = expectedRefundMat;
+                refundCount = isCreative ? 0 : 1;
+                feedback = isCreative
+                    ? "Geçici kalıp/dikme söküldü."
+                    : $"Geçici destek güvenle söküldü (%100 iade: {MaterialIdCatalog.GetDisplayName(expectedRefundMat)}).";
+            }
+            return true;
+        }
+
+        public bool TryApplyMasonChiselTrim(int pieceIdx, out string feedback)
+        {
+            feedback = string.Empty;
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                feedback = "Hedef parça geçersiz.";
+                return false;
+            }
+
+            RigidTimberPieceKind kind = _pieces[pieceIdx].Kind;
+            byte mat = _pieceMaterialIds[pieceIdx];
+            bool isMasonryOrStone = kind is RigidTimberPieceKind.MasonryBlock
+                                        or RigidTimberPieceKind.ArchVoussoir
+                                        or RigidTimberPieceKind.ArchKeystone
+                                    || mat is MaterialIdCatalog.Stone
+                                        or MaterialIdCatalog.Cobblestone
+                                        or MaterialIdCatalog.CutAshlarStone
+                                        or MaterialIdCatalog.DressedMarbleBlock
+                                        or MaterialIdCatalog.FiredClayBrick;
+            if (!isMasonryOrStone)
+            {
+                feedback = "Taşçı keskisi yalnızca taş, tuğla veya kemer blokları üzerinde kullanılır.";
+                return false;
+            }
+
+            if (mat is MaterialIdCatalog.Stone or MaterialIdCatalog.Cobblestone || mat == 0)
+            {
+                _pieceMaterialIds[pieceIdx] = MaterialIdCatalog.CutAshlarStone;
+            }
+
+            if (kind == RigidTimberPieceKind.ArchKeystone)
+            {
+                _pieces[pieceIdx].NotchFlags = TimberJoineryKind.KeystoneLock;
+            }
+
+            _pieceSettlementFlags[pieceIdx] |= 2;
+            BakeCustomArchOrAshlarMesh(pieceIdx);
+            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
+
+            feedback = kind is RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone
+                ? "Kemer taşı keskiyle gönyelendi ve yuvaya oturtuldu!"
+                : "Taş/tuğla blok keskiyle düzeltildi (Kesme Taş pahı işlendi).";
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool IsUniversalPlasterWallPiece(int idx, bool allowHorizontalConcreteSlab)
+        {
+            if ((uint)idx >= (uint)_pieceCount || _pieceRemoved[idx] != 0) return false;
+            if (_pieces[idx].State != RigidTimberState.StaticAnchored) return false;
+
+            RigidTimberPieceKind kind = _pieces[idx].Kind;
+            if (kind == RigidTimberPieceKind.Log)
+            {
+                if (_gablePieceRole[idx] != 0 || _pieces[idx].LengthM < 0.70f) return false;
+                Vector3 axis = ToUnityQuat(_pieces[idx].Rotation) * Vector3.up;
+                return Mathf.Abs(axis.y) < 0.35f;
+            }
+            if (kind == RigidTimberPieceKind.MasonryBlock)
+            {
+                return true;
+            }
+            if (kind == RigidTimberPieceKind.ConcreteElement)
+            {
+                if (_pieceMaterialIds[idx] == MaterialIdCatalog.SteelRebarMesh) return false;
+                if (!allowHorizontalConcreteSlab)
+                {
+                    Vector3 he = _pieceHalfExtents[idx];
+                    Vector3 up = ToUnityQuat(_pieces[idx].Rotation) * Vector3.up;
+                    bool isFlatHorizontalSlab = Mathf.Abs(up.y) > 0.85f &&
+                                                he.y <= 0.24f &&
+                                                Mathf.Min(he.x, he.z) >= 0.65f;
+                    if (isFlatHorizontalSlab) return false;
+                }
+                return true;
+            }
+            return false;
+        }
+
+        private void ComputeWallPlaneAxes(int idx, out Vector3 wallNormal, out Vector3 wallTangent)
+        {
+            Quaternion rot = ToUnityQuat(_pieces[idx].Rotation);
+            if (_pieces[idx].Kind == RigidTimberPieceKind.Log)
+            {
+                wallTangent = rot * Vector3.up;
+                wallTangent.y = 0f;
+                wallTangent = wallTangent.sqrMagnitude > 1e-4f ? wallTangent.normalized : Vector3.right;
+                wallNormal = new Vector3(-wallTangent.z, 0f, wallTangent.x);
+                return;
+            }
+
+            Vector3 he = _pieceHalfExtents[idx];
+            Vector3 localNormal = he.x <= he.z ? Vector3.right : Vector3.forward;
+            wallNormal = rot * localNormal;
+            wallNormal.y = 0f;
+            wallNormal = wallNormal.sqrMagnitude > 1e-4f ? wallNormal.normalized : Vector3.forward;
+            wallTangent = new Vector3(-wallNormal.z, 0f, wallNormal.x);
+        }
+
+        public bool TryApplyUniversalWallPlaster(
+            int anchorIdx,
+            byte targetStage,
+            bool batchWallFace,
+            bool hasTrowel,
+            int maxMaterialBudget,
+            out int consumedMaterialCount,
+            out int affectedCount,
+            out string feedback)
+        {
+            consumedMaterialCount = 0;
+            affectedCount = 0;
+            feedback = string.Empty;
+
+            if (maxMaterialBudget <= 0)
+            {
+                feedback = "Sıva malzemesi kalmadı.";
+                return false;
+            }
+            if (!IsUniversalPlasterWallPiece(anchorIdx, allowHorizontalConcreteSlab: !batchWallFace))
+            {
+                feedback = "Hedef parça sıvanabilir duvar (kütük, tuğla/taş veya betonarme) değil.";
+                return false;
+            }
+
+            Vector3 anchorPos = ToUnityVec3(_pieces[anchorIdx].Position);
+            ComputeWallPlaneAxes(anchorIdx, out Vector3 anchorNormal, out Vector3 anchorTangent);
+
+            int maxBatch = batchWallFace ? Math.Min(maxMaterialBudget, hasTrowel ? 64 : 24) : 1;
+            bool sawWetBlockingLime = false;
+
+            for (int pass = 0; pass < 2 && affectedCount < maxBatch; pass++)
+            {
+                for (int i = 0; i < _pieceCount && affectedCount < maxBatch; i++)
+                {
+                    int idx = pass == 0 ? anchorIdx : i;
+                    if (pass == 1 && idx == anchorIdx) continue;
+
+                    if (pass == 1)
+                    {
+                        if (!IsUniversalPlasterWallPiece(idx, allowHorizontalConcreteSlab: false)) continue;
+                        Vector3 p = ToUnityVec3(_pieces[idx].Position);
+                        Vector3 delta = p - anchorPos;
+                        if (Mathf.Abs(Vector3.Dot(delta, anchorNormal)) > 0.48f) continue;
+                        if (Mathf.Abs(Vector3.Dot(delta, anchorTangent)) > 6.50f) continue;
+                        if (Mathf.Abs(delta.y) > 3.60f) continue;
+
+                        ComputeWallPlaneAxes(idx, out Vector3 candNormal, out _);
+                        Vector3 he = _pieceHalfExtents[idx];
+                        bool isSquareColumn = _pieces[idx].Kind == RigidTimberPieceKind.ConcreteElement &&
+                                              Mathf.Abs(he.x - he.z) <= 0.12f;
+                        if (!isSquareColumn && Mathf.Abs(Vector3.Dot(candNormal, anchorNormal)) < 0.85f) continue;
+                    }
+
+                    byte cur = _wallPlasterStage[idx];
+                    if (targetStage == (byte)WallPlasterStage.ClayStrawPlasterWet)
+                    {
+                        if (cur >= (byte)WallPlasterStage.ClayStrawPlasterWet) continue;
+                        _wallPlasterStage[idx] = (byte)WallPlasterStage.ClayStrawPlasterWet;
+                        _wallPlasterCure01[idx] = 0f;
+                        _wetPlasterCount++;
+                        RebuildPieceMeshVisual(idx);
+                        affectedCount++;
+                        consumedMaterialCount++;
+                    }
+                    else if (targetStage == (byte)WallPlasterStage.ClayStrawPlasterCured)
+                    {
+                        if (cur >= (byte)WallPlasterStage.ClayStrawPlasterCured) continue;
+                        if (cur == (byte)WallPlasterStage.ClayStrawPlasterWet && _wetPlasterCount > 0) _wetPlasterCount--;
+                        _wallPlasterStage[idx] = (byte)WallPlasterStage.ClayStrawPlasterCured;
+                        _wallPlasterCure01[idx] = 1f;
+                        RebuildPieceMeshVisual(idx);
+                        affectedCount++;
+                        consumedMaterialCount++;
+                    }
+                    else if (targetStage == (byte)WallPlasterStage.LimeWashedPlaster)
+                    {
+                        if (cur == (byte)WallPlasterStage.ClayStrawPlasterWet)
+                        {
+                            sawWetBlockingLime = true;
+                            continue;
+                        }
+                        bool canLimewash = cur == (byte)WallPlasterStage.ClayStrawPlasterCured ||
+                                           (cur == 0 && _pieces[idx].Kind is RigidTimberPieceKind.MasonryBlock or RigidTimberPieceKind.ConcreteElement);
+                        if (!canLimewash || cur >= (byte)WallPlasterStage.LimeWashedPlaster) continue;
+
+                        _wallPlasterStage[idx] = (byte)WallPlasterStage.LimeWashedPlaster;
+                        _wallPlasterCure01[idx] = 1f;
+                        RebuildPieceMeshVisual(idx);
+                        affectedCount++;
+                        consumedMaterialCount++;
+                    }
+
+                    if (pass == 0) break;
+                }
+            }
+
+            if (affectedCount == 0)
+            {
+                if (sawWetBlockingLime)
+                {
+                    feedback = "Kaba sıva henüz YAŞ! İnce kireç badana vurmak için kurumasını bekle.";
+                    return false;
+                }
+                feedback = "Sıvanabilecek uygun duvar yüzeyi bulunamadı.";
+                return false;
+            }
+
+            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 8);
+            feedback = targetStage == (byte)WallPlasterStage.LimeWashedPlaster
+                ? $"{affectedCount} duvar parçasına İNCE KİREÇ BADANA vuruldu!"
+                : $"{affectedCount} duvar parçasına{(hasTrowel ? " (Mala ile)" : "")} KABA SIVA sürüldü!";
+            return true;
+        }
+
+        public bool TryPaintWallSurface(
+            int anchorIdx,
+            byte paintColorId1To8,
+            bool batchWallFace,
+            int availablePaintCharges,
+            out int consumedCharges,
+            out int affectedCount,
+            out string feedback)
+        {
+            consumedCharges = 0;
+            affectedCount = 0;
+            feedback = string.Empty;
+
+            if (paintColorId1To8 < 1 || paintColorId1To8 > 8)
+            {
+                feedback = "Geçersiz boya rengi (1..8).";
+                return false;
+            }
+            if (availablePaintCharges <= 0)
+            {
+                feedback = "Boya kovasında boya kalmadı.";
+                return false;
+            }
+            if (!IsUniversalPlasterWallPiece(anchorIdx, allowHorizontalConcreteSlab: !batchWallFace))
+            {
+                feedback = "Boyanacak geçerli bir duvar parçasına nişan al.";
+                return false;
+            }
+
+            Vector3 anchorPos = ToUnityVec3(_pieces[anchorIdx].Position);
+            ComputeWallPlaneAxes(anchorIdx, out Vector3 anchorNormal, out Vector3 anchorTangent);
+
+            int maxBatch = batchWallFace ? Math.Min(availablePaintCharges, 64) : 1;
+            bool blockedByWetOrBare = false;
+            byte curAnchorStage = _wallPlasterStage[anchorIdx];
+            if (curAnchorStage < (byte)WallPlasterStage.ClayStrawPlasterCured)
+            {
+                feedback = curAnchorStage == (byte)WallPlasterStage.ClayStrawPlasterWet
+                    ? "Islak sıva kurumadan boya vurulamaz!"
+                    : "Duvarı boyamadan önce en azından kaba/ince sıva uygula!";
+                return false;
+            }
+
+            for (int pass = 0; pass < 2 && affectedCount < maxBatch; pass++)
+            {
+                for (int i = 0; i < _pieceCount && affectedCount < maxBatch; i++)
+                {
+                    int idx = pass == 0 ? anchorIdx : i;
+                    if (pass == 1 && idx == anchorIdx) continue;
+
+                    if (pass == 1)
+                    {
+                        if (!IsUniversalPlasterWallPiece(idx, allowHorizontalConcreteSlab: false)) continue;
+                        Vector3 p = ToUnityVec3(_pieces[idx].Position);
+                        Vector3 delta = p - anchorPos;
+                        if (Mathf.Abs(Vector3.Dot(delta, anchorNormal)) > 0.48f) continue;
+                        if (Mathf.Abs(Vector3.Dot(delta, anchorTangent)) > 6.50f) continue;
+                        if (Mathf.Abs(delta.y) > 3.60f) continue;
+
+                        ComputeWallPlaneAxes(idx, out Vector3 candNormal, out _);
+                        Vector3 he = _pieceHalfExtents[idx];
+                        bool isSquareColumn = _pieces[idx].Kind == RigidTimberPieceKind.ConcreteElement &&
+                                              Mathf.Abs(he.x - he.z) <= 0.12f;
+                        if (!isSquareColumn && Mathf.Abs(Vector3.Dot(candNormal, anchorNormal)) < 0.85f) continue;
+                    }
+
+                    if (_wallPlasterStage[idx] < (byte)WallPlasterStage.ClayStrawPlasterCured)
+                    {
+                        blockedByWetOrBare = true;
+                        continue;
+                    }
+                    if (_piecePaintColorId[idx] == paintColorId1To8) continue;
+
+                    _piecePaintColorId[idx] = paintColorId1To8;
+                    RebuildPieceMeshVisual(idx);
+                    affectedCount++;
+                    consumedCharges++;
+
+                    if (pass == 0) break;
+                }
+            }
+
+            if (affectedCount == 0)
+            {
+                feedback = blockedByWetOrBare
+                    ? "Duvar yüzeyi sıvanıp kurumadan boyanamaz."
+                    : "Seçili duvar zaten bu renge boyalı.";
+                return false;
+            }
+
+            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 8);
+            string colorName = MaterialIdCatalog.GetDisplayName((byte)(MaterialIdCatalog.PlasterPaintWhite + (paintColorId1To8 - 1)));
+            feedback = $"{affectedCount} duvar parçası '{colorName}' rengine boyandı!";
+            return true;
+        }
+
+        public bool TryApplyChinkingOrSteelFastener(
+            int pieceIdx,
+            bool isChinking,
+            bool isTorqueWrench,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                feedback = "Hedef yapı parçası geçersiz.";
+                return false;
+            }
+
+            if (isChinking)
+            {
+                if (_pieces[pieceIdx].Kind != RigidTimberPieceKind.Log)
+                {
+                    feedback = "Yosun/kil derz dolgusu yalnızca kütük duvarlarda uygulanır.";
+                    return false;
+                }
+                if (_carpentryProfiles[pieceIdx].ChinkedSeamMask != 0)
+                {
+                    feedback = "Bu kütüğün derzi zaten yosun/kil ile yalıtılmış.";
+                    return false;
+                }
+                _carpentryProfiles[pieceIdx].ChinkedSeamMask = 1;
+                RebuildPieceMeshVisual(pieceIdx);
+                FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
+                feedback = "Kütük derzi YOSUN & KİL (Chinking) ile kapatıldı! Termal sızdırmazlık arttı.";
+                return true;
+            }
+
+            if (isTorqueWrench)
+            {
+                bool isSteel = _pieces[pieceIdx].Kind is RigidTimberPieceKind.SteelHBeam or RigidTimberPieceKind.SteelDeck ||
+                               _pieceMaterialIds[pieceIdx] is MaterialIdCatalog.Steel or MaterialIdCatalog.StructuralSteelHBeam or MaterialIdCatalog.CorrugatedSteelDeck;
+                if (!isSteel)
+                {
+                    feedback = "Tork anahtarı yalnızca çelik H-kolon, kiriş veya trapez sac bulonlarında kullanılır.";
+                    return false;
+                }
+
+                uint pid = _pieces[pieceIdx].PieceId;
+                bool alreadyTorqued = (_pieceTempFlags[pieceIdx] & (byte)TemporarySupportFlags.IsCompactedOrCured) != 0 &&
+                                      _pieces[pieceIdx].NotchFlags == TimberJoineryKind.SteelTorqueBolt;
+                int upgradedBonds = 0;
+                float boltCompliance = ReducedAemBondEvaluator.GetJoinerySpec(TimberJoineryKind.SteelTorqueBolt).ComplianceMPerN;
+                for (int b = 0; b < _bondCount; b++)
+                {
+                    if (_bonds[b].IsActive == 0) continue;
+                    if (_bonds[b].PieceA != pid && _bonds[b].PieceB != pid) continue;
+                    if (_bonds[b].Joinery != TimberJoineryKind.SteelTorqueBolt)
+                    {
+                        _bonds[b].Joinery = TimberJoineryKind.SteelTorqueBolt;
+                        _bonds[b].ComplianceMPerN = boltCompliance;
+                        upgradedBonds++;
+                    }
+                }
+
+                if (alreadyTorqued && upgradedBonds == 0)
+                {
+                    feedback = "Bu çelik elemanın bulonları zaten Tam Tork ile kilitli.";
+                    return false;
+                }
+
+                _pieceTempFlags[pieceIdx] |= (byte)TemporarySupportFlags.IsCompactedOrCured;
+                _pieces[pieceIdx].NotchFlags = TimberJoineryKind.SteelTorqueBolt;
+                if (_pieces[pieceIdx].IslandId > 0) MarkIslandDirty(_pieces[pieceIdx].IslandId);
+                MarkStructureDirty();
+                ReevaluateStaticEquilibrium(_soilSampler.WorldChunks);
+                feedback = "Çelik bulonlar TAM TORK (SteelTorqueBolt) ile sıkıldı! Tam rijit kilitleme aktif.";
+                return true;
+            }
+
+            // SteelGuyWireBrace: dikili SteelHColumn uzerine gecici ruzgar gergisi kur
+            bool isSteelColumn = _pieces[pieceIdx].Kind == RigidTimberPieceKind.SteelHBeam ||
+                                 (StructuralElementRole)_pieceRole[pieceIdx] == StructuralElementRole.SteelHBeamColumn;
+            if (!isSteelColumn)
+            {
+                feedback = "Geçici çelik rüzgâr gergisi yalnızca dikili Çelik H-Kolon üzerine bağlanır.";
+                return false;
+            }
+
+            Vector3 colPos = ToUnityVec3(_pieces[pieceIdx].Position);
+            float colHalfH = Mathf.Max(0.8f, _pieceHalfExtents[pieceIdx].y);
+            Vector3 topAnchor = colPos + Vector3.up * (colHalfH * 0.72f);
+            Vector3 groundAnchor = colPos + new Vector3(1.15f, -colHalfH, 0f);
+            Vector3 wireMid = (topAnchor + groundAnchor) * 0.5f;
+            Vector3 wireDir = (topAnchor - groundAnchor).normalized;
+            float wireLen = Vector3.Distance(topAnchor, groundAnchor);
+            Quaternion wireRot = Quaternion.FromToRotation(Vector3.up, wireDir);
+
+            int wireIdx = AddCylinderPieceInternal(
+                RigidTimberPieceKind.Brace,
+                TimberWoodSpecies.Ironwood,
+                wireLen,
+                0.07f,
+                ToSysVec3(wireMid),
+                ToSysQuat(wireRot),
+                _pieces[pieceIdx].IslandId > 0 ? _pieces[pieceIdx].IslandId : _nextIslandId++,
+                MaterialIdCatalog.Steel,
+                _lastSharedVoxelMat);
+            _pieces[wireIdx].Flags |= 2;
+            SetPieceStructuralMetadata(
+                wireIdx,
+                (byte)StructuralElementRole.SteelGuyWireBrace,
+                (byte)MortarType.None,
+                1.0f,
+                (byte)TemporarySupportFlags.TemporarySupport);
+            AddBondInternalWithRole(
+                pieceIdx,
+                wireIdx,
+                TimberJoineryKind.SteelTorqueBolt,
+                0.12f,
+                ToSysVec3(topAnchor),
+                SysVec3.UnitY,
+                StructuralBondLoadRole.LoadBearingVerticalOrSeat);
+            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
+            feedback = "Çelik H-Kolona geçici rüzgâr gergisi (SteelGuyWireBrace) bağlandı! Kalıcı X-Çapraz sonrası [K] ile %100 iade alınır.";
+            return true;
+        }
+
+        public void ApplyStagedPlasterAndPaintFinish(
+            Vector3 center,
+            float radiusM,
+            byte targetPlasterStage,
+            byte paintColorId1To8)
+        {
+            float rSq = radiusM * radiusM;
+            float maxDy = Mathf.Max(14.0f, radiusM);
+            bool anyUpdated = false;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (!IsUniversalPlasterWallPiece(i, allowHorizontalConcreteSlab: false)) continue;
+                Vector3 p = ToUnityVec3(_pieces[i].Position);
+                float dx = p.x - center.x;
+                float dz = p.z - center.z;
+                if (dx * dx + dz * dz > rSq || Mathf.Abs(p.y - center.y) > maxDy) continue;
+
+                bool changed = false;
+                if (targetPlasterStage >= (byte)WallPlasterStage.ClayStrawPlasterWet)
+                {
+                    if (_wallPlasterStage[i] == (byte)WallPlasterStage.ClayStrawPlasterWet &&
+                        targetPlasterStage > (byte)WallPlasterStage.ClayStrawPlasterWet &&
+                        _wetPlasterCount > 0)
+                    {
+                        _wetPlasterCount--;
+                    }
+                    else if (_wallPlasterStage[i] != (byte)WallPlasterStage.ClayStrawPlasterWet &&
+                             targetPlasterStage == (byte)WallPlasterStage.ClayStrawPlasterWet)
+                    {
+                        _wetPlasterCount++;
+                    }
+                    _wallPlasterStage[i] = targetPlasterStage;
+                    _wallPlasterCure01[i] = targetPlasterStage >= (byte)WallPlasterStage.ClayStrawPlasterCured ? 1f : 0f;
+                    changed = true;
+                }
+
+                if (paintColorId1To8 >= 1 && paintColorId1To8 <= 8)
+                {
+                    _piecePaintColorId[i] = paintColorId1To8;
+                    changed = true;
+                }
+
+                if (changed)
+                {
+                    RebuildPieceMeshVisual(i);
+                    anyUpdated = true;
+                }
+            }
+
+            if (anyUpdated)
+            {
+                FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 64);
+            }
         }
 
         public void GetInteriorPlasterCoverageNear(
@@ -10826,6 +11886,10 @@ namespace Stratocraft.Character
 
         private void EmitPieceCompleteLocalTriangles(int idx, List<FacetedVoxelTriangle> dst, bool includeHardwareAndPins)
         {
+            bool isPlasterOrPaintedWall =
+                (_pieces[idx].Kind == RigidTimberPieceKind.MasonryBlock || _pieces[idx].Kind == RigidTimberPieceKind.ConcreteElement) &&
+                (_wallPlasterStage[idx] >= (byte)WallPlasterStage.ClayStrawPlasterWet || _piecePaintColorId[idx] > 0);
+
             FacetedVoxelTriangle[]? customTris = _pieceCustomLocalTris[idx];
             if (_pieceGeometryShapeKind[idx] == 2)
             {
@@ -10843,15 +11907,26 @@ namespace Stratocraft.Character
                     byte matId = _pieceMaterialIds[idx] != 0 ? _pieceMaterialIds[idx] : MaterialIdCatalog.CutAshlarStone;
                     EmitArchWedgeOrAshlarCustomTris(_pieces[idx].Kind, _pieceHalfExtents[idx], matId, _pieceMortarType[idx], dst);
                 }
+
+                if (isPlasterOrPaintedWall)
+                {
+                    EmitWallPlasterCoatBox(dst, _pieceHalfExtents[idx], 0f, (WallPlasterStage)_wallPlasterStage[idx], _piecePaintColorId[idx]);
+                }
             }
             else if (_pieceGeometryShapeKind[idx] == 1)
             {
                 Vector3 he = _pieceHalfExtents[idx];
                 byte matId = _pieceMaterialIds[idx] != 0 ? _pieceMaterialIds[idx] : MaterialIdCatalog.WoodPlank;
+                float fillRatio = (_pieces[idx].Kind == RigidTimberPieceKind.ConcreteElement || _pieceMortarType[idx] == (byte)MortarType.PortlandConcrete)
+                    ? Mathf.Clamp(_pieceFillRatio01[idx], 0.20f, 1.0f)
+                    : 1.0f;
+                float yMin = -he.y;
+                float yMax = fillRatio < 0.999f ? (-he.y + (he.y * 2f) * fillRatio) : he.y;
+
                 int strips = Math.Clamp((int)_plankStripCount[idx], 1, 8);
                 if (strips <= 1)
                 {
-                    EmitBox(dst, -he, he, matId);
+                    EmitBox(dst, new Vector3(-he.x, yMin, -he.z), new Vector3(he.x, yMax, he.z), matId);
                 }
                 else
                 {
@@ -10861,8 +11936,13 @@ namespace Stratocraft.Character
                     {
                         float x0 = -he.x + s * singleW + 0.004f;
                         float x1 = -he.x + (s + 1) * singleW - 0.004f;
-                        EmitBox(dst, new Vector3(x0, -he.y, -he.z), new Vector3(x1, he.y, he.z), matId);
+                        EmitBox(dst, new Vector3(x0, yMin, -he.z), new Vector3(x1, yMax, he.z), matId);
                     }
+                }
+                if (isPlasterOrPaintedWall)
+                {
+                    Vector3 coatHe = new Vector3(he.x, Mathf.Max(0.02f, (yMax - yMin) * 0.5f), he.z);
+                    EmitWallPlasterCoatBox(dst, coatHe, (yMin + yMax) * 0.5f, (WallPlasterStage)_wallPlasterStage[idx], _piecePaintColorId[idx]);
                 }
                 if ((_interiorRoleFlags[idx] & 1) != 0)
                 {
@@ -10880,9 +11960,9 @@ namespace Stratocraft.Character
                 float halfL = piece.LengthM * 0.5f;
                 byte matId = _pieceMaterialIds[idx] != 0 ? _pieceMaterialIds[idx] : MaterialIdCatalog.OakWood;
                 EmitCarvedLogPrism(dst, r, -halfL, halfL, matId, in _carpentryProfiles[idx]);
-                if (_wallPlasterStage[idx] >= (byte)WallPlasterStage.ClayStrawPlasterWet)
+                if (_wallPlasterStage[idx] >= (byte)WallPlasterStage.ClayStrawPlasterWet || _piecePaintColorId[idx] > 0)
                 {
-                    EmitWallPlasterCoat(dst, r, -halfL, halfL, (WallPlasterStage)_wallPlasterStage[idx]);
+                    EmitWallPlasterCoat(dst, r, -halfL, halfL, (WallPlasterStage)_wallPlasterStage[idx], _piecePaintColorId[idx]);
                 }
             }
 
@@ -11846,7 +12926,7 @@ namespace Stratocraft.Character
         public const float PlankBlueprintSlotPosToleranceM = 0.18f;
         public const float PlankBlueprintSlotAngleToleranceDeg = 15.0f;
         public const uint BinaryFormatMagic = 0x52544232u; // 'RTB2'
-        public const int BinaryFormatVersion = 2;
+        public const int BinaryFormatVersion = 3;
 
         public bool HasStaticPieceMatchingBlueprint(Vector3 blueprintCenter, bool expectPost, float toleranceM = 0.65f)
         {
@@ -11893,27 +12973,53 @@ namespace Stratocraft.Character
 
                 if (bpKind == BlueprintPieceKind.Post)
                 {
-                    if (p.Kind != RigidTimberPieceKind.Post) continue;
+                    bool postMatch = p.Kind == RigidTimberPieceKind.Post ||
+                        p.Kind == RigidTimberPieceKind.ConcreteElement ||
+                        p.Kind == RigidTimberPieceKind.SteelHBeam ||
+                        p.Kind == RigidTimberPieceKind.MasonryBlock ||
+                        p.Kind == RigidTimberPieceKind.FormworkPanel ||
+                        p.Kind == RigidTimberPieceKind.ShoringProp;
+                    if (!postMatch) continue;
+                    if (p.Kind != RigidTimberPieceKind.Post && Mathf.Abs(p.Position.Y - blueprintCenter.y) > 1.85f) continue;
                     float dx = p.Position.X - blueprintCenter.x;
                     float dz = p.Position.Z - blueprintCenter.z;
                     if (dx * dx + dz * dz <= toleranceM * toleranceM) return true;
                     continue;
                 }
 
-                if (bpKind == BlueprintPieceKind.WallLog && p.Kind != RigidTimberPieceKind.Log) continue;
-                if (bpKind == BlueprintPieceKind.FloorBeam && p.Kind != RigidTimberPieceKind.Beam) continue;
+                if (bpKind == BlueprintPieceKind.WallLog &&
+                    p.Kind != RigidTimberPieceKind.Log &&
+                    p.Kind != RigidTimberPieceKind.MasonryBlock &&
+                    p.Kind != RigidTimberPieceKind.ArchVoussoir &&
+                    p.Kind != RigidTimberPieceKind.ArchKeystone &&
+                    p.Kind != RigidTimberPieceKind.FormworkPanel &&
+                    p.Kind != RigidTimberPieceKind.SteelHBeam &&
+                    p.Kind != RigidTimberPieceKind.ConcreteElement) continue;
+                if (bpKind == BlueprintPieceKind.FloorBeam &&
+                    p.Kind != RigidTimberPieceKind.Beam &&
+                    p.Kind != RigidTimberPieceKind.ConcreteElement &&
+                    p.Kind != RigidTimberPieceKind.SteelHBeam &&
+                    p.Kind != RigidTimberPieceKind.ShoringProp) continue;
                 if (bpKind == BlueprintPieceKind.RidgeOrTieBeam &&
-                    p.Kind != RigidTimberPieceKind.RidgeBeam && p.Kind != RigidTimberPieceKind.TieBeam && p.Kind != RigidTimberPieceKind.Beam) continue;
-                if (bpKind == BlueprintPieceKind.FloorDeck && p.Kind != RigidTimberPieceKind.Plank) continue;
+                    p.Kind != RigidTimberPieceKind.RidgeBeam && p.Kind != RigidTimberPieceKind.TieBeam && p.Kind != RigidTimberPieceKind.Beam &&
+                    p.Kind != RigidTimberPieceKind.ConcreteElement && p.Kind != RigidTimberPieceKind.SteelHBeam) continue;
+                if (bpKind == BlueprintPieceKind.FloorDeck &&
+                    p.Kind != RigidTimberPieceKind.Plank &&
+                    p.Kind != RigidTimberPieceKind.ConcreteElement &&
+                    p.Kind != RigidTimberPieceKind.SteelDeck) continue;
                 if (bpKind == BlueprintPieceKind.RoofSlope &&
-                    p.Kind != RigidTimberPieceKind.Rafter && p.Kind != RigidTimberPieceKind.RoofSheathing) continue;
+                    p.Kind != RigidTimberPieceKind.Rafter &&
+                    p.Kind != RigidTimberPieceKind.RoofSheathing &&
+                    p.Kind != RigidTimberPieceKind.ConcreteElement &&
+                    p.Kind != RigidTimberPieceKind.SteelDeck) continue;
 
                 Vector3 pos = ToUnityVec3(p.Position);
                 Quaternion rot = ToUnityQuat(p.Rotation);
 
                 // Faz P1: Milimetrik 0.18m merkez dayatmasi yerine gercek fiziksel kalas/kaplama OBB alan ortusmesi kontrolu!
                 bool isIndividualPlankSlot = bpKind == BlueprintPieceKind.FloorDeck ||
-                    (bpKind == BlueprintPieceKind.RoofSlope && p.Kind == RigidTimberPieceKind.RoofSheathing);
+                    (bpKind == BlueprintPieceKind.RoofSlope &&
+                     (p.Kind == RigidTimberPieceKind.RoofSheathing || p.Kind == RigidTimberPieceKind.ConcreteElement || p.Kind == RigidTimberPieceKind.SteelDeck));
                 if (isIndividualPlankSlot)
                 {
                     Vector3 plankUp = rot * Vector3.up;
@@ -11929,7 +13035,7 @@ namespace Stratocraft.Character
                         float upTilt = Mathf.Min(Vector3.Angle(plankUp, Vector3.up), Vector3.Angle(-plankUp, Vector3.up));
                         if (upTilt > Mathf.Max(maxAngleTolDeg, 20f)) continue;
                     }
-                    else
+                    else if (p.Kind != RigidTimberPieceKind.ConcreteElement && p.Kind != RigidTimberPieceKind.SteelDeck)
                     {
                         float roofTilt = Mathf.Min(Vector3.Angle(plankUp, Vector3.up), Vector3.Angle(-plankUp, Vector3.up));
                         if (roofTilt < 8f || roofTilt > 75f) continue;
@@ -11949,6 +13055,21 @@ namespace Stratocraft.Character
                 }
 
                 Vector3 local = Quaternion.Inverse(rot) * (blueprintCenter - pos);
+                if (p.Kind == RigidTimberPieceKind.MasonryBlock ||
+                    p.Kind == RigidTimberPieceKind.ConcreteElement ||
+                    p.Kind == RigidTimberPieceKind.SteelHBeam ||
+                    p.Kind == RigidTimberPieceKind.ArchVoussoir ||
+                    p.Kind == RigidTimberPieceKind.ArchKeystone ||
+                    p.Kind == RigidTimberPieceKind.FormworkPanel)
+                {
+                    Vector3 boxExt = _pieceHalfExtents[i];
+                    float bdx = Mathf.Max(0f, Mathf.Abs(local.x) - boxExt.x);
+                    float bdy = Mathf.Max(0f, Mathf.Abs(local.y) - boxExt.y);
+                    float bdz = Mathf.Max(0f, Mathf.Abs(local.z) - boxExt.z);
+                    if (bdx * bdx + bdy * bdy + bdz * bdz <= toleranceM * toleranceM) return true;
+                    continue;
+                }
+
                 float halfL = p.LengthM * 0.5f;
                 float r = p.DiameterM * 0.5f;
                 float cdx = Mathf.Max(0f, Mathf.Abs(local.x) - r);
@@ -11993,11 +13114,12 @@ namespace Stratocraft.Character
                 if (_pieceRemoved[i] != 0) continue;
                 ref readonly RigidStructurePiece p = ref _pieces[i];
                 if (p.State != RigidTimberState.StaticAnchored ||
-                    p.Kind != RigidTimberPieceKind.Beam ||
-                    _pieceGeometryShapeKind[i] != 0)
+                    !(p.Kind is RigidTimberPieceKind.Beam or RigidTimberPieceKind.ConcreteElement or RigidTimberPieceKind.SteelHBeam) ||
+                    _pieceRole[i] == (byte)StructuralElementRole.RebarColumnCage ||
+                    _pieceRole[i] == (byte)StructuralElementRole.SteelXBrace)
                     continue;
                 Vector3 half = _pieceHalfExtents[i];
-                if (half.x > 0.08f || half.y < 1.20f) continue;
+                if (half.x > 0.08f || half.z > 0.08f || half.y < 1.20f) continue;
                 SysVec3 upW = SysVec3.Transform(SysVec3.UnitY, p.Rotation);
                 if (MathF.Abs(upW.Y) < 0.72f) continue;
                 _archLadderRailIndicesScratch[railCount++] = i;
@@ -12038,15 +13160,16 @@ namespace Stratocraft.Character
                 Vector3 pbMatch = ToUnityVec3(_pieces[ibMatch].Position);
                 Vector3 mid = (pa + pbMatch) * 0.5f;
                 float baseY = Mathf.Min(baseYa, pbMatch.y - _pieceHalfExtents[ibMatch].y);
-                float heightM = Mathf.Max(2.60f, _pieceHalfExtents[ia].y * 2f - 0.35f);
+                float railFullLen = _pieceHalfExtents[ia].y * 2f;
+                float heightM = Mathf.Max(2.60f, railFullLen - 0.15f);
 
                 Vector3 span = pbMatch - pa;
                 span.y = 0f;
-                float yawDeg = span.sqrMagnitude > 1e-4f
-                    ? Mathf.Atan2(-span.z, span.x) * Mathf.Rad2Deg
-                    : 0f;
+                Vector3 candFwd = span.sqrMagnitude > 1e-4f
+                    ? Vector3.Normalize(new Vector3(-span.z, 0f, span.x))
+                    : Vector3.forward;
 
-                // Basamak varsa basamagin ileri yonunu tercih et
+                // Basamak varsa basamagin eksen yonunu aday olarak kullan
                 for (int r = 0; r < _pieceCount; r++)
                 {
                     if (_pieceRemoved[r] != 0) continue;
@@ -12058,17 +13181,100 @@ namespace Stratocraft.Character
                     float rdz = rp.Position.Z - mid.z;
                     if (rdx * rdx + rdz * rdz <= 0.35f * 0.35f &&
                         rp.Position.Y >= baseY &&
-                        rp.Position.Y <= baseY + heightM + 0.45f)
+                        rp.Position.Y <= baseY + railFullLen + 0.45f)
                     {
                         Vector3 rungFwd = ToUnityQuat(rp.Rotation) * Vector3.forward;
                         rungFwd.y = 0f;
                         if (rungFwd.sqrMagnitude > 1e-4f)
                         {
-                            yawDeg = Mathf.Atan2(rungFwd.x, rungFwd.z) * Mathf.Rad2Deg;
+                            candFwd = rungFwd.normalized;
                         }
                         break;
                     }
                 }
+
+                // +candFwd ve -candFwd arasindan dis duvara degil, ust kat/teras dosemesine acilan ic yonu sec ve ust doseme kotunu bul
+                float bestDirScore = float.MinValue;
+                Vector3 bestFwd = candFwd;
+                float bestLandingSlabTopY = baseY + railFullLen - 0.15f;
+                for (int s = 0; s < 2; s++)
+                {
+                    Vector3 dir = s == 0 ? candFwd : -candFwd;
+                    float score = 0f;
+                    float localSlabTopY = float.MinValue;
+                    Vector3 probeNear = new Vector3(mid.x + dir.x * 0.70f, baseY + railFullLen - 0.35f, mid.z + dir.z * 0.70f);
+                    Vector3 probeDeck = new Vector3(mid.x + dir.x * 1.45f, baseY + railFullLen - 0.35f, mid.z + dir.z * 1.45f);
+
+                    for (int k = 0; k < _pieceCount; k++)
+                    {
+                        if (_pieceRemoved[k] != 0) continue;
+                        ref readonly RigidStructurePiece kp = ref _pieces[k];
+                        if (kp.State != RigidTimberState.StaticAnchored) continue;
+
+                        Vector3 kPos = ToUnityVec3(kp.Position);
+                        float dxL = kPos.x - mid.x;
+                        float dzL = kPos.z - mid.z;
+                        if (dxL * dxL + dzL * dzL > 3.6f * 3.6f) continue;
+
+                        Vector3 kHalf = _pieceHalfExtents[k];
+                        Quaternion kRot = ToUnityQuat(kp.Rotation);
+                        Vector3 kUp = kRot * Vector3.up;
+
+                        bool isWalkableTop =
+                            (kp.Kind is RigidTimberPieceKind.Plank or RigidTimberPieceKind.RoofSheathing or RigidTimberPieceKind.SteelDeck
+                                || ((kp.Kind is RigidTimberPieceKind.ConcreteElement or RigidTimberPieceKind.SteelHBeam) && kHalf.y <= 0.25f)) &&
+                            Mathf.Abs(kUp.y) >= 0.72f;
+
+                        if (isWalkableTop)
+                        {
+                            float topY = kPos.y + Mathf.Abs(kUp.y) * kHalf.y;
+                            if (topY >= baseY + 2.0f && topY <= baseY + railFullLen + 0.65f)
+                            {
+                                float dotForward = dxL * dir.x + dzL * dir.z;
+                                if (dotForward > 0.25f)
+                                {
+                                    float distDeckSq = (kPos.x - probeDeck.x) * (kPos.x - probeDeck.x) +
+                                                       (kPos.z - probeDeck.z) * (kPos.z - probeDeck.z);
+                                    float distNearSq = (kPos.x - probeNear.x) * (kPos.x - probeNear.x) +
+                                                       (kPos.z - probeNear.z) * (kPos.z - probeNear.z);
+                                    float dSq = Mathf.Min(distDeckSq, distNearSq);
+                                    if (dSq <= 2.25f)
+                                    {
+                                        score += 10f - dSq * 2.5f;
+                                        if (topY > localSlabTopY) localSlabTopY = topY;
+                                    }
+                                }
+                            }
+                        }
+                        else if (kp.Kind is RigidTimberPieceKind.MasonryBlock or RigidTimberPieceKind.Log or RigidTimberPieceKind.ConcreteElement or RigidTimberPieceKind.SteelHBeam)
+                        {
+                            // Cikis onunde hemen duvar/sutun varsa o yonu cezalandir
+                            if (kPos.y + kHalf.y >= baseY + 1.5f && kPos.y - kHalf.y <= baseY + railFullLen + 0.2f)
+                            {
+                                Vector3 wLoc = Quaternion.Inverse(kRot) * (probeNear - kPos);
+                                if (Mathf.Abs(wLoc.x) <= kHalf.x + 0.30f &&
+                                    Mathf.Abs(wLoc.z) <= kHalf.z + 0.30f &&
+                                    (kHalf.y >= 0.14f || kp.Kind == RigidTimberPieceKind.MasonryBlock))
+                                {
+                                    score -= 25f;
+                                }
+                            }
+                        }
+                    }
+
+                    if (score > bestDirScore)
+                    {
+                        bestDirScore = score;
+                        bestFwd = dir;
+                        if (localSlabTopY > baseY + 2.0f)
+                        {
+                            bestLandingSlabTopY = localSlabTopY;
+                        }
+                    }
+                }
+
+                float yawDeg = Mathf.Atan2(bestFwd.x, bestFwd.z) * Mathf.Rad2Deg;
+                heightM = Mathf.Clamp(Mathf.Max(heightM, (bestLandingSlabTopY + 0.04f) - baseY), 2.60f, railFullLen + 0.35f);
 
                 uint token = 0x42520000u | (_pieces[ia].PieceId & 0xFFFFu);
                 if (token == 0u) token = 0x42520001u;
@@ -12264,6 +13470,13 @@ namespace Stratocraft.Character
                 bw.Write(_wallPlasterCure01[i]);
                 bw.Write(_interiorRoleFlags[i]);
                 bw.Write(_plankStripCount[i]);
+                bw.Write(_pieceRole[i]);
+                bw.Write(_pieceMortarType[i]);
+                bw.Write(_pieceCureRatio01[i]);
+                bw.Write(_pieceMaturityDegSec[i]);
+                bw.Write(_pieceTempFlags[i]);
+                bw.Write(_pieceFillRatio01[i]);
+                bw.Write(_piecePaintColorId[i]);
 
                 // Kalkan duvar/kirik ucgen/kemer voussoir gibi ozel meshler varsa dogrudan _pieceCustomLocalTris[i] verisinden sakla (0 _pieceVisuals bagimliligi!)
                 FacetedVoxelTriangle[]? customTris = (_gablePieceRole[i] != 0 || _pieceGeometryShapeKind[i] == 2) ? _pieceCustomLocalTris[i] : null;
@@ -12350,7 +13563,7 @@ namespace Stratocraft.Character
             _nextBondId = br.ReadUInt32();
             _nextIslandId = br.ReadInt32();
 
-            int count = Math.Clamp(br.ReadInt32(), 0, 4096);
+            int count = Math.Clamp(br.ReadInt32(), 0, 32768);
             EnsurePieceCapacity(count);
             _pieceCount = count;
 
@@ -12466,6 +13679,17 @@ namespace Stratocraft.Character
                 _activeDynamicSlotOfPiece[i] = -1;
                 _pieceHalfExtents[i] = ToUnityVec3(p.HalfExtents);
                 ResetPieceStructuralMetadataSlot(i);
+                if (formatVersion >= 3)
+                {
+                    _pieceRole[i] = br.ReadByte();
+                    _pieceMortarType[i] = br.ReadByte();
+                    _pieceCureRatio01[i] = Mathf.Clamp01(br.ReadSingle());
+                    _pieceMaturityDegSec[i] = Mathf.Max(0f, br.ReadSingle());
+                    _pieceTempFlags[i] = br.ReadByte();
+                    _pieceFillRatio01[i] = Mathf.Clamp(br.ReadSingle(), 0.20f, 1.0f);
+                    byte savedPaint = br.ReadByte();
+                    _piecePaintColorId[i] = savedPaint <= 8 ? savedPaint : (byte)0;
+                }
                 if (_pieceRemoved[i] == 0) _livePieceCount++;
 
                 if (p.State == RigidTimberState.StaticLooseEntity)
@@ -12525,16 +13749,24 @@ namespace Stratocraft.Character
                 else
                 {
                     _pieceCustomLocalTris[i] = null;
-                    bool isBoxPiece = p.Kind == RigidTimberPieceKind.Plank
+                    bool isRebarCyl = p.Kind == RigidTimberPieceKind.ConcreteElement && matId == MaterialIdCatalog.SteelRebarMesh;
+                    bool isSteelBraceCyl = p.Kind == RigidTimberPieceKind.SteelHBeam && _pieceRole[i] == (byte)StructuralElementRole.SteelXBrace;
+                    bool isBoxPiece = !isRebarCyl && !isSteelBraceCyl && (
+                        p.Kind == RigidTimberPieceKind.Plank
                         || p.Kind == RigidTimberPieceKind.RoofSheathing
-                        || MathF.Abs(p.HalfExtents.X - p.HalfExtents.Z) > 0.025f;
+                        || p.Kind == RigidTimberPieceKind.MasonryBlock
+                        || p.Kind == RigidTimberPieceKind.ConcreteElement
+                        || p.Kind == RigidTimberPieceKind.FormworkPanel
+                        || p.Kind == RigidTimberPieceKind.SteelDeck
+                        || p.Kind == RigidTimberPieceKind.SteelHBeam
+                        || MathF.Abs(p.HalfExtents.X - p.HalfExtents.Z) > 0.025f);
                     _pieceGeometryShapeKind[i] = isBoxPiece ? (byte)1 : (byte)0;
                 }
 
                 SyncPieceVisualLifecycle(i, useMat);
             }
 
-            int bCount = Math.Clamp(br.ReadInt32(), 0, 16384);
+            int bCount = Math.Clamp(br.ReadInt32(), 0, 131072);
             EnsureBondCapacity(bCount);
             _bondCount = bCount;
             for (int b = 0; b < bCount; b++)

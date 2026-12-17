@@ -276,6 +276,13 @@ namespace Stratocraft.Physics.RigidTimber
         {
             return p.Kind == RigidTimberPieceKind.Plank
                 || p.Kind == RigidTimberPieceKind.RoofSheathing
+                || p.Kind == RigidTimberPieceKind.MasonryBlock
+                || p.Kind == RigidTimberPieceKind.ConcreteElement
+                || p.Kind == RigidTimberPieceKind.SteelHBeam
+                || p.Kind == RigidTimberPieceKind.SteelDeck
+                || p.Kind == RigidTimberPieceKind.FormworkPanel
+                || p.Kind == RigidTimberPieceKind.ArchVoussoir
+                || p.Kind == RigidTimberPieceKind.ArchKeystone
                 || p.HalfExtents.X > p.DiameterM * 0.65f
                 || p.HalfExtents.Z > p.DiameterM * 0.65f;
         }

@@ -119,6 +119,15 @@ def _define_base_materials() -> dict[int, tuple[tuple[int, int, int], int, int, 
                      80, 120, 3, 28)
             for mat_id in range(180, 196)
         },
+        # 8-Renkli Mineral Boyali Siva Slotlari (200..207, MaterialIdCatalog ile birebir senkron)
+        200: ((242, 238, 230), 204, 0, 0, 3),   # PlasterPaintWhite (Kirec Beyazi)
+        201: ((188, 92, 62), 204, 0, 0, 3),     # PlasterPaintTerracotta (Asi Topragi)
+        202: ((212, 162, 68), 204, 0, 0, 3),    # PlasterPaintOchre (Sari Okra)
+        203: ((124, 152, 118), 204, 0, 0, 3),   # PlasterPaintSage (Adacayi Yesili)
+        204: ((62, 92, 146), 204, 0, 0, 3),     # PlasterPaintIndigo (Civit Mavisi)
+        205: ((58, 62, 68), 204, 0, 0, 3),      # PlasterPaintCharcoal (Komur Antrasit)
+        206: ((226, 206, 172), 204, 0, 0, 3),   # PlasterPaintCream (Krem / Kumtasi)
+        207: ((128, 44, 52), 204, 0, 0, 3),     # PlasterPaintBurgundy (Bordo Kirmizi)
     }
 
 
@@ -221,3 +230,10 @@ def bake_matcap_atlas_16x(out_png_path: Path, tile_res: int = 128) -> Path:
 
     Image.fromarray(atlas, mode="RGB").save(out_png_path, format="PNG", optimize=True)
     return out_png_path
+
+
+if __name__ == "__main__":
+    repo_root = Path(__file__).resolve().parents[3]
+    out_lut = repo_root / "Assets" / "Art" / "Generated" / "Textures" / "T_Stratocraft_MaterialLUT_256x16.png"
+    bake_material_lut_256x16(out_lut)
+    print(f"Baked LUT: {out_lut}")

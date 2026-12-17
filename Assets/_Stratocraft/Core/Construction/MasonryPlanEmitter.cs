@@ -513,6 +513,13 @@ namespace Stratocraft.Core.Construction
                     }
                     RecordStoryBeam(bay.StoryIndex, bay.BayId, plateDagId, bay.LocalA, bay.LocalB, topBeamY);
                 }
+
+                if (hasOccupiedRoom && story == 0)
+                {
+                    EmitModularGroundFloorDeck(
+                        graph, qYaw,
+                        outElements, outCoverageZones, outMacroVolumes, outDagEmits, outDagEdges);
+                }
             }
 
             // 3) Cati cercevesi (Attic TieBeams -> KingPosts -> Ridge -> Rafter -> Kiremit/Ahsap RoofPlank -> RidgeCap)
@@ -594,11 +601,19 @@ namespace Stratocraft.Core.Construction
 
             bool isWinOpening = opening == WallOpeningKind.SingleWindow || opening == WallOpeningKind.DoubleWindow;
             bool isArchOpening = hasOpening && (opening == WallOpeningKind.WideArchPortal || openSpanM > ArchMinSpanM);
+            float groundDeckTopOffset = bay.StoryIndex == 0
+                ? 0.16f
+                : (DefaultBeamDiameterM * 0.5f + CanonicalCarpentrySpec.PlankThicknessM);
+            float doorFloorTopY = MathF.Max(bayBaseY, storyBaseY + groundDeckTopOffset);
+            float doorTopWorldY = doorFloorTopY + 2.30f;
+            float winBottomY = doorFloorTopY + 0.85f;
+            float winTopWorldY = doorFloorTopY + 1.85f;
+            float ceilingBottomY = storyTopY - beamHalfH;
 
             if (hasOpening)
             {
                 Vector2 midW = (bay.WorldA + bay.WorldB) * 0.5f;
-                float openingBaseY = isWinOpening ? (bayBaseY + 0.85f) : bayBaseY;
+                float openingBaseY = isWinOpening ? winBottomY : doorFloorTopY;
                 outOpenings.Add(new PlanOpeningEmit
                 {
                     WallBayId = bay.BayId,
@@ -611,7 +626,7 @@ namespace Stratocraft.Core.Construction
             }
 
             EmitModularMacroWallPanels(
-                in bay, bayBaseY, bayWallH, dirW3, wallNormal,
+                in bay, bayBaseY, storyTopY, doorFloorTopY, doorTopWorldY, winBottomY, winTopWorldY, dirW3, wallNormal,
                 opening, hasSplitOpening, openT0, openT1, outMacroVolumes);
 
             // Duvar uclari kose direksiz koselerde tam birlesir; sadece ic payanda varsa payanda eni kadar iceriden baslar
@@ -630,11 +645,25 @@ namespace Stratocraft.Core.Construction
                 openT1 = MathF.Min(wallTMax, openT1);
             }
 
-            float openTopRelY = isWinOpening ? 1.85f : 2.26f;
+            float openingBotY = isWinOpening ? winBottomY : doorFloorTopY;
+            float openingTopY = isWinOpening ? winTopWorldY : doorTopWorldY;
             float archRadius = openSpanM * 0.5f;
             float archRise = isArchOpening ? MathF.Min(0.68f, MathF.Max(0.36f, archRadius * 0.48f)) : 0f;
-            float archSpringRelY = isArchOpening ? MathF.Max(isWinOpening ? 1.35f : 1.78f, openTopRelY - archRise) : openTopRelY;
-            float archCrownTopRelY = archSpringRelY + archRise + CourseHeightM * 0.60f;
+            float archSpringY = isArchOpening
+                ? MathF.Max(isWinOpening ? (doorFloorTopY + 1.35f) : (doorFloorTopY + 1.82f), openingTopY - archRise)
+                : openingTopY;
+            float archCrownTopY = isArchOpening
+                ? MathF.Min(ceilingBottomY - 0.04f, archSpringY + archRise + CourseHeightM * 0.55f)
+                : openingTopY;
+
+            const float lintelBearingExt = 0.20f;
+            float lintelMinT = hasOpening ? MathF.Max(wallTMin, openT0 - lintelBearingExt / MathF.Max(0.25f, spanM)) : openT0;
+            float lintelMaxT = hasOpening ? MathF.Min(wallTMax, openT1 + lintelBearingExt / MathF.Max(0.25f, spanM)) : openT1;
+            float lintelSpanM = MathF.Max(0.40f, (lintelMaxT - lintelMinT) * spanM);
+            float lintelBottomY = openingTopY;
+            float lintelTopY = MathF.Min(ceilingBottomY, lintelBottomY + CourseHeightM * 0.88f);
+            float lintelCenterY = 0.5f * (lintelBottomY + lintelTopY);
+            float lintelHalfH = MathF.Max(0.08f, (lintelTopY - lintelBottomY) * 0.5f);
 
             int centeringDag = -1;
             int keystoneDag = -1;
@@ -644,36 +673,30 @@ namespace Stratocraft.Core.Construction
             int lastLeftJambDag = baySupportDagId;
             int lastRightJambDag = baySupportDagId;
 
-            float maxCourseCenterY = storyTopY - beamHalfH - CourseHeightM * 0.40f;
-            float firstCourseCenterY = bayBaseY + CourseHeightM * 0.50f;
-
-            for (float courseY = firstCourseCenterY; courseY <= maxCourseCenterY + 1e-4f; courseY += CourseHeightM, courseIdx++)
+            float courseBotY = bayBaseY;
+            while (courseBotY < ceilingBottomY - 0.008f)
             {
-                float relY = courseY - bayBaseY;
+                float rawTopY = courseBotY + CourseHeightM;
+                float remAfter = ceilingBottomY - rawTopY;
+                float courseTopY = (remAfter > 0.004f && remAfter < 0.08f)
+                    ? ceilingBottomY
+                    : MathF.Min(ceilingBottomY, rawTopY);
+                float courseH = courseTopY - courseBotY;
+                if (courseH < 0.04f) break;
+                float courseY = 0.5f * (courseBotY + courseTopY);
+
                 bool isGroundCourse = bay.StoryIndex == 0 && courseIdx == 0;
                 bool staggerOdd = (courseIdx & 1) == 1;
 
-                bool inHoleY = false;
-                if (hasOpening)
-                {
-                    if (isWinOpening)
-                    {
-                        inHoleY = relY >= 0.85f && relY <= (isArchOpening ? archCrownTopRelY : openTopRelY);
-                    }
-                    else
-                    {
-                        inHoleY = relY <= (isArchOpening ? archCrownTopRelY : openTopRelY);
-                    }
-                }
-
                 // Acikligin kemer / lento yuksekligine gelindiginde kalip + voussoir + kilit tasi (veya duz lento) uret
-                if (hasOpening && !emittedOpeningSupport && relY >= (isArchOpening ? archSpringRelY : openTopRelY))
+                if (hasOpening && !emittedOpeningSupport &&
+                    courseTopY >= (isArchOpening ? archSpringY : lintelBottomY) - 0.005f)
                 {
                     if (isArchOpening)
                     {
                         EmitArchAssembly(
                             in bay,
-                            bayBaseY + archSpringRelY,
+                            archSpringY,
                             openT0,
                             openT1,
                             openSpanM,
@@ -695,10 +718,11 @@ namespace Stratocraft.Core.Construction
                     {
                         EmitFlatStoneLintel(
                             in bay,
-                            bayBaseY + openTopRelY + CourseHeightM * 0.45f,
-                            openT0,
-                            openT1,
-                            openSpanM,
+                            lintelCenterY,
+                            lintelHalfH,
+                            lintelMinT,
+                            lintelMaxT,
+                            lintelSpanM,
                             blockRot,
                             lastLeftJambDag >= 0 ? lastLeftJambDag : baySupportDagId,
                             lastRightJambDag >= 0 ? lastRightJambDag : baySupportDagId,
@@ -711,13 +735,58 @@ namespace Stratocraft.Core.Construction
                     emittedOpeningSupport = true;
                 }
 
+                bool overlapsFlatLintel = hasOpening && !isArchOpening &&
+                    courseTopY > lintelBottomY + 0.001f &&
+                    courseBotY < lintelTopY - 0.001f;
+                bool inHoleY = hasOpening && !overlapsFlatLintel &&
+                    courseTopY > openingBotY + 0.001f &&
+                    courseBotY < (isArchOpening ? archCrownTopY : lintelBottomY) - 0.001f;
+
                 int curCount = 0;
-                if (inHoleY)
+                if (overlapsFlatLintel)
+                {
+                    if (lintelMinT - wallTMin >= 0.03f)
+                    {
+                        EmitRunningBondInterval(
+                            in bay, courseY, courseH, blockRot, courseIdx, staggerOdd,
+                            wallTMin, lintelMinT, isGroundCourse,
+                            baySupportDagId, postDagA, postDagB, centeringDag, keystoneDag,
+                            prevCount, ref curCount,
+                            out int lastLeftBlockDag, outElements, outDagEmits, outDagEdges);
+                        if (lastLeftBlockDag >= 0) lastLeftJambDag = lastLeftBlockDag;
+                    }
+
+                    if (wallTMax - lintelMaxT >= 0.03f)
+                    {
+                        EmitRunningBondInterval(
+                            in bay, courseY, courseH, blockRot, courseIdx, staggerOdd,
+                            lintelMaxT, wallTMax, isGroundCourse,
+                            baySupportDagId, postDagA, postDagB, centeringDag, keystoneDag,
+                            prevCount, ref curCount,
+                            out int lastRightBlockDag, outElements, outDagEmits, outDagEdges);
+                        if (lastRightBlockDag >= 0) lastRightJambDag = lastRightBlockDag;
+                    }
+
+                    // Lento ustunde ayni siranin kalan ust bandini ([lintelTopY..courseTopY]) [lintelMinT..lintelMaxT] uzerinde kapat
+                    if (courseTopY > lintelTopY + 0.015f)
+                    {
+                        float aboveBotY = MathF.Max(courseBotY, lintelTopY);
+                        float fillH = courseTopY - aboveBotY;
+                        float fillY = aboveBotY + fillH * 0.5f;
+                        EmitRunningBondInterval(
+                            in bay, fillY, fillH, blockRot, courseIdx + 1, !staggerOdd,
+                            lintelMinT, lintelMaxT, isGroundCourse: false,
+                            baySupportDagId, postDagA, postDagB, centeringDag, keystoneDag,
+                            prevCount, ref curCount,
+                            out _, outElements, outDagEmits, outDagEdges);
+                    }
+                }
+                else if (inHoleY)
                 {
                     if (hasSplitOpening)
                     {
                         EmitRunningBondInterval(
-                            in bay, courseY, blockRot, courseIdx, staggerOdd,
+                            in bay, courseY, courseH, blockRot, courseIdx, staggerOdd,
                             wallTMin, openT0, isGroundCourse,
                             baySupportDagId, postDagA, postDagB, centeringDag, keystoneDag,
                             prevCount, ref curCount,
@@ -725,23 +794,35 @@ namespace Stratocraft.Core.Construction
                         if (lastLeftBlockDag >= 0) lastLeftJambDag = lastLeftBlockDag;
 
                         EmitRunningBondInterval(
-                            in bay, courseY, blockRot, courseIdx, staggerOdd,
+                            in bay, courseY, courseH, blockRot, courseIdx, staggerOdd,
                             openT1, wallTMax, isGroundCourse,
                             baySupportDagId, postDagA, postDagB, centeringDag, keystoneDag,
                             prevCount, ref curCount,
                             out int lastRightBlockDag, outElements, outDagEmits, outDagEdges);
                         if (lastRightBlockDag >= 0) lastRightJambDag = lastRightBlockDag;
                     }
+
+                    if (isWinOpening && openingBotY - courseBotY >= 0.04f)
+                    {
+                        float sillH = MathF.Min(courseTopY, openingBotY) - courseBotY;
+                        float sillY = courseBotY + sillH * 0.5f;
+                        EmitRunningBondInterval(
+                            in bay, sillY, sillH, blockRot, courseIdx, staggerOdd,
+                            openT0, openT1, isGroundCourse,
+                            baySupportDagId, postDagA, postDagB, centeringDag, keystoneDag,
+                            prevCount, ref curCount,
+                            out _, outElements, outDagEmits, outDagEdges);
+                    }
                 }
                 else
                 {
                     EmitRunningBondInterval(
-                        in bay, courseY, blockRot, courseIdx, staggerOdd,
+                        in bay, courseY, courseH, blockRot, courseIdx, staggerOdd,
                         wallTMin, wallTMax, isGroundCourse,
                         baySupportDagId, postDagA, postDagB, centeringDag, keystoneDag,
                         prevCount, ref curCount,
                         out int lastFullDag, outElements, outDagEmits, outDagEdges);
-                    if (lastFullDag >= 0 && relY < archSpringRelY)
+                    if (lastFullDag >= 0 && courseTopY <= openingBotY + 0.01f)
                     {
                         lastLeftJambDag = lastFullDag;
                         lastRightJambDag = lastFullDag;
@@ -755,6 +836,8 @@ namespace Stratocraft.Core.Construction
                     _prevWallSegDag[s] = _curWallSegDag[s];
                 }
                 prevCount = curCount;
+                courseBotY = courseTopY;
+                courseIdx++;
             }
 
             if (hasOpening && !emittedOpeningSupport)
@@ -763,7 +846,7 @@ namespace Stratocraft.Core.Construction
                 {
                     EmitArchAssembly(
                         in bay,
-                        bayBaseY + archSpringRelY,
+                        archSpringY,
                         openT0, openT1, openSpanM, archRise,
                         dirW2, dirW3, wallNormal, blockRot,
                         lastLeftJambDag >= 0 ? lastLeftJambDag : baySupportDagId,
@@ -775,8 +858,9 @@ namespace Stratocraft.Core.Construction
                 {
                     EmitFlatStoneLintel(
                         in bay,
-                        bayBaseY + openTopRelY + CourseHeightM * 0.45f,
-                        openT0, openT1, openSpanM, blockRot,
+                        lintelCenterY,
+                        lintelHalfH,
+                        lintelMinT, lintelMaxT, lintelSpanM, blockRot,
                         lastLeftJambDag >= 0 ? lastLeftJambDag : baySupportDagId,
                         lastRightJambDag >= 0 ? lastRightJambDag : baySupportDagId,
                         out keystoneDag,
@@ -785,8 +869,8 @@ namespace Stratocraft.Core.Construction
                 if (prevCount == 0 && keystoneDag >= 0)
                 {
                     _prevWallSegDag[0] = keystoneDag;
-                    _prevWallSegT0[0] = openT0;
-                    _prevWallSegT1[0] = openT1;
+                    _prevWallSegT0[0] = lintelMinT;
+                    _prevWallSegT1[0] = lintelMaxT;
                     prevCount = 1;
                 }
             }
@@ -797,6 +881,7 @@ namespace Stratocraft.Core.Construction
         private void EmitRunningBondInterval(
             in ModularWallBay bay,
             float courseY,
+            float courseHeightM,
             Quaternion blockRot,
             int courseIdx,
             bool staggerOdd,
@@ -819,12 +904,12 @@ namespace Stratocraft.Core.Construction
             float distStartM = tStart * bay.SpanM;
             float distEndM = tEnd * bay.SpanM;
             float intervalLenM = distEndM - distStartM;
-            if (intervalLenM < 0.24f) return;
+            if (intervalLenM < 0.12f) return;
 
             float cursorM = distStartM;
             int blockIdx = 0;
 
-            while (cursorM < distEndM - 0.14f)
+            while (cursorM < distEndM - 0.10f)
             {
                 float targetStep = (staggerOdd && blockIdx == 0) ? HalfBlockLengthM : BlockLengthM;
                 float nextCursorM = cursorM + targetStep;
@@ -834,7 +919,7 @@ namespace Stratocraft.Core.Construction
                 }
 
                 float segLen = nextCursorM - cursorM;
-                if (segLen < 0.20f) break;
+                if (segLen < 0.12f) break;
 
                 float segT0 = cursorM / bay.SpanM;
                 float segT1 = nextCursorM / bay.SpanM;
@@ -842,7 +927,7 @@ namespace Stratocraft.Core.Construction
                 Vector2 wB = Vector2.Lerp(bay.WorldA, bay.WorldB, segT1);
                 Vector2 midW = (wA + wB) * 0.5f;
                 Vector3 worldPos = new Vector3(midW.X, courseY, midW.Y);
-                Vector3 he = new Vector3(WallThicknessM * 0.5f, segLen * 0.5f, CourseHeightM * 0.5f);
+                Vector3 he = new Vector3(WallThicknessM * 0.5f, segLen * 0.5f, courseHeightM * 0.5f);
 
                 int dagId = AppendPhysicalElementAndDag(
                     outElements,
@@ -856,7 +941,7 @@ namespace Stratocraft.Core.Construction
                         Position = worldPos,
                         Rotation = blockRot,
                         LengthM = segLen,
-                        DiameterM = CourseHeightM,
+                        DiameterM = courseHeightM,
                         HalfExtents = he,
                         IsGrounded = isGroundCourse,
                         IsBuiltLocked = bay.IsBuiltLocked
@@ -1110,9 +1195,10 @@ namespace Stratocraft.Core.Construction
         private static void EmitFlatStoneLintel(
             in ModularWallBay bay,
             float lintelY,
-            float openT0,
-            float openT1,
-            float openSpanM,
+            float lintelHalfH,
+            float lintelMinT,
+            float lintelMaxT,
+            float lintelLen,
             Quaternion blockRot,
             int leftJambDag,
             int rightJambDag,
@@ -1122,11 +1208,9 @@ namespace Stratocraft.Core.Construction
             List<StructuredPlanEmit> outDagEmits,
             List<DagEdgePair> outDagEdges)
         {
-            float bearingExt = 0.20f;
-            float lintelLen = MathF.Min(bay.SpanM - 0.12f, openSpanM + 2f * bearingExt);
-            Vector2 midW = Vector2.Lerp(bay.WorldA, bay.WorldB, 0.5f * (openT0 + openT1));
+            Vector2 midW = Vector2.Lerp(bay.WorldA, bay.WorldB, 0.5f * (lintelMinT + lintelMaxT));
             Vector3 pos = new Vector3(midW.X, lintelY, midW.Y);
-            Vector3 he = new Vector3(WallThicknessM * 0.50f, lintelLen * 0.5f, CourseHeightM * 0.50f);
+            Vector3 he = new Vector3(WallThicknessM * 0.50f, lintelLen * 0.5f, lintelHalfH);
 
             lintelDag = AppendPhysicalElementAndDag(
                 outElements,
@@ -1140,7 +1224,7 @@ namespace Stratocraft.Core.Construction
                     Position = pos,
                     Rotation = blockRot,
                     LengthM = lintelLen,
-                    DiameterM = CourseHeightM,
+                    DiameterM = lintelHalfH * 2f,
                     HalfExtents = he,
                     IsGrounded = false,
                     IsBuiltLocked = bay.IsBuiltLocked
@@ -1168,8 +1252,12 @@ namespace Stratocraft.Core.Construction
 
         private static void EmitModularMacroWallPanels(
             in ModularWallBay bay,
-            float storyBaseY,
-            float storyH,
+            float bayBaseY,
+            float storyTopY,
+            float doorFloorTopY,
+            float doorTopWorldY,
+            float winBottomY,
+            float winTopWorldY,
             Vector3 dirW3,
             Vector3 wallNormal,
             WallOpeningKind opening,
@@ -1183,30 +1271,34 @@ namespace Stratocraft.Core.Construction
 
             if (opening == WallOpeningKind.Solid)
             {
-                AddMacroWallBox(in bay, 0f, 1f, storyBaseY, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, 0f, 1f, bayBaseY, storyTopY, panelRot, halfThick, outMacroVolumes);
                 return;
             }
 
             if (opening == WallOpeningKind.WideArchPortal)
             {
-                AddMacroWallBox(in bay, 0f, 1f, storyBaseY + 2.26f, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+                if (doorFloorTopY > bayBaseY + 0.05f)
+                    AddMacroWallBox(in bay, 0f, 1f, bayBaseY, doorFloorTopY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, 0f, 1f, doorTopWorldY, storyTopY, panelRot, halfThick, outMacroVolumes);
                 return;
             }
 
             if (hasSplitOpening)
             {
-                AddMacroWallBox(in bay, 0f, openT0, storyBaseY, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
-                AddMacroWallBox(in bay, openT1, 1f, storyBaseY, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, 0f, openT0, bayBaseY, storyTopY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT1, 1f, bayBaseY, storyTopY, panelRot, halfThick, outMacroVolumes);
             }
 
             if (opening == WallOpeningKind.Door)
             {
-                AddMacroWallBox(in bay, openT0, openT1, storyBaseY + 2.26f, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+                if (doorFloorTopY > bayBaseY + 0.05f)
+                    AddMacroWallBox(in bay, openT0, openT1, bayBaseY, doorFloorTopY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT0, openT1, doorTopWorldY, storyTopY, panelRot, halfThick, outMacroVolumes);
             }
             else
             {
-                AddMacroWallBox(in bay, openT0, openT1, storyBaseY, storyBaseY + 0.85f, panelRot, halfThick, outMacroVolumes);
-                AddMacroWallBox(in bay, openT0, openT1, storyBaseY + 1.85f, storyBaseY + storyH, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT0, openT1, bayBaseY, winBottomY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT0, openT1, winTopWorldY, storyTopY, panelRot, halfThick, outMacroVolumes);
             }
         }
 
@@ -1235,6 +1327,293 @@ namespace Stratocraft.Core.Construction
                 StoryIndex = bay.StoryIndex,
                 IsCylinder = false
             });
+        }
+
+        private void EmitModularGroundFloorDeck(
+            ModularBuildingPlanGraph graph,
+            Quaternion qYaw,
+            List<PlanElementEmit> outElements,
+            List<PlanCoverageZoneSpec> outCoverageZones,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            float storyBaseY = graph.BaseGroundY;
+            float cellM = ModularBuildingPlanGraph.HalfModuleM;
+
+            Array.Clear(_floorCellMask, 0, CellsPerStory);
+            Array.Clear(_floorCellChamfer, 0, CellsPerStory);
+            Array.Fill(_horizBeamDag, -1, 0, HorizEdgesPerStory);
+            Array.Fill(_vertBeamDag, -1, 0, VertEdgesPerStory);
+
+            int minGx = GridDim, maxGx = -1, minGz = GridDim, maxGz = -1;
+            for (int gz = 0; gz < GridDim; gz++)
+            {
+                for (int gx = 0; gx < GridDim; gx++)
+                {
+                    if (!graph.IsCellOccupiedLocalIndex(0, gx, gz)) continue;
+                    int cIdx = gz * GridDim + gx;
+                    _floorCellMask[cIdx] = 1;
+                    _floorCellChamfer[cIdx] = graph.GetCellChamferLocalIndex(0, gx, gz);
+                    if (gx < minGx) minGx = gx;
+                    if (gx > maxGx) maxGx = gx;
+                    if (gz < minGz) minGz = gz;
+                    if (gz > maxGz) maxGz = gz;
+                }
+            }
+            if (maxGx < minGx) return;
+
+            const float sleeperDiam = 0.16f;
+            float sleeperCenterY = storyBaseY + 0.035f;
+
+            for (int vz = minGz; vz <= maxGz + 1; vz++)
+            {
+                bool isBoundaryOrGirder = vz == minGz || vz == maxGz + 1 || ((vz - minGz) & 1) == 0;
+                if (!isBoundaryOrGirder) continue;
+                int gx = minGx;
+                while (gx <= maxGx)
+                {
+                    bool southOcc = vz > 0 && _floorCellMask[(vz - 1) * GridDim + gx] != 0;
+                    bool northOcc = vz < GridDim && _floorCellMask[vz * GridDim + gx] != 0;
+                    if (!(southOcc || northOcc)) { gx++; continue; }
+
+                    int runStart = gx;
+                    while (gx <= maxGx &&
+                           ((vz > 0 && _floorCellMask[(vz - 1) * GridDim + gx] != 0) ||
+                            (vz < GridDim && _floorCellMask[vz * GridDim + gx] != 0)))
+                    {
+                        gx++;
+                    }
+                    int runEnd = gx;
+
+                    int segA = runStart;
+                    while (segA < runEnd)
+                    {
+                        int segB = segA + 1;
+                        Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                        Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                        Vector2 worldA = graph.LocalToWorldXZ(locA);
+                        Vector2 worldB = graph.LocalToWorldXZ(locB);
+                        Vector2 deltaW = worldB - worldA;
+                        float len = deltaW.Length();
+                        Vector3 dirW3 = len > 1e-4f ? new Vector3(deltaW.X / len, 0f, deltaW.Y / len) : Vector3.UnitX;
+                        Quaternion rot = CreateFromToUp(dirW3);
+                        Vector3 worldPos = new Vector3((worldA.X + worldB.X) * 0.5f, sleeperCenterY, (worldA.Y + worldB.Y) * 0.5f);
+                        Vector3 he = new Vector3(sleeperDiam * 0.5f, len * 0.5f, sleeperDiam * 0.5f);
+
+                        int beamDag = AppendPhysicalElementAndDag(
+                            outElements, outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.FloorBeam,
+                                Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                                StoryIndex = 0,
+                                WallBayId = 0,
+                                Position = worldPos,
+                                Rotation = rot,
+                                LengthM = len,
+                                DiameterM = sleeperDiam,
+                                HalfExtents = he,
+                                IsGrounded = false,
+                                IsBuiltLocked = false
+                            },
+                            DagLayer.L2b_FloorBeamOrPlate,
+                            DagRequiredTool.TimberLog,
+                            courseIndex: 0,
+                            plannedEmbedDepthM: 0f,
+                            needsPostGrooveOrMortise: false);
+
+                        outMacroVolumes.Add(new PlannerMacroVolume
+                        {
+                            Position = worldPos,
+                            Rotation = rot,
+                            HalfExtents = he,
+                            Kind = PlanElementKind.FloorBeam,
+                            Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                            StoryIndex = 0,
+                            IsCylinder = false
+                        });
+
+                        for (int k = segA; k < segB; k++) _horizBeamDag[vz * GridDim + k] = beamDag;
+                        segA = segB;
+                    }
+                }
+            }
+
+            for (int vx = minGx; vx <= maxGx + 1; vx++)
+            {
+                int gz = minGz;
+                while (gz <= maxGz)
+                {
+                    bool westOcc = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                    bool eastOcc = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                    if (!(westOcc || eastOcc)) { gz++; continue; }
+
+                    int runStart = gz;
+                    while (gz <= maxGz &&
+                           ((vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0) ||
+                            (vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0)))
+                    {
+                        gz++;
+                    }
+                    int runEnd = gz;
+
+                    int segA = runStart;
+                    while (segA < runEnd)
+                    {
+                        int segB = segA + 1;
+                        Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
+                        Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
+                        Vector2 worldA = graph.LocalToWorldXZ(locA);
+                        Vector2 worldB = graph.LocalToWorldXZ(locB);
+                        Vector2 deltaW = worldB - worldA;
+                        float len = deltaW.Length();
+                        Vector3 dirW3 = len > 1e-4f ? new Vector3(deltaW.X / len, 0f, deltaW.Y / len) : Vector3.UnitZ;
+                        Quaternion rot = CreateFromToUp(dirW3);
+                        Vector3 worldPos = new Vector3((worldA.X + worldB.X) * 0.5f, sleeperCenterY, (worldA.Y + worldB.Y) * 0.5f);
+                        Vector3 he = new Vector3(sleeperDiam * 0.5f, len * 0.5f, sleeperDiam * 0.5f);
+
+                        int beamDag = AppendPhysicalElementAndDag(
+                            outElements, outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.FloorBeam,
+                                Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                                StoryIndex = 0,
+                                WallBayId = 0,
+                                Position = worldPos,
+                                Rotation = rot,
+                                LengthM = len,
+                                DiameterM = sleeperDiam,
+                                HalfExtents = he,
+                                IsGrounded = false,
+                                IsBuiltLocked = false
+                            },
+                            DagLayer.L2b_FloorBeamOrPlate,
+                            DagRequiredTool.TimberLog,
+                            courseIndex: 0,
+                            plannedEmbedDepthM: 0f,
+                            needsPostGrooveOrMortise: false);
+
+                        outMacroVolumes.Add(new PlannerMacroVolume
+                        {
+                            Position = worldPos,
+                            Rotation = rot,
+                            HalfExtents = he,
+                            Kind = PlanElementKind.FloorBeam,
+                            Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                            StoryIndex = 0,
+                            IsCylinder = false
+                        });
+
+                        if (segA < GridDim && _horizBeamDag[segA * GridDim + System.Math.Min(vx, GridDim - 1)] >= 0)
+                        {
+                            AddDagEdge(outDagEdges, _horizBeamDag[segA * GridDim + System.Math.Min(vx, GridDim - 1)], beamDag);
+                        }
+                        for (int k = segA; k < segB; k++) _vertBeamDag[k * VertexDim + vx] = beamDag;
+                        segA = segB;
+                    }
+                }
+            }
+
+            float xOrigin = (minGx + graph.GridOriginX) * cellM;
+            float zOrigin = (minGz + graph.GridOriginZ) * cellM;
+            float spanX = (maxGx - minGx + 1) * cellM;
+            float spanZ = (maxGz - minGz + 1) * cellM;
+            float plankWidth = CanonicalCarpentrySpec.PlankWidthM;
+            float plankThick = CanonicalCarpentrySpec.PlankThicknessM;
+            float rowPitch = CanonicalCarpentrySpec.FloorRowPitchM;
+            float bayGap = CanonicalCarpentrySpec.FloorBaySeamGapM;
+            float plankY = storyBaseY + 0.16f - plankThick * 0.5f;
+
+            outCoverageZones.Add(new PlanCoverageZoneSpec
+            {
+                Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                ElementKind = PlanElementKind.FloorPlank,
+                Center = graph.LocalToWorld3D(new Vector3(xOrigin + spanX * 0.5f, plankY + 0.05f, zOrigin + spanZ * 0.5f)),
+                Rotation = qYaw,
+                HalfExtents = new Vector3(spanX * 0.48f, 0.20f, spanZ * 0.48f)
+            });
+
+            for (int row = 0; ; row++)
+            {
+                float sStart = row * rowPitch;
+                float remain = spanZ - sStart;
+                if (remain < 0.04f) break;
+
+                float rowW = remain >= plankWidth ? plankWidth : remain;
+                float zLo = zOrigin + sStart;
+                float zHi = zLo + rowW;
+                float zMid = zLo + rowW * 0.5f;
+
+                int gzLo = System.Math.Clamp(minGz + (int)MathF.Floor((sStart + 1e-4f) / cellM), minGz, maxGz);
+                int gzHi = System.Math.Clamp(minGz + (int)MathF.Floor((sStart + rowW - 1e-4f) / cellM), minGz, maxGz);
+                int gzMid = System.Math.Clamp(minGz + (int)MathF.Floor((sStart + rowW * 0.5f) / cellM), minGz, maxGz);
+
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    int cLo = gzLo * GridDim + gx;
+                    int cHi = gzHi * GridDim + gx;
+                    if (_floorCellMask[cLo] == 0 || _floorCellMask[cHi] == 0) continue;
+
+                    float bayLeftX = (gx + graph.GridOriginX) * cellM;
+                    float bayRightX = bayLeftX + cellM;
+                    ClipFloorCellForChamfer(_floorCellChamfer[cLo], gzLo, graph.GridOriginZ, cellM, zLo, zHi, ref bayLeftX, ref bayRightX);
+                    if (gzHi != gzLo)
+                    {
+                        ClipFloorCellForChamfer(_floorCellChamfer[cHi], gzHi, graph.GridOriginZ, cellM, zLo, zHi, ref bayLeftX, ref bayRightX);
+                    }
+                    if (bayRightX - bayLeftX < 0.14f) continue;
+
+                    CanonicalCarpentrySpec.ComputeClampedBayPlankInterval(
+                        bayLeftX, bayRightX,
+                        isFirstBay: false, isLastBay: false,
+                        outerOverhangM: 0f, seamGapM: bayGap,
+                        out float centerX, out float plankLen, out _, out _);
+                    if (plankLen < 0.08f) continue;
+
+                    int leftBeamDag = _vertBeamDag[gzMid * VertexDim + gx];
+                    int rightBeamDag = _vertBeamDag[gzMid * VertexDim + (gx + 1)];
+                    Vector3 worldPos = graph.LocalToWorld3D(new Vector3(centerX, plankY, zMid));
+                    Vector3 halfExt = new Vector3(plankLen * 0.5f, plankThick * 0.5f, rowW * 0.5f);
+
+                    int plankDag = AppendPhysicalElementAndDag(
+                        outElements, outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.FloorPlank,
+                            Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                            StoryIndex = 0,
+                            WallBayId = 0,
+                            Position = worldPos,
+                            Rotation = qYaw,
+                            LengthM = plankLen,
+                            DiameterM = rowW,
+                            HalfExtents = halfExt,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        },
+                        DagLayer.L3_FloorDeckOrStair,
+                        DagRequiredTool.TimberPlank,
+                        courseIndex: row,
+                        plannedEmbedDepthM: 0f,
+                        needsPostGrooveOrMortise: false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = worldPos,
+                        Rotation = qYaw,
+                        HalfExtents = halfExt,
+                        Kind = PlanElementKind.FloorPlank,
+                        Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                        StoryIndex = 0,
+                        IsCylinder = false
+                    });
+
+                    AddDagEdge(outDagEdges, leftBeamDag, plankDag);
+                    AddDagEdge(outDagEdges, rightBeamDag, plankDag);
+                }
+            }
         }
 
         private void EmitModularStoryFloorDeckAndStairs(

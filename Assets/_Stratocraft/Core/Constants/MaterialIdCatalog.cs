@@ -316,6 +316,31 @@ namespace Stratocraft.Core.Constants
         /// <summary>Boss Trofe Yapi Bloklari Bitisi (195).</summary>
         public const byte BossTrophyBlockEnd = 195;
 
+        // ---------- 8-Renkli Mineral Boyali Siva Slotlari (200..207, +0.0 MB VRAM) ----------
+        /// <summary>Kirec Beyazi Mineral Boyali Siva (200).</summary>
+        public const byte PlasterPaintWhite = 200;
+
+        /// <summary>Asi Topragi / Terracotta Mineral Boyali Siva (201).</summary>
+        public const byte PlasterPaintTerracotta = 201;
+
+        /// <summary>Sari Okra Mineral Boyali Siva (202).</summary>
+        public const byte PlasterPaintOchre = 202;
+
+        /// <summary>Adacayi Yesili Mineral Boyali Siva (203).</summary>
+        public const byte PlasterPaintSage = 203;
+
+        /// <summary>Civit Mavisi Mineral Boyali Siva (204).</summary>
+        public const byte PlasterPaintIndigo = 204;
+
+        /// <summary>Komur Antrasit Mineral Boyali Siva (205).</summary>
+        public const byte PlasterPaintCharcoal = 205;
+
+        /// <summary>Krem / Kumtasi Mineral Boyali Siva (206).</summary>
+        public const byte PlasterPaintCream = 206;
+
+        /// <summary>Bordo Kirmizi Mineral Boyali Siva (207).</summary>
+        public const byte PlasterPaintBurgundy = 207;
+
         /// <summary>Zindan Kutsal Koruma Bloklari Baslangici (240..255 - OriginState=2 KaliciYapi).</summary>
         public const byte DungeonSanctumImmuneStart = 240;
 
@@ -553,6 +578,14 @@ namespace Stratocraft.Core.Constants
             PrimitiveStoneKilnBlock => "İlkel Taş Fırın",
             BedBlock => "Yatak",
             >= BossTrophyBlockStart and <= BossTrophyBlockEnd => "Boss Trofe Bloğu",
+            PlasterPaintWhite => "Kireç Beyazı Boya",
+            PlasterPaintTerracotta => "Terracotta Boya",
+            PlasterPaintOchre => "Sarı Okra Boya",
+            PlasterPaintSage => "Adaçayı Yeşili Boya",
+            PlasterPaintIndigo => "Çivit Mavisi Boya",
+            PlasterPaintCharcoal => "Kömür Antrasit Boya",
+            PlasterPaintCream => "Krem Kumtaşı Boya",
+            PlasterPaintBurgundy => "Bordo Kırmızı Boya",
             >= DungeonSanctumImmuneStart => "Kadim Zindan Taşı",
             _ => "Bilinmeyen Malzeme"
         };
@@ -615,6 +648,14 @@ namespace Stratocraft.Core.Constants
             StrawChinkingBundle => 0xCCB268u,
             CrushedLimeAggregate => 0xC2BCB0u,
             FormworkTimberBoard => 0xB88E54u,
+            PlasterPaintWhite => 0xF2EEE6u,
+            PlasterPaintTerracotta => 0xBC5C3Eu,
+            PlasterPaintOchre => 0xD4A244u,
+            PlasterPaintSage => 0x7C9876u,
+            PlasterPaintIndigo => 0x3E5C92u,
+            PlasterPaintCharcoal => 0x3A3E44u,
+            PlasterPaintCream => 0xE2CEACu,
+            PlasterPaintBurgundy => 0x802C34u,
             _ => 0x999999u
         };
 
