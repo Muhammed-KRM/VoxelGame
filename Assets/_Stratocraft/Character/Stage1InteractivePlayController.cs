@@ -11240,7 +11240,11 @@ namespace Stratocraft.Character
                 float bw = Mathf.Min(Screen.width - 40f, 920f);
                 GUI.Box(new Rect((Screen.width - bw) * 0.5f, 118f, bw, 30f), _lastTimberPreviewHudHint);
             }
-            if (!_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && _showAllHud && !hudInteractionBlocked)
+            bool modalOverlayBlocksPlannerHud = _holsterCtrl.IsBackpackOpen ||
+                                              _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
+                                              _stoneKnappingCtrl.IsBusy ||
+                                              _recipeBookUi.IsOpen;
+            if (!_isPlayerDeathScreenOpen && !_escapeMenuCtrl.IsMenuOpen && _showAllHud && !modalOverlayBlocksPlannerHud)
             {
                 _blueprintPlannerCtrl.DrawBlueprintStabilityHud(_architectSiteCamera, PlayerCamera);
             }
