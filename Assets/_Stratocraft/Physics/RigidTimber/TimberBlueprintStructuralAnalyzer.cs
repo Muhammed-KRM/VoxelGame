@@ -100,8 +100,8 @@ namespace Stratocraft.Physics.RigidTimber
         public const float CautionUnsupportedSpanM = 3.40f;
         public const float MaxSafeRoofTieSpanM = 6.60f;
         public const float CautionRoofTieSpanM = 5.40f;
-        public const float MaxSafeReinforcedConcreteSpanM = 8.50f;
-        public const float CautionReinforcedConcreteSpanM = 7.00f;
+        public const float MaxSafeReinforcedConcreteSpanM = 9.50f;
+        public const float CautionReinforcedConcreteSpanM = 8.20f;
 
         private const float SpatialCellSizeM = 2.0f;
         private const float InvSpatialCellSize = 1.0f / SpatialCellSizeM;
@@ -273,7 +273,8 @@ namespace Stratocraft.Physics.RigidTimber
                     (nd.Kind == BlueprintPieceKind.Post && nd.IsGrounded && nd.PlannedEmbedDepthM >= MinSafePostEmbedDepthM) ||
                     (nd.Kind == BlueprintPieceKind.FloorDeck && nd.IsGrounded) ||
                     isMasonryOrNotchedBaseLog;
-                if (validGround && (nd.Kind == BlueprintPieceKind.Post || isMasonryOrNotchedBaseLog))
+                if (validGround && (nd.Kind == BlueprintPieceKind.Post || isMasonryOrNotchedBaseLog ||
+                    (school == BuildingSchoolPlanKind.ReinforcedConcrete && nd.Kind == BlueprintPieceKind.FloorDeck)))
                 {
                     summary.GroundedPosts++;
                 }
@@ -298,7 +299,7 @@ namespace Stratocraft.Physics.RigidTimber
                 adjHead[i] = -1;
                 hopDist[i] = -1;
 
-                if (nd.Kind == BlueprintPieceKind.Post && nd.IsGrounded)
+                if (nd.Kind == BlueprintPieceKind.Post && nd.IsGrounded && rKind == RigidTimberPieceKind.Post)
                 {
                     float emb = nd.PlannedEmbedDepthM;
                     float resistM = emb >= MinSafePostEmbedDepthM ? MathF.Max(6500f, 32000f * emb * emb) : 120f;
@@ -571,7 +572,8 @@ namespace Stratocraft.Physics.RigidTimber
                 else
                 {
                     // Yatay/egimli elemanlarda desteksiz aciklik ve egilme momenti kontrolu
-                    if (school == BuildingSchoolPlanKind.StoneMasonry && nd.Kind == BlueprintPieceKind.WallLog)
+                    if ((school == BuildingSchoolPlanKind.StoneMasonry || school == BuildingSchoolPlanKind.LogCabinNotched) &&
+                        nd.Kind == BlueprintPieceKind.WallLog)
                     {
                         float masonrySpan = MathF.Max(nd.LengthM, MathF.Max(nd.HalfExtents.X, nd.HalfExtents.Z) * 2f);
                         measuredSpanM = masonrySpan;
@@ -582,7 +584,15 @@ namespace Stratocraft.Physics.RigidTimber
                             ev.StabilityPct = 100;
                             ev.StressRatio01 = 0.08f;
                         }
-                        else if (masonrySpan > TimberStaticEquilibriumSolver.MaxUnreinforcedFlatMasonrySpanMeters)
+                        else if (school == BuildingSchoolPlanKind.StoneMasonry && masonrySpan > TimberStaticEquilibriumSolver.MaxUnreinforcedFlatMasonrySpanMeters)
+                        {
+                            ev.Tier = BlueprintStabilityTier.CriticalRed;
+                            ev.StabilityPct = 10;
+                            ev.StressRatio01 = 1.0f;
+                            ev.WillCollapse = true;
+                            ev.Reason = BlueprintFailureReason.UnsupportedSpanTooLong;
+                        }
+                        else if (school == BuildingSchoolPlanKind.LogCabinNotched && masonrySpan > MaxSafeRoofTieSpanM)
                         {
                             ev.Tier = BlueprintStabilityTier.CriticalRed;
                             ev.StabilityPct = 10;
@@ -592,13 +602,15 @@ namespace Stratocraft.Physics.RigidTimber
                         }
                         else
                         {
-                            int hopPenalty = Math.Min(28, hopDist[i] * 5);
+                            int hopPenalty = Math.Min(16, hopDist[i]);
                             ev.Tier = BlueprintStabilityTier.SafeGreen;
-                            ev.StabilityPct = Math.Clamp(96 - hopPenalty, 72, 98);
-                            ev.StressRatio01 = 0.16f;
+                            ev.StabilityPct = Math.Clamp(96 - hopPenalty, 78, 98);
+                            ev.StressRatio01 = 0.14f;
                         }
                     }
-                    else if (school == BuildingSchoolPlanKind.ReinforcedConcrete && nd.Kind == BlueprintPieceKind.WallLog && nd.IsGrounded)
+                    else if (school == BuildingSchoolPlanKind.ReinforcedConcrete &&
+                             (nd.Kind == BlueprintPieceKind.WallLog || nd.Kind == BlueprintPieceKind.FloorDeck) &&
+                             nd.IsGrounded)
                     {
                         measuredSpanM = MathF.Max(nd.LengthM, MathF.Max(nd.HalfExtents.X, nd.HalfExtents.Z) * 2f);
                         ev.PredictedSagMm = 0f;
@@ -665,7 +677,10 @@ namespace Stratocraft.Physics.RigidTimber
                         }
                         else
                         {
-                            int hopPenalty = Math.Min(30, hopDist[i] * 5);
+                            bool stackedBearingSchool = school == BuildingSchoolPlanKind.LogCabinNotched || school == BuildingSchoolPlanKind.StoneMasonry;
+                            int hopPenalty = stackedBearingSchool
+                                ? Math.Min(16, hopDist[i])
+                                : Math.Min(30, hopDist[i] * 5);
                             ev.Tier = BlueprintStabilityTier.SafeGreen;
                             ev.StabilityPct = Math.Clamp(96 - hopPenalty - (int)(stress * 25f), 72, 98);
                         }
@@ -774,7 +789,8 @@ namespace Stratocraft.Physics.RigidTimber
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool IsThinPanelNode(in BlueprintNodeSpec nd)
         {
-            if (nd.Kind == BlueprintPieceKind.FloorDeck) return true;
+            if (nd.Kind == BlueprintPieceKind.FloorDeck)
+                return !nd.IsGrounded || nd.HalfExtents.Y < 0.08f;
             if (nd.Kind == BlueprintPieceKind.RoofSlope)
             {
                 // Mertekler yerel Y boyunca uzundur (HalfExtents.Y > max(X,Z));
@@ -791,7 +807,12 @@ namespace Stratocraft.Physics.RigidTimber
             bool isThinPanel,
             BuildingSchoolPlanKind school) => kind switch
         {
-            BlueprintPieceKind.Post => RigidTimberPieceKind.Post,
+            BlueprintPieceKind.Post => school switch
+            {
+                BuildingSchoolPlanKind.ReinforcedConcrete => RigidTimberPieceKind.ConcreteElement,
+                BuildingSchoolPlanKind.StoneMasonry => RigidTimberPieceKind.MasonryBlock,
+                _ => RigidTimberPieceKind.Post
+            },
             BlueprintPieceKind.WallLog => school switch
             {
                 BuildingSchoolPlanKind.StoneMasonry => RigidTimberPieceKind.MasonryBlock,
@@ -802,7 +823,7 @@ namespace Stratocraft.Physics.RigidTimber
                 ? RigidTimberPieceKind.ConcreteElement
                 : RigidTimberPieceKind.Beam,
             BlueprintPieceKind.FloorDeck => school == BuildingSchoolPlanKind.ReinforcedConcrete
-                ? RigidTimberPieceKind.SteelDeck
+                ? (nd.IsGrounded && nd.HalfExtents.Y >= 0.08f ? RigidTimberPieceKind.ConcreteElement : RigidTimberPieceKind.SteelDeck)
                 : RigidTimberPieceKind.Plank,
             BlueprintPieceKind.RoofSlope => school == BuildingSchoolPlanKind.ReinforcedConcrete
                 ? (isThinPanel ? RigidTimberPieceKind.SteelDeck : RigidTimberPieceKind.ConcreteElement)
@@ -856,7 +877,9 @@ namespace Stratocraft.Physics.RigidTimber
             {
                 Vector3 axisA = Vector3.Transform(Vector3.UnitY, a.Rotation);
                 Vector3 axisB = Vector3.Transform(Vector3.UnitY, b.Rotation);
-                if (MathF.Abs(Vector3.Dot(axisA, axisB)) < 0.50f)
+                if (MathF.Abs(axisA.Y) < 0.70f &&
+                    MathF.Abs(axisB.Y) < 0.70f &&
+                    MathF.Abs(Vector3.Dot(axisA, axisB)) < 0.50f)
                 {
                     return StructuralBondLoadRole.LateralStitchOnly;
                 }

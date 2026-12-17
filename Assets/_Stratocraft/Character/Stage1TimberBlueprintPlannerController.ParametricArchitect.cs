@@ -559,6 +559,7 @@ namespace Stratocraft.Character
             LockBuiltRegionsInModularGraphZeroGc();
 
             // 1) Tek gecisli kanonik parca, makro hacim, cati (0.24m tahtalar) ve CSR DAG kenar uretimi
+            _reinforcedConcreteEmitter.IsSteelFrameVariant = ModularPlanGraph.IsSteelFrameVariant;
             GetActiveSchoolEmitter().EmitModular(
                 ModularPlanGraph,
                 _modularRoofSolver,
@@ -600,7 +601,8 @@ namespace Stratocraft.Character
                 placed.BuildStage = el.Stage;
                 placed.ElementKind = el.Kind;
                 placed.StoryIndex = el.StoryIndex;
-                placed.IsPerimeterKeyAnchor = el.Kind == PlanElementKind.Post || el.Kind == PlanElementKind.RidgeOrTieBeam;
+                placed.IsPerimeterKeyAnchor = el.Kind is PlanElementKind.Post or PlanElementKind.RidgeOrTieBeam
+                    or PlanElementKind.ConcreteColumn or PlanElementKind.SteelHColumn or PlanElementKind.MasonryPier;
                 placed.DagNodeId = -1;
 
                 if (el.WallBayId > maxBay) maxBay = el.WallBayId;
@@ -668,7 +670,11 @@ namespace Stratocraft.Character
             int fpsPosts = 0;
             for (int i = 0; i < _emittedElements.Count; i++)
             {
-                if (_emittedElements[i].Kind == PlanElementKind.Post) fpsPosts++;
+                if (_emittedElements[i].Kind is PlanElementKind.Post or PlanElementKind.ConcreteColumn
+                    or PlanElementKind.SteelHColumn or PlanElementKind.MasonryPier)
+                {
+                    fpsPosts++;
+                }
             }
 
             int macroPosts = 0, macroWalls = 0, macroRoofs = 0;
@@ -676,11 +682,20 @@ namespace Stratocraft.Character
             {
                 switch (_macroVolumes[i].Kind)
                 {
-                    case PlanElementKind.Post: macroPosts++; break;
-                    case PlanElementKind.WallLog: macroWalls++; break;
+                    case PlanElementKind.Post:
+                    case PlanElementKind.ConcreteColumn:
+                    case PlanElementKind.SteelHColumn:
+                    case PlanElementKind.MasonryPier:
+                        macroPosts++;
+                        break;
+                    case PlanElementKind.WallLog:
+                    case PlanElementKind.MasonryWallBlock:
+                        macroWalls++;
+                        break;
                     case PlanElementKind.Rafter:
                     case PlanElementKind.RoofSheathing:
                     case PlanElementKind.RidgeOrTieBeam:
+                    case PlanElementKind.ConcreteSlabDeck:
                         macroRoofs++;
                         break;
                 }
@@ -753,11 +768,24 @@ namespace Stratocraft.Character
         private static BlueprintPieceKind MapPlanElementKind(PlanElementKind kind) => kind switch
         {
             PlanElementKind.Post => BlueprintPieceKind.Post,
+            PlanElementKind.MasonryPier => BlueprintPieceKind.Post,
+            PlanElementKind.ConcreteColumn => BlueprintPieceKind.Post,
+            PlanElementKind.SteelHColumn => BlueprintPieceKind.Post,
             PlanElementKind.WallLog => BlueprintPieceKind.WallLog,
+            PlanElementKind.MasonryWallBlock => BlueprintPieceKind.WallLog,
+            PlanElementKind.FormworkPanel => BlueprintPieceKind.WallLog,
+            PlanElementKind.RebarCage => BlueprintPieceKind.WallLog,
+            PlanElementKind.ShoringProp => BlueprintPieceKind.Post,
             PlanElementKind.FloorBeam => BlueprintPieceKind.FloorBeam,
+            PlanElementKind.ArchCenteringFrame => BlueprintPieceKind.FloorBeam,
+            PlanElementKind.SteelXBrace => BlueprintPieceKind.FloorBeam,
             PlanElementKind.RidgeOrTieBeam => BlueprintPieceKind.RidgeOrTieBeam,
+            PlanElementKind.ArchVoussoirStone => BlueprintPieceKind.RidgeOrTieBeam,
+            PlanElementKind.ArchKeystone => BlueprintPieceKind.RidgeOrTieBeam,
             PlanElementKind.FloorPlank => BlueprintPieceKind.FloorDeck,
             PlanElementKind.VerticalLadderHatch => BlueprintPieceKind.FloorDeck,
+            PlanElementKind.ConcreteFoundationSlab => BlueprintPieceKind.FloorDeck,
+            PlanElementKind.ConcreteSlabDeck => BlueprintPieceKind.FloorDeck,
             PlanElementKind.Rafter => BlueprintPieceKind.RoofSlope,
             PlanElementKind.RoofSheathing => BlueprintPieceKind.RoofSlope,
             _ => BlueprintPieceKind.WallLog
@@ -2272,9 +2300,13 @@ namespace Stratocraft.Character
                     if (implemented)
                     {
                         bool changed = ModularPlanGraph.TrySetBuildingSchool(sk);
-                        if (changed && hasPlan)
+                        if (changed)
                         {
-                            ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                            _selectedRoofStyle = ModularPlanGraph.RoofStyle;
+                            if (hasPlan)
+                            {
+                                ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
+                            }
                         }
                         if (_cachedMiningCtrlForUi != null)
                         {
@@ -2313,7 +2345,9 @@ namespace Stratocraft.Character
                 if (StratocraftDualInput.DualGuiButton(variantRect, isSteel ? ContentSteelVariantBtn : ContentConcreteVariantBtn, _btnNormalStyle!))
                 {
                     ConsumedClickThisFrame = true;
-                    _reinforcedConcreteEmitter.IsSteelFrameVariant = !isSteel;
+                    bool nextSteel = !isSteel;
+                    _reinforcedConcreteEmitter.IsSteelFrameVariant = nextSteel;
+                    ModularPlanGraph.TrySetSteelFrameVariant(nextSteel);
                     if (hasPlan)
                     {
                         ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
@@ -2666,36 +2700,53 @@ namespace Stratocraft.Character
                     }
                     else
                     {
-                        _uiSb.Append(GetDagLayerTurkishLabel(node.Layer))
-                            .Append(" (").Append(targetLenM.ToString("F2")).Append("m)");
+                        string elemName = node.ElementKind switch
+                        {
+                            PlanElementKind.MasonryWallBlock => ModularPlanGraph.School == BuildingSchoolPlanKind.ReinforcedConcrete
+                                ? "Tuğla Bölme / Dolgu Duvarı"
+                                : "Yığma Taş / Tuğla Duvar Sırası",
+                            PlanElementKind.MasonryPier => "İç Yığma Taş Payanda",
+                            PlanElementKind.ArchCenteringFrame => "Ahşap Kemer Kalıbı",
+                            PlanElementKind.ArchVoussoirStone => "Kemer Kama Taşı",
+                            PlanElementKind.ArchKeystone => "Kemer Kilit Taşı",
+                            PlanElementKind.ConcreteFoundationSlab => "Radye Temel Betonu",
+                            PlanElementKind.FormworkPanel => "Beton Kalıp Panosu",
+                            PlanElementKind.RebarCage => "Çelik Donatı Kafesi",
+                            PlanElementKind.ConcreteColumn => "Betonarme Kolon",
+                            PlanElementKind.ConcreteSlabDeck => ModularPlanGraph.School == BuildingSchoolPlanKind.ReinforcedConcrete && _reinforcedConcreteEmitter.IsSteelFrameVariant
+                                ? "Trapez Oluklu Çelik Tabliye"
+                                : "Betonarme Döşeme / Teras Plağı",
+                            PlanElementKind.ShoringProp => "Teleskopik Döşeme Dikmesi",
+                            PlanElementKind.SteelHColumn => "Çelik H-Profil Kolon",
+                            PlanElementKind.SteelXBrace => "Çapraz Çelik Rüzgar Gergisi",
+                            _ => GetDagLayerTurkishLabel(node.Layer)
+                        };
+                        string toolName = node.PrimaryTool switch
+                        {
+                            DagRequiredTool.Shovel => "Kürek",
+                            DagRequiredTool.AxeCarpentry => "Balta/Keser",
+                            DagRequiredTool.TimberPlank => "Kalas",
+                            DagRequiredTool.MasonryBlockAndMortar => "Taş/Tuğla + Harç",
+                            DagRequiredTool.ArchCenteringKit => "Kemer Kalıbı",
+                            DagRequiredTool.FormworkAndProps => "Kalıp & Dikme",
+                            DagRequiredTool.RebarBundle => "Demir Donatı",
+                            DagRequiredTool.ConcretePourBucket => "Taze Beton Kovası",
+                            DagRequiredTool.SteelBeamAndWrench => "Çelik Profil + Anahtar",
+                            DagRequiredTool.TrowelOrPlaster => "Mala & Sıva",
+                            _ => (node.Layer == DagLayer.L2a_WallLog && node.NeedsPostGrooveOrMortise) ? "Kertikli Kütük" : "Kütük"
+                        };
+
+                        _uiSb.Append(elemName).Append(" (").Append(targetLenM.ToString("F2")).Append("m)");
                         if (node.Layer == DagLayer.L3_FloorDeckOrStair || node.Layer == DagLayer.L4b_RoofPlank)
                         {
-                            _uiSb.Append(" × ").Append(CanonicalCarpentrySpec.PlankWidthM.ToString("F2")).Append("m [Kalas]");
+                            if (node.ElementKind != PlanElementKind.ConcreteSlabDeck)
+                                _uiSb.Append(" × ").Append(CanonicalCarpentrySpec.PlankWidthM.ToString("F2")).Append("m");
                         }
                         else if (node.Layer == DagLayer.L4c_RidgeCap)
                         {
-                            _uiSb.Append(" × ").Append(CanonicalCarpentrySpec.RidgeCapWidthM.ToString("F2")).Append("m [Kalas]");
+                            _uiSb.Append(" × ").Append(CanonicalCarpentrySpec.RidgeCapWidthM.ToString("F2")).Append("m");
                         }
-                        else if (ModularPlanGraph.School == BuildingSchoolPlanKind.StoneMasonry && node.Layer == DagLayer.L2a_WallLog)
-                        {
-                            _uiSb.Append(node.ElementKind == PlanElementKind.FloorBeam
-                                ? " [Kemer Kalıbı / Lento]"
-                                : " [Taş/Tuğla + Harç]");
-                        }
-                        else if (ModularPlanGraph.School == BuildingSchoolPlanKind.ReinforcedConcrete && node.Layer == DagLayer.L2a_WallLog)
-                        {
-                            _uiSb.Append(_reinforcedConcreteEmitter.IsSteelFrameVariant
-                                ? " [Çelik Kuşak / Perde]"
-                                : " [Kalıp / Betonarme Perde]");
-                        }
-                        else if (node.Layer == DagLayer.L2a_WallLog && node.NeedsPostGrooveOrMortise)
-                        {
-                            _uiSb.Append(" [Kertikli Kütük]");
-                        }
-                        else
-                        {
-                            _uiSb.Append(" [Kütük]");
-                        }
+                        _uiSb.Append(" [").Append(toolName).Append(']');
                     }
                 }
                 _crosshairTargetContent.text = _uiSb.ToString();

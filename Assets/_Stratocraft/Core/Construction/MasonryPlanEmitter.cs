@@ -20,7 +20,7 @@ namespace Stratocraft.Core.Construction
         public const float BlockLengthM = 0.80f;
         public const float HalfBlockLengthM = 0.40f;
         public const float CourseHeightM = 0.33f;
-        public const float WallThicknessM = 0.36f;
+        public const float WallThicknessM = 0.40f;
         public const float QuoinHalfWidthM = 0.20f;
         public const float ArchMinSpanM = 1.60f;
         public const float WideArchThresholdM = 2.20f;
@@ -271,10 +271,17 @@ namespace Stratocraft.Core.Construction
 
             float cellM = ModularBuildingPlanGraph.HalfModuleM;
 
-            // 1) >= 0.60m derin temel hendegi (L0_FoundationPit) + zemin/kose Quoin kilit bloklari (IsGrounded = true)
+            // 1) Yigma kagirde duvar kose diregi (Post) YOKTUR; yalnizca genis salon/veranda payandalari (MasonryPier) temel + ayak alir
             for (int i = 0; i < postCount; i++)
             {
                 ModularPostSpec post = graph.Posts[i];
+                if ((post.Roles & (PostRoleFlags.InteriorGridSupport | PostRoleFlags.PorchColumn)) == 0)
+                {
+                    _postPitDagIds[i] = -1;
+                    _postDagIds[i] = -1;
+                    continue;
+                }
+
                 float embedDepth = post.IsGrounded
                     ? MathF.Max(FoundationTrenchDepthM, post.PlannedEmbedDepthM)
                     : 0f;
@@ -285,7 +292,7 @@ namespace Stratocraft.Core.Construction
                     pitDagId = AppendVirtualDagNode(
                         outDagEmits,
                         DagLayer.L0_FoundationPit,
-                        PlanElementKind.Post,
+                        PlanElementKind.MasonryPier,
                         DagRequiredTool.Shovel,
                         storyIndex: post.MinStory,
                         wallBayId: 0,
@@ -300,38 +307,38 @@ namespace Stratocraft.Core.Construction
                 float baseY = post.IsGrounded ? (post.GroundY - embedDepth) : post.BaseY;
                 float len = MathF.Max(0.50f, topY - baseY);
                 float midY = baseY + len * 0.5f;
-                Vector3 quoinPos = new Vector3(post.WorldXZ.X, midY, post.WorldXZ.Y);
-                Vector3 quoinHe = new Vector3(QuoinHalfWidthM, len * 0.5f, QuoinHalfWidthM);
+                Vector3 pierPos = new Vector3(post.WorldXZ.X, midY, post.WorldXZ.Y);
+                Vector3 pierHe = new Vector3(QuoinHalfWidthM, len * 0.5f, QuoinHalfWidthM);
 
-                int quoinDagId = AppendPhysicalElementAndDag(
+                int pierDagId = AppendPhysicalElementAndDag(
                     outElements,
                     outDagEmits,
                     new PlanElementEmit
                     {
-                        Kind = PlanElementKind.Post,
+                        Kind = PlanElementKind.MasonryPier,
                         Stage = PlanBuildStage.Stage1_Posts,
                         StoryIndex = post.MinStory,
                         WallBayId = 0,
-                        Position = quoinPos,
+                        Position = pierPos,
                         Rotation = qYaw,
                         LengthM = len,
                         DiameterM = QuoinHalfWidthM * 2f,
-                        HalfExtents = quoinHe,
+                        HalfExtents = pierHe,
                         IsGrounded = post.IsGrounded,
                         IsBuiltLocked = post.IsBuiltLocked
                     },
                     DagLayer.L1_Post,
-                    DagRequiredTool.TimberLog,
+                    DagRequiredTool.MasonryBlockAndMortar,
                     courseIndex: 0,
                     plannedEmbedDepthM: embedDepth,
                     needsPostGrooveOrMortise: false);
 
                 outMacroVolumes.Add(new PlannerMacroVolume
                 {
-                    Position = quoinPos,
+                    Position = pierPos,
                     Rotation = qYaw,
-                    HalfExtents = quoinHe,
-                    Kind = PlanElementKind.Post,
+                    HalfExtents = pierHe,
+                    Kind = PlanElementKind.MasonryPier,
                     Stage = PlanBuildStage.Stage1_Posts,
                     StoryIndex = post.MinStory,
                     IsCylinder = false
@@ -339,17 +346,17 @@ namespace Stratocraft.Core.Construction
 
                 if (pitDagId >= 0)
                 {
-                    AddDagEdge(outDagEdges, pitDagId, quoinDagId);
+                    AddDagEdge(outDagEdges, pitDagId, pierDagId);
                 }
 
                 _postPitDagIds[i] = pitDagId;
-                _postDagIds[i] = quoinDagId;
+                _postDagIds[i] = pierDagId;
 
                 int vx = (int)MathF.Round(post.LocalXZ.X / cellM - graph.GridOriginX);
                 int vz = (int)MathF.Round(post.LocalXZ.Y / cellM - graph.GridOriginZ);
                 if ((uint)vx < VertexDim && (uint)vz < VertexDim)
                 {
-                    _vertPostDag[vz * VertexDim + vx] = quoinDagId;
+                    _vertPostDag[vz * VertexDim + vx] = pierDagId;
                 }
             }
 
@@ -409,7 +416,7 @@ namespace Stratocraft.Core.Construction
                         baySupportDagId = AppendVirtualDagNode(
                             outDagEmits,
                             DagLayer.L0_FoundationPit,
-                            PlanElementKind.WallLog,
+                            PlanElementKind.MasonryWallBlock,
                             DagRequiredTool.Shovel,
                             storyIndex: 0,
                             wallBayId: bay.BayId,
@@ -607,10 +614,11 @@ namespace Stratocraft.Core.Construction
                 in bay, bayBaseY, bayWallH, dirW3, wallNormal,
                 opening, hasSplitOpening, openT0, openT1, outMacroVolumes);
 
-            // Koselerdeki Quoin dikmeleri arasindaki net duvar araligi
-            float endInsetT = spanM > 0.85f ? (QuoinHalfWidthM / spanM) : 0.04f;
-            float wallTMin = endInsetT;
-            float wallTMax = 1f - endInsetT;
+            // Duvar uclari kose direksiz koselerde tam birlesir; sadece ic payanda varsa payanda eni kadar iceriden baslar
+            float insetA = (postDagA >= 0 && spanM > 0.85f) ? (QuoinHalfWidthM / spanM) : 0f;
+            float insetB = (postDagB >= 0 && spanM > 0.85f) ? (QuoinHalfWidthM / spanM) : 0f;
+            float wallTMin = insetA;
+            float wallTMax = 1f - insetB;
             if (hasSplitOpening)
             {
                 openT0 = MathF.Max(wallTMin + 0.04f, openT0);
@@ -841,7 +849,7 @@ namespace Stratocraft.Core.Construction
                     outDagEmits,
                     new PlanElementEmit
                     {
-                        Kind = PlanElementKind.WallLog,
+                        Kind = PlanElementKind.MasonryWallBlock,
                         Stage = PlanBuildStage.Stage2_Walls,
                         StoryIndex = bay.StoryIndex,
                         WallBayId = bay.BayId,
@@ -854,7 +862,7 @@ namespace Stratocraft.Core.Construction
                         IsBuiltLocked = bay.IsBuiltLocked
                     },
                     DagLayer.L2a_WallLog,
-                    DagRequiredTool.TimberLog,
+                    DagRequiredTool.MasonryBlockAndMortar,
                     courseIndex: courseIdx,
                     plannedEmbedDepthM: isGroundCourse ? FoundationTrenchDepthM : 0f,
                     needsPostGrooveOrMortise: false,
@@ -936,7 +944,7 @@ namespace Stratocraft.Core.Construction
         {
             Vector2 openMidW = Vector2.Lerp(bay.WorldA, bay.WorldB, 0.5f * (openT0 + openT1));
 
-            // 1) Gecici WoodenArchCentering ahsap kemer kalibi (PlanElementKind.FloorBeam, IsGrounded = false)
+            // 1) Gecici WoodenArchCentering ahsap kemer kalibi (ArchCenteringFrame, IsGrounded = false)
             Vector3 centeringPos = new Vector3(openMidW.X, springingY - 0.06f, openMidW.Y);
             Vector3 centeringHe = new Vector3(CenteringFrameDiameterM * 0.5f, openSpanM * 0.5f, 0.10f);
 
@@ -945,7 +953,7 @@ namespace Stratocraft.Core.Construction
                 outDagEmits,
                 new PlanElementEmit
                 {
-                    Kind = PlanElementKind.FloorBeam,
+                    Kind = PlanElementKind.ArchCenteringFrame,
                     Stage = PlanBuildStage.Stage2_Walls,
                     StoryIndex = bay.StoryIndex,
                     WallBayId = bay.BayId,
@@ -958,7 +966,7 @@ namespace Stratocraft.Core.Construction
                     IsBuiltLocked = bay.IsBuiltLocked
                 },
                 DagLayer.L2a_WallLog,
-                DagRequiredTool.TimberLog,
+                DagRequiredTool.ArchCenteringKit,
                 courseIndex: 0,
                 plannedEmbedDepthM: 0f,
                 needsPostGrooveOrMortise: false);
@@ -968,7 +976,7 @@ namespace Stratocraft.Core.Construction
                 Position = centeringPos,
                 Rotation = blockRot,
                 HalfExtents = centeringHe,
-                Kind = PlanElementKind.FloorBeam,
+                Kind = PlanElementKind.ArchCenteringFrame,
                 Stage = PlanBuildStage.Stage2_Walls,
                 StoryIndex = bay.StoryIndex,
                 IsCylinder = false
@@ -1057,12 +1065,13 @@ namespace Stratocraft.Core.Construction
             float stoneHeightHalf = isKeystone ? (CourseHeightM * 0.62f) : (CourseHeightM * 0.50f);
             Vector3 he = new Vector3(stoneThickHalf, segArcLen * 0.5f, stoneHeightHalf);
 
+            PlanElementKind stoneKind = isKeystone ? PlanElementKind.ArchKeystone : PlanElementKind.ArchVoussoirStone;
             int dagId = AppendPhysicalElementAndDag(
                 outElements,
                 outDagEmits,
                 new PlanElementEmit
                 {
-                    Kind = PlanElementKind.WallLog,
+                    Kind = stoneKind,
                     Stage = PlanBuildStage.Stage2_Walls,
                     StoryIndex = bay.StoryIndex,
                     WallBayId = bay.BayId,
@@ -1075,7 +1084,7 @@ namespace Stratocraft.Core.Construction
                     IsBuiltLocked = bay.IsBuiltLocked
                 },
                 DagLayer.L2a_WallLog,
-                DagRequiredTool.TimberLog,
+                DagRequiredTool.MasonryBlockAndMortar,
                 courseIndex: isKeystone ? 99 : (80 + stoneIdx),
                 plannedEmbedDepthM: 0f,
                 needsPostGrooveOrMortise: false,
@@ -1086,7 +1095,7 @@ namespace Stratocraft.Core.Construction
                 Position = stonePos,
                 Rotation = stoneRot,
                 HalfExtents = he,
-                Kind = PlanElementKind.WallLog,
+                Kind = stoneKind,
                 Stage = PlanBuildStage.Stage2_Walls,
                 StoryIndex = bay.StoryIndex,
                 IsCylinder = false
@@ -1124,7 +1133,7 @@ namespace Stratocraft.Core.Construction
                 outDagEmits,
                 new PlanElementEmit
                 {
-                    Kind = PlanElementKind.FloorBeam,
+                    Kind = PlanElementKind.MasonryWallBlock,
                     Stage = PlanBuildStage.Stage2_Walls,
                     StoryIndex = bay.StoryIndex,
                     WallBayId = bay.BayId,
@@ -1137,7 +1146,7 @@ namespace Stratocraft.Core.Construction
                     IsBuiltLocked = bay.IsBuiltLocked
                 },
                 DagLayer.L2a_WallLog,
-                DagRequiredTool.TimberLog,
+                DagRequiredTool.MasonryBlockAndMortar,
                 courseIndex: 50,
                 plannedEmbedDepthM: 0f,
                 needsPostGrooveOrMortise: false);
@@ -1147,7 +1156,7 @@ namespace Stratocraft.Core.Construction
                 Position = pos,
                 Rotation = blockRot,
                 HalfExtents = he,
-                Kind = PlanElementKind.FloorBeam,
+                Kind = PlanElementKind.MasonryWallBlock,
                 Stage = PlanBuildStage.Stage2_Walls,
                 StoryIndex = bay.StoryIndex,
                 IsCylinder = false
@@ -1221,7 +1230,7 @@ namespace Stratocraft.Core.Construction
                 Position = new Vector3(midW.X, 0.5f * (y0 + y1), midW.Y),
                 Rotation = panelRot,
                 HalfExtents = new Vector3(halfThick, h * 0.5f, segLen * 0.5f),
-                Kind = PlanElementKind.WallLog,
+                Kind = PlanElementKind.MasonryWallBlock,
                 Stage = PlanBuildStage.Stage2_Walls,
                 StoryIndex = bay.StoryIndex,
                 IsCylinder = false
@@ -2101,7 +2110,7 @@ namespace Stratocraft.Core.Construction
                         outElements, outDagEmits,
                         new PlanElementEmit
                         {
-                            Kind = PlanElementKind.WallLog,
+                            Kind = PlanElementKind.MasonryWallBlock,
                             Stage = PlanBuildStage.Stage4_RaftersAndRoof,
                             StoryIndex = topStory,
                             WallBayId = glog.WallBayId,
@@ -2113,14 +2122,14 @@ namespace Stratocraft.Core.Construction
                             IsGrounded = false,
                             IsBuiltLocked = false
                         },
-                        DagLayer.L2a_WallLog, DagRequiredTool.TimberLog, glog.CourseIndex, 0f, false);
+                        DagLayer.L2a_WallLog, DagRequiredTool.MasonryBlockAndMortar, glog.CourseIndex, 0f, false);
 
                     outMacroVolumes.Add(new PlannerMacroVolume
                     {
                         Position = worldPos,
                         Rotation = worldRot,
                         HalfExtents = he,
-                        Kind = PlanElementKind.WallLog,
+                        Kind = PlanElementKind.MasonryWallBlock,
                         Stage = PlanBuildStage.Stage4_RaftersAndRoof,
                         StoryIndex = topStory,
                         IsCylinder = false

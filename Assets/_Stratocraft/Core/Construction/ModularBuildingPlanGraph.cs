@@ -229,6 +229,7 @@ namespace Stratocraft.Core.Construction
         public float BaseGroundY { get; private set; }
         public int StoryCount { get; private set; } = 1;
         public BuildingSchoolPlanKind School { get; private set; } = BuildingSchoolPlanKind.LogPostAndFill;
+        public bool IsSteelFrameVariant { get; private set; }
         public RoofStylePreset RoofStyle { get; set; } = RoofStylePreset.Gable;
         public float StoryHeightM { get; set; } = CanonicalCarpentrySpec.DefaultStoryHeightM;
         public float RoofPitchDeg { get; set; } = CanonicalCarpentrySpec.DefaultRoofPitchDeg;
@@ -313,6 +314,7 @@ namespace Stratocraft.Core.Construction
             public float PrimaryYawRad;
             public int StoryCount;
             public BuildingSchoolPlanKind School;
+            public bool IsSteelFrameVariant;
             public RoofStylePreset RoofStyle;
             public short GridOriginX;
             public short GridOriginZ;
@@ -640,12 +642,64 @@ namespace Stratocraft.Core.Construction
         {
             if (School == school) return false;
             School = school;
+            if (school == BuildingSchoolPlanKind.ReinforcedConcrete)
+            {
+                RoofStyle = RoofStylePreset.FlatTerrace;
+            }
+            else if (RoofStyle == RoofStylePreset.FlatTerrace)
+            {
+                RoofStyle = RoofStylePreset.Gable;
+            }
             if (OccupiedCells.Count > 0 || WallBays.Count > 0)
             {
+                RebuildTopologyAndPostsFromCache();
                 PushUndoSnapshot();
             }
             return true;
         }
+
+        public bool TrySetSteelFrameVariant(bool enabled)
+        {
+            if (IsSteelFrameVariant == enabled) return false;
+            IsSteelFrameVariant = enabled;
+            if (OccupiedCells.Count > 0 || WallBays.Count > 0)
+            {
+                RebuildTopologyAndPostsFromCache();
+                PushUndoSnapshot();
+            }
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int GetMaxBayCellsForSchool() => School switch
+        {
+            BuildingSchoolPlanKind.ReinforcedConcrete => IsSteelFrameVariant ? 5 : 4,
+            _ => 2
+        };
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool SchoolUsesPerimeterWallPosts() =>
+            School == BuildingSchoolPlanKind.LogPostAndFill ||
+            School == BuildingSchoolPlanKind.ReinforcedConcrete;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int GetInteriorGridStepForSchool() => School switch
+        {
+            BuildingSchoolPlanKind.ReinforcedConcrete => IsSteelFrameVariant ? 5 : 4,
+            BuildingSchoolPlanKind.StoneMasonry => 3,
+            _ => 2
+        };
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private float GetInteriorColumnTriggerSpanForSchool() => School switch
+        {
+            BuildingSchoolPlanKind.ReinforcedConcrete => IsSteelFrameVariant
+                ? (StoryCount >= 2 ? 8.00f : 9.60f)
+                : (StoryCount >= 2 ? 6.40f : 7.20f),
+            BuildingSchoolPlanKind.StoneMasonry => StoryCount >= 2 ? 5.00f : SingleStoryTrussClearSpanM,
+            BuildingSchoolPlanKind.LogCabinNotched => StoryCount >= 2 ? 4.80f : SingleStoryTrussClearSpanM,
+            _ => StoryCount >= 2 ? InteriorColumnTriggerSpanM : SingleStoryTrussClearSpanM
+        };
 
         public void Clear()
         {
@@ -663,6 +717,7 @@ namespace Stratocraft.Core.Construction
             _gridOriginZ = -(GridDim / 2);
             _nextRoomId = 1;
             StoryCount = 1;
+            IsSteelFrameVariant = false;
             RoofStyle = RoofStylePreset.Gable;
             Posts.Clear();
             WallBays.Clear();
@@ -2128,12 +2183,13 @@ namespace Stratocraft.Core.Construction
                         runEnd++;
                     }
 
-                    // Run uzunlugunu <= 2 hucre (3.20m) yapisal bolmelere ayir
+                    // Run uzunlugunu ekol aks acikligina gore yapisal bolmelere ayir (Ahsap/Kagir 3.2m, Beton 6.4m, Celik 8.0m)
+                    int maxBayCells = GetMaxBayCellsForSchool();
                     int segStart = gx;
                     while (segStart < runEnd)
                     {
                         int remain = runEnd - segStart;
-                        int step = remain >= 2 ? 2 : remain;
+                        int step = remain >= maxBayCells ? maxBayCells : remain;
                         int segEnd = segStart + step;
 
                         EmitOrthogonalWallBay(
@@ -2193,11 +2249,12 @@ namespace Stratocraft.Core.Construction
                         runEnd++;
                     }
 
+                    int maxBayCells = GetMaxBayCellsForSchool();
                     int segStart = gz;
                     while (segStart < runEnd)
                     {
                         int remain = runEnd - segStart;
-                        int step = remain >= 2 ? 2 : remain;
+                        int step = remain >= maxBayCells ? maxBayCells : remain;
                         int segEnd = segStart + step;
 
                         EmitOrthogonalWallBay(
@@ -2234,8 +2291,13 @@ namespace Stratocraft.Core.Construction
                     if (opening == WallOpeningKind.DoubleWindow) opening = WallOpeningKind.SingleWindow;
                     if (opening == WallOpeningKind.Door && story > 0 && !hasBalcony) opening = WallOpeningKind.Solid;
 
-                    int postA = MergePostAtLocalXZ(localA, story, PostRoleFlags.ExteriorCorner, locked, isRealTerrain, in terrainSampler);
-                    int postB = MergePostAtLocalXZ(localB, story, PostRoleFlags.ExteriorCorner, locked, isRealTerrain, in terrainSampler);
+                    int postA = -1;
+                    int postB = -1;
+                    if (SchoolUsesPerimeterWallPosts())
+                    {
+                        postA = MergePostAtLocalXZ(localA, story, PostRoleFlags.ExteriorCorner, locked, isRealTerrain, in terrainSampler);
+                        postB = MergePostAtLocalXZ(localB, story, PostRoleFlags.ExteriorCorner, locked, isRealTerrain, in terrainSampler);
+                    }
 
                     int bayId = nextBayId++;
                     WallBays.Add(new ModularWallBay
@@ -2363,10 +2425,15 @@ namespace Stratocraft.Core.Construction
                 opening = WallOpeningKind.Solid;
             }
 
-            PostRoleFlags roleA = DetermineVertexPostRole(ax, az, kind, isStartSubdiv);
-            PostRoleFlags roleB = DetermineVertexPostRole(bx, bz, kind, isEndSubdiv);
-            int postA = MergePostAtLocalXZ(localA, story, roleA, locked, isRealTerrain, in terrainSampler);
-            int postB = MergePostAtLocalXZ(localB, story, roleB, locked, isRealTerrain, in terrainSampler);
+            int postA = -1;
+            int postB = -1;
+            if (SchoolUsesPerimeterWallPosts())
+            {
+                PostRoleFlags roleA = DetermineVertexPostRole(ax, az, kind, isStartSubdiv);
+                PostRoleFlags roleB = DetermineVertexPostRole(bx, bz, kind, isEndSubdiv);
+                postA = MergePostAtLocalXZ(localA, story, roleA, locked, isRealTerrain, in terrainSampler);
+                postB = MergePostAtLocalXZ(localB, story, roleB, locked, isRealTerrain, in terrainSampler);
+            }
 
             int bayId = nextBayId++;
             WallBays.Add(new ModularWallBay
@@ -2577,12 +2644,14 @@ namespace Stratocraft.Core.Construction
                 }
                 if (minGx >= GridDim) continue;
 
+                int gridStep = GetInteriorGridStepForSchool();
+                float triggerSpanM = GetInteriorColumnTriggerSpanForSchool();
                 for (int vz = 1; vz < GridDim; vz++)
                 {
                     for (int vx = 1; vx < GridDim; vx++)
                     {
-                        // 3.20m (2 yarim-modul) kafes noktasinda olmali
-                        if (((vx - minGx) & 1) != 0 || ((vz - minGz) & 1) != 0) continue;
+                        // Ekol kafes adimi (Ahsap 3.2m, Kagir 4.8m, Betonarme 6.4m, Celik 8.0m)
+                        if (((vx - minGx) % gridStep) != 0 || ((vz - minGz) % gridStep) != 0) continue;
 
                         // Etrafindaki 4 hucre de dolu olmali (tamamen oda ici)
                         if (!IsCellOccupiedLocalIndex(s, vx - 1, vz - 1) ||
@@ -2600,7 +2669,6 @@ namespace Stratocraft.Core.Construction
                         // cati makasi (King-Post Truss + TieBeam) 6.60m'ye kadar orta direksiz temiz aciklik gecer!
                         float openSpanX = MeasureOpenInteriorSpanX(s, vx, vz);
                         float openSpanZ = MeasureOpenInteriorSpanZ(s, vx, vz);
-                        float triggerSpanM = StoryCount >= 2 ? InteriorColumnTriggerSpanM : SingleStoryTrussClearSpanM;
                         if (openSpanX > triggerSpanM && openSpanZ > triggerSpanM)
                         {
                             Vector2 localXZ = GridVertexToLocalXZ(vx, vz);
@@ -2669,6 +2737,9 @@ namespace Stratocraft.Core.Construction
         private void EmitOpeningJambPosts<TTerrain>(bool isRealTerrain, in TTerrain terrainSampler)
             where TTerrain : struct, ITerrainProbeSource
         {
+            if (School != BuildingSchoolPlanKind.LogPostAndFill)
+                return;
+
             const float jambHalfSpanSingleM = 0.62f;
             const float jambHalfSpanDoorM = 0.74f;
             const float jambHalfSpanDoubleM = 1.00f;
@@ -4331,6 +4402,7 @@ namespace Stratocraft.Core.Construction
             dst.PrimaryYawRad = PrimaryYawRad;
             dst.StoryCount = StoryCount;
             dst.School = School;
+            dst.IsSteelFrameVariant = IsSteelFrameVariant;
             dst.RoofStyle = RoofStyle;
             dst.GridOriginX = _gridOriginX;
             dst.GridOriginZ = _gridOriginZ;
@@ -4353,6 +4425,7 @@ namespace Stratocraft.Core.Construction
             PrimaryYawRad = src.PrimaryYawRad;
             StoryCount = src.StoryCount;
             School = src.School;
+            IsSteelFrameVariant = src.IsSteelFrameVariant;
             RoofStyle = src.RoofStyle;
             _gridOriginX = src.GridOriginX;
             _gridOriginZ = src.GridOriginZ;

@@ -20,7 +20,9 @@ namespace Stratocraft.Core.Construction
     public sealed class ReinforcedConcretePlanEmitter : IBuildingSchoolPlanEmitter
     {
         public const float FoundationPitDepthM = 0.70f;
-        public const float ColumnHalfWidthM = 0.18f;
+        public const float FoundationSlabThicknessM = 0.24f;
+        public const float ParapetHeightM = 0.90f;
+        public const float ColumnHalfWidthM = 0.20f;
         public const float SteelColumnHalfWidthM = 0.15f;
         public const float WallThicknessM = 0.28f;
         public const float CourseHeightM = 0.45f;
@@ -30,7 +32,7 @@ namespace Stratocraft.Core.Construction
         public const float MaxConcreteSpanSegM = 6.40f;
         public const float ConcreteBeamDiameterM = 0.28f;
         public const float SteelBeamDiameterM = 0.24f;
-        public const float ConcreteSlabThicknessM = 0.12f;
+        public const float ConcreteSlabThicknessM = 0.18f;
         public const float SteelDeckThicknessM = 0.07f;
         public const float DefaultTieBeamDiameterM = CanonicalCarpentrySpec.TieBeamDiameterM;
         public const float DefaultRafterDiameterM = CanonicalCarpentrySpec.RafterDiameterM;
@@ -75,6 +77,7 @@ namespace Stratocraft.Core.Construction
         private readonly byte[] _vertBeamBlockedByStair = new byte[VertEdgesPerStory];
         private readonly int[] _vertPostDag = new int[VerticesPerStory];
         private readonly int[] _shoringGridDag = new int[VerticesPerStory];
+        private readonly int[] _foundationCellDag = new int[CellsPerStory];
 
         private readonly float[] _prevWallSegT0 = new float[24];
         private readonly float[] _prevWallSegT1 = new float[24];
@@ -288,6 +291,7 @@ namespace Stratocraft.Core.Construction
             Array.Fill(_postDagIds, -1, 0, postCount);
             Array.Fill(_postPitDagIds, -1, 0, postCount);
             Array.Fill(_vertPostDag, -1, 0, VerticesPerStory);
+            Array.Fill(_foundationCellDag, -1, 0, CellsPerStory);
 
             int maxBayId = graph.WallBays.Count;
             for (int i = 0; i < graph.WallBays.Count; i++)
@@ -303,7 +307,77 @@ namespace Stratocraft.Core.Construction
 
             float cellM = ModularBuildingPlanGraph.HalfModuleM;
 
-            // 1) L0_FoundationPit (>= 0.70m grobeton + L-filiz / celik ankraj civata pabucu) & Stage1_Posts (kolon + betonarme yan kalip)
+            // 1A) Betonarme (!steel): Kazilmis Radye Temel betonu (ConcreteFoundationSlab, IsGrounded = true)
+            if (!steel && hasOccupiedRoom)
+            {
+                float slabHalfH = FoundationSlabThicknessM * 0.5f;
+                float slabCenterY = graph.BaseGroundY - slabHalfH;
+                for (int gz = 0; gz < GridDim; gz++)
+                {
+                    for (int gx = 0; gx < GridDim; gx++)
+                    {
+                        if (!graph.IsCellOccupiedLocalIndex(0, gx, gz)) continue;
+                        float cx = (gx + graph.GridOriginX + 0.5f) * cellM;
+                        float cz = (gz + graph.GridOriginZ + 0.5f) * cellM;
+                        Vector3 slabPos = graph.LocalToWorld3D(new Vector3(cx, slabCenterY, cz));
+                        Vector3 slabHe = new Vector3(cellM * 0.5f, slabHalfH, cellM * 0.5f);
+
+                        int raftPitDag = AppendVirtualDagNode(
+                            outDagEmits,
+                            DagLayer.L0_FoundationPit,
+                            PlanElementKind.ConcreteFoundationSlab,
+                            DagRequiredTool.Shovel,
+                            storyIndex: 0,
+                            wallBayId: 0,
+                            courseIndex: 0,
+                            worldPosition: new Vector3(slabPos.X, graph.BaseGroundY, slabPos.Z),
+                            targetLengthM: cellM,
+                            plannedEmbedDepthM: FoundationPitDepthM,
+                            needsPostGrooveOrMortise: false);
+
+                        int raftSlabDag = AppendPhysicalElementAndDag(
+                            outElements,
+                            outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.ConcreteFoundationSlab,
+                                Stage = PlanBuildStage.Stage1_Posts,
+                                StoryIndex = 0,
+                                WallBayId = 0,
+                                Position = slabPos,
+                                Rotation = qYaw,
+                                LengthM = cellM,
+                                DiameterM = cellM,
+                                HalfExtents = slabHe,
+                                IsGrounded = true,
+                                IsBuiltLocked = false
+                            },
+                            DagLayer.L1_Post,
+                            DagRequiredTool.ConcretePourBucket,
+                            courseIndex: 0,
+                            plannedEmbedDepthM: FoundationPitDepthM,
+                            needsPostGrooveOrMortise: false);
+
+                        outMacroVolumes.Add(new PlannerMacroVolume
+                        {
+                            Position = slabPos,
+                            Rotation = qYaw,
+                            HalfExtents = slabHe,
+                            Kind = PlanElementKind.ConcreteFoundationSlab,
+                            Stage = PlanBuildStage.Stage1_Posts,
+                            StoryIndex = 0,
+                            IsCylinder = false
+                        });
+
+                        AddDagEdge(outDagEdges, raftPitDag, raftSlabDag);
+                        _foundationCellDag[gz * GridDim + gx] = raftSlabDag;
+                    }
+                }
+            }
+
+            // 1B) Seyrek Tasiyici Kolonlar:
+            //     Betonarme: L0_FoundationPit -> Kalip (FormworkPanel) -> Donati (RebarCage) -> Beton Kolon (ConcreteColumn)
+            //     Celik Iskelet: L0_FoundationPit -> SteelHColumn (kalipsiz)
             for (int i = 0; i < postCount; i++)
             {
                 ModularPostSpec post = graph.Posts[i];
@@ -311,13 +385,16 @@ namespace Stratocraft.Core.Construction
                     ? MathF.Max(FoundationPitDepthM, post.PlannedEmbedDepthM)
                     : 0f;
 
+                PlanElementKind colKind = steel ? PlanElementKind.SteelHColumn : PlanElementKind.ConcreteColumn;
+                DagRequiredTool colTool = steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket;
+
                 int pitDagId = -1;
                 if (post.IsGrounded)
                 {
                     pitDagId = AppendVirtualDagNode(
                         outDagEmits,
                         DagLayer.L0_FoundationPit,
-                        PlanElementKind.Post,
+                        colKind,
                         DagRequiredTool.Shovel,
                         storyIndex: post.MinStory,
                         wallBayId: 0,
@@ -335,47 +412,8 @@ namespace Stratocraft.Core.Construction
                 Vector3 colPos = new Vector3(post.WorldXZ.X, midY, post.WorldXZ.Y);
                 Vector3 colHe = new Vector3(colHalfW, len * 0.5f, colHalfW);
 
-                int colDagId = AppendPhysicalElementAndDag(
-                    outElements,
-                    outDagEmits,
-                    new PlanElementEmit
-                    {
-                        Kind = PlanElementKind.Post,
-                        Stage = PlanBuildStage.Stage1_Posts,
-                        StoryIndex = post.MinStory,
-                        WallBayId = 0,
-                        Position = colPos,
-                        Rotation = qYaw,
-                        LengthM = len,
-                        DiameterM = colHalfW * 2f,
-                        HalfExtents = colHe,
-                        IsGrounded = post.IsGrounded,
-                        IsBuiltLocked = post.IsBuiltLocked
-                    },
-                    DagLayer.L1_Post,
-                    DagRequiredTool.TimberLog,
-                    courseIndex: 0,
-                    plannedEmbedDepthM: embedDepth,
-                    needsPostGrooveOrMortise: false);
-
-                outMacroVolumes.Add(new PlannerMacroVolume
-                {
-                    Position = colPos,
-                    Rotation = qYaw,
-                    HalfExtents = colHe,
-                    Kind = PlanElementKind.Post,
-                    Stage = PlanBuildStage.Stage1_Posts,
-                    StoryIndex = post.MinStory,
-                    IsCylinder = false
-                });
-
-                if (pitDagId >= 0)
-                {
-                    AddDagEdge(outDagEdges, pitDagId, colDagId);
-                }
-
-                // Betonarme modunda her zemin kat kolonuna yan kalip tahtasi (FormworkTimberBoard) uret
-                if (!steel && post.IsGrounded)
+                int prereqDag = pitDagId;
+                if (!steel)
                 {
                     float formH = MathF.Min(graph.StoryHeightM * 0.90f, MathF.Max(1.20f, topY - post.GroundY));
                     float formMidY = post.GroundY + formH * 0.5f;
@@ -388,7 +426,7 @@ namespace Stratocraft.Core.Construction
                         outDagEmits,
                         new PlanElementEmit
                         {
-                            Kind = PlanElementKind.WallLog,
+                            Kind = PlanElementKind.FormworkPanel,
                             Stage = PlanBuildStage.Stage1_Posts,
                             StoryIndex = post.MinStory,
                             WallBayId = 0,
@@ -401,13 +439,102 @@ namespace Stratocraft.Core.Construction
                             IsBuiltLocked = post.IsBuiltLocked
                         },
                         DagLayer.L1_Post,
-                        DagRequiredTool.TimberPlank,
+                        DagRequiredTool.FormworkAndProps,
+                        courseIndex: 0,
+                        plannedEmbedDepthM: 0f,
+                        needsPostGrooveOrMortise: false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = formPos,
+                        Rotation = qYaw,
+                        HalfExtents = formHe,
+                        Kind = PlanElementKind.FormworkPanel,
+                        Stage = PlanBuildStage.Stage1_Posts,
+                        StoryIndex = post.MinStory,
+                        IsCylinder = false
+                    });
+
+                    AddDagEdge(outDagEdges, pitDagId, formDagId);
+                    LastEmittedFormworkCount++;
+
+                    Vector3 rebarHe = new Vector3(colHalfW * 0.65f, len * 0.48f, colHalfW * 0.65f);
+                    int rebarDagId = AppendPhysicalElementAndDag(
+                        outElements,
+                        outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.RebarCage,
+                            Stage = PlanBuildStage.Stage1_Posts,
+                            StoryIndex = post.MinStory,
+                            WallBayId = 0,
+                            Position = colPos,
+                            Rotation = qYaw,
+                            LengthM = len * 0.96f,
+                            DiameterM = colHalfW * 1.30f,
+                            HalfExtents = rebarHe,
+                            IsGrounded = false,
+                            IsBuiltLocked = post.IsBuiltLocked
+                        },
+                        DagLayer.L1_Post,
+                        DagRequiredTool.RebarBundle,
                         courseIndex: 1,
                         plannedEmbedDepthM: 0f,
                         needsPostGrooveOrMortise: false);
 
-                    AddDagEdge(outDagEdges, colDagId, formDagId);
-                    LastEmittedFormworkCount++;
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = colPos,
+                        Rotation = qYaw,
+                        HalfExtents = rebarHe,
+                        Kind = PlanElementKind.RebarCage,
+                        Stage = PlanBuildStage.Stage1_Posts,
+                        StoryIndex = post.MinStory,
+                        IsCylinder = true
+                    });
+
+                    AddDagEdge(outDagEdges, formDagId, rebarDagId);
+                    prereqDag = rebarDagId;
+                }
+
+                int colDagId = AppendPhysicalElementAndDag(
+                    outElements,
+                    outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = colKind,
+                        Stage = PlanBuildStage.Stage1_Posts,
+                        StoryIndex = post.MinStory,
+                        WallBayId = 0,
+                        Position = colPos,
+                        Rotation = qYaw,
+                        LengthM = len,
+                        DiameterM = colHalfW * 2f,
+                        HalfExtents = colHe,
+                        IsGrounded = post.IsGrounded,
+                        IsBuiltLocked = post.IsBuiltLocked
+                    },
+                    DagLayer.L1_Post,
+                    colTool,
+                    courseIndex: steel ? 0 : 2,
+                    plannedEmbedDepthM: embedDepth,
+                    needsPostGrooveOrMortise: false);
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = colPos,
+                    Rotation = qYaw,
+                    HalfExtents = colHe,
+                    Kind = colKind,
+                    Stage = PlanBuildStage.Stage1_Posts,
+                    StoryIndex = post.MinStory,
+                    IsCylinder = false
+                });
+
+                AddDagEdge(outDagEdges, pitDagId, colDagId);
+                if (prereqDag >= 0 && prereqDag != pitDagId)
+                {
+                    AddDagEdge(outDagEdges, prereqDag, colDagId);
                 }
 
                 _postPitDagIds[i] = pitDagId;
@@ -421,7 +548,8 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
-            // 2) Kat kat bottom-up insa: perde duvar / celik ruzgar gergisi + lento/kat kirisi + doseme/dikme/merdiven
+            // 2) TASIYICI CERCEVE ISKELET (Betonarme/Celik kirişler -> Çelik X-gergiler -> Dikme & Döşeme Plağı -> Teras/Çatı)
+            //    Gercek hayat siralamasi: duvar dolgusu iskelet & dosemeler bittikten SONRA yapilir!
             int maxStoryLoop = graph.StoryCount;
             for (int i = 0; i < graph.WallBays.Count; i++)
             {
@@ -431,15 +559,11 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
+            DagRequiredTool frameBeamTool = steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket;
+            float maxBaySpanSeg = steel ? 8.00f : MaxConcreteSpanSegM;
+
             for (int story = 0; story < maxStoryLoop; story++)
             {
-                if (hasOccupiedRoom && story >= 1 && story < graph.StoryCount)
-                {
-                    EmitModularStoryFloorDeckAndStairs(
-                        graph, story, qYaw, steel, beamDiam,
-                        outElements, outCoverageZones, outMacroVolumes, outDagEmits, outDagEdges);
-                }
-
                 for (int i = 0; i < graph.WallBays.Count; i++)
                 {
                     ModularWallBay bay = graph.WallBays[i];
@@ -456,7 +580,6 @@ namespace Stratocraft.Core.Construction
 
                     float storyBaseY = graph.BaseGroundY + bay.StoryIndex * graph.StoryHeightM;
                     float topBeamY = storyBaseY + graph.StoryHeightM;
-
                     float bayBaseY = storyBaseY;
                     if (bay.StoryIndex == 0 &&
                         (uint)bay.PostIndexA < (uint)graph.Posts.Count &&
@@ -468,55 +591,13 @@ namespace Stratocraft.Core.Construction
 
                     int postDagA = (uint)bay.PostIndexA < (uint)postCount ? _postDagIds[bay.PostIndexA] : -1;
                     int postDagB = (uint)bay.PostIndexB < (uint)postCount ? _postDagIds[bay.PostIndexB] : -1;
+                    int fallbackSupportDag = story == 0
+                        ? FindNearestFoundationSlabDag(graph, (bay.LocalA + bay.LocalB) * 0.5f)
+                        : FindAnyNearestStoryBeamDag(story - 1, (bay.LocalA + bay.LocalB) * 0.5f);
+                    if (fallbackSupportDag < 0) fallbackSupportDag = FindAnyNearestGroundPostDag(graph, (bay.LocalA + bay.LocalB) * 0.5f);
 
-                    Vector2 midW = (bay.WorldA + bay.WorldB) * 0.5f;
-                    int baySupportDagId;
-                    if (bay.StoryIndex == 0)
-                    {
-                        baySupportDagId = AppendVirtualDagNode(
-                            outDagEmits,
-                            DagLayer.L0_FoundationPit,
-                            PlanElementKind.WallLog,
-                            DagRequiredTool.Shovel,
-                            storyIndex: 0,
-                            wallBayId: bay.BayId,
-                            courseIndex: 0,
-                            worldPosition: new Vector3(midW.X, bayBaseY, midW.Y),
-                            targetLengthM: lenW,
-                            plannedEmbedDepthM: FoundationPitDepthM,
-                            needsPostGrooveOrMortise: false);
-                    }
-                    else
-                    {
-                        Vector2 midLocal = (bay.LocalA + bay.LocalB) * 0.5f;
-                        baySupportDagId = FindSupportingStoryBeamDag(bay.StoryIndex - 1, midLocal, 0.75f);
-                        if (baySupportDagId < 0)
-                        {
-                            baySupportDagId = FindAnyNearestStoryBeamDag(bay.StoryIndex - 1, midLocal);
-                        }
-                    }
-
-                    int topSegCount = EmitWallBayCoursesAndBracing(
-                        in bay,
-                        storyBaseY,
-                        graph.StoryHeightM,
-                        bayBaseY,
-                        baySupportDagId,
-                        postDagA,
-                        postDagB,
-                        colHalfW,
-                        steel,
-                        dirW3,
-                        blockRot,
-                        outElements,
-                        outOpenings,
-                        outMacroVolumes,
-                        outDagEmits,
-                        outDagEdges);
-
-                    // Kat ustu betonarme / celik H-profil ana kat kirisi (<= 6.40m tek aciklik destekli)
                     float clearSpan = MathF.Max(0.30f, lenW - (colHalfW * 2f));
-                    int plateSegs = lenW > MaxConcreteSpanSegM ? System.Math.Max(2, (int)MathF.Ceiling(lenW / MaxConcreteSpanSegM)) : 1;
+                    int plateSegs = lenW > maxBaySpanSeg ? System.Math.Max(2, (int)MathF.Ceiling(lenW / maxBaySpanSeg)) : 1;
                     float segLen = lenW / plateSegs;
                     int firstPlateDag = -1;
 
@@ -546,7 +627,7 @@ namespace Stratocraft.Core.Construction
                                 IsBuiltLocked = bay.IsBuiltLocked
                             },
                             DagLayer.L2b_FloorBeamOrPlate,
-                            DagRequiredTool.TimberLog,
+                            frameBeamTool,
                             courseIndex: ps,
                             plannedEmbedDepthM: 0f,
                             needsPostGrooveOrMortise: false);
@@ -562,18 +643,11 @@ namespace Stratocraft.Core.Construction
                             IsCylinder = false
                         });
 
-                        AddDagEdge(outDagEdges, postDagA, plateDagId);
-                        AddDagEdge(outDagEdges, postDagB, plateDagId);
-                        if (topSegCount > 0)
+                        if (postDagA >= 0) AddDagEdge(outDagEdges, postDagA, plateDagId);
+                        if (postDagB >= 0) AddDagEdge(outDagEdges, postDagB, plateDagId);
+                        if (postDagA < 0 && postDagB < 0 && fallbackSupportDag >= 0)
                         {
-                            for (int k = 0; k < topSegCount; k++)
-                            {
-                                AddDagEdge(outDagEdges, _prevWallSegDag[k], plateDagId);
-                            }
-                        }
-                        else
-                        {
-                            AddDagEdge(outDagEdges, baySupportDagId, plateDagId);
+                            AddDagEdge(outDagEdges, fallbackSupportDag, plateDagId);
                         }
 
                         if (firstPlateDag < 0) firstPlateDag = plateDagId;
@@ -586,15 +660,204 @@ namespace Stratocraft.Core.Construction
                     {
                         _bayPlateDagIds[bay.BayId] = firstPlateDag;
                     }
+
+                    // Celik Iskelet Modu: Dolu dis cerceve akslarinda X-capraz ruzgar gergisi (2 diyagonal SteelXBrace)
+                    if (steel &&
+                        bay.Opening == WallOpeningKind.Solid &&
+                        bay.EdgeKind != ModularEdgeKind.InteriorPartition &&
+                        lenW >= 1.20f)
+                    {
+                        EmitSteelBayXBraces(
+                            in bay, bayBaseY, storyBaseY + graph.StoryHeightM,
+                            postDagA, postDagB, firstPlateDag, fallbackSupportDag,
+                            outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                    }
+                }
+
+                if (hasOccupiedRoom && story + 1 < graph.StoryCount)
+                {
+                    EmitModularStoryFloorDeckAndStairs(
+                        graph, story + 1, qYaw, steel, beamDiam,
+                        outElements, outCoverageZones, outMacroVolumes, outDagEmits, outDagEdges);
                 }
             }
 
-            // 3) Cati / teras betonarme ve celik cati cercevesi
-            if (hasOccupiedRoom && roofResult != null)
+            // 3) Cati / Monolitik Teras Betonarme Tabliyesi + Parapet
+            if (hasOccupiedRoom)
             {
-                EmitModularRoofFraming(
-                    graph, roofResult, qYaw, steel, beamDiam,
-                    outElements, outCoverageZones, outMacroVolumes, outDagEmits, outDagEdges);
+                if (graph.RoofStyle == RoofStylePreset.FlatTerrace)
+                {
+                    EmitFlatTerraceConcreteOrSteelRoof(
+                        graph, qYaw, steel, beamDiam,
+                        outElements, outCoverageZones, outMacroVolumes, outDagEmits, outDagEdges);
+                }
+                else if (roofResult != null)
+                {
+                    EmitModularRoofFraming(
+                        graph, roofResult, qYaw, steel, beamDiam,
+                        outElements, outCoverageZones, outMacroVolumes, outDagEmits, outDagEdges);
+                }
+            }
+
+            // 4) EN SON (DAG'da cerceve & doseme sonrasi): Tasiyici olmayan Tugla Dolgu / Dis Kaplama Duvarlari
+            for (int story = 0; story < maxStoryLoop; story++)
+            {
+                for (int i = 0; i < graph.WallBays.Count; i++)
+                {
+                    ModularWallBay bay = graph.WallBays[i];
+                    if (bay.StoryIndex != story || bay.SpanM < 0.30f) continue;
+
+                    Vector2 deltaW = bay.WorldB - bay.WorldA;
+                    float lenW = deltaW.Length();
+                    if (lenW < 0.25f) continue;
+
+                    Vector2 dirW2 = deltaW / lenW;
+                    Vector3 dirW3 = new Vector3(dirW2.X, 0f, dirW2.Y);
+                    Vector3 wallNormal = Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY));
+                    Quaternion blockRot = CreateBasisRotation(wallNormal, dirW3, Vector3.UnitY);
+
+                    float storyBaseY = graph.BaseGroundY + bay.StoryIndex * graph.StoryHeightM;
+                    float bayBaseY = storyBaseY;
+                    if (bay.StoryIndex == 0 &&
+                        (uint)bay.PostIndexA < (uint)graph.Posts.Count &&
+                        (uint)bay.PostIndexB < (uint)graph.Posts.Count)
+                    {
+                        float localGroundY = MathF.Max(graph.Posts[bay.PostIndexA].GroundY, graph.Posts[bay.PostIndexB].GroundY);
+                        bayBaseY = HousePlanGraph.Clamp(localGroundY, graph.BaseGroundY - 1.60f, graph.BaseGroundY + 0.20f);
+                    }
+
+                    int postDagA = (uint)bay.PostIndexA < (uint)postCount ? _postDagIds[bay.PostIndexA] : -1;
+                    int postDagB = (uint)bay.PostIndexB < (uint)postCount ? _postDagIds[bay.PostIndexB] : -1;
+                    int frameBeamDag = GetBayPlateDagId(bay.BayId);
+
+                    Vector2 midLocal = (bay.LocalA + bay.LocalB) * 0.5f;
+                    int lowerSupportDag = bay.StoryIndex == 0
+                        ? FindNearestFoundationSlabDag(graph, midLocal)
+                        : FindSupportingStoryBeamDag(bay.StoryIndex - 1, midLocal, 0.75f);
+                    if (lowerSupportDag < 0)
+                    {
+                        lowerSupportDag = postDagA >= 0 ? postDagA : (postDagB >= 0 ? postDagB : FindAnyNearestGroundPostDag(graph, midLocal));
+                    }
+
+                    EmitWallBayCoursesAndBracing(
+                        in bay,
+                        storyBaseY,
+                        graph.StoryHeightM,
+                        bayBaseY,
+                        lowerSupportDag,
+                        frameBeamDag,
+                        postDagA,
+                        postDagB,
+                        colHalfW,
+                        steel,
+                        dirW3,
+                        blockRot,
+                        outElements,
+                        outOpenings,
+                        outMacroVolumes,
+                        outDagEmits,
+                        outDagEdges);
+                }
+            }
+        }
+
+        private int FindNearestFoundationSlabDag(ModularBuildingPlanGraph graph, Vector2 localXZ)
+        {
+            float cellM = ModularBuildingPlanGraph.HalfModuleM;
+            int gx = System.Math.Clamp((int)MathF.Floor(localXZ.X / cellM) - graph.GridOriginX, 0, GridDim - 1);
+            int gz = System.Math.Clamp((int)MathF.Floor(localXZ.Y / cellM) - graph.GridOriginZ, 0, GridDim - 1);
+            int exact = _foundationCellDag[gz * GridDim + gx];
+            if (exact >= 0) return exact;
+
+            int bestDag = -1;
+            int bestDistSq = int.MaxValue;
+            for (int r = 0; r < GridDim; r++)
+            {
+                for (int c = 0; c < GridDim; c++)
+                {
+                    int d = _foundationCellDag[r * GridDim + c];
+                    if (d < 0) continue;
+                    int dx = c - gx;
+                    int dz = r - gz;
+                    int dSq = dx * dx + dz * dz;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestDag = d;
+                    }
+                }
+            }
+            return bestDag;
+        }
+
+        private void EmitSteelBayXBraces(
+            in ModularWallBay bay,
+            float bayBaseY,
+            float storyTopY,
+            int postDagA,
+            int postDagB,
+            int topBeamDag,
+            int fallbackSupportDag,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            Vector3 botA = new Vector3(bay.WorldA.X, bayBaseY + 0.18f, bay.WorldA.Y);
+            Vector3 topB = new Vector3(bay.WorldB.X, storyTopY - 0.18f, bay.WorldB.Y);
+            Vector3 botB = new Vector3(bay.WorldB.X, bayBaseY + 0.18f, bay.WorldB.Y);
+            Vector3 topA = new Vector3(bay.WorldA.X, storyTopY - 0.18f, bay.WorldA.Y);
+
+            for (int diag = 0; diag < 2; diag++)
+            {
+                Vector3 p0 = diag == 0 ? botA : botB;
+                Vector3 p1 = diag == 0 ? topB : topA;
+                Vector3 delta = p1 - p0;
+                float braceLen = delta.Length();
+                if (braceLen < 0.80f) continue;
+
+                Quaternion braceRot = CreateFromToUp(delta / braceLen);
+                Vector3 braceMid = (p0 + p1) * 0.5f;
+                Vector3 braceHe = new Vector3(SteelBraceDiameterM * 0.5f, braceLen * 0.5f, SteelBraceDiameterM * 0.5f);
+
+                int braceDag = AppendPhysicalElementAndDag(
+                    outElements, outDagEmits,
+                    new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.SteelXBrace,
+                        Stage = PlanBuildStage.Stage2_Walls,
+                        StoryIndex = bay.StoryIndex,
+                        WallBayId = bay.BayId,
+                        Position = braceMid,
+                        Rotation = braceRot,
+                        LengthM = braceLen,
+                        DiameterM = SteelBraceDiameterM,
+                        HalfExtents = braceHe,
+                        IsGrounded = false,
+                        IsBuiltLocked = bay.IsBuiltLocked
+                    },
+                    DagLayer.L2b_FloorBeamOrPlate,
+                    DagRequiredTool.SteelBeamAndWrench,
+                    courseIndex: diag,
+                    plannedEmbedDepthM: 0f,
+                    needsPostGrooveOrMortise: false);
+
+                outMacroVolumes.Add(new PlannerMacroVolume
+                {
+                    Position = braceMid,
+                    Rotation = braceRot,
+                    HalfExtents = braceHe,
+                    Kind = PlanElementKind.SteelXBrace,
+                    Stage = PlanBuildStage.Stage2_Walls,
+                    StoryIndex = bay.StoryIndex,
+                    IsCylinder = true
+                });
+
+                if (postDagA >= 0) AddDagEdge(outDagEdges, postDagA, braceDag);
+                if (postDagB >= 0) AddDagEdge(outDagEdges, postDagB, braceDag);
+                if (topBeamDag >= 0) AddDagEdge(outDagEdges, topBeamDag, braceDag);
+                if (postDagA < 0 && postDagB < 0 && fallbackSupportDag >= 0) AddDagEdge(outDagEdges, fallbackSupportDag, braceDag);
+                LastEmittedSteelBraceCount++;
             }
         }
 
@@ -604,6 +867,7 @@ namespace Stratocraft.Core.Construction
             float storyHeightM,
             float bayBaseY,
             int baySupportDagId,
+            int frameBeamDagId,
             int postDagA,
             int postDagB,
             float colHalfW,
@@ -686,47 +950,6 @@ namespace Stratocraft.Core.Construction
                 in bay, bayBaseY, bayWallH, dirW3,
                 opening, hasSplitOpening, openT0, openT1, outMacroVolumes);
 
-            // Celik Iskelet Modu: Dolu dis duvar bolmelerinde gecici X/diyagonal ruzgar gergisi (SteelGuyWireBrace)
-            if (steel && opening == WallOpeningKind.Solid && bay.EdgeKind != ModularEdgeKind.InteriorPartition && spanM >= 1.20f)
-            {
-                Vector3 botA = new Vector3(bay.WorldA.X, bayBaseY + 0.18f, bay.WorldA.Y);
-                Vector3 topB = new Vector3(bay.WorldB.X, storyTopY - 0.18f, bay.WorldB.Y);
-                Vector3 braceDelta = topB - botA;
-                float braceLen = braceDelta.Length();
-                if (braceLen >= 0.80f)
-                {
-                    Quaternion braceRot = CreateFromToUp(braceDelta / braceLen);
-                    Vector3 braceMid = (botA + topB) * 0.5f;
-                    Vector3 braceHe = new Vector3(SteelBraceDiameterM * 0.5f, braceLen * 0.5f, SteelBraceDiameterM * 0.5f);
-
-                    int braceDag = AppendPhysicalElementAndDag(
-                        outElements, outDagEmits,
-                        new PlanElementEmit
-                        {
-                            Kind = PlanElementKind.FloorBeam,
-                            Stage = PlanBuildStage.Stage2_Walls,
-                            StoryIndex = bay.StoryIndex,
-                            WallBayId = bay.BayId,
-                            Position = braceMid,
-                            Rotation = braceRot,
-                            LengthM = braceLen,
-                            DiameterM = SteelBraceDiameterM,
-                            HalfExtents = braceHe,
-                            IsGrounded = false,
-                            IsBuiltLocked = bay.IsBuiltLocked
-                        },
-                        DagLayer.L2a_WallLog,
-                        DagRequiredTool.TimberLog,
-                        courseIndex: 0,
-                        plannedEmbedDepthM: 0f,
-                        needsPostGrooveOrMortise: false);
-
-                    AddDagEdge(outDagEdges, postDagA, braceDag);
-                    AddDagEdge(outDagEdges, postDagB, braceDag);
-                    LastEmittedSteelBraceCount++;
-                }
-            }
-
             float endInsetT = spanM > 0.85f ? (colHalfW / spanM) : 0.04f;
             float wallTMin = endInsetT;
             float wallTMax = 1f - endInsetT;
@@ -782,8 +1005,8 @@ namespace Stratocraft.Core.Construction
                 {
                     segCount = EmitCourseSpan(
                         in bay, courseIdx, courseY, wallTMin, wallTMax,
-                        isGroundCourse, blockRot,
-                        prevCount, baySupportDagId, postDagA, postDagB, lintelDag,
+                        blockRot,
+                        prevCount, baySupportDagId, frameBeamDagId, postDagA, postDagB, lintelDag,
                         steel,
                         outElements, outDagEmits, outDagEdges, ref segCount);
                 }
@@ -793,8 +1016,8 @@ namespace Stratocraft.Core.Construction
                     {
                         EmitCourseSpan(
                             in bay, courseIdx, courseY, wallTMin, openT0,
-                            isGroundCourse, blockRot,
-                            prevCount, baySupportDagId, postDagA, -1, -1,
+                            blockRot,
+                            prevCount, baySupportDagId, frameBeamDagId, postDagA, -1, -1,
                             steel,
                             outElements, outDagEmits, outDagEdges, ref segCount);
                         if (segCount > 0) lastLeftJambDag = _curWallSegDag[0];
@@ -804,8 +1027,8 @@ namespace Stratocraft.Core.Construction
                         int beforeRight = segCount;
                         EmitCourseSpan(
                             in bay, courseIdx, courseY, openT1, wallTMax,
-                            isGroundCourse, blockRot,
-                            prevCount, baySupportDagId, -1, postDagB, -1,
+                            blockRot,
+                            prevCount, baySupportDagId, frameBeamDagId, -1, postDagB, -1,
                             steel,
                             outElements, outDagEmits, outDagEdges, ref segCount);
                         if (segCount > beforeRight) lastRightJambDag = _curWallSegDag[segCount - 1];
@@ -848,10 +1071,10 @@ namespace Stratocraft.Core.Construction
             float courseY,
             float tStart,
             float tEnd,
-            bool isGroundCourse,
             Quaternion blockRot,
             int prevCount,
             int baySupportDagId,
+            int frameBeamDagId,
             int postDagA,
             int postDagB,
             int lintelDag,
@@ -866,6 +1089,8 @@ namespace Stratocraft.Core.Construction
             if (segWorldLen < 0.22f) return segCount;
 
             int subCount = segWorldLen > 3.20f ? System.Math.Max(2, (int)MathF.Ceiling(segWorldLen / 2.40f)) : 1;
+            DagRequiredTool wallTool = steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.MasonryBlockAndMortar;
+
             for (int s = 0; s < subCount; s++)
             {
                 if (segCount >= _curWallSegDag.Length) break;
@@ -883,7 +1108,7 @@ namespace Stratocraft.Core.Construction
                     outDagEmits,
                     new PlanElementEmit
                     {
-                        Kind = PlanElementKind.WallLog,
+                        Kind = PlanElementKind.MasonryWallBlock,
                         Stage = PlanBuildStage.Stage2_Walls,
                         StoryIndex = bay.StoryIndex,
                         WallBayId = bay.BayId,
@@ -892,19 +1117,14 @@ namespace Stratocraft.Core.Construction
                         LengthM = lenM,
                         DiameterM = CourseHeightM,
                         HalfExtents = he,
-                        IsGrounded = isGroundCourse,
+                        IsGrounded = false,
                         IsBuiltLocked = bay.IsBuiltLocked
                     },
                     DagLayer.L2a_WallLog,
-                    DagRequiredTool.TimberLog,
+                    wallTool,
                     courseIndex: courseIdx,
                     plannedEmbedDepthM: 0f,
                     needsPostGrooveOrMortise: false);
-
-                if (!steel && courseIdx == 0 && s == 0)
-                {
-                    LastEmittedFormworkCount++;
-                }
 
                 bool linkedLower = false;
                 for (int p = 0; p < prevCount; p++)
@@ -920,6 +1140,7 @@ namespace Stratocraft.Core.Construction
                     if (lintelDag >= 0) AddDagEdge(outDagEdges, lintelDag, dagId);
                     else AddDagEdge(outDagEdges, baySupportDagId, dagId);
                 }
+                if (courseIdx == 0 && frameBeamDagId >= 0) AddDagEdge(outDagEdges, frameBeamDagId, dagId);
                 if (postDagA >= 0 && u0 <= 0.22f) AddDagEdge(outDagEdges, postDagA, dagId);
                 if (postDagB >= 0 && u1 >= 0.78f) AddDagEdge(outDagEdges, postDagB, dagId);
 
@@ -971,7 +1192,7 @@ namespace Stratocraft.Core.Construction
                     IsBuiltLocked = bay.IsBuiltLocked
                 },
                 DagLayer.L2a_WallLog,
-                DagRequiredTool.TimberLog,
+                DagRequiredTool.ConcretePourBucket,
                 courseIndex: 50,
                 plannedEmbedDepthM: 0f,
                 needsPostGrooveOrMortise: false);
@@ -1051,7 +1272,7 @@ namespace Stratocraft.Core.Construction
                 Position = new Vector3(midW.X, 0.5f * (y0 + y1), midW.Y),
                 Rotation = panelRot,
                 HalfExtents = new Vector3(halfThick, h * 0.5f, segLen * 0.5f),
-                Kind = PlanElementKind.WallLog,
+                Kind = PlanElementKind.MasonryWallBlock,
                 Stage = PlanBuildStage.Stage2_Walls,
                 StoryIndex = bay.StoryIndex,
                 IsCylinder = false
@@ -1204,7 +1425,7 @@ namespace Stratocraft.Core.Construction
                             outElements, outDagEmits,
                             new PlanElementEmit
                             {
-                                Kind = PlanElementKind.Post,
+                                Kind = PlanElementKind.ShoringProp,
                                 Stage = PlanBuildStage.Stage3_BeamsAndFloor,
                                 StoryIndex = supportStory,
                                 WallBayId = 0,
@@ -1217,7 +1438,7 @@ namespace Stratocraft.Core.Construction
                                 IsBuiltLocked = false
                             },
                             DagLayer.L2b_FloorBeamOrPlate,
-                            DagRequiredTool.TimberLog,
+                            DagRequiredTool.FormworkAndProps,
                             courseIndex: 0,
                             plannedEmbedDepthM: 0f,
                             needsPostGrooveOrMortise: false);
@@ -1227,7 +1448,7 @@ namespace Stratocraft.Core.Construction
                             Position = worldPos,
                             Rotation = Quaternion.Identity,
                             HalfExtents = propHe,
-                            Kind = PlanElementKind.Post,
+                            Kind = PlanElementKind.ShoringProp,
                             Stage = PlanBuildStage.Stage3_BeamsAndFloor,
                             StoryIndex = supportStory,
                             IsCylinder = true
@@ -1240,8 +1461,8 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
-            // Betonarme ve Celik ana kat kirisleri: <= 6.40m (4 yarim-hucre) tek aciklik
-            const int maxBeamCells = 4;
+            // Betonarme (6.40m / 4 hucre) ve Celik (8.00m / 5 hucre) ana kat kirisleri
+            int maxBeamCells = steel ? 5 : 4;
             for (int vz = minGz; vz <= maxGz + 1; vz++)
             {
                 bool isRegularGirderLine = ((vz - minGz) & 1) == 0 || vz == maxGz + 1;
@@ -1301,7 +1522,7 @@ namespace Stratocraft.Core.Construction
 
                         int girderDag = EmitModularFloorBeamSegment(
                             graph, supportStory, deckY, locA, locB,
-                            parentA, parentB, beamDiam,
+                            parentA, parentB, beamDiam, steel,
                             outElements, outMacroVolumes, outDagEmits, outDagEdges);
 
                         if (!steel)
@@ -1372,7 +1593,7 @@ namespace Stratocraft.Core.Construction
 
                         int joistDag = EmitModularFloorBeamSegment(
                             graph, supportStory, deckY, locA, locB,
-                            parentA, parentB, beamDiam,
+                            parentA, parentB, beamDiam, steel,
                             outElements, outMacroVolumes, outDagEmits, outDagEdges);
 
                         if (!steel)
@@ -1442,11 +1663,12 @@ namespace Stratocraft.Core.Construction
                     Vector3 worldPos = graph.LocalToWorld3D(new Vector3(centerX, slabY, zMid));
                     Vector3 halfExt = new Vector3(panelW * 0.5f, deckThick * 0.5f, panelDepth * 0.5f);
 
+                    DagRequiredTool slabTool = steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket;
                     int slabDag = AppendPhysicalElementAndDag(
                         outElements, outDagEmits,
                         new PlanElementEmit
                         {
-                            Kind = PlanElementKind.FloorPlank,
+                            Kind = PlanElementKind.ConcreteSlabDeck,
                             Stage = PlanBuildStage.Stage3_BeamsAndFloor,
                             StoryIndex = deckStory,
                             WallBayId = 0,
@@ -1459,7 +1681,7 @@ namespace Stratocraft.Core.Construction
                             IsBuiltLocked = false
                         },
                         DagLayer.L3_FloorDeckOrStair,
-                        DagRequiredTool.TimberPlank,
+                        slabTool,
                         courseIndex: gz - minGz,
                         plannedEmbedDepthM: 0f,
                         needsPostGrooveOrMortise: false);
@@ -1469,7 +1691,7 @@ namespace Stratocraft.Core.Construction
                         Position = worldPos,
                         Rotation = qYaw,
                         HalfExtents = halfExt,
-                        Kind = PlanElementKind.FloorPlank,
+                        Kind = PlanElementKind.ConcreteSlabDeck,
                         Stage = PlanBuildStage.Stage3_BeamsAndFloor,
                         StoryIndex = deckStory,
                         IsCylinder = false
@@ -1522,6 +1744,7 @@ namespace Stratocraft.Core.Construction
             int parentDagA,
             int parentDagB,
             float beamDiam,
+            bool steel,
             List<PlanElementEmit> outElements,
             List<PlannerMacroVolume> outMacroVolumes,
             List<StructuredPlanEmit> outDagEmits,
@@ -1556,7 +1779,7 @@ namespace Stratocraft.Core.Construction
                     IsBuiltLocked = false
                 },
                 DagLayer.L2b_FloorBeamOrPlate,
-                DagRequiredTool.TimberLog,
+                steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket,
                 courseIndex: 0,
                 plannedEmbedDepthM: 0f,
                 needsPostGrooveOrMortise: false);
@@ -1868,6 +2091,371 @@ namespace Stratocraft.Core.Construction
             }
         }
 
+        private void EmitFlatTerraceConcreteOrSteelRoof(
+            ModularBuildingPlanGraph graph,
+            Quaternion qYaw,
+            bool steel,
+            float beamDiam,
+            List<PlanElementEmit> outElements,
+            List<PlanCoverageZoneSpec> outCoverageZones,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            int topStory = FindTopOccupiedStoryIndex(graph);
+            if (topStory < 0) return;
+
+            float terraceY = graph.BaseGroundY + (topStory + 1) * graph.StoryHeightM;
+            float lowerFloorY = graph.BaseGroundY + topStory * graph.StoryHeightM;
+            float cellM = ModularBuildingPlanGraph.HalfModuleM;
+
+            Array.Clear(_floorCellMask, 0, CellsPerStory);
+            Array.Fill(_horizBeamDag, -1, 0, HorizEdgesPerStory);
+            Array.Fill(_vertBeamDag, -1, 0, VertEdgesPerStory);
+            Array.Fill(_shoringGridDag, -1, 0, VerticesPerStory);
+
+            int minGx = GridDim, maxGx = -1, minGz = GridDim, maxGz = -1;
+            for (int gz = 0; gz < GridDim; gz++)
+            {
+                for (int gx = 0; gx < GridDim; gx++)
+                {
+                    if (!graph.IsCellOccupiedLocalIndex(topStory, gx, gz)) continue;
+                    _floorCellMask[gz * GridDim + gx] = 1;
+                    if (gx < minGx) minGx = gx;
+                    if (gx > maxGx) maxGx = gx;
+                    if (gz < minGz) minGz = gz;
+                    if (gz > maxGz) maxGz = gz;
+                }
+            }
+            if (maxGx < minGx) return;
+
+            for (int i = 0; i < graph.WallBays.Count; i++)
+            {
+                ModularWallBay bay = graph.WallBays[i];
+                if (bay.StoryIndex != topStory || bay.EdgeKind == ModularEdgeKind.ChamferExterior45) continue;
+                int plateDag = GetBayPlateDagId(bay.BayId);
+                if (plateDag < 0) continue;
+
+                int vxA = (int)MathF.Round(bay.LocalA.X / cellM - graph.GridOriginX);
+                int vzA = (int)MathF.Round(bay.LocalA.Y / cellM - graph.GridOriginZ);
+                int vxB = (int)MathF.Round(bay.LocalB.X / cellM - graph.GridOriginX);
+                int vzB = (int)MathF.Round(bay.LocalB.Y / cellM - graph.GridOriginZ);
+
+                if (vzA == vzB && (uint)vzA < VertexDim)
+                {
+                    int x0 = vxA < vxB ? vxA : vxB;
+                    int x1 = vxA < vxB ? vxB : vxA;
+                    for (int gx = x0; gx < x1; gx++)
+                        if ((uint)gx < GridDim) _horizBeamDag[vzA * GridDim + gx] = plateDag;
+                }
+                else if (vxA == vxB && (uint)vxA < VertexDim)
+                {
+                    int z0 = vzA < vzB ? vzA : vzB;
+                    int z1 = vzA < vzB ? vzB : vzA;
+                    for (int gz = z0; gz < z1; gz++)
+                        if ((uint)gz < GridDim) _vertBeamDag[gz * VertexDim + vxA] = plateDag;
+                }
+            }
+
+            if (!steel)
+            {
+                float propLen = MathF.Max(0.80f, terraceY - lowerFloorY);
+                float propMidY = lowerFloorY + propLen * 0.5f;
+                Vector3 propHe = new Vector3(ShoringPropDiameterM * 0.5f, propLen * 0.5f, ShoringPropDiameterM * 0.5f);
+
+                for (int vz = minGz + 1; vz <= maxGz; vz += 2)
+                {
+                    for (int vx = minGx + 1; vx <= maxGx; vx += 2)
+                    {
+                        bool anyAdjOcc =
+                            _floorCellMask[(vz - 1) * GridDim + (vx - 1)] != 0 ||
+                            _floorCellMask[(vz - 1) * GridDim + vx] != 0 ||
+                            _floorCellMask[vz * GridDim + (vx - 1)] != 0 ||
+                            _floorCellMask[vz * GridDim + vx] != 0;
+                        if (!anyAdjOcc) continue;
+
+                        Vector2 locXZ = new Vector2((vx + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                        Vector3 propWorld = graph.LocalToWorld3D(new Vector3(locXZ.X, propMidY, locXZ.Y));
+                        int lowerSupportDag = topStory > 0
+                            ? FindAnyNearestStoryBeamDag(topStory - 1, locXZ)
+                            : FindAnyNearestGroundPostDag(graph, locXZ);
+                        if (lowerSupportDag < 0) lowerSupportDag = FindNearestFoundationSlabDag(graph, locXZ);
+
+                        int propDag = AppendPhysicalElementAndDag(
+                            outElements, outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.ShoringProp,
+                                Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                                StoryIndex = topStory,
+                                WallBayId = 0,
+                                Position = propWorld,
+                                Rotation = Quaternion.Identity,
+                                LengthM = propLen,
+                                DiameterM = ShoringPropDiameterM,
+                                HalfExtents = propHe,
+                                IsGrounded = false,
+                                IsBuiltLocked = false
+                            },
+                            DagLayer.L2b_FloorBeamOrPlate,
+                            DagRequiredTool.FormworkAndProps,
+                            courseIndex: 0,
+                            plannedEmbedDepthM: 0f,
+                            needsPostGrooveOrMortise: false);
+
+                        outMacroVolumes.Add(new PlannerMacroVolume
+                        {
+                            Position = propWorld,
+                            Rotation = Quaternion.Identity,
+                            HalfExtents = propHe,
+                            Kind = PlanElementKind.ShoringProp,
+                            Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                            StoryIndex = topStory,
+                            IsCylinder = true
+                        });
+
+                        if (lowerSupportDag >= 0) AddDagEdge(outDagEdges, lowerSupportDag, propDag);
+                        _shoringGridDag[vz * VertexDim + vx] = propDag;
+                        LastEmittedShoringPropCount++;
+                    }
+                }
+            }
+
+            // Ic teras tavan ana kirisleri (seyrek 4/5 hucre adimli)
+            int maxBeamCells = steel ? 5 : 4;
+            DagRequiredTool roofTool = steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket;
+            for (int vz = minGz + 1; vz <= maxGz; vz++)
+            {
+                if (((vz - minGz) % maxBeamCells) != 0) continue;
+                int gx = minGx;
+                while (gx <= maxGx)
+                {
+                    bool interior = _floorCellMask[(vz - 1) * GridDim + gx] != 0 && _floorCellMask[vz * GridDim + gx] != 0;
+                    if (!interior || _horizBeamDag[vz * GridDim + gx] >= 0) { gx++; continue; }
+
+                    int runStart = gx;
+                    while (gx <= maxGx &&
+                           _floorCellMask[(vz - 1) * GridDim + gx] != 0 &&
+                           _floorCellMask[vz * GridDim + gx] != 0 &&
+                           _horizBeamDag[vz * GridDim + gx] < 0)
+                    {
+                        gx++;
+                    }
+                    int runEnd = gx;
+
+                    int segA = runStart;
+                    while (segA < runEnd)
+                    {
+                        int segB = System.Math.Min(runEnd, segA + maxBeamCells);
+                        Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                        Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                        int parentA = ResolveGridVertexFloorBeamParent(topStory, segA, vz, locA, allowHoriz: false);
+                        int parentB = ResolveGridVertexFloorBeamParent(topStory, segB, vz, locB, allowHoriz: false);
+                        int gDag = EmitModularFloorBeamSegment(
+                            graph, topStory, terraceY, locA, locB,
+                            parentA, parentB, beamDiam, steel,
+                            outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                        for (int k = segA; k < segB; k++) _horizBeamDag[vz * GridDim + k] = gDag;
+                        segA = segB;
+                    }
+                }
+            }
+
+            // Enine teras cati tali kirisleri (3.20m / her cift vx hattinda -> tum 1.60m tabliyeler en az 1 kirise temas eder!)
+            for (int vx = minGx; vx <= maxGx + 1; vx++)
+            {
+                if (((vx - minGx) & 1) != 0 && vx != maxGx + 1) continue;
+                int gz = minGz;
+                while (gz <= maxGz)
+                {
+                    bool westOcc = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                    bool eastOcc = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                    if (!(westOcc || eastOcc) || _vertBeamDag[gz * VertexDim + vx] >= 0) { gz++; continue; }
+
+                    int runStart = gz;
+                    while (gz <= maxGz)
+                    {
+                        bool wO = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                        bool eO = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                        if (!(wO || eO) || _vertBeamDag[gz * VertexDim + vx] >= 0) break;
+                        gz++;
+                    }
+                    int runEnd = gz;
+
+                    int segA = runStart;
+                    while (segA < runEnd)
+                    {
+                        int segB = System.Math.Min(runEnd, segA + maxBeamCells);
+                        Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
+                        Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
+                        int parentA = ResolveGridVertexFloorBeamParent(topStory, vx, segA, locA, allowHoriz: true);
+                        int parentB = ResolveGridVertexFloorBeamParent(topStory, vx, segB, locB, allowHoriz: true);
+                        int vDag = EmitModularFloorBeamSegment(
+                            graph, topStory, terraceY, locA, locB,
+                            parentA, parentB, beamDiam, steel,
+                            outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                        for (int k = segA; k < segB; k++) _vertBeamDag[k * VertexDim + vx] = vDag;
+                        segA = segB;
+                    }
+                }
+            }
+
+            float xOrigin = (minGx + graph.GridOriginX) * cellM;
+            float zOrigin = (minGz + graph.GridOriginZ) * cellM;
+            float spanX = (maxGx - minGx + 1) * cellM;
+            float spanZ = (maxGz - minGz + 1) * cellM;
+            float deckThick = steel ? SteelDeckThicknessM : ConcreteSlabThicknessM;
+            float roofSlabY = terraceY + beamDiam * 0.5f + deckThick * 0.5f;
+
+            outCoverageZones.Add(new PlanCoverageZoneSpec
+            {
+                Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                ElementKind = PlanElementKind.RoofSheathing,
+                Center = graph.LocalToWorld3D(new Vector3(xOrigin + spanX * 0.5f, roofSlabY + 0.10f, zOrigin + spanZ * 0.5f)),
+                Rotation = qYaw,
+                HalfExtents = new Vector3(spanX * 0.48f, 0.25f, spanZ * 0.48f)
+            });
+
+            // Monolitik teras plağı (ConcreteSlabDeck — 0 ahsap besik mertek)
+            const float panelGap = 0.01f;
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                float z0 = (gz + graph.GridOriginZ) * cellM + panelGap * 0.5f;
+                float z1 = z0 + cellM - panelGap;
+                float zMid = (z0 + z1) * 0.5f;
+                float panelDepth = z1 - z0;
+
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    if (_floorCellMask[gz * GridDim + gx] == 0) continue;
+                    float x0 = (gx + graph.GridOriginX) * cellM + panelGap * 0.5f;
+                    float x1 = x0 + cellM - panelGap;
+                    float xMid = (x0 + x1) * 0.5f;
+                    float panelW = x1 - x0;
+
+                    int beamParent = _horizBeamDag[gz * GridDim + gx];
+                    if (beamParent < 0) beamParent = _horizBeamDag[(gz + 1) * GridDim + gx];
+                    if (beamParent < 0) beamParent = _vertBeamDag[gz * VertexDim + gx];
+                    if (beamParent < 0) beamParent = _vertBeamDag[gz * VertexDim + (gx + 1)];
+                    if (beamParent < 0) beamParent = FindAnyNearestStoryBeamDag(topStory, new Vector2(xMid, zMid));
+
+                    Vector3 worldPos = graph.LocalToWorld3D(new Vector3(xMid, roofSlabY, zMid));
+                    Vector3 halfExt = new Vector3(panelW * 0.5f, deckThick * 0.5f, panelDepth * 0.5f);
+
+                    int roofSlabDag = AppendPhysicalElementAndDag(
+                        outElements, outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.ConcreteSlabDeck,
+                            Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                            StoryIndex = graph.StoryCount,
+                            WallBayId = 0,
+                            Position = worldPos,
+                            Rotation = qYaw,
+                            LengthM = panelW,
+                            DiameterM = panelDepth,
+                            HalfExtents = halfExt,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        },
+                        DagLayer.L4b_RoofPlank,
+                        roofTool,
+                        courseIndex: gz - minGz,
+                        plannedEmbedDepthM: 0f,
+                        needsPostGrooveOrMortise: false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = worldPos,
+                        Rotation = qYaw,
+                        HalfExtents = halfExt,
+                        Kind = PlanElementKind.ConcreteSlabDeck,
+                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                        StoryIndex = graph.StoryCount,
+                        IsCylinder = false
+                    });
+
+                    if (beamParent >= 0) AddDagEdge(outDagEdges, beamParent, roofSlabDag);
+                    if (!steel)
+                    {
+                        int sh00 = _shoringGridDag[gz * VertexDim + gx];
+                        int sh10 = _shoringGridDag[gz * VertexDim + (gx + 1)];
+                        int sh01 = _shoringGridDag[(gz + 1) * VertexDim + gx];
+                        int sh11 = _shoringGridDag[(gz + 1) * VertexDim + (gx + 1)];
+                        if (sh00 >= 0) AddDagEdge(outDagEdges, sh00, roofSlabDag);
+                        if (sh10 >= 0) AddDagEdge(outDagEdges, sh10, roofSlabDag);
+                        if (sh01 >= 0) AddDagEdge(outDagEdges, sh01, roofSlabDag);
+                        if (sh11 >= 0) AddDagEdge(outDagEdges, sh11, roofSlabDag);
+                    }
+                }
+            }
+
+            // 0.90m Teras cevre parapet duvari
+            float parapetCenterY = terraceY + beamDiam * 0.5f + deckThick + ParapetHeightM * 0.5f;
+            for (int i = 0; i < graph.WallBays.Count; i++)
+            {
+                ModularWallBay bay = graph.WallBays[i];
+                if (bay.StoryIndex != topStory || bay.EdgeKind != ModularEdgeKind.Exterior || bay.SpanM < 0.30f)
+                    continue;
+
+                Vector2 deltaW = bay.WorldB - bay.WorldA;
+                float lenW = deltaW.Length();
+                if (lenW < 0.30f) continue;
+
+                Vector2 dirW2 = deltaW / lenW;
+                Vector3 dirW3 = new Vector3(dirW2.X, 0f, dirW2.Y);
+                Vector3 wallNormal = Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY));
+                Quaternion pRot = CreateBasisRotation(wallNormal, dirW3, Vector3.UnitY);
+
+                int pSegs = lenW > 3.20f ? System.Math.Max(2, (int)MathF.Ceiling(lenW / 3.20f)) : 1;
+                float segLen = lenW / pSegs;
+                int plateDag = GetBayPlateDagId(bay.BayId);
+                if (plateDag < 0) plateDag = FindAnyNearestStoryBeamDag(topStory, (bay.LocalA + bay.LocalB) * 0.5f);
+
+                for (int s = 0; s < pSegs; s++)
+                {
+                    Vector2 segMid = Vector2.Lerp(bay.WorldA, bay.WorldB, (s + 0.5f) / pSegs);
+                    Vector3 pPos = new Vector3(segMid.X, parapetCenterY, segMid.Y);
+                    Vector3 pHe = new Vector3(0.12f, segLen * 0.5f, ParapetHeightM * 0.5f);
+
+                    int paraDag = AppendPhysicalElementAndDag(
+                        outElements, outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.MasonryWallBlock,
+                            Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                            StoryIndex = graph.StoryCount,
+                            WallBayId = bay.BayId,
+                            Position = pPos,
+                            Rotation = pRot,
+                            LengthM = segLen,
+                            DiameterM = ParapetHeightM,
+                            HalfExtents = pHe,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        },
+                        DagLayer.L4c_RidgeCap,
+                        roofTool,
+                        courseIndex: s,
+                        plannedEmbedDepthM: 0f,
+                        needsPostGrooveOrMortise: false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = pPos,
+                        Rotation = pRot,
+                        HalfExtents = pHe,
+                        Kind = PlanElementKind.MasonryWallBlock,
+                        Stage = PlanBuildStage.Stage4_RaftersAndRoof,
+                        StoryIndex = graph.StoryCount,
+                        IsCylinder = false
+                    });
+
+                    if (plateDag >= 0) AddDagEdge(outDagEdges, plateDag, paraDag);
+                }
+            }
+        }
+
         private void EmitModularRoofFraming(
             ModularBuildingPlanGraph graph,
             ModularRoofFramingResult roofResult,
@@ -1991,7 +2579,7 @@ namespace Stratocraft.Core.Construction
                         outElements, outDagEmits,
                         new PlanElementEmit
                         {
-                            Kind = PlanElementKind.WallLog,
+                            Kind = PlanElementKind.MasonryWallBlock,
                             Stage = PlanBuildStage.Stage4_RaftersAndRoof,
                             StoryIndex = topStory,
                             WallBayId = glog.WallBayId,
@@ -2003,14 +2591,14 @@ namespace Stratocraft.Core.Construction
                             IsGrounded = false,
                             IsBuiltLocked = false
                         },
-                        DagLayer.L2a_WallLog, DagRequiredTool.TimberLog, glog.CourseIndex, 0f, false);
+                        DagLayer.L2a_WallLog, steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.MasonryBlockAndMortar, glog.CourseIndex, 0f, false);
 
                     outMacroVolumes.Add(new PlannerMacroVolume
                     {
                         Position = worldPos,
                         Rotation = worldRot,
                         HalfExtents = he,
-                        Kind = PlanElementKind.WallLog,
+                        Kind = PlanElementKind.MasonryWallBlock,
                         Stage = PlanBuildStage.Stage4_RaftersAndRoof,
                         StoryIndex = topStory,
                         IsCylinder = false
@@ -2222,7 +2810,7 @@ namespace Stratocraft.Core.Construction
                                 IsGrounded = false,
                                 IsBuiltLocked = false
                             },
-                            DagLayer.L4a_RidgeAndRafter, DagRequiredTool.TimberLog, s, 0f, false);
+                            DagLayer.L4a_RidgeAndRafter, steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket, s, 0f, false);
 
                         outMacroVolumes.Add(new PlannerMacroVolume
                         {
@@ -2304,7 +2892,7 @@ namespace Stratocraft.Core.Construction
                         IsBuiltLocked = false
                     },
                     DagLayer.L4b_RoofPlank,
-                    DagRequiredTool.TimberPlank,
+                    steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket,
                     courseIndex: rp.RowIndex,
                     plannedEmbedDepthM: 0f,
                     needsPostGrooveOrMortise: false);
@@ -2369,7 +2957,7 @@ namespace Stratocraft.Core.Construction
                         IsBuiltLocked = false
                     },
                     DagLayer.L4c_RidgeCap,
-                    DagRequiredTool.TimberPlank,
+                    steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket,
                     courseIndex: 0,
                     plannedEmbedDepthM: 0f,
                     needsPostGrooveOrMortise: false);

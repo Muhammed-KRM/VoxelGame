@@ -219,11 +219,19 @@ namespace Stratocraft.StandaloneCoreTests
             emitter.EmitModular(graph, roofSolver, roofResult, elements, zones, openings, macros, dagEmits, dagEdges);
 
             Assert.That(elements.Count, Is.GreaterThan(20));
-            Assert.That(emitter.LastEmittedFormworkCount, Is.GreaterThan(0), "Concrete mode must emit column/wall formwork.");
+            Assert.That(emitter.LastEmittedFormworkCount, Is.GreaterThan(0), "Concrete mode must emit column formwork panels.");
             Assert.That(emitter.LastEmittedShoringPropCount, Is.GreaterThan(0), "Concrete mode must emit slab TelescopicShoringProp grid.");
 
             int deepPits = 0;
             int shoringNodes = 0;
+            int raftSlabNodes = 0;
+            int formworkNodes = 0;
+            int rebarNodes = 0;
+            int rcColNodes = 0;
+            int rcSlabNodes = 0;
+            int brickInfillNodes = 0;
+            int woodenGableRafterNodes = 0;
+
             for (int i = 0; i < dagEmits.Count; i++)
             {
                 if (dagEmits[i].Layer == DagLayer.L0_FoundationPit)
@@ -234,39 +242,80 @@ namespace Stratocraft.StandaloneCoreTests
             }
             for (int i = 0; i < elements.Count; i++)
             {
-                if (elements[i].Kind == PlanElementKind.Post && elements[i].Stage == PlanBuildStage.Stage3_BeamsAndFloor)
+                switch (elements[i].Kind)
                 {
-                    shoringNodes++;
+                    case PlanElementKind.ConcreteFoundationSlab: raftSlabNodes++; break;
+                    case PlanElementKind.FormworkPanel: formworkNodes++; break;
+                    case PlanElementKind.RebarCage: rebarNodes++; break;
+                    case PlanElementKind.ConcreteColumn: rcColNodes++; break;
+                    case PlanElementKind.ShoringProp: shoringNodes++; break;
+                    case PlanElementKind.ConcreteSlabDeck: rcSlabNodes++; break;
+                    case PlanElementKind.MasonryWallBlock: brickInfillNodes++; break;
+                    case PlanElementKind.Rafter: woodenGableRafterNodes++; break;
                 }
             }
             Assert.That(deepPits, Is.GreaterThanOrEqualTo(4));
-            Assert.That(shoringNodes, Is.GreaterThan(0));
+            Assert.That(raftSlabNodes, Is.GreaterThan(0), "RC must emit ConcreteFoundationSlab.");
+            Assert.That(formworkNodes, Is.GreaterThan(0), "RC must emit FormworkPanel.");
+            Assert.That(rebarNodes, Is.GreaterThan(0), "RC must emit RebarCage.");
+            Assert.That(rcColNodes, Is.GreaterThan(0), "RC must emit ConcreteColumn.");
+            Assert.That(shoringNodes, Is.GreaterThan(0), "RC must emit ShoringProp.");
+            Assert.That(rcSlabNodes, Is.GreaterThan(0), "RC must emit ConcreteSlabDeck.");
+            Assert.That(brickInfillNodes, Is.GreaterThan(0), "RC must emit non-load-bearing brick MasonryWallBlock infill.");
+            Assert.That(woodenGableRafterNodes, Is.EqualTo(0), "RC FlatTerrace default roof must emit 0 wooden rafters.");
 
             dag.BuildFromStructuredEmit(dagEmits.ToArray(), dagEdges.ToArray());
             Assert.That(dag.NodeCount, Is.EqualTo(dagEmits.Count));
             Assert.That(dag.ReadyDigCount, Is.EqualTo(deepPits));
 
+            // Brick infill walls must depend on frame beam / upper skeleton in the DAG (cannot unlock before frame!)
+            bool foundFrameToInfillEdge = false;
+            for (int e = 0; e < dagEdges.Count; e++)
+            {
+                DagEdgePair edge = dagEdges[e];
+                if ((uint)edge.ParentNodeId >= (uint)dagEmits.Count || (uint)edge.ChildNodeId >= (uint)dagEmits.Count) continue;
+                var pre = dagEmits[edge.ParentNodeId];
+                var dep = dagEmits[edge.ChildNodeId];
+                if (pre.ElementKind == PlanElementKind.FloorBeam && dep.ElementKind == PlanElementKind.MasonryWallBlock)
+                {
+                    foundFrameToInfillEdge = true;
+                    break;
+                }
+            }
+            Assert.That(foundFrameToInfillEdge, Is.True, "RC brick infill walls must depend on frame beams in DAG.");
+
             BlueprintPlanSummary concreteSummary = AnalyzeEmittedPlan(elements, BuildingSchoolPlanKind.ReinforcedConcrete);
             Assert.That(concreteSummary.WillStand, Is.True, $"Concrete plan failed: {TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary()}");
             Assert.That(concreteSummary.CollapseCount, Is.EqualTo(0), TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
 
-            // 2) Celik Iskelet Modu (IsSteelFrameVariant == true): dikmesiz + ruzgar gergisi
+            // 2) Celik Iskelet Modu (IsSteelFrameVariant == true): dikmesiz + X ruzgar gergisi
+            Assert.That(graph.TrySetSteelFrameVariant(true), Is.True);
             emitter.IsSteelFrameVariant = true;
             emitter.EmitModular(graph, roofSolver, roofResult, elements, zones, openings, macros, dagEmits, dagEdges);
 
             Assert.That(elements.Count, Is.GreaterThan(20));
+            Assert.That(emitter.LastEmittedFormworkCount, Is.EqualTo(0), "Steel frame mode must NOT emit FormworkPanel.");
             Assert.That(emitter.LastEmittedShoringPropCount, Is.EqualTo(0), "Steel frame mode must NOT emit TelescopicShoringProp.");
-            Assert.That(emitter.LastEmittedSteelBraceCount, Is.GreaterThan(0), "Steel frame mode must emit diagonal wind bracing.");
+            Assert.That(emitter.LastEmittedSteelBraceCount, Is.GreaterThan(0), "Steel frame mode must emit diagonal X wind bracing.");
 
             int steelShoringNodes = 0;
+            int steelColNodes = 0;
+            int steelBraceNodes = 0;
+            int steelBraceMacroCount = 0;
             for (int i = 0; i < elements.Count; i++)
             {
-                if (elements[i].Kind == PlanElementKind.Post && elements[i].Stage == PlanBuildStage.Stage3_BeamsAndFloor)
-                {
-                    steelShoringNodes++;
-                }
+                if (elements[i].Kind == PlanElementKind.ShoringProp) steelShoringNodes++;
+                if (elements[i].Kind == PlanElementKind.SteelHColumn) steelColNodes++;
+                if (elements[i].Kind == PlanElementKind.SteelXBrace) steelBraceNodes++;
+            }
+            for (int i = 0; i < macros.Count; i++)
+            {
+                if (macros[i].Kind == PlanElementKind.SteelXBrace) steelBraceMacroCount++;
             }
             Assert.That(steelShoringNodes, Is.EqualTo(0));
+            Assert.That(steelColNodes, Is.GreaterThan(0));
+            Assert.That(steelBraceNodes, Is.GreaterThan(0));
+            Assert.That(steelBraceMacroCount, Is.EqualTo(steelBraceNodes), "All SteelXBrace elements must appear in macroVolumes for hologram visibility.");
 
             dag.BuildFromStructuredEmit(dagEmits.ToArray(), dagEdges.ToArray());
             Assert.That(dag.NodeCount, Is.EqualTo(dagEmits.Count));
@@ -310,6 +359,73 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(legacyEls.Count, Is.GreaterThan(0));
         }
 
+        [Test]
+        public void T_RC5_AllSchoolsArchitecturalContrast_160x144_ThreeStory_StandsCleanly()
+        {
+            var probe = default(FlatTerrainProbe);
+            var roofSolver = new ModularRoofFramingSolver();
+            var roofResult = new ModularRoofFramingResult();
+            var elements = new List<PlanElementEmit>(1024);
+            var zones = new List<PlanCoverageZoneSpec>(32);
+            var openings = new List<PlanOpeningEmit>(16);
+            var macros = new List<PlannerMacroVolume>(1024);
+            var dagEmits = new List<StructuredPlanEmit>(1024);
+            var dagEdges = new List<DagEdgePair>(2048);
+
+            // 16.0m x 14.4m (10 x 9 hucre), 3 katli dev yapi
+            var logGraph = new ModularBuildingPlanGraph();
+            Assert.That(logGraph.TryAddRoomRectFullHeightToStory(2, new CellCoord(0, 0), new CellCoord(9, 8), in probe), Is.True);
+            int logPosts = logGraph.Posts.Count;
+
+            var stoneGraph = new ModularBuildingPlanGraph();
+            Assert.That(stoneGraph.TrySetBuildingSchool(BuildingSchoolPlanKind.StoneMasonry), Is.True);
+            Assert.That(stoneGraph.TryAddRoomRectFullHeightToStory(2, new CellCoord(0, 0), new CellCoord(9, 8), in probe), Is.True);
+            int stoneWallPosts = 0;
+            for (int i = 0; i < stoneGraph.Posts.Count; i++)
+            {
+                if ((stoneGraph.Posts[i].Roles & (PostRoleFlags.InteriorGridSupport | PostRoleFlags.PorchColumn)) == 0)
+                    stoneWallPosts++;
+            }
+
+            var rcGraph = new ModularBuildingPlanGraph();
+            Assert.That(rcGraph.TrySetBuildingSchool(BuildingSchoolPlanKind.ReinforcedConcrete), Is.True);
+            Assert.That(rcGraph.TryAddRoomRectFullHeightToStory(2, new CellCoord(0, 0), new CellCoord(9, 8), in probe), Is.True);
+            rcGraph.AutoEnsureStairwellsForAllStories();
+            int rcColumns = rcGraph.Posts.Count;
+
+            var steelGraph = new ModularBuildingPlanGraph();
+            Assert.That(steelGraph.TrySetBuildingSchool(BuildingSchoolPlanKind.ReinforcedConcrete), Is.True);
+            Assert.That(steelGraph.TrySetSteelFrameVariant(true), Is.True);
+            Assert.That(steelGraph.TryAddRoomRectFullHeightToStory(2, new CellCoord(0, 0), new CellCoord(9, 8), in probe), Is.True);
+            steelGraph.AutoEnsureStairwellsForAllStories();
+            int steelColumns = steelGraph.Posts.Count;
+
+            Assert.That(logPosts, Is.GreaterThanOrEqualTo(30), "LogPostAndFill dense 3.2m grid should have >= 30 posts on 16x14.4m.");
+            Assert.That(rcColumns, Is.LessThanOrEqualTo(20), "ReinforcedConcrete 6.4m bay grid should have <= 20 sparse columns.");
+            Assert.That(steelColumns, Is.LessThanOrEqualTo(12), "SteelFrame 8.0m bay grid should have <= 12 columns.");
+            Assert.That(rcColumns, Is.LessThan(logPosts));
+            Assert.That(steelColumns, Is.LessThan(rcColumns));
+            Assert.That(stoneWallPosts, Is.EqualTo(0), "StoneMasonry must emit 0 perimeter/corner wall posts.");
+
+            var rcEmitter = new ReinforcedConcretePlanEmitter { IsSteelFrameVariant = false };
+            rcEmitter.EmitModular(rcGraph, roofSolver, roofResult, elements, zones, openings, macros, dagEmits, dagEdges);
+            BlueprintPlanSummary rcSum = AnalyzeEmittedPlan(elements, BuildingSchoolPlanKind.ReinforcedConcrete);
+            Assert.That(rcSum.WillStand, Is.True, () => TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
+            Assert.That(rcSum.CollapseCount, Is.EqualTo(0), () => TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
+
+            rcEmitter.IsSteelFrameVariant = true;
+            rcEmitter.EmitModular(steelGraph, roofSolver, roofResult, elements, zones, openings, macros, dagEmits, dagEdges);
+            BlueprintPlanSummary steelSum = AnalyzeEmittedPlan(elements, BuildingSchoolPlanKind.ReinforcedConcrete);
+            Assert.That(steelSum.WillStand, Is.True, () => TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
+            Assert.That(steelSum.CollapseCount, Is.EqualTo(0), () => TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
+
+            var stoneEmitter = new MasonryPlanEmitter();
+            stoneEmitter.EmitModular(stoneGraph, roofSolver, roofResult, elements, zones, openings, macros, dagEmits, dagEdges);
+            BlueprintPlanSummary stoneSum = AnalyzeEmittedPlan(elements, BuildingSchoolPlanKind.StoneMasonry);
+            Assert.That(stoneSum.WillStand, Is.True, () => TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
+            Assert.That(stoneSum.CollapseCount, Is.EqualTo(0), () => TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
+        }
+
         private static BlueprintPlanSummary AnalyzeEmittedPlan(
             List<PlanElementEmit> elements,
             BuildingSchoolPlanKind school)
@@ -321,11 +437,11 @@ namespace Stratocraft.StandaloneCoreTests
                 PlanElementEmit el = elements[i];
                 BlueprintPieceKind bpKind = el.Kind switch
                 {
-                    PlanElementKind.Post => BlueprintPieceKind.Post,
-                    PlanElementKind.WallLog => BlueprintPieceKind.WallLog,
-                    PlanElementKind.FloorBeam => BlueprintPieceKind.FloorBeam,
-                    PlanElementKind.RidgeOrTieBeam => BlueprintPieceKind.RidgeOrTieBeam,
-                    PlanElementKind.FloorPlank or PlanElementKind.VerticalLadderHatch => BlueprintPieceKind.FloorDeck,
+                    PlanElementKind.Post or PlanElementKind.MasonryPier or PlanElementKind.ConcreteColumn or PlanElementKind.SteelHColumn or PlanElementKind.ShoringProp => BlueprintPieceKind.Post,
+                    PlanElementKind.WallLog or PlanElementKind.MasonryWallBlock or PlanElementKind.FormworkPanel or PlanElementKind.RebarCage => BlueprintPieceKind.WallLog,
+                    PlanElementKind.FloorBeam or PlanElementKind.ArchCenteringFrame or PlanElementKind.SteelXBrace => BlueprintPieceKind.FloorBeam,
+                    PlanElementKind.RidgeOrTieBeam or PlanElementKind.ArchVoussoirStone or PlanElementKind.ArchKeystone => BlueprintPieceKind.RidgeOrTieBeam,
+                    PlanElementKind.FloorPlank or PlanElementKind.VerticalLadderHatch or PlanElementKind.ConcreteFoundationSlab or PlanElementKind.ConcreteSlabDeck => BlueprintPieceKind.FloorDeck,
                     _ => BlueprintPieceKind.RoofSlope
                 };
                 specs[i] = new BlueprintNodeSpec

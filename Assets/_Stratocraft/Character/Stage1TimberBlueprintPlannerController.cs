@@ -1394,6 +1394,41 @@ namespace Stratocraft.Character
                     case InventoryItemKind.GroovedTimberPost:
                         hasConstructionTool = true;
                         return DagRequiredTool.TimberLog;
+                    case InventoryItemKind.AshlarBlock:
+                    case InventoryItemKind.FiredBrick:
+                    case InventoryItemKind.AdobeBrick:
+                    case InventoryItemKind.MortarBucket:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.MasonryBlockAndMortar;
+                    case InventoryItemKind.WoodenArchCentering:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.ArchCenteringKit;
+                    case InventoryItemKind.SlidingEarthFormwork:
+                    case InventoryItemKind.TelescopicShoringProp:
+                    case InventoryItemKind.TemporaryWoodBrace:
+                    case InventoryItemKind.ModularScaffoldingKit:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.FormworkAndProps;
+                    case InventoryItemKind.SteelRebarBundle:
+                    case InventoryItemKind.WroughtIronBar:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.RebarBundle;
+                    case InventoryItemKind.FreshConcreteBucket:
+                    case InventoryItemKind.ToolConcreteVibrator:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.ConcretePourBucket;
+                    case InventoryItemKind.SteelHBeamColumn:
+                    case InventoryItemKind.SteelXBraceAndDeck:
+                    case InventoryItemKind.SteelAnchorBoltSet:
+                    case InventoryItemKind.SteelGuyWireBrace:
+                    case InventoryItemKind.ToolTorqueWrench:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.SteelBeamAndWrench;
+                    case InventoryItemKind.ToolTrowel:
+                    case InventoryItemKind.SlakedLimePaste:
+                    case InventoryItemKind.ChinkingMossClay:
+                        hasConstructionTool = true;
+                        return DagRequiredTool.TrowelOrPlaster;
                 }
             }
 
@@ -1449,6 +1484,45 @@ namespace Stratocraft.Character
             {
                 _hologramDirty = true;
             }
+        }
+
+        public bool TryGetHeldConstructionTool(out DagRequiredTool tool)
+        {
+            tool = _lastObservedHeldTool;
+            return _hasObservedHeldTool;
+        }
+
+        public bool TryGetCrosshairReadyDagNode(out BlueprintDagNode dagNode, out BlueprintNodeSpec nodeSpec)
+        {
+            dagNode = default;
+            nodeSpec = default;
+            if (_crosshairTargetDagNodeId < 0 || DependencyDag.NodeCount == 0) return false;
+            if (!DependencyDag.TryGetNode(_crosshairTargetDagNodeId, out dagNode)) return false;
+            if (dagNode.State != DagNodeState.ReadyToBuild) return false;
+            if ((uint)dagNode.BlueprintNodeIndex >= (uint)_nodes.Count) return false;
+            nodeSpec = _nodes[dagNode.BlueprintNodeIndex].Spec;
+            return !nodeSpec.IsBuilt;
+        }
+
+        public bool MarkDagNodeBuiltById(int dagNodeId)
+        {
+            if (dagNodeId < 0 || DependencyDag.NodeCount == 0) return false;
+            if (!DependencyDag.TryGetNode(dagNodeId, out BlueprintDagNode node)) return false;
+            if (!DependencyDag.MarkBuilt(dagNodeId)) return false;
+            if ((uint)node.BlueprintNodeIndex < (uint)_nodes.Count)
+            {
+                _nodes[node.BlueprintNodeIndex].Spec.IsBuilt = true;
+            }
+            RefreshSummaryBuiltCountLightweight();
+            if (node.Layer == DagLayer.L3_FloorDeckOrStair || node.ElementKind == PlanElementKind.VerticalLadderHatch)
+            {
+                SyncBuiltArchitectLaddersToSiteRig();
+            }
+            _crosshairTargetDagNodeId = -1;
+            _crosshairTargetIsToolMatch = false;
+            _hologramDirty = true;
+            _lastCrosshairLabelHash = int.MinValue;
+            return true;
         }
 
         private int FindAimedBuiltPostNeedingCarpentry(Vector3 camPos, Vector3 camFwd, Vector3 hitPt, float maxDistM)
@@ -4848,22 +4922,26 @@ namespace Stratocraft.Character
                         Mathf.Max(0.02f, vol.HalfExtents.Z));
 
                     // V Rising Otomatik Ust-Kat Kesiti: ActiveStory < StoryCount - 1 iken ust katlar %5 siluet cizgisi!
+                    bool isColumnKind = vol.Kind is PlanElementKind.Post or PlanElementKind.ConcreteColumn
+                        or PlanElementKind.SteelHColumn or PlanElementKind.MasonryPier or PlanElementKind.ShoringProp;
+                    bool isWallKind = vol.Kind is PlanElementKind.WallLog or PlanElementKind.MasonryWallBlock;
+
                     if (cutawayActive && vol.StoryIndex > _activeStoryIndex)
                     {
-                        if (vol.Kind == PlanElementKind.Post || vol.Kind == PlanElementKind.Rafter || vol.Kind == PlanElementKind.RidgeOrTieBeam)
+                        if (isColumnKind || vol.Kind == PlanElementKind.Rafter || vol.Kind == PlanElementKind.RidgeOrTieBeam)
                         {
                             EmitOctCylinderOutlineLines(pos, rot, he, new Color32(130, 205, 235, 20));
                         }
-                        else if (vol.Kind == PlanElementKind.WallLog)
+                        else if (isWallKind || vol.Kind == PlanElementKind.ConcreteSlabDeck)
                         {
                             EmitBoxOutlineLines(pos, rot, he, new Color32(130, 205, 235, 18));
                         }
                         continue;
                     }
 
-                    // Kesit modunda zemin katta baslayip ust katlara uzanan surekli direkleri cutawayCeilY kotundan kirp;
+                    // Kesit modunda zemin katta baslayip ust katlara uzanan surekli direk/kolonlari cutawayCeilY kotundan kirp;
                     // ustte kalan direk bolumu silik siluet olarak solsun (1. kat kesitinde gokyuzune uzayan direk kalmaz!).
-                    if (cutawayActive && vol.Kind == PlanElementKind.Post)
+                    if (cutawayActive && isColumnKind)
                     {
                         float postBotY = pos.y - he.y;
                         float postTopY = pos.y + he.y;
@@ -4875,7 +4953,10 @@ namespace Stratocraft.Character
                             {
                                 Vector3 upperPos = new Vector3(pos.x, upperBotY + upperH * 0.5f, pos.z);
                                 Vector3 upperHe = new Vector3(he.x, upperH * 0.5f, he.z);
-                                EmitOctCylinderOutlineLines(upperPos, rot, upperHe, new Color32(130, 205, 235, 20));
+                                if (vol.IsCylinder)
+                                    EmitOctCylinderOutlineLines(upperPos, rot, upperHe, new Color32(130, 205, 235, 20));
+                                else
+                                    EmitBoxOutlineLines(upperPos, rot, upperHe, new Color32(130, 205, 235, 20));
                             }
 
                             float lowerH = cutawayCeilY - postBotY;
@@ -4890,7 +4971,7 @@ namespace Stratocraft.Character
 
                     bool isHighlightedWall =
                         hasHighlightBay &&
-                        vol.Kind == PlanElementKind.WallLog &&
+                        isWallKind &&
                         vol.StoryIndex == highlightBay.StoryIndex &&
                         HousePlanGraph.DistancePointToSegment(
                             new System.Numerics.Vector2(pos.x, pos.z),
@@ -4904,11 +4985,12 @@ namespace Stratocraft.Character
                         : HologramBucket.ReadyEmerald;
 
                     Matrix4x4 trs = Matrix4x4.TRS(pos, rot, he * 2f);
-                    bool isThinPlank = vol.Kind == PlanElementKind.RoofSheathing || vol.Kind == PlanElementKind.FloorPlank || vol.Kind == PlanElementKind.VerticalLadderHatch;
-                    byte lineAlpha = isHighlightedWall ? (byte)255 : (isThinPlank ? (byte)165 : (byte)220);
-                    Color32 lineCol = vol.Kind == PlanElementKind.VerticalLadderHatch
-                        ? new Color32(72, 240, 255, 240)
-                        : GetLineColorForBucket(bucket, lineAlpha);
+                    bool isThinPlank = vol.Kind is PlanElementKind.RoofSheathing or PlanElementKind.FloorPlank
+                        or PlanElementKind.VerticalLadderHatch or PlanElementKind.ConcreteSlabDeck;
+                    byte lineAlpha = isHighlightedWall ? (byte)255 : (isThinPlank ? (byte)165 : (byte)228);
+                    Color32 lineCol = isHighlightedWall
+                        ? GetLineColorForBucket(bucket, lineAlpha)
+                        : GetSchoolWireColor(vol.Kind, ModularPlanGraph.School, _reinforcedConcreteEmitter.IsSteelFrameVariant, lineAlpha);
 
                     if (vol.IsCylinder)
                     {
@@ -4934,11 +5016,20 @@ namespace Stratocraft.Character
 
                     switch (vol.Kind)
                     {
-                        case PlanElementKind.Post: LastVisiblePosts++; break;
-                        case PlanElementKind.WallLog: LastVisibleWalls++; break;
+                        case PlanElementKind.Post:
+                        case PlanElementKind.ConcreteColumn:
+                        case PlanElementKind.SteelHColumn:
+                        case PlanElementKind.MasonryPier:
+                            LastVisiblePosts++;
+                            break;
+                        case PlanElementKind.WallLog:
+                        case PlanElementKind.MasonryWallBlock:
+                            LastVisibleWalls++;
+                            break;
                         case PlanElementKind.Rafter:
                         case PlanElementKind.RoofSheathing:
                         case PlanElementKind.RidgeOrTieBeam:
+                        case PlanElementKind.ConcreteSlabDeck:
                             LastVisibleRoofs++;
                             break;
                     }
@@ -5037,7 +5128,7 @@ namespace Stratocraft.Character
             for (int i = 0; i < _macroVolumes.Count; i++)
             {
                 PlannerMacroVolume vol = _macroVolumes[i];
-                if (vol.Kind != PlanElementKind.WallLog || vol.IsCylinder) continue;
+                if ((vol.Kind != PlanElementKind.WallLog && vol.Kind != PlanElementKind.MasonryWallBlock) || vol.IsCylinder) continue;
                 Vector3 pos = new Vector3(vol.Position.X, vol.Position.Y, vol.Position.Z);
                 Quaternion rot = new Quaternion(vol.Rotation.X, vol.Rotation.Y, vol.Rotation.Z, vol.Rotation.W);
                 Vector3 he = new Vector3(
@@ -5085,14 +5176,21 @@ namespace Stratocraft.Character
                     (dn.PrimaryTool == _lastObservedHeldTool ||
                      (holdingAxe && dn.Layer == DagLayer.L2a_WallLog && dn.NeedsPostGrooveOrMortise));
                 HologramBucket bucket = isToolMatch ? HologramBucket.ToolMatchGold : HologramBucket.ReadyEmerald;
-                byte lineAlpha = isToolMatch ? (byte)255 : (byte)217; // 1.00 altin / 0.85 zumrut-camgobegi
-                Color32 wireCol = GetLineColorForBucket(bucket, lineAlpha);
+                byte lineAlpha = isToolMatch ? (byte)255 : (byte)222;
+                Color32 wireCol = isToolMatch
+                    ? GetLineColorForBucket(bucket, lineAlpha)
+                    : GetSchoolWireColor(dn.ElementKind, ModularPlanGraph.School, _reinforcedConcreteEmitter.IsSteelFrameVariant, lineAlpha);
 
                 Vector3 pos = ToUnity(sp.Position);
                 Quaternion rot = ToUnity(sp.Rotation);
                 Vector3 he = ResolveSpecHalfExtents(in sp);
-                bool isCyl = dn.ElementKind is PlanElementKind.Post or PlanElementKind.WallLog or PlanElementKind.FloorBeam or PlanElementKind.RidgeOrTieBeam or PlanElementKind.Rafter;
-                bool isThinPlank = dn.Layer is DagLayer.L3_FloorDeckOrStair or DagLayer.L4b_RoofPlank or DagLayer.L4c_RidgeCap;
+                bool isCyl = dn.ElementKind is PlanElementKind.Post or PlanElementKind.WallLog
+                    or PlanElementKind.FloorBeam or PlanElementKind.RidgeOrTieBeam
+                    or PlanElementKind.Rafter or PlanElementKind.RebarCage or PlanElementKind.ShoringProp
+                    || (dn.ElementKind == PlanElementKind.ConcreteColumn && ModularPlanGraph.School != BuildingSchoolPlanKind.ReinforcedConcrete);
+                bool isThinPlank = (dn.Layer is DagLayer.L3_FloorDeckOrStair or DagLayer.L4b_RoofPlank or DagLayer.L4c_RidgeCap
+                    || dn.ElementKind is PlanElementKind.ConcreteFoundationSlab or PlanElementKind.ConcreteSlabDeck)
+                    && dn.ElementKind != PlanElementKind.ShoringProp;
 
                 Matrix4x4 trs = Matrix4x4.TRS(pos, rot, he * 2f);
                 if (isCyl)
@@ -5119,11 +5217,20 @@ namespace Stratocraft.Character
 
                 switch (dn.ElementKind)
                 {
-                    case PlanElementKind.Post: LastVisiblePosts++; break;
-                    case PlanElementKind.WallLog: LastVisibleWalls++; break;
+                    case PlanElementKind.Post:
+                    case PlanElementKind.ConcreteColumn:
+                    case PlanElementKind.SteelHColumn:
+                    case PlanElementKind.MasonryPier:
+                        LastVisiblePosts++;
+                        break;
+                    case PlanElementKind.WallLog:
+                    case PlanElementKind.MasonryWallBlock:
+                        LastVisibleWalls++;
+                        break;
                     case PlanElementKind.Rafter:
                     case PlanElementKind.RoofSheathing:
                     case PlanElementKind.RidgeOrTieBeam:
+                    case PlanElementKind.ConcreteSlabDeck:
                         LastVisibleRoofs++;
                         break;
                 }
@@ -5616,6 +5723,58 @@ namespace Stratocraft.Character
             HologramBucket.InvalidRed => new Color32(255, 68, 62, alpha),
             _ => new Color32(55, 245, 165, alpha)
         };
+
+        private static Color32 GetSchoolWireColor(PlanElementKind kind, BuildingSchoolPlanKind school, bool isSteelVariant, byte alpha)
+        {
+            if (kind == PlanElementKind.VerticalLadderHatch)
+                return new Color32(72, 240, 255, alpha);
+
+            if (school == BuildingSchoolPlanKind.StoneMasonry)
+            {
+                return kind switch
+                {
+                    PlanElementKind.ArchCenteringFrame or PlanElementKind.ArchKeystone or PlanElementKind.ArchVoussoirStone
+                        => new Color32(255, 196, 78, alpha), // Kemer & kilit tasi kehribari
+                    PlanElementKind.MasonryWallBlock or PlanElementKind.MasonryPier
+                        => new Color32(194, 212, 228, alpha), // Yontulmus tas/tugla grisi
+                    _ => new Color32(162, 192, 212, alpha)
+                };
+            }
+
+            if (school == BuildingSchoolPlanKind.ReinforcedConcrete)
+            {
+                if (isSteelVariant)
+                {
+                    return kind switch
+                    {
+                        PlanElementKind.SteelXBrace => new Color32(255, 228, 62, alpha),      // Capraz ruzgar gergisi (sari)
+                        PlanElementKind.SteelHColumn => new Color32(72, 232, 255, alpha),     // Celik H-kolon (elektrik camgobegi)
+                        PlanElementKind.ConcreteSlabDeck => new Color32(142, 215, 248, alpha), // Oluklu sac tabliye
+                        _ => new Color32(96, 218, 245, alpha)
+                    };
+                }
+
+                return kind switch
+                {
+                    PlanElementKind.FormworkPanel or PlanElementKind.ShoringProp
+                        => new Color32(255, 152, 54, alpha),  // Kalip & teleskopik dikme (turuncu)
+                    PlanElementKind.RebarCage => new Color32(240, 118, 62, alpha), // Donati demiri (bakir)
+                    PlanElementKind.MasonryWallBlock => new Color32(226, 168, 128, alpha), // Son kat tugla dolgu (terracotta)
+                    PlanElementKind.ConcreteFoundationSlab or PlanElementKind.ConcreteColumn or PlanElementKind.ConcreteSlabDeck
+                        => new Color32(108, 198, 255, alpha), // Betonarme tasiyici sistem (acik mavi)
+                    _ => new Color32(118, 206, 255, alpha)
+                };
+            }
+
+            if (school == BuildingSchoolPlanKind.LogCabinNotched)
+            {
+                return kind == PlanElementKind.WallLog
+                    ? new Color32(126, 248, 148, alpha) // Canti yatay kutuk yesili
+                    : new Color32(76, 238, 168, alpha);
+            }
+
+            return new Color32(55, 245, 165, alpha);
+        }
 
         private static void AddOrientedTri(List<Vector3> verts, List<int> tris, int a, int b, int c, Vector3 outwardNormal)
         {

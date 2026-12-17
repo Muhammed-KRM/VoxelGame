@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Structures;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
@@ -2218,6 +2219,116 @@ namespace Stratocraft.Character
             ReevaluateStaticEquilibrium(worldChunks);
             FlushDirtyStaticTimberChunks(sharedVoxelMat);
             return spawned;
+        }
+
+        /// <summary>
+        /// Cok-ekollu plan (Tas/Tugla, Kemer, Betonarme, Celik Iskelet) hazir DAG dugumunu fiziksel dunyaya yerlestirir (0 B GC).
+        /// </summary>
+        public bool TryPlaceArchitecturalSchoolPiece(
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Vector3 halfExtents,
+            RigidTimberPieceKind kind,
+            byte materialId,
+            StructuralElementRole role,
+            MortarType mortar,
+            float cureRatio01,
+            TemporarySupportFlags tempFlags,
+            bool isGrounded,
+            bool isCylinder,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Material? sharedVoxelMat,
+            out int pieceIdx)
+        {
+            pieceIdx = -1;
+            if (_pieceCount >= MaxActivePiecesCap) return false;
+
+            _soilSampler.WorldChunks = worldChunks;
+            Vector3 safeHe = new Vector3(
+                Mathf.Max(0.025f, halfExtents.x),
+                Mathf.Max(0.025f, halfExtents.y),
+                Mathf.Max(0.025f, halfExtents.z));
+            float lenM = Mathf.Max(0.10f, Mathf.Max(safeHe.x, Mathf.Max(safeHe.y, safeHe.z)) * 2f);
+            float diamM = Mathf.Max(0.08f, Mathf.Min(safeHe.x, safeHe.z) * 2f);
+
+            int islandId = _nextIslandId++;
+            int maxDimIdx = -1;
+            float bestNeighborDistSq = 1.6f * 1.6f;
+            float reach = Mathf.Max(safeHe.x, Mathf.Max(safeHe.y, safeHe.z)) + 0.42f;
+            float reachSq = reach * reach;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0) continue;
+                RigidTimberState st = _pieces[i].State;
+                if (st != RigidTimberState.StaticAnchored && st != RigidTimberState.PendingFastening) continue;
+                Vector3 d = ToUnityVec3(_pieces[i].Position) - worldPos;
+                float dSq = d.sqrMagnitude;
+                if (dSq <= reachSq && dSq < bestNeighborDistSq && _pieces[i].IslandId > 0)
+                {
+                    bestNeighborDistSq = dSq;
+                    maxDimIdx = i;
+                }
+            }
+            if (maxDimIdx >= 0)
+            {
+                islandId = _pieces[maxDimIdx].IslandId;
+            }
+
+            if (isCylinder)
+            {
+                pieceIdx = AddCylinderPieceInternal(
+                    kind, TimberWoodSpecies.Oak, lenM, diamM,
+                    ToSysVec3(worldPos), ToSysQuat(worldRot), islandId, materialId, sharedVoxelMat);
+            }
+            else
+            {
+                pieceIdx = AddBoxPieceInternal(
+                    kind, TimberWoodSpecies.Oak, safeHe * 2f,
+                    ToSysVec3(worldPos), ToSysQuat(worldRot), islandId, materialId, sharedVoxelMat);
+            }
+
+            _pieces[pieceIdx].HalfExtents = ToSysVec3(safeHe);
+            _pieceHalfExtents[pieceIdx] = safeHe;
+            _pieceSettlementFlags[pieceIdx] |= 1;
+            if (isGrounded)
+            {
+                _pieces[pieceIdx].Flags |= 2;
+                if (kind == RigidTimberPieceKind.Post)
+                {
+                    _soilProfiles[pieceIdx] = SoilEmbedmentEvaluator.BuildUniformEmbeddedProfile(
+                        in _pieces[pieceIdx], 0.65f, materialId, compactionFactor: 0.92f, hasStoneCollar: true);
+                }
+            }
+
+            SetPieceStructuralMetadata(pieceIdx, (byte)role, (byte)mortar, cureRatio01, (byte)tempFlags);
+
+            TimberJoineryKind joinery = mortar == MortarType.PortlandConcrete
+                ? TimberJoineryKind.ConcreteMonolithicPour
+                : (kind is RigidTimberPieceKind.SteelHBeam or RigidTimberPieceKind.SteelDeck or RigidTimberPieceKind.ShoringProp
+                    ? TimberJoineryKind.SteelTorqueBolt
+                    : (mortar == MortarType.Lime || mortar == MortarType.Horasan
+                        ? TimberJoineryKind.MortarBonded
+                        : TimberJoineryKind.IronNailed));
+
+            int addedBonds = 0;
+            for (int i = 0; i < pieceIdx && addedBonds < 4; i++)
+            {
+                if (_pieceRemoved[i] != 0) continue;
+                RigidTimberState st = _pieces[i].State;
+                if (st != RigidTimberState.StaticAnchored && st != RigidTimberState.PendingFastening) continue;
+                Vector3 otherPos = ToUnityVec3(_pieces[i].Position);
+                if ((otherPos - worldPos).sqrMagnitude > reachSq) continue;
+                Vector3 contact = (otherPos + worldPos) * 0.5f;
+                StructuralBondLoadRole bondRole = ClassifyStructuralBondLoadRole(i, pieceIdx, ToSysVec3(contact), SysVec3.UnitY);
+                AddBondInternalWithRole(i, pieceIdx, joinery, Mathf.Max(0.14f, diamM), ToSysVec3(contact), SysVec3.UnitY, bondRole);
+                addedBonds++;
+            }
+
+            MarkIslandDirty(islandId);
+            MarkStructureDirty();
+            ReevaluateStaticEquilibrium(worldChunks);
+            FlushDirtyStaticTimberChunks(sharedVoxelMat, maxChunksBudget: 1);
+            return true;
         }
 
         private static string GetFastenerDisplayNameTr(FastenerKind k) => k switch

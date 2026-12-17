@@ -29,7 +29,14 @@ namespace Stratocraft.Core.Construction
         Shovel = 0,
         TimberLog = 1,
         AxeCarpentry = 2,
-        TimberPlank = 3
+        TimberPlank = 3,
+        MasonryBlockAndMortar = 4,
+        ArchCenteringKit = 5,
+        FormworkAndProps = 6,
+        RebarBundle = 7,
+        ConcretePourBucket = 8,
+        SteelBeamAndWrench = 9,
+        TrowelOrPlaster = 10
     }
 
     public struct StructuredPlanEmit

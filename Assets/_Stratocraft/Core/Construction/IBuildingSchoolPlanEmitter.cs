@@ -13,7 +13,20 @@ namespace Stratocraft.Core.Construction
         FloorPlank = 4,
         Rafter = 5,
         RoofSheathing = 6,
-        VerticalLadderHatch = 7
+        VerticalLadderHatch = 7,
+        MasonryWallBlock = 8,
+        MasonryPier = 9,
+        ArchCenteringFrame = 10,
+        ArchVoussoirStone = 11,
+        ArchKeystone = 12,
+        ConcreteFoundationSlab = 13,
+        FormworkPanel = 14,
+        RebarCage = 15,
+        ConcreteColumn = 16,
+        ConcreteSlabDeck = 17,
+        ShoringProp = 18,
+        SteelHColumn = 19,
+        SteelXBrace = 20
     }
 
     public struct PlanElementEmit

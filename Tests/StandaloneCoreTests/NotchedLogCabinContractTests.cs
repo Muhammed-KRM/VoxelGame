@@ -352,5 +352,63 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That((flags & TemporarySupportFlags.TemporarySupport) != 0, Is.True);
             Assert.That((flags & TemporarySupportFlags.IsFormworkStripped) != 0, Is.False);
         }
+
+        [Test]
+        public void NotchedCabin_Flat64x64_ZeroPosts_StandsWithHighStability()
+        {
+            var flat = new FlatTerrainProbeSource(10.0f);
+            var graph = new ModularBuildingPlanGraph();
+            Assert.That(graph.TrySetBuildingSchool(BuildingSchoolPlanKind.LogCabinNotched), Is.True);
+            Assert.That(graph.TryAddRoomRectFullHeightToStory(0, new CellCoord(0, 0), new CellCoord(3, 3), in flat), Is.True);
+            Assert.That(graph.Posts.Count, Is.EqualTo(0), "6.4x6.4m 1-story LogCabinNotched must emit 0 wall/interior posts.");
+
+            var emitter = new NotchedLogCabinEmitter();
+            var roofSolver = new ModularRoofFramingSolver();
+            var roofResult = new ModularRoofFramingResult();
+            var elements = new List<PlanElementEmit>(256);
+            var zones = new List<PlanCoverageZoneSpec>(16);
+            var openings = new List<PlanOpeningEmit>(16);
+            var macroVolumes = new List<PlannerMacroVolume>(128);
+            var dagEmits = new List<StructuredPlanEmit>(256);
+            var dagEdges = new List<DagEdgePair>(512);
+
+            emitter.EmitModular(graph, roofSolver, roofResult, elements, zones, openings, macroVolumes, dagEmits, dagEdges);
+
+            var nodes = new BlueprintNodeSpec[elements.Count];
+            var evals = new BlueprintNodeEvaluation[elements.Count];
+            for (int i = 0; i < elements.Count; i++)
+            {
+                PlanElementEmit el = elements[i];
+                BlueprintPieceKind bpKind = el.Kind switch
+                {
+                    PlanElementKind.Post => BlueprintPieceKind.Post,
+                    PlanElementKind.FloorBeam => BlueprintPieceKind.FloorBeam,
+                    PlanElementKind.RidgeOrTieBeam => BlueprintPieceKind.RidgeOrTieBeam,
+                    PlanElementKind.FloorPlank or PlanElementKind.VerticalLadderHatch => BlueprintPieceKind.FloorDeck,
+                    PlanElementKind.Rafter or PlanElementKind.RoofSheathing => BlueprintPieceKind.RoofSlope,
+                    _ => BlueprintPieceKind.WallLog
+                };
+                nodes[i] = new BlueprintNodeSpec
+                {
+                    Id = (uint)(i + 1),
+                    Kind = bpKind,
+                    Position = el.Position,
+                    Rotation = el.Rotation,
+                    LengthM = el.LengthM,
+                    DiameterM = el.DiameterM,
+                    HalfExtents = el.HalfExtents,
+                    Species = TimberWoodSpecies.Oak,
+                    IsGrounded = el.IsGrounded,
+                    PlannedEmbedDepthM = el.IsGrounded ? CanonicalCarpentrySpec.DefaultPostEmbedDepthM : 0f
+                };
+            }
+
+            BlueprintPlanSummary summary = TimberBlueprintStructuralAnalyzer.AnalyzePlan(
+                nodes, evals, BuildingSchoolPlanKind.LogCabinNotched);
+
+            Assert.That(summary.WillStand, Is.True, () => $"Expected WillStand=true, failures={TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary()}");
+            Assert.That(summary.CollapseCount, Is.EqualTo(0), () => TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
+            Assert.That(summary.OverallStabilityPct, Is.GreaterThanOrEqualTo(80));
+        }
     }
 }

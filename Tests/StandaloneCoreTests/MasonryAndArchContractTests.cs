@@ -311,8 +311,10 @@ namespace Stratocraft.StandaloneCoreTests
             emitter.EmitModular(graph, roofSolver, roofResult, elements, zones, openings, macroVolumes, dagEmits, dagEdges);
             Assert.That(emitter.School, Is.EqualTo(BuildingSchoolPlanKind.StoneMasonry));
             Assert.That(elements.Count, Is.GreaterThan(0));
+            Assert.That(MasonryPlanEmitter.WallThicknessM, Is.GreaterThanOrEqualTo(0.39f));
 
-            // 1) >= 0.60m derin temel hendegi (L0_FoundationPit) & IsGrounded taban sirasi
+            // 1) >= 0.60m derin temel hendegi (L0_FoundationPit), 0 duvar kose diregi & IsGrounded taban sirasi
+            int perimeterPostCount = 0;
             int deepPitCount = 0;
             int groundedCourseBlockCount = 0;
             int upperCourseBlockCount = 0;
@@ -344,9 +346,11 @@ namespace Stratocraft.StandaloneCoreTests
 
                 if (d.BlueprintNodeIndex < 0) continue;
                 PlanElementEmit el = elements[d.BlueprintNodeIndex];
+                if (el.Kind == PlanElementKind.Post) perimeterPostCount++;
 
-                if (el.Kind == PlanElementKind.WallLog && el.Stage == PlanBuildStage.Stage2_Walls)
+                if (el.Kind == PlanElementKind.MasonryWallBlock && el.Stage == PlanBuildStage.Stage2_Walls)
                 {
+                    Assert.That(d.PrimaryTool, Is.EqualTo(DagRequiredTool.MasonryBlockAndMortar));
                     if (el.StoryIndex == 0 && d.CourseIndex == 0)
                     {
                         Assert.That(el.IsGrounded, Is.True, "Ground-story masonry footing course must be IsGrounded.");
@@ -366,32 +370,32 @@ namespace Stratocraft.StandaloneCoreTests
                         if (d.CourseIndex == 1 && (!solidBayCourse1FirstBlockCenterX.HasValue || proj < solidBayCourse1FirstBlockCenterX.Value))
                             solidBayCourse1FirstBlockCenterX = proj;
                     }
-
-                    if (el.WallBayId == wideBayId)
-                    {
-                        if (d.CourseIndex >= 80 && d.CourseIndex < 99)
-                        {
-                            Vector3 axisY = Vector3.Transform(Vector3.UnitY, el.Rotation);
-                            if (MathF.Abs(axisY.Y) > 0.12f) curvedVoussoirCount++;
-                        }
-                        else if (d.CourseIndex == 99)
-                        {
-                            keystoneCount++;
-                        }
-                    }
                 }
-                else if (el.WallBayId == wideBayId && el.Kind == PlanElementKind.FloorBeam && el.Stage == PlanBuildStage.Stage2_Walls)
+                else if (el.WallBayId == wideBayId && el.Kind == PlanElementKind.ArchCenteringFrame && el.Stage == PlanBuildStage.Stage2_Walls)
                 {
+                    Assert.That(d.PrimaryTool, Is.EqualTo(DagRequiredTool.ArchCenteringKit));
                     Assert.That(el.IsGrounded, Is.False);
                     centeringCount++;
                 }
+                else if (el.WallBayId == wideBayId && el.Kind == PlanElementKind.ArchVoussoirStone && el.Stage == PlanBuildStage.Stage2_Walls)
+                {
+                    Assert.That(d.PrimaryTool, Is.EqualTo(DagRequiredTool.MasonryBlockAndMortar));
+                    Vector3 axisY = Vector3.Transform(Vector3.UnitY, el.Rotation);
+                    if (MathF.Abs(axisY.Y) > 0.12f) curvedVoussoirCount++;
+                }
+                else if (el.WallBayId == wideBayId && el.Kind == PlanElementKind.ArchKeystone && el.Stage == PlanBuildStage.Stage2_Walls)
+                {
+                    Assert.That(d.PrimaryTool, Is.EqualTo(DagRequiredTool.MasonryBlockAndMortar));
+                    keystoneCount++;
+                }
             }
 
+            Assert.That(perimeterPostCount, Is.EqualTo(0), "StoneMasonry must emit ZERO perimeter/corner PlanElementKind.Post.");
             Assert.That(deepPitCount, Is.GreaterThanOrEqualTo(4));
             Assert.That(groundedCourseBlockCount, Is.GreaterThanOrEqualTo(4));
             Assert.That(upperCourseBlockCount, Is.GreaterThan(0));
-            Assert.That(centeringCount, Is.GreaterThanOrEqualTo(1), "Wide opening (>1.60m / >2.20m) must emit WoodenArchCentering.");
-            Assert.That(curvedVoussoirCount, Is.GreaterThanOrEqualTo(4), "Wide opening must emit curved ArchVoussoir stones.");
+            Assert.That(centeringCount, Is.GreaterThanOrEqualTo(1), "Wide opening (>1.60m / >2.20m) must emit ArchCenteringFrame.");
+            Assert.That(curvedVoussoirCount, Is.GreaterThanOrEqualTo(4), "Wide opening must emit curved ArchVoussoirStone blocks.");
             Assert.That(keystoneCount, Is.EqualTo(1), "Wide opening arch must emit central ArchKeystone.");
             Assert.That(solidBayCourse0FirstBlockCenterX.HasValue && solidBayCourse1FirstBlockCenterX.HasValue, Is.True);
             Assert.That(MathF.Abs(solidBayCourse1FirstBlockCenterX!.Value - solidBayCourse0FirstBlockCenterX!.Value), Is.GreaterThan(0.10f),
@@ -409,10 +413,10 @@ namespace Stratocraft.StandaloneCoreTests
                 PlanElementEmit el = elements[i];
                 BlueprintPieceKind bpKind = el.Kind switch
                 {
-                    PlanElementKind.Post => BlueprintPieceKind.Post,
-                    PlanElementKind.WallLog => BlueprintPieceKind.WallLog,
-                    PlanElementKind.FloorBeam => BlueprintPieceKind.FloorBeam,
-                    PlanElementKind.RidgeOrTieBeam => BlueprintPieceKind.RidgeOrTieBeam,
+                    PlanElementKind.Post or PlanElementKind.MasonryPier => BlueprintPieceKind.Post,
+                    PlanElementKind.WallLog or PlanElementKind.MasonryWallBlock => BlueprintPieceKind.WallLog,
+                    PlanElementKind.FloorBeam or PlanElementKind.ArchCenteringFrame => BlueprintPieceKind.FloorBeam,
+                    PlanElementKind.RidgeOrTieBeam or PlanElementKind.ArchVoussoirStone or PlanElementKind.ArchKeystone => BlueprintPieceKind.RidgeOrTieBeam,
                     PlanElementKind.FloorPlank or PlanElementKind.VerticalLadderHatch => BlueprintPieceKind.FloorDeck,
                     _ => BlueprintPieceKind.RoofSlope
                 };

@@ -7,6 +7,7 @@ using Stratocraft.Character.Data;
 using Stratocraft.Character.Diagnostics;
 using Stratocraft.Character.Systems;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Construction;
 using Stratocraft.Core.Logging;
 using Stratocraft.Core.Modding;
 using Stratocraft.Core.Persistence;
@@ -5406,7 +5407,9 @@ namespace Stratocraft.Character
             }
 
             bool weatherInstConsumedClick = TryPlaceHeldWeatherInstrumentOnRightClick(uiBlocked);
-            bool anyOtherClickConsumed = campfireConsumedClick || bloomeryConsumedClick || wheelbarrowConsumedClick || windmillConsumedClick || weatherInstConsumedClick || shovelConsumedClick || postholeClickWedge || _timberPreviewConsumedClickThisFrame || _timberPreviewCtrl.IsHoldingPlankAtTarget;
+            bool schoolPieceConsumedClick = !uiBlocked && !weatherInstConsumedClick && !_miningCtrl.IsCrystalActive &&
+                Input.GetMouseButtonDown(1) && TryPlaceHeldSchoolMaterialOnBlueprintDagRightClick();
+            bool anyOtherClickConsumed = campfireConsumedClick || bloomeryConsumedClick || wheelbarrowConsumedClick || windmillConsumedClick || weatherInstConsumedClick || schoolPieceConsumedClick || shovelConsumedClick || postholeClickWedge || _timberPreviewConsumedClickThisFrame || _timberPreviewCtrl.IsHoldingPlankAtTarget;
             bool soilBackfillConsumedClick = !uiBlocked &&
                                              !anyOtherClickConsumed &&
                                              holdingSoilTerrainMode &&
@@ -13381,6 +13384,194 @@ namespace Stratocraft.Character
             }
 
             return false;
+        }
+
+        private bool TryPlaceHeldSchoolMaterialOnBlueprintDagRightClick()
+        {
+            if (!_blueprintPlannerCtrl.TryGetCrosshairReadyDagNode(out BlueprintDagNode dagNode, out BlueprintNodeSpec nodeSpec))
+                return false;
+
+            if (dagNode.PrimaryTool < DagRequiredTool.MasonryBlockAndMortar)
+                return false;
+
+            if (!_blueprintPlannerCtrl.TryGetHeldConstructionTool(out DagRequiredTool heldTool) || heldTool != dagNode.PrimaryTool)
+                return false;
+
+            VisualInventorySlot active = _holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+            if (!_holsterCtrl.IsCreativeMode && active.Kind != InventoryItemKind.ToolTrowel && active.Kind != InventoryItemKind.ToolTorqueWrench && active.Kind != InventoryItemKind.ToolConcreteVibrator)
+            {
+                if (!_holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1))
+                {
+                    _miningCtrl.LastFeedbackText = "Malzeme kalmadi — canta veya [B] katalogdan sec!";
+                    return false;
+                }
+            }
+
+            ResolveSchoolPiecePhysicsMapping(
+                dagNode.ElementKind,
+                active.Kind,
+                out RigidTimberPieceKind rKind,
+                out byte matId,
+                out StructuralElementRole role,
+                out MortarType mortar,
+                out float cure01,
+                out TemporarySupportFlags tempFlags,
+                out bool isCyl);
+
+            Vector3 pos = new Vector3(nodeSpec.Position.X, nodeSpec.Position.Y, nodeSpec.Position.Z);
+            Quaternion rot = new Quaternion(nodeSpec.Rotation.X, nodeSpec.Rotation.Y, nodeSpec.Rotation.Z, nodeSpec.Rotation.W);
+            Vector3 he = new Vector3(nodeSpec.HalfExtents.X, nodeSpec.HalfExtents.Y, nodeSpec.HalfExtents.Z);
+            if (he.sqrMagnitude < 1e-5f)
+            {
+                float rad = Mathf.Max(0.08f, nodeSpec.DiameterM * 0.5f);
+                he = new Vector3(rad, Mathf.Max(0.15f, nodeSpec.LengthM * 0.5f), rad);
+            }
+
+            if (!_rigidTimberBridge.TryPlaceArchitecturalSchoolPiece(
+                    pos, rot, he, rKind, matId, role, mortar, cure01, tempFlags,
+                    nodeSpec.IsGrounded, isCyl, _worldChunks, SharedVoxelMaterial, out _))
+            {
+                return false;
+            }
+
+            _blueprintPlannerCtrl.MarkDagNodeBuiltById(dagNode.NodeId);
+            _miningCtrl.LastFeedbackText = $"Plan parcasi yerlestirildi: {dagNode.ElementKind}";
+            return true;
+        }
+
+        private void ResolveSchoolPiecePhysicsMapping(
+            PlanElementKind kind,
+            InventoryItemKind heldItem,
+            out RigidTimberPieceKind rKind,
+            out byte matId,
+            out StructuralElementRole role,
+            out MortarType mortar,
+            out float cure01,
+            out TemporarySupportFlags tempFlags,
+            out bool isCyl)
+        {
+            bool creative = _holsterCtrl.IsCreativeMode;
+            switch (kind)
+            {
+                case PlanElementKind.MasonryWallBlock:
+                    rKind = RigidTimberPieceKind.MasonryBlock;
+                    matId = heldItem == InventoryItemKind.FiredBrick ? MaterialIdCatalog.FiredClayBrick : MaterialIdCatalog.CutAshlarStone;
+                    role = StructuralElementRole.AshlarMasonryWall;
+                    mortar = MortarType.Lime;
+                    cure01 = creative ? 1f : 0.25f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    break;
+                case PlanElementKind.MasonryPier:
+                    rKind = RigidTimberPieceKind.MasonryBlock;
+                    matId = MaterialIdCatalog.CutAshlarStone;
+                    role = StructuralElementRole.AshlarMasonryWall;
+                    mortar = MortarType.Lime;
+                    cure01 = creative ? 1f : 0.40f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    break;
+                case PlanElementKind.ArchCenteringFrame:
+                    rKind = RigidTimberPieceKind.FormworkPanel;
+                    matId = MaterialIdCatalog.FormworkTimberBoard;
+                    role = StructuralElementRole.WoodenArchCentering;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.TemporarySupport;
+                    isCyl = false;
+                    break;
+                case PlanElementKind.ArchVoussoirStone:
+                    rKind = RigidTimberPieceKind.ArchVoussoir;
+                    matId = MaterialIdCatalog.CutAshlarStone;
+                    role = StructuralElementRole.ArchVoussoir;
+                    mortar = MortarType.Lime;
+                    cure01 = creative ? 1f : 0.35f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    break;
+                case PlanElementKind.ArchKeystone:
+                    rKind = RigidTimberPieceKind.ArchKeystone;
+                    matId = MaterialIdCatalog.CutAshlarStone;
+                    role = StructuralElementRole.ArchKeystone;
+                    mortar = MortarType.Lime;
+                    cure01 = creative ? 1f : 0.50f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    break;
+                case PlanElementKind.ConcreteFoundationSlab:
+                case PlanElementKind.ConcreteSlabDeck:
+                    rKind = RigidTimberPieceKind.ConcreteElement;
+                    matId = creative ? MaterialIdCatalog.CuredReinforcedConcrete : MaterialIdCatalog.WetPortlandConcrete;
+                    role = StructuralElementRole.TimberRingBeam;
+                    mortar = MortarType.PortlandConcrete;
+                    cure01 = creative ? 1f : 0.05f;
+                    tempFlags = creative ? TemporarySupportFlags.IsVibratedConcrete : TemporarySupportFlags.None;
+                    isCyl = false;
+                    break;
+                case PlanElementKind.ConcreteColumn:
+                    rKind = RigidTimberPieceKind.ConcreteElement;
+                    matId = creative ? MaterialIdCatalog.CuredReinforcedConcrete : MaterialIdCatalog.WetPortlandConcrete;
+                    role = StructuralElementRole.TimberRingBeam;
+                    mortar = MortarType.PortlandConcrete;
+                    cure01 = creative ? 1f : 0.15f;
+                    tempFlags = creative ? TemporarySupportFlags.IsVibratedConcrete : TemporarySupportFlags.None;
+                    isCyl = false;
+                    break;
+                case PlanElementKind.FormworkPanel:
+                    rKind = RigidTimberPieceKind.FormworkPanel;
+                    matId = MaterialIdCatalog.FormworkTimberBoard;
+                    role = StructuralElementRole.ConcreteColumnFormwork;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.TemporarySupport;
+                    isCyl = false;
+                    break;
+                case PlanElementKind.RebarCage:
+                    rKind = RigidTimberPieceKind.ConcreteElement;
+                    matId = MaterialIdCatalog.SteelRebarMesh;
+                    role = StructuralElementRole.RebarColumnCage;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = true;
+                    break;
+                case PlanElementKind.ShoringProp:
+                    rKind = RigidTimberPieceKind.ShoringProp;
+                    matId = MaterialIdCatalog.Steel;
+                    role = StructuralElementRole.TelescopicShoringProp;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.TemporarySupport;
+                    isCyl = true;
+                    break;
+                case PlanElementKind.SteelHColumn:
+                    rKind = RigidTimberPieceKind.SteelHBeam;
+                    matId = MaterialIdCatalog.Steel;
+                    role = StructuralElementRole.SteelHBeamColumn;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    break;
+                case PlanElementKind.SteelXBrace:
+                    rKind = RigidTimberPieceKind.SteelHBeam;
+                    matId = MaterialIdCatalog.Steel;
+                    role = StructuralElementRole.SteelXBrace;
+                    mortar = MortarType.None;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = true;
+                    break;
+                default:
+                    rKind = RigidTimberPieceKind.MasonryBlock;
+                    matId = MaterialIdCatalog.CutAshlarStone;
+                    role = StructuralElementRole.AshlarMasonryWall;
+                    mortar = MortarType.Lime;
+                    cure01 = 1f;
+                    tempFlags = TemporarySupportFlags.None;
+                    isCyl = false;
+                    break;
+            }
         }
 
         private static string GetWeatherInstrumentDisplayName(PrimitiveCraftOutputId kind) => kind switch
