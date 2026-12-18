@@ -1429,4 +1429,296 @@ namespace Stratocraft.Core.Structures
             return qUlt / 1.50f;
         }
     }
+
+    /// <summary>
+    /// Faz R3 (DOK1 §3.2 &amp; DOK3 §1.2): 4 ayri viskoz beton karisimi sinifi.
+    /// </summary>
+    public enum ConcreteMixKind : byte
+    {
+        None = 0,
+        Grobeton = 1,
+        RomanPozzolana = 2,
+        StructuralC25 = 3,
+        HydraulicResonanceC40 = 4
+    }
+
+    /// <summary>
+    /// Faz R3 (DOK1 §3.2 &amp; DOK3 §2.2): Modern dalgic vibrator yerine donem-uyumlu + arkanik 3 sikistirma aleti.
+    /// </summary>
+    public enum CompactionToolKind : byte
+    {
+        None = 0,
+        IronTampingRod = 1,
+        WoodenFormworkMallet = 2,
+        ResonanceCompactionStaff = 3
+    }
+
+    /// <summary>
+    /// Faz R3: Tekil bir beton karisiminin Bingham reolojisi, w/c orani, pot-life, su-alti/don direnci ve mukavemet profili.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    public readonly struct ConcreteMixProfile
+    {
+        public readonly ConcreteMixKind MixKind;
+        public readonly byte CuresUnderwaterByte;
+        public readonly byte FreezeResistantBelowMinus10CByte;
+        public readonly byte IsLevelingBedOnlyByte;
+        public readonly float WaterCementRatio;
+        public readonly float BinghamYieldStressPa;
+        public readonly float PlasticViscosityPaSec;
+        public readonly float YieldSlopeMPerM;
+        public readonly float PotLifeSeconds;
+        public readonly float FullCureSeconds;
+        public readonly float BaseCompressiveMpa;
+        public readonly float StrengthMultiplier;
+        public readonly string DisplayName;
+        public readonly string VolumetricRatioLabel;
+
+        public bool CuresUnderwater => CuresUnderwaterByte != 0;
+        public bool FreezeResistantBelowMinus10C => FreezeResistantBelowMinus10CByte != 0;
+        public bool IsLevelingBedOnly => IsLevelingBedOnlyByte != 0;
+
+        public ConcreteMixProfile(
+            ConcreteMixKind mixKind,
+            float waterCementRatio,
+            float binghamYieldStressPa,
+            float plasticViscosityPaSec,
+            float yieldSlopeMPerM,
+            float potLifeSeconds,
+            float fullCureSeconds,
+            float baseCompressiveMpa,
+            float strengthMultiplier,
+            bool curesUnderwater,
+            bool freezeResistantBelowMinus10C,
+            bool isLevelingBedOnly,
+            string displayName,
+            string volumetricRatioLabel)
+        {
+            MixKind = mixKind;
+            CuresUnderwaterByte = curesUnderwater ? (byte)1 : (byte)0;
+            FreezeResistantBelowMinus10CByte = freezeResistantBelowMinus10C ? (byte)1 : (byte)0;
+            IsLevelingBedOnlyByte = isLevelingBedOnly ? (byte)1 : (byte)0;
+            WaterCementRatio = waterCementRatio;
+            BinghamYieldStressPa = binghamYieldStressPa;
+            PlasticViscosityPaSec = plasticViscosityPaSec;
+            YieldSlopeMPerM = yieldSlopeMPerM;
+            PotLifeSeconds = potLifeSeconds;
+            FullCureSeconds = fullCureSeconds;
+            BaseCompressiveMpa = baseCompressiveMpa;
+            StrengthMultiplier = strengthMultiplier;
+            DisplayName = displayName;
+            VolumetricRatioLabel = volumetricRatioLabel;
+        }
+    }
+
+    /// <summary>
+    /// Faz R3 (DOK1 §3 &amp; §6, DOK3 §1.2-§3.3): 4 beton karisiminin kanonik Bingham reoloji sabitleri,
+    /// pot-life (720..1080 sn = 12..18 dk), su-alti kur, -10 °C don cezasi, 1.20 m hidrostatik blowout
+    /// ve 0.85 erken yukleme sehimi (creep) esikleri.
+    /// </summary>
+    public static class ConcreteMixConstants
+    {
+        /// <summary>Taze beton ozgul agirligi rho*g (kN/m^3).</summary>
+        public const float WetConcreteSpecificWeightKnPerM3 = 23.5f;
+
+        /// <summary>Izole Bingham bulamac cozucusu yatay alt-voksel sutun boyutu (0.20 m x 0.20 m).</summary>
+        public const float SlurryCellSizeM = 0.20f;
+
+        /// <summary>Soguk biyom don hasari sicaklik esigi (&lt;= -10 °C).</summary>
+        public const float FrostThresholdTempCelsius = -10.0f;
+
+        /// <summary>Korumasiz normal yas betonun &lt;= -10 °C altinda kaybettiği basinc mukavemeti orani (%40 kayip).</summary>
+        public const float NormalFrostStrengthPenalty = 0.40f;
+
+        /// <summary>Soguk biyomda SiteBrazier olmadan yavaslayan priz hiz carpani (0.40x).</summary>
+        public const float ColdCureRateMultiplier = 0.40f;
+
+        /// <summary>SiteBrazier (4.5 m) isitma alaninda hizlanan priz hiz carpani (1.15x).</summary>
+        public const float BrazierWarmCureRateMultiplier = 1.15f;
+
+        /// <summary>SiteBrazier don-kur koruma yaricapi (4.5 m).</summary>
+        public const float SiteBrazierProtectionRadiusM = 4.5f;
+
+        /// <summary>Dikme/kusak destegi olmadan tek seferde kalip patlamasi (Blowout) yaratan islak beton yuksekligi (1.20 m).</summary>
+        public const float HydrostaticBlowoutHeightM = 1.20f;
+
+        /// <summary>Ust kat yuklemesi veya kalip/dikme tam guvenligi icin erken yukleme sehimi (creep) kur esigi (0.85).</summary>
+        public const float EarlyLoadCreepCureThreshold = 0.85f;
+
+        /// <summary>Minimum pot-life suresi (12 gercek dk = 720 sn).</summary>
+        public const float MinPotLifeSeconds = 720f;
+
+        /// <summary>Maksimum pot-life suresi (18 gercek dk = 1080 sn).</summary>
+        public const float MaxPotLifeSeconds = 1080f;
+
+        /// <summary>Taze dokulmus sikistirilmamis betonun baslangic hapsolmus hava boslugu orani (%14).</summary>
+        public const float DefaultInitialAirVoid01 = 0.14f;
+
+        /// <summary>IronTampingRod sisleme ile ulasilabilen taban hava boslugu orani (%2.5).</summary>
+        public const float IronTampingRodMinAirVoid01 = 0.025f;
+
+        /// <summary>WoodenFormworkMallet dis kalip tokmaklama ile ulasilabilen taban hava boslugu orani (%2.0).</summary>
+        public const float WoodenMalletMinAirVoid01 = 0.020f;
+
+        /// <summary>ResonanceCompactionStaff akustik rezonans ile ulasilabilen taban hava boslugu orani (%1.0 &lt;= %1.5).</summary>
+        public const float ResonanceStaffMinAirVoid01 = 0.010f;
+
+        /// <summary>Standart dolu beton kovasi dokum hacmi (16.0 litre = 0.016 m^3).</summary>
+        public const float StandardBucketPourLiters = 16.0f;
+
+        // --- 4 Karisim Tekil Sabitleri ---
+        public const float GrobetonWaterCementRatio = 0.65f;
+        public const float RomanPozzolanaWaterCementRatio = 0.50f;
+        public const float StructuralC25WaterCementRatio = 0.48f;
+        public const float HydraulicResonanceC40WaterCementRatio = 0.40f;
+
+        public const float GrobetonYieldStressPa = 950f;
+        public const float RomanPozzolanaYieldStressPa = 620f;
+        public const float StructuralC25YieldStressPa = 320f;
+        public const float HydraulicResonanceC40YieldStressPa = 210f;
+
+        public const float GrobetonPlasticViscosityPaSec = 65f;
+        public const float RomanPozzolanaPlasticViscosityPaSec = 48f;
+        public const float StructuralC25PlasticViscosityPaSec = 28f;
+        public const float HydraulicResonanceC40PlasticViscosityPaSec = 32f;
+
+        public const float GrobetonYieldSlopeMPerM = 0.24f;
+        public const float RomanPozzolanaYieldSlopeMPerM = 0.18f;
+        public const float StructuralC25YieldSlopeMPerM = 0.12f;
+        public const float HydraulicResonanceC40YieldSlopeMPerM = 0.095f;
+
+        public const float GrobetonPotLifeSeconds = 1080f;
+        public const float RomanPozzolanaPotLifeSeconds = 960f;
+        public const float StructuralC25PotLifeSeconds = 900f;
+        public const float HydraulicResonanceC40PotLifeSeconds = 720f;
+
+        private static readonly ConcreteMixProfile[] Profiles =
+        {
+            // 0: None
+            new ConcreteMixProfile(
+                ConcreteMixKind.None,
+                waterCementRatio: 0.0f,
+                binghamYieldStressPa: 0f,
+                plasticViscosityPaSec: 1f,
+                yieldSlopeMPerM: 0f,
+                potLifeSeconds: 0f,
+                fullCureSeconds: 0f,
+                baseCompressiveMpa: 0f,
+                strengthMultiplier: 0f,
+                curesUnderwater: false,
+                freezeResistantBelowMinus10C: false,
+                isLevelingBedOnly: false,
+                displayName: "Yok",
+                volumetricRatioLabel: "-"),
+
+            // 1: Grobeton (1:3:5, w/c 0.65, yalnizca temel tesviye yatagi)
+            new ConcreteMixProfile(
+                ConcreteMixKind.Grobeton,
+                waterCementRatio: GrobetonWaterCementRatio,
+                binghamYieldStressPa: GrobetonYieldStressPa,
+                plasticViscosityPaSec: GrobetonPlasticViscosityPaSec,
+                yieldSlopeMPerM: GrobetonYieldSlopeMPerM,
+                potLifeSeconds: GrobetonPotLifeSeconds,
+                fullCureSeconds: 420f,
+                baseCompressiveMpa: 12.0f,
+                strengthMultiplier: 0.45f,
+                curesUnderwater: false,
+                freezeResistantBelowMinus10C: false,
+                isLevelingBedOnly: true,
+                displayName: "Grobeton (Temel Tesviye Betonu C8/12)",
+                volumetricRatioLabel: "1:3:5 (w/c 0.65)"),
+
+            // 2: RomanPozzolana (1:2 Sicak Kirec:Puzolana + Kaba Tas, w/c 0.50, su altinda %100 priz alir!)
+            new ConcreteMixProfile(
+                ConcreteMixKind.RomanPozzolana,
+                waterCementRatio: RomanPozzolanaWaterCementRatio,
+                binghamYieldStressPa: RomanPozzolanaYieldStressPa,
+                plasticViscosityPaSec: RomanPozzolanaPlasticViscosityPaSec,
+                yieldSlopeMPerM: RomanPozzolanaYieldSlopeMPerM,
+                potLifeSeconds: RomanPozzolanaPotLifeSeconds,
+                fullCureSeconds: MortarConstants.HorasanFullCureSeconds,
+                baseCompressiveMpa: 22.0f,
+                strengthMultiplier: 0.85f,
+                curesUnderwater: true,
+                freezeResistantBelowMinus10C: false,
+                isLevelingBedOnly: false,
+                displayName: "Roma / Horasan Puzolanik Betonu (Su Altı Kür)",
+                volumetricRatioLabel: "1:2+Agrega (w/c 0.50)"),
+
+            // 3: StructuralC25 (1:2:3 Portland:Kum:Kirmatas, w/c 0.48, ana tasiyici betonarme)
+            new ConcreteMixProfile(
+                ConcreteMixKind.StructuralC25,
+                waterCementRatio: StructuralC25WaterCementRatio,
+                binghamYieldStressPa: StructuralC25YieldStressPa,
+                plasticViscosityPaSec: StructuralC25PlasticViscosityPaSec,
+                yieldSlopeMPerM: StructuralC25YieldSlopeMPerM,
+                potLifeSeconds: StructuralC25PotLifeSeconds,
+                fullCureSeconds: MortarConstants.ConcreteSlabShoringFullCureSeconds,
+                baseCompressiveMpa: 30.0f,
+                strengthMultiplier: 1.00f,
+                curesUnderwater: false,
+                freezeResistantBelowMinus10C: false,
+                isLevelingBedOnly: false,
+                displayName: "Yapısal Portland Betonu (C25/30)",
+                volumetricRatioLabel: "1:2:3 (w/c 0.48)"),
+
+            // 4: HydraulicResonanceC40 (1:1.5:2.5 + Puzolan + Rezonans Kristali, w/c 0.40, <= -10 °C donmaz!)
+            new ConcreteMixProfile(
+                ConcreteMixKind.HydraulicResonanceC40,
+                waterCementRatio: HydraulicResonanceC40WaterCementRatio,
+                binghamYieldStressPa: HydraulicResonanceC40YieldStressPa,
+                plasticViscosityPaSec: HydraulicResonanceC40PlasticViscosityPaSec,
+                yieldSlopeMPerM: HydraulicResonanceC40YieldSlopeMPerM,
+                potLifeSeconds: HydraulicResonanceC40PotLifeSeconds,
+                fullCureSeconds: 480f,
+                baseCompressiveMpa: 48.0f,
+                strengthMultiplier: 1.35f,
+                curesUnderwater: false,
+                freezeResistantBelowMinus10C: true,
+                isLevelingBedOnly: false,
+                displayName: "Hidrolik Don-Dirençli Rezonans Betonu (C40+)",
+                volumetricRatioLabel: "1:1.5:2.5+Rez (w/c 0.40)")
+        };
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ConcreteMixProfile GetProfile(ConcreteMixKind mixKind)
+        {
+            int idx = (int)mixKind;
+            if ((uint)idx >= (uint)Profiles.Length)
+            {
+                return Profiles[0];
+            }
+            return Profiles[idx];
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetBinghamYieldStressPa(ConcreteMixKind mixKind) => GetProfile(mixKind).BinghamYieldStressPa;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetPlasticViscosityPaSec(ConcreteMixKind mixKind) => GetProfile(mixKind).PlasticViscosityPaSec;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetYieldSlopeMPerM(ConcreteMixKind mixKind) => GetProfile(mixKind).YieldSlopeMPerM;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetWaterCementRatio(ConcreteMixKind mixKind) => GetProfile(mixKind).WaterCementRatio;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetPotLifeSeconds(ConcreteMixKind mixKind) => GetProfile(mixKind).PotLifeSeconds;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetFullCureSeconds(ConcreteMixKind mixKind) => GetProfile(mixKind).FullCureSeconds;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetStrengthMultiplier(ConcreteMixKind mixKind) => GetProfile(mixKind).StrengthMultiplier;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool CuresUnderwater(ConcreteMixKind mixKind) => GetProfile(mixKind).CuresUnderwater;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool FreezeResistantBelowMinus10C(ConcreteMixKind mixKind) => GetProfile(mixKind).FreezeResistantBelowMinus10C;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static string GetDisplayName(ConcreteMixKind mixKind) => GetProfile(mixKind).DisplayName;
+    }
 }

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Construction;
+using Stratocraft.Core.Logging;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
@@ -43,7 +44,23 @@ namespace Stratocraft.Character
         OilTallowLamp = 24,
         StairRailingSegment = 25,
         MechanicalSawmill = 26,
-        SimpleWoodenLadder = 27
+        SimpleWoodenLadder = 27,
+        FiredBrick = 28,
+        AshlarBlock = 29,
+        AdobeBrick = 30,
+        MortarBucket = 31,
+        FreshConcreteBucket = 32,
+        GrobetonLevelingBucket = 33,
+        RomanPozzolanaConcreteBucket = 34,
+        HydraulicResonanceConcreteBucket = 35,
+        TimberFormworkBoard = 36,
+        SteelRebarBundle = 37,
+        TimberWedgeShoringProp = 38,
+        IronScrewJackProp = 39,
+        SteelHBeamColumn = 40,
+        SteelXBraceAndDeck = 41,
+        SiteTarpaulinShed = 42,
+        StrawShippingCrate = 43
     }
 
     /// <summary>
@@ -192,9 +209,24 @@ namespace Stratocraft.Character
         private float _lastLogGlowLenM;
         private int _lastGuidedDagNodeId = -1;
         private DagLayer _lastGuidedDagLayer;
+        private PlanElementKind _lastGuidedDagElemKind;
+        private BuildingSchoolPlanKind _lastGuidedDagSchool = (BuildingSchoolPlanKind)255;
+        private bool _lastGuidedDagIsSteel;
         private bool _lastGuidedDagToolMatch;
         private float _lastGuidedDagLenM = -1f;
         private string _cachedGuidedDagHint = string.Empty;
+
+        // [R2-PREVIEW] Free-world school piece preview transition logger & 0-GC HUD cache
+        private TimberBuildPreviewKind _lastLoggedFreePreviewKind = TimberBuildPreviewKind.None;
+        private FreePlaceGhostState _lastLoggedFreePreviewState = (FreePlaceGhostState)255;
+        private bool _lastLoggedFreePreviewHitValid;
+        private TimberBuildPreviewKind _cachedFreeHudKind = TimberBuildPreviewKind.None;
+        private FreePlaceGhostState _cachedFreeHudState = (FreePlaceGhostState)255;
+        private int _cachedFreeHudSupportPct = -1;
+        private int _cachedFreeHudYawDeg = int.MinValue;
+        private string _cachedFreeHudReason = string.Empty;
+        private string _cachedFreeHudText = string.Empty;
+        private Color _lastGhostTintColor = new Color(-1f, -1f, -1f, -1f);
 
         public bool AxeAutoAssistEnabled => _axeAutoAssistEnabled;
         public void SetAxeAutoAssist(bool enabled) => _axeAutoAssistEnabled = enabled;
@@ -241,6 +273,7 @@ namespace Stratocraft.Character
             {
                 UnityEngine.Object.Destroy(_ghostMat);
                 _ghostMat = null;
+                _lastGhostTintColor = new Color(-1f, -1f, -1f, -1f);
             }
             if (_pinnedBlueprintMat != null)
             {
@@ -1865,6 +1898,7 @@ namespace Stratocraft.Character
                 _isHoldingPlankAtTarget = false;
                 _isHoldingPlankFastenedAlready = false;
                 _manualPinCount = 0;
+                _lastLoggedFreePreviewKind = TimberBuildPreviewKind.None;
                 HidePlankNailHelperVisuals();
                 if (_ghostGo != null) _ghostGo.SetActive(false);
                 if (_axeCarpentryGhostGo != null) _axeCarpentryGhostGo.SetActive(false);
@@ -1913,6 +1947,22 @@ namespace Stratocraft.Character
                     InventoryItemKind.DoorKit => TimberBuildPreviewKind.HingedDoor,
                     InventoryItemKind.WindowKit => TimberBuildPreviewKind.WindowShutter,
                     InventoryItemKind.FireplaceChimneyKit => TimberBuildPreviewKind.StoneFireplace,
+                    InventoryItemKind.FiredBrick => TimberBuildPreviewKind.FiredBrick,
+                    InventoryItemKind.AshlarBlock => TimberBuildPreviewKind.AshlarBlock,
+                    InventoryItemKind.AdobeBrick => TimberBuildPreviewKind.AdobeBrick,
+                    InventoryItemKind.MortarBucket => TimberBuildPreviewKind.MortarBucket,
+                    InventoryItemKind.FreshConcreteBucket => TimberBuildPreviewKind.FreshConcreteBucket,
+                    InventoryItemKind.GrobetonLevelingBucket => TimberBuildPreviewKind.GrobetonLevelingBucket,
+                    InventoryItemKind.RomanPozzolanaConcreteBucket => TimberBuildPreviewKind.RomanPozzolanaConcreteBucket,
+                    InventoryItemKind.HydraulicResonanceConcreteBucket => TimberBuildPreviewKind.HydraulicResonanceConcreteBucket,
+                    InventoryItemKind.TimberFormworkBoard => TimberBuildPreviewKind.TimberFormworkBoard,
+                    InventoryItemKind.SteelRebarBundle => TimberBuildPreviewKind.SteelRebarBundle,
+                    InventoryItemKind.TimberWedgeShoringProp => TimberBuildPreviewKind.TimberWedgeShoringProp,
+                    InventoryItemKind.IronScrewJackProp => TimberBuildPreviewKind.IronScrewJackProp,
+                    InventoryItemKind.SteelHBeamColumn => TimberBuildPreviewKind.SteelHBeamColumn,
+                    InventoryItemKind.SteelXBraceAndDeck => TimberBuildPreviewKind.SteelXBraceAndDeck,
+                    InventoryItemKind.SiteTarpaulinShed => TimberBuildPreviewKind.SiteTarpaulinShed,
+                    InventoryItemKind.StrawShippingCrate => TimberBuildPreviewKind.StrawShippingCrate,
                     InventoryItemKind.InteriorFurnitureKit => activeSlot.SubId switch
                     {
                         0 => TimberBuildPreviewKind.WallTorchSconce,
@@ -1999,6 +2049,11 @@ namespace Stratocraft.Character
                     miningCtrl.LastFeedbackText = measFeedback;
                     return true;
                 }
+            }
+
+            if (!IsFreeWorldSchoolPreviewKind(effectiveKind))
+            {
+                _lastLoggedFreePreviewKind = TimberBuildPreviewKind.None;
             }
 
             if (effectiveKind == TimberBuildPreviewKind.None)
@@ -2126,6 +2181,28 @@ namespace Stratocraft.Character
             else
             {
                 HidePlankNailHelperVisuals();
+            }
+
+            // A-FREE) SERBEST DUNYA EKOL & SANTIYE ELEMANLARI 1:1 CANLI 3B HAYALET ONIZLEME ([R2-PREVIEW])
+            if (IsFreeWorldSchoolPreviewKind(effectiveKind))
+            {
+                StepFreeWorldSchoolPiecePreview(
+                    effectiveKind,
+                    activeSlot.Kind,
+                    cam,
+                    playerTr,
+                    fwdFlat,
+                    bestDist,
+                    targetPos,
+                    targetHitNormal,
+                    hitTerrainInRange,
+                    hitTimber,
+                    usedHitTimberIdx,
+                    rigidTimberBridge,
+                    holsterCtrl,
+                    worldChunks,
+                    out hudHint);
+                return false;
             }
 
             // A0) ILKEL ORGU DUVAR (WATTLE WALL PANEL — Oluksuz direkler arasi hafif duvar!)
@@ -3004,10 +3081,331 @@ namespace Stratocraft.Character
             _ghostMat = CreateTransparentWireframeMaterial(new Color(0.96f, 0.84f, 0.42f, 0.58f)); // Yari-seffaf Da Vinci altin-parsomen dis cizgi!
         }
 
+        private static bool IsFreeWorldSchoolPreviewKind(TimberBuildPreviewKind kind) =>
+            kind >= TimberBuildPreviewKind.FiredBrick && kind <= TimberBuildPreviewKind.StrawShippingCrate;
+
+        private static Vector3 GetFreeSchoolPieceHalfExtents(
+            TimberBuildPreviewKind kind,
+            Stage1HolsterAndBackpackController holsterCtrl)
+        {
+            switch (kind)
+            {
+                case TimberBuildPreviewKind.FiredBrick:
+                    return new Vector3(
+                        CourseAssistPreviewSession.DefaultBrickLengthM * 0.5f,
+                        CourseAssistPreviewSession.DefaultBrickHeightM * 0.5f,
+                        CourseAssistPreviewSession.DefaultBrickDepthM * 0.5f);
+                case TimberBuildPreviewKind.AshlarBlock:
+                    return new Vector3(
+                        CourseAssistPreviewSession.DefaultAshlarLengthM * 0.5f,
+                        CourseAssistPreviewSession.DefaultAshlarHeightM * 0.5f,
+                        CourseAssistPreviewSession.DefaultAshlarDepthM * 0.5f);
+                case TimberBuildPreviewKind.AdobeBrick:
+                    return new Vector3(0.20f, 0.09f, 0.12f);
+                case TimberBuildPreviewKind.MortarBucket:
+                {
+                    bool hasBrick = holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.FiredBrick, 0, ignoreSubId: true) > 0;
+                    bool hasAshlar = !hasBrick && holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.AshlarBlock, 0, ignoreSubId: true) > 0;
+                    return hasAshlar
+                        ? new Vector3(
+                            CourseAssistPreviewSession.DefaultAshlarLengthM * 0.5f,
+                            CourseAssistPreviewSession.DefaultAshlarHeightM * 0.5f,
+                            CourseAssistPreviewSession.DefaultAshlarDepthM * 0.5f)
+                        : new Vector3(
+                            CourseAssistPreviewSession.DefaultBrickLengthM * 0.5f,
+                            CourseAssistPreviewSession.DefaultBrickHeightM * 0.5f,
+                            CourseAssistPreviewSession.DefaultBrickDepthM * 0.5f);
+                }
+                case TimberBuildPreviewKind.GrobetonLevelingBucket:
+                    return new Vector3(0.45f, 0.09f, 0.45f);
+                case TimberBuildPreviewKind.FreshConcreteBucket:
+                case TimberBuildPreviewKind.RomanPozzolanaConcreteBucket:
+                case TimberBuildPreviewKind.HydraulicResonanceConcreteBucket:
+                    return new Vector3(0.42f, 0.22f, 0.42f);
+                case TimberBuildPreviewKind.TimberFormworkBoard:
+                    return new Vector3(0.45f, 0.65f, 0.04f);
+                case TimberBuildPreviewKind.SteelRebarBundle:
+                    return new Vector3(0.16f, 0.90f, 0.16f);
+                case TimberBuildPreviewKind.TimberWedgeShoringProp:
+                    return new Vector3(0.08f, 1.35f, 0.08f);
+                case TimberBuildPreviewKind.IronScrewJackProp:
+                    return new Vector3(0.09f, 1.35f, 0.09f);
+                case TimberBuildPreviewKind.SteelHBeamColumn:
+                    return new Vector3(0.14f, 1.45f, 0.14f);
+                case TimberBuildPreviewKind.SteelXBraceAndDeck:
+                    return new Vector3(0.65f, 0.06f, 0.65f);
+                case TimberBuildPreviewKind.SiteTarpaulinShed:
+                    return new Vector3(1.40f, 1.15f, 1.10f);
+                case TimberBuildPreviewKind.StrawShippingCrate:
+                    return new Vector3(0.45f, 0.40f, 0.45f);
+                default:
+                    return new Vector3(0.25f, 0.25f, 0.25f);
+            }
+        }
+
+        private void StepFreeWorldSchoolPiecePreview(
+            TimberBuildPreviewKind previewKind,
+            InventoryItemKind heldItemKind,
+            UnityEngine.Camera? cam,
+            Transform playerTr,
+            Vector3 fwdFlat,
+            float bestDist,
+            Vector3 targetPos,
+            Vector3 targetHitNormal,
+            bool hitTerrainInRange,
+            bool hitTimber,
+            int usedHitTimberIdx,
+            Stage1RigidTimberBridge rigidTimberBridge,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            out string hudHint)
+        {
+            Vector3 halfExtents = GetFreeSchoolPieceHalfExtents(previewKind, holsterCtrl);
+            bool hitValid = (hitTimber || hitTerrainInRange) && bestDist <= 6.2f;
+            bool hitPieceFlag = hitValid && hitTimber;
+            bool hitTerrainFlag = hitValid && !hitTimber && hitTerrainInRange;
+            int evalHitPieceIdx = hitPieceFlag ? usedHitTimberIdx : -1;
+            Vector3 surfNrm = hitValid && targetHitNormal.sqrMagnitude > 1e-4f ? targetHitNormal.normalized : Vector3.up;
+
+            Vector3 basePt = hitValid
+                ? targetPos
+                : (cam != null
+                    ? cam.transform.position + cam.transform.forward * 3.8f
+                    : playerTr.position + fwdFlat * 3.2f + Vector3.up * 1.25f);
+
+            // Dogal yumusatilmis arazide cubic DDA AimHit.point yerine gorunen VoxelTerrain mesh yuzeyine tam oturt (0-GC)
+            if (hitTerrainFlag && surfNrm.y >= 0.55f &&
+                Stage1LogArchCartController.TryRaycastRenderedTerrainY(basePt.x, basePt.z, basePt.y + 0.5f, out float renderedTerrainY) &&
+                Mathf.Abs(renderedTerrainY - basePt.y) <= 2.2f)
+            {
+                basePt.y = renderedTerrainY;
+                surfNrm = Vector3.up;
+            }
+
+            float camYaw = cam != null ? cam.transform.eulerAngles.y : playerTr.eulerAngles.y;
+            float baseYawSnap = Mathf.Round(camYaw / 90f) * 90f;
+            float finalYawDeg = (baseYawSnap + _previewYawDeg) % 360f;
+            if (finalYawDeg < 0f) finalYawDeg += 360f;
+            Quaternion worldRot = Quaternion.Euler(0f, finalYawDeg, 0f);
+
+            // SIFIR capraz merdiven kaymasi! Yuzeye tam dik oturum:
+            Vector3 worldPos = hitValid ? (basePt + surfNrm * halfExtents.y) : basePt;
+            bool isMasonryBlock = previewKind is TimberBuildPreviewKind.FiredBrick
+                or TimberBuildPreviewKind.AshlarBlock
+                or TimberBuildPreviewKind.AdobeBrick
+                or TimberBuildPreviewKind.MortarBucket;
+            if (isMasonryBlock && hitPieceFlag && surfNrm.y > 0.7f &&
+                (uint)evalHitPieceIdx < (uint)rigidTimberBridge.ActivePieceCount &&
+                rigidTimberBridge.RawPieceRemovedFlags[evalHitPieceIdx] == 0)
+            {
+                ref readonly RigidStructurePiece hitPc = ref rigidTimberBridge.RawPiecesBuffer[evalHitPieceIdx];
+                Quaternion hRot = new Quaternion(hitPc.Rotation.X, hitPc.Rotation.Y, hitPc.Rotation.Z, hitPc.Rotation.W);
+                worldRot = hRot * Quaternion.Euler(0f, _previewYawDeg, 0f);
+            }
+
+            FreePlaceGhostState ghostState = rigidTimberBridge.EvaluateFreeSchoolPiecePlacement(
+                (int)heldItemKind,
+                worldPos,
+                worldRot,
+                halfExtents,
+                hitTerrainFlag,
+                hitPieceFlag,
+                evalHitPieceIdx,
+                worldChunks,
+                out float supportContactRatio,
+                out bool hasFoundationOrAnchor,
+                out string evalReason);
+
+            EnsureFreeSchoolGhostVisual(previewKind, halfExtents);
+            Color tint = ghostState switch
+            {
+                FreePlaceGhostState.GreenValid => new Color(0.14f, 0.94f, 0.44f, 0.58f),
+                FreePlaceGhostState.YellowWarn => new Color(0.98f, 0.78f, 0.16f, 0.62f),
+                _ => new Color(0.96f, 0.18f, 0.18f, 0.66f)
+            };
+            SetGhostTintColor(tint);
+            if (_ghostGo != null)
+            {
+                _ghostGo.transform.SetPositionAndRotation(worldPos, worldRot);
+                _ghostGo.SetActive(true);
+            }
+
+            int supportPct = Mathf.Clamp(Mathf.RoundToInt(supportContactRatio * 100f), 0, 100);
+            int yawInt = Mathf.RoundToInt(finalYawDeg);
+            string reasonSafe = evalReason ?? string.Empty;
+            if (_cachedFreeHudKind != previewKind ||
+                _cachedFreeHudState != ghostState ||
+                _cachedFreeHudSupportPct != supportPct ||
+                _cachedFreeHudYawDeg != yawInt ||
+                !string.Equals(_cachedFreeHudReason, reasonSafe, StringComparison.Ordinal))
+            {
+                _cachedFreeHudKind = previewKind;
+                _cachedFreeHudState = ghostState;
+                _cachedFreeHudSupportPct = supportPct;
+                _cachedFreeHudYawDeg = yawInt;
+                _cachedFreeHudReason = reasonSafe;
+                string label = GetKindLabel(previewKind);
+                _cachedFreeHudText = ghostState switch
+                {
+                    FreePlaceGhostState.GreenValid =>
+                        $"✅ {label} (Destek %{supportPct}) | [Sağ Tık] Yerleştir | [R] Döndür ({yawInt}°)",
+                    FreePlaceGhostState.YellowWarn =>
+                        string.IsNullOrEmpty(reasonSafe)
+                            ? $"⚠️ {label} (Destek %{supportPct}) — Uyarı: Destek/Harç zayıf | [Sağ Tık] Yerleştir"
+                            : $"⚠️ {label}: {reasonSafe} (Destek %{supportPct}) | [Sağ Tık] Yerleştir",
+                    _ =>
+                        string.IsNullOrEmpty(reasonSafe)
+                            ? $"⛔ {label}: Geçersiz yerleşim (Destek %{supportPct} — havada/desteksiz)!"
+                            : $"⛔ {label}: {reasonSafe} (Destek %{supportPct})"
+                };
+            }
+            hudHint = _cachedFreeHudText;
+
+            if (_lastLoggedFreePreviewKind != previewKind ||
+                _lastLoggedFreePreviewState != ghostState ||
+                _lastLoggedFreePreviewHitValid != hitValid)
+            {
+                _lastLoggedFreePreviewKind = previewKind;
+                _lastLoggedFreePreviewState = ghostState;
+                _lastLoggedFreePreviewHitValid = hitValid;
+                string colorStateStr = ghostState switch
+                {
+                    FreePlaceGhostState.GreenValid => "GreenValid",
+                    FreePlaceGhostState.YellowWarn => "YellowWarn",
+                    _ => "RedInvalid"
+                };
+                RevisionDiagnosticLogger.LogEvent(
+                    "R2-PREVIEW",
+                    "StepFreeWorldSchoolPiecePreview",
+                    $"kind={GetFreePreviewKindLogName(previewKind)} hitValid={hitValid} supportRatio={supportContactRatio:F2} hasFoundation={hasFoundationOrAnchor} colorState={colorStateStr} reason={reasonSafe}");
+            }
+        }
+
+        private void EnsureFreeSchoolGhostVisual(TimberBuildPreviewKind kind, Vector3 halfExtents)
+        {
+            if (_ghostGo != null &&
+                _lastBuiltKind == kind &&
+                Vector3.Distance(_lastBuiltPlankSize, halfExtents) < 0.015f)
+            {
+                return;
+            }
+
+            if (_ghostGo != null) UnityEngine.Object.Destroy(_ghostGo);
+            _ghostGo = new GameObject($"TimberPreviewGhost_Free_{kind}");
+            _lastBuiltKind = kind;
+            _lastBuiltPlankSize = halfExtents;
+
+            EnsureGhostMaterial();
+            _meshScratch.Clear();
+            BuildFreeSchoolGhostGeometry(_meshScratch, kind, halfExtents);
+
+            Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_Ghost_Free_{kind}");
+            _ghostGo.AddComponent<MeshFilter>().sharedMesh = m;
+            MeshRenderer mr = _ghostGo.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = _ghostMat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+        }
+
+        private static void BuildFreeSchoolGhostGeometry(List<FacetedVoxelTriangle> dst, TimberBuildPreviewKind kind, Vector3 h)
+        {
+            switch (kind)
+            {
+                case TimberBuildPreviewKind.SteelHBeamColumn:
+                {
+                    // 1:1 H-Profil flanslari + govde perdesi
+                    float flangeThick = Mathf.Max(0.025f, h.z * 0.28f);
+                    float webThick = Mathf.Max(0.022f, h.x * 0.24f);
+                    EmitBox(dst, new Vector3(-h.x, -h.y, h.z - flangeThick), new Vector3(h.x, h.y, h.z), MaterialIdCatalog.StructuralSteelHBeam);
+                    EmitBox(dst, new Vector3(-h.x, -h.y, -h.z), new Vector3(h.x, h.y, -h.z + flangeThick), MaterialIdCatalog.StructuralSteelHBeam);
+                    EmitBox(dst, new Vector3(-webThick * 0.5f, -h.y, -h.z + flangeThick), new Vector3(webThick * 0.5f, h.y, h.z - flangeThick), MaterialIdCatalog.StructuralSteelHBeam);
+                    EmitWireframeBox(dst, -h, h, 0.018f, MaterialIdCatalog.StructuralSteelHBeam);
+                    return;
+                }
+                case TimberBuildPreviewKind.SteelRebarBundle:
+                {
+                    // 4 kose dikey donati demiri + 4 yatay etriye halkasi
+                    float barR = 0.020f;
+                    float ox = Mathf.Max(0.04f, h.x - barR);
+                    float oz = Mathf.Max(0.04f, h.z - barR);
+                    EmitBox(dst, new Vector3(-ox - barR, -h.y, -oz - barR), new Vector3(-ox + barR, h.y, -oz + barR), MaterialIdCatalog.SteelRebarMesh);
+                    EmitBox(dst, new Vector3(ox - barR, -h.y, -oz - barR), new Vector3(ox + barR, h.y, -oz + barR), MaterialIdCatalog.SteelRebarMesh);
+                    EmitBox(dst, new Vector3(-ox - barR, -h.y, oz - barR), new Vector3(-ox + barR, h.y, oz + barR), MaterialIdCatalog.SteelRebarMesh);
+                    EmitBox(dst, new Vector3(ox - barR, -h.y, oz - barR), new Vector3(ox + barR, h.y, oz + barR), MaterialIdCatalog.SteelRebarMesh);
+                    for (int r = 0; r < 4; r++)
+                    {
+                        float y = Mathf.Lerp(-h.y + 0.14f, h.y - 0.14f, r / 3f);
+                        EmitWireframeBox(dst, new Vector3(-h.x, y - 0.02f, -h.z), new Vector3(h.x, y + 0.02f, h.z), 0.018f, MaterialIdCatalog.SteelRebarMesh);
+                    }
+                    return;
+                }
+                case TimberBuildPreviewKind.TimberWedgeShoringProp:
+                case TimberBuildPreviewKind.IronScrewJackProp:
+                {
+                    // Ana dikey direk + taban plakasi + tepe basligi
+                    byte matId = kind == TimberBuildPreviewKind.IronScrewJackProp ? MaterialIdCatalog.Steel : MaterialIdCatalog.OakWood;
+                    float postR = Mathf.Max(0.032f, Mathf.Min(h.x, h.z) * 0.55f);
+                    EmitBox(dst, new Vector3(-postR, -h.y, -postR), new Vector3(postR, h.y, postR), matId);
+                    EmitBox(dst, new Vector3(-h.x * 1.4f, -h.y, -h.z * 1.4f), new Vector3(h.x * 1.4f, -h.y + 0.06f, h.z * 1.4f), matId);
+                    EmitBox(dst, new Vector3(-h.x * 1.6f, h.y - 0.07f, -h.z * 1.6f), new Vector3(h.x * 1.6f, h.y, h.z * 1.6f), matId);
+                    return;
+                }
+                case TimberBuildPreviewKind.SiteTarpaulinShed:
+                {
+                    // 4 kose diregi + ust branda tentesi
+                    float p = 0.08f;
+                    EmitBox(dst, new Vector3(-h.x, -h.y, -h.z), new Vector3(-h.x + p, h.y, -h.z + p), MaterialIdCatalog.OakWood);
+                    EmitBox(dst, new Vector3(h.x - p, -h.y, -h.z), new Vector3(h.x, h.y, -h.z + p), MaterialIdCatalog.OakWood);
+                    EmitBox(dst, new Vector3(-h.x, -h.y, h.z - p), new Vector3(-h.x + p, h.y, h.z), MaterialIdCatalog.OakWood);
+                    EmitBox(dst, new Vector3(h.x - p, -h.y, h.z - p), new Vector3(h.x, h.y, h.z), MaterialIdCatalog.OakWood);
+                    EmitBox(dst, new Vector3(-h.x, h.y - 0.14f, -h.z), new Vector3(h.x, h.y, h.z), MaterialIdCatalog.WoodPlank);
+                    EmitWireframeBox(dst, -h, h, 0.030f, MaterialIdCatalog.WoodPlank);
+                    return;
+                }
+                case TimberBuildPreviewKind.SteelXBraceAndDeck:
+                {
+                    EmitBox(dst, -h, h, MaterialIdCatalog.CorrugatedSteelDeck);
+                    EmitWireframeBox(dst, -h, h, 0.022f, MaterialIdCatalog.CorrugatedSteelDeck);
+                    return;
+                }
+                default:
+                {
+                    // Tugla, Kesme Tas, Kerpic, Beton, Kalip Tahtasi, Sandik: 1:1 yari-seffaf dolgu + kenar cerceve
+                    EmitBox(dst, -h, h, MaterialIdCatalog.WoodPlank);
+                    float edgeT = Mathf.Clamp(Mathf.Min(h.x, Mathf.Min(h.y, h.z)) * 0.22f, 0.010f, 0.026f);
+                    EmitWireframeBox(dst, -h, h, edgeT, MaterialIdCatalog.WoodPlank);
+                    return;
+                }
+            }
+        }
+
+        private static string GetFreePreviewKindLogName(TimberBuildPreviewKind kind) => kind switch
+        {
+            TimberBuildPreviewKind.FiredBrick => "FiredBrick",
+            TimberBuildPreviewKind.AshlarBlock => "AshlarBlock",
+            TimberBuildPreviewKind.AdobeBrick => "AdobeBrick",
+            TimberBuildPreviewKind.MortarBucket => "MortarBucket",
+            TimberBuildPreviewKind.FreshConcreteBucket => "FreshConcreteBucket",
+            TimberBuildPreviewKind.GrobetonLevelingBucket => "GrobetonLevelingBucket",
+            TimberBuildPreviewKind.RomanPozzolanaConcreteBucket => "RomanPozzolanaConcreteBucket",
+            TimberBuildPreviewKind.HydraulicResonanceConcreteBucket => "HydraulicResonanceConcreteBucket",
+            TimberBuildPreviewKind.TimberFormworkBoard => "TimberFormworkBoard",
+            TimberBuildPreviewKind.SteelRebarBundle => "SteelRebarBundle",
+            TimberBuildPreviewKind.TimberWedgeShoringProp => "TimberWedgeShoringProp",
+            TimberBuildPreviewKind.IronScrewJackProp => "IronScrewJackProp",
+            TimberBuildPreviewKind.SteelHBeamColumn => "SteelHBeamColumn",
+            TimberBuildPreviewKind.SteelXBraceAndDeck => "SteelXBraceAndDeck",
+            TimberBuildPreviewKind.SiteTarpaulinShed => "SiteTarpaulinShed",
+            TimberBuildPreviewKind.StrawShippingCrate => "StrawShippingCrate",
+            _ => "Other"
+        };
+
         private void SetGhostTintColor(Color col)
         {
             EnsureGhostMaterial();
             if (_ghostMat == null) return;
+            if (_lastGhostTintColor == col) return;
+            _lastGhostTintColor = col;
             _ghostMat.color = col;
             if (_ghostMat.HasProperty("_BaseColor")) _ghostMat.SetColor("_BaseColor", col);
         }
@@ -3169,6 +3567,22 @@ namespace Stratocraft.Character
             TimberBuildPreviewKind.StairRailingSegment => "Merdiven Korkuluğu",
             TimberBuildPreviewKind.MechanicalSawmill => "Yel Değirmenli Mekanik Hızar",
             TimberBuildPreviewKind.SimpleWoodenLadder => "Ahşap El Merdiveni (3.4m)",
+            TimberBuildPreviewKind.FiredBrick => "Pişmiş Tuğla",
+            TimberBuildPreviewKind.AshlarBlock => "Kesme Taş Blok",
+            TimberBuildPreviewKind.AdobeBrick => "Kerpiç Tuğla",
+            TimberBuildPreviewKind.MortarBucket => "Harçlı Örgü",
+            TimberBuildPreviewKind.FreshConcreteBucket => "Taze Beton Dökümü",
+            TimberBuildPreviewKind.GrobetonLevelingBucket => "Grobeton Tesviye Tabakası",
+            TimberBuildPreviewKind.RomanPozzolanaConcreteBucket => "Roma Puzolan Betonu",
+            TimberBuildPreviewKind.HydraulicResonanceConcreteBucket => "Hidrolik Rezonans Betonu",
+            TimberBuildPreviewKind.TimberFormworkBoard => "Ahşap Kalıp Tahtası",
+            TimberBuildPreviewKind.SteelRebarBundle => "Çelik Donatı Kafesi",
+            TimberBuildPreviewKind.TimberWedgeShoringProp => "Ahşap Kama Dikmesi",
+            TimberBuildPreviewKind.IronScrewJackProp => "Demir Vidalı Dikme",
+            TimberBuildPreviewKind.SteelHBeamColumn => "Çelik H-Profil Kolon",
+            TimberBuildPreviewKind.SteelXBraceAndDeck => "Çelik Çapraz & Trapez Sac",
+            TimberBuildPreviewKind.SiteTarpaulinShed => "Şantiye Branda Sundurması",
+            TimberBuildPreviewKind.StrawShippingCrate => "Samanlı Nakliye Sandığı",
             _ => "Kütük"
         };
 
@@ -3210,8 +3624,38 @@ namespace Stratocraft.Character
                     case InventoryItemKind.ThatchBundle:
                     case InventoryItemKind.RoofTile:
                     case InventoryItemKind.WoodShingle:
-                    case InventoryItemKind.PlywoodSheathingPanel:
                         return DagRequiredTool.TimberPlank;
+                    case InventoryItemKind.FiredBrick:
+                    case InventoryItemKind.AshlarBlock:
+                    case InventoryItemKind.AdobeBrick:
+                    case InventoryItemKind.MortarBucket:
+                        return DagRequiredTool.MasonryBlockAndMortar;
+                    case InventoryItemKind.WoodenArchCentering:
+                        return DagRequiredTool.ArchCenteringKit;
+                    case InventoryItemKind.TimberFormworkBoard:
+                    case InventoryItemKind.TimberWedgeShoringProp:
+                    case InventoryItemKind.IronScrewJackProp:
+                        return DagRequiredTool.FormworkAndProps;
+                    case InventoryItemKind.SteelRebarBundle:
+                        return DagRequiredTool.RebarBundle;
+                    case InventoryItemKind.FreshConcreteBucket:
+                    case InventoryItemKind.GrobetonLevelingBucket:
+                    case InventoryItemKind.RomanPozzolanaConcreteBucket:
+                    case InventoryItemKind.HydraulicResonanceConcreteBucket:
+                    case InventoryItemKind.IronTampingRod:
+                    case InventoryItemKind.WoodenFormworkMallet:
+                    case InventoryItemKind.ResonanceCompactionStaff:
+                        return DagRequiredTool.ConcretePourBucket;
+                    case InventoryItemKind.SteelHBeamColumn:
+                    case InventoryItemKind.SteelXBraceAndDeck:
+                    case InventoryItemKind.SteelAnchorBoltSet:
+                    case InventoryItemKind.SteelGuyWireBrace:
+                    case InventoryItemKind.BlacksmithBoxSpannerAndDriftPin:
+                        return DagRequiredTool.SteelBeamAndWrench;
+                    case InventoryItemKind.ToolTrowel:
+                    case InventoryItemKind.SlakedLimePaste:
+                    case InventoryItemKind.QuicklimePowder:
+                        return DagRequiredTool.TrowelOrPlaster;
                     case InventoryItemKind.LogDebarked:
                     case InventoryItemKind.TimberBeam:
                     case InventoryItemKind.GroovedTimberPost:
@@ -3299,10 +3743,18 @@ namespace Stratocraft.Character
             return false;
         }
 
-        private string GetCachedGuidedDagHint(in BlueprintDagNode node, bool isToolMatch)
+        private string GetCachedGuidedDagHint(
+            Stage1TimberBlueprintPlannerController blueprintPlanner,
+            in BlueprintDagNode node,
+            bool isToolMatch)
         {
+            BuildingSchoolPlanKind school = blueprintPlanner.ModularPlanGraph.School;
+            bool isSteel = blueprintPlanner.ModularPlanGraph.IsSteelFrameVariant;
             if (_lastGuidedDagNodeId == node.NodeId &&
                 _lastGuidedDagLayer == node.Layer &&
+                _lastGuidedDagElemKind == node.ElementKind &&
+                _lastGuidedDagSchool == school &&
+                _lastGuidedDagIsSteel == isSteel &&
                 _lastGuidedDagToolMatch == isToolMatch &&
                 Mathf.Abs(_lastGuidedDagLenM - node.TargetLengthM) <= 0.01f)
             {
@@ -3311,30 +3763,18 @@ namespace Stratocraft.Character
 
             _lastGuidedDagNodeId = node.NodeId;
             _lastGuidedDagLayer = node.Layer;
+            _lastGuidedDagElemKind = node.ElementKind;
+            _lastGuidedDagSchool = school;
+            _lastGuidedDagIsSteel = isSteel;
             _lastGuidedDagToolMatch = isToolMatch;
             _lastGuidedDagLenM = node.TargetLengthM;
 
-            float lenM = node.TargetLengthM;
-            _cachedGuidedDagHint = node.Layer switch
-            {
-                DagLayer.L0_FoundationPit =>
-                    "HAZIR HEDEF: Kürekle parlayan altın halkanın içini >= 0.45m kaz!",
-                DagLayer.L1_Post =>
-                    $"HAZIR HEDEF: Kazılı çukura {lenM:F2}m Ana Direk dik ([E] kilitle)!",
-                DagLayer.L2a_WallLog =>
-                    $"HAZIR HEDEF: Duvar Kütüğü ({lenM:F2}m) — dikili iki direk arasına sür!",
-                DagLayer.L2b_FloorBeamOrPlate =>
-                    $"HAZIR HEDEF: Kat Kirişi / Üst Yastık ({lenM:F2}m) — [2] Balta ile zıvana açıp oturt!",
-                DagLayer.L3_FloorDeckOrStair =>
-                    $"HAZIR HEDEF: Döşeme Kalası ({lenM:F2}m × 0.24m) — kalas alıp kirişlere çivile!",
-                DagLayer.L4a_RidgeAndRafter =>
-                    $"HAZIR HEDEF: Mahya / Mertek ({lenM:F2}m) — kütüğü çatı eksenine oturt!",
-                DagLayer.L4b_RoofPlank =>
-                    $"HAZIR HEDEF: Çatı Tahtası ({lenM:F2}m × 0.24m) — iki mertek arasına çivile!",
-                DagLayer.L4c_RidgeCap =>
-                    $"HAZIR HEDEF: Mahya Kapağı ({lenM:F2}m × 0.32m) — tepe birleşimini kapat!",
-                _ => "Parlayan hazır hedefi inşa et!"
-            };
+            _cachedGuidedDagHint = Stage1TimberBlueprintPlannerController.BuildSchoolAwareDagStepHint(school, isSteel, in node);
+            blueprintPlanner.NotifyGuidedHudStepDisplayed(
+                school,
+                isSteel,
+                Stage1TimberBlueprintPlannerController.GetDagLayerTag(node.Layer),
+                _cachedGuidedDagHint);
             return _cachedGuidedDagHint;
         }
 
@@ -3413,7 +3853,7 @@ namespace Stratocraft.Character
                     guidedBeamTargetPos = stepPos;
                 }
 
-                guidedHint = GetCachedGuidedDagHint(in bestDagNode, isDagToolMatch);
+                guidedHint = GetCachedGuidedDagHint(blueprintPlanner, in bestDagNode, isDagToolMatch);
             }
             else
             {
@@ -3482,10 +3922,11 @@ namespace Stratocraft.Character
             _guidedBeaconGo.transform.SetPositionAndRotation(stepPos, stepRot);
             _guidedBeaconGo.SetActive(true);
 
-            // Direk/Kiris/Duvar/Mertek adimiysa yerdeki uygun kutugu parlat + otomatik olcuyu oner!
-            bool needsTimberLog = isDagActive
+            // Direk/Kiris/Duvar/Mertek adimiysa (yalnizca ahşap ekollerde) yerdeki uygun kutugu parlat + otomatik olcuyu oner!
+            bool isTimberSchool = blueprintPlanner.ModularPlanGraph.School is BuildingSchoolPlanKind.LogPostAndFill or BuildingSchoolPlanKind.LogCabinNotched;
+            bool needsTimberLog = isTimberSchool && (isDagActive
                 ? isDagTimberLogNeed
-                : stepKind is BlueprintPieceKind.Post or BlueprintPieceKind.FloorBeam or BlueprintPieceKind.RidgeOrTieBeam or BlueprintPieceKind.WallLog;
+                : stepKind is BlueprintPieceKind.Post or BlueprintPieceKind.FloorBeam or BlueprintPieceKind.RidgeOrTieBeam or BlueprintPieceKind.WallLog);
             if (needsTimberLog && stepLenM >= 0.8f)
             {
                 bool isPostStep = isDagActive ? isDagPost : stepKind == BlueprintPieceKind.Post;

@@ -1,12 +1,14 @@
-#if UNITY_5_3_OR_NEWER
 #nullable enable
 using System;
+using Stratocraft.Core.Constants;
+using Stratocraft.Core.Logging;
+using Stratocraft.Inventory.Systems;
+using SysVec3 = System.Numerics.Vector3;
+#if UNITY_5_3_OR_NEWER
 using System.Collections.Generic;
 using Stratocraft.Character.Data;
-using Stratocraft.Core.Constants;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Rendering;
-using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Rendering;
 using Stratocraft.Voxel.Data;
@@ -15,8 +17,394 @@ using Stratocraft.WorldGen.Generators;
 using Input = Stratocraft.Character.StratocraftDualInput;
 using UnityEngine;
 using UnityEngine.Rendering;
-using SysVec3 = System.Numerics.Vector3;
+#endif
 
+namespace Stratocraft.Character
+{
+    /// <summary>
+    /// Omuzda tasinan agir yapisal yuk veya tugla/harc teknesi (BrickHod) turu.
+    /// </summary>
+    public enum ShoulderTimberKind : byte
+    {
+        None = 0,
+        RoundLog = 1,
+        LongPlankStack = 2,
+        BrickHodCarrier = 3
+    }
+
+    /// <summary>
+    /// Faz R4.2A: Omuz Tugla/Harc Teknesi (BrickHod — ID 131) icindeki yuk turu ve tavan kapasiteleri.
+    /// Tek eli bos biraktigi icin 3-nokta merdiven tirmanisina (toplam kutle &lt;= 60 kg iken) izin verir!
+    /// </summary>
+    public enum BrickHodPayloadKind : byte
+    {
+        None = 0,
+        Bricks = 1,        // Maks 12 FiredBrick / AdobeBrick
+        Ashlar = 2,        // Maks 3 AshlarBlock
+        MortarBuckets = 3  // Maks 2 MortarBucket
+    }
+
+    /// <summary>
+    /// Faz R4.2A: Saf C# (.NET 10 ve Unity ortak, 0-GC) Omuz Kutuk/Kalas + BrickHod Tasima,
+    /// [G] Acil Yuk Birakma ([R4-DROP]) ve Dik Merdiven 3-Nokta Temas Kontrol Cekirdegi.
+    /// </summary>
+    public sealed class ShoulderAndBrickHodCarryCore
+    {
+        public const string LogTagDrop = "[R4-DROP]";
+        public const string LogTagLadder = "[R4-LADDER]";
+
+        public const int MaxShoulderPlankCount = 3;
+        public const int MaxBrickHodBricks = 12;
+        public const int MaxBrickHodAshlar = 3;
+        public const int MaxBrickHodMortarBuckets = 2;
+        public const float EmptyBrickHodMassKg = 3.50f;
+        public const float MaxLadderClimbMassKg = InventoryWeightAndEncumbranceSystem.HeavyBandMaxMassKg; // 60.0f
+
+        public ShoulderTimberKind CarriedShoulderKind { get; set; }
+        public int ShoulderPlankCount { get; set; }
+        public readonly float[] ShoulderPlankLengths = new float[MaxShoulderPlankCount];
+        public byte ShoulderLogMaterialId { get; set; }
+        public float ShoulderLogExactLengthM { get; set; } = 2.4f;
+        public float ShoulderLogDiameterM { get; set; } = 0.42f;
+        public byte ShoulderLogTenonEndMask { get; set; }
+
+        public BrickHodPayloadKind BrickHodPayload { get; set; }
+        public int BrickHodCount { get; set; }
+        public byte BrickHodMaterialId { get; set; } = MaterialIdCatalog.FiredClayBrick;
+
+        public bool IsCarryingRoundLog => CarriedShoulderKind == ShoulderTimberKind.RoundLog;
+        public bool IsCarryingLongPlanks => CarriedShoulderKind == ShoulderTimberKind.LongPlankStack && ShoulderPlankCount > 0;
+        public bool IsCarryingBrickHod => CarriedShoulderKind == ShoulderTimberKind.BrickHodCarrier && BrickHodCount > 0 && BrickHodPayload != BrickHodPayloadKind.None;
+
+        /// <summary>
+        /// Yalnizca agir ahsap kutuk veya uzun kalas destesi (BrickHod haric — BrickHod 1 eli bos birakir!).
+        /// </summary>
+        public bool IsCarryingShoulderLog
+        {
+            get => CarriedShoulderKind == ShoulderTimberKind.RoundLog ||
+                   (CarriedShoulderKind == ShoulderTimberKind.LongPlankStack && ShoulderPlankCount > 0);
+            set
+            {
+                if (value)
+                {
+                    if (CarriedShoulderKind != ShoulderTimberKind.RoundLog && CarriedShoulderKind != ShoulderTimberKind.LongPlankStack)
+                    {
+                        BrickHodPayload = BrickHodPayloadKind.None;
+                        BrickHodCount = 0;
+                        CarriedShoulderKind = ShoulderTimberKind.RoundLog;
+                    }
+                }
+                else
+                {
+                    if (CarriedShoulderKind == ShoulderTimberKind.RoundLog || CarriedShoulderKind == ShoulderTimberKind.LongPlankStack)
+                    {
+                        CarriedShoulderKind = ShoulderTimberKind.None;
+                        ShoulderPlankCount = 0;
+                    }
+                }
+            }
+        }
+
+        public bool IsCarryingAnyShoulderCargo => IsCarryingShoulderLog || IsCarryingBrickHod;
+
+        public float ShoulderTimberMassKg =>
+            IsCarryingLongPlanks
+                ? Math.Clamp(ShoulderPlankCount * ShoulderLogExactLengthM * 14.0f, 12.0f, 65.0f)
+                : (IsCarryingRoundLog ? Math.Clamp(ShoulderLogExactLengthM * 16.0f, 18.0f, 68.0f) : 0f);
+
+        public float BrickHodMassKg =>
+            IsCarryingBrickHod
+                ? EmptyBrickHodMassKg + BrickHodCount * GetBrickHodUnitMassKg(BrickHodPayload)
+                : 0f;
+
+        public float TotalShoulderCargoMassKg => ShoulderTimberMassKg + BrickHodMassKg;
+
+        public static int GetBrickHodMaxCapacity(BrickHodPayloadKind kind) => kind switch
+        {
+            BrickHodPayloadKind.Bricks => MaxBrickHodBricks,
+            BrickHodPayloadKind.Ashlar => MaxBrickHodAshlar,
+            BrickHodPayloadKind.MortarBuckets => MaxBrickHodMortarBuckets,
+            _ => 0
+        };
+
+        public static float GetBrickHodUnitMassKg(BrickHodPayloadKind kind) => kind switch
+        {
+            BrickHodPayloadKind.Bricks => 3.20f,
+            BrickHodPayloadKind.Ashlar => 36.00f,
+            BrickHodPayloadKind.MortarBuckets => 20.00f,
+            _ => 0f
+        };
+
+        public static int MapBrickHodPayloadToCanonicalItemId(BrickHodPayloadKind kind) => kind switch
+        {
+            BrickHodPayloadKind.Bricks => CanonicalInventoryItemIds.FiredBrick,
+            BrickHodPayloadKind.Ashlar => CanonicalInventoryItemIds.AshlarBlock,
+            BrickHodPayloadKind.MortarBuckets => CanonicalInventoryItemIds.MortarBucket,
+            _ => CanonicalInventoryItemIds.Empty
+        };
+
+        public static bool TryMapCanonicalItemIdToBrickHodPayload(int canonicalItemId, out BrickHodPayloadKind kind)
+        {
+            switch (canonicalItemId)
+            {
+                case CanonicalInventoryItemIds.FiredBrick:
+                case CanonicalInventoryItemIds.AdobeBrick:
+                    kind = BrickHodPayloadKind.Bricks;
+                    return true;
+                case CanonicalInventoryItemIds.AshlarBlock:
+                    kind = BrickHodPayloadKind.Ashlar;
+                    return true;
+                case CanonicalInventoryItemIds.MortarBucket:
+                    kind = BrickHodPayloadKind.MortarBuckets;
+                    return true;
+                default:
+                    kind = BrickHodPayloadKind.None;
+                    return false;
+            }
+        }
+
+        public static string GetBrickHodPayloadTurkishName(BrickHodPayloadKind kind) => kind switch
+        {
+            BrickHodPayloadKind.Bricks => "Pişmiş Tuğla",
+            BrickHodPayloadKind.Ashlar => "Kesme Taş",
+            BrickHodPayloadKind.MortarBuckets => "Harç Kovası",
+            _ => "Boş"
+        };
+
+        public void ClearTimberCarry()
+        {
+            if (CarriedShoulderKind == ShoulderTimberKind.RoundLog || CarriedShoulderKind == ShoulderTimberKind.LongPlankStack)
+            {
+                CarriedShoulderKind = ShoulderTimberKind.None;
+            }
+            ShoulderPlankCount = 0;
+            ShoulderLogExactLengthM = 2.4f;
+            ShoulderLogTenonEndMask = 0;
+        }
+
+        public void ClearBrickHod()
+        {
+            if (CarriedShoulderKind == ShoulderTimberKind.BrickHodCarrier)
+            {
+                CarriedShoulderKind = ShoulderTimberKind.None;
+            }
+            BrickHodPayload = BrickHodPayloadKind.None;
+            BrickHodCount = 0;
+        }
+
+        public void ClearAllShoulderCargo()
+        {
+            CarriedShoulderKind = ShoulderTimberKind.None;
+            ShoulderPlankCount = 0;
+            ShoulderLogExactLengthM = 2.4f;
+            ShoulderLogTenonEndMask = 0;
+            BrickHodPayload = BrickHodPayloadKind.None;
+            BrickHodCount = 0;
+        }
+
+        public bool TryLoadBrickHod(
+            BrickHodPayloadKind payloadKind,
+            int amount,
+            out int loadedCount,
+            out string feedback,
+            byte materialId = 0)
+        {
+            loadedCount = 0;
+            feedback = string.Empty;
+
+            if (payloadKind == BrickHodPayloadKind.None || amount <= 0)
+            {
+                feedback = "⚠️ Tuğla Teknesine (BrickHod) yüklemek için geçerli malzeme gerekir (Tuğla/Kesme Taş/Harç Kovası).";
+                return false;
+            }
+            if (IsCarryingShoulderLog)
+            {
+                feedback = "⚠️ Omuzda ağır kütük/kalas varken BrickHod yüklenemez — önce [G] veya [Q] ile bırakın.";
+                return false;
+            }
+            if (IsCarryingBrickHod && BrickHodPayload != payloadKind)
+            {
+                feedback = $"⚠️ Tuğla Teknesinde zaten {GetBrickHodPayloadTurkishName(BrickHodPayload)} var — farklı malzeme karıştırılamaz!";
+                return false;
+            }
+
+            int cap = GetBrickHodMaxCapacity(payloadKind);
+            int free = Math.Max(0, cap - BrickHodCount);
+            if (free <= 0)
+            {
+                feedback = $"⚠️ Tuğla Teknesi (BrickHod) dolu ({BrickHodCount}/{cap} {GetBrickHodPayloadTurkishName(payloadKind)})!";
+                return false;
+            }
+
+            loadedCount = Math.Min(free, amount);
+            BrickHodPayload = payloadKind;
+            BrickHodCount += loadedCount;
+            CarriedShoulderKind = ShoulderTimberKind.BrickHodCarrier;
+            BrickHodMaterialId = materialId != 0
+                ? materialId
+                : (payloadKind == BrickHodPayloadKind.Ashlar
+                    ? MaterialIdCatalog.CutAshlarStone
+                    : (payloadKind == BrickHodPayloadKind.MortarBuckets
+                        ? MaterialIdCatalog.LimeWashPlaster
+                        : MaterialIdCatalog.FiredClayBrick));
+
+            feedback = $"🧱 Omuz Tuğla Teknesi (BrickHod): +{loadedCount}× {GetBrickHodPayloadTurkishName(payloadKind)} yüklendi ({BrickHodCount}/{cap} | {BrickHodMassKg:0.0} kg | 1 el merdiven için serbest!).";
+            return true;
+        }
+
+        public bool TryWithdrawFromBrickHod(int amount, out BrickHodPayloadKind withdrawnKind, out int withdrawnCount)
+        {
+            withdrawnKind = BrickHodPayloadKind.None;
+            withdrawnCount = 0;
+            if (!IsCarryingBrickHod || amount <= 0) return false;
+
+            withdrawnKind = BrickHodPayload;
+            withdrawnCount = Math.Min(amount, BrickHodCount);
+            BrickHodCount -= withdrawnCount;
+            if (BrickHodCount <= 0)
+            {
+                ClearBrickHod();
+            }
+            return withdrawnCount > 0;
+        }
+
+        /// <summary>
+        /// Aktif eldeki esyanin dik merdivende 3-nokta temasina (bos el veya tek el) izin verip vermedigini 0-GC cozumler.
+        /// Iki elle tasinan harc/beton/su kovalari, kesme tas bloklari, agir kirisler ve cift-el kiliclar reddedilir.
+        /// </summary>
+        public static bool IsActiveHandsSingleOrFreeForLadderPure(int activeItemKindId, byte activeItemSubId, int activeItemCount)
+        {
+            if (activeItemKindId <= 0 || activeItemCount <= 0) return true;
+            if (activeItemKindId == CanonicalInventoryItemIds.BrickHod) return true;
+
+            if (activeItemKindId == CanonicalInventoryItemIds.ToolFluidBucket && activeItemSubId != 0) return false;
+            if (activeItemKindId == CanonicalInventoryItemIds.ToolFluidCauldron) return false;
+            if (activeItemKindId == CanonicalInventoryItemIds.WeaponGreatsword) return false;
+
+            if (InventoryWeightAndEncumbranceSystem.TryGetCarrySpec(activeItemKindId, activeItemSubId, out ItemCarrySpec spec))
+            {
+                if (spec.CarryTier == CarryTier.ExternalWorldOnly)
+                {
+                    return false;
+                }
+                if (spec.CarryTier == CarryTier.HandsAndArms &&
+                    (spec.UnitMassKg >= 10.0f ||
+                     activeItemKindId == CanonicalInventoryItemIds.TimberFormworkBoard ||
+                     activeItemKindId == CanonicalInventoryItemIds.WoodenArchCentering ||
+                     activeItemKindId == CanonicalInventoryItemIds.SlidingEarthFormwork))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Faz R4.2A: Dik merdiven 3-nokta temas kurali (0-GC).
+        /// Omuz kutugu, uzun kalas destesi, iki elle tutulan agir kova/tas/kiris veya >60 kg (ExhaustingOver60) engellenir;
+        /// BrickHod (&lt;= 60 kg) 1 eli serbest biraktigi icin izin verilir!
+        /// </summary>
+        public bool CanClimbVerticalLadderWithCurrentLoad(
+            bool isCreativeMode,
+            float totalCarriedMassKg,
+            bool isActiveHandsSingleOrFreeForLadder,
+            out string blockReason)
+        {
+            if (isCreativeMode)
+            {
+                blockReason = string.Empty;
+                return true;
+            }
+
+            if (IsCarryingRoundLog)
+            {
+                blockReason = "🪜 Omuzda ağır kütük varken dik merdivene tırmanılamaz! ([G] Acil Bırak)";
+                return false;
+            }
+            if (IsCarryingLongPlanks)
+            {
+                blockReason = "🪜 Omuzda uzun kalas destesi varken dik merdivene tırmanılamaz! ([G] Acil Bırak)";
+                return false;
+            }
+            if (!isActiveHandsSingleOrFreeForLadder)
+            {
+                blockReason = "🪜 İki elle taşınan ağır yük/kova/taş ile dik merdivene tırmanılamaz (3-nokta teması gerekir)! ([G] Acil Bırak)";
+                return false;
+            }
+            if (totalCarriedMassKg > MaxLadderClimbMassKg)
+            {
+                blockReason = "🪜 Toplam ağırlık 60 kg sınırını aşıyor (Aşırı Yük) — dik merdivene tırmanılamaz! ([G] Acil Bırak)";
+                return false;
+            }
+
+            blockReason = string.Empty;
+            return true;
+        }
+
+        /// <summary>
+        /// Saf C# (.NET 10 testleri ve Unity ortak): Tum omuz/BrickHod/agir yukleri sifir esya kaybiyla
+        /// birakma ozetini olusturur, durumu temizler ve [R4-DROP] logunu yazar.
+        /// </summary>
+        public int DropAllCarriedLoadsToWorld(
+            SysVec3 dropOrigin,
+            out string dropSummary,
+            out bool wasHoldingHeavyLoad,
+            bool includeActiveTwoHandSlot = false,
+            int activeTwoHandItemKindId = 0,
+            int activeTwoHandItemCount = 0)
+        {
+            int droppedTotal = 0;
+            wasHoldingHeavyLoad = false;
+            string summary = string.Empty;
+
+            if (IsCarryingRoundLog)
+            {
+                droppedTotal += 1;
+                wasHoldingHeavyLoad = true;
+                summary = $"RoundLog({ShoulderLogExactLengthM:F2}m)";
+                ClearTimberCarry();
+            }
+            else if (IsCarryingLongPlanks)
+            {
+                int planks = ShoulderPlankCount;
+                droppedTotal += planks;
+                wasHoldingHeavyLoad = true;
+                summary = $"LongPlanks(x{planks})";
+                ClearTimberCarry();
+            }
+            else if (IsCarryingBrickHod)
+            {
+                BrickHodPayloadKind hodKind = BrickHodPayload;
+                int hodCnt = BrickHodCount;
+                droppedTotal += hodCnt;
+                wasHoldingHeavyLoad = true;
+                summary = $"BrickHod({hodKind}x{hodCnt})";
+                ClearBrickHod();
+            }
+
+            if (includeActiveTwoHandSlot && activeTwoHandItemKindId > 0 && activeTwoHandItemCount > 0)
+            {
+                droppedTotal += activeTwoHandItemCount;
+                wasHoldingHeavyLoad = true;
+                string handPart = $"TwoHandItem(id={activeTwoHandItemKindId}x{activeTwoHandItemCount})";
+                summary = string.IsNullOrEmpty(summary) ? handPart : $"{summary}+{handPart}";
+            }
+
+            dropSummary = summary;
+            if (droppedTotal > 0)
+            {
+                RevisionDiagnosticLogger.LogEvent(
+                    LogTagDrop,
+                    nameof(DropAllCarriedLoadsToWorld),
+                    $"action=DropAll count={droppedTotal} heavy={wasHoldingHeavyLoad} items={dropSummary} pos=({dropOrigin.X:F2},{dropOrigin.Y:F2},{dropOrigin.Z:F2})");
+            }
+            return droppedTotal;
+        }
+    }
+}
+
+#if UNITY_5_3_OR_NEWER
 namespace Stratocraft.Character
 {
     /// <summary>
@@ -185,60 +573,298 @@ namespace Stratocraft.Character
         public int IronIngotCount { get; private set; } = 12;
         public int MithrilIngotCount { get; private set; } = 12;
 
-        public enum ShoulderTimberKind : byte
+        public const int MaxShoulderPlankCount = ShoulderAndBrickHodCarryCore.MaxShoulderPlankCount;
+        public readonly ShoulderAndBrickHodCarryCore CarryCore = new();
+
+        public ShoulderTimberKind CarriedShoulderKind
         {
-            None = 0,
-            RoundLog = 1,
-            LongPlankStack = 2
+            get => CarryCore.CarriedShoulderKind;
+            set => CarryCore.CarriedShoulderKind = value;
         }
 
-        public const int MaxShoulderPlankCount = 3;
-        public ShoulderTimberKind CarriedShoulderKind { get; set; }
-        public int ShoulderPlankCount { get; set; }
-        public readonly float[] ShoulderPlankLengths = new float[MaxShoulderPlankCount];
+        public int ShoulderPlankCount
+        {
+            get => CarryCore.ShoulderPlankCount;
+            set => CarryCore.ShoulderPlankCount = value;
+        }
+
+        public float[] ShoulderPlankLengths => CarryCore.ShoulderPlankLengths;
 
         public bool IsCarryingShoulderLog
         {
-            get => CarriedShoulderKind != ShoulderTimberKind.None;
-            set
+            get => CarryCore.IsCarryingShoulderLog;
+            set => CarryCore.IsCarryingShoulderLog = value;
+        }
+
+        public bool IsCarryingRoundLog => CarryCore.IsCarryingRoundLog;
+        public bool IsCarryingLongPlanks => CarryCore.IsCarryingLongPlanks;
+        public BrickHodPayloadKind BrickHodPayload => CarryCore.BrickHodPayload;
+        public int BrickHodCount => CarryCore.BrickHodCount;
+        public bool IsCarryingBrickHod => CarryCore.IsCarryingBrickHod;
+        public float BrickHodMassKg => CarryCore.BrickHodMassKg;
+
+        public byte ShoulderLogMaterialId
+        {
+            get => CarryCore.ShoulderLogMaterialId;
+            set => CarryCore.ShoulderLogMaterialId = value;
+        }
+
+        public float ShoulderLogExactLengthM
+        {
+            get => CarryCore.ShoulderLogExactLengthM;
+            set => CarryCore.ShoulderLogExactLengthM = value;
+        }
+
+        public float ShoulderLogDiameterM
+        {
+            get => CarryCore.ShoulderLogDiameterM;
+            set => CarryCore.ShoulderLogDiameterM = value;
+        }
+
+        public byte ShoulderLogTenonEndMask
+        {
+            get => CarryCore.ShoulderLogTenonEndMask;
+            set => CarryCore.ShoulderLogTenonEndMask = value;
+        }
+
+        public float ShoulderLogMassKg => CarryCore.TotalShoulderCargoMassKg;
+
+        /// <summary>
+        /// Aktif elin dik merdiven 3-nokta temasi icin uygun olup olmadigini (bos el, tek el alet veya omuzda BrickHod) dondurur.
+        /// </summary>
+        public bool IsActiveHandsSingleOrFreeForLadder
+        {
+            get
             {
-                if (value)
-                {
-                    if (CarriedShoulderKind == ShoulderTimberKind.None)
-                        CarriedShoulderKind = ShoulderTimberKind.RoundLog;
-                }
-                else
-                {
-                    CarriedShoulderKind = ShoulderTimberKind.None;
-                    ShoulderPlankCount = 0;
-                }
+                VisualInventorySlot activeSlot = InventoryUi.GetActiveHotbarSlot();
+                if (activeSlot.IsEmpty) return true;
+                return ShoulderAndBrickHodCarryCore.IsActiveHandsSingleOrFreeForLadderPure(
+                    (int)activeSlot.Kind,
+                    activeSlot.SubId,
+                    activeSlot.Count);
             }
         }
 
-        public bool IsCarryingRoundLog => CarriedShoulderKind == ShoulderTimberKind.RoundLog;
-        public bool IsCarryingLongPlanks => CarriedShoulderKind == ShoulderTimberKind.LongPlankStack && ShoulderPlankCount > 0;
-        public byte ShoulderLogMaterialId { get; set; }
-        public float ShoulderLogExactLengthM { get; set; } = 2.4f;
-        public float ShoulderLogDiameterM { get; set; } = 0.42f;
-        public byte ShoulderLogTenonEndMask { get; set; }
-        public float ShoulderLogMassKg =>
-            IsCarryingLongPlanks
-                ? Mathf.Clamp(ShoulderPlankCount * ShoulderLogExactLengthM * 14.0f, 12.0f, 65.0f)
-                : (IsCarryingShoulderLog ? Mathf.Clamp(ShoulderLogExactLengthM * 16.0f, 18.0f, 68.0f) : 0f);
         private GameObject? _shoulderTimberLogProxyGo;
         private GameObject? _lastShoulderBodyRoot;
         private Material? _lastShoulderMat;
 
         public void ClearCarriedShoulderLog()
         {
-            CarriedShoulderKind = ShoulderTimberKind.None;
-            ShoulderPlankCount = 0;
-            ShoulderLogExactLengthM = 2.4f;
-            ShoulderLogTenonEndMask = 0;
+            CarryCore.ClearTimberCarry();
+            if (!CarryCore.IsCarryingAnyShoulderCargo && _shoulderTimberLogProxyGo != null && _shoulderTimberLogProxyGo.activeSelf)
+            {
+                _shoulderTimberLogProxyGo.SetActive(false);
+            }
+        }
+
+        public bool TryLoadBrickHod(
+            BrickHodPayloadKind payloadKind,
+            int count,
+            out int loadedCount,
+            out string feedback,
+            byte materialId = 0,
+            GameObject? playerBodyRoot = null,
+            Material? sharedVoxelMat = null)
+        {
+            if (!CarryCore.TryLoadBrickHod(payloadKind, count, out loadedCount, out feedback, materialId))
+            {
+                return false;
+            }
+            EnsureShoulderTimberLogProxyInitialized(playerBodyRoot ?? _lastShoulderBodyRoot, sharedVoxelMat ?? _lastShoulderMat, CarryCore.BrickHodMaterialId);
+            RecalculateTotalCarriedMassKg(0f);
+            return true;
+        }
+
+        public bool TryWithdrawFromBrickHod(
+            int count,
+            out BrickHodPayloadKind withdrawnKind,
+            out int withdrawnCount,
+            GameObject? playerBodyRoot = null,
+            Material? sharedVoxelMat = null)
+        {
+            if (!CarryCore.TryWithdrawFromBrickHod(count, out withdrawnKind, out withdrawnCount))
+            {
+                return false;
+            }
+
+            if (IsCarryingBrickHod)
+            {
+                EnsureShoulderTimberLogProxyInitialized(playerBodyRoot ?? _lastShoulderBodyRoot, sharedVoxelMat ?? _lastShoulderMat, CarryCore.BrickHodMaterialId);
+            }
+            else if (_shoulderTimberLogProxyGo != null && _shoulderTimberLogProxyGo.activeSelf)
+            {
+                _shoulderTimberLogProxyGo.SetActive(false);
+            }
+
+            RecalculateTotalCarriedMassKg(0f);
+            return true;
+        }
+
+        /// <summary>
+        /// Faz R4.2A: Dik merdiven 3-nokta temas kurali.
+        /// Omuz kutugu, uzun kalas destesi, iki elli kova/tas/kiris veya > 60 kg (ExhaustingOver60) engellenir;
+        /// BrickHod (&lt;= 60 kg) 1 eli serbest biraktigi icin izin verilir!
+        /// </summary>
+        public bool CanClimbVerticalLadderWithCurrentLoad(bool isCreativeMode, out string blockReason)
+        {
+            return CarryCore.CanClimbVerticalLadderWithCurrentLoad(
+                isCreativeMode,
+                TotalCarriedMassKg,
+                IsActiveHandsSingleOrFreeForLadder,
+                out blockReason);
+        }
+
+        /// <summary>
+        /// Faz R4.2A: [G] Acil Yuk Birakma — omuz kutugu, uzun kalas destesi, BrickHod yuku veya aktif iki elli agir yuku
+        /// sifir esya kaybiyla (_droppedWorldItems havuzuna / ayak dibine) birakir ve [R4-DROP] loglar.
+        /// </summary>
+        public int DropAllCarriedLoadsToWorld(Vector3 dropOrigin, out string dropSummary, out bool wasHoldingHeavyLoad)
+        {
+            int droppedTotal = 0;
+            wasHoldingHeavyLoad = false;
+            string summary = string.Empty;
+            int scatterIdx = 0;
+
+            if (IsCarryingRoundLog)
+            {
+                byte mat = ShoulderLogMaterialId != 0 ? ShoulderLogMaterialId : MaterialIdCatalog.OakWood;
+                float len = ShoulderLogExactLengthM;
+                var slot = new VisualInventorySlot { Kind = InventoryItemKind.LogDebarked, SubId = mat, Count = 1, Durability01 = 1f };
+                SpawnDroppedSlotAtFootOrigin(in slot, dropOrigin, scatterIdx++);
+                CarryCore.ClearTimberCarry();
+                droppedTotal += 1;
+                wasHoldingHeavyLoad = true;
+                summary = $"RoundLog({len:F2}m)";
+            }
+            else if (IsCarryingLongPlanks)
+            {
+                byte mat = ShoulderLogMaterialId != 0 ? ShoulderLogMaterialId : MaterialIdCatalog.WoodPlank;
+                int planks = ShoulderPlankCount;
+                var slot = new VisualInventorySlot { Kind = InventoryItemKind.TimberPlank, SubId = mat, Count = planks, Durability01 = 1f };
+                SpawnDroppedSlotAtFootOrigin(in slot, dropOrigin, scatterIdx++);
+                CarryCore.ClearTimberCarry();
+                droppedTotal += planks;
+                wasHoldingHeavyLoad = true;
+                summary = $"LongPlanks(x{planks})";
+            }
+            else if (IsCarryingBrickHod)
+            {
+                BrickHodPayloadKind hodKind = BrickHodPayload;
+                int hodCnt = BrickHodCount;
+                InventoryItemKind itemKind = (InventoryItemKind)ShoulderAndBrickHodCarryCore.MapBrickHodPayloadToCanonicalItemId(hodKind);
+                if (itemKind != InventoryItemKind.Empty && hodCnt > 0)
+                {
+                    var slot = new VisualInventorySlot { Kind = itemKind, SubId = 0, Count = hodCnt, Durability01 = 1f };
+                    SpawnDroppedSlotAtFootOrigin(in slot, dropOrigin, scatterIdx++);
+                }
+                CarryCore.ClearBrickHod();
+                droppedTotal += hodCnt;
+                wasHoldingHeavyLoad = true;
+                summary = $"BrickHod({hodKind}x{hodCnt})";
+            }
+
+            if (!IsActiveHandsSingleOrFreeForLadder)
+            {
+                int selIdx = InventoryUi.SelectedHotbarIndex;
+                if (selIdx >= 0 && selIdx < Stage1VisualHotbarAndInventoryUi.HotbarSlotCount && !InventoryUi.HotbarSlots[selIdx].IsEmpty)
+                {
+                    VisualInventorySlot heavyHandSlot = InventoryUi.HotbarSlots[selIdx];
+                    InventoryUi.HotbarSlots[selIdx] = default;
+                    SpawnDroppedSlotAtFootOrigin(in heavyHandSlot, dropOrigin, scatterIdx++);
+                    droppedTotal += heavyHandSlot.Count;
+                    wasHoldingHeavyLoad = true;
+                    string handPart = $"TwoHandItem({heavyHandSlot.Kind}x{heavyHandSlot.Count})";
+                    summary = string.IsNullOrEmpty(summary) ? handPart : $"{summary}+{handPart}";
+                }
+            }
+
             if (_shoulderTimberLogProxyGo != null && _shoulderTimberLogProxyGo.activeSelf)
             {
                 _shoulderTimberLogProxyGo.SetActive(false);
             }
+
+            RecalculateTotalCarriedMassKg(0f);
+            dropSummary = summary;
+            if (droppedTotal > 0)
+            {
+                RevisionDiagnosticLogger.LogEvent(
+                    ShoulderAndBrickHodCarryCore.LogTagDrop,
+                    nameof(DropAllCarriedLoadsToWorld),
+                    $"action=DropAll count={droppedTotal} heavy={wasHoldingHeavyLoad} items={dropSummary} pos=({dropOrigin.x:F2},{dropOrigin.y:F2},{dropOrigin.z:F2})");
+            }
+            return droppedTotal;
+        }
+
+        private void SpawnDroppedSlotAtFootOrigin(in VisualInventorySlot droppedSlot, Vector3 dropOrigin, int scatterIndex)
+        {
+            if (droppedSlot.IsEmpty || droppedSlot.Count <= 0) return;
+
+            string displayName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in droppedSlot, null);
+            int seq = _droppedWorldItems.Count;
+            GameObject droppedGo = new GameObject($"DroppedWorldItem_{droppedSlot.Kind}_{seq}");
+
+            float angleRad = (scatterIndex * 72f + seq * 29f) * Mathf.Deg2Rad;
+            float radial = 0.42f + (scatterIndex % 3) * 0.16f;
+            Vector3 spawnPos = new Vector3(
+                dropOrigin.x + Mathf.Cos(angleRad) * radial,
+                dropOrigin.y + 0.36f,
+                dropOrigin.z + Mathf.Sin(angleRad) * radial);
+
+            PhysicalItemArchetype dropPhysArch = droppedSlot.MapToPhysicalArchetype();
+            Mesh itemMesh;
+            Quaternion flatYawRot = Quaternion.Euler(0f, seq * 31f, 0f);
+            if (dropPhysArch != PhysicalItemArchetype.None && dropPhysArch != PhysicalItemArchetype.ArchitecturalBlock)
+            {
+                PhysicalItemShapeDna dropDna = droppedSlot.GetEffectiveShapeDna();
+                itemMesh = PhysicalItemMeshFactory.GetOrCreateMesh(dropPhysArch, droppedSlot.SubId, in dropDna, out Vector3 naturalScale);
+                droppedGo.transform.localScale = PhysicalItemMeshFactory.GetWorldGroundScale(dropPhysArch, naturalScale);
+                droppedGo.transform.rotation = flatYawRot;
+            }
+            else
+            {
+                GetSlot3DPoseAndScale(in droppedSlot, isHotbarSlot: false, out _, out Quaternion baseRot, out Vector3 matScale);
+                flatYawRot = Quaternion.Euler(0f, seq * 31f, 0f) * baseRot;
+                droppedGo.transform.localScale = matScale * 2.8f;
+                droppedGo.transform.rotation = flatYawRot;
+                itemMesh = GetOrCreate3DMatMeshForSlot(in droppedSlot);
+            }
+
+            droppedGo.transform.position = spawnPos;
+            droppedGo.AddComponent<MeshFilter>().sharedMesh = itemMesh;
+            MeshRenderer mr = droppedGo.AddComponent<MeshRenderer>();
+            if (_lastShoulderMat != null) mr.sharedMaterial = _lastShoulderMat;
+
+            Bounds localB = itemMesh != null ? itemMesh.bounds : new Bounds(Vector3.zero, Vector3.one * 0.25f);
+            Vector3 scaledExt = Vector3.Scale(localB.extents, droppedGo.transform.localScale);
+            float bottomClearance = Mathf.Max(0.08f, scaledExt.y + 0.03f);
+            float itemRadius = Mathf.Clamp(Mathf.Max(scaledExt.x, scaledExt.z) * 0.65f, 0.06f, 0.30f);
+
+            float groundY = dropOrigin.y + bottomClearance;
+            if (WorldSurfaceQuery != null &&
+                WorldSurfaceQuery.TrySampleHighestSupportBelow(
+                    new SysVec3(spawnPos.x, dropOrigin.y + 0.55f, spawnPos.z),
+                    dropOrigin.y + 1.2f,
+                    itemRadius,
+                    out WorldSurfaceHit hit) && hit.HasHit)
+            {
+                groundY = hit.SurfaceY + bottomClearance;
+            }
+
+            _droppedWorldItems.Add(new DroppedWorldItemRecord
+            {
+                VisualObject = droppedGo,
+                SlotData = droppedSlot,
+                OriginalSlotIndex = 4,
+                Equipment = default,
+                Velocity = new Vector3(Mathf.Cos(angleRad) * 0.65f, 0.45f, Mathf.Sin(angleRad) * 0.65f),
+                RestGroundY = groundY,
+                BaseFlatRotation = flatYawRot,
+                BottomClearanceY = bottomClearance,
+                ItemRadiusM = itemRadius,
+                IsSettled = false,
+                DisplayName = displayName
+            });
         }
 
         public bool TryPushShoulderPlank(float exactLengthM, byte woodMat, GameObject? playerBodyRoot = null, Material? sharedVoxelMat = null)
@@ -280,12 +906,60 @@ namespace Stratocraft.Character
             return true;
         }
 
-        public bool IsCreativeMode { get; set; }
+        private bool _isCreativeMode;
+        public bool IsCreativeMode
+        {
+            get => _isCreativeMode;
+            set
+            {
+                _isCreativeMode = value;
+                InventoryUi.IsCreativeMode = value;
+            }
+        }
         private int _survivalEarnedCrystalTier;
+
+        public float TotalCarriedMassKg => InventoryUi.TotalCarriedMassKg;
+        public float CurrentBackpackMassKg => InventoryUi.CurrentBackpackMassKg;
+        public EncumbranceBand CurrentEncumbranceBand => InventoryUi.CurrentEncumbranceBand;
+        public EncumbranceSnapshot CurrentEncumbranceSnapshot => InventoryUi.CurrentEncumbranceSnapshot;
+        public string LastCarryRejectReason => InventoryUi.LastCarryRejectReason;
+
+        /// <summary>
+        /// DOK1 §2.2 &amp; R1.2: HotbarSlots[9] + BackpackSlots[24] + Kusanilan Zirh/Giysi[4] + aktif el + Omuz Kutugu/Kalas
+        /// toplamini 0 B/kare GC ile hesaplar ve UI/Hareket katmanini tekil kaynakla senkronlar.
+        /// </summary>
+        public float RecalculateTotalCarriedMassKg(float wetness01 = 0f)
+        {
+            InventoryUi.IsCreativeMode = _isCreativeMode;
+            float hotbarKg = InventoryUi.ComputeHotbarMassKg();
+            float backpackKg = InventoryUi.ComputeBackpackMassKg();
+            float armorKg = InventoryUi.ComputeEquippedArmorMassKg();
+
+            float legacyStoredKg = 0f;
+            var storedList = BackpackSystem.StoredEquipment;
+            for (int i = 0; i < storedList.Count; i++)
+            {
+                legacyStoredKg += Mathf.Max(0f, storedList[i].MassKg);
+            }
+
+            // Aktif el yuvasindaki esya zaten HotbarSlots[9] icinde toplandi; yalnizca Hotbar disi kilif silahi aktifse ekle
+            float activeNonHotbarHandheldKg = 0f;
+            if (ActiveHolsterSlot > 0 && InventoryUi.GetActiveHotbarSlot().IsEmpty)
+            {
+                activeNonHotbarHandheldKg = Mathf.Max(0f, HolsterMachine.GetHolsteredWeapon((HolsterSlotIndex)ActiveHolsterSlot).MassKg);
+            }
+
+            float wetMult = 1.0f + Mathf.Clamp01(wetness01) * 0.10f;
+            float totalKg = (hotbarKg + backpackKg + armorKg + legacyStoredKg + activeNonHotbarHandheldKg + ShoulderLogMassKg) * wetMult;
+            EncumbranceSnapshot snap = InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(totalKg, _isCreativeMode);
+            InventoryUi.UpdateCarriedMassSnapshot(totalKg, backpackKg, snap);
+            return totalKg;
+        }
 
         public void ToggleCreativeMode(Stage1MatterCrystalAndMiningController miningCtrl)
         {
             IsCreativeMode = !IsCreativeMode;
+            RecalculateTotalCarriedMassKg(0f);
             if (IsCreativeMode)
             {
                 _survivalEarnedCrystalTier = miningCtrl.CurrentCrystalTier;
@@ -334,6 +1008,8 @@ namespace Stratocraft.Character
             bool suppressShoulderTimberPickup = false)
         {
             if (worldChunks != null) _lastWorldChunks = worldChunks;
+            if (playerBodyRoot != null) _lastShoulderBodyRoot = playerBodyRoot;
+            if (sharedVoxelMat != null) _lastShoulderMat = sharedVoxelMat;
             _ = chestLidTransform;
             HolsterMachine.StepHolster(dt);
 
@@ -671,10 +1347,22 @@ namespace Stratocraft.Character
                 case InventoryItemKind.ModularScaffoldingKit:
                 case InventoryItemKind.PulleyCraneKit:
                 case InventoryItemKind.SimpleWoodenLadder:
+                case InventoryItemKind.BrickHod:
+                case InventoryItemKind.LogAndSteelCart:
                     HolsterMachine.RequestSheatheToEmptyHands();
                     ActiveHolsterSlot = 7;
                     string rawLabel = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in slot, combatBridge);
-                    if (slot.Kind == InventoryItemKind.FlintStone)
+                    if (slot.Kind == InventoryItemKind.BrickHod)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} Elde — [E] ile Paletten/Tekneden 12 Tuğla / 3 Kesme Taş / 2 Harç Kovası omuzla (1 el merdiven için serbest)!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.LogAndSteelCart)
+                    {
+                        miningCtrl.LastFeedbackText =
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} Elde — [Sol Tık]/[E] ile Kütük & Çelik Arabası kur (3 H-Kiriş ~450 kg / 3 Kütük)!";
+                    }
+                    else if (slot.Kind == InventoryItemKind.FlintStone)
                     {
                         miningCtrl.LastFeedbackText =
                             $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) — Yerdeki taşa bakıp [R] ile Taş Yont | Sönük Kamp Ateşine Tıkla: Kıvılcım Çak!";
@@ -3000,7 +3688,9 @@ namespace Stratocraft.Character
 
                 if (!InventoryUi.TryInsertPickedUpSlot(in pickedSlot, miningCtrl, out bool placedInHotbar, out int placedIdx))
                 {
-                    miningCtrl.LastFeedbackText = "CANTA DOLU! Yerdeki esyayi almak icin once [I] cantada veya [Q] ile yer acin.";
+                    miningCtrl.LastFeedbackText = !string.IsNullOrEmpty(InventoryUi.LastCarryRejectReason)
+                        ? InventoryUi.LastCarryRejectReason
+                        : "CANTA DOLU! Yerdeki esyayi almak icin once [I] cantada veya [Q] ile yer acin.";
                     return;
                 }
 
@@ -3239,13 +3929,14 @@ namespace Stratocraft.Character
             GameObject? swordVisual, GameObject? pickaxeVisual, GameObject? axeVisual,
             Material? sharedVoxelMat, byte selectedMat, bool crystalActive)
         {
+            bool carryingAnyShoulder = CarryCore.IsCarryingAnyShoulderCargo;
             if (_shoulderTimberLogProxyGo != null)
             {
-                if (!IsCarryingShoulderLog && _shoulderTimberLogProxyGo.activeSelf)
+                if (!carryingAnyShoulder && _shoulderTimberLogProxyGo.activeSelf)
                 {
                     _shoulderTimberLogProxyGo.SetActive(false);
                 }
-                else if (IsCarryingShoulderLog && !_shoulderTimberLogProxyGo.activeSelf)
+                else if (carryingAnyShoulder && !_shoulderTimberLogProxyGo.activeSelf)
                 {
                     _shoulderTimberLogProxyGo.SetActive(true);
                 }
@@ -3519,16 +4210,66 @@ namespace Stratocraft.Character
                 _shoulderTimberLogProxyGo.transform.SetParent(attachParent, false);
             }
 
-            _shoulderTimberLogProxyGo.transform.localPosition = new Vector3(0.32f, 1.48f, -0.15f);
-            _shoulderTimberLogProxyGo.transform.localRotation = Quaternion.Euler(78f, 12f, -8f);
-            _shoulderTimberLogProxyGo.transform.localScale = IsCarryingLongPlanks
-                ? new Vector3(1.0f, 1.0f, 1.0f)
-                : new Vector3(0.38f, 1.05f, 0.38f);
+            _shoulderTimberLogProxyGo.transform.localPosition = IsCarryingBrickHod
+                ? (spinePivot != null ? new Vector3(0.28f, 0.56f, -0.04f) : new Vector3(0.28f, 1.46f, -0.04f))
+                : (spinePivot != null ? new Vector3(0.32f, 0.54f, -0.15f) : new Vector3(0.32f, 1.44f, -0.15f));
+            _shoulderTimberLogProxyGo.transform.localRotation = IsCarryingBrickHod
+                ? Quaternion.Euler(14f, 8f, -10f)
+                : Quaternion.Euler(78f, 12f, -8f);
+            _shoulderTimberLogProxyGo.transform.localScale = IsCarryingBrickHod
+                ? Vector3.one
+                : (IsCarryingLongPlanks
+                    ? new Vector3(1.0f, 1.0f, 1.0f)
+                    : new Vector3(0.38f, 1.05f, 0.38f));
 
             MeshFilter mf = _shoulderTimberLogProxyGo.GetComponent<MeshFilter>();
             _heldBlockTris.Clear();
             byte actualMat = woodMat != 0 ? woodMat : MaterialIdCatalog.OakWood;
-            if (IsCarryingLongPlanks)
+            if (IsCarryingBrickHod)
+            {
+                // Ahsap V-tekne omuz tasiyicisi (BrickHod) + uzun tutma sapi + icindeki gorunur tugla/kesme tas/harc kovasi yigini!
+                EmitBoxTris(_heldBlockTris, new SysVec3(-0.03f, -0.58f, -0.03f), new SysVec3(0.03f, 0.04f, 0.03f), MaterialIdCatalog.TreatedTimberBeam);
+                EmitBoxTris(_heldBlockTris, new SysVec3(-0.22f, 0.02f, -0.26f), new SysVec3(0.22f, 0.07f, 0.26f), MaterialIdCatalog.OakWood);
+                EmitBoxTris(_heldBlockTris, new SysVec3(-0.24f, 0.07f, -0.26f), new SysVec3(-0.19f, 0.30f, 0.26f), MaterialIdCatalog.WoodPlank);
+                EmitBoxTris(_heldBlockTris, new SysVec3( 0.19f, 0.07f, -0.26f), new SysVec3( 0.24f, 0.30f, 0.26f), MaterialIdCatalog.WoodPlank);
+                EmitBoxTris(_heldBlockTris, new SysVec3(-0.20f, 0.07f, -0.28f), new SysVec3( 0.20f, 0.28f, -0.23f), MaterialIdCatalog.WoodPlank);
+
+                if (BrickHodPayload == BrickHodPayloadKind.Bricks)
+                {
+                    int cnt = Mathf.Clamp(BrickHodCount, 1, ShoulderAndBrickHodCarryCore.MaxBrickHodBricks);
+                    for (int b = 0; b < cnt; b++)
+                    {
+                        int layer = b / 4;
+                        int rem = b % 4;
+                        int col = rem % 2;
+                        int row = rem / 2;
+                        float x0 = -0.17f + col * 0.175f;
+                        float z0 = -0.21f + row * 0.215f;
+                        float y0 = 0.07f + layer * 0.085f;
+                        EmitBoxTris(_heldBlockTris, new SysVec3(x0, y0, z0), new SysVec3(x0 + 0.155f, y0 + 0.075f, z0 + 0.195f), MaterialIdCatalog.FiredClayBrick);
+                    }
+                }
+                else if (BrickHodPayload == BrickHodPayloadKind.Ashlar)
+                {
+                    int cnt = Mathf.Clamp(BrickHodCount, 1, ShoulderAndBrickHodCarryCore.MaxBrickHodAshlar);
+                    for (int a = 0; a < cnt; a++)
+                    {
+                        float y0 = 0.07f + a * 0.13f;
+                        EmitBoxTris(_heldBlockTris, new SysVec3(-0.16f, y0, -0.20f), new SysVec3(0.16f, y0 + 0.12f, 0.20f), MaterialIdCatalog.CutAshlarStone);
+                    }
+                }
+                else if (BrickHodPayload == BrickHodPayloadKind.MortarBuckets)
+                {
+                    int cnt = Mathf.Clamp(BrickHodCount, 1, ShoulderAndBrickHodCarryCore.MaxBrickHodMortarBuckets);
+                    for (int m = 0; m < cnt; m++)
+                    {
+                        float zCenter = m == 0 ? -0.11f : 0.11f;
+                        EmitBoxTris(_heldBlockTris, new SysVec3(-0.14f, 0.07f, zCenter - 0.10f), new SysVec3(0.14f, 0.29f, zCenter + 0.10f), MaterialIdCatalog.OakWood);
+                        EmitBoxTris(_heldBlockTris, new SysVec3(-0.12f, 0.24f, zCenter - 0.08f), new SysVec3(0.12f, 0.31f, zCenter + 0.08f), MaterialIdCatalog.LimeWashPlaster);
+                    }
+                }
+            }
+            else if (IsCarryingLongPlanks)
             {
                 int cnt = Mathf.Clamp(ShoulderPlankCount, 1, MaxShoulderPlankCount);
                 for (int pi = 0; pi < cnt; pi++)
@@ -3697,11 +4438,17 @@ namespace Stratocraft.Character
         /// <summary>Ekran altindaki fiziksel Kemer/Sirt Kilifi Hotbar HUD metnini uretir.</summary>
         public string FormatHolsterBarSummary(Stage1MatterCrystalAndMiningController miningCtrl)
         {
+            if (IsCarryingBrickHod)
+            {
+                int cap = ShoulderAndBrickHodCarryCore.GetBrickHodMaxCapacity(BrickHodPayload);
+                string hodLabel = ShoulderAndBrickHodCarryCore.GetBrickHodPayloadTurkishName(BrickHodPayload);
+                return $">> [OMUZDA TUĞLA TEKNESİ (BrickHod): {BrickHodCount}/{cap} {hodLabel} | {BrickHodMassKg:0.0} kg | 1 El Serbest] <<  ([E] Boşalt/İskeleye Koy | [G] Acil Bırak)";
+            }
             if (IsCarryingShoulderLog)
             {
                 return IsCarryingLongPlanks
-                    ? $">> [OMUZDA {ShoulderPlankCount}× UZUN KALAS] <<  ([Q] veya [X] ile yere bırak | [Shift+Q] Tutuş)"
-                    : ">> [OMUZDA AĞIR KÜTÜK (+32 kg)] <<  ([Q] veya [X] ile yere bırak | Silah/Alet Kuşanılamaz)";
+                    ? $">> [OMUZDA {ShoulderPlankCount}× UZUN KALAS] <<  ([Q]/[G] ile yere bırak | [Shift+Q] Tutuş)"
+                    : ">> [OMUZDA AĞIR KÜTÜK (+32 kg)] <<  ([Q]/[G] ile yere bırak | Silah/Alet Kuşanılamaz)";
             }
 
             string s0 = ActiveHolsterSlot == 0 ? ">>[0: BOS EL]<<" : "[0: Bos El]";

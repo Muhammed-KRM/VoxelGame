@@ -256,11 +256,13 @@ namespace Stratocraft.Character.Systems
             ref CharacterVitalsComponent vitals,
             float deltaTime,
             bool isCreativeMode,
-            bool isSprintingOrCombat = false)
+            bool isSprintingOrCombat = false,
+            float heavyLaborMetabolismMultiplier = 1.0f)
         {
             if (deltaTime <= 0f || !float.IsFinite(deltaTime)) return;
             if (isCreativeMode)
             {
+                TrackMetabolismTransitions(1.0f, false);
                 vitals.CurrentHp = vitals.MaxHp;
                 vitals.Stamina = vitals.MaxStamina;
                 vitals.HungerKcal = 2500.0f;
@@ -269,10 +271,12 @@ namespace Stratocraft.Character.Systems
                 return;
             }
 
-            float activityMult = isSprintingOrCombat ? 1.45f : 1.0f;
+            float laborMult = ClampHeavyLaborMultiplier(heavyLaborMetabolismMultiplier);
+            float activityMult = (isSprintingOrCombat ? 1.45f : 1.0f) * laborMult;
             // ~35 dk aclik (2500 kcal / 1.15 kcal/s), ~23 dk susuzluk (100% / 0.072 %/s)
             vitals.HungerKcal = MathF.Max(0.0f, vitals.HungerKcal - 1.15f * activityMult * deltaTime);
             vitals.ThirstHydration = MathF.Max(0.0f, vitals.ThirstHydration - 0.072f * activityMult * deltaTime);
+            TrackMetabolismTransitions(laborMult, vitals.ThirstHydration < DehydrationStaminaThresholdHydration);
 
             if (vitals.HungerKcal <= 0.01f || vitals.ThirstHydration <= 0.01f)
             {
@@ -287,6 +291,61 @@ namespace Stratocraft.Character.Systems
             {
                 vitals.BleedOutTimerSeconds = MathF.Max(0.0f, vitals.BleedOutTimerSeconds - deltaTime);
             }
+        }
+
+        public const string LogTagMetab = "[R5-METAB]";
+        public const float DehydrationStaminaThresholdHydration = 20.0f;
+        public const float DehydratedStaminaRegenMultiplier = 0.50f;
+        public const float MinHeavyLaborMultiplier = 1.0f;
+        public const float MaxHeavyLaborMultiplier = 3.0f;
+
+        private static int s_LastLaborTier;
+        private static bool s_LastDehydrated;
+
+        /// <summary>Agir is carpani (1.0..3.0): Band 2/3/4 yuk, kurek, tokmak, el degirmeni, kesme tezgahi. NaN -> 1.0.</summary>
+        public static float ClampHeavyLaborMultiplier(float multiplier)
+        {
+            if (!float.IsFinite(multiplier)) return MinHeavyLaborMultiplier;
+            return Math.Clamp(multiplier, MinHeavyLaborMultiplier, MaxHeavyLaborMultiplier);
+        }
+
+        /// <summary>Is yogunlugu kademesi: 0 = normal (&lt;1.25x), 1 = hafif-agir (&lt;1.75x), 2 = agir (&lt;2.5x), 3 = cok agir.</summary>
+        public static int ClassifyHeavyLaborTier(float multiplier)
+        {
+            float m = ClampHeavyLaborMultiplier(multiplier);
+            if (m < 1.25f) return 0;
+            if (m < 1.75f) return 1;
+            if (m < 2.5f) return 2;
+            return 3;
+        }
+
+        /// <summary>Susuzluk (hydration &lt; 20) iken stamina yenilenme carpani 0.50x, aksi halde 1.0x.</summary>
+        public static float EvaluateDehydrationStaminaRegenMultiplier(float thirstHydration)
+        {
+            if (!float.IsFinite(thirstHydration)) return 1.0f;
+            return thirstHydration < DehydrationStaminaThresholdHydration ? DehydratedStaminaRegenMultiplier : 1.0f;
+        }
+
+        private static void TrackMetabolismTransitions(float laborMultiplier, bool dehydrated)
+        {
+            int tier = ClassifyHeavyLaborTier(laborMultiplier);
+            if (tier == s_LastLaborTier && dehydrated == s_LastDehydrated) return;
+
+            int oldTier = s_LastLaborTier;
+            bool oldDehydrated = s_LastDehydrated;
+            s_LastLaborTier = tier;
+            s_LastDehydrated = dehydrated;
+            Stratocraft.Core.Logging.RevisionDiagnosticLogger.LogEvent(
+                LogTagMetab,
+                nameof(StepSurvivalMetabolismAndBleedOut),
+                $"laborTier {oldTier}->{tier} laborMult={laborMultiplier:F2} dehydrated {oldDehydrated}->{dehydrated}");
+        }
+
+        /// <summary>Test / yeniden baslatma icin [R5-METAB] gecis mandallarini sifirlar.</summary>
+        public static void ResetMetabolismLogLatches()
+        {
+            s_LastLaborTier = 0;
+            s_LastDehydrated = false;
         }
 
         /// <summary>

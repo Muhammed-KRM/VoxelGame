@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Text;
 using Stratocraft.Core.Construction;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Logging;
 using Stratocraft.Core.Modding;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
@@ -109,6 +110,22 @@ namespace Stratocraft.Character
         private int _fpsHudCachedCollapse = -1;
         private int _fpsHudCachedReadyDig = -1;
         private int _fpsHudCachedReadyBuild = -1;
+
+        // [R2-HUD] School-aware guided hint cache & discrete transition logger (0-GC steady state)
+        private BuildingSchoolPlanKind _cachedGuidedHintSchool = (BuildingSchoolPlanKind)255;
+        private bool _cachedGuidedHintIsSteel;
+        private int _cachedGuidedHintNodeId = -1;
+        private DagLayer _cachedGuidedHintLayer;
+        private PlanElementKind _cachedGuidedHintElemKind;
+        private BlueprintPieceKind _cachedGuidedHintLegacyKind;
+        private bool _cachedGuidedHintIsLegacy;
+        private float _cachedGuidedHintLenM = -1f;
+        private string _cachedGuidedHintText = string.Empty;
+
+        private BuildingSchoolPlanKind _lastLoggedHudSchool = (BuildingSchoolPlanKind)255;
+        private bool _lastLoggedHudIsSteel;
+        private string _lastLoggedHudLayer = string.Empty;
+        private string _lastLoggedHudHint = string.Empty;
 
         // O(deg) reaktif dunya olayi abonelikleri (cift abonelik korumali, 0-GC)
         private Stage1RigidTimberBridge? _subscribedBridge;
@@ -1386,7 +1403,7 @@ namespace Stratocraft.Character
                     case InventoryItemKind.ThatchBundle:
                     case InventoryItemKind.RoofTile:
                     case InventoryItemKind.WoodShingle:
-                    case InventoryItemKind.PlywoodSheathingPanel:
+                    case InventoryItemKind.TimberFormworkBoard:
                         hasConstructionTool = true;
                         return DagRequiredTool.TimberPlank;
                     case InventoryItemKind.LogDebarked:
@@ -1404,7 +1421,7 @@ namespace Stratocraft.Character
                         hasConstructionTool = true;
                         return DagRequiredTool.ArchCenteringKit;
                     case InventoryItemKind.SlidingEarthFormwork:
-                    case InventoryItemKind.TelescopicShoringProp:
+                    case InventoryItemKind.TimberWedgeShoringProp:
                     case InventoryItemKind.TemporaryWoodBrace:
                     case InventoryItemKind.ModularScaffoldingKit:
                         hasConstructionTool = true;
@@ -1414,14 +1431,14 @@ namespace Stratocraft.Character
                         hasConstructionTool = true;
                         return DagRequiredTool.RebarBundle;
                     case InventoryItemKind.FreshConcreteBucket:
-                    case InventoryItemKind.ToolConcreteVibrator:
+                    case InventoryItemKind.IronTampingRod:
                         hasConstructionTool = true;
                         return DagRequiredTool.ConcretePourBucket;
                     case InventoryItemKind.SteelHBeamColumn:
                     case InventoryItemKind.SteelXBraceAndDeck:
                     case InventoryItemKind.SteelAnchorBoltSet:
                     case InventoryItemKind.SteelGuyWireBrace:
-                    case InventoryItemKind.ToolTorqueWrench:
+                    case InventoryItemKind.BlacksmithBoxSpannerAndDriftPin:
                         hasConstructionTool = true;
                         return DagRequiredTool.SteelBeamAndWrench;
                     case InventoryItemKind.ToolTrowel:
@@ -2411,32 +2428,27 @@ namespace Stratocraft.Character
                         stepWorldRot = ToUnity(_nodes[chosenDag.BlueprintNodeIndex].Spec.Rotation);
                     }
 
-                    stepHint = chosenDag.Layer switch
+                    BuildingSchoolPlanKind activeSchool = ModularPlanGraph.School;
+                    bool activeIsSteel = ModularPlanGraph.IsSteelFrameVariant;
+                    if (_cachedGuidedHintIsLegacy ||
+                        _cachedGuidedHintSchool != activeSchool ||
+                        _cachedGuidedHintIsSteel != activeIsSteel ||
+                        _cachedGuidedHintNodeId != chosenDag.NodeId ||
+                        _cachedGuidedHintLayer != chosenDag.Layer ||
+                        _cachedGuidedHintElemKind != chosenDag.ElementKind ||
+                        Mathf.Abs(_cachedGuidedHintLenM - stepLengthM) > 0.01f)
                     {
-                        DagLayer.L0_FoundationPit =>
-                            "HAZIR HEDEF: Kürekle parlayan altın halkanın içini >= 0.45m kaz!",
-                        DagLayer.L1_Post =>
-                            $"HAZIR HEDEF: Kazılı çukura {stepLengthM:F2}m Ana Direk dik ([E] kilitle)!",
-                        DagLayer.L2a_WallLog =>
-                            ModularPlanGraph.School == BuildingSchoolPlanKind.LogCabinNotched && chosenDag.NeedsPostGrooveOrMortise
-                                ? $"HAZIR HEDEF: Çantı Duvar Kütüğü ({stepLengthM:F2}m) — [2] Balta ile uçlarına boğaz/kertik oyup duvar hattına oturt!"
-                                : $"HAZIR HEDEF: Duvar Kütüğü ({stepLengthM:F2}m) — dikili iki direk arasına sür!",
-                        DagLayer.L2b_FloorBeamOrPlate =>
-                            $"HAZIR HEDEF: Kat Kirişi / Üst Yastık ({stepLengthM:F2}m) — [2] Balta ile zıvana açıp oturt!",
-                        DagLayer.L3_FloorDeckOrStair =>
-                            chosenDag.ElementKind == PlanElementKind.VerticalLadderHatch
-                                ? $"HAZIR HEDEF: Dik Tırmanma Merdiveni ({stepLengthM:F2}m) — [Kalas/Basamak] alıp merdiven çıtalarına çivile!"
-                                : (chosenDag.PrimaryTool == DagRequiredTool.TimberLog
-                                    ? $"HAZIR HEDEF: Merdiven Taşıyıcı / Dik Çıta ({stepLengthM:F2}m) — [Kütük/Sırık] yerleştir!"
-                                    : $"HAZIR HEDEF: Döşeme Kalası ({stepLengthM:F2}m × {CanonicalCarpentrySpec.PlankWidthM:F2}m) — kalas alıp kirişlere çivile!"),
-                        DagLayer.L4a_RidgeAndRafter =>
-                            $"HAZIR HEDEF: Mahya / Mertek ({stepLengthM:F2}m) — kütüğü çatı eksenine oturt!",
-                        DagLayer.L4b_RoofPlank =>
-                            $"HAZIR HEDEF: Çatı Tahtası ({stepLengthM:F2}m × {CanonicalCarpentrySpec.PlankWidthM:F2}m) — iki mertek arasına çivile!",
-                        DagLayer.L4c_RidgeCap =>
-                            $"HAZIR HEDEF: Mahya Kapağı ({stepLengthM:F2}m × {CanonicalCarpentrySpec.RidgeCapWidthM:F2}m) — tepe birleşimini kapat!",
-                        _ => "Parlayan hazır hedefi inşa et!"
-                    };
+                        _cachedGuidedHintIsLegacy = false;
+                        _cachedGuidedHintSchool = activeSchool;
+                        _cachedGuidedHintIsSteel = activeIsSteel;
+                        _cachedGuidedHintNodeId = chosenDag.NodeId;
+                        _cachedGuidedHintLayer = chosenDag.Layer;
+                        _cachedGuidedHintElemKind = chosenDag.ElementKind;
+                        _cachedGuidedHintLenM = stepLengthM;
+                        _cachedGuidedHintText = BuildSchoolAwareDagStepHint(activeSchool, activeIsSteel, in chosenDag);
+                    }
+                    stepHint = _cachedGuidedHintText;
+                    NotifyGuidedHudStepDisplayed(activeSchool, activeIsSteel, GetDagLayerTag(chosenDag.Layer), stepHint);
                     return true;
                 }
             }
@@ -2481,23 +2493,318 @@ namespace Stratocraft.Character
             stepLengthM = chosen.Spec.LengthM;
             stepHeightOffsetM = stepWorldPos.y;
 
-            stepHint = stepKind switch
+            BuildingSchoolPlanKind legacySchool = ModularPlanGraph.School;
+            bool legacyIsSteel = ModularPlanGraph.IsSteelFrameVariant;
+            if (!_cachedGuidedHintIsLegacy ||
+                _cachedGuidedHintSchool != legacySchool ||
+                _cachedGuidedHintIsSteel != legacyIsSteel ||
+                _cachedGuidedHintLegacyKind != stepKind ||
+                Mathf.Abs(_cachedGuidedHintLenM - stepLengthM) > 0.01f)
+            {
+                _cachedGuidedHintIsLegacy = true;
+                _cachedGuidedHintSchool = legacySchool;
+                _cachedGuidedHintIsSteel = legacyIsSteel;
+                _cachedGuidedHintLegacyKind = stepKind;
+                _cachedGuidedHintLenM = stepLengthM;
+                _cachedGuidedHintText = BuildSchoolAwareLegacyStepHint(legacySchool, legacyIsSteel, stepKind, stepLengthM);
+            }
+            stepHint = _cachedGuidedHintText;
+            NotifyGuidedHudStepDisplayed(legacySchool, legacyIsSteel, GetLegacyKindTag(stepKind), stepHint);
+            return true;
+        }
+
+        public static string GetDagLayerTag(DagLayer layer) => layer switch
+        {
+            DagLayer.L0_FoundationPit => "L0_FoundationPit",
+            DagLayer.L1_Post => "L1_Post",
+            DagLayer.L2a_WallLog => "L2a_WallLog",
+            DagLayer.L2b_FloorBeamOrPlate => "L2b_FloorBeamOrPlate",
+            DagLayer.L3_FloorDeckOrStair => "L3_FloorDeckOrStair",
+            DagLayer.L4a_RidgeAndRafter => "L4a_RidgeAndRafter",
+            DagLayer.L4b_RoofPlank => "L4b_RoofPlank",
+            DagLayer.L4c_RidgeCap => "L4c_RidgeCap",
+            _ => "Unknown"
+        };
+
+        private static string GetLegacyKindTag(BlueprintPieceKind kind) => kind switch
+        {
+            BlueprintPieceKind.Post => "Legacy_Post",
+            BlueprintPieceKind.FloorBeam => "Legacy_FloorBeam",
+            BlueprintPieceKind.RidgeOrTieBeam => "Legacy_RidgeOrTieBeam",
+            BlueprintPieceKind.WallLog => "Legacy_WallLog",
+            BlueprintPieceKind.FloorDeck => "Legacy_FloorDeck",
+            BlueprintPieceKind.RoofSlope => "Legacy_RoofSlope",
+            _ => "Legacy_Unknown"
+        };
+
+        public void NotifyGuidedHudStepDisplayed(
+            BuildingSchoolPlanKind school,
+            bool isSteel,
+            string layerTag,
+            string stepHint)
+        {
+            if (string.IsNullOrEmpty(stepHint)) return;
+            if (_lastLoggedHudSchool == school &&
+                _lastLoggedHudIsSteel == isSteel &&
+                string.Equals(_lastLoggedHudLayer, layerTag, StringComparison.Ordinal) &&
+                string.Equals(_lastLoggedHudHint, stepHint, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _lastLoggedHudSchool = school;
+            _lastLoggedHudIsSteel = isSteel;
+            _lastLoggedHudLayer = layerTag;
+            _lastLoggedHudHint = stepHint;
+
+            string schoolLabel = school switch
+            {
+                BuildingSchoolPlanKind.LogPostAndFill => "LogPostAndFill",
+                BuildingSchoolPlanKind.LogCabinNotched => "LogCabinNotched",
+                BuildingSchoolPlanKind.StoneMasonry => "StoneMasonry",
+                BuildingSchoolPlanKind.ReinforcedConcrete => isSteel ? "SteelFrame" : "ReinforcedConcrete",
+                _ => "Unknown"
+            };
+            RevisionDiagnosticLogger.LogEvent(
+                "R2-HUD",
+                "TryGetNextGuidedBuildStep",
+                $"school={schoolLabel} isSteel={isSteel} layer={layerTag} stepHint={stepHint}");
+        }
+
+        public static string BuildSchoolAwareDagStepHint(
+            BuildingSchoolPlanKind school,
+            bool isSteelFrameVariant,
+            in BlueprintDagNode node)
+        {
+            float lenM = node.TargetLengthM;
+            if (school == BuildingSchoolPlanKind.ReinforcedConcrete)
+            {
+                if (isSteelFrameVariant)
+                {
+                    return node.Layer switch
+                    {
+                        DagLayer.L0_FoundationPit =>
+                            "HAZIR HEDEF [Çelik İskelet]: Kürekle pabuç temel çukurunu >= 0.45m kaz — ankraj betonu ve saplamalar için hazırla!",
+                        DagLayer.L1_Post =>
+                            node.ElementKind == PlanElementKind.ConcreteFoundationSlab
+                                ? $"HAZIR HEDEF [Çelik İskelet]: Beton Pabuç & Çelik Ankraj Saplama Seti ({lenM:F2}m) — ankraj plakalarını tabana kilitle!"
+                                : (node.ElementKind == PlanElementKind.RebarCage
+                                    ? $"HAZIR HEDEF [Çelik İskelet]: Pabuç Ankraj Donatısı ({lenM:F2}m) — Çelik Ankraj Saplama Seti & donatı yerleştir!"
+                                    : $"HAZIR HEDEF [Çelik İskelet]: Çelik H-Profil Kolon ({lenM:F2}m) — ankraj saplamasına oturt ve Demirci Lokma Anahtarı & Kama Pimi ile sık!"),
+                        DagLayer.L2a_WallLog =>
+                            node.ElementKind == PlanElementKind.SteelXBrace
+                                ? $"HAZIR HEDEF [Çelik İskelet]: Çelik Çapraz Gergi ({lenM:F2}m) — Demirci Lokma Anahtarı & Kama Pimi ile cıvatala!"
+                                : $"HAZIR HEDEF [Çelik İskelet]: Cephe Tuğla / Cam Dolgu ({lenM:F2}m) — Pişmiş Tuğla + Harç veya Cam Panel ile cepheyi kapat!",
+                        DagLayer.L2b_FloorBeamOrPlate =>
+                            node.ElementKind == PlanElementKind.SteelXBrace
+                                ? $"HAZIR HEDEF [Çelik İskelet]: Çelik Çapraz Gergi ({lenM:F2}m) — Demirci Lokma Anahtarı & Kama Pimi ile kilitle!"
+                                : $"HAZIR HEDEF [Çelik İskelet]: Çelik Kiriş ({lenM:F2}m) — H-Kolonlara oturt ve Demirci Lokma Anahtarı & Kama Pimi ile sabitle!",
+                        DagLayer.L3_FloorDeckOrStair =>
+                            node.ElementKind == PlanElementKind.VerticalLadderHatch
+                                ? $"HAZIR HEDEF [Çelik İskelet]: Kat Çıkış Merdiveni ({lenM:F2}m) — çelik/basamak merdivenini bağla!"
+                                : $"HAZIR HEDEF [Çelik İskelet]: Trapez Sac Tabliye ({lenM:F2}m) — Oluklu Çelik Sac Paneli kirişlere cıvatala!",
+                        DagLayer.L4a_RidgeAndRafter =>
+                            $"HAZIR HEDEF [Çelik İskelet]: Çelik Çatı Makası & Aşık ({lenM:F2}m) — Demirci Lokma Anahtarı & Kama Pimi ile sık!",
+                        DagLayer.L4b_RoofPlank =>
+                            $"HAZIR HEDEF [Çelik İskelet]: Trapez Çatı Sacı ({lenM:F2}m) — çatı panelini aşıklara bağla!",
+                        DagLayer.L4c_RidgeCap =>
+                            $"HAZIR HEDEF [Çelik İskelet]: Çatı Mahya Sacı & Cephe Bitişi ({lenM:F2}m) — tepe birleşimini kapat!",
+                        _ => "HAZIR HEDEF [Çelik İskelet]: Parlayan çelik/cephe elemanını yerleştir!"
+                    };
+                }
+
+                return node.Layer switch
+                {
+                    DagLayer.L0_FoundationPit =>
+                        "HAZIR HEDEF [Betonarme]: Kürekle temel/pabuç çukurunu >= 0.45m kaz — ardından Grobeton ve Radye kalıp/donatı kur!",
+                    DagLayer.L1_Post =>
+                        node.ElementKind == PlanElementKind.ConcreteFoundationSlab
+                            ? $"HAZIR HEDEF [Betonarme]: Radye Temel Kalıbı & Donatısı ({lenM:F2}m) — Kalıp Tahtası + Çelik Donatı döşeyip Taze Beton dök!"
+                            : (node.ElementKind == PlanElementKind.FormworkPanel
+                                ? $"HAZIR HEDEF [Betonarme]: Kolon Kalıbı ({lenM:F2}m) — Ahşap Kalıp Tahtası kur!"
+                                : (node.ElementKind == PlanElementKind.RebarCage
+                                    ? $"HAZIR HEDEF [Betonarme]: Kolon Çelik Donatı Kafesi ({lenM:F2}m) — Donatı Demeti yerleştir!"
+                                    : $"HAZIR HEDEF [Betonarme]: Betonarme Kolon ({lenM:F2}m) — Kalıp & Donatı içine Taze Beton dök, Demir Şişleme Çubuğu / Ahşap Kalıp Tokmağı ile sıkıştır!")),
+                    DagLayer.L2a_WallLog =>
+                        node.ElementKind == PlanElementKind.FormworkPanel
+                            ? $"HAZIR HEDEF [Betonarme]: Perde / Kolon Kalıbı ({lenM:F2}m) — Ahşap Kalıp Tahtası sabitle!"
+                            : (node.ElementKind == PlanElementKind.RebarCage
+                                ? $"HAZIR HEDEF [Betonarme]: Donatı Demeti ({lenM:F2}m) — kolon/kiriş filizlerini bağla!"
+                                : $"HAZIR HEDEF [Betonarme]: Tuğla Dolgu Duvar ({lenM:F2}m) — Mala + Harç Kovası ile Pişmiş Tuğla ör!"),
+                    DagLayer.L2b_FloorBeamOrPlate =>
+                        node.ElementKind == PlanElementKind.ShoringProp
+                            ? $"HAZIR HEDEF [Betonarme]: Tabliye Altı Dikme ({lenM:F2}m) — Ahşap Kama / Demir Vidalı Dikme destekle!"
+                            : (node.ElementKind == PlanElementKind.FormworkPanel
+                                ? $"HAZIR HEDEF [Betonarme]: Kat Kirişi & Tabliye Kalıbı ({lenM:F2}m) — Ahşap Kalıp Tahtası döşe!"
+                                : (node.ElementKind == PlanElementKind.RebarCage
+                                    ? $"HAZIR HEDEF [Betonarme]: Kat Kirişi Çelik Donatısı ({lenM:F2}m) — Donatı Demeti yerleştir!"
+                                    : $"HAZIR HEDEF [Betonarme]: Kat Kirişi & Tabliye ({lenM:F2}m) — Kalıp + Donatı kurup Taze Beton dök, Demir Şişleme Çubuğu / Ahşap Kalıp Tokmağı ile sıkıştır!")),
+                    DagLayer.L3_FloorDeckOrStair =>
+                        node.ElementKind == PlanElementKind.VerticalLadderHatch
+                            ? $"HAZIR HEDEF [Betonarme]: Kat / Teras Çıkış Merdiveni ({lenM:F2}m) — merdiven boşluğunu kur!"
+                            : (node.ElementKind == PlanElementKind.ShoringProp
+                                ? $"HAZIR HEDEF [Betonarme]: Tabliye Kalıp Dikmesi ({lenM:F2}m) — Ahşap Kama / Demir Vidalı Dikme kur!"
+                                : (node.ElementKind == PlanElementKind.FormworkPanel
+                                    ? $"HAZIR HEDEF [Betonarme]: Tabliye Kalıbı ({lenM:F2}m) — Kalıp Tahtası kapat!"
+                                    : (node.ElementKind == PlanElementKind.RebarCage
+                                        ? $"HAZIR HEDEF [Betonarme]: Tabliye Hasır Donatısı ({lenM:F2}m) — Çelik Donatı Demeti ser!"
+                                        : $"HAZIR HEDEF [Betonarme]: Betonarme Tabliye Döşemesi ({lenM:F2}m) — Taze Beton dök, Demir Şişleme Çubuğu / Ahşap Kalıp Tokmağı ile sıkıştır!"))),
+                    DagLayer.L4a_RidgeAndRafter =>
+                        $"HAZIR HEDEF [Betonarme]: Teras Parapet / Çatı Kirişi ({lenM:F2}m) — Kalıp & Donatı ile Taze Beton dök!",
+                    DagLayer.L4b_RoofPlank =>
+                        $"HAZIR HEDEF [Betonarme]: Teras Kaplaması & Yalıtım ({lenM:F2}m) — teras tabliyesini tamamla!",
+                    DagLayer.L4c_RidgeCap =>
+                        $"HAZIR HEDEF [Betonarme]: Teras Bitişi & Dış Sıva ({lenM:F2}m) — Mala + Sönmüş Kireç Sıva uygula!",
+                    _ => "HAZIR HEDEF [Betonarme]: Parlayan betonarme/tuğla elemanını tamamla!"
+                };
+            }
+
+            if (school == BuildingSchoolPlanKind.StoneMasonry)
+            {
+                return node.Layer switch
+                {
+                    DagLayer.L0_FoundationPit =>
+                        "HAZIR HEDEF [Taş Yığma]: Kürekle sürekli taş temel hendeğini >= 0.45m kaz!",
+                    DagLayer.L1_Post =>
+                        $"HAZIR HEDEF [Taş Yığma]: Sürekli Taş Temel / Köşe Kesme Taş Payanda ({lenM:F2}m) — Kesme Taş Blok + Harç Kovası ile ör!",
+                    DagLayer.L2a_WallLog =>
+                        node.ElementKind == PlanElementKind.ArchCenteringFrame
+                            ? $"HAZIR HEDEF [Taş Yığma]: Ahşap Kemer Kalıbı ({lenM:F2}m) — kemer açıklığına Ahşap Kemer Kalıbı yerleştir!"
+                            : ((node.ElementKind == PlanElementKind.ArchVoussoirStone || node.ElementKind == PlanElementKind.ArchKeystone)
+                                ? $"HAZIR HEDEF [Taş Yığma]: Kemer Kama / Kilit Taşı ({lenM:F2}m) — Ahşap Kemer Kalıbı üzerine Kesme Taş + Harç ile kilitle!"
+                                : $"HAZIR HEDEF [Taş Yığma]: Tuğla / Kesme Taş Duvar ({lenM:F2}m) — Harç Kovası + Mala ile şaşırtmalı ör!"),
+                    DagLayer.L2b_FloorBeamOrPlate =>
+                        $"HAZIR HEDEF [Taş Yığma]: Ahşap Hatıl & Döşeme Kirişi ({lenM:F2}m) — taş duvar üstüne hatıl kirişi oturt!",
+                    DagLayer.L3_FloorDeckOrStair =>
+                        node.ElementKind == PlanElementKind.VerticalLadderHatch
+                            ? $"HAZIR HEDEF [Taş Yığma]: Kat Çıkış Merdiveni ({lenM:F2}m) — basamakları kiriş boşluğuna monte et!"
+                            : $"HAZIR HEDEF [Taş Yığma]: Ahşap Döşeme Kalası ({lenM:F2}m) — hatıl kirişleri üzerine döşeme tahtası çivile!",
+                    DagLayer.L4a_RidgeAndRafter =>
+                        $"HAZIR HEDEF [Taş Yığma]: Çatı Merteği & Mahya ({lenM:F2}m) — taş duvar üstüne mertekleri oturt!",
+                    DagLayer.L4b_RoofPlank =>
+                        $"HAZIR HEDEF [Taş Yığma]: Kiremit Çatı Kaplaması ({lenM:F2}m) — mertekler üzerine Çatı Kiremidi döşe!",
+                    DagLayer.L4c_RidgeCap =>
+                        $"HAZIR HEDEF [Taş Yığma]: Mahya Kiremidi ({lenM:F2}m) — tepe birleşimini harçla kapat!",
+                    _ => "HAZIR HEDEF [Taş Yığma]: Parlayan taş/tuğla elemanını ör!"
+                };
+            }
+
+            return node.Layer switch
+            {
+                DagLayer.L0_FoundationPit =>
+                    "HAZIR HEDEF: Kürekle parlayan altın halkanın içini >= 0.45m kaz!",
+                DagLayer.L1_Post =>
+                    school == BuildingSchoolPlanKind.LogCabinNotched
+                        ? $"HAZIR HEDEF [Çantı]: Kazılı temel yatağına {lenM:F2}m Köşe/Taban Kütüğü oturt!"
+                        : $"HAZIR HEDEF: Kazılı çukura {lenM:F2}m Ana Direk dik ([E] kilitle)!",
+                DagLayer.L2a_WallLog =>
+                    school == BuildingSchoolPlanKind.LogCabinNotched && node.NeedsPostGrooveOrMortise
+                        ? $"HAZIR HEDEF: Çantı Duvar Kütüğü ({lenM:F2}m) — [2] Balta ile uçlarına boğaz/kertik oyup duvar hattına oturt!"
+                        : $"HAZIR HEDEF: Duvar Kütüğü ({lenM:F2}m) — dikili iki direk arasına sür!",
+                DagLayer.L2b_FloorBeamOrPlate =>
+                    $"HAZIR HEDEF: Kat Kirişi / Üst Yastık ({lenM:F2}m) — [2] Balta ile zıvana açıp oturt!",
+                DagLayer.L3_FloorDeckOrStair =>
+                    node.ElementKind == PlanElementKind.VerticalLadderHatch
+                        ? $"HAZIR HEDEF: Dik Tırmanma Merdiveni ({lenM:F2}m) — [Kalas/Basamak] alıp merdiven çıtalarına çivile!"
+                        : (node.PrimaryTool == DagRequiredTool.TimberLog
+                            ? $"HAZIR HEDEF: Merdiven Taşıyıcı / Dik Çıta ({lenM:F2}m) — [Kütük/Sırık] yerleştir!"
+                            : $"HAZIR HEDEF: Döşeme Kalası ({lenM:F2}m × {CanonicalCarpentrySpec.PlankWidthM:F2}m) — kalas alıp kirişlere çivile!"),
+                DagLayer.L4a_RidgeAndRafter =>
+                    $"HAZIR HEDEF: Mahya / Mertek ({lenM:F2}m) — kütüğü çatı eksenine oturt!",
+                DagLayer.L4b_RoofPlank =>
+                    $"HAZIR HEDEF: Çatı Tahtası ({lenM:F2}m × {CanonicalCarpentrySpec.PlankWidthM:F2}m) — iki mertek arasına çivile!",
+                DagLayer.L4c_RidgeCap =>
+                    $"HAZIR HEDEF: Mahya Kapağı ({lenM:F2}m × {CanonicalCarpentrySpec.RidgeCapWidthM:F2}m) — tepe birleşimini kapat!",
+                _ => "Parlayan hazır hedefi inşa et!"
+            };
+        }
+
+        public static string BuildSchoolAwareLegacyStepHint(
+            BuildingSchoolPlanKind school,
+            bool isSteelFrameVariant,
+            BlueprintPieceKind stepKind,
+            float stepLengthM)
+        {
+            if (school == BuildingSchoolPlanKind.ReinforcedConcrete)
+            {
+                if (isSteelFrameVariant)
+                {
+                    return stepKind switch
+                    {
+                        BlueprintPieceKind.Post =>
+                            $"SIRADAKİ ADIM [Çelik İskelet]: Pabuç çukuruna ({stepLengthM:F1}m) Çelik Ankraj Saplama Seti & Çelik H-Profil Kolon kur!",
+                        BlueprintPieceKind.FloorBeam =>
+                            $"SIRADAKİ ADIM [Çelik İskelet]: Çelik Kiriş & Çapraz Gergi ({stepLengthM:F2}m) — Demirci Lokma Anahtarı & Kama Pimi ile cıvatala!",
+                        BlueprintPieceKind.RidgeOrTieBeam =>
+                            $"SIRADAKİ ADIM [Çelik İskelet]: Çelik Çatı Makası ({stepLengthM:F2}m) — Demirci Lokma Anahtarı & Kama Pimi ile kilitle!",
+                        BlueprintPieceKind.WallLog =>
+                            $"SIRADAKİ ADIM [Çelik İskelet]: Cephe Tuğla / Cam Dolgu ({stepLengthM:F2}m) — Pişmiş Tuğla + Harç veya Cam Panel yerleştir!",
+                        BlueprintPieceKind.FloorDeck =>
+                            "SIRADAKİ ADIM [Çelik İskelet]: Çelik kirişlerin üstüne Trapez Sac Tabliye döşe!",
+                        BlueprintPieceKind.RoofSlope =>
+                            "SIRADAKİ ADIM [Çelik İskelet]: Çatı makaslarına Oluklu Trapez Çatı Sacı bağla!",
+                        _ => "SIRADAKİ ADIM [Çelik İskelet]: Parlayan çelik/cephe elemanını inşa et!"
+                    };
+                }
+
+                return stepKind switch
+                {
+                    BlueprintPieceKind.Post =>
+                        $"SIRADAKİ ADIM [Betonarme]: Temel/Radye üzerine ({stepLengthM:F1}m) Kolon Kalıbı + Çelik Donatı kurup Taze Beton dök ve Demir Şişleme Çubuğu ile sıkıştır!",
+                    BlueprintPieceKind.FloorBeam =>
+                        $"SIRADAKİ ADIM [Betonarme]: Kat Kirişi & Tabliye Kalıbı ({stepLengthM:F2}m) — Kalıp + Donatı kurup Taze Beton dök ve Ahşap Kalıp Tokmağı ile sıkıştır!",
+                    BlueprintPieceKind.RidgeOrTieBeam =>
+                        $"SIRADAKİ ADIM [Betonarme]: Çatı Kirişi / Teras Parapeti ({stepLengthM:F2}m) — Kalıp + Donatı + Taze Beton dök!",
+                    BlueprintPieceKind.WallLog =>
+                        $"SIRADAKİ ADIM [Betonarme]: Tuğla Dolgu Duvar ({stepLengthM:F2}m) — Mala + Harç Kovası ile Pişmiş Tuğla ör!",
+                    BlueprintPieceKind.FloorDeck =>
+                        "SIRADAKİ ADIM [Betonarme]: Tabliye Kalıbı + Donatı üzerine Taze Beton döküp Demir Şişleme Çubuğu ile sıkıştır!",
+                    BlueprintPieceKind.RoofSlope =>
+                        "SIRADAKİ ADIM [Betonarme]: Teras Tabliyesi, Yalıtım ve Dış Sıva (Mala + Kireç Sıva) katmanını tamamla!",
+                    _ => "SIRADAKİ ADIM [Betonarme]: Parlayan betonarme elemanını tamamla!"
+                };
+            }
+
+            if (school == BuildingSchoolPlanKind.StoneMasonry)
+            {
+                return stepKind switch
+                {
+                    BlueprintPieceKind.Post =>
+                        $"SIRADAKİ ADIM [Taş Yığma]: Sürekli taş temele ({stepLengthM:F1}m) Kesme Taş Blok / Köşe Payanda ör!",
+                    BlueprintPieceKind.FloorBeam =>
+                        $"SIRADAKİ ADIM [Taş Yığma]: Ahşap Hatıl & Döşeme Kirişi ({stepLengthM:F2}m) — taş duvar üstüne oturt!",
+                    BlueprintPieceKind.RidgeOrTieBeam =>
+                        $"SIRADAKİ ADIM [Taş Yığma]: Çatı Mahya / Mertek ({stepLengthM:F2}m) — taş duvar üstüne kur!",
+                    BlueprintPieceKind.WallLog =>
+                        $"SIRADAKİ ADIM [Taş Yığma]: Tuğla / Taş Duvar ({stepLengthM:F2}m) — Harç Kovası + Mala ile ör (kemerlerde Ahşap Kemer Kalıbı kullan)!",
+                    BlueprintPieceKind.FloorDeck =>
+                        "SIRADAKİ ADIM [Taş Yığma]: Hatıl kirişleri üzerine ahşap döşeme kalası çivile!",
+                    BlueprintPieceKind.RoofSlope =>
+                        "SIRADAKİ ADIM [Taş Yığma]: Mertekler üzerine Çatı Kiremidi döşe!",
+                    _ => "SIRADAKİ ADIM [Taş Yığma]: Parlayan taş/tuğla elemanını ör!"
+                };
+            }
+
+            return stepKind switch
             {
                 BlueprintPieceKind.Post =>
-                    $"SIRADAKİ ADIM: Parlayan noktaya {stepLengthM:F1}m Ana Direk dik ([Sol Tık] kaz -> [E] dik)!",
+                    school == BuildingSchoolPlanKind.LogCabinNotched
+                        ? $"SIRADAKİ ADIM [Çantı]: Parlayan köşeye {stepLengthM:F1}m Taban / Çantı Kütüğü yerleştir!"
+                        : $"SIRADAKİ ADIM: Parlayan noktaya {stepLengthM:F1}m Ana Direk dik ([Sol Tık] kaz -> [E] dik)!",
                 BlueprintPieceKind.FloorBeam =>
                     $"SIRADAKİ ADIM: Parlayan yan kirişe ({stepLengthM:F2}m) iki direğin üstünden [2] Balta ile Zıvana/Oluk açıp kütüğü koy!",
                 BlueprintPieceKind.RidgeOrTieBeam =>
                     $"SIRADAKİ ADIM: Orta Tepe (Mahya) Kirişi ({stepLengthM:F2}m) — uzun direklerin tepesine paralel oturt!",
                 BlueprintPieceKind.WallLog =>
-                    $"SIRADAKİ ADIM: Duvar Kütüğü ({stepLengthM:F2}m) — parlayan yerdeki kütüğü al/kes ve araya sür!",
+                    school == BuildingSchoolPlanKind.LogCabinNotched
+                        ? $"SIRADAKİ ADIM [Çantı]: Çantı Duvar Kütüğü ({stepLengthM:F2}m) — [2] Balta ile boğaz kertip duvar hattına bindir!"
+                        : $"SIRADAKİ ADIM: Duvar Kütüğü ({stepLengthM:F2}m) — parlayan yerdeki kütüğü al/kes ve araya sür!",
                 BlueprintPieceKind.FloorDeck =>
                     "SIRADAKİ ADIM: [6] Kalas ile kirişlerin üstüne basıp kat döşemesi at!",
                 BlueprintPieceKind.RoofSlope =>
                     "SIRADAKİ ADIM: Kalas alıp parlayan eğimli yamaca Sol Tık yap!",
                 _ => "Parlayan hedef noktayı inşa et!"
             };
-            return true;
         }
 
         public BlueprintPlanSummary DrawGableRoofBetween(
@@ -2806,7 +3113,15 @@ namespace Stratocraft.Character
                 }
                 else
                 {
-                    _fpsHudSb.Append("PLANLI DİREK ÇUKURU (").Append(whole).Append('.').Append(frac)
+                    string pitTitle = ModularPlanGraph.School switch
+                    {
+                        BuildingSchoolPlanKind.ReinforcedConcrete => ModularPlanGraph.IsSteelFrameVariant
+                            ? "PABUÇ TEMEL ÇUKURU ("
+                            : "TEMEL / KOLON ÇUKURU (",
+                        BuildingSchoolPlanKind.StoneMasonry => "TAŞ TEMEL HENDEĞİ (",
+                        _ => "PLANLI DİREK ÇUKURU ("
+                    };
+                    _fpsHudSb.Append(pitTitle).Append(whole).Append('.').Append(frac)
                         .Append("m yakında) — [Sol Tık] ile altın halkanın içini kaz!");
                 }
                 _cachedShovelHintText = _fpsHudSb.ToString();

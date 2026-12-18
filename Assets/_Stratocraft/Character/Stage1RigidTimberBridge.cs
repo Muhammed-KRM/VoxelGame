@@ -2,7 +2,9 @@
 using System;
 using System.Runtime.CompilerServices;
 using Stratocraft.Core.Construction;
+using Stratocraft.Core.Logging;
 using Stratocraft.Core.Structures;
+using Stratocraft.Physics.Concrete;
 using Stratocraft.Physics.RigidTimber;
 #if UNITY_5_3_OR_NEWER
 using System.Collections.Generic;
@@ -555,7 +557,14 @@ namespace Stratocraft.Character
         private float[] _pieceMaturityDegSec = new float[128];  // Nurse-Saul M(t)
         private byte[] _pieceTempFlags = new byte[128];         // TemporarySupportFlags
         private float[] _pieceFillRatio01 = CreateFilledFloatArray(128, 1f); // 0.25..1.0 sivi beton dolum orani
+        private byte[] _pieceConcreteMixKind = new byte[128];                // ConcreteMixKind (0..4)
+        private float[] _pieceAirVoid01 = new float[128];                    // [0..0.35] taze beton hava boslugu
+        private int[] _pieceLinkedSlurryPuddleIdx = CreateFilledIntArray(128, -1); // ViscousConcreteSlurrySystem ada indeksi
         private byte[] _piecePaintColorId = new byte[128];                   // 0=Boyasiz, 1..8=8 renk paleti
+        public ViscousConcreteSlurrySystem? ConcreteSlurrySystemRef;
+        public Func<float, float, float>? SlurryTerrainHeightSamplerRef;
+        public bool NearSiteBrazierHint;
+        public event Action<Vector3, ConcreteMixKind>? OnConcreteBlowoutOrSpill;
         private float[] _prevVerticalVel = new float[128];
         private byte[] _pieceRemoved = new byte[128];
         private byte[] _pieceAnchoredNotified = new byte[128];
@@ -672,7 +681,41 @@ namespace Stratocraft.Character
             _pieceMaturityDegSec[idx] = 0f;
             _pieceTempFlags[idx] = 0;
             _pieceFillRatio01[idx] = 1f;
+            _pieceConcreteMixKind[idx] = 0;
+            _pieceAirVoid01[idx] = 0f;
+            _pieceLinkedSlurryPuddleIdx[idx] = -1;
             _piecePaintColorId[idx] = 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetPieceConcreteChemistry(
+            int pieceIdx,
+            out ConcreteMixKind mixKind,
+            out float airVoid01,
+            out float cure01,
+            out float strengthMultiplier)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                mixKind = ConcreteMixKind.None;
+                airVoid01 = 0f;
+                cure01 = 1f;
+                strengthMultiplier = 1f;
+                return false;
+            }
+
+            mixKind = _pieceConcreteMixKind[pieceIdx] != 0
+                ? (ConcreteMixKind)_pieceConcreteMixKind[pieceIdx]
+                : (_pieceMortarType[pieceIdx] == (byte)MortarType.PortlandConcrete
+                    ? ConcreteMixKind.StructuralC25
+                    : ConcreteMixKind.None);
+            airVoid01 = _pieceAirVoid01[pieceIdx];
+            cure01 = _pieceCureRatio01[pieceIdx];
+            strengthMultiplier = mixKind != ConcreteMixKind.None
+                ? ConcreteMixConstants.GetStrengthMultiplier(mixKind) *
+                  ConcreteMixChemistryEvaluator.ComputeAirVoidStrengthMultiplier(airVoid01)
+                : 1f;
+            return mixKind != ConcreteMixKind.None;
         }
 
         /// <summary>
@@ -930,6 +973,9 @@ namespace Stratocraft.Character
             Array.Clear(_pieceMaturityDegSec, 0, _pieceMaturityDegSec.Length);
             Array.Clear(_pieceTempFlags, 0, _pieceTempFlags.Length);
             Array.Fill(_pieceFillRatio01, 1f);
+            Array.Clear(_pieceConcreteMixKind, 0, _pieceConcreteMixKind.Length);
+            Array.Clear(_pieceAirVoid01, 0, _pieceAirVoid01.Length);
+            Array.Fill(_pieceLinkedSlurryPuddleIdx, -1);
             Array.Clear(_piecePaintColorId, 0, _piecePaintColorId.Length);
             _freePieceSlots.Clear();
             _unloadedPieceIdsScratch.Clear();
@@ -1020,6 +1066,10 @@ namespace Stratocraft.Character
             Array.Resize(ref _pieceTempFlags, newCap);
             Array.Resize(ref _pieceFillRatio01, newCap);
             Array.Fill(_pieceFillRatio01, 1f, oldCap, newCap - oldCap);
+            Array.Resize(ref _pieceConcreteMixKind, newCap);
+            Array.Resize(ref _pieceAirVoid01, newCap);
+            Array.Resize(ref _pieceLinkedSlurryPuddleIdx, newCap);
+            Array.Fill(_pieceLinkedSlurryPuddleIdx, -1, oldCap, newCap - oldCap);
             Array.Resize(ref _piecePaintColorId, newCap);
             Array.Resize(ref _prevVerticalVel, newCap);
             Array.Resize(ref _pieceRemoved, newCap);
@@ -7921,13 +7971,28 @@ namespace Stratocraft.Character
                 MortarType mortar = (MortarType)mortarRaw;
                 if (mortar == MortarType.PortlandConcrete)
                 {
-                    TimberStaticEquilibriumSolver.StepNurseSaulConcreteMaturity(
-                        ref _pieceMaturityDegSec[idx],
-                        ref _pieceCureRatio01[idx],
-                        ref _pieceTempFlags[idx],
-                        ambientTempC,
+                    ConcreteMixKind mixKind = _pieceConcreteMixKind[idx] != 0
+                        ? (ConcreteMixKind)_pieceConcreteMixKind[idx]
+                        : ConcreteMixKind.StructuralC25;
+                    ConcreteCureEvaluationResult cureRes = ConcreteMixChemistryEvaluator.StepConcreteCuring(
+                        mixKind,
+                        _pieceCureRatio01[idx],
+                        _pieceAirVoid01[idx],
                         scaledDt,
-                        isCreative: false);
+                        ambientTempC,
+                        NearSiteBrazierHint,
+                        isUnderwater: false,
+                        isContainedInFormwork: true,
+                        hadPriorFrostDamage: false,
+                        isCreativeMode: false,
+                        emitTransitionLogs: true);
+                    _pieceCureRatio01[idx] = cureRes.NextCure01;
+                    _pieceMaturityDegSec[idx] += Math.Max(0f, ambientTempC + 10.0f) * scaledDt * cureRes.CureRateMultiplier;
+                    if (_pieceCureRatio01[idx] >= 0.85f && _pieceMaterialIds[idx] == MaterialIdCatalog.WetPortlandConcrete)
+                    {
+                        _pieceMaterialIds[idx] = MaterialIdCatalog.CuredReinforcedConcrete;
+                        RebuildPieceMeshVisual(idx);
+                    }
                     if (_pieceCureRatio01[idx] >= 1.0f)
                     {
                         _pieceTempFlags[idx] |= (byte)TemporarySupportFlags.IsCompactedOrCured;
@@ -8038,6 +8103,103 @@ namespace Stratocraft.Character
             return bestIdx;
         }
 
+        private bool HasShoringOrBracingNearPiece(int targetIdx, float searchRadiusM = 2.45f)
+        {
+            if ((uint)targetIdx >= (uint)_pieceCount || _pieceRemoved[targetIdx] != 0) return false;
+            Vector3 targetPos = ToUnityVec3(_pieces[targetIdx].Position);
+            float maxSq = searchRadiusM * searchRadiusM;
+            int braceCount = 0;
+
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (i == targetIdx || _pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                RigidTimberPieceKind kind = _pieces[i].Kind;
+                StructuralElementRole role = (StructuralElementRole)_pieceRole[i];
+                bool isBrace = kind == RigidTimberPieceKind.ShoringProp ||
+                               role == StructuralElementRole.TelescopicShoringProp ||
+                               role == StructuralElementRole.DiagonalWindBrace ||
+                               role == StructuralElementRole.SteelGuyWireBrace ||
+                               role == StructuralElementRole.SteelXBrace ||
+                               (_pieceTempFlags[i] & (byte)TemporarySupportFlags.ArchCentering) != 0;
+                if (!isBrace) continue;
+
+                float dSq = (ToUnityVec3(_pieces[i].Position) - targetPos).sqrMagnitude;
+                if (dSq <= maxSq)
+                {
+                    braceCount++;
+                    if (braceCount >= 1) return true;
+                }
+            }
+            return false;
+        }
+
+        private void WakeAdjacentUnbracedFormworkForBlowout(Vector3 blowoutPos, float radiusM = 1.65f)
+        {
+            float maxSq = radiusM * radiusM;
+            int woken = 0;
+            for (int i = 0; i < _pieceCount && woken < 2; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
+                if (_pieces[i].Kind != RigidTimberPieceKind.FormworkPanel &&
+                    (StructuralElementRole)_pieceRole[i] != StructuralElementRole.ConcreteColumnFormwork)
+                {
+                    continue;
+                }
+
+                Vector3 p = ToUnityVec3(_pieces[i].Position);
+                if ((p - blowoutPos).sqrMagnitude > maxSq) continue;
+
+                TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), _pieces[i].PieceId);
+                _pieces[i].Flags = unchecked((byte)(_pieces[i].Flags & ~2));
+                _pieces[i].State = RigidTimberState.DynamicActive;
+                _pieces[i].InvMass = 1.0f / Mathf.Max(1.0f, _pieces[i].MassKg);
+                Vector3 pushDir = p - blowoutPos;
+                pushDir.y = 0f;
+                if (pushDir.sqrMagnitude < 1e-4f) pushDir = Vector3.right;
+                pushDir.Normalize();
+                _pieces[i].LinearVelocity = new SysVec3(pushDir.x * 1.45f, 0.35f, pushDir.z * 1.45f);
+                _pieces[i].AngularVelocity = new SysVec3(0.4f, 0.2f, -0.6f);
+                RegisterActiveDynamicPiece(i);
+                SyncPieceVisualLifecycle(i, _lastSharedVoxelMat);
+                woken++;
+            }
+        }
+
+        private void SpillConcretePieceIntoSlurrySystem(
+            int concreteIdx,
+            ConcreteMixKind mixKind,
+            float volumeLiters,
+            bool isBlowout)
+        {
+            if (ConcreteSlurrySystemRef == null || (uint)concreteIdx >= (uint)_pieceCount) return;
+
+            int linkedPuddle = _pieceLinkedSlurryPuddleIdx[concreteIdx];
+            bool releasedExisting = false;
+            if (linkedPuddle >= 0)
+            {
+                releasedExisting = ConcreteSlurrySystemRef.TriggerFormworkReleaseOrBlowout(linkedPuddle, isBlowout);
+                _pieceLinkedSlurryPuddleIdx[concreteIdx] = -1;
+            }
+
+            Vector3 piecePos = ToUnityVec3(_pieces[concreteIdx].Position);
+            float baseY = piecePos.y - Mathf.Max(0.05f, _pieces[concreteIdx].HalfExtents.Y);
+            Vector3 spillWorld = new Vector3(piecePos.x, baseY, piecePos.z);
+
+            if (!releasedExisting)
+            {
+                ConcreteSlurrySystemRef.InjectPour(
+                    new SysVec3(spillWorld.x, spillWorld.y, spillWorld.z),
+                    mixKind != ConcreteMixKind.None ? mixKind : ConcreteMixKind.StructuralC25,
+                    Mathf.Clamp(volumeLiters, 16.0f, 96.0f),
+                    isConfinedInFormwork: false,
+                    formHalfX: 0f,
+                    formHalfZ: 0f,
+                    terrainHeightSampler: SlurryTerrainHeightSamplerRef);
+            }
+
+            OnConcreteBlowoutOrSpill?.Invoke(spillWorld, mixKind != ConcreteMixKind.None ? mixKind : ConcreteMixKind.StructuralC25);
+        }
+
         public bool TryPourConcreteOnPiece(
             int pieceIdx,
             float pourStep01,
@@ -8046,8 +8208,33 @@ namespace Stratocraft.Character
             out bool isFullPour,
             out string feedback)
         {
+            return TryPourConcreteOnPiece(
+                pieceIdx,
+                pourStep01,
+                ConcreteMixKind.StructuralC25,
+                isCreative,
+                out newFillRatio01,
+                out isFullPour,
+                out _,
+                out _,
+                out feedback);
+        }
+
+        public bool TryPourConcreteOnPiece(
+            int pieceIdx,
+            float pourStep01,
+            ConcreteMixKind mixKind,
+            bool isCreative,
+            out float newFillRatio01,
+            out bool isFullPour,
+            out bool triggeredBlowout,
+            out Vector3 blowoutWorldPos,
+            out string feedback)
+        {
             newFillRatio01 = 1f;
             isFullPour = false;
+            triggeredBlowout = false;
+            blowoutWorldPos = Vector3.zero;
             feedback = string.Empty;
 
             if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
@@ -8056,6 +8243,7 @@ namespace Stratocraft.Character
                 return false;
             }
 
+            ConcreteMixKind effectiveMix = mixKind != ConcreteMixKind.None ? mixKind : ConcreteMixKind.StructuralC25;
             int targetIdx = pieceIdx;
             if (_pieces[targetIdx].Kind != RigidTimberPieceKind.ConcreteElement &&
                 _pieceMortarType[targetIdx] != (byte)MortarType.PortlandConcrete)
@@ -8063,10 +8251,55 @@ namespace Stratocraft.Character
                 if (_pieces[targetIdx].Kind is RigidTimberPieceKind.FormworkPanel or RigidTimberPieceKind.RebarCage ||
                     _pieceMaterialIds[targetIdx] == MaterialIdCatalog.SteelRebarMesh)
                 {
-                    int nearConcrete = FindNearbyConcretePieceForSupport(targetIdx, 1.10f);
+                    int nearConcrete = FindNearbyConcretePieceForSupport(targetIdx, 1.15f);
                     if (nearConcrete >= 0)
                     {
                         targetIdx = nearConcrete;
+                    }
+                    else if (ConcreteSlurrySystemRef != null)
+                    {
+                        // Serbest dikilmis kalip/donati icine dogrudan kalip-ici viskoz beton dokumu!
+                        Vector3 formPos = ToUnityVec3(_pieces[targetIdx].Position);
+                        float formHeightM = Mathf.Max(0.40f, _pieces[targetIdx].HalfExtents.Y * 2.0f);
+                        float formBaseY = formPos.y - (_pieces[targetIdx].HalfExtents.Y);
+                        float fHalfX = Mathf.Clamp(Mathf.Max(_pieces[targetIdx].HalfExtents.X, 0.42f), 0.30f, 1.10f);
+                        float fHalfZ = Mathf.Clamp(Mathf.Max(_pieces[targetIdx].HalfExtents.Z, 0.42f), 0.30f, 1.10f);
+                        int pIdx = ConcreteSlurrySystemRef.InjectPour(
+                            new SysVec3(formPos.x, formBaseY, formPos.z),
+                            effectiveMix,
+                            ConcreteMixConstants.StandardBucketPourLiters,
+                            isConfinedInFormwork: true,
+                            formHalfX: fHalfX,
+                            formHalfZ: fHalfZ,
+                            terrainHeightSampler: SlurryTerrainHeightSamplerRef);
+
+                        if (pIdx >= 0)
+                        {
+                            ref readonly SlurryPuddleHeader hdr = ref ConcreteSlurrySystemRef.GetPuddleHeader(pIdx);
+                            float wetLiftM = Mathf.Max(hdr.MaxFluidDepthM, formHeightM > ConcreteMixConstants.HydrostaticBlowoutHeightM && hdr.TotalVolumeLiters >= 48f ? formHeightM : hdr.MaxFluidDepthM);
+                            bool hasBracing = isCreative || HasShoringOrBracingNearPiece(targetIdx);
+                            if (ConcreteMixChemistryEvaluator.EvaluateHydrostaticBlowout(wetLiftM, hasBracing, isCreative, emitLog: true))
+                            {
+                                triggeredBlowout = true;
+                                blowoutWorldPos = new Vector3(formPos.x, formBaseY, formPos.z);
+                                ConcreteSlurrySystemRef.TriggerFormworkReleaseOrBlowout(pIdx, isBlowout: true);
+                                WakeAdjacentUnbracedFormworkForBlowout(formPos);
+                                OnConcreteBlowoutOrSpill?.Invoke(blowoutWorldPos, effectiveMix);
+                                RevisionDiagnosticLogger.LogEvent(
+                                    ConcreteMixChemistryEvaluator.LogTagBlowout,
+                                    nameof(TryPourConcreteOnPiece),
+                                    $"piece={targetIdx} mix={effectiveMix} wetLiftM={wetLiftM:F2} braced=false puddle={pIdx} outcome=FormworkBlowoutToSlurry");
+                                feedback = $"💥 HİDROSTATİK KALIP PATLAMASI ({wetLiftM:F2}m > 1.20m payandasız)! Islak {ConcreteMixConstants.GetDisplayName(effectiveMix)} zemine taştı!";
+                                return true;
+                            }
+
+                            newFillRatio01 = Mathf.Clamp01(hdr.MaxFluidDepthM / Mathf.Max(0.40f, formHeightM));
+                            isFullPour = newFillRatio01 >= 0.98f;
+                            feedback = $"🪣 Kalıp içi sıvı beton döküldü ({ConcreteMixConstants.GetDisplayName(effectiveMix)} | Seviye: {hdr.MaxFluidDepthM:F2}m, Hava Boşluğu: %{(int)(hdr.AverageAirVoid01 * 100f)}).";
+                            return true;
+                        }
+                        feedback = "Kalıp/donatı içinde döküme hazır beton hacmi bulunamadı.";
+                        return false;
                     }
                     else
                     {
@@ -8098,21 +8331,82 @@ namespace Stratocraft.Character
                 isFullPour = true;
             }
 
+            // R3.2: Hidrostatik kalip basinci patlama kontrolu (!hasShoringOrBracing && wetLiftHeightM > 1.20m)
+            float pieceFullHeightM = Mathf.Max(0.20f, _pieces[targetIdx].HalfExtents.Y * 2.0f);
+            float wetLiftHeightM = pieceFullHeightM * nextFill;
+            bool hasShoringOrBracing = isCreative || HasShoringOrBracingNearPiece(targetIdx);
+            if (ConcreteMixChemistryEvaluator.EvaluateHydrostaticBlowout(wetLiftHeightM, hasShoringOrBracing, isCreative, emitLog: true))
+            {
+                triggeredBlowout = true;
+                Vector3 pcPos = ToUnityVec3(_pieces[targetIdx].Position);
+                blowoutWorldPos = new Vector3(pcPos.x, pcPos.y - _pieces[targetIdx].HalfExtents.Y, pcPos.z);
+
+                _pieceFillRatio01[targetIdx] = 0.20f;
+                _pieceConcreteMixKind[targetIdx] = (byte)effectiveMix;
+                _pieceCureRatio01[targetIdx] = 0.02f;
+                _pieceAirVoid01[targetIdx] = ConcreteMixConstants.DefaultInitialAirVoid01;
+
+                float spilledLiters = Mathf.Clamp(wetLiftHeightM * 42.0f, 24.0f, 96.0f);
+                SpillConcretePieceIntoSlurrySystem(targetIdx, effectiveMix, spilledLiters, isBlowout: true);
+                WakeAdjacentUnbracedFormworkForBlowout(pcPos);
+
+                RebuildPieceMeshVisual(targetIdx);
+                FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
+
+                RevisionDiagnosticLogger.LogEvent(
+                    ConcreteMixChemistryEvaluator.LogTagBlowout,
+                    nameof(TryPourConcreteOnPiece),
+                    $"piece={targetIdx} mix={effectiveMix} wetLiftM={wetLiftHeightM:F2} braced=false spilledL={spilledLiters:F1} outcome=BlowoutSpilledToSlurry");
+
+                newFillRatio01 = 0.20f;
+                isFullPour = false;
+                feedback = $"💥 HİDROSTATİK KALIP PATLAMASI ({wetLiftHeightM:F2}m > 1.20m payandasız döküm)! Islak beton zemine taştı — dikme/payanda kurun!";
+                return true;
+            }
+
             _pieceFillRatio01[targetIdx] = nextFill;
             _pieceMortarType[targetIdx] = (byte)MortarType.PortlandConcrete;
+            _pieceConcreteMixKind[targetIdx] = (byte)effectiveMix;
+
             if (isCreative)
             {
                 _pieceMaterialIds[targetIdx] = MaterialIdCatalog.CuredReinforcedConcrete;
                 _pieceCureRatio01[targetIdx] = 1.0f;
+                _pieceAirVoid01[targetIdx] = 0.0f;
                 _pieceTempFlags[targetIdx] |= (byte)(TemporarySupportFlags.IsVibratedConcrete | TemporarySupportFlags.IsCompactedOrCured);
             }
             else
             {
                 _pieceMaterialIds[targetIdx] = MaterialIdCatalog.WetPortlandConcrete;
+                _pieceAirVoid01[targetIdx] = _pieceAirVoid01[targetIdx] > 0.001f
+                    ? Mathf.Lerp(_pieceAirVoid01[targetIdx], ConcreteMixConstants.DefaultInitialAirVoid01, 0.55f)
+                    : ConcreteMixConstants.DefaultInitialAirVoid01;
+                _pieceTempFlags[targetIdx] = unchecked((byte)(_pieceTempFlags[targetIdx] & ~(byte)TemporarySupportFlags.IsVibratedConcrete));
                 if (_pieceCureRatio01[targetIdx] >= 0.99f)
                 {
                     _pieceCureRatio01[targetIdx] = 0.05f;
                     _pieceMaturityDegSec[targetIdx] = 0f;
+                }
+
+                // Kalip ici yukselen islak bulamaci ViscousConcreteSlurrySystem ile senkronla (erken sokum/patlama icin)
+                if (ConcreteSlurrySystemRef != null)
+                {
+                    Vector3 pcPos = ToUnityVec3(_pieces[targetIdx].Position);
+                    float baseY = pcPos.y - _pieces[targetIdx].HalfExtents.Y;
+                    float formHx = Mathf.Clamp(_pieces[targetIdx].HalfExtents.X, 0.20f, 1.30f);
+                    float formHz = Mathf.Clamp(_pieces[targetIdx].HalfExtents.Z, 0.20f, 1.30f);
+                    int puddleIdx = ConcreteSlurrySystemRef.InjectPour(
+                        new SysVec3(pcPos.x, baseY, pcPos.z),
+                        effectiveMix,
+                        ConcreteMixConstants.StandardBucketPourLiters,
+                        isConfinedInFormwork: true,
+                        formHalfX: formHx,
+                        formHalfZ: formHz,
+                        terrainHeightSampler: SlurryTerrainHeightSamplerRef);
+                    if (puddleIdx >= 0)
+                    {
+                        _pieceLinkedSlurryPuddleIdx[targetIdx] = puddleIdx;
+                    }
                 }
             }
 
@@ -8120,15 +8414,45 @@ namespace Stratocraft.Character
             RebuildPieceMeshVisual(targetIdx);
             FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
 
+            string mixLabel = ConcreteMixConstants.GetDisplayName(effectiveMix);
             feedback = isFullPour
-                ? "Beton dökümü %100 tamamlandı! Vibratör ile şişleyip priz almasını bekle."
-                : $"Sıvı beton döküldü: %{(int)Mathf.Round(nextFill * 100f)} doldu.";
+                ? $"🪣 {mixLabel} dökümü %100 tamamlandı! Demir Şiş / Kalıp Tokmağı / Rezonans Asası ile sıkıştırıp priz almasını bekleyin."
+                : $"🪣 {mixLabel} kalıp içine döküldü: %{(int)Mathf.Round(nextFill * 100f)} doldu (Hava Boşluğu: %{(int)Mathf.Round(_pieceAirVoid01[targetIdx] * 100f)}).";
             return true;
         }
 
         public bool TryApplyConcreteVibratorWithFeedback(int pieceIdx, out string feedback)
         {
+            return TryApplyCompactionToolWithFeedback(
+                pieceIdx,
+                CompactionToolKind.IronTampingRod,
+                out _,
+                out _,
+                out feedback);
+        }
+
+        /// <summary>
+        /// Faz R3.2: Demir Beton Sisi (IronTampingRod), Ahsap Kalip Tokmagi (WoodenFormworkMallet) veya
+        /// Rezonans Sikistirma Asasi (ResonanceCompactionStaff) ile taze betondaki hava boslugunu (AirVoid01) azaltir.
+        /// [R3-COMPACT] logunu uretir ve dayanimi arttirir.
+        /// </summary>
+        public bool TryApplyCompactionToolWithFeedback(
+            int pieceIdx,
+            CompactionToolKind tool,
+            out float newAirVoid01,
+            out float strengthMultiplier,
+            out string feedback)
+        {
+            newAirVoid01 = 0f;
+            strengthMultiplier = 1f;
             feedback = string.Empty;
+
+            if (tool == CompactionToolKind.None)
+            {
+                feedback = "Geçersiz beton sıkıştırma aleti.";
+                return false;
+            }
+
             if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
             {
                 feedback = "Hedef parça geçersiz.";
@@ -8141,32 +8465,72 @@ namespace Stratocraft.Character
                 if (_pieces[targetIdx].Kind is RigidTimberPieceKind.FormworkPanel or RigidTimberPieceKind.RebarCage ||
                     _pieceMaterialIds[targetIdx] == MaterialIdCatalog.SteelRebarMesh)
                 {
-                    int nearConcrete = FindNearbyConcretePieceForSupport(targetIdx, 1.10f);
+                    int nearConcrete = FindNearbyConcretePieceForSupport(targetIdx, 1.25f);
                     if (nearConcrete >= 0) targetIdx = nearConcrete;
                 }
             }
 
             if (_pieceMortarType[targetIdx] != (byte)MortarType.PortlandConcrete)
             {
-                feedback = "Beton vibratörü yalnızca taze Portland betonu üzerinde çalışır.";
+                feedback = "Beton sıkıştırma aletleri yalnızca taze dökülmüş beton elemanı veya kalıbı üzerinde çalışır.";
                 return false;
             }
 
-            if ((_pieceTempFlags[targetIdx] & (byte)TemporarySupportFlags.IsVibratedConcrete) != 0)
+            if (_pieceCureRatio01[targetIdx] >= 0.99f &&
+                (_pieceTempFlags[targetIdx] & (byte)TemporarySupportFlags.IsVibratedConcrete) != 0 &&
+                _pieceAirVoid01[targetIdx] <= 0.005f)
             {
-                feedback = "Bu beton zaten vibrasyonlanmış (%100 dayanım kilidi açık).";
+                newAirVoid01 = _pieceAirVoid01[targetIdx];
+                strengthMultiplier = ConcreteMixChemistryEvaluator.ComputeAirVoidStrengthMultiplier(newAirVoid01);
+                feedback = "Bu beton zaten tamamen sıkıştırılmış ve kürlenmiş (%100 dayanım).";
                 return false;
             }
 
-            if (!TryApplyConcreteVibratorToPiece(targetIdx))
+            float prevVoid = _pieceAirVoid01[targetIdx];
+            if (prevVoid <= 0.001f && (_pieceTempFlags[targetIdx] & (byte)TemporarySupportFlags.IsVibratedConcrete) == 0)
             {
-                feedback = "Beton vibrasyonu uygulanamadı.";
-                return false;
+                prevVoid = ConcreteMixConstants.DefaultInitialAirVoid01;
+            }
+
+            newAirVoid01 = ConcreteMixChemistryEvaluator.ApplyCompactionStep(prevVoid, tool);
+            _pieceAirVoid01[targetIdx] = newAirVoid01;
+            strengthMultiplier = ConcreteMixChemistryEvaluator.ComputeAirVoidStrengthMultiplier(newAirVoid01);
+
+            if (newAirVoid01 <= 0.035f)
+            {
+                TryApplyConcreteVibratorToPiece(targetIdx);
+            }
+            else if (_pieces[targetIdx].State == RigidTimberState.StaticAnchored && _pieces[targetIdx].IslandId > 0)
+            {
+                MarkIslandDirty(_pieces[targetIdx].IslandId);
+                _needsStaticReeval = true;
+            }
+
+            if (ConcreteSlurrySystemRef != null)
+            {
+                Vector3 pcPos = ToUnityVec3(_pieces[targetIdx].Position);
+                ConcreteSlurrySystemRef.ApplyCompactionImpulse(
+                    new SysVec3(pcPos.x, pcPos.y, pcPos.z),
+                    tool,
+                    out _);
             }
 
             RebuildPieceMeshVisual(targetIdx);
             FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
-            feedback = "Beton vibrasyonu tamamlandı! Hava boşlukları giderildi (%100 priz dayanımı açıldı).";
+
+            RevisionDiagnosticLogger.LogEvent(
+                "[R3-COMPACT]",
+                nameof(TryApplyCompactionToolWithFeedback),
+                $"piece={targetIdx} tool={tool} airVoid={prevVoid:F3}->{newAirVoid01:F3} strengthMult={strengthMultiplier:F3}");
+
+            string toolLabel = tool switch
+            {
+                CompactionToolKind.IronTampingRod => "Demir Beton Şişi",
+                CompactionToolKind.WoodenFormworkMallet => "Ahşap Kalıp Tokmağı",
+                CompactionToolKind.ResonanceCompactionStaff => "Rezonans Sıkıştırma Asası",
+                _ => "Sıkıştırma Aleti"
+            };
+            feedback = $"🔨 {toolLabel} uygulandı! Hava Boşluğu: %{prevVoid * 100f:0.0} → %{newAirVoid01 * 100f:0.0} | Dayanım Çarpanı: %{strengthMultiplier * 100f:0}";
             return true;
         }
 
@@ -8357,7 +8721,8 @@ namespace Stratocraft.Character
             TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), supportPid);
             MarkPieceRemovedAndCleanupVisual(pieceIdx);
 
-            // Erken sökümde desteklenen henüz kürlenmemiş elemanları takip et (özellikle yer ankrajlı kolon kalıbında erken slump çöküşü)
+            // Erken sökümde desteklenen henüz kürlenmemiş elemanları takip et (özellikle yer ankrajlı kolon kalıbında erken slump çöküşü + bulamaç dökülmesi)
+            bool spilledUncuredConcreteToSlurry = false;
             if (!safe && forceEarlyStrip)
             {
                 for (int i = 0; i < _pieceCount; i++)
@@ -8365,16 +8730,37 @@ namespace Stratocraft.Character
                     if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
                     if (_pieces[i].IslandId != islandId && (ToUnityVec3(_pieces[i].Position) - supportPos).sqrMagnitude > 6.25f) continue;
 
-                    bool isUnsupportedConcrete = _pieceMortarType[i] == (byte)MortarType.PortlandConcrete &&
-                                                 !TimberStaticEquilibriumSolver.CanStripConcreteFormworkOrShoring(isSlabShoringProp, _pieceCureRatio01[i]);
+                    bool isUncuredConcrete = _pieceMortarType[i] == (byte)MortarType.PortlandConcrete &&
+                                             (_pieceCureRatio01[i] < MortarConstants.ConcreteSideFormStripCureThreshold ||
+                                              !TimberStaticEquilibriumSolver.CanStripConcreteFormworkOrShoring(isSlabShoringProp, _pieceCureRatio01[i]));
                     bool isUnsupportedArch = isArchCentering &&
                                              (_pieces[i].Kind is RigidTimberPieceKind.ArchVoussoir);
-                    if ((isUnsupportedConcrete || isUnsupportedArch) &&
+                    if ((isUncuredConcrete || isUnsupportedArch) &&
                         (ToUnityVec3(_pieces[i].Position) - supportPos).sqrMagnitude <= 4.84f)
                     {
                         _pieces[i].Flags = unchecked((byte)(_pieces[i].Flags & ~2));
+                        if (isUncuredConcrete && _pieceCureRatio01[i] < MortarConstants.ConcreteSideFormStripCureThreshold)
+                        {
+                            ConcreteMixKind spillMix = _pieceConcreteMixKind[i] != 0
+                                ? (ConcreteMixKind)_pieceConcreteMixKind[i]
+                                : ConcreteMixKind.StructuralC25;
+                            float spillLiters = Mathf.Clamp(_pieceFillRatio01[i] * 48.0f, 18.0f, 72.0f);
+                            SpillConcretePieceIntoSlurrySystem(i, spillMix, spillLiters, isBlowout: false);
+                            _pieceFillRatio01[i] = 0.20f;
+                            RebuildPieceMeshVisual(i);
+                            spilledUncuredConcreteToSlurry = true;
+                            RevisionDiagnosticLogger.LogEvent(
+                                ConcreteMixChemistryEvaluator.LogTagBlowout,
+                                nameof(TryStripTemporarySupportPiece),
+                                $"supportPiece={pieceIdx} concretePiece={i} cure01={_pieceCureRatio01[i]:F2} mix={spillMix} spilledL={spillLiters:F1} outcome=EarlyStripSpilledToSlurry");
+                        }
                     }
                 }
+            }
+
+            if (spilledUncuredConcreteToSlurry)
+            {
+                triggeredEarlyCollapse = true;
             }
 
             if (islandId > 0) MarkIslandDirty(islandId);

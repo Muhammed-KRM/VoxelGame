@@ -125,23 +125,49 @@ namespace Stratocraft.Character
         CobMudBall = 99,
         RammedEarthMixBucket = 100,
         GroovedTimberPost = 101,
-        PlywoodSheathingPanel = 102,
+        TimberFormworkBoard = 102,
         WoodenArchCentering = 103,
         SlidingEarthFormwork = 104,
         FloorJoistIronStrap = 105,
         PortlandCementBag = 106,
         FreshConcreteBucket = 107,
         SteelRebarBundle = 108,
-        TelescopicShoringProp = 109,
+        TimberWedgeShoringProp = 109,
         SteelAnchorBoltSet = 110,
         SteelHBeamColumn = 111,
         SteelGuyWireBrace = 112,
         SteelXBraceAndDeck = 113,
-        ToolConcreteVibrator = 114,
-        ToolTorqueWrench = 115,
+        IronTampingRod = 114,
+        BlacksmithBoxSpannerAndDriftPin = 115,
         WroughtIronNail = 116,
         BentIronNail = 117,
-        SimpleWoodenLadder = 118
+        SimpleWoodenLadder = 118,
+
+        // --- R1 Yeni Santiye Aletleri, Beton Karisimlari, Tasima Araclari ve Istasyonlar (119..142) ---
+        WoodenFormworkMallet = 119,
+        ResonanceCompactionStaff = 120,
+        QuarryFeatherAndWedges = 121,
+        BeltedWorkLantern = 122,
+        TripodSiteFloodlight = 123,
+        PozzolanaVolcanicAsh = 124,
+        CrushedGravelAggregate = 125,
+        CementClinkerNodule = 126,
+        GrobetonLevelingBucket = 127,
+        RomanPozzolanaConcreteBucket = 128,
+        HydraulicResonanceConcreteBucket = 129,
+        IronScrewJackProp = 130,
+        BrickHod = 131,
+        LogAndSteelCart = 132,
+        SiteTarpaulinShed = 133,
+        StrawShippingCrate = 134,
+        HandQuernStone = 135,
+        ConcreteMixingTrough = 136,
+        MortarSlakingTrough = 137,
+        SiteBrazier = 138,
+        WaterwheelAssembly = 139,
+        MechanicalAutoBellows = 140,
+        ContinuousPaddleMixer = 141,
+        HaulerCarryHook = 142
     }
 
     /// <summary>
@@ -171,102 +197,14 @@ namespace Stratocraft.Character
 
         private static PhysicalItemArchetype[] BuildKindToArchetypeLut()
         {
-            var lut = new PhysicalItemArchetype[128];
+            var lut = new PhysicalItemArchetype[256];
             for (int i = 0; i < lut.Length; i++) lut[i] = PhysicalItemArchetype.None;
 
-            lut[(byte)InventoryItemKind.Stick] = PhysicalItemArchetype.NaturalStick;
-            lut[(byte)InventoryItemKind.SplitFirewood] = PhysicalItemArchetype.SplitFirewood;
-            lut[(byte)InventoryItemKind.LeafPile] = PhysicalItemArchetype.LeafPile;
-            lut[(byte)InventoryItemKind.PlantFiber] = PhysicalItemArchetype.PlantFiber;
-            lut[(byte)InventoryItemKind.RoughStoneChunk] = PhysicalItemArchetype.RoughStone;
-            lut[(byte)InventoryItemKind.FlintStone] = PhysicalItemArchetype.FlintStone;
-            lut[(byte)InventoryItemKind.LooseDirtClod] = PhysicalItemArchetype.DirtClod;
-            lut[(byte)InventoryItemKind.SandPile] = PhysicalItemArchetype.SandMound;
-            lut[(byte)InventoryItemKind.ClayLump] = PhysicalItemArchetype.ClayLump;
-            lut[(byte)InventoryItemKind.KnappedAxeHead] = PhysicalItemArchetype.KnappedAxeHead;
-            lut[(byte)InventoryItemKind.KnappedPickaxeHead] = PhysicalItemArchetype.KnappedPickaxeHead;
-            lut[(byte)InventoryItemKind.KnappedKnifeBlade] = PhysicalItemArchetype.KnappedKnifeBlade;
-            lut[(byte)InventoryItemKind.KnappedHammerHead] = PhysicalItemArchetype.KnappedHammerHead;
-            lut[(byte)InventoryItemKind.ToolStoneHammer] = PhysicalItemArchetype.ToolPrimitiveHammer;
-            lut[(byte)InventoryItemKind.FoodRawMeat] = PhysicalItemArchetype.RawMeatCut;
-            lut[(byte)InventoryItemKind.FoodCookedMeat] = PhysicalItemArchetype.CookedMeatCut;
-            lut[(byte)InventoryItemKind.FoodBurntMeat] = PhysicalItemArchetype.BurntCharredMeat;
-            lut[(byte)InventoryItemKind.RawHide] = PhysicalItemArchetype.RawHideRoll;
-            lut[(byte)InventoryItemKind.CharcoalChunk] = PhysicalItemArchetype.CharcoalChunk;
-            lut[(byte)InventoryItemKind.RoastedOreChunk] = PhysicalItemArchetype.RoastedCrackedOre;
-            lut[(byte)InventoryItemKind.ClayTuyerePipe] = PhysicalItemArchetype.ClayTuyerePipe;
-            lut[(byte)InventoryItemKind.ClayCruciblePot] = PhysicalItemArchetype.ClayCruciblePot;
-            lut[(byte)InventoryItemKind.LeatherBellows] = PhysicalItemArchetype.LeatherBellows;
-            lut[(byte)InventoryItemKind.IronBloomSponge] = PhysicalItemArchetype.IronBloomSponge;
-            lut[(byte)InventoryItemKind.WroughtIronBar] = PhysicalItemArchetype.WroughtIronBar;
-            lut[(byte)InventoryItemKind.SlagShard] = PhysicalItemArchetype.SlagGlassShard;
-            lut[(byte)InventoryItemKind.WoodenWheel] = PhysicalItemArchetype.WoodenWheel;
-            lut[(byte)InventoryItemKind.ResonanceCrystal] = PhysicalItemArchetype.QuartzCrystalCluster;
-            lut[(byte)InventoryItemKind.MetalIngot] = PhysicalItemArchetype.MetalIngotBar;
-            lut[(byte)InventoryItemKind.WindmillSailPanel] = PhysicalItemArchetype.WindmillSailPanel;
-            lut[(byte)InventoryItemKind.WildGrainBundle] = PhysicalItemArchetype.WildGrainBundle;
-            lut[(byte)InventoryItemKind.MilledFlour] = PhysicalItemArchetype.MilledFlour;
-            lut[(byte)InventoryItemKind.CrushedFluxPowder] = PhysicalItemArchetype.CrushedFluxPowder;
-            lut[(byte)InventoryItemKind.WovenClothTunic] = PhysicalItemArchetype.WovenClothTunic;
-            lut[(byte)InventoryItemKind.OiledLeatherWindbreaker] = PhysicalItemArchetype.OiledLeatherWindbreaker;
-            lut[(byte)InventoryItemKind.HeavyFurWinterParka] = PhysicalItemArchetype.HeavyFurWinterParka;
-            lut[(byte)InventoryItemKind.FurLinedWinterBoots] = PhysicalItemArchetype.FurLinedWinterBoots;
-            lut[(byte)InventoryItemKind.LogDebarked] = PhysicalItemArchetype.SplitFirewood;
-            lut[(byte)InventoryItemKind.TimberBeam] = PhysicalItemArchetype.SplitFirewood;
-            lut[(byte)InventoryItemKind.WoodShingle] = PhysicalItemArchetype.SplitFirewood;
-            lut[(byte)InventoryItemKind.TimberPlank] = PhysicalItemArchetype.TimberPlankBoard;
-            lut[(byte)InventoryItemKind.WattlePanel] = PhysicalItemArchetype.WattleWeavePanel;
-            lut[(byte)InventoryItemKind.ThatchBundle] = PhysicalItemArchetype.ThatchRoofBundle;
-            lut[(byte)InventoryItemKind.AdobeBrick] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.AshlarBlock] = PhysicalItemMeshFactory.AshlarBlockItem;
-            lut[(byte)InventoryItemKind.FiredBrick] = PhysicalItemMeshFactory.FiredBrickItem;
-            lut[(byte)InventoryItemKind.RoofTile] = PhysicalItemMeshFactory.RoofTileItem;
-            lut[(byte)InventoryItemKind.GlassPane] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.ChinkingMossClay] = PhysicalItemArchetype.ClayLump;
-            lut[(byte)InventoryItemKind.MortarBucket] = PhysicalItemMeshFactory.MortarBucketItem;
-            lut[(byte)InventoryItemKind.SlakedLimePaste] = PhysicalItemArchetype.LimePasteBucket;
-            lut[(byte)InventoryItemKind.QuicklimePowder] = PhysicalItemArchetype.LimePasteBucket;
-            lut[(byte)InventoryItemKind.LimestoneChunk] = PhysicalItemArchetype.RoughStone;
-            lut[(byte)InventoryItemKind.IronHardware] = PhysicalItemArchetype.WroughtIronBar;
-            lut[(byte)InventoryItemKind.ToolHandSaw] = PhysicalItemArchetype.ToolHandSaw;
-            lut[(byte)InventoryItemKind.ToolAdze] = PhysicalItemArchetype.ToolAdze;
-            lut[(byte)InventoryItemKind.ToolTrowel] = PhysicalItemArchetype.ToolTrowel;
-            lut[(byte)InventoryItemKind.ToolChalkLine] = PhysicalItemMeshFactory.ToolChalkLineItem;
-            lut[(byte)InventoryItemKind.ToolMasonChisel] = PhysicalItemMeshFactory.ToolMasonChiselItem;
-            lut[(byte)InventoryItemKind.RopeAndPulley] = PhysicalItemArchetype.WoodenWheel;
-            lut[(byte)InventoryItemKind.ModularScaffoldingKit] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.PulleyCraneKit] = PhysicalItemArchetype.ArchitecturalBlock;
-            lut[(byte)InventoryItemKind.SimpleWoodenLadder] = PhysicalItemArchetype.CarpentryKitCrate;
-            lut[(byte)InventoryItemKind.DoorKit] = PhysicalItemArchetype.CarpentryKitCrate;
-            lut[(byte)InventoryItemKind.WindowKit] = PhysicalItemArchetype.CarpentryKitCrate;
-            lut[(byte)InventoryItemKind.StairKit] = PhysicalItemArchetype.CarpentryKitCrate;
-            lut[(byte)InventoryItemKind.FireplaceChimneyKit] = PhysicalItemArchetype.CarpentryKitCrate;
-            lut[(byte)InventoryItemKind.InteriorFurnitureKit] = PhysicalItemArchetype.CarpentryKitCrate;
-            lut[(byte)InventoryItemKind.ToolShovel] = PhysicalItemArchetype.ToolPrimitivePickaxe;
-            lut[(byte)InventoryItemKind.ToolEarthTamper] = PhysicalItemArchetype.ToolPrimitiveHammer;
-            lut[(byte)InventoryItemKind.ToolPlumbAndLevel] = PhysicalItemMeshFactory.ToolPlumbAndLevelItem;
-            lut[(byte)InventoryItemKind.ToolConcreteVibrator] = PhysicalItemMeshFactory.ToolConcreteVibratorItem;
-            lut[(byte)InventoryItemKind.ToolTorqueWrench] = PhysicalItemMeshFactory.ToolTorqueWrenchItem;
-            lut[(byte)InventoryItemKind.WoodenStake] = PhysicalItemArchetype.WoodenWedgeStake;
-            lut[(byte)InventoryItemKind.WoodenDowelPeg] = PhysicalItemArchetype.WoodenDowelPegPin;
-            lut[(byte)InventoryItemKind.WroughtIronNail] = PhysicalItemArchetype.WroughtIronNailPin;
-            lut[(byte)InventoryItemKind.BentIronNail] = PhysicalItemArchetype.BentIronNailPin;
-            lut[(byte)InventoryItemKind.TemporaryWoodBrace] = PhysicalItemArchetype.SplitFirewood;
-            lut[(byte)InventoryItemKind.GroovedTimberPost] = PhysicalItemArchetype.SplitFirewood;
-            lut[(byte)InventoryItemKind.CobMudBall] = PhysicalItemArchetype.CobPlasterBall;
-            lut[(byte)InventoryItemKind.RammedEarthMixBucket] = PhysicalItemMeshFactory.RammedEarthMixBucketItem;
-            lut[(byte)InventoryItemKind.FreshConcreteBucket] = PhysicalItemMeshFactory.FreshConcreteBucketItem;
-            lut[(byte)InventoryItemKind.PortlandCementBag] = PhysicalItemMeshFactory.PortlandCementBagItem;
-            lut[(byte)InventoryItemKind.FloorJoistIronStrap] = PhysicalItemMeshFactory.FloorJoistIronStrapItem;
-            lut[(byte)InventoryItemKind.SteelRebarBundle] = PhysicalItemMeshFactory.SteelRebarBundleItem;
-            lut[(byte)InventoryItemKind.SteelAnchorBoltSet] = PhysicalItemMeshFactory.SteelAnchorBoltSetItem;
-            lut[(byte)InventoryItemKind.SteelGuyWireBrace] = PhysicalItemMeshFactory.SteelGuyWireBraceItem;
-            lut[(byte)InventoryItemKind.PlywoodSheathingPanel] = PhysicalItemMeshFactory.PlywoodSheathingPanelItem;
-            lut[(byte)InventoryItemKind.WoodenArchCentering] = PhysicalItemMeshFactory.WoodenArchCenteringItem;
-            lut[(byte)InventoryItemKind.SlidingEarthFormwork] = PhysicalItemMeshFactory.SlidingEarthFormworkItem;
-            lut[(byte)InventoryItemKind.TelescopicShoringProp] = PhysicalItemMeshFactory.TelescopicShoringPropItem;
-            lut[(byte)InventoryItemKind.SteelHBeamColumn] = PhysicalItemMeshFactory.SteelHBeamColumnItem;
-            lut[(byte)InventoryItemKind.SteelXBraceAndDeck] = PhysicalItemMeshFactory.SteelXBraceAndDeckItem;
+            for (int id = InventoryWeightAndEncumbranceSystem.MinItemKindId; id <= InventoryWeightAndEncumbranceSystem.MaxItemKindId; id++)
+            {
+                lut[id] = InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(id);
+            }
+
             return lut;
         }
 
@@ -385,7 +323,9 @@ namespace Stratocraft.Character
                    Kind == InventoryItemKind.FireplaceChimneyKit ||
                    Kind == InventoryItemKind.InteriorFurnitureKit ||
                    (Kind >= InventoryItemKind.WoodenStake && Kind <= InventoryItemKind.BentIronNail &&
-                    Kind != InventoryItemKind.ToolConcreteVibrator && Kind != InventoryItemKind.ToolTorqueWrench);
+                    Kind != InventoryItemKind.IronTampingRod && Kind != InventoryItemKind.BlacksmithBoxSpannerAndDriftPin) ||
+                   (Kind >= InventoryItemKind.PozzolanaVolcanicAsh && Kind <= InventoryItemKind.HydraulicResonanceConcreteBucket) ||
+                   Kind == InventoryItemKind.QuarryFeatherAndWedges;
         }
     }
 
@@ -587,43 +527,90 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// ModRegistry.Shared uzerinden PhysicalProductCard.MaxStackSize bilgisini 0-GC olarak okur.
-        /// Sabit 90 satirlik switch-case tablosu yerine Vanilla == Ilk Mod ilkesini uygular.
+        /// DOK1 §2.4: Tum esyalarin (1..142) gercekci cep/canta istif tavanini tekil kaynak olan
+        /// <see cref="InventoryWeightAndEncumbranceSystem"/> uzerinden 0-GC olarak cozumler.
         /// </summary>
-        public static int GetMaxStackCount(InventoryItemKind kind, byte subId = 0)
+        public bool IsCreativeMode { get; set; }
+        public float TotalCarriedMassKg { get; private set; }
+        public float CurrentBackpackMassKg { get; private set; }
+        public EncumbranceBand CurrentEncumbranceBand { get; private set; } = EncumbranceBand.FreeUnder25;
+        public EncumbranceSnapshot CurrentEncumbranceSnapshot { get; private set; } = InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(0f, false);
+        public string LastCarryRejectReason { get; private set; } = string.Empty;
+        private float _carryRejectToastUntilRealtime;
+        private int _lastWeightDeciKg = int.MinValue;
+        private int _lastBagDeciKg = int.MinValue;
+        private EncumbranceBand _lastWeightBand = (EncumbranceBand)255;
+        private bool _lastWeightCreative;
+        private string _cachedWeightLabel = "⚖ YÜK: 0.0 / 60 kg (Çanta 0.0/35 kg) | HAFİF (%100 Hız)";
+
+        public float CarryRejectToastRemainingSec => Mathf.Max(0f, _carryRejectToastUntilRealtime - Time.realtimeSinceStartup);
+
+        public void ShowCarryRejectToast(string reason, float durationSec = 4.5f)
+        {
+            if (string.IsNullOrEmpty(reason)) return;
+            LastCarryRejectReason = reason;
+            _carryRejectToastUntilRealtime = Time.realtimeSinceStartup + Mathf.Max(1.0f, durationSec);
+        }
+
+        public void ClearCarryRejectToast()
+        {
+            _carryRejectToastUntilRealtime = 0f;
+        }
+
+        public float ComputeHotbarMassKg()
+        {
+            float sum = 0f;
+            for (int i = 0; i < HotbarSlotCount; i++)
+            {
+                ref readonly VisualInventorySlot s = ref HotbarSlots[i];
+                if (!s.IsEmpty)
+                {
+                    sum += InventoryWeightAndEncumbranceSystem.ComputeSlotMassKg((int)s.Kind, s.SubId, s.Count);
+                }
+            }
+            return sum;
+        }
+
+        public float ComputeBackpackMassKg()
+        {
+            float sum = 0f;
+            for (int i = 0; i < BackpackSlotCount; i++)
+            {
+                ref readonly VisualInventorySlot s = ref BackpackSlots[i];
+                if (!s.IsEmpty)
+                {
+                    sum += InventoryWeightAndEncumbranceSystem.ComputeSlotMassKg((int)s.Kind, s.SubId, s.Count);
+                }
+            }
+            return sum;
+        }
+
+        public float ComputeEquippedArmorMassKg()
+        {
+            float sum = 0f;
+            for (int i = 0; i < ArmorSlotCount; i++)
+            {
+                ref readonly VisualInventorySlot s = ref EquippedArmorSlots[i];
+                if (!s.IsEmpty)
+                {
+                    sum += InventoryWeightAndEncumbranceSystem.ComputeSlotMassKg((int)s.Kind, s.SubId, s.Count);
+                }
+            }
+            return sum;
+        }
+
+        public void UpdateCarriedMassSnapshot(float totalCarriedMassKg, float backpackMassKg, EncumbranceSnapshot snapshot)
+        {
+            TotalCarriedMassKg = Mathf.Max(0f, totalCarriedMassKg);
+            CurrentBackpackMassKg = Mathf.Max(0f, backpackMassKg);
+            CurrentEncumbranceBand = snapshot.Band;
+            CurrentEncumbranceSnapshot = snapshot;
+        }
+
+        public static int GetMaxStackCount(InventoryItemKind kind, byte subId = 0, bool isCreativeMode = false)
         {
             if (kind == InventoryItemKind.Empty) return 0;
-            if (kind == InventoryItemKind.ToolFluidFlask) return subId == 0 ? 4 : 1;
-            if (kind == InventoryItemKind.ToolFluidBucket) return subId == 0 ? 2 : 1;
-            if (kind == InventoryItemKind.PotionHealth || kind == InventoryItemKind.PotionStamina || kind == InventoryItemKind.FoodCleanWater)
-                return 8;
-            if (kind == InventoryItemKind.MedicalBandage) return 12;
-            if (kind == InventoryItemKind.PlaceableCampfire || kind == InventoryItemKind.ScrollMartialStance) return 4;
-            if (kind == InventoryItemKind.SimpleWoodenLadder) return 4;
-            if (kind == InventoryItemKind.PlaceableStoneKiln) return 2;
-            if (kind == InventoryItemKind.AshlarBlock || kind == InventoryItemKind.FiredBrick || kind == InventoryItemKind.RoofTile || kind == InventoryItemKind.AdobeBrick) return 64;
-            if (kind == InventoryItemKind.MortarBucket || kind == InventoryItemKind.RammedEarthMixBucket || kind == InventoryItemKind.FreshConcreteBucket) return 16;
-            if (kind == InventoryItemKind.PortlandCementBag || kind == InventoryItemKind.QuicklimePowder || kind == InventoryItemKind.SlakedLimePaste ||
-                kind == InventoryItemKind.CobMudBall || kind == InventoryItemKind.ChinkingMossClay) return 32;
-            if (kind == InventoryItemKind.PlywoodSheathingPanel || kind == InventoryItemKind.SlidingEarthFormwork ||
-                kind == InventoryItemKind.SteelRebarBundle || kind == InventoryItemKind.TelescopicShoringProp ||
-                kind == InventoryItemKind.SteelAnchorBoltSet || kind == InventoryItemKind.SteelHBeamColumn ||
-                kind == InventoryItemKind.SteelGuyWireBrace || kind == InventoryItemKind.SteelXBraceAndDeck ||
-                kind == InventoryItemKind.GroovedTimberPost || kind == InventoryItemKind.TemporaryWoodBrace ||
-                kind == InventoryItemKind.GlassPane || kind == InventoryItemKind.FloorJoistIronStrap) return 32;
-            if (kind == InventoryItemKind.WoodenArchCentering) return 8;
-            if (kind == InventoryItemKind.ToolMasonChisel || kind == InventoryItemKind.ToolChalkLine ||
-                kind == InventoryItemKind.ToolPlumbAndLevel || kind == InventoryItemKind.ToolConcreteVibrator ||
-                kind == InventoryItemKind.ToolTorqueWrench || kind == InventoryItemKind.ToolTrowel) return 1;
-
-            PhysicalItemArchetype arch = VisualInventorySlot.MapToPhysicalArchetype(kind, subId);
-            if (arch != PhysicalItemArchetype.None &&
-                ModRegistry.Shared.TryGetProductByVanillaArchetype((byte)arch, out CompiledProductRecord product) &&
-                product.MaxStackSize > 0)
-            {
-                return product.MaxStackSize;
-            }
-            return 1;
+            return InventoryWeightAndEncumbranceSystem.GetPocketMaxStack((int)kind, subId, isCreativeMode);
         }
 
         private void InitializeDefaultSlots()
@@ -678,15 +665,59 @@ namespace Stratocraft.Character
             addedCount = 0;
             if (count <= 0 || kind == InventoryItemKind.Empty) return false;
 
+            float currentBagMassKg = ComputeBackpackMassKg();
+            if (!IsCreativeMode)
+            {
+                if (!InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                        (int)kind,
+                        subId,
+                        currentQty: 0,
+                        addQty: 1,
+                        currentBagMassKg,
+                        isCreativeMode: false,
+                        isHotbar: true,
+                        out string tierReject))
+                {
+                    ShowCarryRejectToast(tierReject);
+                    return false;
+                }
+            }
+            else
+            {
+                InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                    (int)kind,
+                    subId,
+                    currentQty: 0,
+                    addQty: count,
+                    currentBagMassKg,
+                    isCreativeMode: true,
+                    isHotbar: false,
+                    out _);
+            }
+
             PhysicalItemShapeDna resolvedDna = shapeDna.ShapeSeed != 0u
                 ? shapeDna
                 : PhysicalItemShapeDna.CreateNatural(((uint)kind * 73856093u) ^ ((uint)subId * 19349663u) ^ (uint)(count * 83492791));
 
             int remaining = count;
-            int maxStack = GetMaxStackCount(kind, subId);
+            int maxStack = GetMaxStackCount(kind, subId, IsCreativeMode);
+            if (maxStack <= 0)
+            {
+                if (!IsCreativeMode)
+                {
+                    InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                        (int)kind, subId, 0, 1, currentBagMassKg, false, false, out string zeroStackReject);
+                    ShowCarryRejectToast(zeroStackReject);
+                    return false;
+                }
+                maxStack = 1;
+            }
+
             bool customUnstackable = resolvedDna.HasCustomKnapMask;
             if (customUnstackable) maxStack = 1;
 
+            float unitMassKg = InventoryWeightAndEncumbranceSystem.GetUnitMassKg((int)kind, subId);
+            bool loggedBagCapReject = false;
             int firstPlacedHotbarIdx = -1;
 
             // 0) Oyuncunun su an secili olan bir Hotbar yuvasi bossa (veya ayni esya var ve yer musaitse) dogrudan eline ver!
@@ -729,15 +760,33 @@ namespace Stratocraft.Character
                     }
                 }
 
-                // 2) Cantadaki mevcut ayni tur ve dolmamis yuvalara ekle
+                // 2) Cantadaki mevcut ayni tur ve dolmamis yuvalara ekle (35 kg sirt cantasi tavan denetimli!)
                 for (int i = 0; i < BackpackSlotCount && remaining > 0; i++)
                 {
                     ref VisualInventorySlot slot = ref BackpackSlots[i];
                     if (!slot.IsEmpty && !slot.ShapeDna.HasCustomKnapMask && slot.Kind == kind && slot.SubId == subId && slot.Count < maxStack)
                     {
                         int add = Mathf.Min(maxStack - slot.Count, remaining);
+                        if (!IsCreativeMode && unitMassKg > 0.0001f)
+                        {
+                            float freeKg = InventoryWeightAndEncumbranceSystem.BackpackMaxMassKg - currentBagMassKg + 1e-4f;
+                            int maxByMass = freeKg > 0f ? (int)Mathf.Floor(freeKg / unitMassKg) : 0;
+                            if (maxByMass < add) add = maxByMass;
+                            if (add <= 0)
+                            {
+                                if (!loggedBagCapReject)
+                                {
+                                    loggedBagCapReject = true;
+                                    InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                                        (int)kind, subId, slot.Count, 1, currentBagMassKg, false, isHotbar: false, out string bagReject);
+                                    ShowCarryRejectToast(bagReject);
+                                }
+                                break;
+                            }
+                        }
                         slot.Count += add;
                         slot.ShapeDna = resolvedDna;
+                        currentBagMassKg += unitMassKg * add;
                         remaining -= add;
                         addedCount += add;
                     }
@@ -758,14 +807,32 @@ namespace Stratocraft.Character
                 }
             }
 
-            // 4) Hotbar doluysa cantadaki ilk bos yuvaya koy
+            // 4) Hotbar doluysa cantadaki ilk bos yuvaya koy (35 kg sirt cantasi tavan denetimli!)
             for (int i = 0; i < BackpackSlotCount && remaining > 0; i++)
             {
                 ref VisualInventorySlot slot = ref BackpackSlots[i];
                 if (slot.IsEmpty)
                 {
                     int add = Mathf.Min(maxStack, remaining);
+                    if (!IsCreativeMode && unitMassKg > 0.0001f)
+                    {
+                        float freeKg = InventoryWeightAndEncumbranceSystem.BackpackMaxMassKg - currentBagMassKg + 1e-4f;
+                        int maxByMass = freeKg > 0f ? (int)Mathf.Floor(freeKg / unitMassKg) : 0;
+                        if (maxByMass < add) add = maxByMass;
+                        if (add <= 0)
+                        {
+                            if (!loggedBagCapReject)
+                            {
+                                loggedBagCapReject = true;
+                                InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                                    (int)kind, subId, 0, 1, currentBagMassKg, false, isHotbar: false, out string bagReject);
+                                ShowCarryRejectToast(bagReject);
+                            }
+                            break;
+                        }
+                    }
                     slot = new VisualInventorySlot { Kind = kind, SubId = subId, Count = add, Durability01 = 1.0f, ShapeDna = resolvedDna };
+                    currentBagMassKg += unitMassKg * add;
                     remaining -= add;
                     addedCount += add;
                 }
@@ -1625,7 +1692,7 @@ namespace Stratocraft.Character
                 InventoryItemKind.AshlarBlock => CraftIngredientToken.CutAshlarBlock,
                 InventoryItemKind.TimberBeam => CraftIngredientToken.TimberBeam,
                 InventoryItemKind.WoodenStake => CraftIngredientToken.WoodenStake,
-                InventoryItemKind.PlywoodSheathingPanel => CraftIngredientToken.PlywoodOsb,
+                InventoryItemKind.TimberFormworkBoard => CraftIngredientToken.TimberFormworkBoard,
                 InventoryItemKind.PortlandCementBag when slot.SubId == 1 => CraftIngredientToken.CementClinker,
                 InventoryItemKind.PortlandCementBag => CraftIngredientToken.PortlandCement,
                 InventoryItemKind.SteelRebarBundle => CraftIngredientToken.SteelRebar,
@@ -1634,7 +1701,7 @@ namespace Stratocraft.Character
                 InventoryItemKind.MetalIngot when slot.SubId == 2 => CraftIngredientToken.WroughtIronBar,
                 InventoryItemKind.MetalIngot when slot.SubId == 3 => CraftIngredientToken.SteelIngot,
                 InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.Steel => CraftIngredientToken.SteelIngot,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.PlywoodOsbPanel => CraftIngredientToken.PlywoodOsb,
+                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.PlywoodOsbPanel => CraftIngredientToken.TimberFormworkBoard,
                 InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.TreatedTimberBeam => CraftIngredientToken.TimberBeam,
                 InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.CrushedLimeAggregate => CraftIngredientToken.GravelClod,
                 InventoryItemKind.OreChunk when slot.SubId == MaterialIdCatalog.QuartzGem => CraftIngredientToken.QuartzCrystal,
@@ -1678,8 +1745,8 @@ namespace Stratocraft.Character
                     return new VisualInventorySlot { Kind = InventoryItemKind.RammedEarthMixBucket, SubId = 0, Count = 4, Durability01 = 1.0f };
                 case PrimitiveCraftOutputId.GroovedTimberPost:
                     return new VisualInventorySlot { Kind = InventoryItemKind.GroovedTimberPost, SubId = 0, Count = 2, Durability01 = 1.0f };
-                case PrimitiveCraftOutputId.PlywoodSheathingPanel:
-                    return new VisualInventorySlot { Kind = InventoryItemKind.PlywoodSheathingPanel, SubId = 0, Count = 2, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.TimberFormworkBoard:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.TimberFormworkBoard, SubId = 0, Count = 2, Durability01 = 1.0f };
                 case PrimitiveCraftOutputId.WoodenArchCentering:
                     return new VisualInventorySlot { Kind = InventoryItemKind.WoodenArchCentering, SubId = 0, Count = 1, Durability01 = 1.0f };
                 case PrimitiveCraftOutputId.SlidingEarthFormwork:
@@ -1694,8 +1761,8 @@ namespace Stratocraft.Character
                     return new VisualInventorySlot { Kind = InventoryItemKind.FreshConcreteBucket, SubId = 0, Count = 4, Durability01 = 1.0f };
                 case PrimitiveCraftOutputId.SteelRebarBundle:
                     return new VisualInventorySlot { Kind = InventoryItemKind.SteelRebarBundle, SubId = 0, Count = 4, Durability01 = 1.0f };
-                case PrimitiveCraftOutputId.TelescopicShoringProp:
-                    return new VisualInventorySlot { Kind = InventoryItemKind.TelescopicShoringProp, SubId = 0, Count = 2, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.TimberWedgeShoringProp:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.TimberWedgeShoringProp, SubId = 0, Count = 2, Durability01 = 1.0f };
                 case PrimitiveCraftOutputId.SteelAnchorBoltSet:
                     return new VisualInventorySlot { Kind = InventoryItemKind.SteelAnchorBoltSet, SubId = 0, Count = 2, Durability01 = 1.0f };
                 case PrimitiveCraftOutputId.SteelHBeamColumn:
@@ -1704,10 +1771,10 @@ namespace Stratocraft.Character
                     return new VisualInventorySlot { Kind = InventoryItemKind.SteelGuyWireBrace, SubId = 0, Count = 2, Durability01 = 1.0f };
                 case PrimitiveCraftOutputId.SteelXBraceAndDeck:
                     return new VisualInventorySlot { Kind = InventoryItemKind.SteelXBraceAndDeck, SubId = 0, Count = 2, Durability01 = 1.0f };
-                case PrimitiveCraftOutputId.ToolConcreteVibrator:
-                    return new VisualInventorySlot { Kind = InventoryItemKind.ToolConcreteVibrator, SubId = 0, Count = 1, Durability01 = 1.0f };
-                case PrimitiveCraftOutputId.ToolTorqueWrench:
-                    return new VisualInventorySlot { Kind = InventoryItemKind.ToolTorqueWrench, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.IronTampingRod:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.IronTampingRod, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.BlacksmithBoxSpannerAndDriftPin:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, SubId = 0, Count = 1, Durability01 = 1.0f };
             }
 
             if (PrimitiveSurvivalCraftingCatalog.TryResolveBuildingMaterialId(outputId, out byte buildingMaterialId))
@@ -2029,17 +2096,17 @@ namespace Stratocraft.Character
                 ClothCenterCraftOutput.ToolPlumbAndLevel => new VisualInventorySlot { Kind = InventoryItemKind.ToolPlumbAndLevel, SubId = 0, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.WoodenArchCentering => new VisualInventorySlot { Kind = InventoryItemKind.WoodenArchCentering, SubId = 0, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.FloorJoistIronStrap => new VisualInventorySlot { Kind = InventoryItemKind.FloorJoistIronStrap, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
-                ClothCenterCraftOutput.PlywoodSheathingPanel => new VisualInventorySlot { Kind = InventoryItemKind.PlywoodSheathingPanel, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.PlywoodSheathingPanel => new VisualInventorySlot { Kind = InventoryItemKind.TimberFormworkBoard, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.SlidingEarthFormwork => new VisualInventorySlot { Kind = InventoryItemKind.SlidingEarthFormwork, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.PortlandCementBag => new VisualInventorySlot { Kind = InventoryItemKind.PortlandCementBag, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.SteelRebarBundle => new VisualInventorySlot { Kind = InventoryItemKind.SteelRebarBundle, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
-                ClothCenterCraftOutput.TelescopicShoringProp => new VisualInventorySlot { Kind = InventoryItemKind.TelescopicShoringProp, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
+                ClothCenterCraftOutput.TelescopicShoringProp => new VisualInventorySlot { Kind = InventoryItemKind.TimberWedgeShoringProp, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.SteelAnchorBoltSet => new VisualInventorySlot { Kind = InventoryItemKind.SteelAnchorBoltSet, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.SteelHBeamColumn => new VisualInventorySlot { Kind = InventoryItemKind.SteelHBeamColumn, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.SteelGuyWireBrace => new VisualInventorySlot { Kind = InventoryItemKind.SteelGuyWireBrace, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.SteelXBraceAndDeck => new VisualInventorySlot { Kind = InventoryItemKind.SteelXBraceAndDeck, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
-                ClothCenterCraftOutput.ToolConcreteVibrator => new VisualInventorySlot { Kind = InventoryItemKind.ToolConcreteVibrator, SubId = 0, Count = 1, Durability01 = 1f },
-                ClothCenterCraftOutput.ToolTorqueWrench => new VisualInventorySlot { Kind = InventoryItemKind.ToolTorqueWrench, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.ToolConcreteVibrator => new VisualInventorySlot { Kind = InventoryItemKind.IronTampingRod, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.ToolTorqueWrench => new VisualInventorySlot { Kind = InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, SubId = 0, Count = 1, Durability01 = 1f },
                 _ => default
             };
             if (!slot.IsEmpty)
@@ -2405,6 +2472,37 @@ namespace Stratocraft.Character
             ref VisualInventorySlot targetSlot = ref targetArr[targetSlotIndex];
             VisualInventorySlot placed = CursorHeldSlot;
 
+            if (!IsCreativeMode)
+            {
+                bool movingIntoBackpackFromOutside = !targetIsHotbar && (DragOriginIsHotbar || DragOriginIsAssemblyInput);
+                int existingTargetQty = (!targetSlot.IsEmpty && targetSlot.CanStackWith(in placed)) ? targetSlot.Count : 0;
+                float effectiveBagMassKg = ComputeBackpackMassKg();
+                if (!targetIsHotbar && !targetSlot.IsEmpty && existingTargetQty == 0)
+                {
+                    effectiveBagMassKg = Mathf.Max(0f, effectiveBagMassKg - InventoryWeightAndEncumbranceSystem.ComputeSlotMassKg((int)targetSlot.Kind, targetSlot.SubId, targetSlot.Count));
+                }
+                if (!targetIsHotbar && !movingIntoBackpackFromOutside)
+                {
+                    // Same-backpack reorder: do not double-count bag mass
+                    effectiveBagMassKg = Mathf.Max(0f, effectiveBagMassKg - InventoryWeightAndEncumbranceSystem.ComputeSlotMassKg((int)placed.Kind, placed.SubId, placed.Count));
+                }
+                if (!InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                        (int)placed.Kind,
+                        placed.SubId,
+                        existingTargetQty,
+                        placed.Count,
+                        effectiveBagMassKg,
+                        isCreativeMode: false,
+                        isHotbar: targetIsHotbar,
+                        out string dropReject))
+                {
+                    ShowCarryRejectToast(dropReject);
+                    ReturnCursorHeldItemToOriginOrInventory(miningCtrl);
+                    onActiveSlotChanged();
+                    return;
+                }
+            }
+
             if (targetSlot.IsEmpty)
             {
                 targetSlot = CursorHeldSlot;
@@ -2534,9 +2632,30 @@ namespace Stratocraft.Character
             placedIndex = -1;
             if (item.IsEmpty || item.Count <= 0) return false;
 
+            float currentBagMassKg = ComputeBackpackMassKg();
+            if (!IsCreativeMode)
+            {
+                if (!InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                        (int)item.Kind,
+                        item.SubId,
+                        currentQty: 0,
+                        addQty: 1,
+                        currentBagMassKg,
+                        isCreativeMode: false,
+                        isHotbar: true,
+                        out string tierReject))
+                {
+                    ShowCarryRejectToast(tierReject);
+                    return false;
+                }
+            }
+
+            int maxStack = Mathf.Max(1, GetMaxStackCount(item.Kind, item.SubId, IsCreativeMode));
+            bool loggedBagCap = false;
+
             for (int h = 0; h < HotbarSlotCount; h++)
             {
-                if (HotbarSlots[h].CanStackWith(in item))
+                if (HotbarSlots[h].CanStackWith(in item) && HotbarSlots[h].Count + item.Count <= maxStack)
                 {
                     HotbarSlots[h].Count += item.Count;
                     placedInHotbar = true;
@@ -2547,8 +2666,15 @@ namespace Stratocraft.Character
             }
             for (int b = 0; b < BackpackSlotCount; b++)
             {
-                if (BackpackSlots[b].CanStackWith(in item))
+                if (BackpackSlots[b].CanStackWith(in item) && BackpackSlots[b].Count + item.Count <= maxStack)
                 {
+                    if (!IsCreativeMode && !InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                            (int)item.Kind, item.SubId, BackpackSlots[b].Count, item.Count, currentBagMassKg, false, isHotbar: false, out string bagReject))
+                    {
+                        loggedBagCap = true;
+                        ShowCarryRejectToast(bagReject);
+                        break;
+                    }
                     BackpackSlots[b].Count += item.Count;
                     placedInHotbar = false;
                     placedIndex = b;
@@ -2556,7 +2682,8 @@ namespace Stratocraft.Character
                     return true;
                 }
             }
-            if (SelectedHotbarIndex >= 0 && SelectedHotbarIndex < HotbarSlotCount && HotbarSlots[SelectedHotbarIndex].IsEmpty)
+            if (SelectedHotbarIndex >= 0 && SelectedHotbarIndex < HotbarSlotCount && HotbarSlots[SelectedHotbarIndex].IsEmpty &&
+                (IsCreativeMode || item.Count <= maxStack))
             {
                 HotbarSlots[SelectedHotbarIndex] = item;
                 placedInHotbar = true;
@@ -2566,7 +2693,7 @@ namespace Stratocraft.Character
             }
             for (int h = 0; h < HotbarSlotCount; h++)
             {
-                if (HotbarSlots[h].IsEmpty)
+                if (HotbarSlots[h].IsEmpty && (IsCreativeMode || item.Count <= maxStack))
                 {
                     HotbarSlots[h] = item;
                     placedInHotbar = true;
@@ -2579,6 +2706,12 @@ namespace Stratocraft.Character
             {
                 if (BackpackSlots[b].IsEmpty)
                 {
+                    if (!IsCreativeMode && !InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                            (int)item.Kind, item.SubId, 0, item.Count, currentBagMassKg, false, isHotbar: false, out string bagReject))
+                    {
+                        if (!loggedBagCap) ShowCarryRejectToast(bagReject);
+                        return false;
+                    }
                     BackpackSlots[b] = item;
                     placedInHotbar = false;
                     placedIndex = b;
@@ -2681,11 +2814,28 @@ namespace Stratocraft.Character
 
             bool showOxygen = isSubmerged || lungOxygenPercent < 98f;
             bool showPosture = ShowPostureBar || CurrentPosture01 < 0.99f;
-            DrawVitalsHudBars(screenW, barY, currentHp, maxHp, stamina, maxStamina, isExhaustedLock, lungOxygenPercent, isSubmerged, coreBodyTemp, hungerKcal, thirstHydration);
+            IsCreativeMode = isCreativeMode;
+            DrawVitalsHudBars(screenW, barY, currentHp, maxHp, stamina, maxStamina, isExhaustedLock, lungOxygenPercent, isSubmerged, coreBodyTemp, hungerKcal, thirstHydration, isCreativeMode);
 
             string activeTitle = FormatSelectedSlotBannerText(miningCtrl, combatBridge, isCreativeMode);
-            float bannerY = barY - 54f - (showOxygen ? 16f : 0f) - (showPosture ? 15f : 0f);
+            float bannerY = barY - 70f - (showOxygen ? 16f : 0f) - (showPosture ? 15f : 0f);
             GUI.Box(new Rect(screenW * 0.5f - 285f, bannerY, 570f, 20f), activeTitle, _slotTitleBannerStyle!);
+
+            // R1: Katman-3 / 35 kg Canta veya [C] Madde Kristali Red Uyarisi (0-GC kararlı durum)
+            if (CarryRejectToastRemainingSec > 0f && !string.IsNullOrEmpty(LastCarryRejectReason))
+            {
+                float toastW = Mathf.Min(760f, screenW - 40f);
+                float toastY = Mathf.Min(bannerY - 96f, screenH * 0.64f);
+                Rect toastRect = new Rect((screenW - toastW) * 0.5f, toastY, toastW, 30f);
+                Color prevCol = GUI.color;
+                GUI.color = new Color(0.92f, 0.24f, 0.16f, 0.96f);
+                GUI.DrawTexture(toastRect, _whitePixelTex!);
+                Rect innerToast = new Rect(toastRect.x + 2f, toastRect.y + 2f, toastRect.width - 4f, toastRect.height - 4f);
+                GUI.color = new Color(0.14f, 0.04f, 0.04f, 0.94f);
+                GUI.DrawTexture(innerToast, _whitePixelTex!);
+                GUI.color = prevCol;
+                GUI.Label(innerToast, LastCarryRejectReason, _slotTitleBannerStyle!);
+            }
 
             // [C] Madde Kristali Aktifken: Tek Satir 7'li Kayar Serit + Opsiyonel [Alt] Sag Kenar Tam Paleti
             if (miningCtrl.IsCrystalActive && !isBackpackOpen && !IsCreativeCatalogOpen)
@@ -3486,20 +3636,44 @@ namespace Stratocraft.Character
             InventoryItemKind.CobMudBall => "CobTopu",
             InventoryItemKind.RammedEarthMixBucket => "SkşTopr",
             InventoryItemKind.GroovedTimberPost => "OlkDkm",
-            InventoryItemKind.PlywoodSheathingPanel => "OSB-Prd",
+            InventoryItemKind.TimberFormworkBoard => "KlpTht",
             InventoryItemKind.WoodenArchCentering => "KmrKlb",
             InventoryItemKind.SlidingEarthFormwork => "KyrKlp",
             InventoryItemKind.FloorJoistIronStrap => "GergŞrt",
             InventoryItemKind.PortlandCementBag => slot.SubId == 1 ? "Klinker" : "Çimento",
             InventoryItemKind.FreshConcreteBucket => "TzBeton",
             InventoryItemKind.SteelRebarBundle => "Rebar",
-            InventoryItemKind.TelescopicShoringProp => "TelDkm",
+            InventoryItemKind.TimberWedgeShoringProp => "KmlDkm",
             InventoryItemKind.SteelAnchorBoltSet => "Ankraj",
             InventoryItemKind.SteelHBeamColumn => "H-Çelik",
             InventoryItemKind.SteelGuyWireBrace => "ÇlkHlt",
             InventoryItemKind.SteelXBraceAndDeck => "X-Sac",
-            InventoryItemKind.ToolConcreteVibrator => "Vibrtr",
-            InventoryItemKind.ToolTorqueWrench => "TorkAn",
+            InventoryItemKind.IronTampingRod => "DmrŞiş",
+            InventoryItemKind.BlacksmithBoxSpannerAndDriftPin => "LokmAn",
+            InventoryItemKind.WoodenFormworkMallet => "KlpTkm",
+            InventoryItemKind.ResonanceCompactionStaff => "RznAsa",
+            InventoryItemKind.QuarryFeatherAndWedges => "TşKama",
+            InventoryItemKind.BeltedWorkLantern => "KmrFnr",
+            InventoryItemKind.TripodSiteFloodlight => "ÜçayFn",
+            InventoryItemKind.PozzolanaVolcanicAsh => "Puzoln",
+            InventoryItemKind.CrushedGravelAggregate => "KrmÇkl",
+            InventoryItemKind.CementClinkerNodule => "Klinkr",
+            InventoryItemKind.GrobetonLevelingBucket => "Grobet",
+            InventoryItemKind.RomanPozzolanaConcreteBucket => "RmaBtn",
+            InventoryItemKind.HydraulicResonanceConcreteBucket => "RznBtn",
+            InventoryItemKind.IronScrewJackProp => "VdlDkm",
+            InventoryItemKind.BrickHod => "TğlTkn",
+            InventoryItemKind.LogAndSteelCart => "KtkArb",
+            InventoryItemKind.SiteTarpaulinShed => "BrndÇt",
+            InventoryItemKind.StrawShippingCrate => "SmnKsf",
+            InventoryItemKind.HandQuernStone => "ElDğrm",
+            InventoryItemKind.ConcreteMixingTrough => "BtnTkn",
+            InventoryItemKind.MortarSlakingTrough => "HrçTkn",
+            InventoryItemKind.SiteBrazier => "Mngl",
+            InventoryItemKind.WaterwheelAssembly => "SuÇrk",
+            InventoryItemKind.MechanicalAutoBellows => "OtoKrk",
+            InventoryItemKind.ContinuousPaddleMixer => "PltKrs",
+            InventoryItemKind.HaulerCarryHook => "TşmKnc",
             _ => "Eşya"
         };
 
@@ -4328,7 +4502,7 @@ namespace Stratocraft.Character
             InventoryItemKind.CobMudBall => "Samanlı Cob Çamur Topu (Kavisli Kalıpsız Duvar — Maks 45cm / 90sn Kür)",
             InventoryItemKind.RammedEarthMixBucket => "Sıkıştırılmış Toprak Karışımı (Kayar Kalıba 15cm Dök -> Tokmakla)",
             InventoryItemKind.GroovedTimberPost => "Oluklu Dikey Kütük Dikmesi (LogPostAndFill Kanallı Dikme İskeleti)",
-            InventoryItemKind.PlywoodSheathingPanel => "Kontrplak / OSB Perde Levhası (Platform Çerçeve Shear Wall Kilidi)",
+            InventoryItemKind.TimberFormworkBoard => "Masif Çivili Kalıp Tahtası / Perde Levhası (Shear Wall & Beton Kalıp Kilidi)",
             InventoryItemKind.WoodenArchCentering => "Ahşap Kemer Kalıbı (Kilit Taşı + Kür Sonrası [Shift+E] %100 İade)",
             InventoryItemKind.SlidingEarthFormwork => "Kayar Toprak Kalıbı (Tokmaklama Sonrası 0 sn'de [Shift+E] Sökülür)",
             InventoryItemKind.FloorJoistIronStrap => "Döşeme Gergi Şeridi & Duvar Bağı (Tuğla/Taş Çok Katlı Diyafram Kilidi)",
@@ -4337,13 +4511,37 @@ namespace Stratocraft.Character
                 : "Portland Çimento Torbası (Beton Teknesinde Kum + Çakıl + Su ile Karıştır)",
             InventoryItemKind.FreshConcreteBucket => "Taze Portland Betonu Kovası (Grobeton, Kolon & Tabliye Dökümü)",
             InventoryItemKind.SteelRebarBundle => "İnşaat Demiri Paketi (Rebar, L-Filiz, Etriye & Döşeme Hasırı)",
-            InventoryItemKind.TelescopicShoringProp => "Teleskopik Çelik Dikme + Tabliye Kalıbı (%75 Kür Sonrası [Shift+E] %100 İade)",
+            InventoryItemKind.TimberWedgeShoringProp => "Kamalı Ahşap Dikme + Tabliye Kalıbı (%75 Kür Sonrası [Shift+E] %100 İade)",
             InventoryItemKind.SteelAnchorBoltSet => "Çelik Ankraj Bulon Seti (Beton Temele H-Kolon Sabitleme)",
-            InventoryItemKind.SteelHBeamColumn => "H/I Profil Çelik Kolon & Kiriş (Vinç 14m & Tork Anahtarı Uyumlu)",
+            InventoryItemKind.SteelHBeamColumn => "H/I Profil Çelik Kolon & Kiriş (Vinç 14m & Demirci Lokma Anahtarı Uyumlu)",
             InventoryItemKind.SteelGuyWireBrace => "Geçici Çelik Halat Gergisi (X-Çapraz Sonrası [Shift+E] %100 İade)",
             InventoryItemKind.SteelXBraceAndDeck => "Çelik X-Çapraz & Trapez Sac Tabliye (Dikmesiz Metal Deck Döşeme)",
-            InventoryItemKind.ToolConcreteVibrator => "Beton Şişleme / Vibratör Çubuğu (Taze Betonda %100 Mukavemet Kilidi)",
-            InventoryItemKind.ToolTorqueWrench => "Çelik Tork Anahtarı (Snug-Tight -> Tam Tork Çelik Bulon Kilidi)",
+            InventoryItemKind.IronTampingRod => "Demir Beton Şişi (Taze Betonda %100 Mukavemet Sıkıştırma Kilidi)",
+            InventoryItemKind.BlacksmithBoxSpannerAndDriftPin => "Demirci Lokma Anahtarı & Kama Pimi (Snug-Tight -> Tam Tork Çelik Bulon Kilidi)",
+            InventoryItemKind.WoodenFormworkMallet => "Ahşap Kalıp Tokmağı (Kalıp & Kama Yerleştirme / Sökme)",
+            InventoryItemKind.ResonanceCompactionStaff => "Rezonans Sıkıştırma Asası (Yüksek Yoğunluklu Beton Sıkıştırma)",
+            InventoryItemKind.QuarryFeatherAndWedges => "Taş Ocağı Kamaları (Kaya Yarma & Kesme Taş Çıkarma)",
+            InventoryItemKind.BeltedWorkLantern => "Kemer Çalışma Feneri (Gece Şantiye Aydınlatması)",
+            InventoryItemKind.TripodSiteFloodlight => "Üçayaklı Şantiye Feneri (Geniş Alan Gece Aydınlatması)",
+            InventoryItemKind.PozzolanaVolcanicAsh => "Puzolanik Volkanik Kül (Roma Su Altı Betonu Katkısı)",
+            InventoryItemKind.CrushedGravelAggregate => "Kırma Çakıl Agregası (Beton & Temel Blokajı)",
+            InventoryItemKind.CementClinkerNodule => "Çimento Klinker Nodülü (1450 °C Sinterlenmiş Klinker)",
+            InventoryItemKind.GrobetonLevelingBucket => "Grobeton Tesviye Kovası (Temel Yatağı Tesviye Betonu)",
+            InventoryItemKind.RomanPozzolanaConcreteBucket => "Roma Puzolan Betonu Kovası (Su Geçirmez Hidrolik Beton)",
+            InventoryItemKind.HydraulicResonanceConcreteBucket => "Hidrolik Rezonans Betonu Kovası (Anıtsal Yüksek Dayanım Betonu)",
+            InventoryItemKind.IronScrewJackProp => "Vidalı Demir Dikme (Ağır Tabliye & Kemer Altı İnce Ayarlı Dikme)",
+            InventoryItemKind.BrickHod => "Omuz Tuğla/Harç Teknesi (Tuğla & Harç Taşıma Aparatı)",
+            InventoryItemKind.LogAndSteelCart => "Kütük & Çelik Profil Arabası (Ağır Uzun Eleman Nakliyesi)",
+            InventoryItemKind.SiteTarpaulinShed => "Şantiye Branda Sundurması (Çimento & Kireç Yağmur Koruması)",
+            InventoryItemKind.StrawShippingCrate => "Samanlı Kırılgan Kasa (Cam & Kiremit Kırılma Korumalı Nakliye)",
+            InventoryItemKind.HandQuernStone => "El Değirmeni Taşı (Klinker & Tahıl Öğütme)",
+            InventoryItemKind.ConcreteMixingTrough => "Beton Karma Teknesi (Taze Beton Hazırlama İstasyonu)",
+            InventoryItemKind.MortarSlakingTrough => "Kireç Söndürme & Harç Teknesi (Harç Hazırlama İstasyonu)",
+            InventoryItemKind.SiteBrazier => "Şantiye Mangalı (Soğuk Havada Beton Kür Koruma Isıtıcısı)",
+            InventoryItemKind.WaterwheelAssembly => "Su Çarkı Düzeneği (Mekanik Güç Tahrik Ünitesi)",
+            InventoryItemKind.MechanicalAutoBellows => "Mekanik Otomatik Körük (1450 °C Sürekli Fırın Üfleci)",
+            InventoryItemKind.ContinuousPaddleMixer => "Sürekli Paletli Mikser (Yüksek Kapasiteli Beton Üretimi)",
+            InventoryItemKind.HaulerCarryHook => "Taşıyıcı Demir Kanca (Ağır Kütük/Kiriş Çekme & Kaldırma)",
             _ => "Boş Yuva"
             };
         }
@@ -4467,22 +4665,22 @@ namespace Stratocraft.Character
             InventoryItemKind.CobMudBall => "[Sol Tık / Sürükle] Kavisli Kalıpsız Cob Duvar Ör (Katman <= 45cm, 90sn Kuruma)",
             InventoryItemKind.RammedEarthMixBucket => "[Sol Tık / Sürükle] Kayar Toprak Kalıbına Dök -> Tokmakla Sıkıştır",
             InventoryItemKind.GroovedTimberPost => "[Sol Tık] Dikmeli-Kanallı Kütük İskeleti Dik -> Geçici 45° Payandayla Sabitle",
-            InventoryItemKind.PlywoodSheathingPanel => "[Sol Tık / Sürükle] Platform Duvarı Shear Wall Diyaframına Kilitle",
+            InventoryItemKind.TimberFormworkBoard => "[Sol Tık / Sürükle] Platform Duvarı Shear Wall veya Beton Kalıbına Kilitle",
             InventoryItemKind.WoodenArchCentering => "[Sol Tık] İki Söve Arasına Kemer Kalıbı Kur | Kilit Taşı + Kür Sonrası [Shift+E] %100 İade",
             InventoryItemKind.SlidingEarthFormwork => "[Sol Tık] Rammed Earth Kalıbı Kur | Tokmaklama Sonrası 0 sn'de [Shift+E] Sök & Taşı",
             InventoryItemKind.FloorJoistIronStrap => "[Sol Tık] Döşeme Kirişini Taş/Tuğla Dış Duvara Çelik Gergi Şeridiyle Kilitle",
             InventoryItemKind.PortlandCementBag => slot.SubId == 1
                 ? "[Sağ Tık] Yel Değirmeni Hunisine Yükle -> [E] 4x Portland Çimento Torbası Al"
                 : "Harç & Beton Teknesinde 2x Kum + 3x Çakıl + Su ile Taze Beton Karıştır",
-            InventoryItemKind.FreshConcreteBucket => "[Sol Tık / Sürükle] Kalıp ve Dikme Ormanı Üzerine Monolitik Beton Dök -> Vibratörle Şişle",
+            InventoryItemKind.FreshConcreteBucket => "[Sol Tık / Sürükle] Kalıp ve Dikme Ormanı Üzerine Monolitik Beton Dök -> Demir Şişle Sıkıştır",
             InventoryItemKind.SteelRebarBundle => "[Sol Tık] Temel L-Filizi, Etriyeli Kolon Kafesi ve Tabliye Donatısı Yerleştir",
-            InventoryItemKind.TelescopicShoringProp => "[Sol Tık] Betonarme Tabliye Altına Dikme Ormanı Kur | %75 Kür (300sn) Sonrası [Shift+E] %100 İade",
+            InventoryItemKind.TimberWedgeShoringProp => "[Sol Tık] Betonarme Tabliye Altına Kamalı Ahşap Dikme Kur | %75 Kür (300sn) Sonrası [Shift+E] %100 İade",
             InventoryItemKind.SteelAnchorBoltSet => "[Sol Tık] Betonarme Temele Çelik H-Kolon Ankraj Şablonu Kur",
-            InventoryItemKind.SteelHBeamColumn => "[Sol Tık] H/I Profil Çelik Kolon & Kiriş Kur -> Geçici Çelik Halat + Tork Anahtarı",
+            InventoryItemKind.SteelHBeamColumn => "[Sol Tık] H/I Profil Çelik Kolon & Kiriş Kur -> Geçici Çelik Halat + Lokma Anahtarı",
             InventoryItemKind.SteelGuyWireBrace => "[Sol Tık] Çelik Kolonu Rüzgâra Karşı Geçici Ger | X-Çapraz Sonrası [Shift+E] %100 İade",
             InventoryItemKind.SteelXBraceAndDeck => "[Sol Tık] Kalıcı Çelik X-Çapraz veya Dikmesiz Trapez Sac Tabliye Döşe ([V] Varyant)",
-            InventoryItemKind.ToolConcreteVibrator => "[Sol Tık] Taze Dökülen Betonu Şişleyerek Hava Boşluklarını Al (%100 Mukavemet)",
-            InventoryItemKind.ToolTorqueWrench => "[Sol Tık] Çelik Kolon/Kiriş Bulonlarını Snug-Tight -> Tam Tork Rijit Kilitle",
+            InventoryItemKind.IronTampingRod => "[Sol Tık] Taze Dökülen Betonu Demir Şişle Sıkıştırarak Hava Boşluklarını Al (%100 Mukavemet)",
+            InventoryItemKind.BlacksmithBoxSpannerAndDriftPin => "[Sol Tık] Çelik Kolon/Kiriş Bulonlarını Snug-Tight -> Tam Tork Rijit Kilitle",
             _ => string.Empty
         };
 
@@ -4648,18 +4846,98 @@ namespace Stratocraft.Character
             float lungOxygenPercent, bool isSubmerged,
             float coreBodyTemp,
             float hungerKcal = 2000f,
-            float thirstHydration = 100f)
+            float thirstHydration = 100f,
+            bool isCreativeMode = false)
         {
             const float totalBarWidth = 580f;
             float startX = (screenW - totalBarWidth) * 0.5f;
             float currentY = barY - 17f;
             float halfWidth = (totalBarWidth - 8f) * 0.5f;
 
-            // 1. Oksijen Barı (Suya batınca veya oksijen <%98 olunca görünür — Açlık/Susuzluk barının üstünde)
+            // 0.75. R1: Kompakt 0-GC Agirlik / Yuklenme Bari (TotalCarriedMassKg / 60 kg, Beyaz/Sari/Turuncu/Kirmizi + [F4] Creative Rozeti)
+            float weightRowY = currentY - 30f;
+            float carriedKg = TotalCarriedMassKg;
+            float bagKg = CurrentBackpackMassKg;
+            EncumbranceBand band = isCreativeMode ? EncumbranceBand.FreeUnder25 : CurrentEncumbranceBand;
+            int weightDeci = Mathf.RoundToInt(carriedKg * 10f);
+            int bagDeci = Mathf.RoundToInt(bagKg * 10f);
+            if (weightDeci != _lastWeightDeciKg || bagDeci != _lastBagDeciKg || band != _lastWeightBand || isCreativeMode != _lastWeightCreative)
+            {
+                _lastWeightDeciKg = weightDeci;
+                _lastBagDeciKg = bagDeci;
+                _lastWeightBand = band;
+                _lastWeightCreative = isCreativeMode;
+                if (isCreativeMode)
+                {
+                    _cachedWeightLabel = $"⚖ YÜK: {carriedKg:0.0} / 60 kg [F4 YARATICI - SINIRSIZ]";
+                }
+                else
+                {
+                    string bandTag = band switch
+                    {
+                        EncumbranceBand.FreeUnder25 => "HAFİF (%100 Hız)",
+                        EncumbranceBand.Slow25To45 => "YAVAŞ (%85 Hız)",
+                        EncumbranceBand.Heavy45To60 => "AĞIR (%62 Hız · DEPAR KİLİTLİ)",
+                        _ => "TÜKETİCİ (%35 Hız · ZIPLAMA/MERDİVEN KİLİTLİ)"
+                    };
+                    _cachedWeightLabel = $"⚖ YÜK: {carriedKg:0.0} / 60 kg (Çanta {bagKg:0.0}/35 kg) | {bandTag}";
+                }
+            }
+
+            float weightFill01 = Mathf.Clamp01(carriedKg / InventoryWeightAndEncumbranceSystem.HeavyBandMaxMassKg);
+            Color weightFillCol;
+            Color weightBorderCol;
+            if (isCreativeMode)
+            {
+                weightFillCol = new Color(0.24f, 0.86f, 0.88f, 0.85f);
+                weightBorderCol = new Color(0.45f, 0.96f, 0.98f, 0.98f);
+            }
+            else
+            {
+                switch (band)
+                {
+                    case EncumbranceBand.FreeUnder25:
+                        weightFillCol = new Color(0.92f, 0.94f, 0.96f, 0.78f);
+                        weightBorderCol = new Color(0.84f, 0.88f, 0.90f, 0.95f);
+                        break;
+                    case EncumbranceBand.Slow25To45:
+                        weightFillCol = new Color(0.96f, 0.82f, 0.16f, 0.88f);
+                        weightBorderCol = new Color(0.98f, 0.88f, 0.28f, 0.96f);
+                        break;
+                    case EncumbranceBand.Heavy45To60:
+                        weightFillCol = new Color(0.98f, 0.48f, 0.12f, 0.92f);
+                        weightBorderCol = new Color(1.00f, 0.58f, 0.20f, 0.98f);
+                        break;
+                    default:
+                        weightFillCol = new Color(0.92f, 0.16f, 0.16f, 0.96f);
+                        weightBorderCol = new Color(1.00f, 0.30f, 0.30f, 0.98f);
+                        break;
+                }
+            }
+
+            Rect weightRect = new Rect(startX, weightRowY, totalBarWidth, 13f);
+            DrawHorizontalBar(
+                weightRect,
+                weightFill01,
+                weightFillCol,
+                new Color(0.08f, 0.09f, 0.11f, 0.90f),
+                weightBorderCol,
+                string.Empty);
+            if (_vitalsLabelStyle != null)
+            {
+                Color prevGuiCol = GUI.color;
+                GUI.color = new Color(0f, 0f, 0f, 0.90f);
+                GUI.Label(new Rect(weightRect.x + 1f, weightRect.y + 1f, weightRect.width, weightRect.height), _cachedWeightLabel, _vitalsLabelStyle);
+                GUI.color = Color.white;
+                GUI.Label(weightRect, _cachedWeightLabel, _vitalsLabelStyle);
+                GUI.color = prevGuiCol;
+            }
+
+            // 1. Oksijen Barı (Suya batınca veya oksijen <%98 olunca görünür — Ağırlık barının üstünde)
             bool showOxygen = isSubmerged || lungOxygenPercent < 98f;
             if (showOxygen)
             {
-                Rect oxyRect = new Rect(startX, currentY - 30f, totalBarWidth, 12f);
+                Rect oxyRect = new Rect(startX, currentY - 46f, totalBarWidth, 12f);
                 float oxy01 = Mathf.Clamp01(lungOxygenPercent / 100f);
                 Color oxyFill = oxy01 < 0.25f ? new Color(0.95f, 0.22f, 0.22f, 1.0f) : new Color(0.18f, 0.78f, 0.95f, 1.0f);
                 int oxyInt = Mathf.RoundToInt(lungOxygenPercent);
@@ -4676,7 +4954,7 @@ namespace Stratocraft.Character
             if (ShowPostureBar || CurrentPosture01 < 0.99f)
             {
                 float posture01 = Mathf.Clamp01(CurrentPosture01);
-                float postureY = showOxygen ? (currentY - 45f) : (currentY - 30f);
+                float postureY = showOxygen ? (currentY - 61f) : (currentY - 46f);
                 Rect postureRect = new Rect(startX, postureY, totalBarWidth, 12f);
                 int posturePctInt = Mathf.Clamp(Mathf.RoundToInt(posture01 * 100f), 0, 100);
                 Color postureFill = posture01 < 0.25f
@@ -4986,10 +5264,10 @@ namespace Stratocraft.Character
                 case InventoryItemKind.CobMudBall: DrawCobMudBallIcon(tex); break;
                 case InventoryItemKind.RammedEarthMixBucket: DrawRammedEarthBucketIcon(tex); break;
                 case InventoryItemKind.FreshConcreteBucket: DrawFreshConcreteBucketIcon(tex); break;
-                case InventoryItemKind.PlywoodSheathingPanel: DrawPlywoodPanelIcon(tex); break;
+                case InventoryItemKind.TimberFormworkBoard: DrawPlywoodPanelIcon(tex); break;
                 case InventoryItemKind.WoodenArchCentering: DrawWoodenArchCenteringIcon(tex); break;
                 case InventoryItemKind.SlidingEarthFormwork: DrawSlidingFormworkIcon(tex); break;
-                case InventoryItemKind.TelescopicShoringProp: DrawTelescopicPropIcon(tex); break;
+                case InventoryItemKind.TimberWedgeShoringProp: DrawTelescopicPropIcon(tex); break;
                 case InventoryItemKind.FloorJoistIronStrap: DrawFloorJoistStrapIcon(tex); break;
                 case InventoryItemKind.SteelRebarBundle: DrawSteelRebarBundleIcon(tex); break;
                 case InventoryItemKind.SteelAnchorBoltSet: DrawSteelAnchorBoltIcon(tex); break;
@@ -4997,8 +5275,32 @@ namespace Stratocraft.Character
                 case InventoryItemKind.PortlandCementBag: DrawPortlandCementIcon(tex, slot.SubId == 1); break;
                 case InventoryItemKind.SteelHBeamColumn: DrawSteelHBeamIcon(tex); break;
                 case InventoryItemKind.SteelXBraceAndDeck: DrawSteelXBraceDeckIcon(tex); break;
-                case InventoryItemKind.ToolConcreteVibrator: DrawConcreteVibratorIcon(tex); break;
-                case InventoryItemKind.ToolTorqueWrench: DrawTorqueWrenchIcon(tex); break;
+                case InventoryItemKind.IronTampingRod: DrawConcreteVibratorIcon(tex); break;
+                case InventoryItemKind.BlacksmithBoxSpannerAndDriftPin: DrawTorqueWrenchIcon(tex); break;
+                case InventoryItemKind.WoodenFormworkMallet: DrawWoodenStakeIcon(tex); break;
+                case InventoryItemKind.ResonanceCompactionStaff: DrawConcreteVibratorIcon(tex); break;
+                case InventoryItemKind.QuarryFeatherAndWedges: DrawWoodenDowelPegIcon(tex); break;
+                case InventoryItemKind.BeltedWorkLantern:
+                case InventoryItemKind.TripodSiteFloodlight: DrawSteelAnchorBoltIcon(tex); break;
+                case InventoryItemKind.PozzolanaVolcanicAsh:
+                case InventoryItemKind.CrushedGravelAggregate:
+                case InventoryItemKind.CementClinkerNodule: DrawPortlandCementIcon(tex, true); break;
+                case InventoryItemKind.GrobetonLevelingBucket:
+                case InventoryItemKind.RomanPozzolanaConcreteBucket:
+                case InventoryItemKind.HydraulicResonanceConcreteBucket: DrawFreshConcreteBucketIcon(tex); break;
+                case InventoryItemKind.IronScrewJackProp: DrawTelescopicPropIcon(tex); break;
+                case InventoryItemKind.BrickHod:
+                case InventoryItemKind.LogAndSteelCart:
+                case InventoryItemKind.SiteTarpaulinShed:
+                case InventoryItemKind.StrawShippingCrate:
+                case InventoryItemKind.HandQuernStone:
+                case InventoryItemKind.ConcreteMixingTrough:
+                case InventoryItemKind.MortarSlakingTrough:
+                case InventoryItemKind.SiteBrazier:
+                case InventoryItemKind.WaterwheelAssembly:
+                case InventoryItemKind.MechanicalAutoBellows:
+                case InventoryItemKind.ContinuousPaddleMixer: DrawSlidingFormworkIcon(tex); break;
+                case InventoryItemKind.HaulerCarryHook: DrawFloorJoistStrapIcon(tex); break;
             }
 
             tex.Apply(false, false);
@@ -6849,8 +7151,8 @@ namespace Stratocraft.Character
             (InventoryItemKind.ToolMasonChisel, 0),
             (InventoryItemKind.ToolEarthTamper, 0),
             (InventoryItemKind.ToolPlumbAndLevel, 0),
-            (InventoryItemKind.ToolConcreteVibrator, 0),
-            (InventoryItemKind.ToolTorqueWrench, 0)
+            (InventoryItemKind.IronTampingRod, 0),
+            (InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0)
         };
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeArmors =
@@ -7042,7 +7344,7 @@ namespace Stratocraft.Character
             (InventoryItemKind.TemporaryWoodBrace, 0),
             (InventoryItemKind.RammedEarthMixBucket, 0),
             (InventoryItemKind.GroovedTimberPost, 0),
-            (InventoryItemKind.PlywoodSheathingPanel, 0),
+            (InventoryItemKind.TimberFormworkBoard, 0),
             (InventoryItemKind.WoodenArchCentering, 0),
             (InventoryItemKind.SlidingEarthFormwork, 0),
             (InventoryItemKind.FloorJoistIronStrap, 0),
@@ -7060,13 +7362,13 @@ namespace Stratocraft.Character
             (InventoryItemKind.PortlandCementBag, 0),
             (InventoryItemKind.FreshConcreteBucket, 0),
             (InventoryItemKind.SteelRebarBundle, 0),
-            (InventoryItemKind.TelescopicShoringProp, 0),
+            (InventoryItemKind.TimberWedgeShoringProp, 0),
             (InventoryItemKind.SteelAnchorBoltSet, 0),
             (InventoryItemKind.SteelHBeamColumn, 0),
             (InventoryItemKind.SteelGuyWireBrace, 0),
             (InventoryItemKind.SteelXBraceAndDeck, 0),
-            (InventoryItemKind.ToolConcreteVibrator, 0),
-            (InventoryItemKind.ToolTorqueWrench, 0)
+            (InventoryItemKind.IronTampingRod, 0),
+            (InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0)
         };
 
         private static readonly GUIContent[] CreativeCategoryContents = CreateCreativeCategoryContents();
@@ -7162,7 +7464,7 @@ namespace Stratocraft.Character
                 int row = i / cols;
                 Rect cellRect = new Rect(col * cellW, row * cellH, cellW - 6f, cellH - 6f);
                 var entry = items[i];
-                int maxStack = GetMaxStackCount(entry.kind, entry.subId);
+                int maxStack = GetMaxStackCount(entry.kind, entry.subId, isCreativeMode: true);
                 var testSlot = new VisualInventorySlot
                 {
                     Kind = entry.kind,
@@ -7209,7 +7511,7 @@ namespace Stratocraft.Character
                 if (StratocraftDualInput.DualGuiButton(screenCellRect, GUIContent.none, GUIStyle.none))
                 {
                     var entry = items[i];
-                    int maxStack = GetMaxStackCount(entry.kind, entry.subId);
+                    int maxStack = GetMaxStackCount(entry.kind, entry.subId, isCreativeMode: true);
                     int grantCount = shiftFullStack ? maxStack : 1;
                     var clickedSlot = new VisualInventorySlot
                     {

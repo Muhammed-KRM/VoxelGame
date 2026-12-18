@@ -3,6 +3,7 @@ using System;
 using System.Numerics;
 using Stratocraft.Character.Data;
 using Stratocraft.Core.Constants;
+using Stratocraft.Inventory.Systems;
 using Stratocraft.Voxel.Data;
 
 namespace Stratocraft.Character.Systems
@@ -34,6 +35,13 @@ namespace Stratocraft.Character.Systems
         public const float ExhaustionRecoveryRatio = 0.15f;     // %15 stamina dolmadan tekrar depar acilamaz
         public const float MaxAutoStepHeightMeters = 0.52f;
         public const float GroundSnapDistanceMeters = 0.35f;
+
+        /// <summary>DOK1 §2.2: Son hareket adiminda uygulanan agirlik yuklenme carpani gorunumu.</summary>
+        public EncumbranceSnapshot LastEncumbranceSnapshot { get; private set; } =
+            InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(0f, false);
+
+        public static EncumbranceSnapshot ComputeEncumbrance(float equippedMassKg, bool isCreativeMode = false)
+            => InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(equippedMassKg, isCreativeMode);
 
         public static float GetStanceCapsuleHeight(CharacterStance stance)
         {
@@ -173,9 +181,12 @@ namespace Stratocraft.Character.Systems
         public static bool TryInitiateSlide(
             ref CharacterMovementState movement,
             ref CharacterVitalsComponent vitals,
-            (float X, float Z) forwardDir)
+            (float X, float Z) forwardDir,
+            bool isCreativeMode = false)
         {
-            if (movement.IsGrounded == 0 ||
+            EncumbranceSnapshot enc = InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(movement.EquippedMassKg, isCreativeMode);
+            if (!enc.SprintAllowed ||
+                movement.IsGrounded == 0 ||
                 movement.IsBackpackOverlayOpen != 0 ||
                 movement.IsExhaustedStaminaLock != 0 ||
                 vitals.Stamina < SlideStaminaCostEp)
@@ -230,8 +241,12 @@ namespace Stratocraft.Character.Systems
             CharacterStance requestedStance,
             (float X, float Z) moveInputDir,
             int availableVoxelHeadroomBlocks,
-            float deltaTime)
+            float deltaTime,
+            bool isCreativeMode = false)
         {
+            EncumbranceSnapshot encumbrance = InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(movement.EquippedMassKg, isCreativeMode);
+            LastEncumbranceSnapshot = encumbrance;
+
             // %15 Stamina Tukenme Histerezis Kilidi guncellemesi
             float recoveryThreshold = MathF.Max(15.0f, vitals.MaxStamina * ExhaustionRecoveryRatio);
             if (vitals.Stamina <= 0.01f)
@@ -282,7 +297,11 @@ namespace Stratocraft.Character.Systems
             }
             else
             {
-                if (requestedStance == CharacterStance.Sprinting && movement.IsExhaustedStaminaLock != 0)
+                if (requestedStance == CharacterStance.Sprinting && (movement.IsExhaustedStaminaLock != 0 || !encumbrance.SprintAllowed))
+                {
+                    requestedStance = CharacterStance.Standing;
+                }
+                if (requestedStance == CharacterStance.Climbing && !encumbrance.LadderAllowed)
                 {
                     requestedStance = CharacterStance.Standing;
                 }
@@ -315,11 +334,14 @@ namespace Stratocraft.Character.Systems
                 speed *= BackpackOpenSpeedMultiplier;
             }
 
-            // Agirlik cezasi (80 kg uzeri kademeli yavaslama)
-            if (movement.EquippedMassKg > 80.0f)
+            // DOK1 §2.2: Kilogram (kg) bazli 4 agirlik yuklenme bandi carpani (Creative [F4] serbest gecis)
+            if (movement.Stance == CharacterStance.Climbing)
             {
-                float overWeightRatio = Math.Clamp((movement.EquippedMassKg - 80.0f) / 80.0f, 0.0f, 0.65f);
-                speed *= (1.0f - overWeightRatio);
+                speed *= encumbrance.LadderSpeedMultiplier;
+            }
+            else
+            {
+                speed *= encumbrance.SpeedMultiplier;
             }
 
             movement.CurrentSpeedMetersPerSec = speed;
@@ -350,11 +372,11 @@ namespace Stratocraft.Character.Systems
             // Depar stamina tuketimi, eylem sonrasi dolum gecikmesi (0.90s / 1.65s) ve %15 tukenme kilidi
             if (movement.Stance == CharacterStance.Sprinting && dirLenSq > 0.01f)
             {
-                ConsumeStamina(ref vitals, ref movement, 10.5f * deltaTime);
+                ConsumeStamina(ref vitals, ref movement, 10.5f * encumbrance.StaminaDrainMultiplier * deltaTime);
                 if (movement.IsExhaustedStaminaLock != 0)
                 {
                     movement.Stance = CharacterStance.Standing;
-                    movement.CurrentSpeedMetersPerSec = BaseStandingSpeed * (movement.IsBackpackOverlayOpen != 0 ? BackpackOpenSpeedMultiplier : 1.0f);
+                    movement.CurrentSpeedMetersPerSec = BaseStandingSpeed * encumbrance.SpeedMultiplier * (movement.IsBackpackOverlayOpen != 0 ? BackpackOpenSpeedMultiplier : 1.0f);
                 }
             }
             else
@@ -376,7 +398,7 @@ namespace Stratocraft.Character.Systems
 
                 if (regenDt > 0.0f)
                 {
-                    vitals.Stamina = MathF.Min(vitals.MaxStamina, vitals.Stamina + 9.0f * regenDt);
+                    vitals.Stamina = MathF.Min(vitals.MaxStamina, vitals.Stamina + 9.0f * encumbrance.StaminaRegenMultiplier * regenDt);
                 }
             }
         }

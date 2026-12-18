@@ -2,8 +2,10 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Logging;
 using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Systems;
+using Stratocraft.Physics.Concrete;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
@@ -20,10 +22,63 @@ namespace Stratocraft.Character
     /// </summary>
     public enum SiteMaterialPileKind : byte
     {
-        LogStack = 0,          // Kutuk Istifi (kapasite 16)
-        StoneBrickPallet = 1,  // Tas / Tugla Paleti (kapasite 64)
-        TimberStack = 2,       // Kereste / Kalas Istifi (kapasite 48)
-        MortarTrough = 3       // Harc Teknesi (kapasite 32)
+        LogStack = 0,             // Kutuk Istifi (kapasite 16)
+        StoneBrickPallet = 1,     // Tas / Tugla Paleti (kapasite 64)
+        TimberStack = 2,          // Kereste / Kalas Istifi (kapasite 48)
+        MortarTrough = 3,         // Harc Teknesi (kapasite 32)
+        SteelAndRebarRack = 4,    // Celik H-Kiris & Donati Rafi (kapasite 24)
+        CementAndLimeStack = 5,   // Cimento & Kirec Cuvali Istifi (kapasite 32)
+        ConcreteMixingTrough = 6, // Taze Beton Teknesi (kapasite 32)
+        SpoilPile = 7             // Hafriyat / Toprak & Moloz Yigini (kapasite 64)
+    }
+
+    /// <summary>
+    /// Faz R4.2A: Iskele ust kat mini-paleti (saf C# / .NET 10 + Unity ortak, 0-GC).
+    /// Maksimum 24 tugla/tas + 2 harc kovasi tutar.
+    /// </summary>
+    public struct ScaffoldingMiniPalletState
+    {
+        public const int MaxMiniBricks = 24;
+        public const int MaxMiniMortar = 2;
+
+        public int MiniBrickCount;
+        public int MiniMortarCount;
+        public byte BrickMaterialId;
+
+        public readonly bool HasAnyStock => MiniBrickCount > 0 || MiniMortarCount > 0;
+
+        public bool TryDeposit(int addBricks, int addMortar, out int depositedBricks, out int depositedMortar)
+        {
+            depositedBricks = 0;
+            depositedMortar = 0;
+            if (addBricks <= 0 && addMortar <= 0) return false;
+
+            if (addBricks > 0)
+            {
+                int freeB = Math.Max(0, MaxMiniBricks - MiniBrickCount);
+                depositedBricks = Math.Min(freeB, addBricks);
+                MiniBrickCount += depositedBricks;
+            }
+            if (addMortar > 0)
+            {
+                int freeM = Math.Max(0, MaxMiniMortar - MiniMortarCount);
+                depositedMortar = Math.Min(freeM, addMortar);
+                MiniMortarCount += depositedMortar;
+            }
+
+            return depositedBricks > 0 || depositedMortar > 0;
+        }
+
+        public bool TryConsume(int takeBricks, int takeMortar)
+        {
+            if (takeBricks < 0 || takeMortar < 0) return false;
+            if (takeBricks == 0 && takeMortar == 0) return false;
+            if (MiniBrickCount < takeBricks || MiniMortarCount < takeMortar) return false;
+
+            MiniBrickCount -= takeBricks;
+            MiniMortarCount -= takeMortar;
+            return true;
+        }
     }
 
     /// <summary>
@@ -48,11 +103,14 @@ namespace Stratocraft.Character
         MasonryKiln = 2,
         MasonsChiselTable = 3,
         GlassPotFurnace = 4,
-        SteelRebarBench = 5
+        SteelRebarBench = 5,
+        HandQuernStone = 6,
+        ConcreteMixingTrough = 7,
+        MortarSlakingTrough = 8
     }
 
     /// <summary>
-    /// Tas / Cam / Celik mimari istasyon calisma zamani durumu (0-GC value type).
+    /// Tas / Cam / Celik / Beton-Harc mimari istasyon calisma zamani durumu (0-GC value type).
     /// </summary>
     public struct ArchitecturalStationRecord
     {
@@ -74,6 +132,12 @@ namespace Stratocraft.Character
         public bool IsLit;
         public bool HasBellowsAttached;
         public bool IsActive;
+        public ConcreteMixKind ActiveConcreteMix;
+        public float PotLifeRemainingSec;
+        public float PotLifeTotalSec;
+        public bool IsContinuousMixerRunning;
+        public bool IsSolidifiedExpiredBatch;
+        public bool PendingSteamBurst;
     }
 
     /// <summary>
@@ -121,18 +185,39 @@ namespace Stratocraft.Character
         private static readonly PrimitiveCraftOutputId[] SteelRebarProfiles =
         {
             PrimitiveCraftOutputId.SteelRebarBundle,
-            PrimitiveCraftOutputId.TelescopicShoringProp,
+            PrimitiveCraftOutputId.TimberWedgeShoringProp,
             PrimitiveCraftOutputId.SteelAnchorBoltSet,
             PrimitiveCraftOutputId.SteelHBeamColumn,
             PrimitiveCraftOutputId.SteelGuyWireBrace,
             PrimitiveCraftOutputId.SteelXBraceAndDeck,
             PrimitiveCraftOutputId.FloorJoistIronStrap,
-            PrimitiveCraftOutputId.ToolConcreteVibrator,
-            PrimitiveCraftOutputId.ToolTorqueWrench
+            PrimitiveCraftOutputId.IronTampingRod,
+            PrimitiveCraftOutputId.BlacksmithBoxSpannerAndDriftPin
+        };
+
+        private static readonly PrimitiveCraftOutputId[] HandQuernStoneProfiles =
+        {
+            PrimitiveCraftOutputId.PortlandCementBag,
+            PrimitiveCraftOutputId.CrushedLimeAggregate
+        };
+
+        private static readonly PrimitiveCraftOutputId[] MortarSlakingTroughProfiles =
+        {
+            PrimitiveCraftOutputId.SlakedLimePaste,
+            PrimitiveCraftOutputId.LimeMortarMix
+        };
+
+        private static readonly PrimitiveCraftOutputId[] ConcreteMixingTroughProfiles =
+        {
+            PrimitiveCraftOutputId.FreshConcreteBucket,
+            PrimitiveCraftOutputId.GrobetonLevelingBucket,
+            PrimitiveCraftOutputId.RomanPozzolanaConcreteBucket,
+            PrimitiveCraftOutputId.HydraulicResonanceConcreteBucket
         };
 
         public int ActiveSitePileCount { get; private set; }
         public int ActiveArchitecturalStationCount { get; private set; }
+        public uint LastModifiedPileId { get; private set; }
 
         public ReadOnlySpan<SiteMaterialPileRecord> SitePilesSpan => _sitePiles;
         public ReadOnlySpan<ArchitecturalStationRecord> StationsSpan => _stations;
@@ -146,6 +231,7 @@ namespace Stratocraft.Character
             Array.Clear(_windmillClinkerWorkSec, 0, _windmillClinkerWorkSec.Length);
             ActiveSitePileCount = 0;
             ActiveArchitecturalStationCount = 0;
+            LastModifiedPileId = 0u;
             _nextId = 1u;
         }
 
@@ -155,8 +241,109 @@ namespace Stratocraft.Character
             SiteMaterialPileKind.StoneBrickPallet => 64,
             SiteMaterialPileKind.TimberStack => 48,
             SiteMaterialPileKind.MortarTrough => 32,
+            SiteMaterialPileKind.SteelAndRebarRack => 24,
+            SiteMaterialPileKind.CementAndLimeStack => 32,
+            SiteMaterialPileKind.ConcreteMixingTrough => 32,
+            SiteMaterialPileKind.SpoilPile => 64,
             _ => 32
         };
+
+        public bool TryGetSitePileById(uint pileId, out SiteMaterialPileRecord record)
+        {
+            if (pileId != 0u)
+            {
+                for (int i = 0; i < _sitePiles.Length; i++)
+                {
+                    if (_sitePiles[i].IsActive && _sitePiles[i].Id == pileId)
+                    {
+                        record = _sitePiles[i];
+                        return true;
+                    }
+                }
+            }
+            record = default;
+            return false;
+        }
+
+        public bool TryFindNearestSitePile(
+            SysVec3 pos,
+            float maxDistM,
+            out SiteMaterialPileRecord record,
+            SiteMaterialPileKind? filterKind = null,
+            bool requireStock = false)
+        {
+            record = default;
+            float bestSq = maxDistM * maxDistM;
+            int bestIdx = -1;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                ref readonly SiteMaterialPileRecord pile = ref _sitePiles[i];
+                if (!pile.IsActive) continue;
+                if (filterKind.HasValue && pile.Kind != filterKind.Value) continue;
+                if (requireStock && pile.CurrentCount <= 0) continue;
+
+                float dSq = SysVec3.DistanceSquared(pos, pile.Position);
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx < 0) return false;
+            record = _sitePiles[bestIdx];
+            return true;
+        }
+
+        public bool TryFindNearestSitePileByMaterial(
+            SysVec3 pos,
+            float maxDistM,
+            byte materialId,
+            out SiteMaterialPileRecord record,
+            bool requireStock = false)
+        {
+            record = default;
+            float bestSq = maxDistM * maxDistM;
+            int bestIdx = -1;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                ref readonly SiteMaterialPileRecord pile = ref _sitePiles[i];
+                if (!pile.IsActive) continue;
+                if (materialId != 0 && pile.MaterialId != materialId) continue;
+                if (requireStock && pile.CurrentCount <= 0) continue;
+
+                float dSq = SysVec3.DistanceSquared(pos, pile.Position);
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx < 0) return false;
+            record = _sitePiles[bestIdx];
+            return true;
+        }
+
+        public bool TryConsumeFromSpecificSitePile(uint pileId, int requiredCount, out int remainingInPile)
+        {
+            remainingInPile = 0;
+            if (pileId == 0u) return false;
+            if (requiredCount <= 0) return true;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                ref SiteMaterialPileRecord pile = ref _sitePiles[i];
+                if (!pile.IsActive || pile.Id != pileId) continue;
+                if (pile.CurrentCount < requiredCount)
+                {
+                    remainingInPile = pile.CurrentCount;
+                    return false;
+                }
+                pile.CurrentCount -= requiredCount;
+                remainingInPile = pile.CurrentCount;
+                LastModifiedPileId = pileId;
+                return true;
+            }
+            return false;
+        }
 
         public bool TryCreateSiteMaterialPile(
             SiteMaterialPileKind kind,
@@ -190,6 +377,7 @@ namespace Stratocraft.Character
                 IsActive = true
             };
             ActiveSitePileCount++;
+            LastModifiedPileId = pileId;
             return true;
         }
 
@@ -203,6 +391,7 @@ namespace Stratocraft.Character
                 int free = Math.Max(0, pile.MaxCapacity - pile.CurrentCount);
                 int added = Math.Min(free, amountToDeposit);
                 pile.CurrentCount += added;
+                if (added > 0) LastModifiedPileId = pileId;
                 return added;
             }
             return 0;
@@ -216,6 +405,21 @@ namespace Stratocraft.Character
             out int remainingInPile,
             out float effectiveRadiusMeters)
         {
+            return TryConsumeFromNearestSitePileWithId(
+                buildPos, materialId, requiredCount, hasHoistBoostInRange,
+                out _, out remainingInPile, out effectiveRadiusMeters);
+        }
+
+        public bool TryConsumeFromNearestSitePileWithId(
+            SysVec3 buildPos,
+            byte materialId,
+            int requiredCount,
+            bool hasHoistBoostInRange,
+            out uint consumedPileId,
+            out int remainingInPile,
+            out float effectiveRadiusMeters)
+        {
+            consumedPileId = 0u;
             remainingInPile = 0;
             effectiveRadiusMeters = hasHoistBoostInRange ? CraneBoostedPileSupplyRadiusMeters : StandardPileSupplyRadiusMeters;
             if (requiredCount <= 0) return true;
@@ -241,7 +445,9 @@ namespace Stratocraft.Character
             if (bestIdx < 0) return false;
 
             _sitePiles[bestIdx].CurrentCount -= requiredCount;
+            consumedPileId = _sitePiles[bestIdx].Id;
             remainingInPile = _sitePiles[bestIdx].CurrentCount;
+            LastModifiedPileId = consumedPileId;
             return true;
         }
 
@@ -259,6 +465,7 @@ namespace Stratocraft.Character
                 pile.CurrentCount -= take;
                 materialId = pile.MaterialId;
                 withdrawnCount = take;
+                LastModifiedPileId = pileId;
                 return true;
             }
             return false;
@@ -270,6 +477,9 @@ namespace Stratocraft.Character
             ArchitecturalStationType.MasonsChiselTable => CraftStationKind.MasonsChiselTable,
             ArchitecturalStationType.GlassPotFurnace => CraftStationKind.GlassPotFurnace,
             ArchitecturalStationType.SteelRebarBench => CraftStationKind.SteelRebarBench,
+            ArchitecturalStationType.HandQuernStone => CraftStationKind.HandQuernStone,
+            ArchitecturalStationType.ConcreteMixingTrough => CraftStationKind.ConcreteMixingTrough,
+            ArchitecturalStationType.MortarSlakingTrough => CraftStationKind.MortarSlakingTrough,
             _ => CraftStationKind.MasonsChiselTable
         };
 
@@ -279,6 +489,9 @@ namespace Stratocraft.Character
             ArchitecturalStationType.MasonsChiselTable => "Taşçı Yontma Tezgâhı",
             ArchitecturalStationType.GlassPotFurnace => "Cam Ergitme Ocağı (1150°C)",
             ArchitecturalStationType.SteelRebarBench => "Çelik Hadde & Donatı Tezgâhı",
+            ArchitecturalStationType.HandQuernStone => "El Değirmeni Taşı (Klinker → Portland Çimentosu)",
+            ArchitecturalStationType.ConcreteMixingTrough => "Beton Karma Teknesi (4 Karışım & Pot-Life)",
+            ArchitecturalStationType.MortarSlakingTrough => "Kireç Söndürme & Harç Teknesi (CaO+Su → Ca(OH)₂)",
             _ => "Mimari İşleme İstasyonu"
         };
 
@@ -288,7 +501,19 @@ namespace Stratocraft.Character
             ArchitecturalStationType.MasonsChiselTable => MasonsChiselProfiles,
             ArchitecturalStationType.GlassPotFurnace => GlassFurnaceProfiles,
             ArchitecturalStationType.SteelRebarBench => SteelRebarProfiles,
+            ArchitecturalStationType.HandQuernStone => HandQuernStoneProfiles,
+            ArchitecturalStationType.ConcreteMixingTrough => ConcreteMixingTroughProfiles,
+            ArchitecturalStationType.MortarSlakingTrough => MortarSlakingTroughProfiles,
             _ => MasonsChiselProfiles
+        };
+
+        public static ConcreteMixKind ResolveMixKindForOutput(PrimitiveCraftOutputId outputId) => outputId switch
+        {
+            PrimitiveCraftOutputId.GrobetonLevelingBucket => ConcreteMixKind.Grobeton,
+            PrimitiveCraftOutputId.RomanPozzolanaConcreteBucket => ConcreteMixKind.RomanPozzolana,
+            PrimitiveCraftOutputId.FreshConcreteBucket => ConcreteMixKind.StructuralC25,
+            PrimitiveCraftOutputId.HydraulicResonanceConcreteBucket => ConcreteMixKind.HydraulicResonanceC40,
+            _ => ConcreteMixKind.None
         };
 
         public static bool IsThermalFurnaceStation(ArchitecturalStationType stationType) =>
@@ -366,7 +591,8 @@ namespace Stratocraft.Character
                 RequiredToolStrikes = reqStrikes,
                 IsLit = false,
                 HasBellowsAttached = stationType == ArchitecturalStationType.GlassPotFurnace,
-                IsActive = true
+                IsActive = true,
+                ActiveConcreteMix = ResolveMixKindForOutput(defaultOut)
             };
             ActiveArchitecturalStationCount++;
             feedback = $"🛠️ {GetStationTurkishName(stationType)} kuruldu! ([Sağ Tık] Hammadde Yükle | [V] Profil Seç | [Sol Tık] İşle/Yak | [E] Al)";
@@ -393,13 +619,29 @@ namespace Stratocraft.Character
                 if (next < 0) next += profiles.Length;
                 st.SelectedProfileIndex = (byte)next;
                 st.ActiveOutputId = profiles[next];
+                st.ActiveConcreteMix = ResolveMixKindForOutput(st.ActiveOutputId);
                 st.CurrentToolStrikes = 0;
                 ConfigureStationRecipeParams(st.StationType, st.ActiveOutputId, out st.TargetTempCelsius, out st.ProcessRequiredSec, out st.RequiredToolStrikes);
                 selectedOutput = st.ActiveOutputId;
 
-                string outTitle = PrimitiveSurvivalCraftingCatalog.TryGetBuildingProcessRecipe(st.ActiveOutputId, out BuildingProcessRecipe rec)
-                    ? $"{rec.DisplayName} [{rec.IngredientsSummary}]"
-                    : st.ActiveOutputId.ToString();
+                string outTitle;
+                if (st.StationType == ArchitecturalStationType.ConcreteMixingTrough && st.ActiveConcreteMix != ConcreteMixKind.None)
+                {
+                    ConcreteMixProfile prof = ConcreteMixConstants.GetProfile(st.ActiveConcreteMix);
+                    outTitle = $"{prof.DisplayName} [{prof.VolumetricRatioLabel} | Pot-Life: {(int)(prof.PotLifeSeconds / 60f)} dk]";
+                }
+                else if (PrimitiveSurvivalCraftingCatalog.TryGetConcreteChemistryItemRecipe(st.ActiveOutputId, out ConcreteChemistryItemRecipe chemRec))
+                {
+                    outTitle = $"{chemRec.DisplayName} (×{chemRec.OutputCount})";
+                }
+                else if (PrimitiveSurvivalCraftingCatalog.TryGetBuildingProcessRecipe(st.ActiveOutputId, out BuildingProcessRecipe rec))
+                {
+                    outTitle = $"{rec.DisplayName} [{rec.IngredientsSummary}]";
+                }
+                else
+                {
+                    outTitle = st.ActiveOutputId.ToString();
+                }
                 feedback = $"🔄 {GetStationTurkishName(st.StationType)} Profil [{next + 1}/{profiles.Length}]: {outTitle}";
                 return true;
             }
@@ -510,9 +752,19 @@ namespace Stratocraft.Character
                     return true;
                 }
 
+                if (st.StationType == ArchitecturalStationType.ConcreteMixingTrough && st.IsSolidifiedExpiredBatch)
+                {
+                    st.IsSolidifiedExpiredBatch = false;
+                    st.ReadyOutputCount = 0;
+                    st.PotLifeRemainingSec = 0f;
+                    st.PotLifeTotalSec = 0f;
+                    feedback = "⛏️ Teknedeki donmuş beton kırılıp temizlendi — yeni karışım hazırlanabilir!";
+                    return true;
+                }
+
                 if (!isCreativeMode && st.LoadedRawCount == 0)
                 {
-                    feedback = $"⚠️ {GetStationTurkishName(st.StationType)} boş! Önce [Sağ Tık] ile hammadde koyun ([V] ile profil seçin).";
+                    feedback = $"⚠️ {GetStationTurkishName(st.StationType)} boş! Önce [E] ile hammadde koyun ([Shift+E]/[R] ile profil seçin).";
                     return false;
                 }
 
@@ -521,7 +773,13 @@ namespace Stratocraft.Character
                 st.CurrentToolStrikes = (isCreativeMode || hotForge) ? req : (byte)(st.CurrentToolStrikes + 1);
                 if (st.CurrentToolStrikes < req)
                 {
-                    feedback = $"🔨 {GetStationTurkishName(st.StationType)} işleniyor ({st.CurrentToolStrikes}/{req} vuruş)...";
+                    feedback = st.StationType switch
+                    {
+                        ArchitecturalStationType.HandQuernStone => $"🪨 El Değirmeni taşı çevriliyor ({st.CurrentToolStrikes}/{req} tur | Dayanıklılık harcanır)...",
+                        ArchitecturalStationType.MortarSlakingTrough => $"💨 Sönmemiş kireç suyla söndürülüyor ({st.CurrentToolStrikes}/{req})...",
+                        ArchitecturalStationType.ConcreteMixingTrough => $"🪣 Beton harcı karıştırılıyor ({st.CurrentToolStrikes}/{req})...",
+                        _ => $"🔨 {GetStationTurkishName(st.StationType)} işleniyor ({st.CurrentToolStrikes}/{req} vuruş)..."
+                    };
                     return true;
                 }
 
@@ -538,6 +796,29 @@ namespace Stratocraft.Character
                 st.ReadyOutputCount = (byte)Math.Clamp(st.ReadyOutputCount + batchYield, 0, 64);
                 producedOutput = st.ActiveOutputId;
                 producedCount = batchYield;
+
+                if (st.StationType == ArchitecturalStationType.MortarSlakingTrough &&
+                    st.ActiveOutputId == PrimitiveCraftOutputId.SlakedLimePaste)
+                {
+                    st.PendingSteamBurst = true;
+                    feedback = $"💨 Egzotermik Kireç Söndürme tamamlandı! Buhar çıkışı ile +{batchYield}× Sönmüş Kireç Macunu (Ca(OH)₂) hazır ([E] ile al)!";
+                    return true;
+                }
+
+                if (st.StationType == ArchitecturalStationType.ConcreteMixingTrough)
+                {
+                    ConcreteMixKind mixKind = ResolveMixKindForOutput(st.ActiveOutputId);
+                    if (mixKind == ConcreteMixKind.None) mixKind = ConcreteMixKind.StructuralC25;
+                    st.ActiveConcreteMix = mixKind;
+                    st.IsSolidifiedExpiredBatch = false;
+                    ConcretePotLifeState pot = ConcreteMixChemistryEvaluator.StartPotLife(mixKind, emitLog: true);
+                    st.PotLifeTotalSec = pot.TotalPotLifeSeconds;
+                    st.PotLifeRemainingSec = pot.RemainingSeconds;
+                    string mixTitle = ConcreteMixConstants.GetDisplayName(mixKind);
+                    feedback = $"🪣 {mixTitle} karıştırıldı -> +{batchYield} kova hazır! (Pot-Life: {(int)(pot.TotalPotLifeSeconds / 60f)} dk | [E] ile al)";
+                    return true;
+                }
+
                 feedback = $"✅ {GetStationTurkishName(st.StationType)} tamamlandı -> +{batchYield} hazır ([E] ile al)!";
                 return true;
             }
@@ -588,7 +869,33 @@ namespace Stratocraft.Character
             for (int i = 0; i < _stations.Length; i++)
             {
                 ref ArchitecturalStationRecord st = ref _stations[i];
-                if (!st.IsActive || !IsThermalFurnaceStation(st.StationType)) continue;
+                if (!st.IsActive) continue;
+
+                if (st.StationType == ArchitecturalStationType.ConcreteMixingTrough &&
+                    st.ReadyOutputCount > 0 &&
+                    st.PotLifeRemainingSec > 0f)
+                {
+                    bool mixerRunning = st.IsContinuousMixerRunning || maxWindmillOmegaRadPerSec > 0.55f;
+                    ConcreteMixKind mixKind = st.ActiveConcreteMix != ConcreteMixKind.None
+                        ? st.ActiveConcreteMix
+                        : ConcreteMixKind.StructuralC25;
+                    st.PotLifeRemainingSec = ConcreteMixChemistryEvaluator.StepPotLifeSeconds(
+                        mixKind,
+                        st.PotLifeRemainingSec,
+                        dt,
+                        mixerRunning,
+                        out bool justExpired,
+                        isCreativeMode,
+                        emitLogOnExpire: true);
+                    if (justExpired)
+                    {
+                        st.ReadyOutputCount = 0;
+                        st.IsSolidifiedExpiredBatch = true;
+                    }
+                    continue;
+                }
+
+                if (!IsThermalFurnaceStation(st.StationType)) continue;
 
                 if (!st.IsLit)
                 {
@@ -674,6 +981,21 @@ namespace Stratocraft.Character
             return true;
         }
 
+        public bool TryConsumePendingSteamBurst(out SysVec3 stationPos)
+        {
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                if (_stations[i].IsActive && _stations[i].PendingSteamBurst)
+                {
+                    _stations[i].PendingSteamBurst = false;
+                    stationPos = _stations[i].Position;
+                    return true;
+                }
+            }
+            stationPos = default;
+            return false;
+        }
+
         private static void ConfigureStationRecipeParams(
             ArchitecturalStationType stationType,
             PrimitiveCraftOutputId outputId,
@@ -681,6 +1003,28 @@ namespace Stratocraft.Character
             out float processSec,
             out byte requiredStrikes)
         {
+            if (stationType == ArchitecturalStationType.HandQuernStone)
+            {
+                targetTempC = 0f;
+                processSec = 2.0f;
+                requiredStrikes = 3;
+                return;
+            }
+            if (stationType == ArchitecturalStationType.MortarSlakingTrough)
+            {
+                targetTempC = 0f;
+                processSec = 3.0f;
+                requiredStrikes = 1;
+                return;
+            }
+            if (stationType == ArchitecturalStationType.ConcreteMixingTrough)
+            {
+                targetTempC = 0f;
+                processSec = 2.5f;
+                requiredStrikes = 2;
+                return;
+            }
+
             if (PrimitiveSurvivalCraftingCatalog.TryGetBuildingProcessRecipe(outputId, out BuildingProcessRecipe rec))
             {
                 targetTempC = rec.RequiredTempCelsius;
@@ -697,6 +1041,10 @@ namespace Stratocraft.Character
 
         private static int ResolveStationBatchYield(PrimitiveCraftOutputId outputId)
         {
+            if (PrimitiveSurvivalCraftingCatalog.TryGetConcreteChemistryItemRecipe(outputId, out ConcreteChemistryItemRecipe chemRec))
+            {
+                return Math.Max(1, (int)chemRec.OutputCount);
+            }
             if (PrimitiveSurvivalCraftingCatalog.TryGetBuildingProcessRecipe(outputId, out BuildingProcessRecipe rec))
             {
                 return Math.Max(1, (int)rec.OutputCount);
@@ -776,6 +1124,8 @@ namespace Stratocraft.Character
     public sealed class Stage1TimberSiteRigController
     {
         public const float ScaffoldPlatformHeightM = 2.04f;
+        public const int ScaffoldMiniPalletMaxBricks = ScaffoldingMiniPalletState.MaxMiniBricks;
+        public const int ScaffoldMiniPalletMaxMortar = ScaffoldingMiniPalletState.MaxMiniMortar;
         public const float DefaultGinPoleLiftHeightM = 10.5f;
         public const float PulleyCraneLiftHeightM = 14.0f;
         public const float MaxHoistLiftHeight = PulleyCraneLiftHeightM;
@@ -804,7 +1154,17 @@ namespace Stratocraft.Character
             public float LoadedLogDiamM;
             public byte LoadedWoodMat;
 
+            // Faz R4.2A: WoodScaffolding entegre ust kat mini-paleti (maks 24 tugla + 2 harc kovasi)
+            public int MiniBrickCount;
+            public int MiniMortarCount;
+            public byte MiniBrickMaterialId = MaterialIdCatalog.FiredClayBrick;
+            public GameObject? MiniPalletVisualGo;
+            public GameObject? MiniPalletFillGo;
+            public int RenderedMiniBrickCount = -1;
+            public int RenderedMiniMortarCount = -1;
+
             public bool HasLoadedPayload => HasLoadedLog || PayloadKind != HoistPayloadKind.None;
+            public bool HasScaffoldMiniPalletStock => Kind == TimberSiteRigKind.WoodScaffolding && (MiniBrickCount > 0 || MiniMortarCount > 0);
         }
 
         private readonly List<SiteRigInstance> _rigs = new(16);
@@ -812,14 +1172,33 @@ namespace Stratocraft.Character
         private readonly List<FacetedVoxelTriangle> _meshScratch = new(256);
         private readonly GameObject?[] _stationVisuals = new GameObject?[SiteStationAndPileRegistry.MaxArchitecturalStations];
         private readonly GameObject?[] _pileVisuals = new GameObject?[SiteStationAndPileRegistry.MaxSitePiles];
+        private readonly GameObject?[] _pileFillVisuals = new GameObject?[SiteStationAndPileRegistry.MaxSitePiles];
+        private readonly int[] _pileVisualRenderedCounts = new int[SiteStationAndPileRegistry.MaxSitePiles];
+        private Material? _lastSharedVoxelMat;
         private uint _nextRigId = 1;
         private float _heldLadderY;
+        private float _pendingStationStaminaDrain;
 
         public readonly SiteStationAndPileRegistry StationsAndPiles = new();
+
+        public Stage1TimberSiteRigController()
+        {
+            for (int i = 0; i < _pileVisualRenderedCounts.Length; i++)
+            {
+                _pileVisualRenderedCounts[i] = -1;
+            }
+        }
 
         public int RigCount => _rigs.Count;
         public int ActiveArchLadderCount { get; private set; }
         public bool IsHoldingOnLadder { get; private set; }
+
+        public float ConsumePendingStaminaDrain()
+        {
+            float d = _pendingStationStaminaDrain;
+            _pendingStationStaminaDrain = 0f;
+            return d;
+        }
 
         public void ClearArchitectLadderVolumes()
         {
@@ -979,6 +1358,8 @@ namespace Stratocraft.Character
                     UnityEngine.Object.Destroy(_pileVisuals[i]);
                     _pileVisuals[i] = null;
                 }
+                _pileFillVisuals[i] = null;
+                _pileVisualRenderedCounts[i] = -1;
             }
 
             StationsAndPiles.ClearAll();
@@ -987,6 +1368,7 @@ namespace Stratocraft.Character
         public void StepStationsAndPiles(float dt, float maxWindmillOmegaRadPerSec = 0f, bool isCreativeMode = false)
         {
             StationsAndPiles.StepStationsAndWindmillClinker(dt, maxWindmillOmegaRadPerSec, isCreativeMode);
+            RefreshAllDirtySitePileVisuals(_lastSharedVoxelMat);
         }
 
         public bool TryBuildArchitecturalStation(
@@ -1059,7 +1441,8 @@ namespace Stratocraft.Character
             out uint pileId,
             out string feedback)
         {
-            byte effMat = materialId != 0 ? materialId : MaterialIdCatalog.WoodPlank;
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            byte effMat = materialId != 0 ? materialId : ResolveDefaultMaterialForPileKind(pileKind);
             if (!StationsAndPiles.TryCreateSiteMaterialPile(
                     pileKind,
                     effMat,
@@ -1079,19 +1462,523 @@ namespace Stratocraft.Character
 
                 GameObject go = new GameObject($"SiteMaterialPile_{pileKind}_{pileId}");
                 go.transform.position = worldPos;
+
+                // Sabit alt palet / tekne cercevesi (stok degisse de yeniden uretilmez)
                 _meshScratch.Clear();
-                EmitBox(_meshScratch, new Vector3(-0.80f, 0f, -0.80f), new Vector3(0.80f, 0.12f, 0.80f), MaterialIdCatalog.OakWood);
-                EmitBox(_meshScratch, new Vector3(-0.72f, 0.12f, -0.72f), new Vector3(0.72f, 0.58f, 0.72f), effMat);
-                Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_SitePile_{pileKind}_{pileId}");
-                go.AddComponent<MeshFilter>().sharedMesh = m;
-                MeshRenderer mr = go.AddComponent<MeshRenderer>();
-                if (sharedVoxelMat != null) mr.sharedMaterial = sharedVoxelMat;
+                BuildSitePileBaseMesh(_meshScratch, pileKind);
+                Mesh baseMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_SitePileBase_{pileKind}_{pileId}");
+                go.AddComponent<MeshFilter>().sharedMesh = baseMesh;
+                MeshRenderer baseMr = go.AddComponent<MeshRenderer>();
+                Material? effSharedMat = sharedVoxelMat ?? _lastSharedVoxelMat;
+                if (effSharedMat != null) baseMr.sharedMaterial = effSharedMat;
+
+                BoxCollider bc = go.AddComponent<BoxCollider>();
+                if (pileKind == SiteMaterialPileKind.MortarTrough || pileKind == SiteMaterialPileKind.ConcreteMixingTrough)
+                {
+                    bc.center = new Vector3(0f, 0.38f, 0f);
+                    bc.size = new Vector3(1.70f, 0.76f, 1.04f);
+                }
+                else
+                {
+                    bc.center = new Vector3(0f, 0.42f, 0f);
+                    bc.size = new Vector3(1.64f, 0.84f, 1.64f);
+                }
+
+                // Dinamik stok yigini / tekne doluluk cocuk nesnesi (yalnizca stok degistiginde yenilenir -> 0-GC idle!)
+                GameObject fillGo = new GameObject("FillMesh");
+                fillGo.transform.SetParent(go.transform, false);
+                fillGo.AddComponent<MeshFilter>();
+                MeshRenderer fillMr = fillGo.AddComponent<MeshRenderer>();
+                if (effSharedMat != null) fillMr.sharedMaterial = effSharedMat;
+                fillGo.SetActive(false);
+
                 _pileVisuals[i] = go;
+                _pileFillVisuals[i] = fillGo;
+                _pileVisualRenderedCounts[i] = -1;
+                RefreshSitePileVisualAtSlot(i, in span[i], effSharedMat);
                 break;
             }
 
-            feedback = $"📦 Şantiye Malzeme Yığını ({pileKind}) kuruldu! (8m / Vinçle 14m Otomatik Besleme)";
+            feedback = $"📦 Şantiye Malzeme Yığını ({pileKind}) kuruldu! (5.5m Site-Link / 8m-14m Otomatik Besleme)";
             return true;
+        }
+
+        /// <summary>
+        /// Faz R4.2A: Verilen santiye yigini veya harc/beton teknesinin 3B doluluk gorselini yalnizca stok degistiginde gunceller (0-GC idle).
+        /// Stok tuketildikce palet siralari / tekne harc seviyesi gozle gorulur bicimde kuculur!
+        /// </summary>
+        public void RefreshSitePileVisual(uint pileId, Material? sharedMat = null)
+        {
+            if (sharedMat != null) _lastSharedVoxelMat = sharedMat;
+            if (pileId == 0u) return;
+
+            ReadOnlySpan<SiteMaterialPileRecord> span = StationsAndPiles.SitePilesSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive || span[i].Id != pileId) continue;
+                RefreshSitePileVisualAtSlot(i, in span[i], sharedMat ?? _lastSharedVoxelMat);
+                return;
+            }
+        }
+
+        /// <summary>
+        /// Stok sayisi degisen tum aktif yiginlarin 3B doluluk mesh'ini gunceller; degisiklik yoksa 0 B GC alloc yapar.
+        /// </summary>
+        public void RefreshAllDirtySitePileVisuals(Material? sharedMat = null)
+        {
+            if (sharedMat != null) _lastSharedVoxelMat = sharedMat;
+            if (StationsAndPiles.ActiveSitePileCount == 0) return;
+
+            ReadOnlySpan<SiteMaterialPileRecord> span = StationsAndPiles.SitePilesSpan;
+            Material? mat = sharedMat ?? _lastSharedVoxelMat;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive) continue;
+                if (_pileVisuals[i] == null || _pileFillVisuals[i] == null) continue;
+                if (_pileVisualRenderedCounts[i] == span[i].CurrentCount) continue;
+                RefreshSitePileVisualAtSlot(i, in span[i], mat);
+            }
+        }
+
+        private void RefreshSitePileVisualAtSlot(int slotIdx, in SiteMaterialPileRecord pile, Material? sharedMat)
+        {
+            if ((uint)slotIdx >= (uint)_pileFillVisuals.Length) return;
+            GameObject? fillGo = _pileFillVisuals[slotIdx];
+            if (fillGo == null) return;
+            if (_pileVisualRenderedCounts[slotIdx] == pile.CurrentCount) return;
+
+            _pileVisualRenderedCounts[slotIdx] = pile.CurrentCount;
+
+            if (pile.CurrentCount <= 0)
+            {
+                if (fillGo.activeSelf) fillGo.SetActive(false);
+                return;
+            }
+
+            if (!fillGo.activeSelf) fillGo.SetActive(true);
+            MeshRenderer? mr = fillGo.GetComponent<MeshRenderer>();
+            if (mr != null && sharedMat != null && mr.sharedMaterial != sharedMat)
+            {
+                mr.sharedMaterial = sharedMat;
+            }
+
+            MeshFilter? mf = fillGo.GetComponent<MeshFilter>();
+            if (mf == null) return;
+
+            _meshScratch.Clear();
+            BuildSitePileDynamicFillMesh(_meshScratch, in pile);
+            Mesh? existing = mf.sharedMesh;
+            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(
+                _meshScratch,
+                $"Mesh_SitePileFill_{pile.Kind}_{pile.Id}",
+                existing);
+        }
+
+        private static byte ResolveDefaultMaterialForPileKind(SiteMaterialPileKind kind) => kind switch
+        {
+            SiteMaterialPileKind.LogStack => MaterialIdCatalog.OakWood,
+            SiteMaterialPileKind.StoneBrickPallet => MaterialIdCatalog.FiredClayBrick,
+            SiteMaterialPileKind.TimberStack => MaterialIdCatalog.WoodPlank,
+            SiteMaterialPileKind.MortarTrough => MaterialIdCatalog.LimeWashPlaster,
+            SiteMaterialPileKind.SteelAndRebarRack => MaterialIdCatalog.StructuralSteelHBeam,
+            SiteMaterialPileKind.CementAndLimeStack => MaterialIdCatalog.Limestone,
+            SiteMaterialPileKind.ConcreteMixingTrough => MaterialIdCatalog.WetPortlandConcrete,
+            SiteMaterialPileKind.SpoilPile => MaterialIdCatalog.Dirt,
+            _ => MaterialIdCatalog.WoodPlank
+        };
+
+        private static void BuildSitePileBaseMesh(List<FacetedVoxelTriangle> dst, SiteMaterialPileKind kind)
+        {
+            switch (kind)
+            {
+                case SiteMaterialPileKind.MortarTrough:
+                case SiteMaterialPileKind.ConcreteMixingTrough:
+                {
+                    bool isConcrete = kind == SiteMaterialPileKind.ConcreteMixingTrough;
+                    byte wallMat = isConcrete ? MaterialIdCatalog.FormworkTimberBoard : MaterialIdCatalog.WoodPlank;
+                    byte baseMat = isConcrete ? MaterialIdCatalog.TreatedTimberBeam : MaterialIdCatalog.OakWood;
+                    // Ahşap/çelik çemberli harç veya beton teknesi gövdesi (içi boş — dinamik dolgu üstte çizilir)
+                    EmitBox(dst, new Vector3(-0.84f, 0f, -0.50f), new Vector3(0.84f, 0.18f, 0.50f), baseMat);
+                    EmitBox(dst, new Vector3(-0.84f, 0.18f, -0.50f), new Vector3(-0.74f, 0.68f, 0.50f), wallMat);
+                    EmitBox(dst, new Vector3( 0.74f, 0.18f, -0.50f), new Vector3( 0.84f, 0.68f, 0.50f), wallMat);
+                    EmitBox(dst, new Vector3(-0.74f, 0.18f, -0.50f), new Vector3( 0.74f, 0.68f, -0.40f), wallMat);
+                    EmitBox(dst, new Vector3(-0.74f, 0.18f,  0.40f), new Vector3( 0.74f, 0.68f,  0.50f), wallMat);
+                    if (isConcrete)
+                    {
+                        EmitBox(dst, new Vector3(-0.86f, 0.56f, -0.52f), new Vector3(0.86f, 0.62f, -0.49f), MaterialIdCatalog.Steel);
+                        EmitBox(dst, new Vector3(-0.86f, 0.56f,  0.49f), new Vector3(0.86f, 0.62f,  0.52f), MaterialIdCatalog.Steel);
+                    }
+                    break;
+                }
+                case SiteMaterialPileKind.SteelAndRebarRack:
+                    // Çelik profil / donatı taşıyıcı A-rafı (2 yan ayak + 2 enine kiriş)
+                    EmitBox(dst, new Vector3(-0.82f, 0f, -0.68f), new Vector3(-0.70f, 0.16f, 0.68f), MaterialIdCatalog.Steel);
+                    EmitBox(dst, new Vector3( 0.70f, 0f, -0.68f), new Vector3( 0.82f, 0.16f, 0.68f), MaterialIdCatalog.Steel);
+                    EmitBox(dst, new Vector3(-0.82f, 0.16f, -0.68f), new Vector3(-0.72f, 0.86f, -0.58f), MaterialIdCatalog.Steel);
+                    EmitBox(dst, new Vector3(-0.82f, 0.16f,  0.58f), new Vector3(-0.72f, 0.86f,  0.68f), MaterialIdCatalog.Steel);
+                    EmitBox(dst, new Vector3( 0.72f, 0.16f, -0.68f), new Vector3( 0.82f, 0.86f, -0.58f), MaterialIdCatalog.Steel);
+                    EmitBox(dst, new Vector3( 0.72f, 0.16f,  0.58f), new Vector3( 0.82f, 0.86f,  0.68f), MaterialIdCatalog.Steel);
+                    EmitBox(dst, new Vector3(-0.82f, 0.14f, -0.64f), new Vector3( 0.82f, 0.22f, -0.54f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(dst, new Vector3(-0.82f, 0.14f,  0.54f), new Vector3( 0.82f, 0.22f,  0.64f), MaterialIdCatalog.TreatedTimberBeam);
+                    break;
+                case SiteMaterialPileKind.SpoilPile:
+                    // Ahşap bordür çerçeveli hafriyat alanı
+                    EmitBox(dst, new Vector3(-0.84f, 0f, -0.84f), new Vector3(0.84f, 0.10f, -0.76f), MaterialIdCatalog.OakWood);
+                    EmitBox(dst, new Vector3(-0.84f, 0f,  0.76f), new Vector3(0.84f, 0.10f,  0.84f), MaterialIdCatalog.OakWood);
+                    EmitBox(dst, new Vector3(-0.84f, 0f, -0.76f), new Vector3(-0.76f, 0.10f, 0.76f), MaterialIdCatalog.OakWood);
+                    EmitBox(dst, new Vector3( 0.76f, 0f, -0.76f), new Vector3( 0.84f, 0.10f, 0.76f), MaterialIdCatalog.OakWood);
+                    break;
+                default:
+                    // Standart ahşap şantiye paleti (alt kızaklar + üst tahtalar)
+                    EmitBox(dst, new Vector3(-0.80f, 0f, -0.76f), new Vector3(-0.66f, 0.08f, 0.76f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(dst, new Vector3(-0.07f, 0f, -0.76f), new Vector3( 0.07f, 0.08f, 0.76f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(dst, new Vector3( 0.66f, 0f, -0.76f), new Vector3( 0.80f, 0.08f, 0.76f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(dst, new Vector3(-0.82f, 0.08f, -0.80f), new Vector3(0.82f, 0.14f, 0.80f), MaterialIdCatalog.OakWood);
+                    break;
+            }
+        }
+
+        private static void BuildSitePileDynamicFillMesh(List<FacetedVoxelTriangle> dst, in SiteMaterialPileRecord pile)
+        {
+            int cap = Math.Max(1, pile.MaxCapacity);
+            int cur = Math.Clamp(pile.CurrentCount, 0, cap);
+            if (cur <= 0) return;
+
+            float ratio = cur / (float)cap;
+            byte fillMat = pile.MaterialId != 0 ? pile.MaterialId : ResolveDefaultMaterialForPileKind(pile.Kind);
+
+            switch (pile.Kind)
+            {
+                case SiteMaterialPileKind.MortarTrough:
+                case SiteMaterialPileKind.ConcreteMixingTrough:
+                {
+                    float topY = Mathf.Lerp(0.22f, 0.63f, ratio);
+                    EmitBox(dst, new Vector3(-0.72f, 0.18f, -0.38f), new Vector3(0.72f, topY, 0.38f), fillMat);
+                    break;
+                }
+                case SiteMaterialPileKind.StoneBrickPallet:
+                {
+                    // 4x4 = 16 blokluk 4 katman (toplam 64): stok azaldikca ust katmanlar blok-blok acikca eksilir!
+                    int visibleBlocks = Math.Clamp((int)MathF.Ceiling(ratio * 32.0f), 1, 32);
+                    const int cols = 4;
+                    const int rows = 2;
+                    const int perLayer = cols * rows; // 8 blok/katman * 4 katman = 32 gorsel blok (her 2 tugla = 1 gorunur blok)
+                    const float bw = 0.33f;
+                    const float bd = 0.64f;
+                    const float bh = 0.17f;
+                    for (int b = 0; b < visibleBlocks; b++)
+                    {
+                        int layer = b / perLayer;
+                        int rem = b % perLayer;
+                        int col = rem % cols;
+                        int row = rem / cols;
+                        float x0 = -0.70f + col * (bw + 0.025f);
+                        float z0 = -0.66f + row * (bd + 0.04f);
+                        float y0 = 0.14f + layer * (bh + 0.01f);
+                        EmitBox(dst, new Vector3(x0, y0, z0), new Vector3(x0 + bw, y0 + bh, z0 + bd), fillMat);
+                    }
+                    break;
+                }
+                case SiteMaterialPileKind.LogStack:
+                {
+                    int visibleLogs = Math.Clamp((int)MathF.Ceiling(ratio * 12.0f), 1, 12);
+                    for (int idx = 0; idx < visibleLogs; idx++)
+                    {
+                        int layer = idx / 4;
+                        int col = idx % 4;
+                        float cx = -0.54f + col * 0.36f + (layer % 2) * 0.06f;
+                        float y0 = 0.14f + layer * 0.24f;
+                        EmitBox(dst, new Vector3(cx - 0.15f, y0, -0.74f), new Vector3(cx + 0.15f, y0 + 0.22f, 0.74f), fillMat);
+                    }
+                    break;
+                }
+                case SiteMaterialPileKind.TimberStack:
+                {
+                    int layers = Math.Clamp((int)MathF.Ceiling(ratio * 8.0f), 1, 8);
+                    for (int l = 0; l < layers; l++)
+                    {
+                        float y0 = 0.14f + l * 0.095f;
+                        float inset = (l == layers - 1 && ratio < 0.99f) ? Mathf.Lerp(0.45f, 0f, (ratio * 8.0f) - (layers - 1)) : 0f;
+                        EmitBox(dst, new Vector3(-0.72f, y0, -0.74f), new Vector3(0.72f - inset, y0 + 0.075f, 0.74f), fillMat);
+                    }
+                    break;
+                }
+                case SiteMaterialPileKind.SteelAndRebarRack:
+                {
+                    int bars = Math.Clamp((int)MathF.Ceiling(ratio * 12.0f), 1, 12);
+                    for (int b = 0; b < bars; b++)
+                    {
+                        int layer = b / 4;
+                        int col = b % 4;
+                        float z = -0.45f + col * 0.30f;
+                        float y = 0.22f + layer * 0.18f;
+                        EmitBox(dst, new Vector3(-0.92f, y, z - 0.08f), new Vector3(0.92f, y + 0.14f, z + 0.08f), fillMat);
+                    }
+                    break;
+                }
+                case SiteMaterialPileKind.CementAndLimeStack:
+                {
+                    int bags = Math.Clamp((int)MathF.Ceiling(ratio * 16.0f), 1, 16);
+                    for (int b = 0; b < bags; b++)
+                    {
+                        int layer = b / 4;
+                        int rem = b % 4;
+                        int col = rem % 2;
+                        int row = rem / 2;
+                        float x0 = -0.66f + col * 0.68f;
+                        float z0 = -0.64f + row * 0.66f;
+                        float y0 = 0.14f + layer * 0.16f;
+                        EmitBox(dst, new Vector3(x0, y0, z0), new Vector3(x0 + 0.62f, y0 + 0.14f, z0 + 0.58f), fillMat);
+                    }
+                    break;
+                }
+                case SiteMaterialPileKind.SpoilPile:
+                {
+                    float h = Mathf.Lerp(0.16f, 0.78f, ratio);
+                    float wBase = Mathf.Lerp(0.42f, 0.74f, ratio);
+                    EmitBox(dst, new Vector3(-wBase, 0.06f, -wBase), new Vector3(wBase, 0.06f + h * 0.55f, wBase), fillMat);
+                    float wTop = wBase * 0.60f;
+                    EmitBox(dst, new Vector3(-wTop, 0.06f + h * 0.55f, -wTop), new Vector3(wTop, 0.06f + h, wTop), fillMat);
+                    break;
+                }
+            }
+        }
+
+        private static Vector3 GetScaffoldMiniPalletWorldPos(SiteRigInstance rig)
+        {
+            Quaternion rot = Quaternion.Euler(0f, rig.YawDeg, 0f);
+            return rig.Position + rot * new Vector3(0.56f, ScaffoldPlatformHeightM, 0.56f);
+        }
+
+        /// <summary>
+        /// Faz R4.2A: Oyuncunun <paramref name="maxDistM"/> mesafesindeki en yakin WoodScaffolding ust kat mini-paletini bulur (0-GC).
+        /// </summary>
+        public bool TryFindNearbyScaffoldMiniPallet(
+            Vector3 playerPos,
+            float maxDistM,
+            out int rigIdx,
+            out int brickCount,
+            out int mortarCount)
+        {
+            rigIdx = -1;
+            brickCount = 0;
+            mortarCount = 0;
+            float bestSq = maxDistM * maxDistM;
+
+            for (int i = 0; i < _rigs.Count; i++)
+            {
+                SiteRigInstance rig = _rigs[i];
+                if (rig.Kind != TimberSiteRigKind.WoodScaffolding) continue;
+
+                Vector3 palletWorld = GetScaffoldMiniPalletWorldPos(rig);
+                float dSq = (playerPos - palletWorld).sqrMagnitude;
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    rigIdx = i;
+                }
+            }
+
+            if (rigIdx < 0) return false;
+            brickCount = _rigs[rigIdx].MiniBrickCount;
+            mortarCount = _rigs[rigIdx].MiniMortarCount;
+            return true;
+        }
+
+        public bool TryGetScaffoldMiniPalletAnchor(
+            int rigIdx,
+            out uint rigId,
+            out Vector3 worldPos,
+            out int brickCount,
+            out int mortarCount)
+        {
+            if ((uint)rigIdx >= (uint)_rigs.Count || _rigs[rigIdx].Kind != TimberSiteRigKind.WoodScaffolding)
+            {
+                rigId = 0u;
+                worldPos = Vector3.zero;
+                brickCount = 0;
+                mortarCount = 0;
+                return false;
+            }
+            SiteRigInstance rig = _rigs[rigIdx];
+            rigId = rig.RigId;
+            worldPos = GetScaffoldMiniPalletWorldPos(rig);
+            brickCount = rig.MiniBrickCount;
+            mortarCount = rig.MiniMortarCount;
+            return true;
+        }
+
+        public bool TryFindScaffoldRigIndexById(uint rigId, out int rigIdx)
+        {
+            rigIdx = -1;
+            if (rigId == 0u) return false;
+            for (int i = 0; i < _rigs.Count; i++)
+            {
+                if (_rigs[i].Kind == TimberSiteRigKind.WoodScaffolding && _rigs[i].RigId == rigId)
+                {
+                    rigIdx = i;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool TryDepositIntoScaffoldMiniPallet(int rigIdx, int addBricks, int addMortar)
+        {
+            return TryDepositIntoScaffoldMiniPallet(rigIdx, addBricks, addMortar, out _, out _);
+        }
+
+        public bool TryDepositIntoScaffoldMiniPallet(
+            int rigIdx,
+            int addBricks,
+            int addMortar,
+            out int depositedBricks,
+            out int depositedMortar)
+        {
+            depositedBricks = 0;
+            depositedMortar = 0;
+            if ((uint)rigIdx >= (uint)_rigs.Count) return false;
+            SiteRigInstance rig = _rigs[rigIdx];
+            if (rig.Kind != TimberSiteRigKind.WoodScaffolding) return false;
+            if (addBricks <= 0 && addMortar <= 0) return false;
+
+            if (addBricks > 0)
+            {
+                int freeB = Math.Max(0, ScaffoldMiniPalletMaxBricks - rig.MiniBrickCount);
+                depositedBricks = Math.Min(freeB, addBricks);
+                rig.MiniBrickCount += depositedBricks;
+            }
+            if (addMortar > 0)
+            {
+                int freeM = Math.Max(0, ScaffoldMiniPalletMaxMortar - rig.MiniMortarCount);
+                depositedMortar = Math.Min(freeM, addMortar);
+                rig.MiniMortarCount += depositedMortar;
+            }
+
+            if (depositedBricks <= 0 && depositedMortar <= 0) return false;
+            RefreshScaffoldMiniPalletVisual(rig, _lastSharedVoxelMat);
+            return true;
+        }
+
+        public bool TryConsumeFromScaffoldMiniPallet(int rigIdx, int takeBricks, int takeMortar)
+        {
+            if ((uint)rigIdx >= (uint)_rigs.Count) return false;
+            SiteRigInstance rig = _rigs[rigIdx];
+            if (rig.Kind != TimberSiteRigKind.WoodScaffolding) return false;
+            if (takeBricks < 0 || takeMortar < 0 || (takeBricks == 0 && takeMortar == 0)) return false;
+            if (rig.MiniBrickCount < takeBricks || rig.MiniMortarCount < takeMortar) return false;
+
+            rig.MiniBrickCount -= takeBricks;
+            rig.MiniMortarCount -= takeMortar;
+            RefreshScaffoldMiniPalletVisual(rig, _lastSharedVoxelMat);
+            return true;
+        }
+
+        public void RefreshScaffoldMiniPalletVisual(int rigIdx, Material? sharedMat = null)
+        {
+            if (sharedMat != null) _lastSharedVoxelMat = sharedMat;
+            if ((uint)rigIdx >= (uint)_rigs.Count) return;
+            RefreshScaffoldMiniPalletVisual(_rigs[rigIdx], sharedMat ?? _lastSharedVoxelMat);
+        }
+
+        private void EnsureScaffoldMiniPalletBaseVisual(SiteRigInstance rig, Material? sharedMat)
+        {
+            if (rig.Kind != TimberSiteRigKind.WoodScaffolding || rig.RootGo == null) return;
+            if (rig.MiniPalletVisualGo != null) return;
+
+            GameObject baseGo = new GameObject($"ScaffoldMiniPallet_{rig.RigId}");
+            baseGo.transform.SetParent(rig.RootGo.transform, false);
+            baseGo.transform.localPosition = new Vector3(0.56f, ScaffoldPlatformHeightM, 0.56f);
+
+            _meshScratch.Clear();
+            // Iskele platformu kosesinde 0.72 x 0.72m kompakt ahsap mini-palet tabani
+            EmitBox(_meshScratch, new Vector3(-0.36f, 0f, -0.36f), new Vector3(0.36f, 0.06f, 0.36f), MaterialIdCatalog.OakWood);
+            EmitBox(_meshScratch, new Vector3(-0.36f, 0.06f, -0.36f), new Vector3(-0.32f, 0.11f, 0.36f), MaterialIdCatalog.TreatedTimberBeam);
+            EmitBox(_meshScratch, new Vector3( 0.32f, 0.06f, -0.36f), new Vector3( 0.36f, 0.11f, 0.36f), MaterialIdCatalog.TreatedTimberBeam);
+            Mesh baseMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_ScaffoldMiniPalletBase_{rig.RigId}");
+            baseGo.AddComponent<MeshFilter>().sharedMesh = baseMesh;
+            MeshRenderer baseMr = baseGo.AddComponent<MeshRenderer>();
+            if (sharedMat != null) baseMr.sharedMaterial = sharedMat;
+
+            BoxCollider bc = baseGo.AddComponent<BoxCollider>();
+            bc.center = new Vector3(0f, 0.24f, 0f);
+            bc.size = new Vector3(0.76f, 0.48f, 0.76f);
+
+            GameObject fillGo = new GameObject("MiniPalletFillMesh");
+            fillGo.transform.SetParent(baseGo.transform, false);
+            fillGo.AddComponent<MeshFilter>();
+            MeshRenderer fillMr = fillGo.AddComponent<MeshRenderer>();
+            if (sharedMat != null) fillMr.sharedMaterial = sharedMat;
+            fillGo.SetActive(false);
+
+            rig.MiniPalletVisualGo = baseGo;
+            rig.MiniPalletFillGo = fillGo;
+            rig.RenderedMiniBrickCount = 0;
+            rig.RenderedMiniMortarCount = 0;
+        }
+
+        private void RefreshScaffoldMiniPalletVisual(SiteRigInstance rig, Material? sharedMat)
+        {
+            if (rig.Kind != TimberSiteRigKind.WoodScaffolding) return;
+            EnsureScaffoldMiniPalletBaseVisual(rig, sharedMat);
+            if (rig.MiniPalletFillGo == null) return;
+
+            if (rig.RenderedMiniBrickCount == rig.MiniBrickCount &&
+                rig.RenderedMiniMortarCount == rig.MiniMortarCount)
+            {
+                return;
+            }
+
+            rig.RenderedMiniBrickCount = rig.MiniBrickCount;
+            rig.RenderedMiniMortarCount = rig.MiniMortarCount;
+
+            if (rig.MiniBrickCount <= 0 && rig.MiniMortarCount <= 0)
+            {
+                if (rig.MiniPalletFillGo.activeSelf) rig.MiniPalletFillGo.SetActive(false);
+                return;
+            }
+
+            if (!rig.MiniPalletFillGo.activeSelf) rig.MiniPalletFillGo.SetActive(true);
+            MeshRenderer? mr = rig.MiniPalletFillGo.GetComponent<MeshRenderer>();
+            if (mr != null && sharedMat != null && mr.sharedMaterial != sharedMat)
+            {
+                mr.sharedMaterial = sharedMat;
+            }
+
+            MeshFilter? mf = rig.MiniPalletFillGo.GetComponent<MeshFilter>();
+            if (mf == null) return;
+
+            _meshScratch.Clear();
+            byte brickMat = rig.MiniBrickMaterialId != 0 ? rig.MiniBrickMaterialId : MaterialIdCatalog.FiredClayBrick;
+
+            // Sol tarafta istiflenmis tugla yigini (2x3 = 6 tugla/katman, 4 katman = 24 tugla)
+            int bricks = Math.Clamp(rig.MiniBrickCount, 0, ScaffoldMiniPalletMaxBricks);
+            for (int b = 0; b < bricks; b++)
+            {
+                int layer = b / 6;
+                int rem = b % 6;
+                int col = rem % 2;
+                int row = rem / 2;
+                float x0 = -0.32f + col * 0.16f;
+                float z0 = -0.30f + row * 0.20f;
+                float y0 = 0.06f + layer * 0.095f;
+                EmitBox(_meshScratch, new Vector3(x0, y0, z0), new Vector3(x0 + 0.14f, y0 + 0.085f, z0 + 0.18f), brickMat);
+            }
+
+            // Sag tarafta 1..2 adet harc kovasi (ahsap kova govdesi + kirec harci ust yuzeyi)
+            int mortars = Math.Clamp(rig.MiniMortarCount, 0, ScaffoldMiniPalletMaxMortar);
+            for (int m = 0; m < mortars; m++)
+            {
+                float zCenter = m == 0 ? -0.14f : 0.16f;
+                EmitBox(_meshScratch, new Vector3(0.06f, 0.06f, zCenter - 0.12f), new Vector3(0.30f, 0.30f, zCenter + 0.12f), MaterialIdCatalog.OakWood);
+                EmitBox(_meshScratch, new Vector3(0.08f, 0.24f, zCenter - 0.10f), new Vector3(0.28f, 0.32f, zCenter + 0.10f), MaterialIdCatalog.LimeWashPlaster);
+            }
+
+            Mesh? existing = mf.sharedMesh;
+            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(
+                _meshScratch,
+                $"Mesh_ScaffoldMiniPalletFill_{rig.RigId}",
+                existing);
         }
 
         /// <summary>
@@ -1271,10 +2158,16 @@ namespace Stratocraft.Character
                     break;
             }
 
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
             Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_Rig_{kind}_{id}");
             root.AddComponent<MeshFilter>().sharedMesh = m;
             MeshRenderer mr = root.AddComponent<MeshRenderer>();
             if (sharedVoxelMat != null) mr.sharedMaterial = sharedVoxelMat;
+
+            if (kind == TimberSiteRigKind.WoodScaffolding)
+            {
+                EnsureScaffoldMiniPalletBaseVisual(rig, sharedVoxelMat ?? _lastSharedVoxelMat);
+            }
 
             _rigs.Add(rig);
             return true;
@@ -1313,6 +2206,54 @@ namespace Stratocraft.Character
             if (stIdx < 0) return false;
             ref readonly ArchitecturalStationRecord st = ref StationsAndPiles.StationsSpan[stIdx];
             string stName = SiteStationAndPileRegistry.GetStationTurkishName(st.StationType);
+
+            if (st.StationType == ArchitecturalStationType.ConcreteMixingTrough)
+            {
+                ConcreteMixKind mixKind = st.ActiveConcreteMix != ConcreteMixKind.None
+                    ? st.ActiveConcreteMix
+                    : SiteStationAndPileRegistry.ResolveMixKindForOutput(st.ActiveOutputId);
+                if (mixKind == ConcreteMixKind.None) mixKind = ConcreteMixKind.StructuralC25;
+                string shortMix = mixKind switch
+                {
+                    ConcreteMixKind.Grobeton => "Grobeton 1:3:6",
+                    ConcreteMixKind.RomanPozzolana => "Roma Puzolan 1:1.5:3",
+                    ConcreteMixKind.HydraulicResonanceC40 => "Hidrolik C40 1:1.5:2",
+                    _ => "Yapısal C25 1:2:3"
+                };
+                if (st.IsSolidifiedExpiredBatch)
+                {
+                    hudHint = "🧱 Beton Teknesi [DONMUŞ — Pot-Life Doldu!] — [E] Temizle | [R] Karışım | [K] Sök";
+                    return true;
+                }
+                if (st.ReadyOutputCount > 0)
+                {
+                    int mins = Mathf.FloorToInt(st.PotLifeRemainingSec / 60f);
+                    int secs = Mathf.FloorToInt(st.PotLifeRemainingSec % 60f);
+                    hudHint = $"🪣 Beton Teknesi [{shortMix}] HAZIR:{st.ReadyOutputCount} Pot-Life {mins:D2}:{secs:D2} — [E] Al | [R] Karışım";
+                    return true;
+                }
+                hudHint = $"🪣 Beton Teknesi [{shortMix}] (Ham:{st.LoadedRawCount}) — [E] Karıştır | [Shift+E]/[R] 4 Karışım | [K] Sök";
+                return true;
+            }
+
+            if (st.StationType == ArchitecturalStationType.MortarSlakingTrough)
+            {
+                string slkOut = st.ActiveOutputId == PrimitiveCraftOutputId.SlakedLimePaste ? "Sönmüş Kireç" : "Kireç Harcı";
+                hudHint = st.ReadyOutputCount > 0
+                    ? $"💨 Kireç Teknesi [{slkOut}] HAZIR:{st.ReadyOutputCount}× — [E] Al | [Shift+E]/[R] Tarif | [K] Sök"
+                    : $"💨 Kireç Teknesi [{slkOut}] (Ham:{st.LoadedRawCount}) — [E] CaO+Su Söndür | [Shift+E]/[R] Tarif | [K] Sök";
+                return true;
+            }
+
+            if (st.StationType == ArchitecturalStationType.HandQuernStone)
+            {
+                string qOut = st.ActiveOutputId == PrimitiveCraftOutputId.PortlandCementBag ? "Portland Çimento" : "Kırık Agrega";
+                hudHint = st.ReadyOutputCount > 0
+                    ? $"🪨 El Değirmeni [{qOut}] HAZIR:{st.ReadyOutputCount}× — [E] Al | [Shift+E]/[R] Tarif | [K] Sök"
+                    : $"🪨 El Değirmeni [{qOut}] (Ham:{st.LoadedRawCount} {st.CurrentToolStrikes}/3) — [E] Öğüt | [Shift+E]/[R] Tarif | [K] Sök";
+                return true;
+            }
+
             string outName = st.ActiveOutputId.ToString();
             hudHint = st.ReadyOutputCount > 0
                 ? $"🏭 {stName} [{outName}] HAZIR: {st.ReadyOutputCount}× — [E] Topla | [Shift+E]/[R] Tarif Değiştir | [K] Sök"
@@ -1344,6 +2285,19 @@ namespace Stratocraft.Character
                     rig.LoadedItemSubId,
                     rig.LoadedItemCount,
                     miningCtrl);
+            }
+            if (!holsterCtrl.IsCreativeMode && rig.Kind == TimberSiteRigKind.WoodScaffolding)
+            {
+                if (rig.MiniBrickCount > 0)
+                {
+                    holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.FiredBrick, 0, rig.MiniBrickCount, miningCtrl);
+                    rig.MiniBrickCount = 0;
+                }
+                if (rig.MiniMortarCount > 0)
+                {
+                    holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.MortarBucket, 0, rig.MiniMortarCount, miningCtrl);
+                    rig.MiniMortarCount = 0;
+                }
             }
             RefundRigMaterials(rig, holsterCtrl, miningCtrl);
             if (rig.HoistedLogGo != null) UnityEngine.Object.Destroy(rig.HoistedLogGo);
@@ -1392,6 +2346,15 @@ namespace Stratocraft.Character
                         break;
                     case ArchitecturalStationType.SteelRebarBench:
                         holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WroughtIronBar, 0, 2, miningCtrl);
+                        break;
+                    case ArchitecturalStationType.HandQuernStone:
+                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.HandQuernStone, 0, 1, miningCtrl);
+                        break;
+                    case ArchitecturalStationType.ConcreteMixingTrough:
+                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ConcreteMixingTrough, 0, 1, miningCtrl);
+                        break;
+                    case ArchitecturalStationType.MortarSlakingTrough:
+                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.MortarSlakingTrough, 0, 1, miningCtrl);
                         break;
                 }
             }
@@ -2267,6 +3230,32 @@ namespace Stratocraft.Character
                         return false;
                     }
                     return true;
+                case ArchitecturalStationType.HandQuernStone:
+                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.HandQuernStone, 0, 1, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 2, miningCtrl, ignoreSubId: true))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ El Değirmeni Taşı için 1× El Değirmeni Taşı veya 2× Kaba Taş gerekir!";
+                    return false;
+                case ArchitecturalStationType.ConcreteMixingTrough:
+                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.ConcreteMixingTrough, 0, 1, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 3, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.TimberFormworkBoard, 0, 2, miningCtrl, ignoreSubId: true))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ Beton Karma Teknesi için 1× Beton Karma Teknesi veya 3× Kalas / 2× Kalıp Tahtası gerekir!";
+                    return false;
+                case ArchitecturalStationType.MortarSlakingTrough:
+                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.MortarSlakingTrough, 0, 1, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 2, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 2, miningCtrl, ignoreSubId: true))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ Kireç Söndürme Teknesi için 1× Kireç Söndürme Teknesi veya 2× Kalas/Taş gerekir!";
+                    return false;
                 default:
                     return true;
             }
@@ -2291,6 +3280,32 @@ namespace Stratocraft.Character
                 case ArchitecturalStationType.SteelRebarBench:
                     EmitBox(dst, new Vector3(-0.85f, 0f, -0.42f), new Vector3(0.85f, 0.84f, 0.42f), MaterialIdCatalog.OakWood);
                     EmitBox(dst, new Vector3(-0.88f, 0.84f, -0.45f), new Vector3(0.88f, 0.94f, 0.45f), MaterialIdCatalog.SteelRebarMesh);
+                    break;
+                case ArchitecturalStationType.HandQuernStone:
+                    // Alt taban ahsap sehpa + alt/ust ogutme tasi + ahsap cevirme kolu
+                    EmitBox(dst, new Vector3(-0.48f, 0f, -0.48f), new Vector3(0.48f, 0.55f, 0.48f), MaterialIdCatalog.OakWood);
+                    EmitBox(dst, new Vector3(-0.42f, 0.55f, -0.42f), new Vector3(0.42f, 0.76f, 0.42f), MaterialIdCatalog.CutAshlarStone);
+                    EmitBox(dst, new Vector3(-0.36f, 0.76f, -0.36f), new Vector3(0.36f, 0.94f, 0.36f), MaterialIdCatalog.Limestone);
+                    EmitBox(dst, new Vector3(0.24f, 0.94f, -0.05f), new Vector3(0.32f, 1.24f, 0.05f), MaterialIdCatalog.TreatedTimberBeam);
+                    break;
+                case ArchitecturalStationType.MortarSlakingTrough:
+                    // Kirec sondurme ahşap teknesi + beyaz kirec macunu yatagi
+                    EmitBox(dst, new Vector3(-0.78f, 0f, -0.46f), new Vector3(0.78f, 0.24f, 0.46f), MaterialIdCatalog.OakWood);
+                    EmitBox(dst, new Vector3(-0.78f, 0.24f, -0.46f), new Vector3(-0.68f, 0.68f, 0.46f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(dst, new Vector3(0.68f, 0.24f, -0.46f), new Vector3(0.78f, 0.68f, 0.46f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(dst, new Vector3(-0.68f, 0.24f, -0.46f), new Vector3(0.68f, 0.68f, -0.36f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(dst, new Vector3(-0.68f, 0.24f, 0.36f), new Vector3(0.68f, 0.68f, 0.46f), MaterialIdCatalog.WoodPlank);
+                    EmitBox(dst, new Vector3(-0.66f, 0.24f, -0.34f), new Vector3(0.66f, 0.52f, 0.34f), MaterialIdCatalog.LimeWashPlaster);
+                    break;
+                case ArchitecturalStationType.ConcreteMixingTrough:
+                    // Agir ahsap + celik cemberli beton karma teknesi + islak beton bulamaci yatagi
+                    EmitBox(dst, new Vector3(-0.92f, 0f, -0.54f), new Vector3(0.92f, 0.28f, 0.54f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(dst, new Vector3(-0.92f, 0.28f, -0.54f), new Vector3(-0.80f, 0.74f, 0.54f), MaterialIdCatalog.FormworkTimberBoard);
+                    EmitBox(dst, new Vector3(0.80f, 0.28f, -0.54f), new Vector3(0.92f, 0.74f, 0.54f), MaterialIdCatalog.FormworkTimberBoard);
+                    EmitBox(dst, new Vector3(-0.80f, 0.28f, -0.54f), new Vector3(0.80f, 0.74f, -0.42f), MaterialIdCatalog.FormworkTimberBoard);
+                    EmitBox(dst, new Vector3(-0.80f, 0.28f, 0.42f), new Vector3(0.80f, 0.74f, 0.54f), MaterialIdCatalog.FormworkTimberBoard);
+                    EmitBox(dst, new Vector3(-0.78f, 0.28f, -0.40f), new Vector3(0.78f, 0.58f, 0.40f), MaterialIdCatalog.WetPortlandConcrete);
+                    EmitBox(dst, new Vector3(-0.94f, 0.62f, -0.56f), new Vector3(0.94f, 0.68f, 0.56f), MaterialIdCatalog.Steel);
                     break;
             }
         }
@@ -2355,7 +3370,14 @@ namespace Stratocraft.Character
                 VisualInventorySlot outSlot = Stage1VisualHotbarAndInventoryUi.BuildSlotForCraftOutput(outId);
                 if (outSlot.IsEmpty)
                 {
-                    outSlot = new VisualInventorySlot { Kind = InventoryItemKind.AshlarBlock, SubId = 0, Count = collectedCount, Durability01 = 1f };
+                    if (PrimitiveSurvivalCraftingCatalog.TryResolveCanonicalOutputItemId(outId, out int canonicalId) && canonicalId > 0)
+                    {
+                        outSlot = new VisualInventorySlot { Kind = (InventoryItemKind)canonicalId, SubId = 0, Count = collectedCount, Durability01 = 1f };
+                    }
+                    else
+                    {
+                        outSlot = new VisualInventorySlot { Kind = InventoryItemKind.AshlarBlock, SubId = 0, Count = collectedCount, Durability01 = 1f };
+                    }
                 }
                 inv.TryAddHarvestedWorldItem(outSlot.Kind, outSlot.SubId, collectedCount, miningCtrl, outSlot.ShapeDna);
                 string itemName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in outSlot);
@@ -2394,7 +3416,7 @@ namespace Stratocraft.Character
                 (held.Kind == InventoryItemKind.ToolStoneHammer ||
                  held.Kind == InventoryItemKind.ToolMasonChisel ||
                  held.Kind == InventoryItemKind.ToolMicroChisel ||
-                 held.Kind == InventoryItemKind.ToolTorqueWrench ||
+                 held.Kind == InventoryItemKind.BlacksmithBoxSpannerAndDriftPin ||
                  held.Kind == InventoryItemKind.ToolPickaxe);
             if (!holdingFlint && !holdingBellows && !holdingOperateTool && (st.LoadedRawCount == 0 || !held.IsEmpty))
             {
@@ -2428,7 +3450,7 @@ namespace Stratocraft.Character
                         else if (st.StationType == ArchitecturalStationType.SteelRebarBench)
                         {
                             bool hasHammer = inv.CountItemInInventory(InventoryItemKind.ToolStoneHammer, 0, ignoreSubId: true) > 0 ||
-                                             inv.CountItemInInventory(InventoryItemKind.ToolTorqueWrench, 0, ignoreSubId: true) > 0;
+                                             inv.CountItemInInventory(InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0, ignoreSubId: true) > 0;
                             if (isCreative)
                             {
                                 StationsAndPiles.TryStrikeOrOperateStation(st.Id, false, false, isCreativeMode: true, out _, out _, out feedback);
@@ -2475,7 +3497,36 @@ namespace Stratocraft.Character
                 return true;
             }
 
-            // 5) Mekanik tezgah (MasonsChiselTable / SteelRebarBench): Alet darbesi
+            // 5) Mekanik tezgah / El Degirmeni / Kirec Sondurme / Beton Karma Teknesi
+            if (st.StationType == ArchitecturalStationType.HandQuernStone)
+            {
+                if (!isCreative)
+                {
+                    _pendingStationStaminaDrain += 14.0f;
+                }
+                StationsAndPiles.TryStrikeOrOperateStation(st.Id, false, false, isCreativeMode: isCreative, out _, out _, out feedback);
+                return true;
+            }
+
+            if (st.StationType == ArchitecturalStationType.MortarSlakingTrough ||
+                st.StationType == ArchitecturalStationType.ConcreteMixingTrough)
+            {
+                if (st.IsSolidifiedExpiredBatch && !isCreative)
+                {
+                    bool hasChiselOrHammer =
+                        (!held.IsEmpty && (held.Kind == InventoryItemKind.ToolMasonChisel || held.Kind == InventoryItemKind.ToolStoneHammer || held.Kind == InventoryItemKind.ToolPickaxe)) ||
+                        inv.CountItemInInventory(InventoryItemKind.ToolMasonChisel, 0, ignoreSubId: true) > 0 ||
+                        inv.CountItemInInventory(InventoryItemKind.ToolStoneHammer, 0, ignoreSubId: true) > 0;
+                    if (!hasChiselOrHammer)
+                    {
+                        feedback = "⛏️ Teknedeki donmuş betonu kırmak için Taşçı Keskisi (ToolMasonChisel) veya Çekiç gerekir!";
+                        return true;
+                    }
+                }
+                StationsAndPiles.TryStrikeOrOperateStation(st.Id, false, false, isCreativeMode: isCreative, out _, out _, out feedback);
+                return true;
+            }
+
             if (st.StationType == ArchitecturalStationType.MasonsChiselTable && !isCreative)
             {
                 bool hasMasonChisel =
@@ -2499,9 +3550,9 @@ namespace Stratocraft.Character
             else if (st.StationType == ArchitecturalStationType.SteelRebarBench && !isCreative)
             {
                 bool hasHammerOrWrench =
-                    (!held.IsEmpty && (held.Kind == InventoryItemKind.ToolStoneHammer || held.Kind == InventoryItemKind.ToolTorqueWrench || held.Kind == InventoryItemKind.ToolPickaxe)) ||
+                    (!held.IsEmpty && (held.Kind == InventoryItemKind.ToolStoneHammer || held.Kind == InventoryItemKind.BlacksmithBoxSpannerAndDriftPin || held.Kind == InventoryItemKind.ToolPickaxe)) ||
                     inv.CountItemInInventory(InventoryItemKind.ToolStoneHammer, 0, ignoreSubId: true) > 0 ||
-                    inv.CountItemInInventory(InventoryItemKind.ToolTorqueWrench, 0, ignoreSubId: true) > 0 ||
+                    inv.CountItemInInventory(InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0, ignoreSubId: true) > 0 ||
                     inv.CountItemInInventory(InventoryItemKind.ToolPickaxe, 0, ignoreSubId: true) > 0;
                 if (!hasHammerOrWrench)
                 {
@@ -2602,12 +3653,89 @@ namespace Stratocraft.Character
                     return false;
 
                 case PrimitiveCraftOutputId.PortlandCementBag:
-                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.PortlandCementBag, 1, 2, miningCtrl))
+                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.CementClinkerNodule, 0, 2, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.PortlandCementBag, 1, 2, miningCtrl))
                     {
                         return true;
                     }
                     missingMessage = "⚠️ Portland Çimentosu öğütmek için 2× Çimento Klinkeri (1450°C Fırın çıktısı) gerekir!";
                     return false;
+
+                case PrimitiveCraftOutputId.SlakedLimePaste:
+                    if (inv.CountItemInInventory(InventoryItemKind.QuicklimePowder, 0, ignoreSubId: true) >= 2 &&
+                        inv.CountItemInInventory(InventoryItemKind.ToolFluidBucket, 1) >= 1)
+                    {
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.QuicklimePowder, 0, 2, miningCtrl, ignoreSubId: true);
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.ToolFluidBucket, 1, 1, miningCtrl);
+                        // Kova kalici iade edilir (Bos Kova)
+                        inv.TryAddHarvestedWorldItem(InventoryItemKind.ToolFluidBucket, 0, 1, miningCtrl);
+                        return true;
+                    }
+                    missingMessage = "⚠️ Kireç Söndürme (CaO + Su → Ca(OH)₂) için 2× Sönmemiş Kireç Tozu + 1× Su Kovası gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.LimeMortarMix:
+                    if (inv.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0, ignoreSubId: true) >= 1 &&
+                        inv.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true) >= 2 &&
+                        inv.CountItemInInventory(InventoryItemKind.ToolFluidBucket, 1) >= 1)
+                    {
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.SlakedLimePaste, 0, 1, miningCtrl, ignoreSubId: true);
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 2, miningCtrl, ignoreSubId: true);
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.ToolFluidBucket, 1, 1, miningCtrl);
+                        return true;
+                    }
+                    missingMessage = "⚠️ Kireç Harcı Kovası için 1× Sönmüş Kireç + 2× Kum + 1× Su Kovası gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.GrobetonLevelingBucket:
+                case PrimitiveCraftOutputId.FreshConcreteBucket:
+                case PrimitiveCraftOutputId.RomanPozzolanaConcreteBucket:
+                case PrimitiveCraftOutputId.HydraulicResonanceConcreteBucket:
+                {
+                    bool needsPozzolana = activeOutput == PrimitiveCraftOutputId.RomanPozzolanaConcreteBucket;
+                    bool needsQuartz = activeOutput == PrimitiveCraftOutputId.HydraulicResonanceConcreteBucket;
+                    int cementNeed = activeOutput == PrimitiveCraftOutputId.GrobetonLevelingBucket ? 1 : 2;
+                    bool hasBinder = needsPozzolana
+                        ? (inv.CountItemInInventory(InventoryItemKind.SlakedLimePaste, 0, ignoreSubId: true) >= 1 &&
+                           inv.CountItemInInventory(InventoryItemKind.PozzolanaVolcanicAsh, 0, ignoreSubId: true) >= 1)
+                        : inv.CountItemInInventory(InventoryItemKind.PortlandCementBag, 0) >= cementNeed;
+                    bool hasAgg = inv.CountItemInInventory(InventoryItemKind.CrushedGravelAggregate, 0, ignoreSubId: true) >= 1 ||
+                                  inv.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true) >= 1;
+                    bool hasWater = inv.CountItemInInventory(InventoryItemKind.ToolFluidBucket, 1) >= 1;
+                    bool hasQuartz = !needsQuartz || inv.CountItemInInventory(InventoryItemKind.OreChunk, MaterialIdCatalog.QuartzGem) >= 1;
+
+                    if (hasBinder && hasAgg && hasWater && hasQuartz)
+                    {
+                        if (needsPozzolana)
+                        {
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.SlakedLimePaste, 0, 1, miningCtrl, ignoreSubId: true);
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.PozzolanaVolcanicAsh, 0, 1, miningCtrl, ignoreSubId: true);
+                        }
+                        else
+                        {
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.PortlandCementBag, 0, cementNeed, miningCtrl);
+                        }
+                        if (!inv.TryConsumeItemFromInventory(InventoryItemKind.CrushedGravelAggregate, 0, 1, miningCtrl, ignoreSubId: true))
+                        {
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 1, miningCtrl, ignoreSubId: true);
+                        }
+                        if (needsQuartz)
+                        {
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.OreChunk, MaterialIdCatalog.QuartzGem, 1, miningCtrl);
+                        }
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.ToolFluidBucket, 1, 1, miningCtrl);
+                        return true;
+                    }
+
+                    missingMessage = activeOutput switch
+                    {
+                        PrimitiveCraftOutputId.GrobetonLevelingBucket => "⚠️ Grobeton (1:3:6) için 1× Portland Çimentosu + 1× Çakıl/Kum + 1× Su Kovası gerekir!",
+                        PrimitiveCraftOutputId.RomanPozzolanaConcreteBucket => "⚠️ Roma Puzolan Betonu için 1× Sönmüş Kireç + 1× Puzolan Külü + 1× Çakıl/Kum + 1× Su Kovası gerekir!",
+                        PrimitiveCraftOutputId.HydraulicResonanceConcreteBucket => "⚠️ Hidrolik Rezonans Betonu (C40) için 2× Portland Çimentosu + 1× Kuvars + 1× Çakıl/Kum + 1× Su Kovası gerekir!",
+                        _ => "⚠️ Yapısal Beton (C25, 1:2:3) için 2× Portland Çimentosu + 1× Çakıl/Kum + 1× Su Kovası gerekir!"
+                    };
+                    return false;
+                }
 
                 case PrimitiveCraftOutputId.DressedMarbleBlock:
                     if (inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Marble, 1, miningCtrl) ||
@@ -2651,10 +3779,10 @@ namespace Stratocraft.Character
                         : "⚠️ Çelik X-Çapraz & Trapez Sac için 2× Çelik / Demir Külçe gerekir!";
                     return false;
 
-                case PrimitiveCraftOutputId.TelescopicShoringProp:
+                case PrimitiveCraftOutputId.TimberWedgeShoringProp:
                 {
                     int metal = CountSteelOrIronUnits(inv, includeHardware: true);
-                    int osb = inv.CountItemInInventory(InventoryItemKind.PlywoodSheathingPanel, 0, ignoreSubId: true)
+                    int osb = inv.CountItemInInventory(InventoryItemKind.TimberFormworkBoard, 0, ignoreSubId: true)
                             + inv.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlywoodOsbPanel)
                             + inv.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true)
                             + inv.CountItemInInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.WoodPlank);
@@ -2664,7 +3792,7 @@ namespace Stratocraft.Character
                         int remOsb = 2;
                         while (remOsb > 0)
                         {
-                            if (inv.TryConsumeItemFromInventory(InventoryItemKind.PlywoodSheathingPanel, 0, 1, miningCtrl, ignoreSubId: true)) { remOsb--; continue; }
+                            if (inv.TryConsumeItemFromInventory(InventoryItemKind.TimberFormworkBoard, 0, 1, miningCtrl, ignoreSubId: true)) { remOsb--; continue; }
                             if (inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlywoodOsbPanel, 1, miningCtrl)) { remOsb--; continue; }
                             if (inv.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 1, miningCtrl, ignoreSubId: true)) { remOsb--; continue; }
                             if (inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.WoodPlank, 1, miningCtrl)) { remOsb--; continue; }
@@ -2672,7 +3800,7 @@ namespace Stratocraft.Character
                         }
                         return true;
                     }
-                    missingMessage = $"⚠️ Teleskopik Dikme için 2× Çelik/Demir ({metal}/2) + 2× OSB Panel veya Kalas ({osb}/2) gerekir!";
+                    missingMessage = $"⚠️ Kamalı Ahşap Dikme için 2× Çelik/Demir ({metal}/2) + 2× Kalıp Tahtası veya Kalas ({osb}/2) gerekir!";
                     return false;
                 }
 
@@ -2694,15 +3822,15 @@ namespace Stratocraft.Character
                     missingMessage = "⚠️ Ankraj / Gergi Halatı / Şeridi için 1× Çelik / Demir Külçe veya Donanım gerekir!";
                     return false;
 
-                case PrimitiveCraftOutputId.ToolConcreteVibrator:
-                case PrimitiveCraftOutputId.ToolTorqueWrench:
+                case PrimitiveCraftOutputId.IronTampingRod:
+                case PrimitiveCraftOutputId.BlacksmithBoxSpannerAndDriftPin:
                     if (TryConsumeSteelOrIronUnits(inv, miningCtrl, 2, includeHardware: true))
                     {
                         return true;
                     }
-                    missingMessage = activeOutput == PrimitiveCraftOutputId.ToolConcreteVibrator
-                        ? "⚠️ Beton Vibratör Çubuğu için 2× Çelik / Demir Külçe veya Donanım gerekir!"
-                        : "⚠️ Çelik Tork Anahtarı için 1× Çelik/Demir Külçe + 1× Demir Donanım/Külçe gerekir!";
+                    missingMessage = activeOutput == PrimitiveCraftOutputId.IronTampingRod
+                        ? "⚠️ Demir Beton Şişi için 2× Çelik / Demir Külçe veya Donanım gerekir!"
+                        : "⚠️ Demirci Lokma Anahtarı için 1× Çelik/Demir Külçe + 1× Demir Donanım/Külçe gerekir!";
                     return false;
 
                 default:

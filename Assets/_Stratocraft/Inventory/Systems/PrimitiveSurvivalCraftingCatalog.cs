@@ -32,7 +32,9 @@ namespace Stratocraft.Inventory.Systems
         MortarSlakingTrough = 8,
         MasonsChiselTable = 9,
         GlassPotFurnace = 10,
-        SteelRebarBench = 11
+        SteelRebarBench = 11,
+        HandQuernStone = 12,
+        ConcreteMixingTrough = 13
     }
 
     /// <summary>
@@ -112,7 +114,7 @@ namespace Stratocraft.Inventory.Systems
         CobMudBall = 61,
         RammedEarthMixBucket = 62,
         GroovedTimberPost = 63,
-        PlywoodSheathingPanel = 64,
+        TimberFormworkBoard = 64,
         WoodenArchCentering = 65,
         SlidingEarthFormwork = 66,
         FloorJoistIronStrap = 67,
@@ -120,13 +122,13 @@ namespace Stratocraft.Inventory.Systems
         PortlandCementBag = 69,
         FreshConcreteBucket = 70,
         SteelRebarBundle = 71,
-        TelescopicShoringProp = 72,
+        TimberWedgeShoringProp = 72,
         SteelAnchorBoltSet = 73,
         SteelHBeamColumn = 74,
         SteelGuyWireBrace = 75,
         SteelXBraceAndDeck = 76,
-        ToolConcreteVibrator = 77,
-        ToolTorqueWrench = 78,
+        IronTampingRod = 77,
+        BlacksmithBoxSpannerAndDriftPin = 78,
         EnglishBondBrickMasonry = 79,
         DriedRammedEarthBlock = 80,
         TreatedTimberBeamBlock = 81,
@@ -135,7 +137,16 @@ namespace Stratocraft.Inventory.Systems
         StrawChinkingBundle = 84,
         CrushedLimeAggregate = 85,
         FormworkTimberBoard = 86,
-        HorasanMortarMix = 87
+        HorasanMortarMix = 87,
+
+        // --- Faz R3 Beton Kimya Zinciri, 4 Beton Karisimi ve Sikistirma Aletleri (88..94) ---
+        CrushedGravelAggregate = 88,
+        PozzolanaVolcanicAsh = 89,
+        GrobetonLevelingBucket = 90,
+        RomanPozzolanaConcreteBucket = 91,
+        HydraulicResonanceConcreteBucket = 92,
+        WoodenFormworkMallet = 93,
+        ResonanceCompactionStaff = 94
     }
 
     /// <summary>
@@ -185,11 +196,72 @@ namespace Stratocraft.Inventory.Systems
         SteelIngot = 35,
         GravelClod = 36,
         WoodenStake = 37,
-        PlywoodOsb = 38,
+        TimberFormworkBoard = 38,
         PortlandCement = 39,
         SteelRebar = 40,
         CementClinker = 41,
-        TimberBeam = 42
+        TimberBeam = 42,
+        ResonanceCrystal = 43,
+        PozzolanaAsh = 44
+    }
+
+    /// <summary>
+    /// Faz R3 (DOK1 §3.1-§3.2 &amp; AK-12..AK-13): CanonicalInventoryItemIds (InventoryItemKind 1..142) tabanli
+    /// kirec, klinker, el degirmeni / yel degirmeni, agrega, puzolan, 4 beton kovasi ve 3 sikistirma aleti tarifi (0-GC).
+    /// </summary>
+    public readonly struct ConcreteChemistryItemRecipe
+    {
+        public readonly PrimitiveCraftOutputId OutputId;
+        public readonly int OutputCanonicalItemId;
+        public readonly byte OutputCount;
+        public readonly CraftStationKind Station;
+        public readonly int StationCanonicalItemId;
+        public readonly ConcreteMixKind ConcreteMix;
+        public readonly int InputCanonicalItem0;
+        public readonly byte InputCount0;
+        public readonly int InputCanonicalItem1;
+        public readonly byte InputCount1;
+        public readonly int InputCanonicalItem2;
+        public readonly byte InputCount2;
+        public readonly int InputCanonicalItem3;
+        public readonly byte InputCount3;
+        public readonly float RequiredTempCelsius;
+        public readonly float ProcessingSeconds;
+        public readonly string DisplayName;
+
+        public ConcreteChemistryItemRecipe(
+            PrimitiveCraftOutputId outputId,
+            int outputCanonicalItemId,
+            byte outputCount,
+            CraftStationKind station,
+            int stationCanonicalItemId,
+            ConcreteMixKind concreteMix,
+            int inItem0, byte inCnt0,
+            int inItem1, byte inCnt1,
+            int inItem2, byte inCnt2,
+            int inItem3, byte inCnt3,
+            float requiredTempCelsius,
+            float processingSeconds,
+            string displayName)
+        {
+            OutputId = outputId;
+            OutputCanonicalItemId = outputCanonicalItemId;
+            OutputCount = outputCount;
+            Station = station;
+            StationCanonicalItemId = stationCanonicalItemId;
+            ConcreteMix = concreteMix;
+            InputCanonicalItem0 = inItem0;
+            InputCount0 = inCnt0;
+            InputCanonicalItem1 = inItem1;
+            InputCount1 = inCnt1;
+            InputCanonicalItem2 = inItem2;
+            InputCount2 = inCnt2;
+            InputCanonicalItem3 = inItem3;
+            InputCount3 = inCnt3;
+            RequiredTempCelsius = requiredTempCelsius;
+            ProcessingSeconds = processingSeconds;
+            DisplayName = displayName;
+        }
     }
 
     public readonly struct ClothMatCraftMatch
@@ -638,37 +710,53 @@ namespace Stratocraft.Inventory.Systems
                 CraftIngredientToken.WoodenStake, 1,
                 "Ahşap Kemer Kalıbı (Kilit Taşı + Kür Sonrası [Shift+E] %100 İade)"),
 
-            // 49) Kayar Toprak Kalıbı (SlidingEarthFormwork, ID=104): 2x PlywoodOsb + 2x TimberBeam + 2x IronHardware
+            // 49) Kayar Toprak Kalıbı (SlidingEarthFormwork, ID=104): 2x TimberFormworkBoard + 2x TimberBeam + 2x IronHardware
             new(
                 PrimitiveCraftOutputId.SlidingEarthFormwork,
-                CraftIngredientToken.PlywoodOsb, 2,
+                CraftIngredientToken.TimberFormworkBoard, 2,
                 CraftIngredientToken.TimberBeam, 2,
                 CraftIngredientToken.IronHardware, 2,
                 "Kayar Toprak Kalıbı (Rammed Earth Tokmak Sonrası 0sn'de [Shift+E] Sökülür)"),
 
-            // 50) Teleskopik Çelik Dikme + Tabliye Kalıbı (TelescopicShoringProp, ID=109): 2x SteelIngot + 2x PlywoodOsb + 1x IronHardware
+            // 50) Kamalı Ahşap Dikme + Tabliye Kalıbı (TimberWedgeShoringProp, ID=109): 2x SteelIngot + 2x TimberFormworkBoard + 1x IronHardware
             new(
-                PrimitiveCraftOutputId.TelescopicShoringProp,
+                PrimitiveCraftOutputId.TimberWedgeShoringProp,
                 CraftIngredientToken.SteelIngot, 2,
-                CraftIngredientToken.PlywoodOsb, 2,
+                CraftIngredientToken.TimberFormworkBoard, 2,
                 CraftIngredientToken.IronHardware, 1,
-                "Teleskopik Çelik Dikme + Tabliye Kalıbı (%75 Kür Sonrası [Shift+E] %100 İade)"),
+                "Kamalı Ahşap Dikme + Tabliye Kalıbı (%75 Kür Sonrası [Shift+E] %100 İade)"),
 
-            // 51) Beton Şişleme / Vibratör Çubuğu (ToolConcreteVibrator, ID=114): 1x SteelIngot + 1x WroughtIronBar + 2x PlantFiber
+            // 51) Demir Beton Şişi (IronTampingRod, ID=114): 1x SteelIngot + 1x WroughtIronBar + 2x PlantFiber
             new(
-                PrimitiveCraftOutputId.ToolConcreteVibrator,
+                PrimitiveCraftOutputId.IronTampingRod,
                 CraftIngredientToken.SteelIngot, 1,
                 CraftIngredientToken.WroughtIronBar, 1,
                 CraftIngredientToken.PlantFiber, 2,
-                "Beton Şişleme / Vibratör Çubuğu (Taze Betonda %100 Sıkıştırma)"),
+                "Demir Beton Şişi (Taze Betonda %100 Sıkıştırma)"),
 
-            // 52) Çelik Tork Anahtarı (ToolTorqueWrench, ID=115): 1x SteelIngot + 1x WroughtIronBar + 1x IronHardware
+            // 52) Demirci Lokma Anahtarı & Kama Pimi (BlacksmithBoxSpannerAndDriftPin, ID=115): 1x SteelIngot + 1x WroughtIronBar + 1x IronHardware
             new(
-                PrimitiveCraftOutputId.ToolTorqueWrench,
+                PrimitiveCraftOutputId.BlacksmithBoxSpannerAndDriftPin,
                 CraftIngredientToken.SteelIngot, 1,
                 CraftIngredientToken.WroughtIronBar, 1,
                 CraftIngredientToken.IronHardware, 1,
-                "Çelik Tork Anahtarı (Snug-Tight -> Tam Tork Bulon Kilitleme)")
+                "Demirci Lokma Anahtarı & Kama Pimi (Snug-Tight -> Tam Tork Bulon Kilitleme)"),
+
+            // 53) Ahşap Kalıp Tokmağı (WoodenFormworkMallet, ID=119): 1x TimberBeam + 1x Stick + 1x LeatherPadding
+            new(
+                PrimitiveCraftOutputId.WoodenFormworkMallet,
+                CraftIngredientToken.TimberBeam, 1,
+                CraftIngredientToken.Stick, 1,
+                CraftIngredientToken.LeatherPadding, 1,
+                "Ahşap Kalıp Tokmağı (Tiksotropik Kalıp Dış Vuruşu & %100 Hasarsız Kalıp Sökümü)"),
+
+            // 54) Rezonans Sıkıştırma Asası (ResonanceCompactionStaff, ID=120): 1x ResonanceCrystal + 1x SteelIngot + 1x CopperIngot
+            new(
+                PrimitiveCraftOutputId.ResonanceCompactionStaff,
+                CraftIngredientToken.ResonanceCrystal, 1,
+                CraftIngredientToken.SteelIngot, 1,
+                CraftIngredientToken.CopperIngot, 1,
+                "Arkan Rezonans Sıkıştırma Asası (Akustik Rezonans ile <= %1.5 Hava Boşluğu)")
         };
 
         /// <summary>
@@ -921,7 +1009,7 @@ namespace Stratocraft.Inventory.Systems
                 processNotes: "Taş/tuğla/kerpiç duvarlarda çekme kuşağı (TimberRingBeam) ve ağır karkas ana kirişi."),
 
             new(
-                PrimitiveCraftOutputId.PlywoodSheathingPanel,
+                PrimitiveCraftOutputId.TimberFormworkBoard,
                 CraftStationKind.SawhorseBench,
                 ArchitecturalSchool.PlatformWoodFrame,
                 MaterialIdCatalog.PlywoodOsbPanel, 2,
@@ -930,7 +1018,7 @@ namespace Stratocraft.Inventory.Systems
                 loadBearingCureSeconds: 0.0f,
                 fullCureSeconds: 0.0f,
                 isCrystalVacuumImmune: true,
-                displayName: "Kontrplak / OSB Perde Levhası (PlywoodOsbPanel ID=141)",
+                displayName: "Masif Çivili Kalıp Tahtası / Perde Levhası (TimberFormworkBoard)",
                 ingredientsSummary: "4x Kalas + Demir Çivi / Lif Bağlayıcı",
                 processNotes: "Platform ahşap çerçeveyi yanal rüzgâra karşı Shear Wall diyaframına kilitler ve beton/toprak kalıp yüzeyi oluşturur."),
 
@@ -959,7 +1047,7 @@ namespace Stratocraft.Inventory.Systems
                 fullCureSeconds: 0.0f,
                 isCrystalVacuumImmune: true,
                 displayName: "Kayar Toprak Kalıbı (SlidingEarthFormwork — Formwork ID=152)",
-                ingredientsSummary: "2x OSB Levha + 2x Kiriş + 2x Demir Saplama",
+                ingredientsSummary: "2x Masif Kalıp Tahtası + 2x Kiriş + 2x Demir Saplama",
                 processNotes: "Rammed Earth döküm kalıbı; tokmaklama sonrası 0 sn beklemeden [Shift+E] ile sökülüp bir üst/yan sıraya taşınır."),
 
             new(
@@ -1118,17 +1206,17 @@ namespace Stratocraft.Inventory.Systems
 
             new(
                 PrimitiveCraftOutputId.FreshConcreteBucket,
-                CraftStationKind.MortarSlakingTrough,
+                CraftStationKind.ConcreteMixingTrough,
                 ArchitecturalSchool.ReinforcedConcreteAndSteel,
-                MaterialIdCatalog.WetPortlandConcrete, 4,
+                MaterialIdCatalog.WetPortlandConcrete, 2,
                 processingSeconds: 5.0f,
                 requiredTempCelsius: 20.0f,
                 loadBearingCureSeconds: MortarConstants.ConcreteSlabShoringStripSeconds,
                 fullCureSeconds: MortarConstants.ConcreteSlabShoringFullCureSeconds,
                 isCrystalVacuumImmune: true,
-                displayName: "Taze Portland Betonu Kovası (WetPortlandConcrete ID=146)",
-                ingredientsSummary: "1x Portland Çimento Torbası + 2x Kum + 3x Kırma Çakıl Agrega + Su",
-                processNotes: "Kolon yan kalıbı 90s'de, kiriş/tabliye dikmeleri (TelescopicShoringProp) 300s (%75 kür) sonunda güvenle sökülür."),
+                displayName: "Yapısal Portland Betonu Kovası (C25/30, 1:2:3, w/c 0.48, ID=107)",
+                ingredientsSummary: "1x Portland Çimento Torbası + 2x Kum + 3x Kırmataş Agrega + Su -> Beton Teknesi",
+                processNotes: "Kolon yan kalıbı 90s'de, kiriş/tabliye dikmeleri (TimberWedgeShoringProp) 300s (%75 kür) sonunda güvenle sökülür; pot-life 15 dk (900 sn)."),
 
             new(
                 PrimitiveCraftOutputId.CuredReinforcedConcreteBlock,
@@ -1187,7 +1275,7 @@ namespace Stratocraft.Inventory.Systems
                 processNotes: "Betonarme temel hasırı, L-kolon filizi, etriyeli kolon kafesi ve döşeme çift sıra donatısı."),
 
             new(
-                PrimitiveCraftOutputId.TelescopicShoringProp,
+                PrimitiveCraftOutputId.TimberWedgeShoringProp,
                 CraftStationKind.SteelRebarBench,
                 ArchitecturalSchool.ReinforcedConcreteAndSteel,
                 MaterialIdCatalog.FormworkTimberBoard, 2,
@@ -1196,8 +1284,8 @@ namespace Stratocraft.Inventory.Systems
                 loadBearingCureSeconds: 0.0f,
                 fullCureSeconds: 0.0f,
                 isCrystalVacuumImmune: true,
-                displayName: "Teleskopik Çelik Dikme + Tabliye Kalıbı (TelescopicShoringProp)",
-                ingredientsSummary: "2x Çelik Külçe + 2x OSB Panel -> Çelik Hadde Tezgâhı",
+                displayName: "Kamalı Ahşap Dikme + Tabliye Kalıbı (TimberWedgeShoringProp)",
+                ingredientsSummary: "2x Çelik Külçe + 2x Kalıp Tahtası -> Çelik Hadde Tezgâhı",
                 processNotes: "Betonarme tabliye dökümünün zorunlu alt dikme ormanı; %75 kür (300s) dolmadan sökülürse tavan çöker!"),
 
             new(
@@ -1257,7 +1345,7 @@ namespace Stratocraft.Inventory.Systems
                 processNotes: "Kalıcı çelik rüzgâr çaprazı ve altında dikme ormanı gerektirmeyen oluklu trapez çelik döşeme sacı."),
 
             new(
-                PrimitiveCraftOutputId.ToolConcreteVibrator,
+                PrimitiveCraftOutputId.IronTampingRod,
                 CraftStationKind.SteelRebarBench,
                 ArchitecturalSchool.ReinforcedConcreteAndSteel,
                 MaterialIdCatalog.Air, 1,
@@ -1266,12 +1354,12 @@ namespace Stratocraft.Inventory.Systems
                 loadBearingCureSeconds: 0.0f,
                 fullCureSeconds: 0.0f,
                 isCrystalVacuumImmune: true,
-                displayName: "Beton Şişleme / Vibratör Çubuğu (ToolConcreteVibrator)",
+                displayName: "Demir Beton Şişi (IronTampingRod)",
                 ingredientsSummary: "1x Çelik + 1x Dövme Demir -> Çelik Hadde Tezgâhı",
                 processNotes: "Taze dökülen betonun hava boşluklarını gidererek mukavemeti %100'e çıkarır."),
 
             new(
-                PrimitiveCraftOutputId.ToolTorqueWrench,
+                PrimitiveCraftOutputId.BlacksmithBoxSpannerAndDriftPin,
                 CraftStationKind.SteelRebarBench,
                 ArchitecturalSchool.ReinforcedConcreteAndSteel,
                 MaterialIdCatalog.Air, 1,
@@ -1280,9 +1368,324 @@ namespace Stratocraft.Inventory.Systems
                 loadBearingCureSeconds: 0.0f,
                 fullCureSeconds: 0.0f,
                 isCrystalVacuumImmune: true,
-                displayName: "Çelik Tork Anahtarı (ToolTorqueWrench)",
+                displayName: "Demirci Lokma Anahtarı & Kama Pimi (BlacksmithBoxSpannerAndDriftPin)",
                 ingredientsSummary: "1x Çelik + 1x Demir Donanım -> Çelik Hadde Tezgâhı",
-                processNotes: "Çelik kolon ve kiriş bulonlarını Snug-Tight ön montajdan Tam Tork rijit kilide geçirir.")
+                processNotes: "Çelik kolon ve kiriş bulonlarını Snug-Tight ön montajdan Tam Tork rijit kilide geçirir."),
+
+            // --- Faz R3 Beton Kimya Zinciri, El Değirmeni, Puzolan, Kırmataş, 4 Beton Karışımı & 3 Sıkıştırma Aleti ---
+            new(
+                PrimitiveCraftOutputId.PortlandCementBag,
+                CraftStationKind.HandQuernStone,
+                ArchitecturalSchool.ReinforcedConcreteAndSteel,
+                MaterialIdCatalog.Air, 2,
+                processingSeconds: 18.0f,
+                requiredTempCelsius: 0.0f,
+                loadBearingCureSeconds: 0.0f,
+                fullCureSeconds: 0.0f,
+                isCrystalVacuumImmune: true,
+                displayName: "Portland Çimento Torbası (Taş El Değirmeni Öğütme)",
+                ingredientsSummary: "2x Çimento Klinkeri (1450 °C) -> Taş El Değirmeni (HandQuernStone)",
+                processNotes: "Erken aşama manuel klinker öğütmesi; yüksek stamina tüketir, Yel Değirmeni seri öğütmenin öncülüdür."),
+
+            new(
+                PrimitiveCraftOutputId.CrushedGravelAggregate,
+                CraftStationKind.MasonsChiselTable,
+                ArchitecturalSchool.ReinforcedConcreteAndSteel,
+                MaterialIdCatalog.CrushedLimeAggregate, 4,
+                processingSeconds: 2.5f,
+                requiredTempCelsius: 0.0f,
+                loadBearingCureSeconds: 0.0f,
+                fullCureSeconds: 0.0f,
+                isCrystalVacuumImmune: true,
+                displayName: "Köşeli Kırmataş Beton Agregası (CrushedGravelAggregate ID=125)",
+                ingredientsSummary: "2x Ham Kaya / Kireçtaşı -> Taşçı Tezgâhı veya Mekanik Kırıcı",
+                processNotes: "4 beton karışımının ana iskelet agregası; dere çakılından yüksek kenetlenme mukavemeti sağlar."),
+
+            new(
+                PrimitiveCraftOutputId.PozzolanaVolcanicAsh,
+                CraftStationKind.HandQuernStone,
+                ArchitecturalSchool.MonumentalArchDome,
+                MaterialIdCatalog.Air, 4,
+                processingSeconds: 5.0f,
+                requiredTempCelsius: 0.0f,
+                loadBearingCureSeconds: 0.0f,
+                fullCureSeconds: 0.0f,
+                isCrystalVacuumImmune: true,
+                displayName: "Puzolanik Volkanik Kül & Tuğla Tozu (PozzolanaVolcanicAsh ID=124)",
+                ingredientsSummary: "2x Pişmiş Kırmızı Tuğla / Bazalt Cürufu -> Taş El Değirmeni / Yel Değirmeni",
+                processNotes: "Sönmemiş/sönmüş kireçle su altında C-S-H bağı kuran Roma/Horasan ve Hidrolik Rezonans puzolanı."),
+
+            new(
+                PrimitiveCraftOutputId.GrobetonLevelingBucket,
+                CraftStationKind.ConcreteMixingTrough,
+                ArchitecturalSchool.ReinforcedConcreteAndSteel,
+                MaterialIdCatalog.WetPortlandConcrete, 2,
+                processingSeconds: 4.0f,
+                requiredTempCelsius: 20.0f,
+                loadBearingCureSeconds: 180.0f,
+                fullCureSeconds: 420.0f,
+                isCrystalVacuumImmune: true,
+                displayName: "Grobeton Tesviye Kovası (1:3:5, w/c 0.65, ID=127)",
+                ingredientsSummary: "1x Kireç/Çimento + 3x Kum + 5x Kırmataş + Su -> Beton Teknesi",
+                processNotes: "Yalnızca kazılı temel hendeği tabanına tesviye yatağı olarak dökülür; pot-life 18 dk (1080 sn)."),
+
+            new(
+                PrimitiveCraftOutputId.RomanPozzolanaConcreteBucket,
+                CraftStationKind.ConcreteMixingTrough,
+                ArchitecturalSchool.MonumentalArchDome,
+                MaterialIdCatalog.WetPortlandConcrete, 2,
+                processingSeconds: 4.5f,
+                requiredTempCelsius: 35.0f,
+                loadBearingCureSeconds: MortarConstants.HorasanLoadBearingSeconds,
+                fullCureSeconds: MortarConstants.HorasanFullCureSeconds,
+                isCrystalVacuumImmune: true,
+                displayName: "Roma / Horasan Puzolanik Beton Kovası (Su Altı %100 Kür, ID=128)",
+                ingredientsSummary: "1x Sönmemiş Kireç + 2x Puzolana + 2x Kırmataş + Su -> Beton Teknesi",
+                processNotes: "Su altında yıkanmadan %100 priz alır (Opus Caementicium); pot-life 16 dk (960 sn)."),
+
+            new(
+                PrimitiveCraftOutputId.HydraulicResonanceConcreteBucket,
+                CraftStationKind.ConcreteMixingTrough,
+                ArchitecturalSchool.ReinforcedConcreteAndSteel,
+                MaterialIdCatalog.WetPortlandConcrete, 2,
+                processingSeconds: 5.5f,
+                requiredTempCelsius: 20.0f,
+                loadBearingCureSeconds: 240.0f,
+                fullCureSeconds: 480.0f,
+                isCrystalVacuumImmune: true,
+                displayName: "Hidrolik Don-Dirençli Rezonans Betonu Kovası (C40+, w/c 0.40, ID=129)",
+                ingredientsSummary: "1x Portland Çimento + 2x Puzolana + 3x Kırmataş + 1x Rezonans Kristali + Su",
+                processNotes: "<= -10 °C soğuk biyomlarda donmaz (%0 mukavemet kaybı), 3-4+ katlı kule betonu; pot-life 12 dk (720 sn)."),
+
+            new(
+                PrimitiveCraftOutputId.WoodenFormworkMallet,
+                CraftStationKind.SawhorseBench,
+                ArchitecturalSchool.ReinforcedConcreteAndSteel,
+                MaterialIdCatalog.Air, 1,
+                processingSeconds: 2.0f,
+                requiredTempCelsius: 0.0f,
+                loadBearingCureSeconds: 0.0f,
+                fullCureSeconds: 0.0f,
+                isCrystalVacuumImmune: true,
+                displayName: "Ahşap Kalıp Tokmağı (WoodenFormworkMallet ID=119)",
+                ingredientsSummary: "1x Ağır Ahşap Kiriş + 1x Sap + 1x Deri Sargı -> Bıçkı Sehpası",
+                processNotes: "Kalıp dış yüzeyine vurarak tiksotropik hava boşluğu giderir ve kür sonrası kalıbı %100 hasarsız söker."),
+
+            new(
+                PrimitiveCraftOutputId.ResonanceCompactionStaff,
+                CraftStationKind.AnvilForge,
+                ArchitecturalSchool.ReinforcedConcreteAndSteel,
+                MaterialIdCatalog.Air, 1,
+                processingSeconds: 6.0f,
+                requiredTempCelsius: 720.0f,
+                loadBearingCureSeconds: 0.0f,
+                fullCureSeconds: 0.0f,
+                isCrystalVacuumImmune: true,
+                displayName: "Arkan Rezonans Sıkıştırma Asası (ResonanceCompactionStaff ID=120)",
+                ingredientsSummary: "1x Rezonans Kristali + 1x Çelik + 1x Bakır Bilezik -> Örs (720 °C)",
+                processNotes: "Akustik rezonans darbesiyle taze betonda hava boşluğunu <= %1.5 seviyesine indirir.")
+        };
+
+        /// <summary>
+        /// Faz R3 (AK-12, AK-13, AK-18): CanonicalInventoryItemIds (InventoryItemKind) tabanli tam beton kimya ve alet zinciri.
+        /// </summary>
+        private static readonly ConcreteChemistryItemRecipe[] CachedConcreteChemistryChainRecipes =
+        {
+            // 1) LimestoneChunk (69) @ 900 °C -> QuicklimePowder (70)
+            new(
+                PrimitiveCraftOutputId.QuicklimePowder,
+                CanonicalInventoryItemIds.QuicklimePowder, 4,
+                CraftStationKind.LimeAndBrickKiln, CanonicalInventoryItemIds.PlaceableStoneKiln,
+                ConcreteMixKind.None,
+                CanonicalInventoryItemIds.LimestoneChunk, 6,
+                CanonicalInventoryItemIds.CharcoalChunk, 4,
+                CanonicalInventoryItemIds.Empty, 0,
+                CanonicalInventoryItemIds.Empty, 0,
+                requiredTempCelsius: 900.0f,
+                processingSeconds: 35.0f,
+                displayName: "Sönmemiş Kireç Tozu (900 °C Kalsinasyon)"),
+
+            // 2) QuicklimePowder (70) + Su (24) -> SlakedLimePaste (71)
+            new(
+                PrimitiveCraftOutputId.SlakedLimePaste,
+                CanonicalInventoryItemIds.SlakedLimePaste, 4,
+                CraftStationKind.MortarSlakingTrough, CanonicalInventoryItemIds.MortarSlakingTrough,
+                ConcreteMixKind.None,
+                CanonicalInventoryItemIds.QuicklimePowder, 4,
+                CanonicalInventoryItemIds.ToolFluidBucket, 1,
+                CanonicalInventoryItemIds.Empty, 0,
+                CanonicalInventoryItemIds.Empty, 0,
+                requiredTempCelsius: 85.0f,
+                processingSeconds: 6.0f,
+                displayName: "Sönmüş Kireç Macunu (Ekzotermik Buharlı Söndürme)"),
+
+            // 3) LimestoneChunk (69) + ClayLump (33) + SlagShard (48) @ 1450 °C -> CementClinkerNodule (126)
+            new(
+                PrimitiveCraftOutputId.CementClinkerNodule,
+                CanonicalInventoryItemIds.CementClinkerNodule, 4,
+                CraftStationKind.LimeAndBrickKiln, CanonicalInventoryItemIds.PlaceableStoneKiln,
+                ConcreteMixKind.None,
+                CanonicalInventoryItemIds.LimestoneChunk, 4,
+                CanonicalInventoryItemIds.ClayLump, 2,
+                CanonicalInventoryItemIds.SlagShard, 1,
+                CanonicalInventoryItemIds.CharcoalChunk, 4,
+                requiredTempCelsius: 1450.0f,
+                processingSeconds: 45.0f,
+                displayName: "Portland Çimento Klinkeri (1450 °C Sinterleme)"),
+
+            // 4a) CementClinkerNodule (126) -> HandQuernStone (135) -> PortlandCementBag (106)
+            new(
+                PrimitiveCraftOutputId.PortlandCementBag,
+                CanonicalInventoryItemIds.PortlandCementBag, 2,
+                CraftStationKind.HandQuernStone, CanonicalInventoryItemIds.HandQuernStone,
+                ConcreteMixKind.None,
+                CanonicalInventoryItemIds.CementClinkerNodule, 2,
+                CanonicalInventoryItemIds.Empty, 0,
+                CanonicalInventoryItemIds.Empty, 0,
+                CanonicalInventoryItemIds.Empty, 0,
+                requiredTempCelsius: 0.0f,
+                processingSeconds: 18.0f,
+                displayName: "Portland Çimento Torbası (Taş El Değirmeni)"),
+
+            // 4b) CementClinkerNodule (126) -> Windmill -> PortlandCementBag (106)
+            new(
+                PrimitiveCraftOutputId.PortlandCementBag,
+                CanonicalInventoryItemIds.PortlandCementBag, 4,
+                CraftStationKind.Windmill, CanonicalInventoryItemIds.WindmillSailPanel,
+                ConcreteMixKind.None,
+                CanonicalInventoryItemIds.CementClinkerNodule, 4,
+                CanonicalInventoryItemIds.Empty, 0,
+                CanonicalInventoryItemIds.Empty, 0,
+                CanonicalInventoryItemIds.Empty, 0,
+                requiredTempCelsius: 0.0f,
+                processingSeconds: 12.0f,
+                displayName: "Portland Çimento Torbası (Yel Değirmeni Seri Öğütme)"),
+
+            // 5) RoughStoneChunk (9) -> CrushedGravelAggregate (125)
+            new(
+                PrimitiveCraftOutputId.CrushedGravelAggregate,
+                CanonicalInventoryItemIds.CrushedGravelAggregate, 4,
+                CraftStationKind.MasonsChiselTable, CanonicalInventoryItemIds.ToolMasonChisel,
+                ConcreteMixKind.None,
+                CanonicalInventoryItemIds.RoughStoneChunk, 2,
+                CanonicalInventoryItemIds.Empty, 0,
+                CanonicalInventoryItemIds.Empty, 0,
+                CanonicalInventoryItemIds.Empty, 0,
+                requiredTempCelsius: 0.0f,
+                processingSeconds: 2.5f,
+                displayName: "Kırmataş Beton Agregası"),
+
+            // 6) FiredBrick (74) -> HandQuernStone (135) -> PozzolanaVolcanicAsh (124)
+            new(
+                PrimitiveCraftOutputId.PozzolanaVolcanicAsh,
+                CanonicalInventoryItemIds.PozzolanaVolcanicAsh, 4,
+                CraftStationKind.HandQuernStone, CanonicalInventoryItemIds.HandQuernStone,
+                ConcreteMixKind.None,
+                CanonicalInventoryItemIds.FiredBrick, 2,
+                CanonicalInventoryItemIds.Empty, 0,
+                CanonicalInventoryItemIds.Empty, 0,
+                CanonicalInventoryItemIds.Empty, 0,
+                requiredTempCelsius: 0.0f,
+                processingSeconds: 5.0f,
+                displayName: "Puzolanik Volkanik Kül & Tuğla Tozu"),
+
+            // 7) Mix 1: GrobetonLevelingBucket (127)
+            new(
+                PrimitiveCraftOutputId.GrobetonLevelingBucket,
+                CanonicalInventoryItemIds.GrobetonLevelingBucket, 1,
+                CraftStationKind.ConcreteMixingTrough, CanonicalInventoryItemIds.ConcreteMixingTrough,
+                ConcreteMixKind.Grobeton,
+                CanonicalInventoryItemIds.SlakedLimePaste, 1,
+                CanonicalInventoryItemIds.SandPile, 3,
+                CanonicalInventoryItemIds.CrushedGravelAggregate, 5,
+                CanonicalInventoryItemIds.ToolFluidBucket, 1,
+                requiredTempCelsius: 20.0f,
+                processingSeconds: 4.0f,
+                displayName: "Grobeton Tesviye Kovası (1:3:5, w/c 0.65)"),
+
+            // 8) Mix 2: RomanPozzolanaConcreteBucket (128)
+            new(
+                PrimitiveCraftOutputId.RomanPozzolanaConcreteBucket,
+                CanonicalInventoryItemIds.RomanPozzolanaConcreteBucket, 1,
+                CraftStationKind.ConcreteMixingTrough, CanonicalInventoryItemIds.ConcreteMixingTrough,
+                ConcreteMixKind.RomanPozzolana,
+                CanonicalInventoryItemIds.QuicklimePowder, 1,
+                CanonicalInventoryItemIds.PozzolanaVolcanicAsh, 2,
+                CanonicalInventoryItemIds.CrushedGravelAggregate, 2,
+                CanonicalInventoryItemIds.ToolFluidBucket, 1,
+                requiredTempCelsius: 35.0f,
+                processingSeconds: 4.5f,
+                displayName: "Roma / Horasan Puzolanik Beton Kovası (w/c 0.50, Su Altı Kür)"),
+
+            // 9) Mix 3: FreshConcreteBucket (107 — Structural C25/30)
+            new(
+                PrimitiveCraftOutputId.FreshConcreteBucket,
+                CanonicalInventoryItemIds.FreshConcreteBucket, 1,
+                CraftStationKind.ConcreteMixingTrough, CanonicalInventoryItemIds.ConcreteMixingTrough,
+                ConcreteMixKind.StructuralC25,
+                CanonicalInventoryItemIds.PortlandCementBag, 1,
+                CanonicalInventoryItemIds.SandPile, 2,
+                CanonicalInventoryItemIds.CrushedGravelAggregate, 3,
+                CanonicalInventoryItemIds.ToolFluidBucket, 1,
+                requiredTempCelsius: 20.0f,
+                processingSeconds: 5.0f,
+                displayName: "Yapısal Portland Betonu Kovası (C25/30, 1:2:3, w/c 0.48)"),
+
+            // 10) Mix 4: HydraulicResonanceConcreteBucket (129 — C40+ Freeze Immune)
+            new(
+                PrimitiveCraftOutputId.HydraulicResonanceConcreteBucket,
+                CanonicalInventoryItemIds.HydraulicResonanceConcreteBucket, 1,
+                CraftStationKind.ConcreteMixingTrough, CanonicalInventoryItemIds.ConcreteMixingTrough,
+                ConcreteMixKind.HydraulicResonanceC40,
+                CanonicalInventoryItemIds.PortlandCementBag, 1,
+                CanonicalInventoryItemIds.PozzolanaVolcanicAsh, 2,
+                CanonicalInventoryItemIds.CrushedGravelAggregate, 3,
+                CanonicalInventoryItemIds.ResonanceCrystal, 1,
+                requiredTempCelsius: 20.0f,
+                processingSeconds: 5.5f,
+                displayName: "Hidrolik Don-Dirençli Rezonans Betonu Kovası (C40+, w/c 0.40)"),
+
+            // 11) Compaction Tool 1: IronTampingRod (114)
+            new(
+                PrimitiveCraftOutputId.IronTampingRod,
+                CanonicalInventoryItemIds.IronTampingRod, 1,
+                CraftStationKind.SteelRebarBench, CanonicalInventoryItemIds.WroughtIronBar,
+                ConcreteMixKind.None,
+                CanonicalInventoryItemIds.MetalIngot, 1,
+                CanonicalInventoryItemIds.WroughtIronBar, 1,
+                CanonicalInventoryItemIds.PlantFiber, 2,
+                CanonicalInventoryItemIds.Empty, 0,
+                requiredTempCelsius: 0.0f,
+                processingSeconds: 2.5f,
+                displayName: "Demir Beton Şişleme Çubuğu (IronTampingRod)"),
+
+            // 12) Compaction Tool 2: WoodenFormworkMallet (119)
+            new(
+                PrimitiveCraftOutputId.WoodenFormworkMallet,
+                CanonicalInventoryItemIds.WoodenFormworkMallet, 1,
+                CraftStationKind.SawhorseBench, CanonicalInventoryItemIds.ToolHandSaw,
+                ConcreteMixKind.None,
+                CanonicalInventoryItemIds.TimberBeam, 1,
+                CanonicalInventoryItemIds.Stick, 1,
+                CanonicalInventoryItemIds.RawHide, 1,
+                CanonicalInventoryItemIds.Empty, 0,
+                requiredTempCelsius: 0.0f,
+                processingSeconds: 2.0f,
+                displayName: "Ahşap Kalıp Tokmağı (WoodenFormworkMallet)"),
+
+            // 13) Compaction Tool 3: ResonanceCompactionStaff (120)
+            new(
+                PrimitiveCraftOutputId.ResonanceCompactionStaff,
+                CanonicalInventoryItemIds.ResonanceCompactionStaff, 1,
+                CraftStationKind.AnvilForge, CanonicalInventoryItemIds.ToolStoneHammer,
+                ConcreteMixKind.None,
+                CanonicalInventoryItemIds.ResonanceCrystal, 1,
+                CanonicalInventoryItemIds.MetalIngot, 1,
+                CanonicalInventoryItemIds.WroughtIronBar, 1,
+                CanonicalInventoryItemIds.Empty, 0,
+                requiredTempCelsius: 720.0f,
+                processingSeconds: 6.0f,
+                displayName: "Arkan Rezonans Sıkıştırma Asası (ResonanceCompactionStaff)")
         };
 
         public static ReadOnlySpan<ClothMatCraftMatch> WeatherInstrumentAndRodRecipes => CachedWeatherAndRodRecipes;
@@ -1297,6 +1700,9 @@ namespace Stratocraft.Inventory.Systems
 
         /// <summary>DOK5 Kireç zinciri (240s/600s) ve fırın/tezgâh tabanlı işleme tarifleri.</summary>
         public static ReadOnlySpan<BuildingProcessRecipe> BuildingProcessRecipes => CachedBuildingProcessRecipes;
+
+        /// <summary>Faz R3 CanonicalInventoryItemIds tabanli kirec, klinker, agrega, puzolan, 4 beton kovasi ve 3 sikistirma aleti tarifleri.</summary>
+        public static ReadOnlySpan<ConcreteChemistryItemRecipe> ConcreteChemistryChainRecipes => CachedConcreteChemistryChainRecipes;
 
         /// <summary>
         /// ModRegistry uzerindeki istasyon tariflerini (cloth_mat, sawhorse, mortar_trough, bloomery, campfire)
@@ -1329,13 +1735,15 @@ namespace Stratocraft.Inventory.Systems
             outputId == PrimitiveCraftOutputId.ToolShovel ||
             outputId == PrimitiveCraftOutputId.ToolEarthTamper ||
             outputId == PrimitiveCraftOutputId.ToolPlumbAndLevel ||
-            outputId == PrimitiveCraftOutputId.ToolConcreteVibrator ||
-            outputId == PrimitiveCraftOutputId.ToolTorqueWrench;
+            outputId == PrimitiveCraftOutputId.IronTampingRod ||
+            outputId == PrimitiveCraftOutputId.BlacksmithBoxSpannerAndDriftPin ||
+            outputId == PrimitiveCraftOutputId.WoodenFormworkMallet ||
+            outputId == PrimitiveCraftOutputId.ResonanceCompactionStaff;
 
         public static bool IsArchitecturalMaterialOrInteriorOutput(PrimitiveCraftOutputId outputId) =>
             (outputId >= PrimitiveCraftOutputId.QuicklimePowder && outputId <= PrimitiveCraftOutputId.WoodPlankBlock) ||
             (outputId >= PrimitiveCraftOutputId.WoodenStake && outputId <= PrimitiveCraftOutputId.SteelXBraceAndDeck) ||
-            (outputId >= PrimitiveCraftOutputId.EnglishBondBrickMasonry && outputId <= PrimitiveCraftOutputId.HorasanMortarMix);
+            (outputId >= PrimitiveCraftOutputId.EnglishBondBrickMasonry && outputId <= PrimitiveCraftOutputId.HydraulicResonanceConcreteBucket);
 
         /// <summary>
         /// Karar A3: [C] Madde Kristali ASLA tuğla, harçlı duvar, kertikli kütük veya herhangi bir işlenmiş mimari blok üretemez!
@@ -1416,6 +1824,159 @@ namespace Stratocraft.Inventory.Systems
             return false;
         }
 
+        public static bool TryGetBuildingProcessRecipeForStation(
+            PrimitiveCraftOutputId outputId,
+            CraftStationKind station,
+            out BuildingProcessRecipe recipe)
+        {
+            for (int i = 0; i < CachedBuildingProcessRecipes.Length; i++)
+            {
+                if (CachedBuildingProcessRecipes[i].OutputId == outputId &&
+                    CachedBuildingProcessRecipes[i].Station == station)
+                {
+                    recipe = CachedBuildingProcessRecipes[i];
+                    return true;
+                }
+            }
+            recipe = default;
+            return false;
+        }
+
+        public static bool TryGetConcreteMixRecipe(ConcreteMixKind mixKind, out ConcreteChemistryItemRecipe recipe)
+        {
+            if (mixKind != ConcreteMixKind.None)
+            {
+                for (int i = 0; i < CachedConcreteChemistryChainRecipes.Length; i++)
+                {
+                    if (CachedConcreteChemistryChainRecipes[i].ConcreteMix == mixKind)
+                    {
+                        recipe = CachedConcreteChemistryChainRecipes[i];
+                        return true;
+                    }
+                }
+            }
+            recipe = default;
+            return false;
+        }
+
+        public static bool TryGetConcreteChemistryItemRecipe(
+            PrimitiveCraftOutputId outputId,
+            out ConcreteChemistryItemRecipe recipe)
+        {
+            for (int i = 0; i < CachedConcreteChemistryChainRecipes.Length; i++)
+            {
+                if (CachedConcreteChemistryChainRecipes[i].OutputId == outputId)
+                {
+                    recipe = CachedConcreteChemistryChainRecipes[i];
+                    return true;
+                }
+            }
+            recipe = default;
+            return false;
+        }
+
+        public static bool TryGetConcreteChemistryItemRecipeForStation(
+            PrimitiveCraftOutputId outputId,
+            CraftStationKind station,
+            out ConcreteChemistryItemRecipe recipe)
+        {
+            for (int i = 0; i < CachedConcreteChemistryChainRecipes.Length; i++)
+            {
+                if (CachedConcreteChemistryChainRecipes[i].OutputId == outputId &&
+                    CachedConcreteChemistryChainRecipes[i].Station == station)
+                {
+                    recipe = CachedConcreteChemistryChainRecipes[i];
+                    return true;
+                }
+            }
+            recipe = default;
+            return false;
+        }
+
+        public static bool TryGetConcreteMixKindForBucketItemId(int canonicalItemKindId, out ConcreteMixKind mixKind)
+        {
+            switch (canonicalItemKindId)
+            {
+                case CanonicalInventoryItemIds.GrobetonLevelingBucket:
+                    mixKind = ConcreteMixKind.Grobeton;
+                    return true;
+                case CanonicalInventoryItemIds.RomanPozzolanaConcreteBucket:
+                    mixKind = ConcreteMixKind.RomanPozzolana;
+                    return true;
+                case CanonicalInventoryItemIds.FreshConcreteBucket:
+                    mixKind = ConcreteMixKind.StructuralC25;
+                    return true;
+                case CanonicalInventoryItemIds.HydraulicResonanceConcreteBucket:
+                    mixKind = ConcreteMixKind.HydraulicResonanceC40;
+                    return true;
+                default:
+                    mixKind = ConcreteMixKind.None;
+                    return false;
+            }
+        }
+
+        public static int GetCanonicalBucketItemIdForMix(ConcreteMixKind mixKind) => mixKind switch
+        {
+            ConcreteMixKind.Grobeton => CanonicalInventoryItemIds.GrobetonLevelingBucket,
+            ConcreteMixKind.RomanPozzolana => CanonicalInventoryItemIds.RomanPozzolanaConcreteBucket,
+            ConcreteMixKind.StructuralC25 => CanonicalInventoryItemIds.FreshConcreteBucket,
+            ConcreteMixKind.HydraulicResonanceC40 => CanonicalInventoryItemIds.HydraulicResonanceConcreteBucket,
+            _ => CanonicalInventoryItemIds.Empty
+        };
+
+        public static bool TryGetCompactionToolKindForItemId(int canonicalItemKindId, out CompactionToolKind toolKind)
+        {
+            switch (canonicalItemKindId)
+            {
+                case CanonicalInventoryItemIds.IronTampingRod:
+                    toolKind = CompactionToolKind.IronTampingRod;
+                    return true;
+                case CanonicalInventoryItemIds.WoodenFormworkMallet:
+                    toolKind = CompactionToolKind.WoodenFormworkMallet;
+                    return true;
+                case CanonicalInventoryItemIds.ResonanceCompactionStaff:
+                    toolKind = CompactionToolKind.ResonanceCompactionStaff;
+                    return true;
+                default:
+                    toolKind = CompactionToolKind.None;
+                    return false;
+            }
+        }
+
+        public static int GetCanonicalItemIdForCompactionTool(CompactionToolKind toolKind) => toolKind switch
+        {
+            CompactionToolKind.IronTampingRod => CanonicalInventoryItemIds.IronTampingRod,
+            CompactionToolKind.WoodenFormworkMallet => CanonicalInventoryItemIds.WoodenFormworkMallet,
+            CompactionToolKind.ResonanceCompactionStaff => CanonicalInventoryItemIds.ResonanceCompactionStaff,
+            _ => CanonicalInventoryItemIds.Empty
+        };
+
+        public static bool TryResolveCanonicalOutputItemId(PrimitiveCraftOutputId outputId, out int canonicalItemKindId)
+        {
+            canonicalItemKindId = outputId switch
+            {
+                PrimitiveCraftOutputId.QuicklimePowder => CanonicalInventoryItemIds.QuicklimePowder,
+                PrimitiveCraftOutputId.SlakedLimePaste => CanonicalInventoryItemIds.SlakedLimePaste,
+                PrimitiveCraftOutputId.LimeMortarMix => CanonicalInventoryItemIds.MortarBucket,
+                PrimitiveCraftOutputId.HorasanMortarMix => CanonicalInventoryItemIds.MortarBucket,
+                PrimitiveCraftOutputId.CementClinkerNodule => CanonicalInventoryItemIds.CementClinkerNodule,
+                PrimitiveCraftOutputId.PortlandCementBag => CanonicalInventoryItemIds.PortlandCementBag,
+                PrimitiveCraftOutputId.CrushedGravelAggregate => CanonicalInventoryItemIds.CrushedGravelAggregate,
+                PrimitiveCraftOutputId.CrushedLimeAggregate => CanonicalInventoryItemIds.CrushedGravelAggregate,
+                PrimitiveCraftOutputId.PozzolanaVolcanicAsh => CanonicalInventoryItemIds.PozzolanaVolcanicAsh,
+                PrimitiveCraftOutputId.GrobetonLevelingBucket => CanonicalInventoryItemIds.GrobetonLevelingBucket,
+                PrimitiveCraftOutputId.RomanPozzolanaConcreteBucket => CanonicalInventoryItemIds.RomanPozzolanaConcreteBucket,
+                PrimitiveCraftOutputId.FreshConcreteBucket => CanonicalInventoryItemIds.FreshConcreteBucket,
+                PrimitiveCraftOutputId.HydraulicResonanceConcreteBucket => CanonicalInventoryItemIds.HydraulicResonanceConcreteBucket,
+                PrimitiveCraftOutputId.IronTampingRod => CanonicalInventoryItemIds.IronTampingRod,
+                PrimitiveCraftOutputId.WoodenFormworkMallet => CanonicalInventoryItemIds.WoodenFormworkMallet,
+                PrimitiveCraftOutputId.ResonanceCompactionStaff => CanonicalInventoryItemIds.ResonanceCompactionStaff,
+                PrimitiveCraftOutputId.BlacksmithBoxSpannerAndDriftPin => CanonicalInventoryItemIds.BlacksmithBoxSpannerAndDriftPin,
+                _ => CanonicalInventoryItemIds.Empty
+            };
+            return canonicalItemKindId != CanonicalInventoryItemIds.Empty;
+        }
+
         public static bool TryResolveBuildingMaterialId(PrimitiveCraftOutputId outputId, out byte materialId)
         {
             switch (outputId)
@@ -1491,7 +2052,7 @@ namespace Stratocraft.Inventory.Systems
                 case PrimitiveCraftOutputId.DriedRammedEarthBlock:
                     materialId = MaterialIdCatalog.DriedRammedEarth;
                     return true;
-                case PrimitiveCraftOutputId.PlywoodSheathingPanel:
+                case PrimitiveCraftOutputId.TimberFormworkBoard:
                     materialId = MaterialIdCatalog.PlywoodOsbPanel;
                     return true;
                 case PrimitiveCraftOutputId.TreatedTimberBeamBlock:
@@ -1530,7 +2091,7 @@ namespace Stratocraft.Inventory.Systems
                 case PrimitiveCraftOutputId.TemporaryWoodBrace:
                 case PrimitiveCraftOutputId.WoodenArchCentering:
                 case PrimitiveCraftOutputId.SlidingEarthFormwork:
-                case PrimitiveCraftOutputId.TelescopicShoringProp:
+                case PrimitiveCraftOutputId.TimberWedgeShoringProp:
                     materialId = MaterialIdCatalog.FormworkTimberBoard;
                     return true;
                 case PrimitiveCraftOutputId.HorasanMortarMix:

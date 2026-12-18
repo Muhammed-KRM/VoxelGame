@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Stratocraft.Character
 {
@@ -49,6 +50,7 @@ namespace Stratocraft.Character
     public sealed class CourseAssistPreviewSession
     {
         public const int MaxGhostSlots = 64;
+        public const int BricksPerMortarBucket = 4;
         public const float DefaultBrickLengthM = 0.38f;
         public const float DefaultBrickHeightM = 0.16f;
         public const float DefaultBrickDepthM = 0.20f;
@@ -56,6 +58,15 @@ namespace Stratocraft.Character
         public const float DefaultAshlarHeightM = 0.30f;
         public const float DefaultAshlarDepthM = 0.36f;
         public const float DefaultMortarJointGapM = 0.012f;
+        public const float DefaultFormworkPanelLengthM = 0.80f;
+        public const float DefaultFormworkPanelHeightM = 1.20f;
+        public const float DefaultFormworkPanelThicknessM = 0.05f;
+        public const float DefaultConcretePourSegmentLengthM = 0.60f;
+        public const float DefaultConcretePourSegmentHeightM = 0.25f;
+        public const float DefaultConcretePourSegmentDepthM = 0.60f;
+        public const float DefaultPlasterSwatchLengthM = 0.50f;
+        public const float DefaultPlasterSwatchHeightM = 0.50f;
+        public const float DefaultPlasterSwatchThicknessM = 0.025f;
 
         private readonly CourseAssistGhostSlot[] _slots = new CourseAssistGhostSlot[MaxGhostSlots];
         private int _slotCount;
@@ -133,30 +144,29 @@ namespace Stratocraft.Character
             Kind = isAshlar ? CourseAssistKind.MasonryAshlarCourse : CourseAssistKind.MasonryBrickCourse;
             int count = Math.Clamp(blockCount, 1, MaxGhostSlots);
 
-            Vector3 up = NormalizeOrDefault(surfaceNormalWorld, Vector3.UnitY);
-            Vector3 dir = NormalizeOrDefault(courseDirWorld - up * Vector3.Dot(courseDirWorld, up), Vector3.UnitX);
-            Vector3 depthAxis = NormalizeOrDefault(Vector3.Cross(up, dir), Vector3.UnitZ);
-
-            float lenM = isAshlar ? DefaultAshlarLengthM : DefaultBrickLengthM;
-            float heightM = isAshlar ? DefaultAshlarHeightM : DefaultBrickHeightM;
-            float depthM = isAshlar ? DefaultAshlarDepthM : DefaultBrickDepthM;
-            float pitch = lenM + DefaultMortarJointGapM;
-            float staggerOffset = staggerHalfBlock ? (pitch * 0.5f) : 0f;
-
-            Quaternion rot = CreateBasisRotation(dir, up, depthAxis);
-            Vector3 slotSize = new Vector3(lenM, heightM, depthM);
+            ComputeMasonryCourseBasis(
+                courseDirWorld,
+                surfaceNormalWorld,
+                isAshlar,
+                staggerHalfBlock,
+                out Vector3 dir,
+                out Vector3 up,
+                out _,
+                out Quaternion rot,
+                out Vector3 slotSize,
+                out float pitch,
+                out float staggerOffset);
 
             for (int i = 0; i < count; i++)
             {
-                float along = staggerOffset + (i + 0.5f) * pitch;
-                Vector3 center = startWorld + dir * along + up * (heightM * 0.5f);
-                int mortarNeed = (i % 4 == 0) ? 1 : 0;
+                Vector3 center = EvaluateCourseSlotCenter(startWorld, dir, up, slotSize.Y, pitch, staggerOffset, i);
+                int mortarNeed = (i % BricksPerMortarBucket == 0) ? 1 : 0;
                 _slots[i] = new CourseAssistGhostSlot(center, rot, slotSize, -1, 1, mortarNeed);
             }
 
             _slotCount = count;
             RequiredPrimaryCount = count;
-            RequiredSecondaryCount = Math.Max(1, (count + 3) / 4);
+            RequiredSecondaryCount = Math.Max(1, (count + BricksPerMortarBucket - 1) / BricksPerMortarBucket);
             return _slotCount;
         }
 
@@ -271,13 +281,74 @@ namespace Stratocraft.Character
             _cachedSummaryText = string.Empty;
         }
 
-        private static Vector3 NormalizeOrDefault(Vector3 v, Vector3 fallback)
+        /// <summary>
+        /// Tugla veya kesme tas blok boyutlarini ve harc derzli adim (pitch) mesafesini 0-GC dondurur.
+        /// <see cref="ToolSiteLinkDragSession"/> ile ortaklasilan tekil geometri kaynagidir.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void GetMasonryBlockDimensions(bool isAshlar, out Vector3 sizeMeters, out float pitchMeters)
+        {
+            float lenM = isAshlar ? DefaultAshlarLengthM : DefaultBrickLengthM;
+            float heightM = isAshlar ? DefaultAshlarHeightM : DefaultBrickHeightM;
+            float depthM = isAshlar ? DefaultAshlarDepthM : DefaultBrickDepthM;
+            sizeMeters = new Vector3(lenM, heightM, depthM);
+            pitchMeters = lenM + DefaultMortarJointGapM;
+        }
+
+        /// <summary>
+        /// Running-bond kagir duvar sirasi eksen tabanini, donusunu ve yarim blok sasirtma (stagger) ofsetini 0-GC hesaplar.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void ComputeMasonryCourseBasis(
+            Vector3 courseDirWorld,
+            Vector3 surfaceNormalWorld,
+            bool isAshlar,
+            bool staggerHalfBlock,
+            out Vector3 dir,
+            out Vector3 up,
+            out Vector3 depthAxis,
+            out Quaternion rotation,
+            out Vector3 slotSizeMeters,
+            out float pitchMeters,
+            out float staggerOffsetMeters)
+        {
+            up = NormalizeDirectionOrDefault(surfaceNormalWorld, Vector3.UnitY);
+            dir = NormalizeDirectionOrDefault(courseDirWorld - up * Vector3.Dot(courseDirWorld, up), Vector3.UnitX);
+            depthAxis = NormalizeDirectionOrDefault(Vector3.Cross(up, dir), Vector3.UnitZ);
+
+            GetMasonryBlockDimensions(isAshlar, out slotSizeMeters, out pitchMeters);
+            staggerOffsetMeters = staggerHalfBlock ? (pitchMeters * 0.5f) : 0f;
+            rotation = CreateCourseBasisRotation(dir, up, depthAxis);
+        }
+
+        /// <summary>
+        /// Running-bond veya ardisik sira icindeki tekil yuvanin dunya merkezini 0-GC hesaplar.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Vector3 EvaluateCourseSlotCenter(
+            Vector3 startWorld,
+            Vector3 dir,
+            Vector3 up,
+            float slotHeightM,
+            float pitchMeters,
+            float staggerOffsetMeters,
+            int slotIndex,
+            int rowIndex = 0)
+        {
+            float along = staggerOffsetMeters + (slotIndex + 0.5f) * pitchMeters;
+            float verticalOffset = (rowIndex + 0.5f) * slotHeightM;
+            return startWorld + dir * along + up * verticalOffset;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Vector3 NormalizeDirectionOrDefault(Vector3 v, Vector3 fallback)
         {
             float lenSq = v.LengthSquared();
             return lenSq > 1e-8f ? v / MathF.Sqrt(lenSq) : fallback;
         }
 
-        private static Quaternion CreateBasisRotation(Vector3 right, Vector3 up, Vector3 forward)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Quaternion CreateCourseBasisRotation(Vector3 right, Vector3 up, Vector3 forward)
         {
             Matrix4x4 m = new Matrix4x4(
                 right.X, right.Y, right.Z, 0f,

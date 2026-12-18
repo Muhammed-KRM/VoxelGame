@@ -45,31 +45,38 @@ namespace Stratocraft.Inventory.Rendering
         public const PhysicalItemArchetype FurLinedWinterBoots = PhysicalItemArchetype.FurLinedWinterBoots;
 
         // Faz 3.3 (Tas & Tugla, Aletler, Harc Kovasi, Kemer Kalibi & Demir Gergi) — 0 yeni doku, +0.0 MB VRAM
-        public const PhysicalItemArchetype AshlarBlockItem = (PhysicalItemArchetype)66;
-        public const PhysicalItemArchetype FiredBrickItem = (PhysicalItemArchetype)67;
-        public const PhysicalItemArchetype RoofTileItem = (PhysicalItemArchetype)68;
-        public const PhysicalItemArchetype ToolMasonChiselItem = (PhysicalItemArchetype)69;
-        public const PhysicalItemArchetype ToolChalkLineItem = (PhysicalItemArchetype)70;
-        public const PhysicalItemArchetype ToolPlumbAndLevelItem = (PhysicalItemArchetype)71;
-        public const PhysicalItemArchetype MortarBucketItem = (PhysicalItemArchetype)72;
-        public const PhysicalItemArchetype RammedEarthMixBucketItem = (PhysicalItemArchetype)73;
-        public const PhysicalItemArchetype WoodenArchCenteringItem = (PhysicalItemArchetype)74;
-        public const PhysicalItemArchetype FloorJoistIronStrapItem = (PhysicalItemArchetype)75;
+        public const PhysicalItemArchetype AshlarBlockItem = PhysicalItemArchetype.AshlarBlockItem;
+        public const PhysicalItemArchetype FiredBrickItem = PhysicalItemArchetype.FiredBrickItem;
+        public const PhysicalItemArchetype RoofTileItem = PhysicalItemArchetype.RoofTileItem;
+        public const PhysicalItemArchetype ToolMasonChiselItem = PhysicalItemArchetype.ToolMasonChiselItem;
+        public const PhysicalItemArchetype ToolChalkLineItem = PhysicalItemArchetype.ToolChalkLineItem;
+        public const PhysicalItemArchetype ToolPlumbAndLevelItem = PhysicalItemArchetype.ToolPlumbAndLevelItem;
+        public const PhysicalItemArchetype MortarBucketItem = PhysicalItemArchetype.MortarBucketItem;
+        public const PhysicalItemArchetype RammedEarthMixBucketItem = PhysicalItemArchetype.RammedEarthMixBucketItem;
+        public const PhysicalItemArchetype WoodenArchCenteringItem = PhysicalItemArchetype.WoodenArchCenteringItem;
+        public const PhysicalItemArchetype FloorJoistIronStrapItem = PhysicalItemArchetype.FloorJoistIronStrapItem;
 
-        // Faz 3.4 (Betonarme, Cimento, Kalip & Celik Karkas) — 0 yeni doku, +0.0 MB VRAM
-        public const PhysicalItemArchetype PortlandCementBagItem = (PhysicalItemArchetype)76;
-        public const PhysicalItemArchetype FreshConcreteBucketItem = (PhysicalItemArchetype)77;
-        public const PhysicalItemArchetype SteelRebarBundleItem = (PhysicalItemArchetype)78;
-        public const PhysicalItemArchetype TelescopicShoringPropItem = (PhysicalItemArchetype)79;
-        public const PhysicalItemArchetype SteelAnchorBoltSetItem = (PhysicalItemArchetype)80;
-        public const PhysicalItemArchetype SteelHBeamColumnItem = (PhysicalItemArchetype)81;
-        public const PhysicalItemArchetype SteelGuyWireBraceItem = (PhysicalItemArchetype)82;
-        public const PhysicalItemArchetype SteelXBraceAndDeckItem = (PhysicalItemArchetype)83;
-        public const PhysicalItemArchetype ToolConcreteVibratorItem = (PhysicalItemArchetype)84;
-        public const PhysicalItemArchetype ToolTorqueWrenchItem = (PhysicalItemArchetype)85;
-        public const PhysicalItemArchetype PlywoodSheathingPanelItem = (PhysicalItemArchetype)86;
-        public const PhysicalItemArchetype SlidingEarthFormworkItem = (PhysicalItemArchetype)87;
-        public const PhysicalItemArchetype CementClinkerItem = (PhysicalItemArchetype)88;
+        // Faz 3.4 & R1 (Betonarme, Cimento, Kalip, Celik Karkas & Yeni Santiye Arketipleri 76..95) — 0 yeni doku, +0.0 MB VRAM
+        public const PhysicalItemArchetype PortlandCementBagItem = PhysicalItemArchetype.PortlandCementBagItem;
+        public const PhysicalItemArchetype FreshConcreteBucketItem = PhysicalItemArchetype.FreshConcreteBucketItem;
+        public const PhysicalItemArchetype SteelRebarBundleItem = PhysicalItemArchetype.SteelRebarBundleItem;
+        public const PhysicalItemArchetype TimberWedgeShoringPropItem = PhysicalItemArchetype.TimberWedgeShoringPropItem;
+        public const PhysicalItemArchetype SteelAnchorBoltSetItem = PhysicalItemArchetype.SteelAnchorBoltSetItem;
+        public const PhysicalItemArchetype SteelHBeamColumnItem = PhysicalItemArchetype.SteelHBeamColumnItem;
+        public const PhysicalItemArchetype SteelGuyWireBraceItem = PhysicalItemArchetype.SteelGuyWireBraceItem;
+        public const PhysicalItemArchetype SteelXBraceAndDeckItem = PhysicalItemArchetype.SteelXBraceAndDeckItem;
+        public const PhysicalItemArchetype IronTampingRodItem = PhysicalItemArchetype.IronTampingRodItem;
+        public const PhysicalItemArchetype BlacksmithBoxSpannerAndDriftPinItem = PhysicalItemArchetype.BlacksmithBoxSpannerAndDriftPinItem;
+        public const PhysicalItemArchetype TimberFormworkBoardItem = PhysicalItemArchetype.TimberFormworkBoardItem;
+        public const PhysicalItemArchetype SlidingEarthFormworkItem = PhysicalItemArchetype.SlidingEarthFormworkItem;
+        public const PhysicalItemArchetype CementClinkerItem = PhysicalItemArchetype.CementClinkerItem;
+        public const PhysicalItemArchetype StructuralLogBeamItem = PhysicalItemArchetype.StructuralLogBeamItem;
+        public const PhysicalItemArchetype HeavySiteRigKitItem = PhysicalItemArchetype.HeavySiteRigKitItem;
+        public const PhysicalItemArchetype WoodenFormworkMalletItem = PhysicalItemArchetype.WoodenFormworkMalletItem;
+        public const PhysicalItemArchetype ResonanceCompactionStaffItem = PhysicalItemArchetype.ResonanceCompactionStaffItem;
+        public const PhysicalItemArchetype QuarryFeatherAndWedgesItem = PhysicalItemArchetype.QuarryFeatherAndWedgesItem;
+        public const PhysicalItemArchetype BrickHodCarrierItem = PhysicalItemArchetype.BrickHodCarrierItem;
+        public const PhysicalItemArchetype HaulerCarryHook = PhysicalItemArchetype.HaulerCarryHook;
 
         private static readonly List<FacetedVoxelTriangle> SharedBuildTris = new(256);
 
@@ -407,20 +414,27 @@ namespace Stratocraft.Inventory.Rendering
                 PortlandCementBagItem or
                 FreshConcreteBucketItem or
                 SteelRebarBundleItem or
-                TelescopicShoringPropItem or
+                TimberWedgeShoringPropItem or
                 SteelAnchorBoltSetItem or
                 SteelHBeamColumnItem or
                 SteelGuyWireBraceItem or
                 SteelXBraceAndDeckItem or
-                PlywoodSheathingPanelItem or
+                TimberFormworkBoardItem or
                 SlidingEarthFormworkItem or
-                CementClinkerItem => naturalScale * 1.48f,
+                CementClinkerItem or
+                StructuralLogBeamItem or
+                HeavySiteRigKitItem or
+                BrickHodCarrierItem => naturalScale * 1.48f,
 
                 ToolMasonChiselItem or
                 ToolChalkLineItem or
                 ToolPlumbAndLevelItem or
-                ToolConcreteVibratorItem or
-                ToolTorqueWrenchItem => naturalScale * 1.38f,
+                IronTampingRodItem or
+                BlacksmithBoxSpannerAndDriftPinItem or
+                WoodenFormworkMalletItem or
+                ResonanceCompactionStaffItem or
+                QuarryFeatherAndWedgesItem or
+                HaulerCarryHook => naturalScale * 1.38f,
 
                 _ => naturalScale * 1.65f
             };
@@ -521,16 +535,23 @@ namespace Stratocraft.Inventory.Rendering
                 PortlandCementBagItem => subMaterialId == 1 ? MaterialIdCatalog.Basalt : MaterialIdCatalog.TacticalCloth,
                 FreshConcreteBucketItem => MaterialIdCatalog.WetPortlandConcrete,
                 SteelRebarBundleItem => MaterialIdCatalog.SteelRebarMesh,
-                TelescopicShoringPropItem => MaterialIdCatalog.Steel,
+                TimberWedgeShoringPropItem => MaterialIdCatalog.OakWood,
                 SteelAnchorBoltSetItem => MaterialIdCatalog.Steel,
                 SteelHBeamColumnItem => MaterialIdCatalog.StructuralSteelHBeam,
                 SteelGuyWireBraceItem => MaterialIdCatalog.Steel,
                 SteelXBraceAndDeckItem => MaterialIdCatalog.CorrugatedSteelDeck,
-                ToolConcreteVibratorItem => MaterialIdCatalog.Steel,
-                ToolTorqueWrenchItem => MaterialIdCatalog.Steel,
-                PlywoodSheathingPanelItem => MaterialIdCatalog.PlywoodOsbPanel,
+                IronTampingRodItem => MaterialIdCatalog.Steel,
+                BlacksmithBoxSpannerAndDriftPinItem => MaterialIdCatalog.Steel,
+                TimberFormworkBoardItem => MaterialIdCatalog.FormworkTimberBoard,
                 SlidingEarthFormworkItem => MaterialIdCatalog.FormworkTimberBoard,
                 CementClinkerItem => MaterialIdCatalog.Basalt,
+                StructuralLogBeamItem => subMaterialId != 0 ? subMaterialId : MaterialIdCatalog.OakWood,
+                HeavySiteRigKitItem => MaterialIdCatalog.TreatedTimberBeam,
+                WoodenFormworkMalletItem => MaterialIdCatalog.OakWood,
+                ResonanceCompactionStaffItem => MaterialIdCatalog.QuartzGem,
+                QuarryFeatherAndWedgesItem => MaterialIdCatalog.Steel,
+                BrickHodCarrierItem => MaterialIdCatalog.WoodPlank,
+                HaulerCarryHook => MaterialIdCatalog.Steel,
                 _ => subMaterialId != 0 ? subMaterialId : MaterialIdCatalog.Stone
             };
         }
@@ -582,7 +603,7 @@ namespace Stratocraft.Inventory.Rendering
             if (((byte)archetype >= (byte)PhysicalItemArchetype.ToolHandSaw &&
                  (byte)archetype <= (byte)PhysicalItemArchetype.BentIronNailPin) ||
                 ((byte)archetype >= (byte)AshlarBlockItem &&
-                 (byte)archetype <= (byte)CementClinkerItem))
+                 (byte)archetype <= (byte)HaulerCarryHook))
             {
                 return new SysVec3(1.0f, 1.0f, 1.0f);
             }
@@ -946,7 +967,7 @@ namespace Stratocraft.Inventory.Rendering
                     EmitSteelRebarBundleModel(primaryMatId, temp, outTris);
                     break;
 
-                case TelescopicShoringPropItem:
+                case TimberWedgeShoringPropItem:
                     EmitTelescopicShoringPropModel(primaryMatId, temp, outTris);
                     break;
 
@@ -966,15 +987,15 @@ namespace Stratocraft.Inventory.Rendering
                     EmitSteelXBraceAndDeckModel(primaryMatId, temp, outTris);
                     break;
 
-                case ToolConcreteVibratorItem:
+                case IronTampingRodItem:
                     EmitConcreteVibratorModel(primaryMatId, temp, outTris);
                     break;
 
-                case ToolTorqueWrenchItem:
+                case BlacksmithBoxSpannerAndDriftPinItem:
                     EmitTorqueWrenchModel(primaryMatId, temp, outTris);
                     break;
 
-                case PlywoodSheathingPanelItem:
+                case TimberFormworkBoardItem:
                     EmitPlywoodSheathingPanelModel(primaryMatId, temp, outTris);
                     break;
 
@@ -984,6 +1005,34 @@ namespace Stratocraft.Inventory.Rendering
 
                 case CementClinkerItem:
                     EmitCementClinkerModel(vSeed, primaryMatId, temp, outTris);
+                    break;
+
+                case StructuralLogBeamItem:
+                    EmitTimberPlankBoardModel(primaryMatId, temp, outTris);
+                    break;
+
+                case HeavySiteRigKitItem:
+                    EmitCarpentryKitCrateModel(primaryMatId, temp, outTris);
+                    break;
+
+                case WoodenFormworkMalletItem:
+                    EmitAdzeModel(primaryMatId, temp, outTris);
+                    break;
+
+                case ResonanceCompactionStaffItem:
+                    EmitConcreteVibratorModel(primaryMatId, temp, outTris);
+                    break;
+
+                case QuarryFeatherAndWedgesItem:
+                    EmitMasonChiselModel(primaryMatId, temp, outTris);
+                    break;
+
+                case BrickHodCarrierItem:
+                    EmitCarpentryKitCrateModel(primaryMatId, temp, outTris);
+                    break;
+
+                case HaulerCarryHook:
+                    EmitFloorJoistIronStrapModel(primaryMatId, temp, outTris);
                     break;
 
                 default:

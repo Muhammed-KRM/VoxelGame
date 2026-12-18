@@ -46,6 +46,7 @@ namespace Stratocraft.Character
         public const float HubHeightOffsetMeters = 3.20f;
         public const float MaxInteractReachMeters = 3.85f;
         public const float WindSampleIntervalSec = 0.250f;
+        private const byte ClinkerMaterialMarker = MaterialIdCatalog.CuredReinforcedConcrete;
 
         private readonly WindmillInstanceState[] _states = new WindmillInstanceState[MaxActiveWindmills];
         private readonly WindmillVisualSlot[] _visuals = new WindmillVisualSlot[MaxActiveWindmills];
@@ -590,6 +591,15 @@ namespace Stratocraft.Character
                 return true;
             }
 
+            if (slot.Kind == InventoryItemKind.CementClinkerNodule ||
+                (slot.Kind == InventoryItemKind.PortlandCementBag && slot.SubId == 1))
+            {
+                recipe = WindmillGrindRecipeKind.MarbleOrStoneToFluxPowder;
+                matId = ClinkerMaterialMarker;
+                recipeTitle = "Çimento Klinkeri -> Portland Çimentosu Torbası";
+                return true;
+            }
+
             if (slot.Kind == InventoryItemKind.RoughStoneChunk ||
                 slot.Kind == InventoryItemKind.LimestoneChunk ||
                 (slot.Kind == InventoryItemKind.VoxelBlock &&
@@ -662,6 +672,22 @@ namespace Stratocraft.Character
 
             if (recipe == WindmillGrindRecipeKind.MarbleOrStoneToFluxPowder)
             {
+                if (inputMatId == ClinkerMaterialMarker)
+                {
+                    PhysicalItemShapeDna cementDna = PhysicalItemShapeDna.CreateNatural(0x43454D4Eu);
+                    bool addedCement = holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(
+                        InventoryItemKind.PortlandCementBag, 0, outputCount, miningCtrl, cementDna);
+                    if (!addedCement)
+                    {
+                        miningCtrl.SpawnPhysicalWorldItem(
+                            dropPos, InventoryItemKind.PortlandCementBag, 0, outputCount, cementDna, vis.SharedVoxelMat);
+                    }
+
+                    holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl, combatBridge);
+                    miningCtrl.LastFeedbackText = $"🌬️ Değirmenden toplandı: +{outputCount}× Portland Çimentosu Torbası (PortlandCementBag)";
+                    return;
+                }
+
                 PhysicalItemShapeDna fluxDna = PhysicalItemShapeDna.CreateNatural(0x464C5558u);
                 bool addedFlux = holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(
                     InventoryItemKind.CrushedFluxPowder, MaterialIdCatalog.Marble, outputCount, miningCtrl, fluxDna);
@@ -698,7 +724,10 @@ namespace Stratocraft.Character
                 : 0;
             int sailPct = Mathf.Clamp(Mathf.RoundToInt(state.SailIntegrity01 * 100f), 0, 100);
             string brakeStr = state.IsMechanicalBrakeLocked ? "Açık (Kilitli)" : "Kapalı";
-            return $"Yel Değirmeni | Rüzgâr: {hubWind.SpeedMps:0.0} m/s | Devir: {rpm:0} RPM | Güç: {state.LastMechanicalPowerWatts:0} W | Fren: {brakeStr} | Yelken: %{sailPct} | İş: %{workPct} (Hazır: {state.ReadyOutputCount})";
+            string recipeStr = state.InputItemMaterialId == ClinkerMaterialMarker && state.ActiveRecipe == WindmillGrindRecipeKind.MarbleOrStoneToFluxPowder
+                ? " | Klinker→Çimento"
+                : string.Empty;
+            return $"Yel Değirmeni{recipeStr} | Rüzgâr: {hubWind.SpeedMps:0.0} m/s | Devir: {rpm:0} RPM | Güç: {state.LastMechanicalPowerWatts:0} W | Fren: {brakeStr} | Yelken: %{sailPct} | İş: %{workPct} (Hazır: {state.ReadyOutputCount})";
         }
 
         private void RefreshTowerMeshIfNeeded(int idx)

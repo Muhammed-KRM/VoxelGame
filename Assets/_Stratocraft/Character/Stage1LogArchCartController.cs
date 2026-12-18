@@ -37,6 +37,8 @@ namespace Stratocraft.Character
             public readonly byte[] BoundTenonEndMasks = new byte[MaxLogSlots];
             public readonly bool[] BoundIsPlankSlots = new bool[MaxLogSlots];
             public readonly int[] BoundPlankCounts = new int[MaxLogSlots];
+            public readonly CartCargoKind[] BoundCargoKinds = new CartCargoKind[MaxLogSlots];
+            public readonly byte[] BoundInventoryItemKinds = new byte[MaxLogSlots];
 
             // Geriye donuk uyumluluk icin en ust yuva ozeti
             public GameObject? BoundLogVisualGo => State.BoundLogCount > 0 ? BoundLogVisualGos[State.BoundLogCount - 1] : null;
@@ -125,9 +127,210 @@ namespace Stratocraft.Character
         {
             for (int s = cart.State.BoundLogCount - 1; s >= 0; s--)
             {
-                if (!cart.BoundIsPlankSlots[s]) return s;
+                if (!cart.BoundIsPlankSlots[s] && !LogArchCartPhysics.IsHeavyBeamCargo(cart.BoundCargoKinds[s])) return s;
             }
             return -1;
+        }
+
+        public static bool IsHeavyCartItemKind(
+            InventoryItemKind kind,
+            out CartCargoKind cargoKind,
+            out byte materialId,
+            out float defaultLengthM,
+            out float defaultMassKg)
+        {
+            switch (kind)
+            {
+                case InventoryItemKind.SteelHBeamColumn:
+                    cargoKind = CartCargoKind.SteelHBeamColumn;
+                    materialId = MaterialIdCatalog.StructuralSteelHBeam;
+                    defaultLengthM = LogArchCartPhysics.GetDefaultHeavyBeamLengthM(cargoKind);
+                    defaultMassKg = LogArchCartPhysics.GetDefaultHeavyBeamMassKg(cargoKind);
+                    return true;
+                case InventoryItemKind.SteelXBraceAndDeck:
+                    cargoKind = CartCargoKind.SteelXBraceAndDeck;
+                    materialId = MaterialIdCatalog.CorrugatedSteelDeck;
+                    defaultLengthM = LogArchCartPhysics.GetDefaultHeavyBeamLengthM(cargoKind);
+                    defaultMassKg = LogArchCartPhysics.GetDefaultHeavyBeamMassKg(cargoKind);
+                    return true;
+                case InventoryItemKind.TimberBeam:
+                    cargoKind = CartCargoKind.TimberBeam;
+                    materialId = MaterialIdCatalog.TreatedTimberBeam;
+                    defaultLengthM = LogArchCartPhysics.GetDefaultHeavyBeamLengthM(cargoKind);
+                    defaultMassKg = LogArchCartPhysics.GetDefaultHeavyBeamMassKg(cargoKind);
+                    return true;
+                case InventoryItemKind.GroovedTimberPost:
+                    cargoKind = CartCargoKind.GroovedTimberPost;
+                    materialId = MaterialIdCatalog.OakWood;
+                    defaultLengthM = LogArchCartPhysics.GetDefaultHeavyBeamLengthM(cargoKind);
+                    defaultMassKg = LogArchCartPhysics.GetDefaultHeavyBeamMassKg(cargoKind);
+                    return true;
+                default:
+                    cargoKind = CartCargoKind.None;
+                    materialId = MaterialIdCatalog.OakWood;
+                    defaultLengthM = 0f;
+                    defaultMassKg = 0f;
+                    return false;
+            }
+        }
+
+        private int FindTargetCartIndex(Vector3 playerPos, float maxDistM)
+        {
+            if (IsPullingCart) return _activePullingCartIndex;
+            int best = -1;
+            float bestSq = maxDistM * maxDistM;
+            for (int i = 0; i < _carts.Count; i++)
+            {
+                float dx = _carts[i].Position.x - playerPos.x;
+                float dz = _carts[i].Position.z - playerPos.z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        public bool TryPeekNearestCartSummary(
+            Vector3 playerPos,
+            float maxDistM,
+            out int cartIdx,
+            out int usedSlots,
+            out int maxSlots,
+            out float payloadMassKg)
+        {
+            cartIdx = FindTargetCartIndex(playerPos, maxDistM);
+            maxSlots = LogArchCartPhysics.MaxLogSlots;
+            if (cartIdx < 0)
+            {
+                usedSlots = 0;
+                payloadMassKg = 0f;
+                return false;
+            }
+            LogArchCartRuntime cart = _carts[cartIdx];
+            usedSlots = cart.State.BoundLogCount;
+            payloadMassKg = cart.State.BoundLogMassKg;
+            return true;
+        }
+
+        /// <summary>
+        /// Faz R4.2A: Eldeki agir celik H-kolon, X-capraz/trapez sac, ahsap kiris veya oluklu diregi
+        /// LogAndSteelCart uzerine yukler (3 yuva / ~450 kg agir kiris kapasitesi).
+        /// </summary>
+        public bool TryLoadHeavyBeamFromInventory(
+            Vector3 playerPos,
+            InventoryItemKind itemKind,
+            Material? sharedVoxelMat,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            if (!IsHeavyCartItemKind(itemKind, out CartCargoKind cargoKind, out byte matId, out float beamLenM, out float beamMassKg))
+            {
+                return false;
+            }
+
+            int cartIdx = FindTargetCartIndex(playerPos, 4.4f);
+            if (cartIdx < 0)
+            {
+                feedback = "⚠️ Yakında Kütük & Çelik Arabası (LogAndSteelCart) yok!";
+                return false;
+            }
+
+            LogArchCartRuntime cart = _carts[cartIdx];
+            int slotIdx = cart.State.BoundLogCount;
+            uint pieceId = (cart.State.CartId << 8) | (uint)(slotIdx + 1) | ((uint)itemKind << 16);
+            if (!LogArchCartPhysics.TryBindHeavyBeam(
+                    ref cart.State,
+                    cargoKind,
+                    pieceId,
+                    beamLenM,
+                    beamMassKg,
+                    cgOffsetFromAxleM: 0.12f,
+                    currentTick: System.Diagnostics.Stopwatch.GetTimestamp(),
+                    out feedback,
+                    RigidTimberPhysicsTraceRecorder.Shared))
+            {
+                return false;
+            }
+
+            cart.BoundWoodMats[slotIdx] = matId;
+            cart.BoundSegmentsArr[slotIdx] = Mathf.Clamp(Mathf.RoundToInt(beamLenM), 1, 8);
+            cart.BoundExactLengthsM[slotIdx] = beamLenM;
+            cart.BoundDiametersM[slotIdx] = cargoKind == CartCargoKind.SteelHBeamColumn ? 0.34f : 0.30f;
+            cart.BoundMassesKg[slotIdx] = beamMassKg;
+            cart.BoundTenonEndMasks[slotIdx] = 0;
+            cart.BoundIsPlankSlots[slotIdx] = false;
+            cart.BoundPlankCounts[slotIdx] = 0;
+            cart.BoundCargoKinds[slotIdx] = cargoKind;
+            cart.BoundInventoryItemKinds[slotIdx] = (byte)itemKind;
+
+            RefreshBoundLogVisuals(cart, _lastSharedVoxelMat);
+            return true;
+        }
+
+        /// <summary>
+        /// Faz R4.2A: LogAndSteelCart uzerindeki en ust agir kiris yuvasini geri alir (0 esya kaybi).
+        /// </summary>
+        public bool TryUnloadHeavyBeamToInventory(
+            Vector3 playerPos,
+            Material? sharedVoxelMat,
+            out InventoryItemKind unloadedItemKind,
+            out string feedback)
+        {
+            unloadedItemKind = InventoryItemKind.Empty;
+            feedback = string.Empty;
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+
+            int cartIdx = FindTargetCartIndex(playerPos, 4.4f);
+            if (cartIdx < 0) return false;
+
+            LogArchCartRuntime cart = _carts[cartIdx];
+            int heavySlot = -1;
+            for (int s = cart.State.BoundLogCount - 1; s >= 0; s--)
+            {
+                if (LogArchCartPhysics.IsHeavyBeamCargo(cart.BoundCargoKinds[s]))
+                {
+                    heavySlot = s;
+                    break;
+                }
+            }
+            if (heavySlot < 0) return false;
+
+            CartCargoKind kind = cart.BoundCargoKinds[heavySlot];
+            unloadedItemKind = cart.BoundInventoryItemKinds[heavySlot] != 0
+                ? (InventoryItemKind)cart.BoundInventoryItemKinds[heavySlot]
+                : kind switch
+                {
+                    CartCargoKind.SteelHBeamColumn => InventoryItemKind.SteelHBeamColumn,
+                    CartCargoKind.SteelXBraceAndDeck => InventoryItemKind.SteelXBraceAndDeck,
+                    CartCargoKind.GroovedTimberPost => InventoryItemKind.GroovedTimberPost,
+                    _ => InventoryItemKind.TimberBeam
+                };
+
+            RemoveSlotAndShift(cart, heavySlot, _lastSharedVoxelMat);
+            feedback = $"🏗️ {LogArchCartPhysics.GetCargoTurkishLabel(kind)} arabadan indirildi (Kalan: {cart.State.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots} | Yük: {cart.State.BoundLogMassKg:0} kg).";
+            return true;
+        }
+
+        /// <summary>
+        /// Faz R4.2A: [G] acil yuk birakma icin cekilen arabayi aninda takozlayip serbest birakir.
+        /// </summary>
+        public bool TryForceReleaseForEmergencyDrop(out string summary)
+        {
+            if (!IsPullingCart)
+            {
+                summary = string.Empty;
+                return false;
+            }
+            LogArchCartRuntime cart = _carts[_activePullingCartIndex];
+            cart.State.BrakeEngaged = 1;
+            _activePullingCartIndex = -1;
+            ResetHoldState();
+            summary = $"LogAndSteelCart(slots={cart.State.BoundLogCount},massKg={cart.State.BoundLogMassKg:0})";
+            return true;
         }
 
         public bool TryPeekBoundLog(out float lengthM, out float diameterM, out byte woodMat)
@@ -187,9 +390,12 @@ namespace Stratocraft.Character
                 ref readonly LogArchCartState st = ref cart.State;
                 if (st.BoundLogCount > 0)
                 {
-                    return $"🪵 KÜTÜK ARABASI ({st.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots}) | Yük: {st.BoundLogLengthM:0.0}m ({st.BoundLogMassKg:0} kg) | Dil: {st.TongueWeightKg:0.0} kg | [E Basılı Tut] Yükle/İndir | [Space] Fren | [Q] Bırak";
+                    string cargoTag = st.BoundHeavyBeamCount > 0
+                        ? $"🏗️ KÜTÜK & ÇELİK ARABASI ({st.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots} | Ağır Kiriş:{st.BoundHeavyBeamCount})"
+                        : $"🪵 KÜTÜK & ÇELİK ARABASI ({st.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots})";
+                    return $"{cargoTag} | Yük: {st.BoundLogMassKg:0} kg | Hız: x{st.PullSpeedMultiplier:0.00} | Dil: {st.TongueWeightKg:0.0} kg | [E Basılı Tut] Yükle/İndir | [Space] Fren | [Q]/[G] Bırak";
                 }
-                return $"🛞 KÜTÜK ARABASI (0/{LogArchCartPhysics.MaxLogSlots} BOŞ) | Kütüğe/kalasa nişan alıp [E Basılı Tut] | [Q] Arabayı Bırak";
+                return $"🛞 KÜTÜK & ÇELİK ARABASI (0/{LogArchCartPhysics.MaxLogSlots} BOŞ) | Kütük/H-Kiriş/Direk yükle ([E]) | [Q]/[G] Bırak";
             }
         }
 
@@ -772,6 +978,8 @@ namespace Stratocraft.Character
             cart.BoundTenonEndMasks[slotIdx] = target.TenonEndMask;
             cart.BoundIsPlankSlots[slotIdx] = target.IsPlank;
             cart.BoundPlankCounts[slotIdx] = target.IsPlank ? 1 : 0;
+            cart.BoundCargoKinds[slotIdx] = target.IsPlank ? CartCargoKind.LongPlank : CartCargoKind.RoundLog;
+            cart.BoundInventoryItemKinds[slotIdx] = 0;
 
             RefreshBoundLogVisuals(cart, sharedVoxelMat);
             RigidTimberPhysicsTraceRecorder.Shared.FlushToJsonl(
@@ -800,8 +1008,9 @@ namespace Stratocraft.Character
             byte tenonMask = cart.BoundTenonEndMasks[topIdx];
             bool isPlank = cart.BoundIsPlankSlots[topIdx];
             int plankCount = Mathf.Max(1, cart.BoundPlankCounts[topIdx]);
+            CartCargoKind cargoKind = cart.BoundCargoKinds[topIdx];
 
-            if (!LogArchCartPhysics.TryUnbindTopLog(ref cart.State, out _, out _, out _, out _, out _))
+            if (!LogArchCartPhysics.TryUnbindTopCargo(ref cart.State, out _, out _, out _, out _, out _, out _))
             {
                 return false;
             }
@@ -816,7 +1025,12 @@ namespace Stratocraft.Character
             _lastUnloadedDropPosition = dropCenter;
             _rePickupCooldownUntilTime = Time.time + RePickupCooldownSec;
 
-            if (isPlank)
+            if (LogArchCartPhysics.IsHeavyBeamCargo(cargoKind))
+            {
+                collapseBridge.SpawnExactLengthFallenLog(dropCenter, fwd, woodMat, exactLen, diamM, sharedVoxelMat, tenonMask);
+                feedback = $"🏗️ {LogArchCartPhysics.GetCargoTurkishLabel(cargoKind)} ({exactLen:F2}m) indirildi (Kalan: {cart.State.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots}).";
+            }
+            else if (isPlank)
             {
                 for (int pi = 0; pi < plankCount; pi++)
                 {
@@ -845,6 +1059,7 @@ namespace Stratocraft.Character
             {
                 cart.State.GetSlot(s + 1, out uint pid, out TimberWoodSpecies sp, out float len, out float diam, out float mass, out float cgZ);
                 cart.State.SetSlot(s, pid, sp, len, diam, mass, cgZ);
+                cart.State.SetSlotCargoKind(s, cart.State.GetSlotCargoKind(s + 1));
                 cart.BoundWoodMats[s] = cart.BoundWoodMats[s + 1];
                 cart.BoundSegmentsArr[s] = cart.BoundSegmentsArr[s + 1];
                 cart.BoundExactLengthsM[s] = cart.BoundExactLengthsM[s + 1];
@@ -853,6 +1068,8 @@ namespace Stratocraft.Character
                 cart.BoundTenonEndMasks[s] = cart.BoundTenonEndMasks[s + 1];
                 cart.BoundIsPlankSlots[s] = cart.BoundIsPlankSlots[s + 1];
                 cart.BoundPlankCounts[s] = cart.BoundPlankCounts[s + 1];
+                cart.BoundCargoKinds[s] = cart.BoundCargoKinds[s + 1];
+                cart.BoundInventoryItemKinds[s] = cart.BoundInventoryItemKinds[s + 1];
             }
 
             int last = count - 1;
@@ -879,6 +1096,8 @@ namespace Stratocraft.Character
             cart.BoundTenonEndMasks[slotIdx] = 0;
             cart.BoundIsPlankSlots[slotIdx] = false;
             cart.BoundPlankCounts[slotIdx] = 0;
+            cart.BoundCargoKinds[slotIdx] = CartCargoKind.None;
+            cart.BoundInventoryItemKinds[slotIdx] = 0;
         }
 
         public bool TryReleaseCart(out string feedback)
@@ -997,7 +1216,11 @@ namespace Stratocraft.Character
 
             if (stepMag > 0.005f)
             {
-                float maxMove = brakeHeld ? (1.2f * dt) : Mathf.Max(stepMag, 12f * dt);
+                float speedScale = Mathf.Clamp(cart.State.PullSpeedMultiplier, 0.12f, 1.0f);
+                float brakeLimit = Mathf.Lerp(1.65f, 0.70f, Mathf.Clamp01(cart.State.BrakeResponseFactor));
+                float maxMove = brakeHeld
+                    ? (brakeLimit * dt)
+                    : Mathf.Min(Mathf.Max(stepMag, 12f * speedScale * dt), 12f * speedScale * dt);
                 Vector3 move = stepMag > maxMove ? (delta / stepMag) * maxMove : delta;
                 Vector3 candPos = new Vector3(cart.Position.x + move.x, cart.Position.y, cart.Position.z + move.z);
 
@@ -1277,12 +1500,36 @@ namespace Stratocraft.Character
                 int segments = Mathf.Max(1, cart.BoundSegmentsArr[s]);
                 float exactLen = cart.BoundExactLengthsM[s] > 0.2f ? cart.BoundExactLengthsM[s] : segments;
                 bool isPlank = cart.BoundIsPlankSlots[s];
+                CartCargoKind cargoKind = cart.BoundCargoKinds[s];
                 byte woodMat = cart.BoundWoodMats[s] != 0
                     ? cart.BoundWoodMats[s]
                     : (isPlank ? MaterialIdCatalog.WoodPlank : MaterialIdCatalog.OakWood);
 
                 _meshScratch.Clear();
-                if (isPlank)
+                if (cargoKind == CartCargoKind.SteelHBeamColumn)
+                {
+                    // I / H-profil celik kolon/kiris (ust + alt flans + orta govde)
+                    float halfY = segments * 0.5f;
+                    byte steelMat = woodMat != 0 ? woodMat : MaterialIdCatalog.StructuralSteelHBeam;
+                    AddColoredBox(_meshScratch, new Vector3(-0.15f, -halfY, -0.15f), new Vector3(0.15f, halfY, -0.10f), steelMat);
+                    AddColoredBox(_meshScratch, new Vector3(-0.15f, -halfY,  0.10f), new Vector3(0.15f, halfY,  0.15f), steelMat);
+                    AddColoredBox(_meshScratch, new Vector3(-0.035f, -halfY, -0.10f), new Vector3(0.035f, halfY, 0.10f), steelMat);
+                }
+                else if (cargoKind == CartCargoKind.SteelXBraceAndDeck)
+                {
+                    float halfY = segments * 0.5f;
+                    byte deckMat = woodMat != 0 ? woodMat : MaterialIdCatalog.CorrugatedSteelDeck;
+                    AddColoredBox(_meshScratch, new Vector3(-0.24f, -halfY, -0.05f), new Vector3(0.24f, halfY, 0.05f), deckMat);
+                    AddColoredBox(_meshScratch, new Vector3(-0.26f, -halfY, -0.08f), new Vector3(-0.19f, halfY, 0.08f), MaterialIdCatalog.Steel);
+                    AddColoredBox(_meshScratch, new Vector3( 0.19f, -halfY, -0.08f), new Vector3( 0.26f, halfY, 0.08f), MaterialIdCatalog.Steel);
+                }
+                else if (cargoKind == CartCargoKind.TimberBeam || cargoKind == CartCargoKind.GroovedTimberPost)
+                {
+                    float halfY = segments * 0.5f;
+                    byte beamMat = woodMat != 0 ? woodMat : MaterialIdCatalog.TreatedTimberBeam;
+                    AddColoredBox(_meshScratch, new Vector3(-0.14f, -halfY, -0.14f), new Vector3(0.14f, halfY, 0.14f), beamMat);
+                }
+                else if (isPlank)
                 {
                     float halfY = segments * 0.5f;
                     AddColoredBox(_meshScratch, new Vector3(-0.22f, -halfY, -0.06f), new Vector3(0.22f, halfY, 0.06f), MaterialIdCatalog.WoodPlank);
@@ -1303,7 +1550,10 @@ namespace Stratocraft.Character
                     }
                 }
 
-                GameObject logVis = new GameObject(isPlank ? $"BoundPlank_{s}_{segments}m" : $"BoundFullLog_{s}_{segments}m");
+                string visName = LogArchCartPhysics.IsHeavyBeamCargo(cargoKind)
+                    ? $"BoundBeam_{cargoKind}_{s}_{segments}m"
+                    : (isPlank ? $"BoundPlank_{s}_{segments}m" : $"BoundFullLog_{s}_{segments}m");
+                GameObject logVis = new GameObject(visName);
                 if (cart.ChassisTr != null) logVis.transform.SetParent(cart.ChassisTr, false);
 
                 float xOff = 0f;

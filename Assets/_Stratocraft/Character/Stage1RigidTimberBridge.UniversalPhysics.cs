@@ -4,7 +4,9 @@ using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Construction;
+using Stratocraft.Core.Logging;
 using Stratocraft.Core.Structures;
+using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
@@ -13,6 +15,13 @@ using SysVec3 = System.Numerics.Vector3;
 
 namespace Stratocraft.Character
 {
+    public enum FreePlaceGhostState : byte
+    {
+        GreenValid = 0,
+        YellowWarn = 1,
+        RedInvalid = 2
+    }
+
     public sealed partial class Stage1RigidTimberBridge
     {
         private struct PendingFasteningSession
@@ -2223,6 +2232,422 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
+        /// R2.2B: Serbest dunya insaat yerlesiminde (tugla, tas, beton, kalip, donati, dikme, H-kolon, cadir/kasa)
+        /// alt destek temas oranini (SupportContactRatio >= 0.55) ve temel cukuru / radye / ankraj destegini
+        /// 0-GC ile degerlendirir. Asla capraz merdiven ofseti uygulamaz.
+        /// </summary>
+        public FreePlaceGhostState EvaluateFreeSchoolPiecePlacement(
+            int itemKindId,
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Vector3 halfExtents,
+            bool hitTerrain,
+            bool hitPiece,
+            int hitPieceIdx,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            out float supportContactRatio,
+            out bool hasFoundationOrAnchor,
+            out string reason)
+        {
+            supportContactRatio = 0f;
+            hasFoundationOrAnchor = false;
+            reason = string.Empty;
+
+            if (!hitTerrain && !hitPiece)
+            {
+                reason = "⛔ Havada geçerli destek yüzeyi yok!";
+                return FreePlaceGhostState.RedInvalid;
+            }
+
+            _soilSampler.WorldChunks = worldChunks;
+
+            Vector3 safeHe = new Vector3(
+                Mathf.Max(0.025f, halfExtents.x),
+                Mathf.Max(0.025f, halfExtents.y),
+                Mathf.Max(0.025f, halfExtents.z));
+            Vector3 right = worldRot * Vector3.right;
+            Vector3 up = worldRot * Vector3.up;
+            Vector3 fwd = worldRot * Vector3.forward;
+
+            float worldHalfY =
+                Mathf.Abs(right.y) * safeHe.x +
+                Mathf.Abs(up.y) * safeHe.y +
+                Mathf.Abs(fwd.y) * safeHe.z;
+            float bottomY = worldPos.y - worldHalfY;
+
+            // 1) Alt taban 3x3 izdusumunde mevcut statik parca veya duz arazi temas orani (0-GC)
+            float footprintRadiusXZ = Mathf.Max(safeHe.x, safeHe.z) + 1.25f;
+            int candCount = -1;
+            if (SpatialIndex.IndexedPieceCount > 0)
+            {
+                candCount = SpatialIndex.QueryAabbXZ(
+                    worldPos.x - footprintRadiusXZ,
+                    worldPos.z - footprintRadiusXZ,
+                    worldPos.x + footprintRadiusXZ,
+                    worldPos.z + footprintRadiusXZ,
+                    _spatialQueryIndicesScratch,
+                    _spatialVisitStampScratch,
+                    ref _spatialVisitStampCounter);
+            }
+            int scanLimit = candCount >= 0 ? candCount : _pieceCount;
+
+            int supportedSamples = 0;
+            int pieceSupportedSamples = 0;
+            bool hasStructuralPieceUnder = false;
+            bool hasNearbyFormworkOrSlab = false;
+
+            // Kalip veya mevcut beton/kagir yan destegi (dokum/kalip icin <= 1.05m XZ)
+            for (int q = 0; q < scanLimit; q++)
+            {
+                int idx = candCount >= 0 ? _spatialQueryIndicesScratch[q] : q;
+                if ((uint)idx >= (uint)_pieceCount || _pieceRemoved[idx] != 0) continue;
+                RigidTimberState st = _pieces[idx].State;
+                if (st != RigidTimberState.StaticAnchored && st != RigidTimberState.PendingFastening) continue;
+
+                RigidTimberPieceKind pKind = _pieces[idx].Kind;
+                if (pKind == RigidTimberPieceKind.FormworkPanel ||
+                    pKind == RigidTimberPieceKind.ConcreteElement ||
+                    pKind == RigidTimberPieceKind.MasonryBlock ||
+                    pKind == RigidTimberPieceKind.SteelHBeam ||
+                    pKind == RigidTimberPieceKind.SteelDeck)
+                {
+                    Vector3 op = ToUnityVec3(_pieces[idx].Position);
+                    float dx = op.x - worldPos.x;
+                    float dz = op.z - worldPos.z;
+                    float dy = Mathf.Abs(op.y - worldPos.y);
+                    float nearR = Mathf.Max(safeHe.x, safeHe.z) + Mathf.Max(_pieceHalfExtents[idx].x, _pieceHalfExtents[idx].z) + 0.65f;
+                    if (dx * dx + dz * dz <= nearR * nearR && dy <= safeHe.y + _pieceHalfExtents[idx].y + 0.85f)
+                    {
+                        hasNearbyFormworkOrSlab = true;
+                        break;
+                    }
+                }
+            }
+
+            const float sampleEdge = 0.82f;
+            for (int su = -1; su <= 1; su++)
+            {
+                for (int sv = -1; sv <= 1; sv++)
+                {
+                    Vector3 samplePt = worldPos + right * (su * safeHe.x * sampleEdge) + fwd * (sv * safeHe.z * sampleEdge);
+                    samplePt.y = bottomY;
+
+                    bool pointSupported = false;
+
+                    // 1a) Hedef parca veya komsu statik parca ust yuzeyi kontrolu
+                    for (int q = -1; q < scanLimit; q++)
+                    {
+                        int idx;
+                        if (q < 0)
+                        {
+                            if (!hitPiece || (uint)hitPieceIdx >= (uint)_pieceCount) continue;
+                            idx = hitPieceIdx;
+                        }
+                        else
+                        {
+                            idx = candCount >= 0 ? _spatialQueryIndicesScratch[q] : q;
+                            if (hitPiece && idx == hitPieceIdx) continue;
+                        }
+
+                        if ((uint)idx >= (uint)_pieceCount || _pieceRemoved[idx] != 0) continue;
+                        RigidTimberState st = _pieces[idx].State;
+                        if (st != RigidTimberState.StaticAnchored && st != RigidTimberState.PendingFastening) continue;
+
+                        Vector3 oPos = ToUnityVec3(_pieces[idx].Position);
+                        if (oPos.y > worldPos.y + 0.04f) continue;
+
+                        Quaternion oRot = ToUnityQuat(_pieces[idx].Rotation);
+                        Vector3 oHe = _pieceHalfExtents[idx];
+                        if (oHe.sqrMagnitude < 1e-6f)
+                        {
+                            float r = Mathf.Max(0.06f, _pieces[idx].DiameterM * 0.5f);
+                            oHe = new Vector3(r, Mathf.Max(0.08f, _pieces[idx].LengthM * 0.5f), r);
+                        }
+
+                        Vector3 oRight = oRot * Vector3.right;
+                        Vector3 oUp = oRot * Vector3.up;
+                        Vector3 oFwd = oRot * Vector3.forward;
+                        float oWorldHalfY =
+                            Mathf.Abs(oRight.y) * oHe.x +
+                            Mathf.Abs(oUp.y) * oHe.y +
+                            Mathf.Abs(oFwd.y) * oHe.z;
+                        float oTopY = oPos.y + oWorldHalfY;
+
+                        if (bottomY < oTopY - 0.16f || bottomY > oTopY + 0.11f) continue;
+
+                        Vector3 loc = Quaternion.Inverse(oRot) * (new Vector3(samplePt.x, oPos.y, samplePt.z) - oPos);
+                        if (Mathf.Abs(loc.x) <= oHe.x + 0.03f &&
+                            Mathf.Abs(loc.z) <= oHe.z + 0.03f &&
+                            Mathf.Abs(loc.y) <= oHe.y + 0.25f)
+                        {
+                            pointSupported = true;
+                            pieceSupportedSamples++;
+                            RigidTimberPieceKind supKind = _pieces[idx].Kind;
+                            if (supKind == RigidTimberPieceKind.ConcreteElement ||
+                                supKind == RigidTimberPieceKind.MasonryBlock ||
+                                supKind == RigidTimberPieceKind.SteelHBeam ||
+                                supKind == RigidTimberPieceKind.SteelDeck ||
+                                supKind == RigidTimberPieceKind.FormworkPanel ||
+                                supKind == RigidTimberPieceKind.Plank ||
+                                supKind == RigidTimberPieceKind.Beam ||
+                                supKind == RigidTimberPieceKind.Post ||
+                                supKind == RigidTimberPieceKind.ArchVoussoir ||
+                                supKind == RigidTimberPieceKind.ArchKeystone)
+                            {
+                                hasStructuralPieceUnder = true;
+                            }
+                            break;
+                        }
+                    }
+
+                    // 1b) Voksel/arazi zemini temas kontrolu
+                    // (Ust siradaki bir tuglanin kenardan tasmasi, 0.16m alttaki cimenden yanlis destek almamali!)
+                    if (!pointSupported)
+                    {
+                        float groundSnapTol = hitPiece ? 0.08f : 0.14f;
+                        if (worldChunks != null)
+                        {
+                            if (TryResolveSupportingSurfaceY(samplePt.x, samplePt.z, bottomY + 0.35f, out float surfY) &&
+                                Mathf.Abs(surfY - bottomY) <= groundSnapTol)
+                            {
+                                pointSupported = true;
+                            }
+                        }
+                        else if (hitTerrain)
+                        {
+                            pointSupported = true;
+                        }
+                    }
+
+                    if (pointSupported)
+                    {
+                        supportedSamples++;
+                    }
+                }
+            }
+
+            supportContactRatio = supportedSamples / 9.0f;
+
+            // 2) Temel cukuru / kaya-beton taban / mevcut yapisal tabla destegi kontrolu
+            bool hasExcavatedPit = false;
+            bool hasHardRockOrConcreteVoxel = false;
+            if (worldChunks != null)
+            {
+                float rimY = SampleSurroundingRimSurfaceY(worldPos.x, worldPos.z, bottomY + 1.8f);
+                if (TryFindVoxelPitFloorY(
+                        worldPos.x,
+                        worldPos.z,
+                        rimY,
+                        bottomY - 2.0f,
+                        worldChunks,
+                        lockExactXZ: true,
+                        out _,
+                        out _,
+                        out float pitFloorY))
+                {
+                    float holeDepthM = rimY - pitFloorY;
+                    if (holeDepthM >= 0.35f && Mathf.Abs(bottomY - pitFloorY) <= 0.48f)
+                    {
+                        hasExcavatedPit = true;
+                    }
+                }
+
+                if (_soilSampler.TrySampleSolidMaterialAt(worldPos.x, bottomY - 0.16f, worldPos.z, out byte subMat))
+                {
+                    hasHardRockOrConcreteVoxel =
+                        subMat == MaterialIdCatalog.Stone ||
+                        subMat == MaterialIdCatalog.Cobblestone ||
+                        subMat == MaterialIdCatalog.Basalt ||
+                        subMat == MaterialIdCatalog.Marble ||
+                        subMat == MaterialIdCatalog.StoneBrick ||
+                        subMat == MaterialIdCatalog.CutAshlarStone ||
+                        subMat == MaterialIdCatalog.FiredClayBrick ||
+                        subMat == MaterialIdCatalog.ObsidianBrick ||
+                        subMat == MaterialIdCatalog.CuredReinforcedConcrete ||
+                        subMat == MaterialIdCatalog.WetPortlandConcrete;
+                }
+            }
+
+            hasFoundationOrAnchor =
+                (hasStructuralPieceUnder && pieceSupportedSamples >= 5) ||
+                hasExcavatedPit ||
+                hasHardRockOrConcreteVoxel;
+
+            bool requiresFoundationOrAnchor =
+                itemKindId == CanonicalInventoryItemIds.SteelHBeamColumn ||
+                itemKindId == CanonicalInventoryItemIds.SteelRebarBundle ||
+                itemKindId == CanonicalInventoryItemIds.TimberFormworkBoard ||
+                itemKindId == CanonicalInventoryItemIds.TimberWedgeShoringProp ||
+                itemKindId == CanonicalInventoryItemIds.IronScrewJackProp ||
+                itemKindId == CanonicalInventoryItemIds.SteelXBraceAndDeck;
+
+            bool isMasonry =
+                itemKindId == CanonicalInventoryItemIds.FiredBrick ||
+                itemKindId == CanonicalInventoryItemIds.AshlarBlock ||
+                itemKindId == CanonicalInventoryItemIds.AdobeBrick ||
+                itemKindId == CanonicalInventoryItemIds.MortarBucket;
+
+            bool isConcretePour =
+                itemKindId == CanonicalInventoryItemIds.FreshConcreteBucket ||
+                itemKindId == CanonicalInventoryItemIds.GrobetonLevelingBucket ||
+                itemKindId == CanonicalInventoryItemIds.RomanPozzolanaConcreteBucket ||
+                itemKindId == CanonicalInventoryItemIds.HydraulicResonanceConcreteBucket;
+
+            // 3) Alt destek orani < %55 -> Havada tasan parca KESIN RED
+            if (supportContactRatio < 0.55f)
+            {
+                reason = $"⛔ Alt destek yetersiz (%{supportContactRatio * 100f:0} < %55) — havada taşan parça duramaz!";
+                return FreePlaceGhostState.RedInvalid;
+            }
+
+            // 4) Mevcut yapi parcasiyla derin ic ice gecme (SAT) kontrolu
+            int ignoreIdx = hitPiece ? hitPieceIdx : -1;
+            if (TryCheckUniversal3DSatCollision(worldPos, worldRot, safeHe, ignoreIdx, ignoreFlatDecksAndRoof: false, out Vector3 mtv, out int satHitIdx, out string satLabel) &&
+                satHitIdx < 9000 &&
+                mtv.magnitude > 0.035f)
+            {
+                reason = $"⛔ Mevcut yapı parçasıyla çakışıyor ({satLabel})!";
+                return FreePlaceGhostState.RedInvalid;
+            }
+
+            // 5) Dikey kolon / donati / kalip / dikme / celik iskelet -> ciplak cimen uzerinde KESIN RED
+            if (requiresFoundationOrAnchor)
+            {
+                bool formworkNearConcrete = itemKindId == CanonicalInventoryItemIds.TimberFormworkBoard && hasNearbyFormworkOrSlab;
+                if (!hasFoundationOrAnchor && !formworkNearConcrete)
+                {
+                    reason = itemKindId switch
+                    {
+                        CanonicalInventoryItemIds.SteelHBeamColumn or CanonicalInventoryItemIds.SteelXBraceAndDeck =>
+                            "⛔ Çıplak çimende çelik kolon dikilemez — önce temel çukuru kazın veya beton ankraj pabucu dökün!",
+                        CanonicalInventoryItemIds.SteelRebarBundle =>
+                            "⛔ Çıplak çimende demir donatı dikilemez — önce radye temel çukuru veya beton taban hazırlayın!",
+                        CanonicalInventoryItemIds.TimberFormworkBoard =>
+                            "⛔ Çıplak çimende kalıp tahtası tutunamaz — temel hendeği, beton tabla veya mevcut kalıp desteği gerekir!",
+                        _ =>
+                            "⛔ Çıplak çimende dikme/payanda kurulamaz — sert temel tabanı, radye veya döşeme gerekir!"
+                    };
+                    return FreePlaceGhostState.RedInvalid;
+                }
+
+                reason = "✅ Temel / ankraj desteği geçerli — [Sağ Tık] Yerleştir";
+                return FreePlaceGhostState.GreenValid;
+            }
+
+            // 6) Sivi beton dokumu
+            if (isConcretePour)
+            {
+                bool isGrobeton = itemKindId == CanonicalInventoryItemIds.GrobetonLevelingBucket;
+                if (hasFoundationOrAnchor || hasNearbyFormworkOrSlab || isGrobeton)
+                {
+                    reason = isGrobeton
+                        ? "✅ Grobeton tesviye dökümü için zemin uygun — [Sağ Tık] Dök"
+                        : "✅ Kalıp / temel hendeği hazır — [Sağ Tık] Beton Dök";
+                    return FreePlaceGhostState.GreenValid;
+                }
+
+                reason = "⚠ Kalıp veya temel çukuru yok — serbest beton yayılır (önce kalıp/hendek önerilir).";
+                return FreePlaceGhostState.YellowWarn;
+            }
+
+            // 7) Kagir (Tugla / Kesme Tas / Kerpic / Harc)
+            if (isMasonry)
+            {
+                if (itemKindId != CanonicalInventoryItemIds.MortarBucket &&
+                    hitPiece &&
+                    (uint)hitPieceIdx < (uint)_pieceCount &&
+                    _pieceRemoved[hitPieceIdx] == 0 &&
+                    _pieces[hitPieceIdx].Kind == RigidTimberPieceKind.MasonryBlock)
+                {
+                    reason = "⚠ Kuru tuğla/taş üst üste örülüyor — harç kovası (MortarBucket) olmadan kilitlenmez!";
+                    return FreePlaceGhostState.YellowWarn;
+                }
+
+                reason = "✅ Düz zemin / tam destek geçerli — [Sağ Tık] Yerleştir";
+                return FreePlaceGhostState.GreenValid;
+            }
+
+            reason = "✅ Yerleşim zemini geçerli — [Sağ Tık] Yerleştir";
+            return FreePlaceGhostState.GreenValid;
+        }
+
+        /// <summary>
+        /// R2.2B: Alt desteksiz (SupportContactRatio < 0.55) veya harcsiz ust uste tutunamayan tugla/tas/elemani
+        /// XpbdRigidTimberSolver altinda gercek dinamik dusen parca (DynamicActive) olarak dogurur ve [R2-GRAVITY] loglar.
+        /// </summary>
+        public bool TrySpawnDynamicFallingSchoolPiece(
+            Vector3 worldPos,
+            Quaternion worldRot,
+            Vector3 halfExtents,
+            RigidTimberPieceKind kind,
+            byte materialId,
+            StructuralElementRole role,
+            bool isCylinder,
+            Vector3 initialLinearVel,
+            Vector3 initialAngularVel,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Material? sharedVoxelMat,
+            string reason,
+            out int pieceIdx)
+        {
+            pieceIdx = -1;
+            if (_livePieceCount >= MaxSchoolTotalLivePieces) return false;
+
+            _soilSampler.WorldChunks = worldChunks;
+            Vector3 safeHe = new Vector3(
+                Mathf.Max(0.025f, halfExtents.x),
+                Mathf.Max(0.025f, halfExtents.y),
+                Mathf.Max(0.025f, halfExtents.z));
+            float lenM = Mathf.Max(0.10f, Mathf.Max(safeHe.x, Mathf.Max(safeHe.y, safeHe.z)) * 2f);
+            float diamM = Mathf.Max(0.08f, Mathf.Min(safeHe.x, safeHe.z) * 2f);
+            int islandId = _nextIslandId++;
+
+            if (isCylinder)
+            {
+                pieceIdx = AddCylinderPieceInternal(
+                    kind,
+                    TimberWoodSpecies.Oak,
+                    lenM,
+                    diamM,
+                    ToSysVec3(worldPos),
+                    ToSysQuat(worldRot),
+                    islandId,
+                    materialId,
+                    sharedVoxelMat);
+            }
+            else
+            {
+                pieceIdx = AddBoxPieceInternal(
+                    kind,
+                    TimberWoodSpecies.Oak,
+                    safeHe * 2f,
+                    ToSysVec3(worldPos),
+                    ToSysQuat(worldRot),
+                    islandId,
+                    materialId,
+                    sharedVoxelMat);
+            }
+
+            _pieces[pieceIdx].HalfExtents = ToSysVec3(safeHe);
+            _pieceHalfExtents[pieceIdx] = safeHe;
+            _pieces[pieceIdx].Flags &= unchecked((byte)~2);
+            SetPieceStructuralMetadata(pieceIdx, (byte)role, (byte)MortarType.None, 0f, (byte)TemporarySupportFlags.None);
+
+            _pieces[pieceIdx].State = RigidTimberState.DynamicActive;
+            _pieces[pieceIdx].LinearVelocity = ToSysVec3(initialLinearVel);
+            _pieces[pieceIdx].AngularVelocity = ToSysVec3(initialAngularVel);
+            RegisterActiveDynamicPiece(pieceIdx);
+            SyncPieceVisualLifecycle(pieceIdx, sharedVoxelMat);
+            MarkStructureDirty();
+
+            RevisionDiagnosticLogger.LogEvent(
+                "[R2-GRAVITY]",
+                nameof(TrySpawnDynamicFallingSchoolPiece),
+                $"pieceIdx={pieceIdx} kind={kind} mat={materialId} pos=({worldPos.x:F2},{worldPos.y:F2},{worldPos.z:F2}) state=DynamicActive reason={reason}");
+            return true;
+        }
+
+        /// <summary>
         /// Cok-ekollu plan (Tas/Tugla, Kemer, Betonarme, Celik Iskelet) hazir DAG dugumunu fiziksel dunyaya yerlestirir (0 B GC).
         /// </summary>
         private const int MaxSchoolTotalLivePieces = 24576;
@@ -2368,14 +2793,46 @@ namespace Stratocraft.Character
             int[] bondCounts = new int[elements.Count];
             int batchCount = 0;
 
+            int totalEmits = elements.Count;
+            int acceptedCount = 0;
+            int rejectedUpperStoryCount = 0;
+            int rebarCount = 0;
+            int columnCount = 0;
+
             for (int i = 0; i < elements.Count; i++)
             {
                 if (_livePieceCount >= MaxSchoolTotalLivePieces) break;
 
                 PlanElementEmit el = elements[i];
-                if (!SchoolStagingStageFilter.ShouldSpawnElementAtStage(school, isSteelFrameVariant, stage, in el, buildingBaseY))
+                bool allowed = SchoolStagingStageFilter.ShouldSpawnElementAtStage(school, isSteelFrameVariant, stage, in el, buildingBaseY);
+                // R2.2B derinlik korumasi: Asama 3'te hicbir ust kat (StoryIndex > 0) donati/kolon/kalip/ayak havada dogamaz!
+                if (allowed && stage == 3 && el.StoryIndex > 0 &&
+                    (el.Kind == PlanElementKind.RebarCage ||
+                     el.Kind == PlanElementKind.ConcreteColumn ||
+                     el.Kind == PlanElementKind.SteelHColumn ||
+                     el.Kind == PlanElementKind.FormworkPanel ||
+                     el.Kind == PlanElementKind.MasonryPier))
                 {
+                    allowed = false;
+                }
+
+                if (!allowed)
+                {
+                    if (el.StoryIndex > 0) rejectedUpperStoryCount++;
                     continue;
+                }
+
+                acceptedCount++;
+                if (el.Kind == PlanElementKind.RebarCage)
+                {
+                    rebarCount++;
+                }
+                else if (el.Kind == PlanElementKind.ConcreteColumn ||
+                         el.Kind == PlanElementKind.SteelHColumn ||
+                         el.Kind == PlanElementKind.Post ||
+                         el.Kind == PlanElementKind.MasonryPier)
+                {
+                    columnCount++;
                 }
 
                 ResolveSchoolEmitPieceSpec(
@@ -2465,7 +2922,14 @@ namespace Stratocraft.Character
                 batchCount++;
             }
 
-            if (batchCount == 0) return 0;
+            if (batchCount == 0)
+            {
+                RevisionDiagnosticLogger.LogEvent(
+                    "[R2-F2]",
+                    nameof(SpawnStagedSchoolHouseFromEmits),
+                    $"school={school} isSteel={isSteelFrameVariant} stage={stage} totalEmits={totalEmits} acceptedCount={acceptedCount} rejectedUpperStoryCount={rejectedUpperStoryCount} rebarCount={rebarCount} columnCount={columnCount}");
+                return 0;
+            }
 
             TimberJoineryKind defaultJoinery = school switch
             {
@@ -2591,6 +3055,10 @@ namespace Stratocraft.Character
             }
             FlushDirtyStaticTimberChunks(sharedVoxelMat, maxChunksBudget: 64);
             SyncBuiltArchitectLaddersToSiteRigCtrl(SiteRigControllerRef);
+            RevisionDiagnosticLogger.LogEvent(
+                "[R2-F2]",
+                nameof(SpawnStagedSchoolHouseFromEmits),
+                $"school={school} isSteel={isSteelFrameVariant} stage={stage} totalEmits={totalEmits} acceptedCount={acceptedCount} rejectedUpperStoryCount={rejectedUpperStoryCount} rebarCount={rebarCount} columnCount={columnCount}");
             return batchCount;
         }
 

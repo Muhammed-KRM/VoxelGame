@@ -1021,13 +1021,13 @@ namespace Stratocraft.StandaloneCoreTests
             PrimitiveCraftOutputId[] rebarStationOutputs =
             {
                 PrimitiveCraftOutputId.SteelRebarBundle,
-                PrimitiveCraftOutputId.TelescopicShoringProp,
+                PrimitiveCraftOutputId.TimberWedgeShoringProp,
                 PrimitiveCraftOutputId.SteelAnchorBoltSet,
                 PrimitiveCraftOutputId.SteelHBeamColumn,
                 PrimitiveCraftOutputId.SteelGuyWireBrace,
                 PrimitiveCraftOutputId.SteelXBraceAndDeck,
-                PrimitiveCraftOutputId.ToolConcreteVibrator,
-                PrimitiveCraftOutputId.ToolTorqueWrench
+                PrimitiveCraftOutputId.IronTampingRod,
+                PrimitiveCraftOutputId.BlacksmithBoxSpannerAndDriftPin
             };
             foreach (PrimitiveCraftOutputId outId in rebarStationOutputs)
             {
@@ -1145,8 +1145,8 @@ namespace Stratocraft.StandaloneCoreTests
                 "InventoryItemKind.RoofTile",
                 "InventoryItemKind.PortlandCementBag",
                 "InventoryItemKind.SteelRebarBundle",
-                "InventoryItemKind.PlywoodSheathingPanel",
-                "InventoryItemKind.TelescopicShoringProp",
+                "InventoryItemKind.TimberFormworkBoard",
+                "InventoryItemKind.TimberWedgeShoringProp",
                 "InventoryItemKind.SteelHBeamColumn",
                 "InventoryItemKind.SteelGuyWireBrace",
                 "InventoryItemKind.SteelXBraceAndDeck",

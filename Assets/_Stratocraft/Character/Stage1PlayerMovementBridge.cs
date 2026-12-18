@@ -1076,6 +1076,66 @@ namespace Stratocraft.Character
                    VoxelBitUtility.IsPhysicallySolid(raw);
         }
 
+        // Faz R4.2B: Dik merdiven (SimpleWoodenLadder / ArchitectLadder / dikey Climbing) 3-nokta temas kapisi (0-GC steady-state)
+        private bool _wasVerticalLadderClimbBlocked;
+        private string _lastVerticalLadderBlockReason = string.Empty;
+
+        public bool IsVerticalLadderClimbBlocked => _wasVerticalLadderClimbBlocked;
+        public string LastVerticalLadderBlockReason => _lastVerticalLadderBlockReason;
+
+        public void ResetVerticalLadderBlockState()
+        {
+            _wasVerticalLadderClimbBlocked = false;
+            _lastVerticalLadderBlockReason = string.Empty;
+        }
+
+        /// <summary>
+        /// Faz R4.2B: Saf C# (.NET 10 ve Unity 6 ortak) dik merdiven 3-nokta temas denetimi.
+        /// Omuz kutugu, uzun kalas destesi, iki elli kova/tas/kiris veya &gt;60 kg engellenir;
+        /// BrickHod (&lt;= 60 kg) 1 eli serbest biraktigi icin izin verilir.
+        /// Ayrik bloklama gecisinde bir kez <c>[R4-LADDER]</c> logu yazar (steady-state 0 B GC).
+        /// </summary>
+        public bool EvaluateVerticalLadderThreePointGate(
+            ShoulderAndBrickHodCarryCore carryCore,
+            bool isCreativeMode,
+            float totalCarriedMassKg,
+            bool isActiveHandsSingleOrFreeForLadder,
+            bool isAttemptingVerticalAscent,
+            out string blockReason)
+        {
+            if (!isAttemptingVerticalAscent)
+            {
+                _wasVerticalLadderClimbBlocked = false;
+                _lastVerticalLadderBlockReason = string.Empty;
+                blockReason = string.Empty;
+                return true;
+            }
+
+            if (carryCore.CanClimbVerticalLadderWithCurrentLoad(
+                    isCreativeMode,
+                    totalCarriedMassKg,
+                    isActiveHandsSingleOrFreeForLadder,
+                    out blockReason))
+            {
+                _wasVerticalLadderClimbBlocked = false;
+                _lastVerticalLadderBlockReason = string.Empty;
+                return true;
+            }
+
+            if (!_wasVerticalLadderClimbBlocked ||
+                !string.Equals(_lastVerticalLadderBlockReason, blockReason, StringComparison.Ordinal))
+            {
+                _wasVerticalLadderClimbBlocked = true;
+                _lastVerticalLadderBlockReason = blockReason;
+                RevisionDiagnosticLogger.LogEvent(
+                    ShoulderAndBrickHodCarryCore.LogTagLadder,
+                    nameof(EvaluateVerticalLadderThreePointGate),
+                    $"action=BlockVerticalLadder massKg={totalCarriedMassKg:F1} shoulderKind={carryCore.CarriedShoulderKind} brickHodCount={carryCore.BrickHodCount} singleHandFree={isActiveHandsSingleOrFreeForLadder} reason={blockReason}");
+            }
+
+            return false;
+        }
+
 #if UNITY_5_3_OR_NEWER
         private const float VoidRescueThresholdY = -14.0f;
         private const float MaxStepUpHeightMeters = 0.65f;
@@ -1116,6 +1176,46 @@ namespace Stratocraft.Character
 
         /// <summary>Oyuncunun kafasi su anda kati bir blok icinde sikismis / gomulmus durumda mi?</summary>
         public bool IsHeadSuffocatingInSolidBlock { get; private set; }
+
+        /// <summary>
+        /// Faz R4.2B: Unity dik merdiven (SimpleWoodenLadder / ArchitectLadder) 3-nokta temas kapisi.
+        /// <see cref="Stage1HolsterAndBackpackController.CanClimbVerticalLadderWithCurrentLoad"/> sonucunu
+        /// uygular ve ayrik bloklama gecisinde <c>[R4-LADDER]</c> logu uretir.
+        /// </summary>
+        public bool EvaluateVerticalLadderThreePointGate(
+            Stage1HolsterAndBackpackController holsterCtrl,
+            bool isCreativeMode,
+            bool isAttemptingVerticalAscent,
+            out string blockReason)
+        {
+            if (holsterCtrl == null || !isAttemptingVerticalAscent)
+            {
+                _wasVerticalLadderClimbBlocked = false;
+                _lastVerticalLadderBlockReason = string.Empty;
+                blockReason = string.Empty;
+                return true;
+            }
+
+            if (holsterCtrl.CanClimbVerticalLadderWithCurrentLoad(isCreativeMode, out blockReason))
+            {
+                _wasVerticalLadderClimbBlocked = false;
+                _lastVerticalLadderBlockReason = string.Empty;
+                return true;
+            }
+
+            if (!_wasVerticalLadderClimbBlocked ||
+                !string.Equals(_lastVerticalLadderBlockReason, blockReason, StringComparison.Ordinal))
+            {
+                _wasVerticalLadderClimbBlocked = true;
+                _lastVerticalLadderBlockReason = blockReason;
+                RevisionDiagnosticLogger.LogEvent(
+                    ShoulderAndBrickHodCarryCore.LogTagLadder,
+                    nameof(EvaluateVerticalLadderThreePointGate),
+                    $"action=BlockVerticalLadder massKg={holsterCtrl.TotalCarriedMassKg:F1} shoulderKind={holsterCtrl.CarryCore.CarriedShoulderKind} brickHodCount={holsterCtrl.BrickHodCount} singleHandFree={holsterCtrl.IsActiveHandsSingleOrFreeForLadder} reason={blockReason}");
+            }
+
+            return false;
+        }
 
         /// <summary>Kafanin veya kameranin icinde bulundugu kati blogun MaterialID degeri (Toprak, Tas, Kum vb.).</summary>
         public byte SuffocatingBlockMaterialId { get; private set; }
@@ -1188,6 +1288,14 @@ namespace Stratocraft.Character
         private float _creativeFlightClockSec;
         private float _lastCreativeSpaceTapTime = -10f;
         private float _creativeFlyTakeoffGraceSec;
+
+        // R1.2: Agirlik/Yuklenme anlik durumu ve ayrik [R1-WEIGHT] gecis telemetrisi (0-GC kararli durum)
+        public EncumbranceSnapshot CurrentEncumbranceSnapshot { get; private set; } =
+            InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(0f, false);
+        private bool _hasLoggedWeightTelemetry;
+        private EncumbranceBand _lastLoggedWeightBand;
+        private float _lastLoggedWeightKg;
+        private bool _lastLoggedWeightCreative;
         /// <summary>Tekil yapisal fizik otoritesi (Stage1RigidTimberBridge) ve ic mekan/kapi kontrolcusu referanslari.</summary>
         public Stage1RigidTimberBridge? BoundRigidTimberBridge { get; set; }
         public Stage1TimberInteriorController? BoundInteriorController { get; set; }
@@ -1235,6 +1343,29 @@ namespace Stratocraft.Character
             statusFeedback = string.Empty;
             _movementState.EquippedMassKg = equippedMassKg;
             _movementState.IsBackpackOverlayOpen = isBackpackOpen ? (byte)1 : (byte)0;
+
+            EncumbranceSnapshot enc = InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(equippedMassKg, isCreativeMode);
+            CurrentEncumbranceSnapshot = enc;
+            if (!_hasLoggedWeightTelemetry ||
+                enc.Band != _lastLoggedWeightBand ||
+                MathF.Abs(equippedMassKg - _lastLoggedWeightKg) >= 0.5f ||
+                isCreativeMode != _lastLoggedWeightCreative)
+            {
+                float prevKg = _hasLoggedWeightTelemetry ? _lastLoggedWeightKg : 0f;
+                RevisionDiagnosticLogger.LogEvent(
+                    "R1-WEIGHT",
+                    nameof(StepCharacterPhysics),
+                    $"kgBefore={prevKg:F2} kgAfter={equippedMassKg:F2} band={enc.Band} speedMult={enc.SpeedMultiplier:F2} jumpMult={enc.JumpMultiplier:F2} sprintAllowed={enc.SprintAllowed} ladderAllowed={enc.LadderAllowed} ladderSpdMult={enc.LadderSpeedMultiplier:F2} stamDrainMult={enc.StaminaDrainMultiplier:F2} stamRegenMult={enc.StaminaRegenMultiplier:F2} creative={isCreativeMode}");
+                _hasLoggedWeightTelemetry = true;
+                _lastLoggedWeightBand = enc.Band;
+                _lastLoggedWeightKg = equippedMassKg;
+                _lastLoggedWeightCreative = isCreativeMode;
+            }
+
+            if (wantSprint && !enc.SprintAllowed && !isCreativeMode)
+            {
+                wantSprint = false;
+            }
             _creativeFlightClockSec += deltaTime;
             if (_creativeFlyTakeoffGraceSec > 0f)
             {
@@ -1393,7 +1524,7 @@ namespace Stratocraft.Character
 
             bool prevSliding = _movementState.Stance == CharacterStance.Sliding;
             if (!prevSliding && wantSprint && wantCrouch && wishDir.sqrMagnitude > 0.04f)
-                PhysicalCharacterControllerSystem.TryInitiateSlide(ref _movementState, ref _vitals, (wishDir.x, wishDir.z));
+                PhysicalCharacterControllerSystem.TryInitiateSlide(ref _movementState, ref _vitals, (wishDir.x, wishDir.z), isCreativeMode);
 
             // Gercek voksel + 3B moduler tavan yuksekligi (Headroom Clearance) kontrolu: egimli zemini tavan sanmamak icin acik hava boslugunu olc
             MeasureHeadroomClearanceWithModular(worldChunks, pos, groundY, out bool rawCanCrouch115, out bool rawCanStand180);
@@ -1445,7 +1576,7 @@ namespace Stratocraft.Character
             }
 
             float staminaBeforeMove = _vitals.Stamina;
-            _controllerSystem.StepMovement(ref _movementState, ref _vitals, reqStance, (wishDir.x, wishDir.z), headroomBlocks, deltaTime);
+            _controllerSystem.StepMovement(ref _movementState, ref _vitals, reqStance, (wishDir.x, wishDir.z), headroomBlocks, deltaTime, isCreativeMode);
             float staminaDrainMult = Stage1GameSettings.StaminaDrainMultiplier;
             if (staminaDrainMult <= 0.01f)
             {
@@ -2110,7 +2241,13 @@ namespace Stratocraft.Character
                 return;
             }
 
-            float drainMult = Stage1GameSettings.StaminaDrainMultiplier;
+            float drainMult = Stage1GameSettings.StaminaDrainMultiplier * CurrentEncumbranceSnapshot.StaminaDrainMultiplier;
+            float jumpMult = CurrentEncumbranceSnapshot.JumpMultiplier;
+            if (jumpMult <= 0.01f)
+            {
+                statusFeedback = "AŞIRI YÜK KİLİDİ (>60 kg): Zıplama ve tırmanma kilitli! Yükünüzü azaltın.";
+                return;
+            }
             float mantleCost = 15.0f * drainMult;
             if (hasLedgeAhead && !_isMantling && _vitals.Stamina >= mantleCost)
             {
@@ -2137,7 +2274,7 @@ namespace Stratocraft.Character
             if (canJumpFromGround && _vitals.Stamina >= jumpCost)
             {
                 if (drainMult > 0.01f) PhysicalCharacterControllerSystem.ConsumeStamina(ref _vitals, ref _movementState, jumpCost);
-                _verticalVelocity = 6.45f * Stage1GameSettings.PlayerJumpMultiplier;
+                _verticalVelocity = 6.45f * Stage1GameSettings.PlayerJumpMultiplier * Mathf.Sqrt(Mathf.Clamp01(jumpMult));
                 _jumpLaunchTimer = 0.20f;
                 _coyoteGroundedTimer = 0f;
                 _movementState.IsGrounded = 0;
