@@ -6,6 +6,7 @@ using Stratocraft.Core.Constants;
 using Stratocraft.Core.Construction;
 using Stratocraft.Core.Logging;
 using Stratocraft.Core.Structures;
+using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.Concrete;
 using Stratocraft.Physics.RigidTimber;

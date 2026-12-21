@@ -4808,7 +4808,7 @@ namespace Stratocraft.Character
                         if (!matched) tempSkipped++;
                         else if (nd.ElementKind == PlanElementKind.FormworkPanel ||
                                  nd.ElementKind == PlanElementKind.ShoringProp ||
-                                 nd.ElementKind == PlanElementKind.ArchCentering)
+                                 nd.ElementKind == PlanElementKind.ArchCenteringFrame)
                         {
                             unstrippedTempInWorld++;
                         }
@@ -4843,7 +4843,7 @@ namespace Stratocraft.Character
                         if (!matched) tempSkipped++;
                         else if (nd.ElementKind == PlanElementKind.FormworkPanel ||
                                  nd.ElementKind == PlanElementKind.ShoringProp ||
-                                 nd.ElementKind == PlanElementKind.ArchCentering)
+                                 nd.ElementKind == PlanElementKind.ArchCenteringFrame)
                         {
                             unstrippedTempInWorld++;
                         }

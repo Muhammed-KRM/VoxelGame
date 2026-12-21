@@ -120,7 +120,7 @@ namespace Stratocraft.Networking.Session
             _ownsTransport = ownsTransport;
             _playerUuid = string.IsNullOrWhiteSpace(playerUuid) ? Guid.NewGuid().ToString("D") : playerUuid;
             _playerDisplayName = string.IsNullOrWhiteSpace(playerDisplayName) ? "Gezgin" : playerDisplayName;
-            _clientNonce64 = (ulong)Environment.TickCount64 ^ ((ulong)_playerUuid.GetHashCode() << 19) ^ 0x5343_2026_9E37UL;
+            _clientNonce64 = (ulong)System.Diagnostics.Stopwatch.GetTimestamp() ^ ((ulong)_playerUuid.GetHashCode() << 19) ^ 0x5343_2026_9E37UL;
         }
 
         public static NetworkClientSession CreateUdpClient(string playerUuid, string playerDisplayName)

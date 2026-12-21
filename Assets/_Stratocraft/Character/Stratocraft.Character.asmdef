@@ -10,6 +10,7 @@
     "Stratocraft.Inventory",
     "Stratocraft.CreaturesAI",
     "Stratocraft.Networking",
+    "Stratocraft.UI",
     "Unity.Burst",
     "Unity.Collections",
     "Unity.Entities",

@@ -18,6 +18,7 @@ using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Rendering;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Networking;
+using Stratocraft.UI.Config;
 using Stratocraft.Physics.Concrete;
 using Stratocraft.Physics.Data;
 using Stratocraft.Physics.Diagnostics;
@@ -141,10 +142,77 @@ namespace Stratocraft.Character
         private float _rmbPendingHoldStartSec;
         private Vector3 _rmbPendingMousePos;
         private DragBuildToolMode _rmbPendingToolMode;
+        private StratocraftMainMenuAndNetBridge? _mainMenuBridge;
+        private int _lastInGameEscapeConsumedFrame = -1;
+
+        public StratocraftMainMenuAndNetBridge? MainMenuBridge => _mainMenuBridge;
+
+        public bool HasInGameSubModalConsumingEscape()
+        {
+            if (_lastInGameEscapeConsumedFrame == Time.frameCount)
+            {
+                return true;
+            }
+
+            return _stoneKnappingCtrl.IsBusy ||
+                   _unifiedRadialWheel.IsOpen ||
+                   _holsterCtrl.InventoryUi.IsChestWindowOpen ||
+                   _blueprintPlannerCtrl.IsDrawingModeActive ||
+                   (_architectSiteCamera != null && _architectSiteCamera.IsOverheadActive) ||
+                   _modStudioCtrl.IsOpen ||
+                   _recipeBookUi.IsOpen ||
+                   _holsterCtrl.InventoryUi.IsCreativeCatalogOpen ||
+                   _isBodyInspectMode ||
+                   _holsterCtrl.IsBackpackOpen ||
+                   _wheelbarrowCtrl.IsPushingWheelbarrow ||
+                   _looseBuildSystem.HasValidGhostPlacement;
+        }
+
+        public void SaveWorldFromMenuBridge()
+        {
+            SaveAllChunksToRegionStore();
+        }
+
+        public void ApplyWorldRulesFromMenuBridge(WorldRulesConfig rules)
+        {
+            if (rules == null)
+            {
+                return;
+            }
+
+            _holsterCtrl.IsCreativeMode = rules.IsCreativeMode;
+            _movementBridge.Vitals.MaxHp = Mathf.Clamp(rules.StartingHp, 50, 500);
+            if (_movementBridge.Vitals.CurrentHp <= 0f || _movementBridge.Vitals.CurrentHp > _movementBridge.Vitals.MaxHp)
+            {
+                _movementBridge.Vitals.CurrentHp = _movementBridge.Vitals.MaxHp;
+            }
+
+            _creatureBridge.ApplyLiveDifficultyMultipliers();
+
+            if (rules.WorldSeed != StratocraftFloatingIslandWorldGen.ActiveWorldSeed)
+            {
+                RegenerateWorldWithSeed(rules.WorldSeed);
+            }
+        }
+
+        public void RestoreGameplayCursorAndCameraFromMenuBridge()
+        {
+            if (PlayerCamera != null)
+            {
+                PlayerCamera.fieldOfView = Stage1GameSettings.CameraFieldOfView;
+            }
+
+            if (!Stage1ModalInputPolicy.NeedsUnlockedCursor(CollectActiveModalFlags()))
+            {
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+            }
+        }
 
         private ActiveModalFlags CollectActiveModalFlags()
         {
             ActiveModalFlags flags = ActiveModalFlags.None;
+            if (_mainMenuBridge != null && _mainMenuBridge.IsBlockingGameplay) flags |= ActiveModalFlags.MainMenuOrUiToolkit;
             if (_escapeMenuCtrl.IsMenuOpen) flags |= ActiveModalFlags.EscapeMenu;
             if (_recipeBookUi.IsOpen) flags |= ActiveModalFlags.RecipeBook;
             if (_holsterCtrl.IsBackpackOpen) flags |= ActiveModalFlags.BackpackOrCatalog;
@@ -1740,7 +1808,17 @@ namespace Stratocraft.Character
                 _organicTreeCanopySystem.UpdateTreeVisibilityAndShadowCulling(cullCamPos, camUnderground);
             }
             RebuildAllDirtyChunks(forceImmediateAll: false);
-            Cursor.lockState = CursorLockMode.Locked; Cursor.visible = false;
+            _mainMenuBridge = StratocraftMainMenuAndNetBridge.EnsureAttached(this);
+            if (_mainMenuBridge == null || !_mainMenuBridge.IsBlockingGameplay)
+            {
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+            }
+            else
+            {
+                Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
+            }
         }
 
         private void InitializeRegionalTerrainAndOffScreenSystems()
@@ -2302,6 +2380,26 @@ namespace Stratocraft.Character
             long spanId = sampleTelemetryThisFrame
                 ? (_telemetryLogger?.LogPipelineStart(1UL, nameof(Stage1InteractivePlayController), "Update") ?? -1L)
                 : -1L;
+
+            bool mainMenuBackdropOnly = _mainMenuBridge != null && _mainMenuBridge.IsInMainMenuBackdrop;
+            if (mainMenuBackdropOnly)
+            {
+                StepAtmosphereSolarCloudsAndHydrology(dt);
+                StepActiveLightningVisuals(dt);
+                StepDynamicContinentChunkStreaming();
+                UpdateFrustumVisibility();
+                if (Time.unscaledTime >= _nextTreeVisibilityCullTime)
+                {
+                    _nextTreeVisibilityCullTime = Time.unscaledTime + 0.25f;
+                    Vector3 cullCamPos = PlayerCamera != null ? PlayerCamera.transform.position : transform.position;
+                    bool camUnderground = cullCamPos.y < StratocraftFloatingIslandWorldGen.SampleIslandTopSurfaceY(cullCamPos.x, cullCamPos.z) - 10.0f;
+                    _organicTreeCanopySystem.UpdateTreeVisibilityAndShadowCulling(cullCamPos, camUnderground);
+                }
+                RebuildAllDirtyChunks(forceImmediateAll: false);
+                if (spanId >= 0L) _telemetryLogger?.LogPipelineEnd(spanId, "OK");
+                _profPrevUpdateMs = (System.Diagnostics.Stopwatch.GetTimestamp() - tUpdateStart) * ProfTicksToMs;
+                return;
+            }
 
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             HandleCameraModeAndPersistenceHotkeys();
@@ -6599,6 +6697,7 @@ namespace Stratocraft.Character
 
         private void HandleCameraModeAndPersistenceHotkeys()
         {
+            if (_mainMenuBridge != null && _mainMenuBridge.IsBlockingGameplay) return;
             if (_stoneKnappingCtrl.IsBusy) return;
 
             // PT-03 & PT-04: Tekil [ESC] oncelik merdiveni (Acik modal pencereler ve aktif insa modu once kapanir; ESC menusune sizmaz!)
@@ -6606,12 +6705,14 @@ namespace Stratocraft.Character
             {
                 if (_unifiedRadialWheel.IsOpen)
                 {
-                    _unifiedRadialWheel.Close();
+                    _unifiedRadialWheel.Close(restoreCursorLock: true);
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     return;
                 }
                 if (_holsterCtrl.InventoryUi.IsChestWindowOpen)
                 {
                     _holsterCtrl.InventoryUi.CloseStorageChest();
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     if (!Stage1ModalInputPolicy.NeedsUnlockedCursor(CollectActiveModalFlags()))
                     {
                         Cursor.lockState = CursorLockMode.Locked;
@@ -6622,11 +6723,13 @@ namespace Stratocraft.Character
                 if (_blueprintPlannerCtrl.IsDrawingModeActive && !_escapeMenuCtrl.IsMenuOpen)
                 {
                     // [ESC] kademeli planlayici iptali Step() icinde ConsumeKeyDown(KeyCode.Escape) ile islenir; Pause menusu acilmasin!
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     return;
                 }
                 if (_architectSiteCamera != null && _architectSiteCamera.IsOverheadActive)
                 {
                     _architectSiteCamera.Exit();
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     if (!Stage1ModalInputPolicy.NeedsUnlockedCursor(CollectActiveModalFlags()))
                     {
                         Cursor.lockState = CursorLockMode.Locked;
@@ -6637,16 +6740,19 @@ namespace Stratocraft.Character
                 if (_modStudioCtrl.IsOpen)
                 {
                     _modStudioCtrl.SetOpen(false);
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     return;
                 }
                 if (_recipeBookUi.IsOpen)
                 {
                     _recipeBookUi.Close(restoreCursorLock: true);
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     return;
                 }
                 if (_holsterCtrl.InventoryUi.IsCreativeCatalogOpen)
                 {
                     _holsterCtrl.InventoryUi.IsCreativeCatalogOpen = false;
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     Cursor.lockState = CursorLockMode.Locked;
                     Cursor.visible = false;
                     return;
@@ -6655,13 +6761,21 @@ namespace Stratocraft.Character
                 {
                     _isBodyInspectMode = false;
                     _hoveredBodyArmorSlot = -1;
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     Cursor.lockState = CursorLockMode.Locked;
                     Cursor.visible = false;
+                    return;
+                }
+                if (_holsterCtrl.IsBackpackOpen && _mainMenuBridge != null)
+                {
+                    ToggleBackpackMatCallback();
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     return;
                 }
                 if (_wheelbarrowCtrl.IsPushingWheelbarrow)
                 {
                     _wheelbarrowCtrl.TryHandleInteractKeyE(PlayerCamera, transform, _miningCtrl, _holsterCtrl, _combatBridge);
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     return;
                 }
                 if (_looseBuildSystem.HasValidGhostPlacement)
@@ -6671,18 +6785,26 @@ namespace Stratocraft.Character
                         _miningCtrl,
                         emptyHotbarSelectionIfHammer: true,
                         customFeedback: "🔨 İnşa modu kapatıldı — el boşaltıldı.");
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
                     return;
                 }
             }
 
-            bool isBagOpen = _holsterCtrl.IsBackpackOpen;
-            _toggleBackpackMatCallbackCached ??= ToggleBackpackMatCallback;
-            _escapeMenuCtrl.StepEscapeKeyAndRebind(
-                ref isBagOpen,
-                _toggleBackpackMatCallbackCached,
-                _creatureBridge,
-                PlayerCamera);
-            if (_escapeMenuCtrl.IsWaitingForKeyRebind) return;
+            if (_mainMenuBridge == null)
+            {
+                bool isBagOpen = _holsterCtrl.IsBackpackOpen;
+                _toggleBackpackMatCallbackCached ??= ToggleBackpackMatCallback;
+                _escapeMenuCtrl.StepEscapeKeyAndRebind(
+                    ref isBagOpen,
+                    _toggleBackpackMatCallbackCached,
+                    _creatureBridge,
+                    PlayerCamera);
+                if (_escapeMenuCtrl.IsWaitingForKeyRebind) return;
+            }
+            else if (PlayerCamera != null && Mathf.Abs(PlayerCamera.fieldOfView - Stage1GameSettings.CameraFieldOfView) > 0.05f)
+            {
+                PlayerCamera.fieldOfView = Stage1GameSettings.CameraFieldOfView;
+            }
 
             bool externalUiBlockingRecipeBook = _escapeMenuCtrl.IsMenuOpen ||
                                                 _holsterCtrl.IsBackpackOpen ||
@@ -7086,10 +7208,14 @@ namespace Stratocraft.Character
 
         private void RegenerateWorldWithNewRandomSeed()
         {
+            RegenerateWorldWithSeed(UnityEngine.Random.Range(1000, 99999));
+        }
+
+        private void RegenerateWorldWithSeed(int nextSeed)
+        {
             FlushPendingBackgroundStreamBatch(returnUnusedToPool: true);
             FlushPendingBackgroundDistantMeshBatch();
             CompleteAllPendingColliderBakes();
-            int nextSeed = UnityEngine.Random.Range(1000, 99999);
             StratocraftFloatingIslandWorldGen.ActiveWorldSeed = nextSeed;
             var keys = new List<(int cx, int cz)>(_worldChunks.Keys);
             if (keys.Count == 1)
@@ -11662,6 +11788,11 @@ namespace Stratocraft.Character
 
         private void OnGUIInner()
         {
+            if (_mainMenuBridge != null && _mainMenuBridge.IsBlockingGameplay)
+            {
+                return;
+            }
+
             ActiveModalFlags guiModalFlags = CollectActiveModalFlags();
             bool anyInteractiveModalOpen =
                 Stage1ModalInputPolicy.AcceptsOnGuiMouseEvents(guiModalFlags) ||
@@ -16034,28 +16165,39 @@ namespace Stratocraft.Character
 
             float toastW = Mathf.Min(720f, screenW - 36f);
             float baseX = (screenW - toastW) * 0.5f;
-            float topY = _holsterCtrl.IsCreativeMode ? 42f : 14f;
+            float timeScaleExtraY = Stage1GameSettings.TimeScaleMultiplier > 1.01f ? 26f : 0f;
+            float topY = (_holsterCtrl.IsCreativeMode ? 72f : 44f) + timeScaleExtraY;
             Color prevColor = GUI.color;
+            Color prevBg = GUI.backgroundColor;
             Color prevContent = GUI.contentColor;
 
             for (int i = 0; i < visibleCount; i++)
             {
                 ref readonly HudToastEntry entry = ref _hudToastScratch[i];
                 float fade01 = entry.RemainingSec < 0.75f ? Mathf.Clamp01(entry.RemainingSec / 0.75f) : 1.0f;
-                GUI.color = entry.Severity switch
+                Color accentColor = entry.Severity switch
                 {
-                    HudToastSeverity.Error => new Color(0.95f, 0.25f, 0.22f, 0.94f * fade01),
-                    HudToastSeverity.Warning => new Color(0.96f, 0.72f, 0.20f, 0.94f * fade01),
-                    HudToastSeverity.Success => new Color(0.24f, 0.85f, 0.46f, 0.94f * fade01),
-                    _ => new Color(0.20f, 0.30f, 0.42f, 0.90f * fade01)
+                    HudToastSeverity.Error => new Color(0.95f, 0.28f, 0.25f, fade01),
+                    HudToastSeverity.Warning => new Color(0.95f, 0.72f, 0.22f, fade01),
+                    HudToastSeverity.Success => new Color(0.22f, 0.82f, 0.46f, fade01),
+                    _ => new Color(0.32f, 0.70f, 0.96f, fade01)
                 };
-                GUI.contentColor = new Color(1.0f, 1.0f, 1.0f, fade01);
+
+                Rect r = new Rect(baseX, topY + i * 34f, toastW, 30f);
+                GUI.color = new Color(0.06f, 0.09f, 0.13f, 0.94f * fade01);
+                GUI.DrawTexture(r, Texture2D.whiteTexture);
+                GUI.color = accentColor;
+                GUI.DrawTexture(new Rect(r.x, r.y, 4f, r.height), Texture2D.whiteTexture);
+
+                GUI.color = Color.white;
+                GUI.backgroundColor = new Color(0f, 0f, 0f, 0f);
+                GUI.contentColor = new Color(0.98f, 0.99f, 1.0f, fade01);
                 _hudToastContents[i].text = entry.Message;
-                Rect r = new Rect(baseX, topY + i * 32f, toastW, 28f);
                 GUI.Box(r, _hudToastContents[i], _toastBoxStyle!);
             }
 
             GUI.color = prevColor;
+            GUI.backgroundColor = prevBg;
             GUI.contentColor = prevContent;
         }
 

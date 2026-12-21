@@ -5,8 +5,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using NUnit.Framework;
+using Stratocraft.Character;
 using Stratocraft.Core.Config;
 using Stratocraft.Networking;
+using Stratocraft.Networking.Config;
+using Stratocraft.Networking.Discovery;
+using Stratocraft.Networking.Transport;
 using Stratocraft.UI.Config;
 using Stratocraft.UI.Input;
 using Stratocraft.UI.Persistence;
@@ -765,6 +769,124 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(LocalizationTableTrEn.GetErrorTitle(errCode, "EN"), Is.Not.Empty);
                 Assert.That(LocalizationTableTrEn.GetErrorDescription(errCode, "TR"), Is.Not.Empty);
             }
+        }
+
+        [Test]
+        public void MainMenuWiringBridge_AppliesWorldRulesAndUserSettingsToStage1GameSettings_PreservingPeacefulZeroAggro()
+        {
+            var rules = new WorldRulesConfig
+            {
+                WorldDisplayName = "Kuzey Adasi",
+                WorldSeed = 778899,
+                CombatDifficultySubPreset = 0,
+                CreatureAggressionMultiplier = 0.0f,
+                CreatureHealthMultiplier = 0.65f,
+                CreatureDamageMultiplier = 0.0f,
+                CalorieDrainMultiplier = 0.45f,
+                ThirstDrainMultiplier = 0.55f,
+                CarryWeightCapacityMultiplier = 2.5f,
+                EncumbranceEnabled = false,
+                StructuralCollapseMode = CollapseRuleMode.Kapali,
+                MortarAndConcreteCuringMultiplier = 2.0f,
+                BloodMoonIntervalDays = 7,
+                GlobalDisasterFrequencyMultiplier = 0.5f,
+                StartingHp = 180
+            };
+
+            StratocraftMainMenuWiringHelpers.ApplyWorldRulesToGameSettings(rules);
+            Assert.That(Stage1GameSettings.CreatureAggressionMultiplier, Is.EqualTo(0.0f).Within(0.0001f));
+            Assert.That(Stage1GameSettings.DifficultyPreset, Is.EqualTo(0));
+            Assert.That(Stage1GameSettings.CalorieDrainMultiplier, Is.EqualTo(0.45f).Within(0.001f));
+            Assert.That(Stage1GameSettings.ThirstDrainMultiplier, Is.EqualTo(0.55f).Within(0.001f));
+            Assert.That(Stage1GameSettings.CarryWeightCapacityMultiplier, Is.EqualTo(2.5f).Within(0.001f));
+            Assert.That(Stage1GameSettings.EncumbranceEnabled, Is.False);
+            Assert.That(Stage1GameSettings.StructuralCollapseEnabled, Is.False);
+            Assert.That(Stage1GameSettings.MortarAndConcreteCuringMultiplier, Is.EqualTo(2.0f).Within(0.001f));
+            Assert.That(Stage1GameSettings.BloodMoonIntervalDays, Is.EqualTo(7));
+            Assert.That(Stage1GameSettings.StartingHp, Is.EqualTo(180));
+
+            var userCfg = new UserSettingsConfig();
+            userCfg.GraphicsAndPerformance.CameraFieldOfView = 92.0f;
+            userCfg.GraphicsAndPerformance.RenderDistanceChunks = 12;
+            userCfg.GraphicsAndPerformance.EnableViewConeChunkStreaming = true;
+            userCfg.GraphicsAndPerformance.EnableDistantHorizonLod = false;
+            userCfg.Audio.MasterVolume = 0.62f;
+            userCfg.Controls.MouseSensitivity = 1.75f;
+            userCfg.Controls.InvertMouseY = true;
+            userCfg.GameplayAndHud.HudScalePercent = 115;
+
+            StratocraftMainMenuWiringHelpers.ApplyUserSettingsToGameSettings(userCfg);
+            Assert.That(Stage1GameSettings.CameraFieldOfView, Is.EqualTo(92.0f).Within(0.001f));
+            Assert.That(Stage1GameSettings.RenderDistanceChunks, Is.EqualTo(12));
+            Assert.That(Stage1GameSettings.EnableViewConeChunkStreaming, Is.True);
+            Assert.That(Stage1GameSettings.EnableDistantHorizonLod, Is.False);
+            Assert.That(Stage1GameSettings.MasterVolume, Is.EqualTo(0.62f).Within(0.001f));
+            Assert.That(Stage1GameSettings.MouseSensitivity, Is.EqualTo(1.75f).Within(0.001f));
+            Assert.That(Stage1GameSettings.InvertMouseY, Is.True);
+            Assert.That(Stage1GameSettings.HudScalePercent, Is.EqualTo(115));
+
+            // Restore neutral defaults so other test fixtures see clean static settings
+            StratocraftMainMenuWiringHelpers.ApplyWorldRulesToGameSettings(new WorldRulesConfig());
+            StratocraftMainMenuWiringHelpers.ApplyUserSettingsToGameSettings(new UserSettingsConfig());
+        }
+
+        [Test]
+        public void MainMenuWiringBridge_MapsAllNetErrorsAndResolvesBothInviteCodeFormatsAndDirectEndpoints()
+        {
+            Assert.That(StratocraftMainMenuWiringHelpers.MapNetErrorToUiError(NetErrorCode.Timeout), Is.EqualTo(StratocraftErrorCode.NetErr01Timeout));
+            Assert.That(StratocraftMainMenuWiringHelpers.MapNetErrorToUiError(NetErrorCode.ServerFull), Is.EqualTo(StratocraftErrorCode.NetErr02ServerFull));
+            Assert.That(StratocraftMainMenuWiringHelpers.MapNetErrorToUiError(NetErrorCode.WrongPassword), Is.EqualTo(StratocraftErrorCode.NetErr03InvalidPassword));
+            Assert.That(StratocraftMainMenuWiringHelpers.MapNetErrorToUiError(NetErrorCode.VersionMismatch), Is.EqualTo(StratocraftErrorCode.NetErr04VersionMismatch));
+            Assert.That(StratocraftMainMenuWiringHelpers.MapNetErrorToUiError(NetErrorCode.ModHashMismatch), Is.EqualTo(StratocraftErrorCode.NetErr05ModHashMismatch));
+            Assert.That(StratocraftMainMenuWiringHelpers.MapNetErrorToUiError(NetErrorCode.KickedOrBanned), Is.EqualTo(StratocraftErrorCode.NetErr06KickedOrBanned));
+            Assert.That(StratocraftMainMenuWiringHelpers.MapNetErrorToUiError(NetErrorCode.ConnectionLost), Is.EqualTo(StratocraftErrorCode.NetErr07ConnectionLost));
+
+            // Format 1: InviteCodeCodec compact STRT-XXXX-XXXX
+            NetworkEndpoint orig = NetworkEndpoint.LocalhostIPv4(19876);
+            string compactCode = InviteCodeCodec.Encode(in orig, 0x1234);
+            Assert.That(
+                StratocraftMainMenuWiringHelpers.TryResolveJoinEndpoint(new JoinServerRequest { InviteCode = compactCode }, 7777, out NetworkEndpoint ep1, out _),
+                Is.True);
+            Assert.That(ep1, Is.EqualTo(orig));
+
+            // Format 2: HostSessionViewModel STRT-XXXX-XXXX-XXXX
+            string vmCode = HostSessionViewModel.EncodeInviteCode("127.0.0.1", 19877, 0x0555);
+            Assert.That(
+                StratocraftMainMenuWiringHelpers.TryResolveJoinEndpoint(new JoinServerRequest { InviteCode = vmCode }, 7777, out NetworkEndpoint ep2, out _),
+                Is.True);
+            Assert.That(ep2, Is.EqualTo(NetworkEndpoint.LocalhostIPv4(19877)));
+
+            // Format 3: Direct IP:Port
+            Assert.That(
+                StratocraftMainMenuWiringHelpers.TryResolveJoinEndpoint(new JoinServerRequest { HostAddress = "127.0.0.1", Port = 7799 }, 7777, out NetworkEndpoint ep3, out _),
+                Is.True);
+            Assert.That(ep3, Is.EqualTo(NetworkEndpoint.LocalhostIPv4(7799)));
+
+            // ServerConfig builders from HostSessionRequest and DedicatedLauncherConfig
+            var hostReq = new HostSessionRequest { RoomName = "Oda1", NetcodePort = 7780, MaxPlayers = 12, Password = "secret", Visibility = RoomVisibilityMode.LanOnly };
+            WorldServerConfig hostCfg = StratocraftMainMenuWiringHelpers.BuildServerConfigFromHostRequest(hostReq, "HostA");
+            Assert.That(hostCfg.ServerName, Is.EqualTo("Oda1"));
+            Assert.That(hostCfg.NetcodePort, Is.EqualTo(7780));
+            Assert.That(hostCfg.HasPassword, Is.True);
+            Assert.That(hostCfg.Visibility, Is.EqualTo(ServerVisibilityMode.LanOnly));
+
+            var dedCfg = new DedicatedLauncherConfig { ServerName = "Dedi1", NetcodePort = 7790, MaxPlayers = 250 };
+            WorldServerConfig srvCfg = StratocraftMainMenuWiringHelpers.BuildServerConfigFromDedicatedConfig(dedCfg);
+            Assert.That(srvCfg.IsDedicatedServer, Is.True);
+            Assert.That(srvCfg.MaxPlayers, Is.EqualTo(250));
+            Assert.That(srvCfg.NetcodePort, Is.EqualTo(7790));
+        }
+
+        [Test]
+        public void MainMenuModalFlag_BlocksMovementHudHotkeysAndUnlocksCursor()
+        {
+            const ActiveModalFlags flag = ActiveModalFlags.MainMenuOrUiToolkit;
+            Assert.That(Stage1ModalInputPolicy.NeedsUnlockedCursor(flag), Is.True);
+            Assert.That(Stage1ModalInputPolicy.BlocksPlayerMovement(flag), Is.True);
+            Assert.That(Stage1ModalInputPolicy.BlocksWorldHudOverlay(flag), Is.True);
+            Assert.That(Stage1ModalInputPolicy.BlocksConsumablesAndHotkeys(flag), Is.True);
+            Assert.That(Stage1ModalInputPolicy.BlocksGlobalHudHotkeys(flag), Is.True);
+            Assert.That(Stage1ModalInputPolicy.ShouldRelockCursorOnLeftClick(flag), Is.False);
         }
     }
 }

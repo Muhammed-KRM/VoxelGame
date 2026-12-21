@@ -1,0 +1,1710 @@
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using Stratocraft.Networking;
+using Stratocraft.Networking.Config;
+using Stratocraft.Networking.Discovery;
+using Stratocraft.Networking.Session;
+using Stratocraft.Networking.Sharding;
+using Stratocraft.Networking.Transport;
+using Stratocraft.UI.Config;
+using Stratocraft.UI.Input;
+using Stratocraft.UI.Persistence;
+using Stratocraft.UI.ViewModels;
+using SysVec3 = System.Numerics.Vector3;
+#if UNITY_5_3_OR_NEWER
+using Stratocraft.UI.Toolkit;
+using Stratocraft.WorldGen;
+using Stratocraft.WorldGen.Generators;
+using UnityEngine;
+#endif
+
+namespace Stratocraft.Character
+{
+    /// <summary>
+    /// Pure-C# integration helpers bridging UI Toolkit configs (<see cref="WorldRulesConfig"/>,
+    /// <see cref="UserSettingsConfig"/>, <see cref="HostSessionRequest"/>, <see cref="JoinServerRequest"/>,
+    /// <see cref="DedicatedLauncherConfig"/>) to <see cref="Stage1GameSettings"/> and
+    /// <see cref="Stratocraft.Networking"/> sessions. Compiled in both Unity 6 and StandaloneCoreTests.
+    /// </summary>
+    public static class StratocraftMainMenuWiringHelpers
+    {
+        public static void ApplyWorldRulesToGameSettings(WorldRulesConfig? rules)
+        {
+            if (rules == null)
+            {
+                return;
+            }
+
+            rules.ClampAndValidate();
+
+            Stage1GameSettings.ActiveWorldDisplayName = rules.WorldDisplayName;
+            Stage1GameSettings.ActiveWorldRulesHash32 = rules.ComputeDeterministicRulesHash32();
+            Stage1GameSettings.EnableEnvironmentalEffects = rules.EnableEnvironmentalEffects;
+            Stage1GameSettings.DifficultyPreset = Math.Clamp(rules.CombatDifficultySubPreset, 0, 5);
+            Stage1GameSettings.CreatureAggressionMultiplier = Stage1ModalInputPolicy.ComputeEffectiveCreatureAggression(
+                Stage1GameSettings.DifficultyPreset,
+                rules.ResolveEffectiveCreatureAggression());
+            Stage1GameSettings.CreatureHealthMultiplier = Math.Clamp(rules.CreatureHealthMultiplier, 0.25f, 4.00f);
+            Stage1GameSettings.CreatureDamageMultiplier = Math.Clamp(rules.CreatureDamageMultiplier, 0.00f, 4.00f);
+            Stage1GameSettings.PlayerCombatDamageMultiplier = Math.Clamp(rules.PlayerCombatDamageMultiplier, 0.50f, 5.00f);
+            Stage1GameSettings.MiningSpeedMultiplier = Math.Clamp(rules.MiningAndBuildSpeedMultiplier, 0.50f, 5.00f);
+            Stage1GameSettings.StaminaDrainMultiplier = Math.Clamp(rules.StaminaDrainMultiplier, 0.00f, 2.00f);
+            Stage1GameSettings.ToolDurabilityLossMultiplier = Math.Clamp(rules.ToolDurabilityLossMultiplier, 0.00f, 2.00f);
+
+            Stage1GameSettings.CalorieDrainMultiplier = Math.Clamp(rules.CalorieDrainMultiplier, 0.00f, 3.00f);
+            Stage1GameSettings.ThirstDrainMultiplier = Math.Clamp(rules.ThirstDrainMultiplier, 0.00f, 3.00f);
+            Stage1GameSettings.BodyTempSensitivityMultiplier = Math.Clamp(rules.BodyTempSensitivityMultiplier, 0.00f, 3.00f);
+            Stage1GameSettings.CarryWeightCapacityMultiplier = Math.Clamp(rules.CarryWeightCapacityMultiplier, 0.50f, 5.00f);
+            Stage1GameSettings.EncumbranceEnabled = rules.EncumbranceEnabled;
+            Stage1GameSettings.StructuralCollapseEnabled = rules.CollapseEnabled;
+            Stage1GameSettings.StructuralLoadStrengthMultiplier = Math.Clamp(rules.StructuralLoadStrengthMultiplier, 0.50f, 3.00f);
+            Stage1GameSettings.MortarAndConcreteCuringMultiplier = Math.Clamp(rules.MortarAndConcreteCuringMultiplier, 0.05f, 3.00f);
+            Stage1GameSettings.GlobalDisasterFrequencyMultiplier = Math.Clamp(rules.GlobalDisasterFrequencyMultiplier, 0.00f, 3.00f);
+            Stage1GameSettings.GlobalDisasterDamageMultiplier = Math.Clamp(rules.GlobalDisasterDamageMultiplier, 0.25f, 3.00f);
+            Stage1GameSettings.BloodMoonIntervalDays = Math.Clamp(rules.BloodMoonIntervalDays, 0, 14);
+            Stage1GameSettings.ExtremeWeatherFrequencyMultiplier = Math.Clamp(rules.ExtremeWeatherFrequencyMultiplier, 0.00f, 3.00f);
+            Stage1GameSettings.BuildResourceMultiplier = Math.Clamp(rules.BuildResourceMultiplier, 0.25f, 3.00f);
+            Stage1GameSettings.StartingHp = Math.Clamp(rules.StartingHp, 50, 500);
+        }
+
+        public static void ApplyUserSettingsToGameSettings(UserSettingsConfig? settings, ActionKeybindRegistry? keybinds = null)
+        {
+            if (settings == null)
+            {
+                return;
+            }
+
+            settings.ClampAndValidate();
+
+            GraphicsAndPerformanceSettings gfx = settings.GraphicsAndPerformance;
+            Stage1GameSettings.RenderDistanceChunks = Math.Clamp(gfx.RenderDistanceChunks, 6, 14);
+            Stage1GameSettings.CameraFieldOfView = Math.Clamp(gfx.CameraFieldOfView, 60.0f, 105.0f);
+            Stage1GameSettings.EnableSubChunkPartialMeshing = gfx.EnableSubChunkPartialMeshing;
+            Stage1GameSettings.EnableUndergroundCaveCulling = gfx.EnableUndergroundCaveCulling;
+            Stage1GameSettings.EnableDistantHorizonLod = gfx.EnableDistantHorizonLod;
+            Stage1GameSettings.EnableBurstAndAsyncBakeMesh = gfx.EnableBurstAndAsyncBakeMesh;
+            Stage1GameSettings.EnableFlowFieldAndSpatialBoids = gfx.EnableFlowFieldAndSpatialBoids;
+            Stage1GameSettings.EnableViewConeChunkStreaming = gfx.EnableViewConeChunkStreaming;
+
+            AudioUserSettings aud = settings.Audio;
+            Stage1GameSettings.MasterVolume = Math.Clamp(aud.MasterVolume, 0.0f, 1.0f);
+            Stage1GameSettings.CombatSfxVolume = Math.Clamp(aud.CombatSfxVolume, 0.0f, 1.0f);
+            Stage1GameSettings.AmbientVolume = Math.Clamp(aud.AmbientVolume, 0.0f, 1.0f);
+
+            ControlsUserSettings ctrl = settings.Controls;
+            Stage1GameSettings.MouseSensitivity = Math.Clamp(ctrl.MouseSensitivity, 0.15f, 3.00f);
+            Stage1GameSettings.InvertMouseY = ctrl.InvertMouseY;
+            Stage1GameSettings.WeaponViewDistanceOffset = Math.Clamp(ctrl.WeaponViewDistanceOffset, -0.06f, 0.20f);
+            Stage1GameSettings.AllowDeveloperDebugHotkeys = ctrl.AllowDeveloperDebugHotkeys;
+
+            GameplayAndHudSettings hud = settings.GameplayAndHud;
+            Stage1GameSettings.HudScalePercent = Math.Clamp(hud.HudScalePercent, 75, 150);
+            Stage1GameSettings.CrosshairOpacity = Math.Clamp(hud.CrosshairOpacity, 0.0f, 1.0f);
+            Stage1GameSettings.ShowTelemetryFpsOverlay = hud.ShowTelemetryFpsOverlay;
+
+#if UNITY_5_3_OR_NEWER
+            if (keybinds != null)
+            {
+                Stage1GameSettings.KeyBackpack = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.Backpack), KeyCode.I);
+                Stage1GameSettings.KeyMatterCrystal = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.MatterCrystal), KeyCode.C);
+                Stage1GameSettings.KeyInteract = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.Interact), KeyCode.E);
+                Stage1GameSettings.KeyMartialStance = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.MartialStance), KeyCode.G);
+                Stage1GameSettings.KeyKickOrBash = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.KickOrBash), KeyCode.F);
+                Stage1GameSettings.KeyFeintOrSheathe = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.FeintOrSheathe), KeyCode.Q);
+                Stage1GameSettings.KeyQuickDrop = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.QuickDrop), KeyCode.X);
+                Stage1GameSettings.KeyProne = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.Prone), KeyCode.Z);
+                Stage1GameSettings.KeyDodge = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.Dodge), KeyCode.LeftAlt);
+                Stage1GameSettings.KeyCameraToggle = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.CameraToggle), KeyCode.F5);
+            }
+#else
+            _ = keybinds;
+#endif
+        }
+
+#if UNITY_5_3_OR_NEWER
+        private static KeyCode MapKeyOrFallback(int keyCodeInt, KeyCode fallback)
+        {
+            if (keyCodeInt <= 0)
+            {
+                return fallback;
+            }
+
+            return Enum.IsDefined(typeof(KeyCode), keyCodeInt) ? (KeyCode)keyCodeInt : fallback;
+        }
+#endif
+
+        public static WorldServerConfig BuildServerConfigFromWorldSlot(
+            WorldSlotEntry? slot,
+            string hostDisplayName,
+            string regionCode = "TR-ME")
+        {
+            WorldRulesConfig rules = slot != null ? slot.Rules.Clone() : new WorldRulesConfig();
+            rules.ClampAndValidate();
+
+            var cfg = new WorldServerConfig
+            {
+                ServerName = slot != null && !string.IsNullOrWhiteSpace(slot.Metadata.DisplayName)
+                    ? slot.Metadata.DisplayName
+                    : rules.WorldDisplayName,
+                HostDisplayName = string.IsNullOrWhiteSpace(hostDisplayName) ? "Gezgin" : hostDisplayName,
+                RegionCode = string.IsNullOrWhiteSpace(regionCode) ? "TR-ME" : regionCode,
+                WorldSeed = rules.WorldSeed,
+                SaveDirectory = slot != null && !string.IsNullOrWhiteSpace(slot.WorldDirectoryPath)
+                    ? slot.WorldDirectoryPath
+                    : "./saves/singleplayer_world",
+                NetcodePort = 0,
+                VoxelStreamPort = 0,
+                MaxPlayers = 2,
+                Visibility = ServerVisibilityMode.InviteOnly,
+                PvpEnabled = rules.PvpEnabled,
+                IsDedicatedServer = false,
+                AllowHostTimeScaleControl = rules.AllowHostTimeScaleControl,
+                OfflineSleeperMode = MapSleeperPolicy(rules.OfflineSleeperMode),
+                WorldRulesSummaryBitpack64 = PackRulesSummary64(rules),
+                RuleTags = rules.BuildShortSummaryBadges(),
+                GameModeTag = rules.ActivePreset.ToString()
+            };
+            cfg.ClampAndSanitize();
+            return cfg;
+        }
+
+        public static WorldServerConfig BuildServerConfigFromHostRequest(
+            HostSessionRequest request,
+            string hostDisplayName,
+            string regionCode = "TR-ME")
+        {
+            if (request == null)
+            {
+                throw new ArgumentNullException(nameof(request));
+            }
+
+            WorldRulesConfig rules = request.WorldRules != null ? request.WorldRules.Clone() : new WorldRulesConfig();
+            rules.ClampAndValidate();
+
+            var cfg = new WorldServerConfig
+            {
+                ServerName = string.IsNullOrWhiteSpace(request.RoomName) ? rules.WorldDisplayName : request.RoomName,
+                HostDisplayName = string.IsNullOrWhiteSpace(hostDisplayName) ? "GezginHost" : hostDisplayName,
+                RegionCode = string.IsNullOrWhiteSpace(regionCode) ? "TR-ME" : regionCode,
+                WorldSeed = rules.WorldSeed,
+                SaveDirectory = string.IsNullOrWhiteSpace(request.WorldDirectoryPath) ? "./saves/listen_world" : request.WorldDirectoryPath,
+                NetcodePort = (ushort)Math.Clamp(request.NetcodePort, 0, ushort.MaxValue),
+                VoxelStreamPort = (ushort)Math.Clamp(request.VoxelStreamPort, 0, ushort.MaxValue),
+                MaxPlayers = Math.Clamp(request.MaxPlayers, 2, 32),
+                RoomPassword = request.Password ?? string.Empty,
+                Visibility = MapVisibility(request.Visibility),
+                PvpEnabled = rules.PvpEnabled,
+                IsDedicatedServer = false,
+                AllowHostTimeScaleControl = rules.AllowHostTimeScaleControl,
+                OfflineSleeperMode = MapSleeperPolicy(rules.OfflineSleeperMode),
+                WorldRulesSummaryBitpack64 = PackRulesSummary64(rules),
+                RuleTags = rules.BuildShortSummaryBadges(),
+                GameModeTag = rules.ActivePreset.ToString()
+            };
+
+            if (request.AdminUuids != null)
+            {
+                for (int i = 0; i < request.AdminUuids.Count; i++)
+                {
+                    if (!string.IsNullOrWhiteSpace(request.AdminUuids[i]))
+                    {
+                        cfg.AdminPlayerUuids.Add(request.AdminUuids[i].Trim());
+                    }
+                }
+            }
+
+            cfg.ClampAndSanitize();
+            return cfg;
+        }
+
+        public static WorldServerConfig BuildServerConfigFromDedicatedConfig(DedicatedLauncherConfig config)
+        {
+            if (config == null)
+            {
+                throw new ArgumentNullException(nameof(config));
+            }
+
+            config.ClampAndValidate();
+            WorldRulesConfig rules = config.WorldRules;
+
+            var cfg = new WorldServerConfig
+            {
+                ServerName = config.ServerName,
+                HostDisplayName = "Dedicated",
+                RegionCode = config.Region,
+                WorldSeed = config.WorldSeed,
+                SaveDirectory = config.SaveDirectoryRelative,
+                NetcodePort = (ushort)Math.Clamp(config.NetcodePort, 0, ushort.MaxValue),
+                VoxelStreamPort = (ushort)Math.Clamp(config.VoxelStreamPort, 0, ushort.MaxValue),
+                MaxPlayers = Math.Clamp(config.MaxPlayers, 2, 1000),
+                RoomPassword = config.ServerPassword ?? string.Empty,
+                Visibility = config.EnablePublicListing ? ServerVisibilityMode.Public : ServerVisibilityMode.LanOnly,
+                PvpEnabled = rules.PvpEnabled,
+                IsDedicatedServer = true,
+                AllowHostTimeScaleControl = rules.AllowHostTimeScaleControl,
+                OfflineSleeperMode = MapSleeperPolicy(rules.OfflineSleeperMode),
+                WorldRulesSummaryBitpack64 = PackRulesSummary64(rules),
+                RuleTags = rules.BuildShortSummaryBadges(),
+                GameModeTag = rules.ActivePreset.ToString()
+            };
+            cfg.ClampAndSanitize();
+            return cfg;
+        }
+
+        public static StratocraftErrorCode MapNetErrorToUiError(NetErrorCode code)
+        {
+            return code switch
+            {
+                NetErrorCode.Timeout => StratocraftErrorCode.NetErr01Timeout,
+                NetErrorCode.ServerFull => StratocraftErrorCode.NetErr02ServerFull,
+                NetErrorCode.WrongPassword => StratocraftErrorCode.NetErr03InvalidPassword,
+                NetErrorCode.VersionMismatch => StratocraftErrorCode.NetErr04VersionMismatch,
+                NetErrorCode.ModHashMismatch => StratocraftErrorCode.NetErr05ModHashMismatch,
+                NetErrorCode.KickedOrBanned => StratocraftErrorCode.NetErr06KickedOrBanned,
+                NetErrorCode.ConnectionLost => StratocraftErrorCode.NetErr07ConnectionLost,
+                _ => StratocraftErrorCode.None
+            };
+        }
+
+        public static bool TryResolveJoinEndpoint(
+            JoinServerRequest? request,
+            ushort defaultPort,
+            out NetworkEndpoint endpoint,
+            out string error)
+        {
+            endpoint = default;
+            error = string.Empty;
+
+            if (request == null)
+            {
+                error = "Katılım isteği boş.";
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.InviteCode))
+            {
+                if (InviteCodeCodec.TryDecode(request.InviteCode, out endpoint, out _))
+                {
+                    return true;
+                }
+
+                if (HostSessionViewModel.TryDecodeInviteCode(request.InviteCode, out string decodedIp, out int decodedPort, out _) &&
+                    NetworkEndpoint.TryParse(decodedIp, (ushort)Math.Clamp(decodedPort, 1, ushort.MaxValue), out endpoint))
+                {
+                    return true;
+                }
+
+                error = "Geçersiz STRT davet kodu.";
+                return false;
+            }
+
+            ushort safePort = request.Port > 0 && request.Port <= ushort.MaxValue
+                ? (ushort)request.Port
+                : (defaultPort == 0 ? (ushort)7777 : defaultPort);
+
+            string host = string.IsNullOrWhiteSpace(request.HostAddress) ? "127.0.0.1" : request.HostAddress.Trim();
+            if (NetworkEndpoint.TryParse(host, safePort, out endpoint))
+            {
+                return true;
+            }
+
+            try
+            {
+                IPAddress[] resolved = Dns.GetHostAddresses(host);
+                for (int i = 0; i < resolved.Length; i++)
+                {
+                    if (resolved[i].AddressFamily == AddressFamily.InterNetwork)
+                    {
+                        endpoint = NetworkEndpoint.FromIPEndPoint(new IPEndPoint(resolved[i], safePort));
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                // DNS resolution failed; return friendly error below.
+            }
+
+            error = "Sunucu adresi çözümlenemedi: " + host;
+            return false;
+        }
+
+        private static ServerVisibilityMode MapVisibility(RoomVisibilityMode mode)
+        {
+            return mode switch
+            {
+                RoomVisibilityMode.LanOnly => ServerVisibilityMode.LanOnly,
+                RoomVisibilityMode.FriendsOnly => ServerVisibilityMode.Friends,
+                RoomVisibilityMode.PublicList => ServerVisibilityMode.Public,
+                _ => ServerVisibilityMode.InviteOnly
+            };
+        }
+
+        private static OfflineSleeperPolicy MapSleeperPolicy(OfflineSleeperRuleMode mode)
+        {
+            return mode switch
+            {
+                OfflineSleeperRuleMode.KaliciYagmalanabilir => OfflineSleeperPolicy.PersistentLootable,
+                OfflineSleeperRuleMode.YokOlur => OfflineSleeperPolicy.DespawnOnLogout,
+                _ => OfflineSleeperPolicy.PersistentProtected
+            };
+        }
+
+        private static ulong PackRulesSummary64(WorldRulesConfig rules)
+        {
+            uint hash32 = rules.ComputeDeterministicRulesHash32();
+            ulong flags = 0UL;
+            flags |= ((ulong)(byte)rules.ActivePreset & 0xFFUL) << 32;
+            flags |= ((ulong)(byte)rules.DeathLootMode & 0xFFUL) << 40;
+            flags |= (rules.CollapseEnabled ? 1UL : 0UL) << 48;
+            flags |= (rules.PvpEnabled ? 1UL : 0UL) << 49;
+            flags |= (rules.HardcorePermadeath ? 1UL : 0UL) << 50;
+            flags |= (rules.EnableEnvironmentalEffects ? 1UL : 0UL) << 51;
+            return flags | hash32;
+        }
+    }
+
+#if UNITY_5_3_OR_NEWER
+    /// <summary>
+    /// Runtime integration bridge connecting <see cref="StratocraftMainMenuHost"/> (UI Toolkit Main Menu,
+    /// ARK World Settings, 5-Tab Settings, ESC Pause, Loading, Reconnect) with
+    /// <see cref="Stage1InteractivePlayController"/> and real pure-C# RUDP networking sessions
+    /// (<see cref="ListenServerSession"/>, <see cref="NetworkClientSession"/>,
+    /// <see cref="HeadlessDedicatedServerRunner"/>, <see cref="LanDiscoveryBeacon"/>,
+    /// <see cref="ServerBrowserQueryProbe"/>).
+    /// </summary>
+    public sealed class StratocraftMainMenuAndNetBridge : MonoBehaviour
+    {
+        private const float FixedNetworkStepSeconds = AuthoritativeServerSession.DefaultTickDtSeconds;
+        private const int MaxNetworkSubstepsPerFrame = 4;
+
+        public static StratocraftMainMenuAndNetBridge? ActiveInstance { get; private set; }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStaticStateOnDomainReload()
+        {
+            ActiveInstance = null;
+        }
+
+        private Stage1InteractivePlayController? _playController;
+        private StratocraftMainMenuHost? _menuHost;
+
+        private ListenServerSession? _listenServerSession;
+        private NetworkClientSession? _clientSession;
+        private HeadlessDedicatedServerRunner? _dedicatedRunner;
+        private LanDiscoveryBeacon? _dedicatedLanBroadcaster;
+        private LanDiscoveryBeacon? _lanDiscoveryListener;
+        private ServerBrowserQueryProbe? _browserQueryProbe;
+
+        private JoinServerRequest? _lastJoinRequest;
+        private WorldRulesConfig? _activeWorldRules;
+        private readonly List<ServerBrowserEntry> _discoveredBrowserEntries = new List<ServerBrowserEntry>(64);
+        private float _netTickAccumulator;
+        private float _dedicatedLanBeaconTimer;
+        private float _lanPollTimer;
+        private bool _clientWasConnected;
+        private bool _isInitialized;
+
+        public StratocraftMainMenuHost? MenuHost => _menuHost;
+        public ListenServerSession? ActiveListenServer => _listenServerSession;
+        public NetworkClientSession? ActiveClientSession => _clientSession;
+        public HeadlessDedicatedServerRunner? ActiveDedicatedServer => _dedicatedRunner;
+
+        public MenuScreenState ActiveMenuScreen =>
+            _menuHost != null && _menuHost.Navigation != null
+                ? _menuHost.Navigation.CurrentScreen
+                : MenuScreenState.InGame;
+
+        public bool IsMainMenuVisible =>
+            _menuHost != null &&
+            _menuHost.Navigation != null &&
+            _menuHost.Navigation.CurrentScreen != MenuScreenState.InGame;
+
+        public bool IsBlockingGameplay => IsMainMenuVisible;
+
+        public bool IsInMainMenuBackdrop =>
+            _menuHost != null &&
+            _menuHost.Navigation != null &&
+            !_menuHost.Navigation.IsInActiveGameplaySession &&
+            _menuHost.Navigation.CurrentScreen != MenuScreenState.InGame;
+
+        public static StratocraftMainMenuAndNetBridge EnsureAttached(Stage1InteractivePlayController controller)
+        {
+            if (ActiveInstance != null)
+            {
+                ActiveInstance.BindController(controller);
+                return ActiveInstance;
+            }
+
+            StratocraftMainMenuAndNetBridge? existing = controller.GetComponent<StratocraftMainMenuAndNetBridge>();
+            if (existing == null)
+            {
+                existing = controller.gameObject.AddComponent<StratocraftMainMenuAndNetBridge>();
+            }
+
+            existing.BindController(controller);
+            return existing;
+        }
+
+        private void Awake()
+        {
+            if (ActiveInstance != null && ActiveInstance != this)
+            {
+                Destroy(this);
+                return;
+            }
+
+            ActiveInstance = this;
+        }
+
+        public void BindController(Stage1InteractivePlayController controller)
+        {
+            _playController = controller;
+            InitializeBridgeIfNeeded();
+            SyncDioramaOrbitPivot();
+        }
+
+        private void InitializeBridgeIfNeeded()
+        {
+            if (_isInitialized)
+            {
+                return;
+            }
+
+            _isInitialized = true;
+
+            _menuHost = FindAnyObjectByType<StratocraftMainMenuHost>();
+            if (_menuHost == null)
+            {
+                var hostGo = new GameObject("StratocraftMainMenuHost");
+                _menuHost = hostGo.AddComponent<StratocraftMainMenuHost>();
+            }
+
+            _menuHost.InitializeIfNeeded();
+            _menuHost.ShouldSuppressInGameEscape = ShouldSuppressInGameEscape;
+
+            // Wire all 9 StratocraftMainMenuHost integration events
+            _menuHost.OnStartSingleplayerWorld += HandleStartSingleplayerWorld;
+            _menuHost.OnHostListenServer += HandleHostListenServer;
+            _menuHost.OnJoinServer += HandleJoinServer;
+            _menuHost.OnLaunchDedicatedServer += HandleLaunchDedicatedServer;
+            _menuHost.OnApplyUserSettings += HandleApplyUserSettings;
+            _menuHost.OnResumeGame += HandleResumeGame;
+            _menuHost.OnSaveGame += HandleSaveGame;
+            _menuHost.OnReturnToMainMenu += HandleReturnToMainMenu;
+            _menuHost.OnQuitGame += HandleQuitGame;
+
+            _menuHost.Navigation.OnCancelLoadingRequested += HandleCancelLoadingRequested;
+            _menuHost.Navigation.OnRetryReconnectRequested += HandleRetryReconnectRequested;
+            _menuHost.Navigation.OnScreenChanged += HandleMenuScreenChanged;
+
+            // Apply loaded user settings immediately on startup
+            HandleApplyUserSettings(_menuHost.Navigation.UserSettings);
+            EnsureSeededDefaultWorldSlotIfEmpty();
+            SyncDioramaOrbitPivot();
+        }
+
+        private void EnsureSeededDefaultWorldSlotIfEmpty()
+        {
+            if (_menuHost == null || _menuHost.SaveSlotManager == null)
+            {
+                return;
+            }
+
+            IReadOnlyList<WorldSlotEntry> slots = _menuHost.SaveSlotManager.ListWorlds();
+            _menuHost.Navigation.RefreshContinueTarget(slots);
+        }
+
+        private void SyncDioramaOrbitPivot()
+        {
+            if (_menuHost == null || _menuHost.DioramaRig == null || _playController == null)
+            {
+                return;
+            }
+
+            Vector3 anchor = _playController.transform.position;
+            _menuHost.DioramaRig.OrbitPivot = new Vector3(anchor.x, anchor.y + 8.0f, anchor.z);
+            _menuHost.DioramaRig.OrbitRadius = 38.0f;
+            _menuHost.DioramaRig.OrbitHeight = 14.0f;
+            _menuHost.DioramaRig.Configure(
+                _playController.PlayerCamera != null ? _playController.PlayerCamera : UnityEngine.Camera.main,
+                _menuHost.Navigation.UserSettings.GraphicsAndPerformance.StaticMainMenuBackdrop,
+                _menuHost.Navigation.UserSettings.GraphicsAndPerformance.MainMenuFpsCap);
+        }
+
+        private bool ShouldSuppressInGameEscape()
+        {
+            return _playController != null && _playController.HasInGameSubModalConsumingEscape();
+        }
+
+        private void HandleMenuScreenChanged(MenuScreenState screen)
+        {
+            if (_menuHost == null)
+            {
+                return;
+            }
+
+            // Respect DOK1 Section 7.1: Multiplayer ESC NEVER pauses time; singleplayer respects user setting.
+            Time.timeScale = _menuHost.Navigation.ShouldPauseSimulationTimeOnEsc() ? 0.0f : 1.0f;
+
+            if (screen == MenuScreenState.PlayWithFriends || screen == MenuScreenState.ServerBrowser)
+            {
+                EnsureDiscoverySocketsBoundIfEnabled();
+            }
+            else if (screen == MenuScreenState.InGame)
+            {
+                ApplyInGameFrameRateCap(_menuHost.Navigation.UserSettings);
+                _playController?.RestoreGameplayCursorAndCameraFromMenuBridge();
+            }
+        }
+
+        private void HandleStartSingleplayerWorld(WorldSlotEntry slot)
+        {
+            if (_menuHost == null || slot == null)
+            {
+                return;
+            }
+
+            StopActiveGameplaySessions(sendCleanLogout: true);
+
+            _menuHost.Navigation.UpdateLoadingProgress(2, 0.35f, "Dünya kuralları uygulanıyor...");
+            _activeWorldRules = slot.Rules.Clone();
+            ApplyWorldRulesLive(_activeWorldRules);
+
+            _menuHost.Navigation.UpdateLoadingProgress(3, 0.65f, "Yerel Loopback sunucusu başlatılıyor...");
+            UserSettingsConfig userCfg = _menuHost.Navigation.UserSettings;
+            WorldServerConfig serverCfg = StratocraftMainMenuWiringHelpers.BuildServerConfigFromWorldSlot(
+                slot,
+                userCfg.Profile.PlayerDisplayName,
+                userCfg.Network.PreferredRegion);
+
+            _listenServerSession = ListenServerSession.CreateSingleplayerLoopback(
+                serverCfg,
+                hub: null,
+                hostUuid: userCfg.Profile.PlayerDeterministicUuid,
+                hostName: userCfg.Profile.PlayerDisplayName);
+
+            Stage1GameSettings.ActiveNetworkTopology = NetworkTopologyMode.Singleplayer;
+            Stage1GameSettings.IsLocalServerOrHostAuthority = true;
+
+            _menuHost.Navigation.UpdateLoadingProgress(5, 0.98f, "Ada hazır!");
+            Debug.Log(string.Format(
+                CultureInfo.InvariantCulture,
+                "[NET-SP] Singleplayer Loopback started | world='{0}' seed={1} preset={2} rulesHash=0x{3:X8}",
+                slot.Metadata.DisplayName,
+                slot.Rules.WorldSeed,
+                slot.Rules.ActivePreset,
+                slot.Rules.ComputeDeterministicRulesHash32()));
+
+            _menuHost.Navigation.CompleteLoadingEnterInGame();
+        }
+
+        private void HandleHostListenServer(HostSessionRequest request)
+        {
+            if (_menuHost == null || request == null)
+            {
+                return;
+            }
+
+            StopActiveGameplaySessions(sendCleanLogout: true);
+
+            _menuHost.Navigation.UpdateLoadingProgress(2, 0.30f, "Oda kuralları hazırlanıyor...");
+            _activeWorldRules = request.WorldRules != null ? request.WorldRules.Clone() : new WorldRulesConfig();
+            ApplyWorldRulesLive(_activeWorldRules);
+
+            UserSettingsConfig userCfg = _menuHost.Navigation.UserSettings;
+            WorldServerConfig serverCfg = StratocraftMainMenuWiringHelpers.BuildServerConfigFromHostRequest(
+                request,
+                userCfg.Profile.PlayerDisplayName,
+                userCfg.Network.PreferredRegion);
+
+            _menuHost.Navigation.UpdateLoadingProgress(3, 0.65f, "UDP Listen-Server soketi açılıyor...");
+            Vector3 p = _playController != null ? _playController.transform.position : new Vector3(0f, 36f, 0f);
+            bool enableLan = request.Visibility != RoomVisibilityMode.InviteCodePrivate;
+
+            ListenServerSession session = ListenServerSession.CreateUdpFriendsHost(
+                serverCfg,
+                userCfg.Profile.PlayerDeterministicUuid,
+                userCfg.Profile.PlayerDisplayName,
+                new SysVec3(p.x, p.y, p.z),
+                enableLanBeacon: enableLan);
+
+            if (!session.Transport.IsBound || session.HostPlayerNetId == 0)
+            {
+                // Fallback to ephemeral port 0 if requested port is busy on this PC
+                session.Dispose();
+                serverCfg.NetcodePort = 0;
+                session = ListenServerSession.CreateUdpFriendsHost(
+                    serverCfg,
+                    userCfg.Profile.PlayerDeterministicUuid,
+                    userCfg.Profile.PlayerDisplayName,
+                    new SysVec3(p.x, p.y, p.z),
+                    enableLanBeacon: enableLan);
+            }
+
+            if (!session.Transport.IsBound || session.HostPlayerNetId == 0)
+            {
+                session.Dispose();
+                Debug.LogWarning("[NET-HOST] Failed to bind UDP Listen-Server socket.");
+                _menuHost.Navigation.ShowReconnectOrErrorDialog(
+                    StratocraftErrorCode.NetErr07ConnectionLost,
+                    "UDP Listen-Server portu açılamadı.");
+                return;
+            }
+
+            _listenServerSession = session;
+            _menuHost.Navigation.SetActiveSessionInviteCode(session.ActiveInviteCode);
+            Stage1GameSettings.ActiveNetworkTopology = NetworkTopologyMode.HostLoopback;
+            Stage1GameSettings.IsLocalServerOrHostAuthority = true;
+
+            Debug.Log(string.Format(
+                CultureInfo.InvariantCulture,
+                "[NET-HOST] UDP Listen-Server live | room='{0}' port={1} invite={2} maxPlayers={3} lanBeacon={4}",
+                serverCfg.ServerName,
+                session.BoundPort,
+                session.ActiveInviteCode,
+                serverCfg.MaxPlayers,
+                enableLan));
+
+            _menuHost.PublishGameplayFeedbackToast(
+                "Oda açıldı (UDP " + session.BoundPort + ") · Davet: " + session.ActiveInviteCode,
+                5.0f);
+
+            _menuHost.Navigation.UpdateLoadingProgress(5, 0.98f, "Oda aktif!");
+            _menuHost.Navigation.CompleteLoadingEnterInGame();
+        }
+
+        private void HandleJoinServer(JoinServerRequest request)
+        {
+            if (_menuHost == null || request == null)
+            {
+                return;
+            }
+
+            StopActiveGameplaySessions(sendCleanLogout: true);
+            _lastJoinRequest = request;
+            _clientWasConnected = false;
+
+            ushort defaultPort = (ushort)Math.Clamp(_menuHost.Navigation.UserSettings.Network.DefaultNetcodePort, 1, ushort.MaxValue);
+            if (!StratocraftMainMenuWiringHelpers.TryResolveJoinEndpoint(request, defaultPort, out NetworkEndpoint endpoint, out string resolveError))
+            {
+                Debug.LogWarning("[NET-CLIENT] Endpoint resolve failed: " + resolveError);
+                _menuHost.Navigation.ShowReconnectOrErrorDialog(StratocraftErrorCode.NetErr07ConnectionLost, resolveError);
+                return;
+            }
+
+            UserSettingsConfig userCfg = _menuHost.Navigation.UserSettings;
+            NetworkClientSession client = NetworkClientSession.CreateUdpClient(
+                userCfg.Profile.PlayerDeterministicUuid,
+                userCfg.Profile.PlayerDisplayName);
+
+            bool started = client.BeginConnect(in endpoint, request.Password ?? string.Empty);
+            if (!started)
+            {
+                client.Dispose();
+                Debug.LogWarning("[NET-CLIENT] Failed to bind local UDP socket for join to " + endpoint);
+                _menuHost.Navigation.ShowReconnectOrErrorDialog(
+                    StratocraftErrorCode.NetErr07ConnectionLost,
+                    "Yerel UDP istemci soketi açılamadı.");
+                return;
+            }
+
+            _clientSession = client;
+            Stage1GameSettings.ActiveNetworkTopology = NetworkTopologyMode.RemoteClient;
+            Stage1GameSettings.IsLocalServerOrHostAuthority = false;
+
+            _menuHost.Navigation.UpdateLoadingProgress(2, 0.35f, "Sunucuya el sıkışma gönderiliyor (" + endpoint + ")...");
+            Debug.Log(string.Format(
+                CultureInfo.InvariantCulture,
+                "[NET-CLIENT] Connecting via UDP to {0} (invite='{1}', hasPassword={2})",
+                endpoint,
+                request.InviteCode,
+                !string.IsNullOrEmpty(request.Password)));
+        }
+
+        private void HandleLaunchDedicatedServer(DedicatedLauncherConfig config)
+        {
+            if (_menuHost == null || config == null)
+            {
+                return;
+            }
+
+            StopDedicatedRunnerOnly();
+
+            config.ClampAndValidate();
+            WorldServerConfig serverCfg = StratocraftMainMenuWiringHelpers.BuildServerConfigFromDedicatedConfig(config);
+
+            string safeFolder = SanitizeDirectoryToken(config.ServerName);
+            string exportDir = Path.Combine(Application.persistentDataPath, "dedicated_exports", safeFolder);
+            try
+            {
+                DedicatedServerPackageExporter.ExportToDirectory(config, exportDir);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[NET-DEDI] Package export warning: " + ex.Message);
+            }
+
+            string cliPreview = DedicatedServerPackageExporter.BuildCliArguments(config);
+            var runner = new HeadlessDedicatedServerRunner(serverCfg);
+            if (!runner.Start())
+            {
+                // Fallback to ephemeral port 0 if chosen port is occupied
+                runner.Dispose();
+                serverCfg.NetcodePort = 0;
+                runner = new HeadlessDedicatedServerRunner(serverCfg);
+                if (!runner.Start())
+                {
+                    runner.Dispose();
+                    Debug.LogWarning("[NET-DEDI] Failed to start HeadlessDedicatedServerRunner.");
+                    _menuHost.PublishGameplayFeedbackToast("Dedicated sunucu UDP portu açılamadı.", 4.5f, isWarning: true);
+                    return;
+                }
+            }
+
+            _dedicatedRunner = runner;
+            _dedicatedLanBeaconTimer = 0f;
+            if (config.EnableLanBroadcast)
+            {
+                _dedicatedLanBroadcaster = new LanDiscoveryBeacon();
+                _dedicatedLanBroadcaster.TryBindBroadcaster();
+            }
+
+            Debug.Log(string.Format(
+                CultureInfo.InvariantCulture,
+                "[NET-DEDI] Dedicated runner live | name='{0}' port={1} maxPlayers={2} cli=\"{3}\" exportDir='{4}'",
+                serverCfg.ServerName,
+                runner.BoundPort,
+                serverCfg.MaxPlayers,
+                cliPreview,
+                exportDir));
+
+            _menuHost.PublishGameplayFeedbackToast(
+                "Dedicated Sunucu aktif (UDP " + runner.BoundPort + " · Max " + serverCfg.MaxPlayers + " oyuncu)",
+                5.0f);
+        }
+
+        private void HandleApplyUserSettings(UserSettingsConfig settings)
+        {
+            if (settings == null)
+            {
+                return;
+            }
+
+            ActionKeybindRegistry? keybinds = _menuHost != null ? _menuHost.Navigation.Keybinds : null;
+            StratocraftMainMenuWiringHelpers.ApplyUserSettingsToGameSettings(settings, keybinds);
+
+            GraphicsAndPerformanceSettings gfx = settings.GraphicsAndPerformance;
+            QualitySettings.vSyncCount = gfx.VSyncEnabled ? 1 : 0;
+            AudioListener.volume = settings.Audio.MasterVolume;
+
+            if (!Application.isBatchMode && !Application.isEditor)
+            {
+                FullScreenMode fsMode = gfx.WindowMode switch
+                {
+                    DisplayWindowMode.Fullscreen => FullScreenMode.ExclusiveFullScreen,
+                    DisplayWindowMode.Windowed => FullScreenMode.Windowed,
+                    _ => FullScreenMode.FullScreenWindow
+                };
+                Screen.SetResolution(gfx.ResolutionWidth, gfx.ResolutionHeight, fsMode);
+            }
+
+            if (_menuHost != null && _menuHost.Navigation.CurrentScreen == MenuScreenState.InGame)
+            {
+                ApplyInGameFrameRateCap(settings);
+            }
+
+            if (_playController != null && _playController.PlayerCamera != null)
+            {
+                _playController.PlayerCamera.fieldOfView = Stage1GameSettings.CameraFieldOfView;
+            }
+
+            if (settings.Network.EnableLanAutoDiscovery &&
+                _menuHost != null &&
+                (_menuHost.Navigation.CurrentScreen == MenuScreenState.PlayWithFriends ||
+                 _menuHost.Navigation.CurrentScreen == MenuScreenState.ServerBrowser))
+            {
+                EnsureDiscoverySocketsBoundIfEnabled();
+            }
+            else if (!settings.Network.EnableLanAutoDiscovery)
+            {
+                DisposeDiscoverySockets();
+            }
+
+            Stage1GameSettings.SaveToPrefs();
+        }
+
+        private void HandleResumeGame()
+        {
+            Time.timeScale = 1.0f;
+            _playController?.RestoreGameplayCursorAndCameraFromMenuBridge();
+        }
+
+        private void HandleSaveGame()
+        {
+            _playController?.SaveWorldFromMenuBridge();
+        }
+
+        private void HandleReturnToMainMenu()
+        {
+            Time.timeScale = 1.0f;
+            StopActiveGameplaySessions(sendCleanLogout: true);
+            Stage1GameSettings.ActiveNetworkTopology = NetworkTopologyMode.Singleplayer;
+            Stage1GameSettings.IsLocalServerOrHostAuthority = true;
+            SyncDioramaOrbitPivot();
+        }
+
+        private void HandleQuitGame()
+        {
+            if (_menuHost != null && _menuHost.Navigation.IsInActiveGameplaySession && _menuHost.Navigation.IsCurrentSessionHost)
+            {
+                _playController?.SaveWorldFromMenuBridge();
+            }
+
+            DisposeAllNetworkingResources(sendCleanLogout: true);
+            Time.timeScale = 1.0f;
+
+            Debug.Log("[NET-QUIT] Clean session shutdown complete.");
+            if (!Application.isEditor)
+            {
+                Application.Quit();
+            }
+        }
+
+        private void HandleCancelLoadingRequested()
+        {
+            StopActiveGameplaySessions(sendCleanLogout: true);
+        }
+
+        private void HandleRetryReconnectRequested()
+        {
+            if (_clientSession != null && _clientSession.ResumeToken.IsValid)
+            {
+                if (_clientSession.BeginFastReconnect())
+                {
+                    _menuHost?.Navigation.BeginLoading(isMultiplayerConnection: true);
+                    _menuHost?.Navigation.UpdateLoadingProgress(3, 0.50f, "Hızlı oturum jetonuyla yeniden bağlanılıyor...");
+                    Debug.Log("[NET-CLIENT] Fast reconnect attempt started with SessionResumeToken128.");
+                    return;
+                }
+            }
+
+            if (_lastJoinRequest != null)
+            {
+                _menuHost?.Navigation.JoinServer(_lastJoinRequest);
+            }
+        }
+
+        private void ApplyWorldRulesLive(WorldRulesConfig rules)
+        {
+            StratocraftMainMenuWiringHelpers.ApplyWorldRulesToGameSettings(rules);
+            _playController?.ApplyWorldRulesFromMenuBridge(rules);
+        }
+
+        private static void ApplyInGameFrameRateCap(UserSettingsConfig settings)
+        {
+            if (Application.isBatchMode)
+            {
+                return;
+            }
+
+            int cap = settings.GraphicsAndPerformance.InGameFpsCap;
+            Application.targetFrameRate = cap <= 0 ? -1 : cap;
+        }
+
+        private void Update()
+        {
+            if (!_isInitialized)
+            {
+                return;
+            }
+
+            float dt = Mathf.Clamp(Time.unscaledDeltaTime, 0.0005f, 0.1f);
+            StepFixedNetworkCadence(dt);
+            StepDiscoveryAndBrowserPolling(dt);
+        }
+
+        private void StepFixedNetworkCadence(float unscaledDt)
+        {
+            bool hasNetWork = _listenServerSession != null || _clientSession != null || _dedicatedRunner != null;
+            if (!hasNetWork)
+            {
+                _netTickAccumulator = 0f;
+                return;
+            }
+
+            _netTickAccumulator += unscaledDt;
+            int steps = 0;
+            bool allowAutoReconnect = _menuHost != null && _menuHost.Navigation.UserSettings.Network.EnableAutoReconnect;
+
+            while (_netTickAccumulator >= FixedNetworkStepSeconds && steps < MaxNetworkSubstepsPerFrame)
+            {
+                _netTickAccumulator -= FixedNetworkStepSeconds;
+                steps++;
+
+                if (_listenServerSession != null && _listenServerSession.Transport.IsBound)
+                {
+                    _listenServerSession.StepListenServerTick(FixedNetworkStepSeconds);
+                }
+
+                if (_dedicatedRunner != null && _dedicatedRunner.IsRunning)
+                {
+                    _dedicatedRunner.StepSingleTick(FixedNetworkStepSeconds, parallelZonePass: false);
+                }
+
+                if (_clientSession != null)
+                {
+                    ClientConnectionState prevState = _clientSession.State;
+                    _clientSession.StepClientTick(FixedNetworkStepSeconds, enableAutoReconnect: allowAutoReconnect);
+                    SyncClientStateTransitions(prevState, _clientSession);
+
+                    if (_clientSession.State == ClientConnectionState.Connected &&
+                        _menuHost != null &&
+                        _menuHost.Navigation.CurrentScreen == MenuScreenState.InGame &&
+                        _playController != null)
+                    {
+                        float fwd = StratocraftDualInput.GetAxisRaw("Vertical");
+                        float strafe = StratocraftDualInput.GetAxisRaw("Horizontal");
+                        float yaw = _playController.PlayerCamera != null
+                            ? _playController.PlayerCamera.transform.eulerAngles.y
+                            : _playController.transform.eulerAngles.y;
+                        float pitch = _playController.PlayerCamera != null
+                            ? NormalizeSignedPitch(_playController.PlayerCamera.transform.eulerAngles.x)
+                            : 0f;
+                        _clientSession.SubmitInputCommand60Hz(fwd, strafe, yaw, pitch);
+                    }
+                }
+            }
+
+            if (_dedicatedRunner != null && _dedicatedRunner.IsRunning && _dedicatedLanBroadcaster != null)
+            {
+                _dedicatedLanBeaconTimer += unscaledDt;
+                if (_dedicatedLanBeaconTimer >= 1.5f)
+                {
+                    _dedicatedLanBeaconTimer = 0f;
+                    EmitDedicatedLanBeaconOnce();
+                }
+            }
+        }
+
+        private void SyncClientStateTransitions(ClientConnectionState prevState, NetworkClientSession client)
+        {
+            if (_menuHost == null)
+            {
+                return;
+            }
+
+            ClientConnectionState state = client.State;
+            if (state == prevState)
+            {
+                return;
+            }
+
+            if (state == ClientConnectionState.SendingClientAuth)
+            {
+                _menuHost.Navigation.UpdateLoadingProgress(3, 0.65f, "Kimlik, parola ve mod manifesti doğrulanıyor...");
+            }
+            else if (state == ClientConnectionState.Connected)
+            {
+                _clientWasConnected = true;
+                Stage1GameSettings.TimeScaleMultiplier = client.ServerTimeScale;
+                Debug.Log(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[NET-CLIENT] Connected! netId={0} role={1} seed={2} rttMs={3:0.0}",
+                    client.AssignedPlayerNetId,
+                    client.AssignedRole,
+                    client.WorldSeed,
+                    client.SmoothedRttMs));
+
+                _menuHost.Navigation.UpdateLoadingProgress(5, 1.0f, "Sunucuya bağlanıldı!");
+                _menuHost.Navigation.CompleteLoadingEnterInGame();
+            }
+            else if (state == ClientConnectionState.RejectedOrDisconnected)
+            {
+                StratocraftErrorCode uiErr = StratocraftMainMenuWiringHelpers.MapNetErrorToUiError(client.LastErrorCode);
+                if (uiErr == StratocraftErrorCode.None)
+                {
+                    uiErr = _clientWasConnected
+                        ? StratocraftErrorCode.NetErr07ConnectionLost
+                        : StratocraftErrorCode.NetErr01Timeout;
+                }
+
+                string detail = string.IsNullOrWhiteSpace(client.LastRejectOrDisconnectDetail)
+                    ? client.LastErrorCode.ToTurkishSummary()
+                    : client.LastRejectOrDisconnectDetail;
+
+                Debug.LogWarning(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[NET-CLIENT] Rejected/Disconnected code={0} ({1}) detail='{2}'",
+                    client.LastErrorCode,
+                    client.LastErrorCode.ToStandardTag(),
+                    detail));
+
+                _menuHost.Navigation.ShowReconnectOrErrorDialog(uiErr, detail);
+            }
+        }
+
+        private void EmitDedicatedLanBeaconOnce()
+        {
+            if (_dedicatedRunner == null || _dedicatedLanBroadcaster == null)
+            {
+                return;
+            }
+
+            WorldServerConfig cfg = _dedicatedRunner.Config;
+            LanBeaconFlags flags = LanBeaconFlags.IsDedicated;
+            if (cfg.HasPassword) flags |= LanBeaconFlags.HasPassword;
+            if (cfg.IsModded) flags |= LanBeaconFlags.IsModded;
+            if (cfg.PvpEnabled) flags |= LanBeaconFlags.PvpEnabled;
+
+            var info = new LanBeaconInfo(
+                _dedicatedRunner.BoundPort,
+                (ushort)_dedicatedRunner.ServerSession.ActiveOnlinePlayerCount,
+                (ushort)cfg.MaxPlayers,
+                cfg.CurrentWorldDay,
+                flags,
+                (uint)(cfg.WorldRulesSummaryBitpack64 & 0xFFFFFFFFUL),
+                cfg.ServerName,
+                cfg.HostDisplayName,
+                cfg.RegionCode + "|" + cfg.GameModeTag);
+
+            _dedicatedLanBroadcaster.BroadcastBeacon(in info, cfg.LanBeaconPort);
+        }
+
+        private void EnsureDiscoverySocketsBoundIfEnabled()
+        {
+            if (_menuHost == null || !_menuHost.Navigation.UserSettings.Network.EnableLanAutoDiscovery)
+            {
+                return;
+            }
+
+            if (_lanDiscoveryListener == null)
+            {
+                var listener = new LanDiscoveryBeacon();
+                if (listener.TryBindListener(LanDiscoveryBeacon.DefaultLanPort, allowSharedAddressReuse: true))
+                {
+                    _lanDiscoveryListener = listener;
+                }
+                else
+                {
+                    listener.Dispose();
+                }
+            }
+
+            if (_browserQueryProbe == null)
+            {
+                _browserQueryProbe = new ServerBrowserQueryProbe();
+            }
+        }
+
+        private void StepDiscoveryAndBrowserPolling(float unscaledDt)
+        {
+            if (_menuHost == null)
+            {
+                return;
+            }
+
+            MenuScreenState screen = _menuHost.Navigation.CurrentScreen;
+            if (screen != MenuScreenState.PlayWithFriends && screen != MenuScreenState.ServerBrowser)
+            {
+                return;
+            }
+
+            _lanPollTimer += unscaledDt;
+            if (_lanPollTimer < 0.25f)
+            {
+                return;
+            }
+
+            _lanPollTimer = 0f;
+            bool changed = false;
+
+            if (_lanDiscoveryListener != null)
+            {
+                int guard = 16;
+                while (guard-- > 0 && _lanDiscoveryListener.TryPollDiscoveredServer(out LanBeaconInfo beacon))
+                {
+                    UpsertDiscoveredLanRoom(in beacon);
+                    changed = true;
+                }
+            }
+
+            if (_browserQueryProbe != null)
+            {
+                int guard = 16;
+                while (guard-- > 0 && _browserQueryProbe.TryPollPong(out ServerBrowserPongInfo pong))
+                {
+                    UpsertBrowserPongEntry(in pong);
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                _menuHost.RefreshFriendsAndBrowserViews();
+            }
+        }
+
+        private void UpsertDiscoveredLanRoom(in LanBeaconInfo beacon)
+        {
+            if (_menuHost == null)
+            {
+                return;
+            }
+
+            string ip = beacon.SenderEndpoint.TryGetIPv4Bytes(out byte a, out byte b, out byte c, out byte d)
+                ? string.Format(CultureInfo.InvariantCulture, "{0}.{1}.{2}.{3}", a, b, c, d)
+                : "127.0.0.1";
+
+            List<LanDiscoveredRoomEntry> rooms = _menuHost.HostSession.LanRooms;
+            for (int i = 0; i < rooms.Count; i++)
+            {
+                if (rooms[i].Port == beacon.NetcodePort && string.Equals(rooms[i].IpAddress, ip, StringComparison.Ordinal))
+                {
+                    rooms[i].RoomName = beacon.RoomName;
+                    rooms[i].HostName = beacon.HostName;
+                    rooms[i].CurrentPlayers = beacon.CurrentPlayers;
+                    rooms[i].MaxPlayers = beacon.MaxPlayers;
+                    rooms[i].HasPassword = beacon.HasPassword;
+                    rooms[i].RulesHash32 = beacon.RulesHash32;
+                    return;
+                }
+            }
+
+            rooms.Add(new LanDiscoveredRoomEntry
+            {
+                RoomName = beacon.RoomName,
+                HostName = beacon.HostName,
+                IpAddress = ip,
+                Port = beacon.NetcodePort,
+                CurrentPlayers = beacon.CurrentPlayers,
+                MaxPlayers = beacon.MaxPlayers,
+                PingMs = 1,
+                HasPassword = beacon.HasPassword,
+                VersionCompatible = true,
+                RulesHash32 = beacon.RulesHash32
+            });
+
+            if (_browserQueryProbe != null)
+            {
+                NetworkEndpoint ep = beacon.SenderEndpoint;
+                _browserQueryProbe.SendPing(in ep);
+            }
+        }
+
+        private void UpsertBrowserPongEntry(in ServerBrowserPongInfo pong)
+        {
+            if (_menuHost == null)
+            {
+                return;
+            }
+
+            string ip = pong.ServerEndpoint.TryGetIPv4Bytes(out byte a, out byte b, out byte c, out byte d)
+                ? string.Format(CultureInfo.InvariantCulture, "{0}.{1}.{2}.{3}", a, b, c, d)
+                : "127.0.0.1";
+
+            string serverId = ip + ":" + pong.ServerEndpoint.Port.ToString(CultureInfo.InvariantCulture);
+            bool updated = false;
+
+            for (int i = 0; i < _discoveredBrowserEntries.Count; i++)
+            {
+                ServerBrowserEntry existing = _discoveredBrowserEntries[i];
+                if (string.Equals(existing.ServerId, serverId, StringComparison.OrdinalIgnoreCase))
+                {
+                    existing.Name = pong.ServerName;
+                    existing.CurrentPlayers = pong.CurrentPlayers;
+                    existing.MaxPlayers = pong.MaxPlayers;
+                    existing.QueueCount = pong.QueueCount;
+                    existing.PingMs = Math.Max(1, (int)MathF.Round(pong.PingMs));
+                    existing.WorldDay = pong.WorldDay;
+                    existing.HasPassword = pong.HasPassword;
+                    existing.IsModded = pong.IsModded;
+                    updated = true;
+                    break;
+                }
+            }
+
+            if (!updated)
+            {
+                _discoveredBrowserEntries.Add(new ServerBrowserEntry
+                {
+                    ServerId = serverId,
+                    Name = pong.ServerName,
+                    Address = ip,
+                    Port = pong.ServerEndpoint.Port,
+                    Region = pong.RegionCode,
+                    Category = pong.IsOfficial
+                        ? ServerBrowserTab.Official
+                        : (pong.IsDedicated ? ServerBrowserTab.Community : ServerBrowserTab.Lan),
+                    CurrentPlayers = pong.CurrentPlayers,
+                    MaxPlayers = pong.MaxPlayers,
+                    QueueCount = pong.QueueCount,
+                    PingMs = Math.Max(1, (int)MathF.Round(pong.PingMs)),
+                    WorldDay = pong.WorldDay,
+                    HasPassword = pong.HasPassword,
+                    IsModded = pong.IsModded,
+                    VersionCompatible = true,
+                    TagsCsv = pong.MapAndModeTags,
+                    RulesSummaryText = pong.MapAndModeTags
+                });
+            }
+
+            _menuHost.ServerBrowser.SetServers(_discoveredBrowserEntries);
+        }
+
+        private void StopActiveGameplaySessions(bool sendCleanLogout)
+        {
+            if (_clientSession != null)
+            {
+                if (sendCleanLogout)
+                {
+                    _clientSession.SendCleanLogout();
+                }
+
+                _clientSession.Dispose();
+                _clientSession = null;
+            }
+
+            if (_listenServerSession != null)
+            {
+                _listenServerSession.GracefulShutdown("Session closed.");
+                _listenServerSession.Dispose();
+                _listenServerSession = null;
+            }
+
+            _clientWasConnected = false;
+        }
+
+        private void StopDedicatedRunnerOnly()
+        {
+            if (_dedicatedLanBroadcaster != null)
+            {
+                _dedicatedLanBroadcaster.Dispose();
+                _dedicatedLanBroadcaster = null;
+            }
+
+            if (_dedicatedRunner != null)
+            {
+                _dedicatedRunner.Stop("Dedicated runner replaced.");
+                _dedicatedRunner.Dispose();
+                _dedicatedRunner = null;
+            }
+        }
+
+        private void DisposeDiscoverySockets()
+        {
+            if (_lanDiscoveryListener != null)
+            {
+                _lanDiscoveryListener.Dispose();
+                _lanDiscoveryListener = null;
+            }
+
+            if (_browserQueryProbe != null)
+            {
+                _browserQueryProbe.Dispose();
+                _browserQueryProbe = null;
+            }
+        }
+
+        private void DisposeAllNetworkingResources(bool sendCleanLogout)
+        {
+            StopActiveGameplaySessions(sendCleanLogout);
+            StopDedicatedRunnerOnly();
+            DisposeDiscoverySockets();
+        }
+
+        private void OnApplicationQuit()
+        {
+            DisposeAllNetworkingResources(sendCleanLogout: true);
+        }
+
+        private void OnDestroy()
+        {
+            if (_menuHost != null)
+            {
+                _menuHost.OnStartSingleplayerWorld -= HandleStartSingleplayerWorld;
+                _menuHost.OnHostListenServer -= HandleHostListenServer;
+                _menuHost.OnJoinServer -= HandleJoinServer;
+                _menuHost.OnLaunchDedicatedServer -= HandleLaunchDedicatedServer;
+                _menuHost.OnApplyUserSettings -= HandleApplyUserSettings;
+                _menuHost.OnResumeGame -= HandleResumeGame;
+                _menuHost.OnSaveGame -= HandleSaveGame;
+                _menuHost.OnReturnToMainMenu -= HandleReturnToMainMenu;
+                _menuHost.OnQuitGame -= HandleQuitGame;
+
+                if (_menuHost.Navigation != null)
+                {
+                    _menuHost.Navigation.OnCancelLoadingRequested -= HandleCancelLoadingRequested;
+                    _menuHost.Navigation.OnRetryReconnectRequested -= HandleRetryReconnectRequested;
+                    _menuHost.Navigation.OnScreenChanged -= HandleMenuScreenChanged;
+                }
+            }
+
+            DisposeAllNetworkingResources(sendCleanLogout: true);
+            Time.timeScale = 1.0f;
+
+            if (ActiveInstance == this)
+            {
+                ActiveInstance = null;
+            }
+        }
+
+        // =========================================================================
+        // Public PlayMode Verification Helpers (for final-playtest-h & QA harness)
+        // =========================================================================
+
+        public void EnterMainMenuForTest()
+        {
+            InitializeBridgeIfNeeded();
+            _menuHost?.Navigation.ReturnToMainMenu();
+        }
+
+        public void NavigateMenuScreenForTest(MenuScreenState screen)
+        {
+            InitializeBridgeIfNeeded();
+            if (_menuHost == null)
+            {
+                return;
+            }
+
+            if (screen == MenuScreenState.EscPause && !_menuHost.Navigation.IsInActiveGameplaySession)
+            {
+                StartSingleplayerForTest();
+            }
+
+            if (screen == MenuScreenState.EscPause)
+            {
+                _menuHost.Navigation.OpenPauseMenu();
+            }
+            else if (screen == MenuScreenState.ReconnectDialog)
+            {
+                _menuHost.Navigation.ShowReconnectOrErrorDialog(
+                    StratocraftErrorCode.NetErr03InvalidPassword,
+                    "PlayMode test preview (NET-ERR-03).");
+            }
+            else
+            {
+                _menuHost.Navigation.NavigateTo(screen, pushCurrentToHistory: false);
+            }
+        }
+
+        public void StartSingleplayerForTest(WorldRulesConfig? customRules = null)
+        {
+            InitializeBridgeIfNeeded();
+            if (_menuHost == null)
+            {
+                return;
+            }
+
+            WorldRulesConfig rules = customRules != null ? customRules.Clone() : new WorldRulesConfig();
+            rules.WorldSeed = StratocraftFloatingIslandWorldGen.ActiveWorldSeed;
+            rules.ClampAndValidate();
+
+            var meta = new WorldSaveMetadata
+            {
+                WorldId = "playmode_sp_test",
+                DisplayName = rules.WorldDisplayName,
+                PresetKind = rules.ActivePreset,
+                WorldSeed = rules.WorldSeed
+            };
+            var slot = new WorldSlotEntry(meta, rules, "./saves/playmode_sp_test");
+            _menuHost.Navigation.StartSingleplayerWorld(slot);
+        }
+
+        public bool StartListenHostAndLoopbackClientForTest(out string summary)
+        {
+            InitializeBridgeIfNeeded();
+            StopActiveGameplaySessions(sendCleanLogout: true);
+
+            var cfg = new WorldServerConfig
+            {
+                ServerName = "PlayMode Listen-Host Test",
+                HostDisplayName = "HostTester",
+                NetcodePort = 0,
+                MaxPlayers = 8,
+                RoomPassword = "test-room-pass",
+                Visibility = ServerVisibilityMode.LanOnly,
+                WorldSeed = StratocraftFloatingIslandWorldGen.ActiveWorldSeed
+            };
+
+            ListenServerSession? host = null;
+            NetworkClientSession? client = null;
+            LanDiscoveryBeacon? lanListener = null;
+            ServerBrowserQueryProbe? probe = null;
+
+            try
+            {
+                host = ListenServerSession.CreateUdpFriendsHost(
+                    cfg,
+                    "playmode-host-uuid",
+                    "HostTester",
+                    new SysVec3(0f, 36f, 0f),
+                    enableLanBeacon: true);
+
+                if (!host.Transport.IsBound || host.BoundPort == 0 || host.HostPlayerNetId == 0)
+                {
+                    summary = "FAIL: ListenServerSession failed to bind ephemeral UDP port.";
+                    return false;
+                }
+
+                string inviteCode = host.ActiveInviteCode;
+                client = NetworkClientSession.CreateUdpClient("playmode-client-uuid", "ClientTester");
+                if (!client.BeginConnectWithInviteCode(inviteCode, "test-room-pass"))
+                {
+                    summary = "FAIL: NetworkClientSession failed to decode/connect invite code " + inviteCode;
+                    return false;
+                }
+
+                bool connected = false;
+                for (int i = 0; i < 180; i++)
+                {
+                    host.StepListenServerTick(FixedNetworkStepSeconds);
+                    client.StepClientTick(FixedNetworkStepSeconds);
+                    if (client.State == ClientConnectionState.Connected)
+                    {
+                        connected = true;
+                        break;
+                    }
+                    Thread.Sleep(1);
+                }
+
+                if (!connected)
+                {
+                    summary = "FAIL: UDP Listen-Client handshake did not reach Connected (state=" + client.State + ", err=" + client.LastErrorCode + ").";
+                    return false;
+                }
+
+                // Exchange 60 Hz movement inputs & receive authoritative snapshots
+                for (int i = 0; i < 15; i++)
+                {
+                    client.SubmitInputCommand60Hz(1.0f, 0.0f, 90.0f, 0.0f);
+                    host.StepListenServerTick(FixedNetworkStepSeconds);
+                    client.StepClientTick(FixedNetworkStepSeconds);
+                    Thread.Sleep(1);
+                }
+
+                // Verify real UDP LAN Discovery Beacon on ephemeral loopback port
+                lanListener = new LanDiscoveryBeacon();
+                bool lanOk = false;
+                if (lanListener.TryBindListener(0, allowSharedAddressReuse: false))
+                {
+                    host.EmitLanBeaconOnce(lanListener.BoundPort);
+                    for (int i = 0; i < 20; i++)
+                    {
+                        if (lanListener.TryPollDiscoveredServer(out LanBeaconInfo bInfo) && bInfo.NetcodePort == host.BoundPort)
+                        {
+                            lanOk = true;
+                            break;
+                        }
+                        Thread.Sleep(1);
+                    }
+                }
+
+                // Verify real UDP SC_PING / SC_PONG Browser Query Probe
+                probe = new ServerBrowserQueryProbe();
+                NetworkEndpoint hostEp = NetworkEndpoint.LocalhostIPv4(host.BoundPort);
+                probe.SendPing(in hostEp);
+                bool pongOk = false;
+                float pongPingMs = -1f;
+                for (int i = 0; i < 30; i++)
+                {
+                    host.StepListenServerTick(FixedNetworkStepSeconds);
+                    if (probe.TryPollPong(out ServerBrowserPongInfo pong) && pong.CurrentPlayers >= 2)
+                    {
+                        pongOk = true;
+                        pongPingMs = pong.PingMs;
+                        break;
+                    }
+                    Thread.Sleep(1);
+                }
+
+                int onlineCount = host.ActiveOnlinePlayerCount;
+                long clientRxPkts = client.TotalPacketsReceived;
+                bool ok = connected && onlineCount >= 2 && lanOk && pongOk;
+
+                summary = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0}: ListenHost UDP port={1} invite={2} online={3} clientNetId={4} rxPkts={5} lanBeacon={6} scPong={7} ({8:0.00} ms)",
+                    ok ? "PASS" : "FAIL",
+                    host.BoundPort,
+                    inviteCode,
+                    onlineCount,
+                    client.AssignedPlayerNetId,
+                    clientRxPkts,
+                    lanOk,
+                    pongOk,
+                    pongPingMs);
+
+                Debug.Log("[NET-HOST-TEST] " + summary);
+                return ok;
+            }
+            finally
+            {
+                probe?.Dispose();
+                lanListener?.Dispose();
+                if (client != null)
+                {
+                    client.SendCleanLogout();
+                    client.Dispose();
+                }
+                if (host != null)
+                {
+                    host.GracefulShutdown("PlayMode test done.");
+                    host.Dispose();
+                }
+            }
+        }
+
+        public bool StartDedicatedAndConnectClientsForTest(int clientCount, out string summary)
+        {
+            InitializeBridgeIfNeeded();
+            int safeCount = Math.Clamp(clientCount, 1, 16);
+
+            var cfg = new WorldServerConfig
+            {
+                ServerName = "PlayMode Dedicated Test",
+                RegionCode = "TR-ME",
+                NetcodePort = 0,
+                MaxPlayers = Math.Max(16, safeCount + 4),
+                IsDedicatedServer = true,
+                WorldSeed = StratocraftFloatingIslandWorldGen.ActiveWorldSeed
+            };
+
+            HeadlessDedicatedServerRunner? runner = null;
+            var clients = new List<NetworkClientSession>(safeCount);
+            ServerBrowserQueryProbe? probe = null;
+
+            try
+            {
+                runner = new HeadlessDedicatedServerRunner(cfg);
+                if (!runner.Start() || runner.BoundPort == 0)
+                {
+                    summary = "FAIL: HeadlessDedicatedServerRunner failed to bind UDP port.";
+                    return false;
+                }
+
+                NetworkEndpoint serverEp = NetworkEndpoint.LocalhostIPv4(runner.BoundPort);
+                for (int i = 0; i < safeCount; i++)
+                {
+                    var cli = NetworkClientSession.CreateUdpClient("dedi-cli-" + i, "Oyuncu_" + i);
+                    cli.BeginConnect(in serverEp);
+                    clients.Add(cli);
+                }
+
+                int connectedCount = 0;
+                for (int tick = 0; tick < 240; tick++)
+                {
+                    runner.StepSingleTick(FixedNetworkStepSeconds, parallelZonePass: false);
+                    connectedCount = 0;
+                    for (int i = 0; i < clients.Count; i++)
+                    {
+                        clients[i].StepClientTick(FixedNetworkStepSeconds);
+                        if (clients[i].State == ClientConnectionState.Connected)
+                        {
+                            connectedCount++;
+                        }
+                    }
+
+                    if (connectedCount == safeCount)
+                    {
+                        break;
+                    }
+                    Thread.Sleep(1);
+                }
+
+                for (int tick = 0; tick < 15; tick++)
+                {
+                    for (int i = 0; i < clients.Count; i++)
+                    {
+                        clients[i].SubmitInputCommand60Hz(0.8f, (i & 1) == 0 ? 0.25f : -0.25f, i * 45f, 0f);
+                    }
+                    runner.StepSingleTick(FixedNetworkStepSeconds, parallelZonePass: false);
+                    for (int i = 0; i < clients.Count; i++)
+                    {
+                        clients[i].StepClientTick(FixedNetworkStepSeconds);
+                    }
+                    Thread.Sleep(1);
+                }
+
+                probe = new ServerBrowserQueryProbe();
+                probe.SendPing(in serverEp);
+                bool pongOk = false;
+                ushort pongPlayers = 0;
+                for (int i = 0; i < 30; i++)
+                {
+                    runner.StepSingleTick(FixedNetworkStepSeconds, parallelZonePass: false);
+                    if (probe.TryPollPong(out ServerBrowserPongInfo pong))
+                    {
+                        pongOk = true;
+                        pongPlayers = pong.CurrentPlayers;
+                        break;
+                    }
+                    Thread.Sleep(1);
+                }
+
+                int activeOnline = runner.ServerSession.ActiveOnlinePlayerCount;
+                bool ok = connectedCount == safeCount && activeOnline == safeCount && pongOk && pongPlayers == safeCount;
+
+                summary = string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0}: Dedicated UDP port={1} connected={2}/{3} serverOnline={4} scPongPlayers={5} peakTickMs={6:0.000}",
+                    ok ? "PASS" : "FAIL",
+                    runner.BoundPort,
+                    connectedCount,
+                    safeCount,
+                    activeOnline,
+                    pongPlayers,
+                    runner.PeakTickDurationMs);
+
+                Debug.Log("[NET-DEDI-TEST] " + summary);
+                return ok;
+            }
+            finally
+            {
+                probe?.Dispose();
+                for (int i = 0; i < clients.Count; i++)
+                {
+                    clients[i].SendCleanLogout();
+                    clients[i].Dispose();
+                }
+                if (runner != null)
+                {
+                    runner.Stop("PlayMode dedicated test done.");
+                    runner.Dispose();
+                }
+            }
+        }
+
+        private static float NormalizeSignedPitch(float eulerX)
+        {
+            return eulerX > 180f ? eulerX - 360f : eulerX;
+        }
+
+        private static string SanitizeDirectoryToken(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return "default_dedicated";
+            }
+
+            char[] chars = raw.Trim().ToCharArray();
+            for (int i = 0; i < chars.Length; i++)
+            {
+                char c = chars[i];
+                bool valid = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+                if (!valid)
+                {
+                    chars[i] = '_';
+                }
+            }
+            return new string(chars);
+        }
+    }
+#endif
+}

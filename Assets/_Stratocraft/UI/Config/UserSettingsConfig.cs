@@ -300,6 +300,7 @@ namespace Stratocraft.UI.Config
         public bool AllowDeveloperDebugHotkeys = false;
         public bool ToggleCrouch = false;
         public bool ToggleSprint = false;
+        [NonSerialized]
         public Dictionary<string, KeyBindingPair> Bindings = new Dictionary<string, KeyBindingPair>(StringComparer.OrdinalIgnoreCase);
 
         public void ClampAndValidate()

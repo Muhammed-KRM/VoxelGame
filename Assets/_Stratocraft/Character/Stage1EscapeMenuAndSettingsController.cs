@@ -69,6 +69,28 @@ namespace Stratocraft.Character
         public static float StaminaDrainMultiplier = 1.00f;
         public static float ToolDurabilityLossMultiplier = 1.00f;
 
+        // 4A) ARK-Tarzi WorldRulesConfig & UI Toolkit Istemci Ayarlari Canli Kopru Alanlari
+        public static float CalorieDrainMultiplier = 1.00f;
+        public static float ThirstDrainMultiplier = 1.00f;
+        public static float BodyTempSensitivityMultiplier = 1.00f;
+        public static float CarryWeightCapacityMultiplier = 1.00f;
+        public static bool EncumbranceEnabled = true;
+        public static bool StructuralCollapseEnabled = true;
+        public static float StructuralLoadStrengthMultiplier = 1.00f;
+        public static float MortarAndConcreteCuringMultiplier = 1.00f;
+        public static float GlobalDisasterFrequencyMultiplier = 1.00f;
+        public static float GlobalDisasterDamageMultiplier = 1.00f;
+        public static int BloodMoonIntervalDays = 3;
+        public static float ExtremeWeatherFrequencyMultiplier = 1.00f;
+        public static float BuildResourceMultiplier = 1.00f;
+        public static int StartingHp = 100;
+        public static bool AllowDeveloperDebugHotkeys = false;
+        public static int HudScalePercent = 100;
+        public static float CrosshairOpacity = 0.90f;
+        public static bool ShowTelemetryFpsOverlay = false;
+        public static string ActiveWorldDisplayName = "Yeni Ada";
+        public static uint ActiveWorldRulesHash32 = 0u;
+
         // 4B) Performans, Chunk LOD (Distant Horizons) & Sürü Optimizasyon Ayarları (Varsayılan: Tümü AÇIK)
         public static bool EnableSubChunkPartialMeshing = true;
         public static bool EnableUndergroundCaveCulling = true;

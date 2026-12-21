@@ -21,6 +21,7 @@ namespace Stratocraft.UI.Toolkit
     {
         [Header("Optional Style Overrides (Works Automatically Without Inspector Refs)")]
         public StyleSheet? OptionalThemeStyleSheet;
+        public ThemeStyleSheet? OptionalRuntimeTheme;
         public PanelSettings? OptionalPanelSettings;
         public int SortingOrder = 50;
 
@@ -30,6 +31,8 @@ namespace Stratocraft.UI.Toolkit
         public HostSessionViewModel HostSession { get; private set; } = null!;
         public ServerBrowserViewModel ServerBrowser { get; private set; } = null!;
         public DedicatedLauncherConfigViewModel DedicatedLauncher { get; private set; } = null!;
+        public MainMenuDioramaCameraRig? DioramaRig => _dioramaRig;
+        public Func<bool>? ShouldSuppressInGameEscape { get; set; }
 
         // Clean C# integration hooks forwarded directly from Navigation ViewModel
         public event Action<WorldSlotEntry>? OnStartSingleplayerWorld;
@@ -115,6 +118,29 @@ namespace Stratocraft.UI.Toolkit
             Navigation?.ToastFeed.Publish(message, durationSeconds, isWarning);
         }
 
+        public void RefreshFriendsAndBrowserViews()
+        {
+            if (!_initialized)
+            {
+                return;
+            }
+
+            if (Navigation.CurrentScreen == MenuScreenState.PlayWithFriends)
+            {
+                _friendsAndBrowserView?.RefreshLanList();
+            }
+            else if (Navigation.CurrentScreen == MenuScreenState.ServerBrowser)
+            {
+                _friendsAndBrowserView?.RefreshServerBrowser();
+            }
+            else if (Navigation.CurrentScreen == MenuScreenState.EscPause ||
+                     Navigation.CurrentScreen == MenuScreenState.Loading ||
+                     Navigation.CurrentScreen == MenuScreenState.ReconnectDialog)
+            {
+                _settingsAndOverlaysView?.RefreshPauseAndOverlays();
+            }
+        }
+
         private void WireNavigationEvents()
         {
             Navigation.OnScreenChanged += ApplyActiveScreenVisibility;
@@ -147,11 +173,27 @@ namespace Stratocraft.UI.Toolkit
 
             if (OptionalPanelSettings != null)
             {
+                if (OptionalPanelSettings.themeStyleSheet == null)
+                {
+                    OptionalPanelSettings.themeStyleSheet = ResolveRuntimeThemeStyleSheet();
+                }
+
                 _uiDocument.panelSettings = OptionalPanelSettings;
             }
             else
             {
-                _runtimePanelSettings = ScriptableObject.CreateInstance<PanelSettings>();
+                PanelSettings? template = Resources.Load<PanelSettings>("StratocraftMainMenuPanelSettings");
+#if UNITY_EDITOR
+                if (template == null)
+                {
+                    template = UnityEditor.AssetDatabase.LoadAssetAtPath<PanelSettings>(
+                        "Assets/_Stratocraft/UI/Toolkit/Resources/StratocraftMainMenuPanelSettings.asset");
+                }
+#endif
+                _runtimePanelSettings = template != null
+                    ? Instantiate(template)
+                    : ScriptableObject.CreateInstance<PanelSettings>();
+                _runtimePanelSettings.themeStyleSheet = ResolveRuntimeThemeStyleSheet();
                 _runtimePanelSettings.scaleMode = PanelScaleMode.ScaleWithScreenSize;
                 _runtimePanelSettings.referenceResolution = new Vector2Int(1920, 1080);
                 _runtimePanelSettings.screenMatchMode = PanelScreenMatchMode.MatchWidthOrHeight;
@@ -168,6 +210,8 @@ namespace Stratocraft.UI.Toolkit
             _rootElement.style.top = 0;
             _rootElement.style.right = 0;
             _rootElement.style.bottom = 0;
+            _rootElement.style.width = Length.Percent(100);
+            _rootElement.style.height = Length.Percent(100);
 
             if (OptionalThemeStyleSheet != null)
             {
@@ -199,6 +243,31 @@ namespace Stratocraft.UI.Toolkit
 
             _worldAndArkView.RefreshWorldList();
             ApplyColorblindAndDisplaySettings(Navigation.UserSettings);
+        }
+
+        private ThemeStyleSheet? ResolveRuntimeThemeStyleSheet()
+        {
+            if (OptionalRuntimeTheme != null)
+            {
+                return OptionalRuntimeTheme;
+            }
+
+            ThemeStyleSheet? loaded = Resources.Load<ThemeStyleSheet>("StratocraftRuntimeTheme");
+            if (loaded != null)
+            {
+                return loaded;
+            }
+
+#if UNITY_EDITOR
+            loaded = UnityEditor.AssetDatabase.LoadAssetAtPath<ThemeStyleSheet>(
+                "Assets/_Stratocraft/UI/Toolkit/Resources/StratocraftRuntimeTheme.tss");
+            if (loaded != null)
+            {
+                return loaded;
+            }
+#endif
+
+            return null;
         }
 
         private void AttachDioramaRig()
@@ -243,6 +312,10 @@ namespace Stratocraft.UI.Toolkit
             else if (screen == MenuScreenState.Singleplayer)
             {
                 _worldAndArkView.RefreshWorldList();
+            }
+            else if (screen == MenuScreenState.CreateWorld)
+            {
+                _worldAndArkView.RefreshArkEditor();
             }
             else if (screen == MenuScreenState.PlayWithFriends)
             {
@@ -289,6 +362,13 @@ namespace Stratocraft.UI.Toolkit
 
             if (UnityEngine.Input.GetKeyDown(KeyCode.Escape))
             {
+                if (Navigation.CurrentScreen == MenuScreenState.InGame &&
+                    ShouldSuppressInGameEscape != null &&
+                    ShouldSuppressInGameEscape())
+                {
+                    return;
+                }
+
                 Navigation.HandleEscapeKey();
             }
 

@@ -58,6 +58,7 @@ namespace Stratocraft.UI.Toolkit.Screens
 
             SingleplayerRoot = BuildSingleplayerScreen();
             CreateWorldRoot = BuildCreateWorldScreen();
+            RefreshArkEditor();
 
             _creationVm.OnRulesChanged += RefreshArkEditor;
         }
@@ -394,7 +395,7 @@ namespace Stratocraft.UI.Toolkit.Screens
             return screen;
         }
 
-        private void RefreshArkEditor()
+        public void RefreshArkEditor()
         {
             WorldRulesConfig r = _creationVm.WorkingRules;
             string lang = _nav.UserSettings.GameplayAndHud.LanguageCode;

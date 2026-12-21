@@ -446,6 +446,11 @@ namespace Stratocraft.UI.ViewModels
             OnHostListenServer?.Invoke(request);
         }
 
+        public void SetActiveSessionInviteCode(string inviteCode)
+        {
+            ActiveSessionInviteCode = inviteCode ?? string.Empty;
+        }
+
         public void JoinServer(JoinServerRequest request)
         {
             if (request == null)
