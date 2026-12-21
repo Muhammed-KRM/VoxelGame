@@ -3174,12 +3174,24 @@ namespace Stratocraft.Character
             };
         }
 
+        public Stage1CrosshairPromptArbiter? CrosshairArbiter { get; set; }
+
         private void DrawPromptBanner(string line1, string line2)
         {
+            if (CrosshairArbiter != null)
+            {
+                string combined = string.IsNullOrEmpty(line2) ? line1 : $"{line1}\n{line2}";
+                CrosshairArbiter.Submit(
+                    Stage1CrosshairPromptArbiter.PriorityBloomeryOrAnvil,
+                    combined,
+                    580f,
+                    string.IsNullOrEmpty(line2) ? 34f : 52f);
+                return;
+            }
             float w = 580f;
             float h = string.IsNullOrEmpty(line2) ? 34f : 52f;
             float x = (Screen.width - w) * 0.5f;
-            float y = Screen.height * 0.56f;
+            float y = Stage1CrosshairPromptArbiter.ComputeSafeCrosshairBoxY(Screen.height, h, 180f);
 
             Color prev = GUI.color;
             GUI.color = new Color(0.08f, 0.07f, 0.06f, 0.82f);

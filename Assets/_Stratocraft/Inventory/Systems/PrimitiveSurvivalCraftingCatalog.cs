@@ -146,7 +146,21 @@ namespace Stratocraft.Inventory.Systems
         RomanPozzolanaConcreteBucket = 91,
         HydraulicResonanceConcreteBucket = 92,
         WoodenFormworkMallet = 93,
-        ResonanceCompactionStaff = 94
+        ResonanceCompactionStaff = 94,
+
+        // --- Dalga Q3 (QA-AK-11): 12 Faz R1/R6 Lojistik, Santiye Istasyonu ve Tork Ogeleri (95..106 -> ID 131..142) ---
+        BrickHod = 95,
+        LogAndSteelCart = 96,
+        SiteTarpaulinShed = 97,
+        StrawShippingCrate = 98,
+        HandQuernStone = 99,
+        ConcreteMixingTrough = 100,
+        MortarSlakingTrough = 101,
+        SiteBrazier = 102,
+        WaterwheelAssembly = 103,
+        MechanicalAutoBellows = 104,
+        ContinuousPaddleMixer = 105,
+        HaulerCarryHook = 106
     }
 
     /// <summary>
@@ -1688,6 +1702,77 @@ namespace Stratocraft.Inventory.Systems
                 displayName: "Arkan Rezonans Sıkıştırma Asası (ResonanceCompactionStaff)")
         };
 
+        /// <summary>
+        /// Dalga Q3 (QA-AK-11): 12 Faz R1/R6 lojistik, branda, mangal, istasyon ve tork ogelerinin (ID 131..142) kanonik uretim tarifleri.
+        /// </summary>
+        private static readonly ConcreteChemistryItemRecipe[] CachedRevisionLogisticsAndStationRecipes =
+        {
+            new(PrimitiveCraftOutputId.BrickHod, CanonicalInventoryItemIds.BrickHod, 1,
+                CraftStationKind.ClothMat, CanonicalInventoryItemIds.ToolHandSaw, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.TimberPlank, 2, CanonicalInventoryItemIds.Stick, 2, CanonicalInventoryItemIds.PlantFiber, 2, CanonicalInventoryItemIds.Empty, 0,
+                0f, 2.0f, "Tuğla & Harç Teknesi (BrickHod)"),
+            new(PrimitiveCraftOutputId.LogAndSteelCart, CanonicalInventoryItemIds.LogAndSteelCart, 1,
+                CraftStationKind.SawhorseBench, CanonicalInventoryItemIds.ToolHandSaw, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.WoodenWheel, 2, CanonicalInventoryItemIds.TimberBeam, 2, CanonicalInventoryItemIds.WroughtIronBar, 2, CanonicalInventoryItemIds.PlantFiber, 4,
+                0f, 5.0f, "Kütük & Çelik Arabası (LogAndSteelCart)"),
+            new(PrimitiveCraftOutputId.SiteTarpaulinShed, CanonicalInventoryItemIds.SiteTarpaulinShed, 1,
+                CraftStationKind.ClothMat, CanonicalInventoryItemIds.ToolAxe, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.Stick, 4, CanonicalInventoryItemIds.WovenClothTunic, 1, CanonicalInventoryItemIds.PlantFiber, 4, CanonicalInventoryItemIds.Empty, 0,
+                0f, 3.0f, "Şantiye Branda Sundurması (SiteTarpaulinShed)"),
+            new(PrimitiveCraftOutputId.StrawShippingCrate, CanonicalInventoryItemIds.StrawShippingCrate, 1,
+                CraftStationKind.ClothMat, CanonicalInventoryItemIds.ToolHandSaw, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.TimberPlank, 2, CanonicalInventoryItemIds.ThatchBundle, 1, CanonicalInventoryItemIds.PlantFiber, 2, CanonicalInventoryItemIds.Empty, 0,
+                0f, 2.5f, "Samanlı Kırılgan Kargo Kasası (StrawShippingCrate)"),
+            new(PrimitiveCraftOutputId.HandQuernStone, CanonicalInventoryItemIds.HandQuernStone, 1,
+                CraftStationKind.MasonsChiselTable, CanonicalInventoryItemIds.ToolMasonChisel, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.RoughStoneChunk, 4, CanonicalInventoryItemIds.Stick, 1, CanonicalInventoryItemIds.Empty, 0, CanonicalInventoryItemIds.Empty, 0,
+                0f, 4.0f, "El Değirmeni Taşı (HandQuernStone)"),
+            new(PrimitiveCraftOutputId.ConcreteMixingTrough, CanonicalInventoryItemIds.ConcreteMixingTrough, 1,
+                CraftStationKind.SawhorseBench, CanonicalInventoryItemIds.ToolHandSaw, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.TimberPlank, 4, CanonicalInventoryItemIds.WroughtIronBar, 1, CanonicalInventoryItemIds.ClayLump, 2, CanonicalInventoryItemIds.Empty, 0,
+                0f, 4.0f, "Beton Karıştırma Teknesi (ConcreteMixingTrough)"),
+            new(PrimitiveCraftOutputId.MortarSlakingTrough, CanonicalInventoryItemIds.MortarSlakingTrough, 1,
+                CraftStationKind.SawhorseBench, CanonicalInventoryItemIds.ToolHandSaw, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.TimberPlank, 3, CanonicalInventoryItemIds.ClayLump, 2, CanonicalInventoryItemIds.PlantFiber, 2, CanonicalInventoryItemIds.Empty, 0,
+                0f, 3.5f, "Kireç Söndürme & Harç Teknesi (MortarSlakingTrough)"),
+            new(PrimitiveCraftOutputId.SiteBrazier, CanonicalInventoryItemIds.SiteBrazier, 1,
+                CraftStationKind.AnvilForge, CanonicalInventoryItemIds.ToolStoneHammer, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.WroughtIronBar, 3, CanonicalInventoryItemIds.RoughStoneChunk, 2, CanonicalInventoryItemIds.CharcoalChunk, 2, CanonicalInventoryItemIds.Empty, 0,
+                650f, 4.0f, "Şantiye Mangalı (SiteBrazier)"),
+            new(PrimitiveCraftOutputId.WaterwheelAssembly, CanonicalInventoryItemIds.WaterwheelAssembly, 1,
+                CraftStationKind.SawhorseBench, CanonicalInventoryItemIds.ToolHandSaw, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.TimberBeam, 3, CanonicalInventoryItemIds.TimberPlank, 6, CanonicalInventoryItemIds.WroughtIronBar, 2, CanonicalInventoryItemIds.WoodenDowelPeg, 8,
+                0f, 8.0f, "Su Çarkı Düzeneği (WaterwheelAssembly)"),
+            new(PrimitiveCraftOutputId.MechanicalAutoBellows, CanonicalInventoryItemIds.MechanicalAutoBellows, 1,
+                CraftStationKind.SawhorseBench, CanonicalInventoryItemIds.ToolHandSaw, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.LeatherBellows, 1, CanonicalInventoryItemIds.TimberPlank, 2, CanonicalInventoryItemIds.WroughtIronBar, 2, CanonicalInventoryItemIds.PlantFiber, 4,
+                0f, 5.0f, "Mekanik Otomatik Körük (MechanicalAutoBellows)"),
+            new(PrimitiveCraftOutputId.ContinuousPaddleMixer, CanonicalInventoryItemIds.ContinuousPaddleMixer, 1,
+                CraftStationKind.SteelRebarBench, CanonicalInventoryItemIds.ToolStoneHammer, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.WroughtIronBar, 4, CanonicalInventoryItemIds.TimberBeam, 1, CanonicalInventoryItemIds.IronHardware, 2, CanonicalInventoryItemIds.Empty, 0,
+                0f, 6.0f, "Sürekli Paletli Beton Mikseri (ContinuousPaddleMixer)"),
+            new(PrimitiveCraftOutputId.HaulerCarryHook, CanonicalInventoryItemIds.HaulerCarryHook, 1,
+                CraftStationKind.AnvilForge, CanonicalInventoryItemIds.ToolStoneHammer, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.WroughtIronBar, 2, CanonicalInventoryItemIds.Stick, 1, CanonicalInventoryItemIds.PlantFiber, 2, CanonicalInventoryItemIds.Empty, 0,
+                600f, 2.5f, "Ağır Yük Taşıma Kancası (HaulerCarryHook)")
+        };
+
+        public static ReadOnlySpan<ConcreteChemistryItemRecipe> RevisionLogisticsAndStationRecipes => CachedRevisionLogisticsAndStationRecipes;
+
+        public static bool TryGetRevisionLogisticsOrStationRecipe(int canonicalItemKindId, out ConcreteChemistryItemRecipe recipe)
+        {
+            for (int i = 0; i < CachedRevisionLogisticsAndStationRecipes.Length; i++)
+            {
+                if (CachedRevisionLogisticsAndStationRecipes[i].OutputCanonicalItemId == canonicalItemKindId)
+                {
+                    recipe = CachedRevisionLogisticsAndStationRecipes[i];
+                    return true;
+                }
+            }
+            recipe = default;
+            return false;
+        }
+
         public static ReadOnlySpan<ClothMatCraftMatch> WeatherInstrumentAndRodRecipes => CachedWeatherAndRodRecipes;
 
         public static ReadOnlySpan<ClothMatCraftMatch> WinterGarmentAndWindmillRecipes => CachedWinterAndWindmillRecipes;
@@ -1972,6 +2057,18 @@ namespace Stratocraft.Inventory.Systems
                 PrimitiveCraftOutputId.WoodenFormworkMallet => CanonicalInventoryItemIds.WoodenFormworkMallet,
                 PrimitiveCraftOutputId.ResonanceCompactionStaff => CanonicalInventoryItemIds.ResonanceCompactionStaff,
                 PrimitiveCraftOutputId.BlacksmithBoxSpannerAndDriftPin => CanonicalInventoryItemIds.BlacksmithBoxSpannerAndDriftPin,
+                PrimitiveCraftOutputId.BrickHod => CanonicalInventoryItemIds.BrickHod,
+                PrimitiveCraftOutputId.LogAndSteelCart => CanonicalInventoryItemIds.LogAndSteelCart,
+                PrimitiveCraftOutputId.SiteTarpaulinShed => CanonicalInventoryItemIds.SiteTarpaulinShed,
+                PrimitiveCraftOutputId.StrawShippingCrate => CanonicalInventoryItemIds.StrawShippingCrate,
+                PrimitiveCraftOutputId.HandQuernStone => CanonicalInventoryItemIds.HandQuernStone,
+                PrimitiveCraftOutputId.ConcreteMixingTrough => CanonicalInventoryItemIds.ConcreteMixingTrough,
+                PrimitiveCraftOutputId.MortarSlakingTrough => CanonicalInventoryItemIds.MortarSlakingTrough,
+                PrimitiveCraftOutputId.SiteBrazier => CanonicalInventoryItemIds.SiteBrazier,
+                PrimitiveCraftOutputId.WaterwheelAssembly => CanonicalInventoryItemIds.WaterwheelAssembly,
+                PrimitiveCraftOutputId.MechanicalAutoBellows => CanonicalInventoryItemIds.MechanicalAutoBellows,
+                PrimitiveCraftOutputId.ContinuousPaddleMixer => CanonicalInventoryItemIds.ContinuousPaddleMixer,
+                PrimitiveCraftOutputId.HaulerCarryHook => CanonicalInventoryItemIds.HaulerCarryHook,
                 _ => CanonicalInventoryItemIds.Empty
             };
             return canonicalItemKindId != CanonicalInventoryItemIds.Empty;

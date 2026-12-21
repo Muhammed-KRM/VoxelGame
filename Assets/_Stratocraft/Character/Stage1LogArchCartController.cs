@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Logging;
+using Stratocraft.Core.Structures;
 using Stratocraft.Physics.Diagnostics;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
@@ -468,6 +469,9 @@ namespace Stratocraft.Character
             GameObject chassis = new GameObject("ChassisArch");
             chassis.transform.SetParent(root.transform, false);
             bool usedGlb = BuildLogArchChassisVisual(chassis, effMat, out int totalTris);
+            BoxCollider chassisCol = chassis.AddComponent<BoxCollider>();
+            chassisCol.center = new Vector3(0f, 0.56f, 0f);
+            chassisCol.size = new Vector3(1.58f, 1.04f, 2.20f);
 
             rt.RootGo = root;
             rt.ChassisTr = chassis.transform;
@@ -479,6 +483,20 @@ namespace Stratocraft.Character
                 rt.LeftWheelTr = leftWheel.transform;
                 rt.RightWheelTr = rightWheel.transform;
                 totalTris += lwTris + rwTris;
+            }
+            else
+            {
+                TryBindGlbWheelTransforms(chassis.transform, out Transform? lw, out Transform? rw);
+                if (lw == null || rw == null)
+                {
+                    GameObject leftWheel = CreateWheelVisual("Wheel_L", new Vector3(-0.78f, 0.48f, 0f), root.transform, effMat, out int lwTris);
+                    GameObject rightWheel = CreateWheelVisual("Wheel_R", new Vector3(0.78f, 0.48f, 0f), root.transform, effMat, out int rwTris);
+                    lw ??= leftWheel.transform;
+                    rw ??= rightWheel.transform;
+                    totalTris += lwTris + rwTris;
+                }
+                rt.LeftWheelTr = lw;
+                rt.RightWheelTr = rw;
             }
 
             RevisionDiagnosticLogger.LogEvent(
@@ -637,7 +655,7 @@ namespace Stratocraft.Character
                     return true;
 
                 case CartHoldActionKind.UnloadTopSlot:
-                    return TryUnloadTopSlotToGround(cart, collapseBridge, sharedVoxelMat, out feedback);
+                    return TryUnloadTopSlotToGround(cart, collapseBridge, rigidTimberBridge, sharedVoxelMat, out feedback);
 
                 case CartHoldActionKind.LoadGroundPlank:
                 case CartHoldActionKind.LoadGroundLog:
@@ -677,7 +695,7 @@ namespace Stratocraft.Character
 
                 if (cart.State.BoundLogCount > 0)
                 {
-                    return TryUnloadTopSlotToGround(cart, collapseBridge, sharedVoxelMat, out feedback);
+                    return TryUnloadTopSlotToGround(cart, collapseBridge, rigidTimberBridge, sharedVoxelMat, out feedback);
                 }
 
                 return false;
@@ -688,7 +706,7 @@ namespace Stratocraft.Character
             {
                 if (aimingAtCargo && _carts[bestIdx].State.BoundLogCount > 0)
                 {
-                    return TryUnloadTopSlotToGround(_carts[bestIdx], collapseBridge, sharedVoxelMat, out feedback);
+                    return TryUnloadTopSlotToGround(_carts[bestIdx], collapseBridge, rigidTimberBridge, sharedVoxelMat, out feedback);
                 }
                 _activePullingCartIndex = bestIdx;
                 feedback = "🛞 Kütük El Arabasını tuttun! Hedefe nişan alıp [E Basılı Tut] ile yükle/indir, [Space] fren, [Q] bırak.";
@@ -1007,9 +1025,85 @@ namespace Stratocraft.Character
             return true;
         }
 
+        private static void TryBindGlbWheelTransforms(Transform root, out Transform? leftWheel, out Transform? rightWheel)
+        {
+            leftWheel = null;
+            rightWheel = null;
+            int childCount = root.childCount;
+            for (int i = 0; i < childCount; i++)
+            {
+                Transform c = root.GetChild(i);
+                string n = c.name;
+                if (n.IndexOf("wheel", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    if (leftWheel == null && (n.IndexOf("_l", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("left", StringComparison.OrdinalIgnoreCase) >= 0 || c.localPosition.x < 0f))
+                    {
+                        leftWheel = c;
+                    }
+                    else if (rightWheel == null)
+                    {
+                        rightWheel = c;
+                    }
+                }
+            }
+        }
+
+        public int DisposeWithinRadius(Vector3 center, float radiusM)
+        {
+            float rSq = radiusM * radiusM;
+            int removed = 0;
+            for (int i = _carts.Count - 1; i >= 0; i--)
+            {
+                LogArchCartRuntime c = _carts[i];
+                Vector3 d = c.Position - center;
+                d.y = 0f;
+                if (d.sqrMagnitude > rSq) continue;
+                if (_activePullingCartIndex == i) _activePullingCartIndex = -1;
+                else if (_activePullingCartIndex > i) _activePullingCartIndex--;
+                if (c.RootGo != null) UnityEngine.Object.Destroy(c.RootGo);
+                _carts.RemoveAt(i);
+                removed++;
+            }
+            return removed;
+        }
+
+        public int CaptureCargoSnapshots(List<RevisionV4CargoCarrierSnapshot> dst)
+        {
+            int added = 0;
+            for (int i = 0; i < _carts.Count; i++)
+            {
+                LogArchCartRuntime c = _carts[i];
+                int primId = 0, primCnt = 0, secId = 0, secCnt = 0;
+                for (int s = 0; s < c.State.BoundLogCount; s++)
+                {
+                    int itemId = c.BoundInventoryItemKinds[s] != 0
+                        ? c.BoundInventoryItemKinds[s]
+                        : (int)InventoryItemKind.LogDebarked;
+                    if (primId == 0 || primId == itemId) { primId = itemId; primCnt++; }
+                    else if (secId == 0 || secId == itemId) { secId = itemId; secCnt++; }
+                }
+                dst.Add(new RevisionV4CargoCarrierSnapshot
+                {
+                    CarrierId = c.State.CartId,
+                    CarrierKind = RevisionV4CargoCarrierKind.LogAndSteelCart,
+                    Position = new System.Numerics.Vector3(c.Position.x, c.Position.y, c.Position.z),
+                    YawDegrees = c.YawDeg,
+                    TareMassKg = c.State.EmptyCartMassKg,
+                    CargoMassKg = Mathf.Max(0f, c.State.TotalMassKg - c.State.EmptyCartMassKg),
+                    PrimaryItemId = primId,
+                    PrimaryCount = primCnt,
+                    SecondaryItemId = secId,
+                    SecondaryCount = secCnt
+                });
+                added++;
+            }
+            return added;
+        }
+
         private bool TryUnloadTopSlotToGround(
             LogArchCartRuntime cart,
             Stage1StructuralCollapseBridge collapseBridge,
+            Stage1RigidTimberBridge? rigidTimberBridge,
             Material? sharedVoxelMat,
             out string feedback)
         {
@@ -1040,7 +1134,31 @@ namespace Stratocraft.Character
             _lastUnloadedDropPosition = dropCenter;
             _rePickupCooldownUntilTime = Time.time + RePickupCooldownSec;
 
-            if (LogArchCartPhysics.IsHeavyBeamCargo(cargoKind))
+            if (LogArchCartPhysics.IsSteelCargoKind(cargoKind) && rigidTimberBridge != null)
+            {
+                LogArchCartPhysics.ResolveUnloadRigidSpec(cargoKind, out RigidTimberPieceKind rigidKind, out StructuralElementRole role, out byte defaultSteelMat);
+                byte steelMat = woodMat != 0 && woodMat != MaterialIdCatalog.OakWood ? woodMat : defaultSteelMat;
+                Quaternion beamRot = Quaternion.FromToRotation(Vector3.up, fwd);
+                Vector3 halfExt = cargoKind == CartCargoKind.SteelXBraceAndDeck
+                    ? new Vector3(0.45f, Mathf.Max(0.50f, exactLen * 0.5f), 0.06f)
+                    : new Vector3(0.14f, Mathf.Max(0.50f, exactLen * 0.5f), 0.14f);
+                rigidTimberBridge.TrySpawnDynamicFallingSchoolPiece(
+                    dropCenter + Vector3.up * 0.12f,
+                    beamRot,
+                    halfExt,
+                    rigidKind,
+                    steelMat,
+                    role,
+                    isCylinder: false,
+                    Vector3.zero,
+                    Vector3.zero,
+                    worldChunks: null,
+                    sharedVoxelMat,
+                    reason: "LogAndSteelCartUnloadSteel",
+                    out _);
+                feedback = $"🏗️ {LogArchCartPhysics.GetCargoTurkishLabel(cargoKind)} ({exactLen:F2}m) çelik parça olarak indirildi (Kalan: {cart.State.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots}).";
+            }
+            else if (LogArchCartPhysics.IsHeavyBeamCargo(cargoKind))
             {
                 collapseBridge.SpawnExactLengthFallenLog(dropCenter, fwd, woodMat, exactLen, diamM, sharedVoxelMat, tenonMask);
                 feedback = $"🏗️ {LogArchCartPhysics.GetCargoTurkishLabel(cargoKind)} ({exactLen:F2}m) indirildi (Kalan: {cart.State.BoundLogCount}/{LogArchCartPhysics.MaxLogSlots}).";

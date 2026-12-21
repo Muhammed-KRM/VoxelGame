@@ -1399,7 +1399,8 @@ namespace Stratocraft.Core.Construction
             if (segWorldLen < 0.12f) return segCount;
 
             int subCount = segWorldLen > 3.20f ? System.Math.Max(2, (int)MathF.Ceiling(segWorldLen / 2.40f)) : 1;
-            DagRequiredTool wallTool = steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.MasonryBlockAndMortar;
+            // Dalga Q2.3 (QA-AK-17): SteelFrame cephe dolgu dugumleri tugla+harc/cam kabul eder (celik kolon tuketmez!)
+            DagRequiredTool wallTool = DagRequiredTool.MasonryBlockAndMortar;
 
             for (int s = 0; s < subCount; s++)
             {
@@ -3193,7 +3194,7 @@ namespace Stratocraft.Core.Construction
                             IsBuiltLocked = false
                         },
                         DagLayer.L4c_RidgeCap,
-                        roofTool,
+                        DagRequiredTool.MasonryBlockAndMortar,
                         courseIndex: s,
                         plannedEmbedDepthM: 0f,
                         needsPostGrooveOrMortise: false);
@@ -3349,7 +3350,7 @@ namespace Stratocraft.Core.Construction
                             IsGrounded = false,
                             IsBuiltLocked = false
                         },
-                        DagLayer.L2a_WallLog, steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.MasonryBlockAndMortar, glog.CourseIndex, 0f, false);
+                        DagLayer.L2a_WallLog, DagRequiredTool.MasonryBlockAndMortar, glog.CourseIndex, 0f, false);
 
                     outMacroVolumes.Add(new PlannerMacroVolume
                     {

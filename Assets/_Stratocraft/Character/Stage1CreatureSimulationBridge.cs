@@ -1464,11 +1464,10 @@ namespace Stratocraft.Character
                 Vector3 probePosBefore = a.Root.position;
                 int probeStateBefore = (int)a.State;
                 float rawAggroMult = Stage1GameSettings.CreatureAggressionMultiplier;
-                // Yalnizca acikca Bariscil (DifficultyPreset == 0) secilmisse saldirganlik sifirlanir;
-                // [F4] Yaratici Mod dahil tum normal/zorluk modlarinda Aggressive canlilar >= 14.0m menzilde aktif saldirir!
-                float effectiveAggroMult = (Stage1GameSettings.DifficultyPreset == 0 && rawAggroMult <= 0.02f)
-                    ? 0f
-                    : Mathf.Max(1.0f, rawAggroMult);
+                // Dalga Q1.5 (QA-AK-21): Kolay (0.70x) ve Bariscil (0.00x) dahil tum zorluk/ozel agresiflik degerleri korunur!
+                float effectiveAggroMult = Stage1ModalInputPolicy.ComputeEffectiveCreatureAggression(
+                    Stage1GameSettings.DifficultyPreset,
+                    rawAggroMult);
                 bool shouldEngageHostile = EvaluateShouldEngageHostilePure(
                     a.ArchetypeId,
                     a.Capabilities,
@@ -2011,7 +2010,7 @@ namespace Stratocraft.Character
                 }
             }
 
-            if (!Input.GetKeyDown(Stage1GameSettings.KeyInteract) && !Input.GetKeyDown(KeyCode.E)) return;
+            if (!Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyInteract)) return;
 
             if (MountedCreatureAgent != null)
             {

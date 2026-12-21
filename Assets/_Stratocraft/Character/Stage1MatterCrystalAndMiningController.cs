@@ -129,7 +129,18 @@ namespace Stratocraft.Character
         public int HarvestedGoldCount { get; private set; }
         public int HarvestedMithrilCount { get; private set; }
         public StructuralPreviewColor CurrentGhostPreviewColor { get; private set; } = StructuralPreviewColor.GreenSafe;
-        public string LastFeedbackText { get; set; } = "Hazir ([C] Kristal | [1-9/0] Alet & Kilif | [V] Dogal/Mimari | [R] 24-Yon | [Shift+B/I] Malzeme | [B] Tarif & Malzeme Kitabi)";
+        private string _lastFeedbackText = "Hazir ([C] Kristal | [1-9/0] Alet & Kilif | [V] Dogal/Mimari | [R] 24-Yon | [Shift+B/I] Malzeme | [B] Tarif & Malzeme Kitabi)";
+        public int LastFeedbackRevision { get; private set; }
+        public string LastFeedbackText
+        {
+            get => _lastFeedbackText;
+            set
+            {
+                string next = value ?? string.Empty;
+                _lastFeedbackText = next;
+                LastFeedbackRevision++;
+            }
+        }
         public bool HasAimHit { get; private set; }
         public RaycastHit AimHit { get; private set; }
 
@@ -526,7 +537,7 @@ namespace Stratocraft.Character
                 bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
                 bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
 
-                if (!ctrlHeld && !altHeld && (Input.GetKeyDown(Stage1GameSettings.KeyMatterCrystal) || Input.GetKeyDown(KeyCode.C)))
+                if (!ctrlHeld && !altHeld && Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyMatterCrystal))
                 {
                     bool shift = shiftHeld;
                     bool isCreative = isCreativeModeNow;
@@ -1947,7 +1958,7 @@ namespace Stratocraft.Character
             Stage1HolsterAndBackpackController holsterCtrl,
             Stage1DirectionalCombatBridge? combatBridge = null)
         {
-            bool holdE = Input.GetKey(Stage1GameSettings.KeyInteract) || Input.GetKey(KeyCode.E);
+            bool holdE = Stage1GameSettings.IsActionKey(Stage1GameSettings.KeyInteract);
             bool lookingSteeplyDown = cam != null && cam.transform.forward.y <= -0.68f;
             bool eligibleStance = isCrouching || lookingSteeplyDown;
 

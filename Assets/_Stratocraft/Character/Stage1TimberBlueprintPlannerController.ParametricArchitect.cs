@@ -1921,10 +1921,12 @@ namespace Stratocraft.Character
 
             // =========================================================================
             // SATIR 1: 4-Arac Ana Ust Cubuk + Silgi + Geri/Ileri + F5 + Temizle + Insaya Basla
+            // Dalga Q2.2 (QA-AK-08): < 1050px ekranlarda kirpilmayi onleyen duyarli olcekleme
             // =========================================================================
-            const float row1W = 1046f;
+            float row1W = Mathf.Min(Mathf.Max(640f, Screen.width - 16f), 1046f);
+            float s1 = row1W / 1046f;
             const float row1H = 36f;
-            float row1X = Mathf.Max(6f, (Screen.width - row1W) * 0.5f);
+            float row1X = Mathf.Max(8f, (Screen.width - row1W) * 0.5f);
             float row1Y = 10f;
             Rect row1Rect = new Rect(row1X, row1Y, row1W, row1H);
             RegisterPlannerUiRect(row1Rect, guiMouse, evType);
@@ -1932,7 +1934,7 @@ namespace Stratocraft.Character
             GUI.backgroundColor = new Color(0.09f, 0.13f, 0.17f, 0.94f);
             GUI.Box(row1Rect, GUIContent.none, _barBgStyle!);
 
-            float cx = row1X + 6f;
+            float cx = row1X + 6f * s1;
             float cy = row1Y + 5f;
             const float bh = 26f;
 
@@ -1940,7 +1942,7 @@ namespace Stratocraft.Character
             Color idleCol = new Color(0.76f, 0.83f, 0.89f);
 
             // [1] Oda Surukle
-            Rect toolRoomRect = new Rect(cx, cy, 122f, bh);
+            Rect toolRoomRect = new Rect(cx, cy, 122f * s1, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("toolRoomRect", toolRoomRect);
             GUI.backgroundColor = _activeModularTool == ModularPlannerTool.RoomDrag ? activeCol : idleCol;
             if (StratocraftDualInput.DualGuiButton(toolRoomRect, ContentToolRoom, _btnNormalStyle!))
@@ -1948,10 +1950,10 @@ namespace Stratocraft.Character
                 ConsumedClickThisFrame = true;
                 SwitchModularTool(ModularPlannerTool.RoomDrag, null);
             }
-            cx += 126f;
+            cx += 126f * s1;
 
             // [2] Duvar Ciz
-            Rect toolWallRect = new Rect(cx, cy, 104f, bh);
+            Rect toolWallRect = new Rect(cx, cy, 104f * s1, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("toolWallRect", toolWallRect);
             GUI.backgroundColor = _activeModularTool == ModularPlannerTool.WallLine ? activeCol : idleCol;
             if (StratocraftDualInput.DualGuiButton(toolWallRect, ContentToolWall, _btnNormalStyle!))
@@ -1959,10 +1961,10 @@ namespace Stratocraft.Character
                 ConsumedClickThisFrame = true;
                 SwitchModularTool(ModularPlannerTool.WallLine, null);
             }
-            cx += 108f;
+            cx += 108f * s1;
 
             // [3] Aciklik/Kapi
-            Rect toolOpenRect = new Rect(cx, cy, 120f, bh);
+            Rect toolOpenRect = new Rect(cx, cy, 120f * s1, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("toolOpenRect", toolOpenRect);
             GUI.backgroundColor = _activeModularTool == ModularPlannerTool.OpeningOrStair ? activeCol : idleCol;
             if (StratocraftDualInput.DualGuiButton(toolOpenRect, ContentToolOpen, _btnNormalStyle!))
@@ -1970,10 +1972,10 @@ namespace Stratocraft.Character
                 ConsumedClickThisFrame = true;
                 SwitchModularTool(ModularPlannerTool.OpeningOrStair, null);
             }
-            cx += 124f;
+            cx += 124f * s1;
 
             // [4] Hazir Baslangic
-            Rect toolPresetRect = new Rect(cx, cy, 134f, bh);
+            Rect toolPresetRect = new Rect(cx, cy, 134f * s1, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("toolPresetRect", toolPresetRect);
             GUI.backgroundColor = _activeModularTool == ModularPlannerTool.StarterPreset ? activeCol : idleCol;
             if (StratocraftDualInput.DualGuiButton(toolPresetRect, ContentToolPreset, _btnNormalStyle!))
@@ -1981,10 +1983,10 @@ namespace Stratocraft.Character
                 ConsumedClickThisFrame = true;
                 SwitchModularTool(ModularPlannerTool.StarterPreset, null);
             }
-            cx += 138f;
+            cx += 138f * s1;
 
             // Silgi
-            Rect eraserRect = new Rect(cx, cy, 52f, bh);
+            Rect eraserRect = new Rect(cx, cy, 52f * s1, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("eraserRect", eraserRect);
             GUI.backgroundColor = _activeModularTool == ModularPlannerTool.Eraser ? new Color(0.98f, 0.45f, 0.25f) : idleCol;
             if (StratocraftDualInput.DualGuiButton(eraserRect, ContentToolEraser, _btnNormalStyle!))
@@ -1992,10 +1994,10 @@ namespace Stratocraft.Character
                 ConsumedClickThisFrame = true;
                 SwitchModularTool(ModularPlannerTool.Eraser, null);
             }
-            cx += 58f;
+            cx += 58f * s1;
 
             // Geri Al
-            Rect undoRect = new Rect(cx, cy, 62f, bh);
+            Rect undoRect = new Rect(cx, cy, 62f * s1, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("undoRect", undoRect);
             GUI.backgroundColor = idleCol;
             if (StratocraftDualInput.DualGuiButton(undoRect, ContentUndo, _btnNormalStyle!))
@@ -2009,10 +2011,10 @@ namespace Stratocraft.Character
                     ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
                 }
             }
-            cx += 66f;
+            cx += 66f * s1;
 
             // Ileri Al
-            Rect redoRect = new Rect(cx, cy, 62f, bh);
+            Rect redoRect = new Rect(cx, cy, 62f * s1, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("redoRect", redoRect);
             GUI.backgroundColor = idleCol;
             if (StratocraftDualInput.DualGuiButton(redoRect, ContentRedo, _btnNormalStyle!))
@@ -2026,10 +2028,10 @@ namespace Stratocraft.Character
                     ApplyModularPlanToWorldNodes(_cachedBridgeForUi, _cachedChunksForUi);
                 }
             }
-            cx += 68f;
+            cx += 68f * s1;
 
             // [F5] FPS Bakis
-            Rect fpsBtnRect = new Rect(cx, cy, 114f, bh);
+            Rect fpsBtnRect = new Rect(cx, cy, 114f * s1, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("fpsBtn", fpsBtnRect);
             GUI.backgroundColor = isFpsPreview ? new Color(0.28f, 0.78f, 0.98f) : idleCol;
             if (StratocraftDualInput.DualGuiButton(fpsBtnRect, isFpsPreview ? ContentFpsReturn : ContentFpsEnter, _btnNormalStyle!))
@@ -2042,10 +2044,10 @@ namespace Stratocraft.Character
                 _uiRectsDirty = true;
                 Debug.Log($"[PLANNER-CONTRACT][UI] FpsPreviewButton clicked -> IsFpsPreview={(architectCam != null && architectCam.IsFpsPreviewMode)}");
             }
-            cx += 118f;
+            cx += 118f * s1;
 
             // Temizle
-            Rect clearBtnRect = new Rect(cx, cy, 66f, bh);
+            Rect clearBtnRect = new Rect(cx, cy, 66f * s1, bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("clearBtn", clearBtnRect);
             GUI.backgroundColor = new Color(0.95f, 0.36f, 0.32f);
             if (StratocraftDualInput.DualGuiButton(clearBtnRect, ContentClear, _btnDangerStyle!))
@@ -2054,10 +2056,10 @@ namespace Stratocraft.Character
                 ClearAllNodes(keepUndoHistory: false);
                 Debug.Log($"[PLANNER-CONTRACT][UI] ClearPlan clicked -> nodes={_nodes.Count} cells={ModularPlanGraph.OccupiedCells.Count}");
             }
-            cx += 70f;
+            cx += 70f * s1;
 
             // Insaya Basla [N] (Gecersiz zeminde pasif + net Turkce neden)
-            Rect confirmBtnRect = new Rect(cx, cy, 158f, bh);
+            Rect confirmBtnRect = new Rect(cx, cy, Mathf.Max(90f, row1Rect.xMax - cx - 6f * s1), bh);
             if (shouldLogUiRects) AppendButtonCenterForLog("confirmBtn", confirmBtnRect);
             GUI.backgroundColor = canConfirm ? new Color(0.20f, 0.88f, 0.46f) : new Color(0.45f, 0.30f, 0.30f);
             if (StratocraftDualInput.DualGuiButton(confirmBtnRect, ContentConfirm, _btnConfirmStyle!))

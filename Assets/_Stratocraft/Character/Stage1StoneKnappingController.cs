@@ -515,7 +515,7 @@ namespace Stratocraft.Character
                 return;
             }
 
-            if (_session.CanFinishHarvest && (Input.GetKeyDown(KeyCode.E) || Input.GetKeyDown(Stage1GameSettings.KeyInteract)))
+            if (_session.CanFinishHarvest && Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyInteract))
             {
                 CompleteHarvestAndGiveHead(miningCtrl, holsterCtrl, combatBridge);
                 return;

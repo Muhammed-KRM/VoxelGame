@@ -77,6 +77,37 @@ namespace Stratocraft.Character
         public static bool EnableFlowFieldAndSpatialBoids = true;
         public static bool EnableViewConeChunkStreaming = false;
 
+        /// <summary>
+        /// Dalga Q2.1 (QA-AK-21): 6 performans bayragini bitmask olarak seri hale getirir (PlayerPrefs + .NET testleri).
+        /// </summary>
+        public static int PackPerformanceFlagsMask()
+        {
+            int mask = 0;
+            if (EnableSubChunkPartialMeshing) mask |= 1 << 0;
+            if (EnableUndergroundCaveCulling) mask |= 1 << 1;
+            if (EnableDistantHorizonLod) mask |= 1 << 2;
+            if (EnableBurstAndAsyncBakeMesh) mask |= 1 << 3;
+            if (EnableFlowFieldAndSpatialBoids) mask |= 1 << 4;
+            if (EnableViewConeChunkStreaming) mask |= 1 << 5;
+            return mask;
+        }
+
+        public static void UnpackPerformanceFlagsMask(int mask)
+        {
+            EnableSubChunkPartialMeshing = (mask & (1 << 0)) != 0;
+            EnableUndergroundCaveCulling = (mask & (1 << 1)) != 0;
+            EnableDistantHorizonLod = (mask & (1 << 2)) != 0;
+            EnableBurstAndAsyncBakeMesh = (mask & (1 << 3)) != 0;
+            EnableFlowFieldAndSpatialBoids = (mask & (1 << 4)) != 0;
+            EnableViewConeChunkStreaming = (mask & (1 << 5)) != 0;
+        }
+
+        /// <summary>
+        /// Saf C# yeniden atanmis tus kontrolu (eski varsayilan tus asla || ile kabul edilmez — QA-AK-07).
+        /// </summary>
+        public static bool IsBoundKeyTriggered(int boundKeyCode, int pressedKeyCode)
+            => boundKeyCode != 0 && boundKeyCode == pressedKeyCode;
+
 #if UNITY_5_3_OR_NEWER
         // 5) Değiştirilebilir Kontrol Tuşları
         public static KeyCode KeyBackpack = KeyCode.I;
@@ -89,6 +120,16 @@ namespace Stratocraft.Character
         public static KeyCode KeyProne = KeyCode.Z;
         public static KeyCode KeyDodge = KeyCode.LeftAlt;
         public static KeyCode KeyCameraToggle = KeyCode.F5;
+        public static KeyCode KeyCourseAssist = KeyCode.V;
+
+        public static bool IsActionKeyDown(KeyCode boundKey)
+            => boundKey != KeyCode.None && Input.GetKeyDown(boundKey);
+
+        public static bool IsActionKey(KeyCode boundKey)
+            => boundKey != KeyCode.None && Input.GetKey(boundKey);
+
+        public static bool IsActionKeyUp(KeyCode boundKey)
+            => boundKey != KeyCode.None && Input.GetKeyUp(boundKey);
 
         public static void EnsureLoaded()
         {
@@ -120,6 +161,13 @@ namespace Stratocraft.Character
             StaminaDrainMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_StamDrain", 1.00f), 0.00f, 2.00f);
             ToolDurabilityLossMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_ToolLoss", 1.00f), 0.00f, 2.00f);
 
+            EnableSubChunkPartialMeshing = PlayerPrefs.GetInt("SC_Perf_SubChunkPartial", 1) != 0;
+            EnableUndergroundCaveCulling = PlayerPrefs.GetInt("SC_Perf_CaveCulling", 1) != 0;
+            EnableDistantHorizonLod = PlayerPrefs.GetInt("SC_Perf_DistantLod", 1) != 0;
+            EnableBurstAndAsyncBakeMesh = PlayerPrefs.GetInt("SC_Perf_BurstAsyncBake", 1) != 0;
+            EnableFlowFieldAndSpatialBoids = PlayerPrefs.GetInt("SC_Perf_FlowBoids", 1) != 0;
+            EnableViewConeChunkStreaming = PlayerPrefs.GetInt("SC_Perf_ViewConeStream", 0) != 0;
+
             KeyBackpack = LoadKey("SC_Key_Backpack", KeyCode.I);
             KeyMatterCrystal = LoadKey("SC_Key_Crystal", KeyCode.C);
             KeyInteract = LoadKey("SC_Key_Interact", KeyCode.E);
@@ -130,6 +178,7 @@ namespace Stratocraft.Character
             KeyProne = LoadKey("SC_Key_Prone", KeyCode.Z);
             KeyDodge = LoadKey("SC_Key_Dodge", KeyCode.LeftAlt);
             KeyCameraToggle = LoadKey("SC_Key_Cam", KeyCode.F5);
+            KeyCourseAssist = LoadKey("SC_Key_CourseAssist", KeyCode.V);
 
             AudioListener.volume = MasterVolume;
         }
@@ -165,6 +214,13 @@ namespace Stratocraft.Character
             PlayerPrefs.SetFloat("SC_StamDrain", StaminaDrainMultiplier);
             PlayerPrefs.SetFloat("SC_ToolLoss", ToolDurabilityLossMultiplier);
 
+            PlayerPrefs.SetInt("SC_Perf_SubChunkPartial", EnableSubChunkPartialMeshing ? 1 : 0);
+            PlayerPrefs.SetInt("SC_Perf_CaveCulling", EnableUndergroundCaveCulling ? 1 : 0);
+            PlayerPrefs.SetInt("SC_Perf_DistantLod", EnableDistantHorizonLod ? 1 : 0);
+            PlayerPrefs.SetInt("SC_Perf_BurstAsyncBake", EnableBurstAndAsyncBakeMesh ? 1 : 0);
+            PlayerPrefs.SetInt("SC_Perf_FlowBoids", EnableFlowFieldAndSpatialBoids ? 1 : 0);
+            PlayerPrefs.SetInt("SC_Perf_ViewConeStream", EnableViewConeChunkStreaming ? 1 : 0);
+
             PlayerPrefs.SetInt("SC_Key_Backpack", (int)KeyBackpack);
             PlayerPrefs.SetInt("SC_Key_Crystal", (int)KeyMatterCrystal);
             PlayerPrefs.SetInt("SC_Key_Interact", (int)KeyInteract);
@@ -175,6 +231,7 @@ namespace Stratocraft.Character
             PlayerPrefs.SetInt("SC_Key_Prone", (int)KeyProne);
             PlayerPrefs.SetInt("SC_Key_Dodge", (int)KeyDodge);
             PlayerPrefs.SetInt("SC_Key_Cam", (int)KeyCameraToggle);
+            PlayerPrefs.SetInt("SC_Key_CourseAssist", (int)KeyCourseAssist);
             PlayerPrefs.Save();
         }
 #else
@@ -351,6 +408,8 @@ namespace Stratocraft.Character
             }
         }
 
+        public Func<bool>? ShouldKeepCursorUnlockedProvider { get; set; }
+
         public void ToggleMenu()
         {
             IsMenuOpen = !IsMenuOpen;
@@ -367,8 +426,9 @@ namespace Stratocraft.Character
             {
                 IsInSettingsSubMenu = false;
                 Stage1GameSettings.SaveToPrefs();
-                Cursor.lockState = CursorLockMode.Locked;
-                Cursor.visible = false;
+                bool keepUnlocked = ShouldKeepCursorUnlockedProvider != null && ShouldKeepCursorUnlockedProvider();
+                Cursor.lockState = keepUnlocked ? CursorLockMode.None : CursorLockMode.Locked;
+                Cursor.visible = keepUnlocked;
             }
         }
 
@@ -380,8 +440,9 @@ namespace Stratocraft.Character
             Time.timeScale = 1.0f;
             Stage1GameSettings.SaveToPrefs();
             creatureBridge.ApplyLiveDifficultyMultipliers();
-            Cursor.lockState = CursorLockMode.Locked;
-            Cursor.visible = false;
+            bool keepUnlocked = ShouldKeepCursorUnlockedProvider != null && ShouldKeepCursorUnlockedProvider();
+            Cursor.lockState = keepUnlocked ? CursorLockMode.None : CursorLockMode.Locked;
+            Cursor.visible = keepUnlocked;
         }
 
         private static void AssignReboundKey(int slot, KeyCode newKey)
@@ -1020,12 +1081,14 @@ namespace Stratocraft.Character
                 $"• [{Stage1GameSettings.KeyMatterCrystal}] : Sol Bilek Madde Kristali Vakum/İnşa Modu (Sol Tık: Vakum Kazı, Sağ Tık: Blok İnşa)",
                 "• [Kristal Aktifken] : [Shift+B / Tekerlek] Malzeme  |  [Alt Basılı] 17'li Tıklanabilir Sağ Palet  |  [V / Shift+V / Alt+Tekerlek] Şekil  |  [R / Shift+R] Döndür  |  [Shift+T / Shift+Tekerlek] Vakum Çapı",
                 $"• [{Stage1GameSettings.KeyInteract}] : Yerdeki Eşyayı/Kütüğü Al / Örs Onarımı / Sandık Aç / El Arabası Sür  |  [R] (Yerdeki Taşa Bakarken) : Çakmaktaşı Yontma",
-                "• [Shift + G] (veya Kılıç Dışı Eşyada [X]) : Eldeki Eşyayı Hızlıca Yere Bırak (Quick-Drop)",
+                "• [N] : Parametrik Mimari Bina Planlayıcı (5 Ekol DAG)  |  [K] : Şantiye İskele / Kalıp / İstasyon / Branda Sökümü (%100 İade)",
+                $"• [{Stage1GameSettings.KeyCourseAssist}] : Tuğla / Taş / Kalas / 4 Beton Kovası Sıra-Yardımı (Course-Assist) Hayalet Önizleme",
+                "• [Shift + G] (veya Kılıç Dışı Eşyada [X]) : Eldeki Eşyayı Hızlıca Yere Bırak  |  [G] (Ağır Yük Varken) : Acil Yük Bırakma",
                 $"• [{Stage1GameSettings.KeyCameraToggle}] : 1. Şahıs (FPS) <-> 3. Şahıs Omuz Üstü (TPS) Kamera Geçişi",
                 "• [ [ / ] ] : Zaman Akış Hızını Azalt / Artır (1x..600x)  |  [Backspace] : Zaman Akış Hızını 1x'e Sıfırla",
-                "• [F1] : Tüm Arayüzü Gizle (Sinematik Mod)  |  [F3] : Geliştirici & Simülasyon Bilgi Yazılarını Gizle/Aç  |  [F4] : Yaratıcı Mod",
-                "• [F6] : Dünyayı Kaydet (.sregion)  |  [Shift + F9] : Dünyayı Yükle (.sregion)  |  [F7] : Yeni Rastgele Harita Tohumu (Seed)",
-                "• [F8] : Kılıç Arketipi Döndür  |  [F9] : Uzuv Kopması Testi  |  [F10] : Düellocu NPC Çağır  |  [F11] : İklim Testi  |  [F12] : Biyom Keşif"
+                "• [F1] : Tüm Arayüzü Gizle (Sinematik Mod)  |  [F2] : 14m Şantiye Hazırlık Kiti  |  [F3] : Simülasyon Bilgi Yazıları  |  [F4] : Yaratıcı Mod",
+                "• [F6] : Dünyayı Kaydet (.sregion)  |  [Shift + F9] : Dünyayı Yükle (.sregion)  |  [F8] : Mod Stüdyosu (veya Kılıç Arketipi)",
+                "• [Yaratıcı Mod + Ctrl + Shift + F7/F9/F10/F11/F12] : Geliştirici Test Araçları (Seed / Uzuv / Düellocu / İklim / Biyom)"
             };
 
             float contentH = allControlLines.Length * 24f + 8f;

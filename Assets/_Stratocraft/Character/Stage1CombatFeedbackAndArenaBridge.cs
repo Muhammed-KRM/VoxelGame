@@ -1094,8 +1094,8 @@ namespace Stratocraft.Character
                 if (sp.z > 0.5f && sp.z < 14f && lookDot > 0.72f)
                 {
                     float boxX = Mathf.Clamp(sp.x - 210f, 12f, Screen.width - 432f);
-                    float boxY = Screen.height - sp.y - 34f;
-                    if (boxX < 1090f && boxY < 184f) boxY = 184f;
+                    float boxY = Stage1CrosshairPromptArbiter.ComputeSafeArenaOverlayY(
+                        Screen.width, boxX, Screen.height - sp.y - 34f, IsDebugF3PanelVisible);
                     string dummyText = $"🎯 MEKANİK EĞİTİM KUKLASI (Darbe & Parry Ölçer)\nSon Hasar: {_automatonLastDamage:F0} | Hız: {_automatonLastSpeedMps:F1} m/s | Bölge: {_automatonLastZone}\n{_automatonLastNote}";
                     GUI.Box(new Rect(boxX, boxY, 420f, 58f), dummyText, _worldLabelStyle);
                 }
@@ -1108,8 +1108,8 @@ namespace Stratocraft.Character
                 if (sp.z > 0.5f && sp.z < 14f && lookDot > 0.72f)
                 {
                     float boxX = Mathf.Clamp(sp.x - 245f, 12f, Screen.width - 502f);
-                    float boxY = Screen.height - sp.y - 28f;
-                    if (boxX < 1090f && boxY < 184f) boxY = 184f;
+                    float boxY = Stage1CrosshairPromptArbiter.ComputeSafeArenaOverlayY(
+                        Screen.width, boxX, Screen.height - sp.y - 28f, IsDebugF3PanelVisible);
                     string stateLine = _duelistPhase switch
                     {
                         1 => $"⚠️ SALDIRI GELİYOR: {GetDirectionLabel(_duelistAttackDir)}! (RMB ile Blokla, LMB Çarpıştır veya [F] Tekme At!)",
@@ -1135,6 +1135,8 @@ namespace Stratocraft.Character
                 GUI.Label(new Rect(x, y, 440f, 34f), p.Text, _popupStyle);
             }
         }
+
+        public bool IsDebugF3PanelVisible { get; set; }
 
         private void BuildMechanicalTrainingAutomaton(Vector3 worldPos, Material? sharedMat)
         {

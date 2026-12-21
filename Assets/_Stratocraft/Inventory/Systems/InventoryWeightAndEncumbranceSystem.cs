@@ -639,9 +639,10 @@ namespace Stratocraft.Inventory.Systems
                 return false;
             }
 
-            if (!isHotbar && projectedBagMassKg > BackpackMaxMassKg + 1e-4f)
+            if (projectedBagMassKg > BackpackMaxMassKg + 1e-4f)
             {
-                rejectReason = $"Sirt cantasi {BackpackMaxMassKg:F1} kg kutle tavanini asti ({projectedBagMassKg:F1}/{BackpackMaxMassKg:F1} kg)! El arabasi veya santiye paleti kullanin.";
+                string containerCapLabel = isHotbar ? "Kemer/Sirt cantasi" : "Sirt cantasi";
+                rejectReason = $"{containerCapLabel} {BackpackMaxMassKg:F1} kg kutle tavanini asti ({projectedBagMassKg:F1}/{BackpackMaxMassKg:F1} kg)! El arabasi veya santiye paleti kullanin.";
                 if (emitDiagnosticLog)
                 {
                     RevisionDiagnosticLogger.LogEvent(

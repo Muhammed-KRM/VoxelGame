@@ -1027,8 +1027,8 @@ namespace Stratocraft.Character
             bool ctrlHeld = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
 
-            // Anayasa §3.1: Yalnizca [I] tusu (veya atanmis Canta tusu) 3B Kumas Canta Ortusunu acar/kapatir.
-            if (!ctrlHeld && !altHeld && (Input.GetKeyDown(Stage1GameSettings.KeyBackpack) || Input.GetKeyDown(KeyCode.I)))
+            // Anayasa §3.1: Yalnizca atanmis Canta tusu (varsayilan [I]) 3B Kumas Canta Ortusunu acar/kapatir (QA-AK-07).
+            if (!ctrlHeld && !altHeld && Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyBackpack))
             {
                 InventoryUi.IsChestWindowOpen = false;
                 looseBuildSystem?.CancelActiveBuildPlacement(this, miningCtrl, emptyHotbarSelectionIfHammer: false);
@@ -3542,10 +3542,9 @@ namespace Stratocraft.Character
             bool externalConsumedKeyQ = false,
             bool suppressShoulderTimberPickup = false)
         {
-            // Omuzda kutuk tasirken [E] tusu kapilari acmak icin serbest birakildi; kutugu yere birakmak yalnizca [Q] veya [X] iledir!
+            // Omuzda kutuk tasirken [E] tusu kapilari acmak icin serbest birakildi; kutugu yere birakmak yalnizca [Q] veya atanmis QuickDrop tusu iledir!
             bool dropLogPressed = (!externalConsumedKeyQ && Input.GetKeyDown(KeyCode.Q)) ||
-                                  Input.GetKeyDown(Stage1GameSettings.KeyQuickDrop) ||
-                                  Input.GetKeyDown(KeyCode.X);
+                                  Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyQuickDrop);
             if (IsCarryingShoulderLog && dropLogPressed)
             {
                 if (IsCarryingLongPlanks)
@@ -3593,10 +3592,10 @@ namespace Stratocraft.Character
                 IsBackpackOpen = BackpackSystem.IsBackpackOpen
             });
             bool xQuickDropAllowed = xAction == ResolvedGameplayKeyAction.DropFullHotbarStack &&
-                                     (Input.GetKeyDown(KeyCode.X) ||
-                                      (Stage1GameSettings.KeyQuickDrop == KeyCode.X && Input.GetKeyDown(Stage1GameSettings.KeyQuickDrop)));
-            bool customNonXQuickDrop = Stage1GameSettings.KeyQuickDrop != KeyCode.X && Input.GetKeyDown(Stage1GameSettings.KeyQuickDrop);
-            bool shiftGQuickDrop = (Input.GetKeyDown(Stage1GameSettings.KeyMartialStance) || Input.GetKeyDown(KeyCode.G)) &&
+                                     Stage1GameSettings.KeyQuickDrop == KeyCode.X &&
+                                     Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyQuickDrop);
+            bool customNonXQuickDrop = Stage1GameSettings.KeyQuickDrop != KeyCode.X && Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyQuickDrop);
+            bool shiftGQuickDrop = Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyMartialStance) &&
                                    shiftHeld && !ctrlHeld && !altHeld;
             bool quickDropPressed = !BackpackSystem.IsBackpackOpen && !altHeld &&
                                     (xQuickDropAllowed || customNonXQuickDrop || shiftGQuickDrop);

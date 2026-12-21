@@ -372,7 +372,25 @@ namespace Stratocraft.Character
 
         public int SelectedHotbarIndex { get; private set; } = -1; // -1 = Bos El [0], 0..8 = Slot [1..9]
         public bool IsChestWindowOpen { get; set; }
+        public VisualInventorySlot[]? ActiveExternalChestSlots { get; private set; }
+        public string ActiveChestWindowTitle { get; private set; } = "📦 Ahşap Eşya Sandığı (16 Yuva)";
+        public float LastActiveVitalsTopOffsetFromBottom { get; private set; } = 160f;
         public bool IsCreativeCatalogOpen { get; set; }
+
+        public void OpenStorageChest(VisualInventorySlot[]? externalSlots, string title = "📦 Ahşap Eşya Sandığı (16 Yuva)")
+        {
+            ActiveExternalChestSlots = externalSlots;
+            ActiveChestWindowTitle = string.IsNullOrWhiteSpace(title) ? "📦 Ahşap Eşya Sandığı (16 Yuva)" : title;
+            IsChestWindowOpen = true;
+            Cursor.lockState = CursorLockMode.None;
+            Cursor.visible = true;
+        }
+
+        public void CloseStorageChest()
+        {
+            IsChestWindowOpen = false;
+            ActiveExternalChestSlots = null;
+        }
         public int CreativeCategoryIndex { get; set; }
         public string HoveredSlotTooltip { get; private set; } = string.Empty;
 
@@ -665,7 +683,7 @@ namespace Stratocraft.Character
             addedCount = 0;
             if (count <= 0 || kind == InventoryItemKind.Empty) return false;
 
-            float currentBagMassKg = ComputeBackpackMassKg();
+            float currentBagMassKg = ComputeBackpackMassKg() + ComputeHotbarMassKg();
             if (!IsCreativeMode)
             {
                 if (!InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
@@ -721,25 +739,44 @@ namespace Stratocraft.Character
             int firstPlacedHotbarIdx = -1;
 
             // 0) Oyuncunun su an secili olan bir Hotbar yuvasi bossa (veya ayni esya var ve yer musaitse) dogrudan eline ver!
+            // Dalga Q2.4 (QA-AK-10): Hotbar eklemeleri de 35 kg kutle tavanina tabidir!
             if (SelectedHotbarIndex >= 0 && SelectedHotbarIndex < HotbarSlotCount && remaining > 0)
             {
                 ref VisualInventorySlot active = ref HotbarSlots[SelectedHotbarIndex];
                 if (active.IsEmpty)
                 {
                     int add = Mathf.Min(maxStack, remaining);
-                    active = new VisualInventorySlot { Kind = kind, SubId = subId, Count = add, Durability01 = 1.0f, ShapeDna = resolvedDna };
-                    remaining -= add;
-                    addedCount += add;
-                    firstPlacedHotbarIdx = SelectedHotbarIndex;
+                    if (!IsCreativeMode && unitMassKg > 0.0001f)
+                    {
+                        float roomKg = Mathf.Max(0f, InventoryWeightAndEncumbranceSystem.BackpackMaxMassKg - currentBagMassKg);
+                        add = Mathf.Min(add, Mathf.FloorToInt((roomKg + 1e-4f) / unitMassKg));
+                    }
+                    if (add > 0)
+                    {
+                        active = new VisualInventorySlot { Kind = kind, SubId = subId, Count = add, Durability01 = 1.0f, ShapeDna = resolvedDna };
+                        currentBagMassKg += add * unitMassKg;
+                        remaining -= add;
+                        addedCount += add;
+                        firstPlacedHotbarIdx = SelectedHotbarIndex;
+                    }
                 }
                 else if (!customUnstackable && !active.ShapeDna.HasCustomKnapMask && active.Kind == kind && active.SubId == subId && active.Count < maxStack)
                 {
                     int add = Mathf.Min(maxStack - active.Count, remaining);
-                    active.Count += add;
-                    active.ShapeDna = resolvedDna;
-                    remaining -= add;
-                    addedCount += add;
-                    firstPlacedHotbarIdx = SelectedHotbarIndex;
+                    if (!IsCreativeMode && unitMassKg > 0.0001f)
+                    {
+                        float roomKg = Mathf.Max(0f, InventoryWeightAndEncumbranceSystem.BackpackMaxMassKg - currentBagMassKg);
+                        add = Mathf.Min(add, Mathf.FloorToInt((roomKg + 1e-4f) / unitMassKg));
+                    }
+                    if (add > 0)
+                    {
+                        active.Count += add;
+                        active.ShapeDna = resolvedDna;
+                        currentBagMassKg += add * unitMassKg;
+                        remaining -= add;
+                        addedCount += add;
+                        firstPlacedHotbarIdx = SelectedHotbarIndex;
+                    }
                 }
             }
 
@@ -752,8 +789,15 @@ namespace Stratocraft.Character
                     if (!slot.IsEmpty && !slot.ShapeDna.HasCustomKnapMask && slot.Kind == kind && slot.SubId == subId && slot.Count < maxStack)
                     {
                         int add = Mathf.Min(maxStack - slot.Count, remaining);
+                        if (!IsCreativeMode && unitMassKg > 0.0001f)
+                        {
+                            float roomKg = Mathf.Max(0f, InventoryWeightAndEncumbranceSystem.BackpackMaxMassKg - currentBagMassKg);
+                            add = Mathf.Min(add, Mathf.FloorToInt((roomKg + 1e-4f) / unitMassKg));
+                        }
+                        if (add <= 0) break;
                         slot.Count += add;
                         slot.ShapeDna = resolvedDna;
+                        currentBagMassKg += add * unitMassKg;
                         remaining -= add;
                         addedCount += add;
                         if (firstPlacedHotbarIdx < 0) firstPlacedHotbarIdx = i;
@@ -2632,14 +2676,14 @@ namespace Stratocraft.Character
             placedIndex = -1;
             if (item.IsEmpty || item.Count <= 0) return false;
 
-            float currentBagMassKg = ComputeBackpackMassKg();
+            float currentBagMassKg = ComputeBackpackMassKg() + ComputeHotbarMassKg();
             if (!IsCreativeMode)
             {
                 if (!InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
                         (int)item.Kind,
                         item.SubId,
                         currentQty: 0,
-                        addQty: 1,
+                        addQty: item.Count,
                         currentBagMassKg,
                         isCreativeMode: false,
                         isHotbar: true,
@@ -2819,7 +2863,14 @@ namespace Stratocraft.Character
 
             string activeTitle = FormatSelectedSlotBannerText(miningCtrl, combatBridge, isCreativeMode);
             float bannerY = barY - 70f - (showOxygen ? 16f : 0f) - (showPosture ? 15f : 0f);
+            LastActiveVitalsTopOffsetFromBottom = Mathf.Max(140f, screenH - bannerY + 6f);
             GUI.Box(new Rect(screenW * 0.5f - 285f, bannerY, 570f, 20f), activeTitle, _slotTitleBannerStyle!);
+
+            // Dalga Q3.3 (QA-AK-25): Gercek 16 Yuvali StorageChest Aktarim Penceresi
+            if (IsChestWindowOpen && !IsCreativeCatalogOpen)
+            {
+                DrawStorageChestWindow(screenW, screenH, ev, mousePos, miningCtrl, onActiveSlotChanged);
+            }
 
             // R1: Katman-3 / 35 kg Canta veya [C] Madde Kristali Red Uyarisi (0-GC kararlı durum)
             if (CarryRejectToastRemainingSec > 0f && !string.IsNullOrEmpty(LastCarryRejectReason))
@@ -2898,6 +2949,90 @@ namespace Stratocraft.Character
                     float tx = Mathf.Clamp(mousePos.x + 16f, 10f, screenW - tw - 10f);
                     float ty = Mathf.Clamp(mousePos.y - 64f, 10f, barY - 62f);
                     GUI.Box(new Rect(tx, ty, tw, 54f), HoveredSlotTooltip, _tooltipBoxStyle!);
+                }
+            }
+        }
+
+        private void DrawStorageChestWindow(
+            float screenW,
+            float screenH,
+            Event ev,
+            Vector2 mousePos,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            Action onActiveSlotChanged)
+        {
+            VisualInventorySlot[] chestArr = ActiveExternalChestSlots ?? ChestSlots;
+            int slotCount = Math.Min(16, chestArr.Length);
+            const int cols = 4;
+            const float cell = 56f;
+            const float pad = 8f;
+            float panelW = cols * (cell + pad) + 28f;
+            float panelH = 4 * (cell + pad) + 74f;
+            float px = (screenW - panelW) * 0.5f;
+            float py = Mathf.Max(56f, (screenH - panelH) * 0.42f);
+
+            GUI.DrawTexture(new Rect(px, py, panelW, panelH), _windowBgTex!);
+            GUI.Label(new Rect(px + 10f, py + 6f, panelW - 86f, 24f), ActiveChestWindowTitle, _slotTitleBannerStyle!);
+            if (GUI.Button(new Rect(px + panelW - 72f, py + 6f, 62f, 24f), "Kapat"))
+            {
+                CloseStorageChest();
+                return;
+            }
+            GUI.Label(
+                new Rect(px + 10f, py + 30f, panelW - 20f, 18f),
+                "[Sol Tık] Sandıktan Al  |  [Sağ Tık] Aktif Eldeki Eşyayı Sandığa Koy",
+                _dockHintStyle ?? _slotTitleBannerStyle!);
+
+            for (int i = 0; i < slotCount; i++)
+            {
+                int col = i % cols;
+                int row = i / cols;
+                Rect r = new Rect(px + 14f + col * (cell + pad), py + 54f + row * (cell + pad), cell, cell);
+                bool hover = r.Contains(mousePos);
+                GUI.DrawTexture(r, hover ? _slotHoverBgTex! : _slotBgTex!);
+
+                ref VisualInventorySlot cSlot = ref chestArr[i];
+                if (!cSlot.IsEmpty)
+                {
+                    Texture2D icon = GetOrBuildIconForSlot(in cSlot, CombatWeaponArchetype.Longsword);
+                    GUI.DrawTexture(new Rect(r.x + 4f, r.y + 4f, cell - 8f, cell - 8f), icon);
+                    if (cSlot.Count > 1)
+                    {
+                        GUI.Label(new Rect(r.x + 4f, r.y + cell - 20f, cell - 8f, 18f), cSlot.Count.ToString(), _countLabelStyle!);
+                    }
+                }
+
+                if (hover && ev.type == EventType.MouseDown)
+                {
+                    if (ev.button == 0 && !cSlot.IsEmpty)
+                    {
+                        if (TryAddHarvestedWorldItem(cSlot.Kind, cSlot.SubId, cSlot.Count, out int added, cSlot.ShapeDna) && added > 0)
+                        {
+                            cSlot.Count -= added;
+                            if (cSlot.Count <= 0) cSlot = default;
+                            onActiveSlotChanged();
+                            miningCtrl.LastFeedbackText = $"📦 Sandıktan +{added}× eşya alındı.";
+                        }
+                    }
+                    else if (ev.button == 1 && SelectedHotbarIndex >= 0 && SelectedHotbarIndex < HotbarSlotCount && !HotbarSlots[SelectedHotbarIndex].IsEmpty)
+                    {
+                        ref VisualInventorySlot held = ref HotbarSlots[SelectedHotbarIndex];
+                        if (cSlot.IsEmpty)
+                        {
+                            cSlot = held;
+                            held = default;
+                            onActiveSlotChanged();
+                            miningCtrl.LastFeedbackText = "📦 Eşya sandığa yerleştirildi.";
+                        }
+                        else if (cSlot.CanStackWith(in held))
+                        {
+                            cSlot.Count += held.Count;
+                            held = default;
+                            onActiveSlotChanged();
+                            miningCtrl.LastFeedbackText = "📦 Eşya sandıkta birleştirildi.";
+                        }
+                    }
+                    ev.Use();
                 }
             }
         }
@@ -7152,7 +7287,33 @@ namespace Stratocraft.Character
             (InventoryItemKind.ToolEarthTamper, 0),
             (InventoryItemKind.ToolPlumbAndLevel, 0),
             (InventoryItemKind.IronTampingRod, 0),
-            (InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0)
+            (InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0),
+
+            // Dalga Q3 (QA-AK-11): Faz R3/R6 Beton Karisimlari, Aletler ve 12 Lojistik/Istasyon/Tork Ogesi (119..142)
+            (InventoryItemKind.WoodenFormworkMallet, 0),
+            (InventoryItemKind.ResonanceCompactionStaff, 0),
+            (InventoryItemKind.QuarryFeatherAndWedges, 0),
+            (InventoryItemKind.BeltedWorkLantern, 0),
+            (InventoryItemKind.TripodSiteFloodlight, 0),
+            (InventoryItemKind.PozzolanaVolcanicAsh, 0),
+            (InventoryItemKind.CrushedGravelAggregate, 0),
+            (InventoryItemKind.CementClinkerNodule, 0),
+            (InventoryItemKind.GrobetonLevelingBucket, 0),
+            (InventoryItemKind.RomanPozzolanaConcreteBucket, 0),
+            (InventoryItemKind.HydraulicResonanceConcreteBucket, 0),
+            (InventoryItemKind.IronScrewJackProp, 0),
+            (InventoryItemKind.BrickHod, 0),
+            (InventoryItemKind.LogAndSteelCart, 0),
+            (InventoryItemKind.SiteTarpaulinShed, 0),
+            (InventoryItemKind.StrawShippingCrate, 0),
+            (InventoryItemKind.HandQuernStone, 0),
+            (InventoryItemKind.ConcreteMixingTrough, 0),
+            (InventoryItemKind.MortarSlakingTrough, 0),
+            (InventoryItemKind.SiteBrazier, 0),
+            (InventoryItemKind.WaterwheelAssembly, 0),
+            (InventoryItemKind.MechanicalAutoBellows, 0),
+            (InventoryItemKind.ContinuousPaddleMixer, 0),
+            (InventoryItemKind.HaulerCarryHook, 0)
         };
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeArmors =
@@ -7368,7 +7529,33 @@ namespace Stratocraft.Character
             (InventoryItemKind.SteelGuyWireBrace, 0),
             (InventoryItemKind.SteelXBraceAndDeck, 0),
             (InventoryItemKind.IronTampingRod, 0),
-            (InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0)
+            (InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0),
+
+            // Dalga Q3 (QA-AK-11): Faz R3/R6 Beton Karisimlari, Aletler ve 12 Lojistik/Istasyon/Tork Ogesi (119..142)
+            (InventoryItemKind.WoodenFormworkMallet, 0),
+            (InventoryItemKind.ResonanceCompactionStaff, 0),
+            (InventoryItemKind.QuarryFeatherAndWedges, 0),
+            (InventoryItemKind.BeltedWorkLantern, 0),
+            (InventoryItemKind.TripodSiteFloodlight, 0),
+            (InventoryItemKind.PozzolanaVolcanicAsh, 0),
+            (InventoryItemKind.CrushedGravelAggregate, 0),
+            (InventoryItemKind.CementClinkerNodule, 0),
+            (InventoryItemKind.GrobetonLevelingBucket, 0),
+            (InventoryItemKind.RomanPozzolanaConcreteBucket, 0),
+            (InventoryItemKind.HydraulicResonanceConcreteBucket, 0),
+            (InventoryItemKind.IronScrewJackProp, 0),
+            (InventoryItemKind.BrickHod, 0),
+            (InventoryItemKind.LogAndSteelCart, 0),
+            (InventoryItemKind.SiteTarpaulinShed, 0),
+            (InventoryItemKind.StrawShippingCrate, 0),
+            (InventoryItemKind.HandQuernStone, 0),
+            (InventoryItemKind.ConcreteMixingTrough, 0),
+            (InventoryItemKind.MortarSlakingTrough, 0),
+            (InventoryItemKind.SiteBrazier, 0),
+            (InventoryItemKind.WaterwheelAssembly, 0),
+            (InventoryItemKind.MechanicalAutoBellows, 0),
+            (InventoryItemKind.ContinuousPaddleMixer, 0),
+            (InventoryItemKind.HaulerCarryHook, 0)
         };
 
         private static readonly GUIContent[] CreativeCategoryContents = CreateCreativeCategoryContents();
