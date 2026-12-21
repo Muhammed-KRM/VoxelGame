@@ -1422,7 +1422,6 @@ namespace Stratocraft.Character
                     case InventoryItemKind.ThatchBundle:
                     case InventoryItemKind.RoofTile:
                     case InventoryItemKind.WoodShingle:
-                    case InventoryItemKind.TimberFormworkBoard:
                         hasConstructionTool = true;
                         return DagRequiredTool.TimberPlank;
                     case InventoryItemKind.LogDebarked:
@@ -1434,13 +1433,16 @@ namespace Stratocraft.Character
                     case InventoryItemKind.FiredBrick:
                     case InventoryItemKind.AdobeBrick:
                     case InventoryItemKind.MortarBucket:
+                    case InventoryItemKind.GlassPane:
                         hasConstructionTool = true;
                         return DagRequiredTool.MasonryBlockAndMortar;
                     case InventoryItemKind.WoodenArchCentering:
                         hasConstructionTool = true;
                         return DagRequiredTool.ArchCenteringKit;
+                    case InventoryItemKind.TimberFormworkBoard:
                     case InventoryItemKind.SlidingEarthFormwork:
                     case InventoryItemKind.TimberWedgeShoringProp:
+                    case InventoryItemKind.IronScrewJackProp:
                     case InventoryItemKind.TemporaryWoodBrace:
                     case InventoryItemKind.ModularScaffoldingKit:
                         hasConstructionTool = true;
@@ -1450,7 +1452,11 @@ namespace Stratocraft.Character
                         hasConstructionTool = true;
                         return DagRequiredTool.RebarBundle;
                     case InventoryItemKind.FreshConcreteBucket:
+                    case InventoryItemKind.GrobetonLevelingBucket:
+                    case InventoryItemKind.RomanPozzolanaConcreteBucket:
+                    case InventoryItemKind.HydraulicResonanceConcreteBucket:
                     case InventoryItemKind.IronTampingRod:
+                    case InventoryItemKind.ResonanceCompactionStaff:
                         hasConstructionTool = true;
                         return DagRequiredTool.ConcretePourBucket;
                     case InventoryItemKind.SteelHBeamColumn:
@@ -4647,6 +4653,7 @@ namespace Stratocraft.Character
             int permanentTotal = 0;
             int permanentBuilt = 0;
             int tempSkipped = 0;
+            int unstrippedTempInWorld = 0;
 
             if (DependencyDag.NodeCount > 0)
             {
@@ -4742,17 +4749,20 @@ namespace Stratocraft.Character
                             }
                         }
 
+                        float wallCourseShiftY = nd.ElementKind == PlanElementKind.MasonryWallBlock
+                            ? (nd.Spec.HalfExtents.Y > 0.11f ? 0.30f : 0.16f)
+                            : 0.28f;
                         if (hasBuiltLowerCourse && !hasBuiltUpperOrPlate)
                         {
-                            queryPos.y += 0.28f;
+                            queryPos.y += wallCourseShiftY;
                         }
                         else if (!hasBuiltLowerCourse && hasBuiltUpperOrPlate)
                         {
-                            queryPos.y -= 0.28f;
+                            queryPos.y -= wallCourseShiftY;
                         }
                         else if (hasBuiltLowerCourse && hasBuiltUpperOrPlate)
                         {
-                            matchTolM = 0.16f;
+                            matchTolM = nd.ElementKind == PlanElementKind.MasonryWallBlock ? 0.14f : 0.16f;
                         }
                     }
 
@@ -4796,6 +4806,12 @@ namespace Stratocraft.Character
                     if (isTempNode)
                     {
                         if (!matched) tempSkipped++;
+                        else if (nd.ElementKind == PlanElementKind.FormworkPanel ||
+                                 nd.ElementKind == PlanElementKind.ShoringProp ||
+                                 nd.ElementKind == PlanElementKind.ArchCentering)
+                        {
+                            unstrippedTempInWorld++;
+                        }
                     }
                     else
                     {
@@ -4825,6 +4841,12 @@ namespace Stratocraft.Character
                     if (isTempNode)
                     {
                         if (!matched) tempSkipped++;
+                        else if (nd.ElementKind == PlanElementKind.FormworkPanel ||
+                                 nd.ElementKind == PlanElementKind.ShoringProp ||
+                                 nd.ElementKind == PlanElementKind.ArchCentering)
+                        {
+                            unstrippedTempInWorld++;
+                        }
                     }
                     else
                     {
@@ -4882,10 +4904,11 @@ namespace Stratocraft.Character
             }
             SyncBuiltArchitectLaddersToSiteRig();
 
-            // Faz R7.5 (BUG-2): Kalici yapi elemanlarinin tamami (veya tum dugumler) insa edildiginde plan hayaletlerini & HUD'i tamamen temizle
+            // Faz R7.5 (BUG-2) & Dalga Q2.3 (QA-AK-18): Kalici yapi elemanlarinin tamami insa edildiginde,
+            // sokulmemis gecici kalip/dikme kalmamissa plan hayaletlerini & HUD'i tamamen temizle!
             bool allNodesBuilt = _nodes.Count > 0 && builtCount >= _nodes.Count;
             bool allPermanentBuilt = permanentTotal > 0 && permanentBuilt >= permanentTotal;
-            if (allNodesBuilt || allPermanentBuilt)
+            if ((allNodesBuilt || allPermanentBuilt) && unstrippedTempInWorld == 0)
             {
                 int totalNodesBeforeClear = _nodes.Count;
                 ClearAllNodes(keepUndoHistory: false);
@@ -4901,6 +4924,10 @@ namespace Stratocraft.Character
                     "[R7.5-PLAN-COMPLETE]",
                     nameof(SyncBuiltNodesFromWorld),
                     $"permanentBuilt={permanentBuilt} permanentTotal={permanentTotal} tempSkipped={tempSkipped} totalBuilt={builtCount} totalNodes={totalNodesBeforeClear}");
+            }
+            else if (allPermanentBuilt && unstrippedTempInWorld > 0)
+            {
+                LastHudHint = $"✅ Kalıcı yapı tamamlandı — kalan {unstrippedTempInWorld} geçici kalıp/dikmeyi [K] ile sökerek planı kapatın!";
             }
         }
 

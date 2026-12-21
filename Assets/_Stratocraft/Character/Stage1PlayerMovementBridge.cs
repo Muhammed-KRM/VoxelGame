@@ -1742,10 +1742,10 @@ namespace Stratocraft.Character
             });
             bool customDodgePressed = Stage1GameSettings.KeyDodge != KeyCode.LeftAlt &&
                                       Stage1GameSettings.KeyDodge != KeyCode.RightAlt &&
-                                      Input.GetKeyDown(Stage1GameSettings.KeyDodge);
+                                      Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyDodge);
             bool altDodgePressed = allowAltDodge &&
-                                   (Input.GetKeyDown(KeyCode.LeftAlt) ||
-                                    (Stage1GameSettings.KeyDodge == KeyCode.LeftAlt && Input.GetKeyDown(Stage1GameSettings.KeyDodge)));
+                                   (Stage1GameSettings.KeyDodge == KeyCode.LeftAlt || Stage1GameSettings.KeyDodge == KeyCode.RightAlt) &&
+                                   Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyDodge);
             bool dodgeTriggered = customDodgePressed ||
                                   altDodgePressed ||
                                   Input.GetKeyDown(KeyCode.Mouse3) ||

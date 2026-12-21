@@ -77,6 +77,10 @@ namespace Stratocraft.Character
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool EvaluatePieceRainShelterPure(bool underRain, bool insideTarpaulinShed, bool hasOverheadRoofPiece)
+            => !underRain || insideTarpaulinShed || hasOverheadRoofPiece;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static bool IsArchitectLadderRelevantKind(RigidTimberPieceKind rigidKind)
             => rigidKind is RigidTimberPieceKind.Beam
                 or RigidTimberPieceKind.Plank
@@ -1001,7 +1005,29 @@ namespace Stratocraft.Character
 
             if (formatVersion >= 4)
             {
-                snapshot.RevisionV4.WriteTo(bw);
+                RevisionV4SavePayload revToWrite = snapshot.RevisionV4;
+                if (revToWrite.PieceSettlementFlags == null && pieces != null && pieceCount > 0)
+                {
+                    bool anySettlementFlag = false;
+                    for (int i = 0; i < pieceCount; i++)
+                    {
+                        if (pieces[i].SettlementFlags != 0)
+                        {
+                            anySettlementFlag = true;
+                            break;
+                        }
+                    }
+                    if (anySettlementFlag)
+                    {
+                        var flagsArr = new byte[pieceCount];
+                        for (int i = 0; i < pieceCount; i++)
+                        {
+                            flagsArr[i] = pieces[i].SettlementFlags;
+                        }
+                        revToWrite.PieceSettlementFlags = flagsArr;
+                    }
+                }
+                revToWrite.WriteTo(bw);
             }
         }
 
@@ -1100,6 +1126,14 @@ namespace Stratocraft.Character
                     snapshot = default;
                     return false;
                 }
+                if (revPayload.PieceSettlementFlags != null)
+                {
+                    int copyLen = Math.Min(pieces.Length, revPayload.PieceSettlementFlags.Length);
+                    for (int i = 0; i < copyLen; i++)
+                    {
+                        pieces[i].SettlementFlags = revPayload.PieceSettlementFlags[i];
+                    }
+                }
             }
 
             snapshot = new BridgeBinarySaveSnapshot
@@ -1189,6 +1223,7 @@ namespace Stratocraft.Character
         public ConcreteMixKind ConcreteMix;
         public float AirVoid01;
         public short LinkedSlurryPuddleIdx;
+        public byte SettlementFlags;
         // Custom local mesh triangles
         public FacetedVoxelTriangle[]? CustomLocalTris;
     }
@@ -1225,6 +1260,8 @@ namespace Stratocraft.Character
         public SiteTarpaulinShedRecord[]? TarpaulinSheds;
         public SiteBrazierRecord[]? SiteBraziers;
         public RevisionV4CargoCarrierSnapshot[]? CargoCarriers;
+        public bool HasExplicitSlurryState;
+        public byte[]? PieceSettlementFlags;
 
         public readonly bool HasAnySectionData =>
             HasActiveSiteBomPlan ||
@@ -1233,7 +1270,8 @@ namespace Stratocraft.Character
             (SitePiles != null && SitePiles.Length > 0) ||
             (TarpaulinSheds != null && TarpaulinSheds.Length > 0) ||
             (SiteBrazierCount > 0) ||
-            (CargoCarriers != null && CargoCarriers.Length > 0);
+            (CargoCarriers != null && CargoCarriers.Length > 0) ||
+            (PieceSettlementFlags != null && PieceSettlementFlags.Length > 0);
 
         public readonly int SiteBrazierCount => SiteBraziers != null ? SiteBraziers.Length : 0;
 
@@ -1682,7 +1720,15 @@ namespace Stratocraft.Character
             out int restoredBraziers,
             bool emitDiagnosticLog = true)
         {
-            restoredPuddles = RestoreSlurryPuddles(slurry, SlurryPuddles);
+            if (slurry != null && HasExplicitSlurryState && (SlurryPuddles == null || SlurryPuddles.Length == 0))
+            {
+                slurry.ClearAll();
+                restoredPuddles = 0;
+            }
+            else
+            {
+                restoredPuddles = RestoreSlurryPuddles(slurry, SlurryPuddles);
+            }
             RestoreSiteRegistryRecords(registry, out restoredPiles, out restoredSheds, out restoredBraziers);
             if (emitDiagnosticLog && RevisionDiagnosticLogger.Enabled)
             {
@@ -1702,6 +1748,8 @@ namespace Stratocraft.Character
             if (NearSiteBrazierHint) flags |= 1;
             if (WeatherUnderRain) flags |= 2;
             if (HasActiveSiteBomPlan) flags |= 4;
+            if (PieceSettlementFlags != null && PieceSettlementFlags.Length > 0) flags |= 8;
+            if (HasExplicitSlurryState) flags |= 16;
             bw.Write(flags);
             bw.Write(float.IsFinite(WeatherAmbientTempC) ? WeatherAmbientTempC : 20.0f);
             bw.Write(SiteBomLowStockMask);
@@ -1859,6 +1907,13 @@ namespace Stratocraft.Character
                 bw.Write(cc.SecondaryItemId);
                 bw.Write(cc.SecondaryCount);
             }
+
+            if ((flags & 8) != 0 && PieceSettlementFlags != null)
+            {
+                int sfCount = Math.Min(PieceSettlementFlags.Length, Stage1RigidTimberBridge.MaxSerializedPiecesCap);
+                bw.Write(sfCount);
+                bw.Write(PieceSettlementFlags, 0, sfCount);
+            }
         }
 
         public static bool TryReadFrom(
@@ -1894,6 +1949,8 @@ namespace Stratocraft.Character
                 payload.NearSiteBrazierHint = (flags & 1) != 0;
                 payload.WeatherUnderRain = (flags & 2) != 0;
                 payload.HasActiveSiteBomPlan = (flags & 4) != 0;
+                bool hasSettlementFlags = (flags & 8) != 0;
+                payload.HasExplicitSlurryState = (flags & 16) != 0;
 
                 float rawTemp = br.ReadSingle();
                 payload.WeatherAmbientTempC = float.IsFinite(rawTemp) ? rawTemp : 20.0f;
@@ -2180,6 +2237,30 @@ namespace Stratocraft.Character
                         };
                     }
                     payload.CargoCarriers = carriers;
+                }
+
+                if (hasSettlementFlags)
+                {
+                    if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, 4L))
+                    {
+                        status = BinarySaveReadStatus.TruncatedPayload;
+                        payload = CreateDefault();
+                        return false;
+                    }
+                    int sfCount = br.ReadInt32();
+                    if (sfCount < 0 || sfCount > Stage1RigidTimberBridge.MaxSerializedPiecesCap)
+                    {
+                        status = BinarySaveReadStatus.InvalidSectionCount;
+                        payload = CreateDefault();
+                        return false;
+                    }
+                    if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, sfCount))
+                    {
+                        status = BinarySaveReadStatus.TruncatedPayload;
+                        payload = CreateDefault();
+                        return false;
+                    }
+                    payload.PieceSettlementFlags = sfCount > 0 ? br.ReadBytes(sfCount) : null;
                 }
 
                 status = BinarySaveReadStatus.Success;
@@ -2564,6 +2645,14 @@ namespace Stratocraft.Character
         private readonly int[] _archLadderRailIndicesScratch = new int[32];
         private int _registeredBridgeArchLadderCount;
         public Stage1TimberSiteRigController? SiteRigControllerRef { get; set; }
+        public ViscousConcreteSlurryVisualController? ConcreteSlurryVisualControllerRef { get; set; }
+        public Stage1WheelbarrowController? WheelbarrowControllerRef { get; set; }
+        public Stage1LogArchCartController? LogArchCartControllerRef { get; set; }
+        public Action<List<RevisionV4PotLifeEntry>>? CaptureInventoryPotLifeCallback { get; set; }
+        public Action<RevisionV4PotLifeEntry[]?>? RestoreInventoryPotLifeCallback { get; set; }
+        private readonly RaycastHit[] _shelterRaycastScratch = new RaycastHit[4];
+        private readonly List<RevisionV4CargoCarrierSnapshot> _cargoCarrierSaveScratch = new(16);
+        private readonly List<RevisionV4PotLifeEntry> _potLifeSaveScratch = new(32);
         private int _bondCount;
         private uint _nextPieceId = 10000;
         private uint _nextBondId = 1;
@@ -9941,9 +10030,22 @@ namespace Stratocraft.Character
             return curedCount;
         }
 
+        private bool IsPieceShelteredFromRainNonAlloc(int pieceIdx)
+        {
+            Vector3 worldPos = ToUnityVec3(_pieces[pieceIdx].Position);
+            if (SiteRigControllerRef != null && SiteRigControllerRef.IsPointProtectedBySiteTarpaulinShed(worldPos))
+            {
+                return true;
+            }
+            float startY = worldPos.y + MathF.Max(0.18f, _pieceHalfExtents[pieceIdx].y + 0.08f);
+            Vector3 rayOrigin = new Vector3(worldPos.x, startY, worldPos.z);
+            int hits = UnityEngine.Physics.RaycastNonAlloc(rayOrigin, Vector3.up, _shelterRaycastScratch, 18.0f);
+            return hits > 0;
+        }
+
         /// <summary>
-        /// Faz 3.3+: 0-GC butceli halka taramasiyla harc/beton/toprak parcalarinin canli kurlenmesini ilerletir.
-        /// Acik yagmurda Kil/Kirec harci yikanir (Horasan bagisiktir); -3 C altinda don hasari olusur.
+        /// Faz 3.3+ & Dalga Q3.1 (QA-AK-14): 0-GC butceli halka taramasiyla harc/beton/toprak parcalarinin canli kurlenmesini ilerletir.
+        /// Her parca icin branda sundurma / ust cati korumasi ayri hesaplanir; acik yagmurda Kil/Kirec harci yikanir (Horasan bagisiktir).
         /// </summary>
         public void StepStructuralMortarAndConcreteCuring(float dtGameSec, bool underRain, float ambientTempC, bool isCreative)
         {
@@ -9961,7 +10063,6 @@ namespace Stratocraft.Character
             }
 
             float rainIntensity = underRain ? 0.85f : 0f;
-            bool isSheltered = !underRain;
             bool anyIslandNeedsReeval = false;
 
             for (int s = 0; s < scanCount; s++)
@@ -9989,13 +10090,15 @@ namespace Stratocraft.Character
                     ConcreteMixKind mixKind = _pieceConcreteMixKind[idx] != 0
                         ? (ConcreteMixKind)_pieceConcreteMixKind[idx]
                         : ConcreteMixKind.StructuralC25;
+                    bool nearBrazier = NearSiteBrazierHint ||
+                        (SiteRigControllerRef != null && SiteRigControllerRef.IsPointWarmedBySiteBrazier(ToUnityVec3(_pieces[idx].Position)));
                     ConcreteCureEvaluationResult cureRes = ConcreteMixChemistryEvaluator.StepConcreteCuring(
                         mixKind,
                         _pieceCureRatio01[idx],
                         _pieceAirVoid01[idx],
                         scaledDt,
                         ambientTempC,
-                        NearSiteBrazierHint,
+                        nearBrazier,
                         isUnderwater: false,
                         isContainedInFormwork: true,
                         hadPriorFrostDamage: false,
@@ -10014,6 +10117,11 @@ namespace Stratocraft.Character
                     }
                     continue;
                 }
+
+                bool isSheltered = EvaluatePieceRainShelterPure(
+                    underRain,
+                    insideTarpaulinShed: false,
+                    hasOverheadRoofPiece: underRain && IsPieceShelteredFromRainNonAlloc(idx));
 
                 float next = TimberStaticEquilibriumSolver.StepMortarCuringDetailed(
                     mortar,
@@ -15373,6 +15481,8 @@ namespace Stratocraft.Character
                 if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0) continue;
                 ref readonly RigidStructurePiece p = ref _pieces[i];
                 if (p.State != RigidTimberState.StaticAnchored) continue;
+                // Dalga Q2.3 (QA-AK-18): %25 dolulukta beton eleman DAG dugumunu erken %100 tamamlamis sayilmaz!
+                if (p.Kind == RigidTimberPieceKind.ConcreteElement && _pieceFillRatio01[i] < 0.99f) continue;
 
                 if (bpKind == BlueprintPieceKind.Post)
                 {
@@ -15780,11 +15890,50 @@ namespace Stratocraft.Character
             payload.NearSiteBrazierHint = NearSiteBrazierHint;
             payload.WeatherAmbientTempC = WeatherAmbientTempC;
             payload.WeatherUnderRain = WeatherUnderRain;
+            payload.HasExplicitSlurryState = true;
 
             if (ConcreteSlurrySystemRef != null && ConcreteSlurrySystemRef.ActivePuddleCount > 0)
             {
                 payload.SlurryPuddles = RevisionV4SavePayload.CaptureSlurryPuddles(ConcreteSlurrySystemRef);
             }
+            else
+            {
+                payload.SlurryPuddles = null;
+            }
+
+            // Dalga Q1.4 (QA-AK-20): _pieceSettlementFlags (koy dokunulmazligi) eksiksiz serilestirilir
+            int activePieceCount = 0;
+            bool anySettlementFlag = false;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0) continue;
+                activePieceCount++;
+                if (_pieceSettlementFlags[i] != 0) anySettlementFlag = true;
+            }
+            if (anySettlementFlag && activePieceCount > 0)
+            {
+                var sfArr = new byte[activePieceCount];
+                int dstSf = 0;
+                for (int i = 0; i < _pieceCount && dstSf < activePieceCount; i++)
+                {
+                    if (_pieceRemoved[i] != 0) continue;
+                    sfArr[dstSf++] = _pieceSettlementFlags[i];
+                }
+                payload.PieceSettlementFlags = sfArr;
+            }
+            else
+            {
+                payload.PieceSettlementFlags = null;
+            }
+
+            // Dalga Q2.4 (QA-AK-20): CargoCarriers (Wheelbarrow + LogAndSteelCart)
+            _cargoCarrierSaveScratch.Clear();
+            WheelbarrowControllerRef?.CaptureCargoSnapshots(_cargoCarrierSaveScratch);
+            LogArchCartControllerRef?.CaptureCargoSnapshots(_cargoCarrierSaveScratch);
+            payload.CargoCarriers = _cargoCarrierSaveScratch.Count > 0 ? _cargoCarrierSaveScratch.ToArray() : null;
+
+            _potLifeSaveScratch.Clear();
+            CaptureInventoryPotLifeCallback?.Invoke(_potLifeSaveScratch);
 
             if (SiteRigControllerRef != null)
             {
@@ -15871,16 +16020,14 @@ namespace Stratocraft.Character
                     }
                     if (cnt > 0)
                     {
-                        var arr = new RevisionV4PotLifeEntry[cnt];
-                        int dst = 0;
-                        for (int i = 0; i < span.Length && dst < cnt; i++)
+                        for (int i = 0; i < span.Length; i++)
                         {
                             ref readonly ArchitecturalStationRecord st = ref span[i];
                             if (!st.IsActive || (st.ActiveConcreteMix == ConcreteMixKind.None && !st.IsSolidifiedExpiredBatch))
                             {
                                 continue;
                             }
-                            arr[dst++] = new RevisionV4PotLifeEntry
+                            _potLifeSaveScratch.Add(new RevisionV4PotLifeEntry
                             {
                                 SlotOrStationId = (int)st.Id,
                                 IsStationTrough = 1,
@@ -15893,12 +16040,13 @@ namespace Stratocraft.Character
                                     TotalPotLifeSeconds = st.PotLifeTotalSec,
                                     RemainingSeconds = st.PotLifeRemainingSec
                                 }
-                            };
+                            });
                         }
-                        payload.PotLifeEntries = arr;
                     }
                 }
             }
+
+            payload.PotLifeEntries = _potLifeSaveScratch.Count > 0 ? _potLifeSaveScratch.ToArray() : null;
 
             return payload;
         }
@@ -16145,18 +16293,36 @@ namespace Stratocraft.Character
                 WeatherAmbientTempC = _revisionV4Payload.WeatherAmbientTempC;
                 WeatherUnderRain = _revisionV4Payload.WeatherUnderRain;
 
+                // Dalga Q1.4 (QA-AK-20): Kayitli _pieceSettlementFlags (koy dokunulmazligi) geri yukle!
+                if (_revisionV4Payload.PieceSettlementFlags != null)
+                {
+                    int sfRestoreCount = Math.Min(_pieceCount, _revisionV4Payload.PieceSettlementFlags.Length);
+                    for (int i = 0; i < sfRestoreCount; i++)
+                    {
+                        _pieceSettlementFlags[i] = _revisionV4Payload.PieceSettlementFlags[i];
+                    }
+                }
+
                 int restoredPuddles = 0;
                 int restoredPiles = 0;
                 int restoredSheds = 0;
                 int restoredBraziers = 0;
 
-                if (ConcreteSlurrySystemRef != null &&
-                    _revisionV4Payload.SlurryPuddles != null &&
-                    _revisionV4Payload.SlurryPuddles.Length > 0)
+                if (ConcreteSlurrySystemRef != null)
                 {
-                    restoredPuddles = RevisionV4SavePayload.RestoreSlurryPuddles(
-                        ConcreteSlurrySystemRef,
-                        _revisionV4Payload.SlurryPuddles);
+                    if (_revisionV4Payload.SlurryPuddles != null &&
+                        _revisionV4Payload.SlurryPuddles.Length > 0)
+                    {
+                        restoredPuddles = RevisionV4SavePayload.RestoreSlurryPuddles(
+                            ConcreteSlurrySystemRef,
+                            _revisionV4Payload.SlurryPuddles);
+                    }
+                    else
+                    {
+                        // 0 birikinti kaydedildiyse onceki sahneden kalan bayat beton birikintilerini temizle!
+                        ConcreteSlurrySystemRef.ClearAll();
+                    }
+                    ConcreteSlurryVisualControllerRef?.SyncFromSystem(ConcreteSlurrySystemRef, 0xFFFF, useMat);
                 }
 
                 if (SiteRigControllerRef != null)
@@ -16169,6 +16335,8 @@ namespace Stratocraft.Character
                         out restoredSheds,
                         out restoredBraziers);
                 }
+
+                RestoreInventoryPotLifeCallback?.Invoke(_revisionV4Payload.PotLifeEntries);
 
                 if (RevisionDiagnosticLogger.Enabled)
                 {

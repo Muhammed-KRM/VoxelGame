@@ -2,6 +2,8 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using Stratocraft.Core.Constants;
+using Stratocraft.Core.Structures;
 
 namespace Stratocraft.Physics.RigidTimber
 {
@@ -612,6 +614,51 @@ namespace Stratocraft.Physics.RigidTimber
 
             float rawForce = compression * springStiffnessNPerM - verticalPointVelocityMps * damperNsPerM;
             return Math.Clamp(rawForce, 0f, MathF.Max(100f, maxForceN));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsSteelCargoKind(CartCargoKind kind)
+            => kind == CartCargoKind.SteelHBeamColumn || kind == CartCargoKind.SteelXBraceAndDeck;
+
+        public static void ResolveUnloadRigidSpec(
+            CartCargoKind kind,
+            out RigidTimberPieceKind pieceKind,
+            out StructuralElementRole role,
+            out byte defaultMaterialId)
+        {
+            switch (kind)
+            {
+                case CartCargoKind.SteelHBeamColumn:
+                    pieceKind = RigidTimberPieceKind.SteelHBeam;
+                    role = StructuralElementRole.SteelHBeamColumn;
+                    defaultMaterialId = MaterialIdCatalog.StructuralSteelHBeam;
+                    return;
+                case CartCargoKind.SteelXBraceAndDeck:
+                    pieceKind = RigidTimberPieceKind.SteelDeck;
+                    role = StructuralElementRole.SteelXBrace;
+                    defaultMaterialId = MaterialIdCatalog.CorrugatedSteelDeck;
+                    return;
+                case CartCargoKind.TimberBeam:
+                    pieceKind = RigidTimberPieceKind.Beam;
+                    role = StructuralElementRole.TimberMainGirder;
+                    defaultMaterialId = MaterialIdCatalog.OakWood;
+                    return;
+                case CartCargoKind.GroovedTimberPost:
+                    pieceKind = RigidTimberPieceKind.Post;
+                    role = StructuralElementRole.TimberPost;
+                    defaultMaterialId = MaterialIdCatalog.OakWood;
+                    return;
+                case CartCargoKind.LongPlank:
+                    pieceKind = RigidTimberPieceKind.Plank;
+                    role = StructuralElementRole.FloorJoistDeck;
+                    defaultMaterialId = MaterialIdCatalog.WoodPlank;
+                    return;
+                default:
+                    pieceKind = RigidTimberPieceKind.Log;
+                    role = StructuralElementRole.NotchedWallLog;
+                    defaultMaterialId = MaterialIdCatalog.OakWood;
+                    return;
+            }
         }
     }
 }

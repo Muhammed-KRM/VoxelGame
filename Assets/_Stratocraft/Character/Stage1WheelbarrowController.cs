@@ -189,6 +189,9 @@ namespace Stratocraft.Character
             {
                 bodyMr.sharedMaterial = sharedVoxelMat;
             }
+            BoxCollider bodyCol = bodyGo.AddComponent<BoxCollider>();
+            bodyCol.center = new Vector3(0f, 0.42f, -0.05f);
+            bodyCol.size = new Vector3(0.78f, 0.72f, 1.48f);
 
             // On Tekerlek Pivoti (X ekseninde puruzsuz doner)
             GameObject wheelPivotGo = new GameObject("FrontWheelPivot");
@@ -366,11 +369,20 @@ namespace Stratocraft.Character
             Stage1TimberSiteRigController? siteRigCtrl = null,
             bool shiftHeld = false)
         {
-            if (shiftHeld && siteRigCtrl != null &&
-                TryQuickDumpAutoSortToNearbyPiles(siteRigCtrl, playerTransform.position, cam, miningCtrl, out int dumped) &&
-                dumped > 0)
+            if (shiftHeld && siteRigCtrl != null)
             {
-                return true;
+                bool hasTargetCart = _activePushedIndex >= 0 || HasAimedWheelbarrow(cam, playerTransform.position, out _, out _);
+                if (TryQuickDumpAutoSortToNearbyPiles(siteRigCtrl, playerTransform.position, cam, miningCtrl, out int dumped) &&
+                    dumped > 0)
+                {
+                    return true;
+                }
+                if (hasTargetCart)
+                {
+                    miningCtrl.LastFeedbackText =
+                        "⚠️ [Shift+E] Boşaltma başarısız: 3.5 m içinde uygun ve boş şantiye paleti/teknesi bulunamadı (El arabası bırakılmadı).";
+                    return true;
+                }
             }
 
             if (_activePushedIndex >= 0)
@@ -812,6 +824,71 @@ namespace Stratocraft.Character
                     line2,
                     Screen.height * 0.56f);
             }
+        }
+
+        public Stage1CrosshairPromptArbiter? CrosshairArbiter { get; set; }
+
+        public int ClearWithinRadius(Vector3 center, float radiusM)
+        {
+            float rSq = radiusM * radiusM;
+            int removed = 0;
+            for (int i = _wheelbarrows.Count - 1; i >= 0; i--)
+            {
+                WheelbarrowRuntimeEntry e = _wheelbarrows[i];
+                if (e.RootGo == null) continue;
+                Vector3 d = e.RootGo.transform.position - center;
+                d.y = 0f;
+                if (d.sqrMagnitude > rSq) continue;
+                if (_activePushedIndex == i) _activePushedIndex = -1;
+                else if (_activePushedIndex > i) _activePushedIndex--;
+                UnityEngine.Object.Destroy(e.RootGo);
+                _wheelbarrows.RemoveAt(i);
+                removed++;
+            }
+            return removed;
+        }
+
+        public int CaptureCargoSnapshots(System.Collections.Generic.List<RevisionV4CargoCarrierSnapshot> dst)
+        {
+            int added = 0;
+            for (int i = 0; i < _wheelbarrows.Count; i++)
+            {
+                WheelbarrowRuntimeEntry e = _wheelbarrows[i];
+                if (e.RootGo == null) continue;
+                Vector3 pos = e.RootGo.transform.position;
+                int primaryId = 0, primaryCount = 0;
+                int secondaryId = 0, secondaryCount = 0;
+                for (int c = 0; c < e.Cargo.Count; c++)
+                {
+                    WheelbarrowCargoEntry ce = e.Cargo.GetAt(c);
+                    if (ce.ItemKindByte == 0) continue;
+                    if (primaryId == 0 || primaryId == ce.ItemKindByte)
+                    {
+                        primaryId = ce.ItemKindByte;
+                        primaryCount++;
+                    }
+                    else if (secondaryId == 0 || secondaryId == ce.ItemKindByte)
+                    {
+                        secondaryId = ce.ItemKindByte;
+                        secondaryCount++;
+                    }
+                }
+                dst.Add(new RevisionV4CargoCarrierSnapshot
+                {
+                    CarrierId = e.StationId,
+                    CarrierKind = RevisionV4CargoCarrierKind.Wheelbarrow,
+                    Position = new SysVec3(pos.x, pos.y, pos.z),
+                    YawDegrees = e.RootGo.transform.eulerAngles.y,
+                    TareMassKg = CartTareMassKg,
+                    CargoMassKg = e.CachedCargoMassKg,
+                    PrimaryItemId = primaryId,
+                    PrimaryCount = primaryCount,
+                    SecondaryItemId = secondaryId,
+                    SecondaryCount = secondaryCount
+                });
+                added++;
+            }
+            return added;
         }
 
         private string GetCachedPromptLine1(int mode, int count, float totalKg)
@@ -1263,9 +1340,20 @@ namespace Stratocraft.Character
 
         private void DrawPromptBanner(string line1, string line2, float y)
         {
+            if (CrosshairArbiter != null)
+            {
+                string combined = string.IsNullOrEmpty(line2) ? line1 : $"{line1}\n{line2}";
+                CrosshairArbiter.Submit(
+                    Stage1CrosshairPromptArbiter.PriorityWheelbarrowOrCart,
+                    combined,
+                    520f,
+                    string.IsNullOrEmpty(line2) ? 34f : 52f);
+                return;
+            }
             const float w = 520f;
             float h = string.IsNullOrEmpty(line2) ? 34f : 52f;
             float x = (Screen.width - w) * 0.5f;
+            y = Stage1CrosshairPromptArbiter.ComputeSafeCrosshairBoxY(Screen.height, h, 180f);
 
             Color prev = GUI.color;
             GUI.color = new Color(0.08f, 0.07f, 0.06f, 0.82f);

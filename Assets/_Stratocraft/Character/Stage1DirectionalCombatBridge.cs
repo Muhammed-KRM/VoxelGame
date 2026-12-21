@@ -2442,9 +2442,9 @@ namespace Stratocraft.Character
             bool wantPullBoostKey = false;
             if (canEngageCombat)
             {
-                bool wantFeint = feintPressed || (Application.isPlaying && (Input.GetKeyDown(Stage1GameSettings.KeyFeintOrSheathe) || Input.GetKeyDown(KeyCode.Q)));
+                bool wantFeint = feintPressed || (Application.isPlaying && Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyFeintOrSheathe));
                 bool wantMorph = morphScrollUp || (Application.isPlaying && Input.GetAxis("Mouse ScrollWheel") > 0.005f);
-                bool wantKick = !ExternalSuppressKeyFKick && (kickPressed || (Application.isPlaying && (Input.GetKeyDown(Stage1GameSettings.KeyKickOrBash) || Input.GetKeyDown(KeyCode.F))));
+                bool wantKick = !ExternalSuppressKeyFKick && (kickPressed || (Application.isPlaying && Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyKickOrBash)));
 
                 if (IsWeaponLodged)
                 {

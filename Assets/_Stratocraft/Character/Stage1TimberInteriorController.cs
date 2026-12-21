@@ -1036,14 +1036,11 @@ namespace Stratocraft.Character
                 ? prodRec.DefaultMaterialId
                 : desc.FallbackMaterialId;
 
-            if ((fx.Kind == InteriorFixtureKind.HingedDoor || fx.Kind == InteriorFixtureKind.WindowShutter) &&
-                fx.IsOpenOrLit && !includeOpenDoors)
-            {
-                obb = default;
-                return false;
-            }
-
-            Quaternion yawRot = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
+            // Dalga Q3.3 (QA-AK-26): Acik kapi/kepenk OBB'si silinmez, mentese etrafinda 90 derece dondurulur!
+            float openSwingYaw = ((fx.Kind == InteriorFixtureKind.HingedDoor || fx.Kind == InteriorFixtureKind.WindowShutter) && fx.IsOpenOrLit)
+                ? 90.0f
+                : 0.0f;
+            Quaternion yawRot = Quaternion.Euler(0f, fx.BaseYawDeg + openSwingYaw, 0f);
             Quaternion worldRot = fx.ToppleTiltDeg > 0.01f
                 ? yawRot * Quaternion.AngleAxis(fx.ToppleTiltDeg, fx.ToppleAxis.sqrMagnitude > 1e-4f ? fx.ToppleAxis : Vector3.right)
                 : yawRot;
@@ -2825,10 +2822,27 @@ namespace Stratocraft.Character
                     return true;
 
                 case InteriorFixtureKind.StorageChest:
+                    fx.StoredSlots ??= new VisualInventorySlot[16];
                     fx.IsOpenOrLit = !fx.IsOpenOrLit;
-                    feedback = fx.IsOpenOrLit
-                        ? "📦 Ahşap Eşya Sandığı açıldı! ([I] ile çantanızı düzenleyebilir, [K] ile sandığı sökebilirsiniz)"
-                        : "📦 Ahşap Eşya Sandığı kapatıldı. (Sökmek için [K])";
+                    if (fx.PivotTr != null)
+                    {
+                        fx.PivotTr.localRotation = Quaternion.Euler(fx.IsOpenOrLit ? -82f : 0f, 0f, 0f);
+                    }
+                    if (fx.IsOpenOrLit)
+                    {
+                        holster.InventoryUi.OpenStorageChest(fx.StoredSlots, "📦 Ahşap Eşya Sandığı (16 Yuva)");
+                        feedback = "📦 Ahşap Eşya Sandığı açıldı (16 yuva — [Sol Tık] Al, [Sağ Tık] Koy, [ESC] Kapat)!";
+                    }
+                    else
+                    {
+                        holster.InventoryUi.CloseStorageChest();
+                        feedback = "📦 Ahşap Eşya Sandığı kapatıldı. (Sökmek için [K])";
+                    }
+                    return true;
+
+                case InteriorFixtureKind.TableAndBench:
+                    fx.IsOpenOrLit = !fx.IsOpenOrLit;
+                    feedback = "🪑 Masa & Bank üzerinde dinlendiniz (+Konfor & Stamina yenilenmesi)!";
                     return true;
 
                 case InteriorFixtureKind.WallTorchSconce:

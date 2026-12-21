@@ -197,6 +197,8 @@ namespace Stratocraft.Character
         public const float MinFurnaceCombustibleClearanceMeters = 1.20f;
 
         private readonly SiteMaterialPileRecord[] _sitePiles = new SiteMaterialPileRecord[MaxSitePiles];
+        private readonly float[] _pileRainMoisture01 = new float[MaxSitePiles];
+        private readonly byte[] _pileSpoiledFlags = new byte[MaxSitePiles];
         private readonly ArchitecturalStationRecord[] _stations = new ArchitecturalStationRecord[MaxArchitecturalStations];
         private readonly SiteTarpaulinShedRecord[] _tarpaulinSheds = new SiteTarpaulinShedRecord[MaxTarpaulinSheds];
         private readonly SiteBrazierRecord[] _siteBraziers = new SiteBrazierRecord[MaxSiteBraziers];
@@ -291,6 +293,8 @@ namespace Stratocraft.Character
         public void ClearAll()
         {
             Array.Clear(_sitePiles, 0, _sitePiles.Length);
+            Array.Clear(_pileRainMoisture01, 0, _pileRainMoisture01.Length);
+            Array.Clear(_pileSpoiledFlags, 0, _pileSpoiledFlags.Length);
             Array.Clear(_stations, 0, _stations.Length);
             Array.Clear(_tarpaulinSheds, 0, _tarpaulinSheds.Length);
             Array.Clear(_siteBraziers, 0, _siteBraziers.Length);
@@ -962,6 +966,192 @@ namespace Stratocraft.Character
 
                 feedback = $"✅ {GetStationTurkishName(st.StationType)} tamamlandı -> +{batchYield} hazır ([E] ile al)!";
                 return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Dalga Q3.1 (QA-AK-22): Acikta kalan CementAndLimeStack yiginlarinin yagmur altinda gercek nem/topaklanma
+        /// bozulmasini 0 B/kare GC ile ilerletir. SiteTarpaulinShed altindaki yiginlar %0 bozulur.
+        /// </summary>
+        public void StepRainBinderSpoilage(float dt, bool isRaining, out int newlySpoiledPileCount)
+        {
+            newlySpoiledPileCount = 0;
+            if (dt <= 0f || !float.IsFinite(dt) || ActiveSitePileCount <= 0) return;
+
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                ref readonly SiteMaterialPileRecord pile = ref _sitePiles[i];
+                if (!pile.IsActive || pile.Kind != SiteMaterialPileKind.CementAndLimeStack || pile.CurrentCount <= 0)
+                {
+                    if (!pile.IsActive)
+                    {
+                        _pileRainMoisture01[i] = 0f;
+                        _pileSpoiledFlags[i] = 0;
+                    }
+                    continue;
+                }
+
+                if (_pileSpoiledFlags[i] != 0)
+                {
+                    continue; // Kalici topaklanma: yagmur durunca sifirlanmaz!
+                }
+
+                bool sheltered = IsPointProtectedBySiteTarpaulinShed(pile.Position);
+                if (isRaining && !sheltered)
+                {
+                    _pileRainMoisture01[i] = Math.Clamp(_pileRainMoisture01[i] + dt * 0.08f, 0f, 1.0f);
+                    if (_pileRainMoisture01[i] >= 1.0f)
+                    {
+                        _pileSpoiledFlags[i] = 1;
+                        newlySpoiledPileCount++;
+                        RevisionDiagnosticLogger.LogEvent(
+                            "[R5-RAIN]",
+                            nameof(StepRainBinderSpoilage),
+                            $"SpoiledBinderPile id={pile.Id} mat={pile.MaterialId} count={pile.CurrentCount} sheltered=false");
+                    }
+                }
+                else if (_pileRainMoisture01[i] > 0f)
+                {
+                    float dryRate = IsPointWarmedBySiteBrazier(pile.Position) ? 0.06f : 0.02f;
+                    _pileRainMoisture01[i] = Math.Max(0f, _pileRainMoisture01[i] - dt * dryRate);
+                }
+            }
+        }
+
+        public bool IsSitePileSpoiled(uint pileId)
+        {
+            if (pileId == 0u) return false;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                if (_sitePiles[i].IsActive && _sitePiles[i].Id == pileId)
+                {
+                    return _pileSpoiledFlags[i] != 0;
+                }
+            }
+            return false;
+        }
+
+        public float GetSitePileRainMoisture01(uint pileId)
+        {
+            if (pileId == 0u) return 0f;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                if (_sitePiles[i].IsActive && _sitePiles[i].Id == pileId)
+                {
+                    return _pileRainMoisture01[i];
+                }
+            }
+            return 0f;
+        }
+
+        public float GetSitePileBinderStrengthMultiplier(uint pileId)
+        {
+            if (pileId == 0u) return 1.0f;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                if (_sitePiles[i].IsActive && _sitePiles[i].Id == pileId)
+                {
+                    if (_pileSpoiledFlags[i] == 0) return 1.0f;
+                    return _sitePiles[i].MaterialId == MaterialIdCatalog.LimeWashPlaster ? 0.0f : 0.15f;
+                }
+            }
+            return 1.0f;
+        }
+
+        /// <summary>
+        /// Dalga Q3.2 (QA-AK-24): ConcreteMixingTrough 4 beton karisimi icin gercek recete girdi dogrulamasi.
+        /// </summary>
+        public static bool EvaluateConcreteMixRecipeRequirements(
+            ConcreteMixKind mixKind,
+            int availableCementBags,
+            int availableAggregateUnits,
+            int availablePozzolanaUnits,
+            int availableResonanceUnits,
+            out int reqCement,
+            out int reqAggregate,
+            out int reqPozzolana,
+            out int reqResonance,
+            out string missingReason)
+        {
+            reqCement = 1;
+            reqAggregate = 1;
+            reqPozzolana = 0;
+            reqResonance = 0;
+            switch (mixKind)
+            {
+                case ConcreteMixKind.Grobeton:
+                    reqCement = 1;
+                    reqAggregate = 2;
+                    break;
+                case ConcreteMixKind.RomanPozzolana:
+                    reqCement = 1;
+                    reqAggregate = 1;
+                    reqPozzolana = 1;
+                    break;
+                case ConcreteMixKind.HydraulicResonanceC40:
+                    reqCement = 2;
+                    reqAggregate = 2;
+                    reqResonance = 1;
+                    break;
+                default:
+                    reqCement = 1;
+                    reqAggregate = 2;
+                    break;
+            }
+
+            if (availableCementBags < reqCement)
+            {
+                missingReason = $"Eksik bağlayıcı: {reqCement}× Çimento/Kireç gerekir (Mevcut: {availableCementBags}).";
+                return false;
+            }
+            if (availableAggregateUnits < reqAggregate)
+            {
+                missingReason = $"Eksik agrega/kum: {reqAggregate}× Kum/Çakıl gerekir (Mevcut: {availableAggregateUnits}).";
+                return false;
+            }
+            if (availablePozzolanaUnits < reqPozzolana)
+            {
+                missingReason = $"Eksik puzolan: {reqPozzolana}× Volkanik Kül (Pozzolana) gerekir.";
+                return false;
+            }
+            if (availableResonanceUnits < reqResonance)
+            {
+                missingReason = $"Eksik katkı: {reqResonance}× Rezonans Kristali gerekir.";
+                return false;
+            }
+            missingReason = string.Empty;
+            return true;
+        }
+
+        public bool TryPeekStationOutput(
+            uint stationId,
+            out PrimitiveCraftOutputId outputId,
+            out int readyCount)
+        {
+            outputId = PrimitiveCraftOutputId.None;
+            readyCount = 0;
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                ref readonly ArchitecturalStationRecord st = ref _stations[i];
+                if (!st.IsActive || st.Id != stationId || st.ReadyOutputCount == 0) continue;
+                outputId = st.ActiveOutputId;
+                readyCount = st.ReadyOutputCount;
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryCommitStationOutputCollected(uint stationId, int consumedCount)
+        {
+            if (consumedCount <= 0) return false;
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                ref ArchitecturalStationRecord st = ref _stations[i];
+                if (!st.IsActive || st.Id != stationId || st.ReadyOutputCount == 0) continue;
+                int actual = Math.Min(consumedCount, (int)st.ReadyOutputCount);
+                st.ReadyOutputCount = (byte)(st.ReadyOutputCount - actual);
+                return actual > 0;
             }
             return false;
         }
@@ -2652,6 +2842,262 @@ namespace Stratocraft.Character
             StationsAndPiles.ClearAll();
         }
 
+        /// <summary>
+        /// Dalga Q2.3 (QA-AK-19): [F2] santiye kurulumunun dunya genelini silmek yerine yalnizca radiusM (14m)
+        /// icindeki iskele/istasyon/yigin/branda/mangal/tork nesnelerini temizlemesini saglar.
+        /// </summary>
+        public int DisposeWithinRadius(Vector3 center, float radiusM)
+        {
+            float rSq = radiusM * radiusM;
+            int removed = 0;
+
+            for (int i = _rigs.Count - 1; i >= 0; i--)
+            {
+                Vector3 d = _rigs[i].Position - center;
+                d.y = 0f;
+                if (d.sqrMagnitude > rSq) continue;
+                if (_rigs[i].HoistedLogGo != null) UnityEngine.Object.Destroy(_rigs[i].HoistedLogGo);
+                if (_rigs[i].RootGo != null) UnityEngine.Object.Destroy(_rigs[i].RootGo);
+                _rigs.RemoveAt(i);
+                removed++;
+            }
+
+            Span<uint> toRemoveIds = stackalloc uint[64];
+            int rmCount = 0;
+            ReadOnlySpan<ArchitecturalStationRecord> stSpan = StationsAndPiles.StationsSpan;
+            for (int i = 0; i < stSpan.Length && rmCount < toRemoveIds.Length; i++)
+            {
+                if (!stSpan[i].IsActive) continue;
+                float dx = stSpan[i].Position.X - center.x;
+                float dz = stSpan[i].Position.Z - center.z;
+                if (dx * dx + dz * dz <= rSq)
+                {
+                    toRemoveIds[rmCount++] = stSpan[i].Id;
+                    if (_stationVisuals[i] != null)
+                    {
+                        UnityEngine.Object.Destroy(_stationVisuals[i]);
+                        _stationVisuals[i] = null;
+                    }
+                }
+            }
+            for (int k = 0; k < rmCount; k++)
+            {
+                if (StationsAndPiles.TryRemoveArchitecturalStation(toRemoveIds[k], out _)) removed++;
+            }
+
+            rmCount = 0;
+            ReadOnlySpan<SiteTarpaulinShedRecord> shedSpan = StationsAndPiles.TarpaulinShedsSpan;
+            for (int i = 0; i < shedSpan.Length && rmCount < toRemoveIds.Length; i++)
+            {
+                if (!shedSpan[i].IsActive) continue;
+                float dx = shedSpan[i].Position.X - center.x;
+                float dz = shedSpan[i].Position.Z - center.z;
+                if (dx * dx + dz * dz <= rSq) toRemoveIds[rmCount++] = shedSpan[i].Id;
+            }
+            for (int k = 0; k < rmCount; k++)
+            {
+                if (TryRemoveSiteTarpaulinShed(toRemoveIds[k])) removed++;
+            }
+
+            rmCount = 0;
+            ReadOnlySpan<SiteBrazierRecord> bzSpan = StationsAndPiles.SiteBraziersSpan;
+            for (int i = 0; i < bzSpan.Length && rmCount < toRemoveIds.Length; i++)
+            {
+                if (!bzSpan[i].IsActive) continue;
+                float dx = bzSpan[i].Position.X - center.x;
+                float dz = bzSpan[i].Position.Z - center.z;
+                if (dx * dx + dz * dz <= rSq) toRemoveIds[rmCount++] = bzSpan[i].Id;
+            }
+            for (int k = 0; k < rmCount; k++)
+            {
+                if (TryRemoveSiteBrazier(toRemoveIds[k])) removed++;
+            }
+
+            ReadOnlySpan<SiteMaterialPileRecord> pileSpan = StationsAndPiles.SitePilesSpan;
+            for (int i = 0; i < pileSpan.Length; i++)
+            {
+                if (!pileSpan[i].IsActive) continue;
+                float dx = pileSpan[i].Position.X - center.x;
+                float dz = pileSpan[i].Position.Z - center.z;
+                if (dx * dx + dz * dz <= rSq)
+                {
+                    if (_pileVisuals[i] != null)
+                    {
+                        UnityEngine.Object.Destroy(_pileVisuals[i]);
+                        _pileVisuals[i] = null;
+                    }
+                    _pileFillVisuals[i] = null;
+                    _pileVisualRenderedCounts[i] = -1;
+                    if (StationsAndPiles.TryWithdrawFromSitePile(pileSpan[i].Id, pileSpan[i].CurrentCount, out _, out _))
+                    {
+                        removed++;
+                    }
+                }
+            }
+
+            for (int n = 0; n < _torqueNodeVisuals.Length; n++)
+            {
+                if (_torqueNodeVisuals[n] == null) continue;
+                Vector3 d = _torqueNodeVisuals[n]!.transform.position - center;
+                d.y = 0f;
+                if (d.sqrMagnitude <= rSq && UnregisterTorqueNode(n)) removed++;
+            }
+
+            return removed;
+        }
+
+        public bool TryGetNearestTorqueHudSummary(Vector3 playerPos, float maxDistM, out string summary)
+        {
+            summary = string.Empty;
+            if (StationsAndPiles.TorqueNetwork.ActiveNodeCount <= 0) return false;
+            float maxSq = maxDistM * maxDistM;
+            for (int i = 0; i < _torqueNodeVisuals.Length; i++)
+            {
+                if (_torqueNodeVisuals[i] == null) continue;
+                if ((_torqueNodeVisuals[i]!.transform.position - playerPos).sqrMagnitude <= maxSq)
+                {
+                    summary = GetTorqueNetworkSummary();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool TryInteractNearestTorqueNode(Vector3 playerPos, out string feedback)
+        {
+            feedback = string.Empty;
+            int nearest = -1;
+            int secondNearest = -1;
+            float bestSq = 3.8f * 3.8f;
+            float secondSq = 12.0f * 12.0f;
+
+            for (int i = 0; i < _torqueNodeVisuals.Length; i++)
+            {
+                if (_torqueNodeVisuals[i] == null) continue;
+                float dSq = (_torqueNodeVisuals[i]!.transform.position - playerPos).sqrMagnitude;
+                if (dSq < bestSq)
+                {
+                    bestSq = dSq;
+                    nearest = i;
+                }
+            }
+            if (nearest < 0) return false;
+
+            Vector3 nearPos = _torqueNodeVisuals[nearest]!.transform.position;
+            for (int i = 0; i < _torqueNodeVisuals.Length; i++)
+            {
+                if (i == nearest || _torqueNodeVisuals[i] == null) continue;
+                float dSq = (_torqueNodeVisuals[i]!.transform.position - nearPos).sqrMagnitude;
+                if (dSq < secondSq)
+                {
+                    secondSq = dSq;
+                    secondNearest = i;
+                }
+            }
+
+            if (secondNearest >= 0 && TryLinkTorqueShaft(nearest, secondNearest, out _, out string linkMsg))
+            {
+                SpawnTorqueShaftVisual(nearPos, _torqueNodeVisuals[secondNearest]!.transform.position);
+                feedback = $"⚙️ {linkMsg} | {GetTorqueNetworkSummary()}";
+                return true;
+            }
+
+            feedback = $"⚙️ {GetTorqueNetworkSummary()}";
+            return true;
+        }
+
+        private void SpawnTorqueShaftVisual(Vector3 posA, Vector3 posB)
+        {
+            Vector3 mid = (posA + posB) * 0.5f + Vector3.up * 0.65f;
+            Vector3 dir = posB - posA;
+            float len = dir.magnitude;
+            if (len < 0.25f) return;
+
+            GameObject shaftGo = new GameObject("TorqueShaft_Visual");
+            shaftGo.transform.position = mid;
+            shaftGo.transform.rotation = Quaternion.FromToRotation(Vector3.up, dir / len);
+
+            _meshScratch.Clear();
+            EmitBox(_meshScratch, new Vector3(-0.06f, -len * 0.5f, -0.06f), new Vector3(0.06f, len * 0.5f, 0.06f), MaterialIdCatalog.OakWood);
+            Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, "Mesh_TorqueShaft");
+            shaftGo.AddComponent<MeshFilter>().sharedMesh = m;
+            MeshRenderer mr = shaftGo.AddComponent<MeshRenderer>();
+            if (_lastSharedVoxelMat != null) mr.sharedMaterial = _lastSharedVoxelMat;
+        }
+
+        /// <summary>
+        /// Dalga Q1.3 (QA-AK-09): Katman 2/3 esyalarini asla sessizce silmeyen 3-kademeli teslimat boru hatti:
+        /// 1) Cep/Hotbar (Creative veya Tier-1) -> 2) 4m icindeki uyumlu SiteMaterialPile -> 3) Fiziksel dunya dususu!
+        /// </summary>
+        public int DeliverItemOrExternalFallback(
+            Stage1HolsterAndBackpackController? holsterCtrl,
+            Stage1MatterCrystalAndMiningController? miningCtrl,
+            InventoryItemKind kind,
+            byte subId,
+            int count,
+            Vector3 dropOriginPos,
+            PhysicalItemShapeDna shapeDna,
+            out string deliveryChannel)
+        {
+            deliveryChannel = "envanter";
+            if (count <= 0 || kind == InventoryItemKind.Empty) return 0;
+
+            int delivered = 0;
+            bool isCreative = holsterCtrl != null && holsterCtrl.IsCreativeMode;
+            bool allowsPocket = isCreative ||
+                (InventoryWeightAndEncumbranceSystem.TryGetCarrySpec((int)kind, subId, out ItemCarrySpec spec) && spec.AllowsPocketOrBackpack);
+
+            if (allowsPocket && holsterCtrl != null && holsterCtrl.InventoryUi != null && miningCtrl != null)
+            {
+                if (holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(kind, subId, count, miningCtrl, shapeDna))
+                {
+                    return count;
+                }
+            }
+
+            // Kademe 2: 4.0 m icindeki uyumlu SiteMaterialPile yiginina aktar
+            int remaining = count - delivered;
+            if (remaining > 0 && Stage1WheelbarrowController.TryMapItemKindToSitePileKind(kind, out SiteMaterialPileKind targetPileKind))
+            {
+                ReadOnlySpan<SiteMaterialPileRecord> piles = StationsAndPiles.SitePilesSpan;
+                float bestSq = 4.0f * 4.0f;
+                uint bestPileId = 0u;
+                for (int i = 0; i < piles.Length; i++)
+                {
+                    if (!piles[i].IsActive || piles[i].Kind != targetPileKind || piles[i].CurrentCount >= piles[i].MaxCapacity) continue;
+                    Vector3 pPos = new Vector3(piles[i].Position.X, piles[i].Position.Y, piles[i].Position.Z);
+                    float dSq = (pPos - dropOriginPos).sqrMagnitude;
+                    if (dSq <= bestSq)
+                    {
+                        bestSq = dSq;
+                        bestPileId = piles[i].Id;
+                    }
+                }
+                if (bestPileId != 0u)
+                {
+                    int deposited = StationsAndPiles.BulkDepositIntoPile(bestPileId, remaining);
+                    if (deposited > 0)
+                    {
+                        RefreshSitePileVisual(bestPileId, _lastSharedVoxelMat);
+                        delivered += deposited;
+                        remaining -= deposited;
+                        deliveryChannel = "şantiye paleti";
+                    }
+                }
+            }
+
+            // Kademe 3: Kalan tum parcalari fiziksel dunya nesnesi olarak yere birak (ASLA silme!)
+            if (remaining > 0 && miningCtrl != null)
+            {
+                Vector3 safeDrop = dropOriginPos + new Vector3(0f, 0.45f, 0f);
+                miningCtrl.SpawnPhysicalWorldItem(safeDrop, kind, subId, remaining, shapeDna, _lastSharedVoxelMat);
+                delivered += remaining;
+                deliveryChannel = delivered == remaining ? "zemin düşüşü" : "palet + zemin";
+            }
+
+            return delivered;
+        }
+
         public void StepStationsAndPiles(float dt, float maxWindmillOmegaRadPerSec = 0f, bool isCreativeMode = false)
         {
             StationsAndPiles.StepStationsAndWindmillClinker(dt, maxWindmillOmegaRadPerSec, isCreativeMode);
@@ -2838,6 +3284,9 @@ namespace Stratocraft.Character
                 MeshRenderer mr = go.AddComponent<MeshRenderer>();
                 Material? mat = sharedVoxelMat ?? _lastSharedVoxelMat;
                 if (mat != null) mr.sharedMaterial = mat;
+                BoxCollider shedCol = go.AddComponent<BoxCollider>();
+                shedCol.center = new Vector3(0f, 1.15f, 0f);
+                shedCol.size = new Vector3(2.75f, 2.30f, 2.15f);
                 _tarpaulinShedVisuals[i] = go;
                 LogRevisionGlbBindOnce(nameof(TryPlaceSiteTarpaulinShed), SiteStationAndPileRegistry.TarpaulinShedGlbAssetId, usedGlb, tris);
                 break;
@@ -4074,26 +4523,24 @@ namespace Stratocraft.Character
                 rig.LoadedItemCount > 0 &&
                 rig.LoadedItemKind != 0)
             {
-                holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(
-                    (InventoryItemKind)rig.LoadedItemKind,
-                    rig.LoadedItemSubId,
-                    rig.LoadedItemCount,
-                    miningCtrl);
+                DeliverItemOrExternalFallback(
+                    holsterCtrl, miningCtrl, (InventoryItemKind)rig.LoadedItemKind, rig.LoadedItemSubId,
+                    rig.LoadedItemCount, rig.Position, default, out _);
             }
             if (!holsterCtrl.IsCreativeMode && rig.Kind == TimberSiteRigKind.WoodScaffolding)
             {
                 if (rig.MiniBrickCount > 0)
                 {
-                    holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.FiredBrick, 0, rig.MiniBrickCount, miningCtrl);
+                    DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.FiredBrick, 0, rig.MiniBrickCount, rig.Position, default, out _);
                     rig.MiniBrickCount = 0;
                 }
                 if (rig.MiniMortarCount > 0)
                 {
-                    holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.MortarBucket, 0, rig.MiniMortarCount, miningCtrl);
+                    DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.MortarBucket, 0, rig.MiniMortarCount, rig.Position, default, out _);
                     rig.MiniMortarCount = 0;
                 }
             }
-            RefundRigMaterials(rig, holsterCtrl, miningCtrl);
+            RefundRigMaterials(rig, holsterCtrl, miningCtrl, this);
             if (rig.HoistedLogGo != null) UnityEngine.Object.Destroy(rig.HoistedLogGo);
             if (rig.RootGo != null) UnityEngine.Object.Destroy(rig.RootGo);
             _rigs.RemoveAt(idx);
@@ -4110,7 +4557,46 @@ namespace Stratocraft.Character
         {
             feedback = string.Empty;
             int stIdx = FindNearestStationIndex(playerPos, 3.4f);
-            if (stIdx < 0) return false;
+            if (stIdx < 0)
+            {
+                // Dalga Q2.4 (QA-AK-12): SiteTarpaulinShed ve SiteBrazier [K] sokumu + guvenli iade!
+                ReadOnlySpan<SiteTarpaulinShedRecord> sheds = StationsAndPiles.TarpaulinShedsSpan;
+                float bestShedSq = 3.8f * 3.8f;
+                uint bestShedId = 0u;
+                Vector3 shedPos = playerPos;
+                for (int i = 0; i < sheds.Length; i++)
+                {
+                    if (!sheds[i].IsActive) continue;
+                    Vector3 p = new Vector3(sheds[i].Position.X, sheds[i].Position.Y, sheds[i].Position.Z);
+                    float dSq = (p - playerPos).sqrMagnitude;
+                    if (dSq <= bestShedSq) { bestShedSq = dSq; bestShedId = sheds[i].Id; shedPos = p; }
+                }
+                if (bestShedId != 0u && TryRemoveSiteTarpaulinShed(bestShedId))
+                {
+                    DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.SiteTarpaulinShed, 0, 1, shedPos, default, out string ch);
+                    feedback = $"♻️ Şantiye Branda Sundurması [K] ile söküldü -> {ch}!";
+                    return true;
+                }
+
+                ReadOnlySpan<SiteBrazierRecord> braziers = StationsAndPiles.SiteBraziersSpan;
+                float bestBzSq = 3.4f * 3.4f;
+                uint bestBzId = 0u;
+                Vector3 bzPos = playerPos;
+                for (int i = 0; i < braziers.Length; i++)
+                {
+                    if (!braziers[i].IsActive) continue;
+                    Vector3 p = new Vector3(braziers[i].Position.X, braziers[i].Position.Y, braziers[i].Position.Z);
+                    float dSq = (p - playerPos).sqrMagnitude;
+                    if (dSq <= bestBzSq) { bestBzSq = dSq; bestBzId = braziers[i].Id; bzPos = p; }
+                }
+                if (bestBzId != 0u && TryRemoveSiteBrazier(bestBzId))
+                {
+                    DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.SiteBrazier, 0, 1, bzPos, default, out string ch);
+                    feedback = $"♻️ Şantiye Mangalı [K] ile söküldü -> {ch}!";
+                    return true;
+                }
+                return false;
+            }
 
             ReadOnlySpan<ArchitecturalStationRecord> span = StationsAndPiles.StationsSpan;
             ArchitecturalStationRecord st = span[stIdx];
@@ -4127,28 +4613,29 @@ namespace Stratocraft.Character
 
             if (holsterCtrl != null && holsterCtrl.InventoryUi != null)
             {
+                Vector3 stPos = new Vector3(st.Position.X, st.Position.Y, st.Position.Z);
                 switch (removedType)
                 {
                     case ArchitecturalStationType.MasonryKiln:
-                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Stone, 4, miningCtrl);
+                        DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Stone, 4, stPos, default, out _);
                         break;
                     case ArchitecturalStationType.MasonsChiselTable:
-                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Stone, 2, miningCtrl);
+                        DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Stone, 2, stPos, default, out _);
                         break;
                     case ArchitecturalStationType.GlassPotFurnace:
-                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.FiredBrick, 0, 4, miningCtrl);
+                        DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.FiredBrick, 0, 4, stPos, default, out _);
                         break;
                     case ArchitecturalStationType.SteelRebarBench:
-                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WroughtIronBar, 0, 2, miningCtrl);
+                        DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.WroughtIronBar, 0, 2, stPos, default, out _);
                         break;
                     case ArchitecturalStationType.HandQuernStone:
-                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.HandQuernStone, 0, 1, miningCtrl);
+                        DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.HandQuernStone, 0, 1, stPos, default, out _);
                         break;
                     case ArchitecturalStationType.ConcreteMixingTrough:
-                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ConcreteMixingTrough, 0, 1, miningCtrl);
+                        DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.ConcreteMixingTrough, 0, 1, stPos, default, out _);
                         break;
                     case ArchitecturalStationType.MortarSlakingTrough:
-                        holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.MortarSlakingTrough, 0, 1, miningCtrl);
+                        DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.MortarSlakingTrough, 0, 1, stPos, default, out _);
                         break;
                 }
             }
@@ -4336,8 +4823,8 @@ namespace Stratocraft.Character
                         rig.HoistedLogGo = null;
                     }
 
-                    holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(itemKind, subId, deliverCount, miningCtrl);
-                    feedback = $"📦 {deliverCount}× {HoistPayloadCatalog.GetTurkishLabel(deliveredKind)} üst katta vinç sepetinden teslim alındı!";
+                    int delivered = DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, itemKind, subId, deliverCount, rig.Position + Vector3.up * 1.2f, default, out string ch);
+                    feedback = $"📦 {delivered}× {HoistPayloadCatalog.GetTurkishLabel(deliveredKind)} üst katta vinç sepetinden teslim edildi ({ch})!";
                     return true;
                 }
 
@@ -4812,28 +5299,28 @@ namespace Stratocraft.Character
             return true;
         }
 
-        private static void RefundRigMaterials(SiteRigInstance rig, Stage1HolsterAndBackpackController holster, Stage1MatterCrystalAndMiningController miningCtrl)
+        private static void RefundRigMaterials(SiteRigInstance rig, Stage1HolsterAndBackpackController holster, Stage1MatterCrystalAndMiningController miningCtrl, Stage1TimberSiteRigController rigCtrl)
         {
             if (rig.Kind == TimberSiteRigKind.SimpleWoodenLadder)
             {
-                holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SimpleWoodenLadder, 0, 1, miningCtrl);
+                rigCtrl.DeliverItemOrExternalFallback(holster, miningCtrl, InventoryItemKind.SimpleWoodenLadder, 0, 1, rig.Position, default, out _);
                 return;
             }
             if (rig.Kind == TimberSiteRigKind.WoodScaffolding && rig.BuiltFromPackagedKit)
             {
-                holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ModularScaffoldingKit, 0, 1, miningCtrl);
+                rigCtrl.DeliverItemOrExternalFallback(holster, miningCtrl, InventoryItemKind.ModularScaffoldingKit, 0, 1, rig.Position, default, out _);
                 return;
             }
             if (rig.Kind == TimberSiteRigKind.GinPoleHoist && (rig.IsPulleyCraneKit || rig.BuiltFromPackagedKit))
             {
-                holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.PulleyCraneKit, 0, 1, miningCtrl);
+                rigCtrl.DeliverItemOrExternalFallback(holster, miningCtrl, InventoryItemKind.PulleyCraneKit, 0, 1, rig.Position, default, out _);
                 return;
             }
 
             int sticks = rig.Kind == TimberSiteRigKind.WoodScaffolding ? 4 : 2;
             int fiber = rig.Kind == TimberSiteRigKind.GinPoleHoist ? 4 : 2;
-            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.Stick, 0, sticks, miningCtrl);
-            holster.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.PlantFiber, 0, fiber, miningCtrl);
+            rigCtrl.DeliverItemOrExternalFallback(holster, miningCtrl, InventoryItemKind.Stick, 0, sticks, rig.Position, default, out _);
+            rigCtrl.DeliverItemOrExternalFallback(holster, miningCtrl, InventoryItemKind.PlantFiber, 0, fiber, rig.Position, default, out _);
         }
 
         private static void AttachScaffoldingColliders(Transform root)
@@ -5168,7 +5655,46 @@ namespace Stratocraft.Character
         {
             feedback = string.Empty;
             int stIdx = FindNearestStationIndex(playerPos, 3.4f);
-            if (stIdx < 0) return false;
+            if (stIdx < 0)
+            {
+                // Dalga Q2.4 & Q3.2: SiteBrazier [E] yakit besleme / yakma ve Tork dugumu [E] mil baglama!
+                if (TryBatchFeedNearestStationFuel(playerPos, holsterCtrl, miningCtrl, shiftHeld ? 6 : 2, out int addedFuel, out string fuelFb) && addedFuel > 0)
+                {
+                    ReadOnlySpan<SiteBrazierRecord> braziers = StationsAndPiles.SiteBraziersSpan;
+                    for (int b = 0; b < braziers.Length; b++)
+                    {
+                        if (!braziers[b].IsActive) continue;
+                        Vector3 bp = new Vector3(braziers[b].Position.X, braziers[b].Position.Y, braziers[b].Position.Z);
+                        if ((bp - playerPos).sqrMagnitude <= 3.8f * 3.8f)
+                        {
+                            StationsAndPiles.TryIgniteSiteBrazier(braziers[b].Id, holsterCtrl.IsCreativeMode);
+                            break;
+                        }
+                    }
+                    feedback = fuelFb;
+                    return true;
+                }
+                else
+                {
+                    ReadOnlySpan<SiteBrazierRecord> braziers = StationsAndPiles.SiteBraziersSpan;
+                    for (int b = 0; b < braziers.Length; b++)
+                    {
+                        if (!braziers[b].IsActive || braziers[b].IsLit) continue;
+                        Vector3 bp = new Vector3(braziers[b].Position.X, braziers[b].Position.Y, braziers[b].Position.Z);
+                        if ((bp - playerPos).sqrMagnitude <= 3.5f * 3.5f)
+                        {
+                            if (StationsAndPiles.TryIgniteSiteBrazier(braziers[b].Id, holsterCtrl.IsCreativeMode))
+                            {
+                                feedback = "🔥 Şantiye Mangalı yeniden tutuşturuldu (4.5 m donma koruması aktif)!";
+                                return true;
+                            }
+                            feedback = "⚠️ Şantiye Mangalında yakıt kalmadı — elinize Odun/Kömür alıp [E] ile besleyin!";
+                            return true;
+                        }
+                    }
+                }
+                return TryInteractNearestTorqueNode(playerPos, out feedback);
+            }
 
             ReadOnlySpan<ArchitecturalStationRecord> span = StationsAndPiles.StationsSpan;
             ArchitecturalStationRecord st = span[stIdx];
@@ -5182,25 +5708,32 @@ namespace Stratocraft.Character
                 return StationsAndPiles.CycleStationProfile(st.Id, 1, out _, out feedback);
             }
 
-            // 1) Hazir ciktilar varsa once topla
+            // 1) Hazir ciktilar varsa once Peek -> Deliver -> Commit (QA-AK-09: sifir sessiz silinme!)
             if (st.ReadyOutputCount > 0 &&
-                StationsAndPiles.TryCollectStationOutput(st.Id, out PrimitiveCraftOutputId outId, out int collectedCount))
+                StationsAndPiles.TryPeekStationOutput(st.Id, out PrimitiveCraftOutputId outId, out int readyCount))
             {
                 VisualInventorySlot outSlot = Stage1VisualHotbarAndInventoryUi.BuildSlotForCraftOutput(outId);
                 if (outSlot.IsEmpty)
                 {
                     if (PrimitiveSurvivalCraftingCatalog.TryResolveCanonicalOutputItemId(outId, out int canonicalId) && canonicalId > 0)
                     {
-                        outSlot = new VisualInventorySlot { Kind = (InventoryItemKind)canonicalId, SubId = 0, Count = collectedCount, Durability01 = 1f };
+                        outSlot = new VisualInventorySlot { Kind = (InventoryItemKind)canonicalId, SubId = 0, Count = readyCount, Durability01 = 1f };
                     }
                     else
                     {
-                        outSlot = new VisualInventorySlot { Kind = InventoryItemKind.AshlarBlock, SubId = 0, Count = collectedCount, Durability01 = 1f };
+                        outSlot = new VisualInventorySlot { Kind = InventoryItemKind.AshlarBlock, SubId = 0, Count = readyCount, Durability01 = 1f };
                     }
                 }
-                inv.TryAddHarvestedWorldItem(outSlot.Kind, outSlot.SubId, collectedCount, miningCtrl, outSlot.ShapeDna);
-                string itemName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in outSlot);
-                feedback = $"📦 {SiteStationAndPileRegistry.GetStationTurkishName(st.StationType)}: +{collectedCount}× {itemName} alındı!";
+                Vector3 dropPos = new Vector3(st.Position.X, st.Position.Y, st.Position.Z);
+                int deliveredCount = DeliverItemOrExternalFallback(
+                    holsterCtrl, miningCtrl, outSlot.Kind, outSlot.SubId, readyCount, dropPos, outSlot.ShapeDna, out string channel);
+                if (deliveredCount > 0 && StationsAndPiles.TryCommitStationOutputCollected(st.Id, deliveredCount))
+                {
+                    string itemName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in outSlot);
+                    feedback = $"📦 {SiteStationAndPileRegistry.GetStationTurkishName(st.StationType)}: +{deliveredCount}× {itemName} teslim edildi ({channel})!";
+                    return true;
+                }
+                feedback = $"⚠️ {SiteStationAndPileRegistry.GetStationTurkishName(st.StationType)} çıktısı teslim edilemedi — ürünler istasyonda korundu ({readyCount} adet).";
                 return true;
             }
 

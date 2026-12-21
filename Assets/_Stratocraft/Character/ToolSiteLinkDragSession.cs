@@ -1267,7 +1267,7 @@ namespace Stratocraft.Character
                 if (primaryFlag != 0 && secondaryFlag != 0)
                 {
                     _cachedTetherHud =
-                        $"✅ Tuğla + Harç bağlandı ({_linkState.TetherDistanceM:F1}m/{MaxTetherRadiusM:F1}m{reachSuffix}) — [Sol Tık Basılı Tut + Sürükle] Yatay & Dikey Duvar Ör";
+                        $"✅ Tuğla + Harç bağlandı ({_linkState.TetherDistanceM:F1}m/{MaxTetherRadiusM:F1}m{reachSuffix}) — [Sağ Tık Basılı Tut + Sürükle] Duvar Ör | [Kısa Sağ Tık] Sıva/Badana";
                     return _cachedTetherHud;
                 }
             }

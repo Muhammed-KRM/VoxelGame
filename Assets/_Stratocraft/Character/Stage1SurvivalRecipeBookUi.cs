@@ -359,7 +359,7 @@ namespace Stratocraft.Character
             if (Input.GetKeyDown(KeyCode.Alpha2)) { SelectHubTab(1); return true; }
             if (Input.GetKeyDown(KeyCode.Alpha3)) { SelectHubTab(2); return true; }
             if (Input.GetKeyDown(KeyCode.Alpha4)) { SelectHubTab(3); return true; }
-            if (HubTabIndex == 3 && Input.GetKeyDown(KeyCode.F5)) { SelectTab(4); return true; }
+            if (HubTabIndex == 3 && Input.GetKeyDown(KeyCode.Alpha5)) { SelectTab(4); return true; }
 
             if (HubTabIndex == 3 && (Input.GetKeyDown(KeyCode.A) || Input.GetKeyDown(KeyCode.LeftArrow)))
             {
