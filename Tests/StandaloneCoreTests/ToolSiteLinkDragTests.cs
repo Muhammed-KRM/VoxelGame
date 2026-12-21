@@ -338,7 +338,8 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(remMortar, Is.EqualTo(1));
             Assert.That(registry.LastModifiedPileId, Is.EqualTo(mortarPileId));
 
-            // (d) Harc yetersizligi uyarisi: 6 tugla var, 1 harc kovasi (4 sarj) var -> ilk 4 GreenValid, son 2 YellowWarn
+            // (d) Faz R4.5 zorunlu harc kurali: Survival modda 8 tugla var fakat yalnizca 1 harc kovasi (4 sarj) varsa
+            //     ilk 4 yuva GreenValid, harcsiz kalan son 2 yuva ise DragSlotStatus.RedNoStock (RedInvalid) olarak engellenir!
             Assert.That(session.BeginHoldDrag(start, DragBuildToolMode.MasonryTrowel), Is.True);
             int mortarWarnSlots = session.UpdateHoldDrag(
                 new Vector3(expectedPitch * 6.0f, 0f, 0f),
@@ -347,8 +348,12 @@ namespace Stratocraft.StandaloneCoreTests
                 isCreativeMode: false);
             Assert.That(mortarWarnSlots, Is.EqualTo(6));
             Assert.That(session.GreenValidCount, Is.EqualTo(4));
-            Assert.That(session.YellowWarnCount, Is.EqualTo(2));
-            Assert.That(session.RedInvalidCount, Is.EqualTo(0));
+            Assert.That(session.YellowWarnCount, Is.EqualTo(0));
+            Assert.That(session.RedInvalidCount, Is.EqualTo(2));
+            Assert.That(session.LastBlockReason, Is.EqualTo(DragBlockReason.SecondaryStockExhausted));
+            ReadOnlySpan<DragGhostSlot> mortarCheckSlots = session.GhostSlots;
+            Assert.That(mortarCheckSlots[4].Status, Is.EqualTo(DragSlotStatus.RedNoStock));
+            Assert.That(mortarCheckSlots[5].Status, Is.EqualTo(DragSlotStatus.RedNoStock));
             session.Cancel();
         }
 
@@ -648,6 +653,155 @@ namespace Stratocraft.StandaloneCoreTests
             long dragAllocBytes = MeasureUpdateHoldDragAllocBytes(session);
             Assert.That(dragAllocBytes, Is.EqualTo(0L),
                 "ToolSiteLinkDragSession.UpdateHoldDrag must allocate 0 bytes in steady state.");
+        }
+
+        // =========================================================================
+        // 8) Faz R4.5: 2B Yatay + Dikey Sakullu Duvar Surukleme (Merdiven Basamaklanmasi Sifir) & Zorunlu Harc Kurali
+        // =========================================================================
+        [Test]
+        public void R4_5_2DMasonryWallDrag_HorizontalAndVerticalCourses_NoStairStep_RequiresMortar()
+        {
+            var session = new ToolSiteLinkDragSession();
+            Vector3 wallStart = new(2.0f, 10.0f, -3.5f);
+            float pitchX = CourseAssistPreviewSession.DefaultBrickLengthM + CourseAssistPreviewSession.DefaultMortarJointGapM;
+            float rowPitchY = CourseAssistPreviewSession.DefaultBrickHeightM;
+
+            // 5 yatay sutun x 4 dikey sira = 20 tuglalik 2B hedef nokta
+            Vector3 wallEnd2D = wallStart + new Vector3(pitchX * 5.0f, rowPitchY * 3.25f, 0f);
+
+            // (a) Survival modda SecondaryTroughId bagli degilken (secondaryTroughId = 0) tum yuvalar RedNoStock ve Commit engellenir
+            Assert.That(session.AttachSiteLink(
+                DragBuildToolMode.MasonryTrowel,
+                anchorWorldPos: wallStart,
+                primaryPileId: 101u,
+                secondaryTroughId: 0u), Is.True);
+
+            Assert.That(session.BeginHoldDrag(
+                wallStart,
+                DragBuildToolMode.MasonryTrowel,
+                fallbackDirectionWorld: Vector3.UnitX,
+                lockFallbackHorizontalAxis: true), Is.True);
+
+            int noLinkSlots = session.UpdateHoldDrag(
+                wallEnd2D,
+                primaryStockAvailable: 32,
+                secondaryStockAvailable: 8,
+                isCreativeMode: false);
+
+            Assert.That(noLinkSlots, Is.EqualTo(20));
+            Assert.That(session.CurrentDragCols, Is.EqualTo(5));
+            Assert.That(session.CurrentDragRows, Is.EqualTo(4));
+            Assert.That(session.LastBlockReason, Is.EqualTo(DragBlockReason.MissingSecondaryLink));
+            Assert.That(session.ValidCommittableCount, Is.EqualTo(0));
+            Assert.That(session.RedInvalidCount, Is.EqualTo(20));
+            Assert.That(session.CommitRelease(out int committedWithoutLink), Is.False);
+            Assert.That(committedWithoutLink, Is.EqualTo(0));
+
+            // (b) Creative modda eksik harc baglantisi ve 0 harc stogu bypass edilir (tum 2B izgara GreenValid)
+            Assert.That(session.BeginHoldDrag(
+                wallStart,
+                DragBuildToolMode.MasonryTrowel,
+                fallbackDirectionWorld: Vector3.UnitX,
+                lockFallbackHorizontalAxis: true), Is.True);
+            int creativeSlots = session.UpdateHoldDrag(
+                wallEnd2D,
+                primaryStockAvailable: 0,
+                secondaryStockAvailable: 0,
+                isCreativeMode: true);
+            Assert.That(creativeSlots, Is.EqualTo(20));
+            Assert.That(session.GreenValidCount, Is.EqualTo(20));
+            Assert.That(session.RedInvalidCount, Is.EqualTo(0));
+            Assert.That(session.CommitRelease(out int creativeCommitted), Is.True);
+            Assert.That(creativeCommitted, Is.EqualTo(20));
+
+            // (c) Survival modda Harc Teknesi bagli fakat harc stogu 0 ise tum yuvalar RedNoStock ve Commit engellenir
+            Assert.That(session.AttachSiteLink(
+                DragBuildToolMode.MasonryTrowel,
+                anchorWorldPos: wallStart,
+                primaryPileId: 101u,
+                secondaryTroughId: 202u), Is.True);
+
+            Assert.That(session.BeginHoldDrag(
+                wallStart,
+                DragBuildToolMode.MasonryTrowel,
+                fallbackDirectionWorld: Vector3.UnitX,
+                lockFallbackHorizontalAxis: true), Is.True);
+
+            int zeroMortarSlots = session.UpdateHoldDrag(
+                wallEnd2D,
+                primaryStockAvailable: 32,
+                secondaryStockAvailable: 0,
+                isCreativeMode: false);
+            Assert.That(zeroMortarSlots, Is.EqualTo(20));
+            Assert.That(session.LastBlockReason, Is.EqualTo(DragBlockReason.SecondaryStockExhausted));
+            Assert.That(session.ValidCommittableCount, Is.EqualTo(0));
+            Assert.That(session.RedInvalidCount, Is.EqualTo(20));
+            Assert.That(session.CommitRelease(out int committedZeroMortar), Is.False);
+            Assert.That(committedZeroMortar, Is.EqualTo(0));
+
+            // (d) Survival modda hem Tugla Paleti hem Harc Teknesi yeterli stokla bagliyken:
+            //     rows >= 3, cols >= 3, ayni dikey duvar duzlemi (Z sabit), running-bond X sasirtmasi ve SIFIR merdiven basamaklanmasi!
+            Assert.That(session.BeginHoldDrag(
+                wallStart,
+                DragBuildToolMode.MasonryTrowel,
+                fallbackDirectionWorld: Vector3.UnitX,
+                lockFallbackHorizontalAxis: true), Is.True);
+
+            _capturedLogs.Clear();
+            int valid2DSlots = session.UpdateHoldDrag(
+                wallEnd2D,
+                primaryStockAvailable: 32,
+                secondaryStockAvailable: 8, // 8 * 4 = 32 sarj >= 20 tugla
+                isCreativeMode: false);
+
+            Assert.That(valid2DSlots, Is.EqualTo(20));
+            Assert.That(session.CurrentDragRows, Is.GreaterThanOrEqualTo(3));
+            Assert.That(session.CurrentDragCols, Is.GreaterThanOrEqualTo(3));
+            Assert.That(session.GreenValidCount, Is.EqualTo(20));
+            Assert.That(session.RedInvalidCount, Is.EqualTo(0));
+
+            Assert.That(session.TryEmitDrag2DLogIfChanged(), Is.True);
+            Assert.That(session.TryEmitDrag2DLogIfChanged(), Is.False, "Unchanged 2D drag state must not spam logs.");
+            Assert.That(_capturedLogs.Count, Is.EqualTo(1));
+            Assert.That(_capturedLogs[0], Does.Contain("[R4-DRAG-2D]").And.Contain("rows=4").And.Contain("cols=5"));
+
+            int cols = session.CurrentDragCols;
+            int rows = session.CurrentDragRows;
+            ReadOnlySpan<DragGhostSlot> grid = session.GhostSlots;
+            Vector3 originSlotCenter = grid[0].Center;
+
+            for (int r = 0; r < rows; r++)
+            {
+                float expectedStaggerX = ((r & 1) != 0) ? (pitchX * 0.5f) : 0f;
+                float expectedY = originSlotCenter.Y + (r * rowPitchY);
+
+                for (int c = 0; c < cols; c++)
+                {
+                    int idx = r * cols + c;
+                    Vector3 center = grid[idx].Center;
+
+                    // Dik eksende (Z) sifir sapma: tamami tek sakullu dikey duvar duzleminde!
+                    Assert.That(center.Z, Is.EqualTo(wallStart.Z).Within(1e-4f),
+                        $"Slot (r={r}, c={c}) drifted out of vertical wall plane.");
+
+                    // Her sira kendi yuksekliginde duz yatay, ust sira merdiven gibi ileri kacmaz (r=2,c=0 ile r=0,c=0 ayni X'tedir!)
+                    float expectedX = originSlotCenter.X + (c * pitchX) + expectedStaggerX;
+                    Assert.That(center.X, Is.EqualTo(expectedX).Within(1e-4f),
+                        $"Slot (r={r}, c={c}) violated plumb running-bond X coordinate (stair-stepping detected).");
+                    Assert.That(center.Y, Is.EqualTo(expectedY).Within(1e-4f),
+                        $"Slot (r={r}, c={c}) Y height mismatch.");
+                    Assert.That(grid[idx].Status, Is.EqualTo(DragSlotStatus.GreenValid));
+                }
+            }
+
+            // Acik merdiven basamaklanmasi karsi-kaniti: 2. sira (r=2) 0. sutun tam olarak 0. sira (r=0) 0. sutunun ustundedir!
+            Assert.That(grid[2 * cols + 0].Center.X, Is.EqualTo(grid[0].Center.X).Within(1e-4f));
+            Assert.That(grid[3 * cols + 0].Center.X, Is.EqualTo(grid[1 * cols + 0].Center.X).Within(1e-4f));
+
+            Assert.That(session.CommitRelease(out int committed2D), Is.True);
+            Assert.That(committed2D, Is.EqualTo(20));
+            Assert.That(session.LastCommittedPrimaryCost, Is.EqualTo(20));
+            Assert.That(session.LastCommittedSecondaryCost, Is.EqualTo(5)); // 20 / 4 = 5 harc birimi
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

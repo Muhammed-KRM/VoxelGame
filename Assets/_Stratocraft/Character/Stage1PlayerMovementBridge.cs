@@ -1296,6 +1296,131 @@ namespace Stratocraft.Character
         private EncumbranceBand _lastLoggedWeightBand;
         private float _lastLoggedWeightKg;
         private bool _lastLoggedWeightCreative;
+
+        // R5.5: Agir is metabolizma carpani (1.8x-3.0x), <20% susuzluk stamina cezasi, ocak/mangal isisi ve [R5-THERMAL] gecis logu (0-GC)
+        public const string LogTagThermal = "[R5-THERMAL]";
+        public float ActiveHeavyLaborMultiplier { get; private set; } = 1.0f;
+        public float ActiveThermalWarmthBonusCelsius { get; private set; }
+        public float ActiveDehydrationStaminaRegenMultiplier { get; private set; } = 1.0f;
+        private float _heavyLaborPulseMultiplier = 1.0f;
+        private float _heavyLaborPulseRemainingSec;
+        private int _lastLoggedThermalStateCode = int.MinValue;
+
+        /// <summary>
+        /// Kurek kazisi, beton tokmaklama, agir el arabasi/kargo itme gibi gecici agir is eforunu kaydeder (1.0x..3.0x).
+        /// </summary>
+        public void RegisterHeavyWorkExertion(float laborMultiplier, float durationSeconds = 2.0f)
+        {
+            float clamped = ThermalAndBiologySystem.ClampHeavyLaborMultiplier(laborMultiplier);
+            if (clamped > _heavyLaborPulseMultiplier)
+            {
+                _heavyLaborPulseMultiplier = clamped;
+            }
+            if (durationSeconds > _heavyLaborPulseRemainingSec)
+            {
+                _heavyLaborPulseRemainingSec = durationSeconds;
+            }
+        }
+
+        /// <summary>
+        /// Yuklenme bandi, agir el arabasi ve aktif kazi/tokmaklama darbesinden birlesik metabolizma carpanini hesaplar (Creative -> 1.0x).
+        /// </summary>
+        public float ComputeCurrentHeavyLaborMultiplier(
+            bool isCreativeMode,
+            bool isPushingLoadedWheelbarrow = false,
+            float wheelbarrowMassKg = 0f)
+        {
+            if (isCreativeMode) return 1.0f;
+
+            float mult = CurrentEncumbranceSnapshot.Band switch
+            {
+                EncumbranceBand.FreeUnder25 => 1.0f,
+                EncumbranceBand.Slow25To45 => MathF.Max(CurrentEncumbranceSnapshot.MetabolismMultiplier, 1.35f),
+                EncumbranceBand.Heavy45To60 => MathF.Max(CurrentEncumbranceSnapshot.MetabolismMultiplier, 1.85f),
+                _ => MathF.Max(CurrentEncumbranceSnapshot.MetabolismMultiplier, 2.50f)
+            };
+
+            if (isPushingLoadedWheelbarrow && wheelbarrowMassKg > 20.0f)
+            {
+                float cartMult = 1.80f + Mathf.Clamp01((wheelbarrowMassKg - 20.0f) / 100.0f) * 1.0f;
+                if (cartMult > mult) mult = cartMult;
+            }
+
+            if (_heavyLaborPulseRemainingSec > 0f && _heavyLaborPulseMultiplier > mult)
+            {
+                mult = _heavyLaborPulseMultiplier;
+            }
+
+            return ThermalAndBiologySystem.ClampHeavyLaborMultiplier(mult);
+        }
+
+        /// <summary>
+        /// Faz R5.5: Agir is kalori/su carpani (1.8x-3.0x), &lt;20% susuzluk stamina yenilenme cezasi ve aktif
+        /// ocak/mangal termal bonusunu isler; [R5-THERMAL] logunu yalnizca esik gecislerinde yazar (0 B/kare GC).
+        /// </summary>
+        public void StepHeavyLaborMetabolismAndThermalTelemetry(
+            float dt,
+            bool isCreativeMode,
+            bool isSprintingOrCombat,
+            bool isPushingLoadedWheelbarrow,
+            float wheelbarrowMassKg,
+            float hearthAndBrazierWarmthBonusC,
+            bool applyFullSurvivalMetabolismStep)
+        {
+            if (dt > 0f && _heavyLaborPulseRemainingSec > 0f)
+            {
+                _heavyLaborPulseRemainingSec = Mathf.Max(0f, _heavyLaborPulseRemainingSec - dt);
+                if (_heavyLaborPulseRemainingSec <= 0.0001f)
+                {
+                    _heavyLaborPulseMultiplier = 1.0f;
+                }
+            }
+
+            float laborMult = ComputeCurrentHeavyLaborMultiplier(
+                isCreativeMode, isPushingLoadedWheelbarrow, wheelbarrowMassKg);
+            ActiveHeavyLaborMultiplier = laborMult;
+            ActiveThermalWarmthBonusCelsius = float.IsFinite(hearthAndBrazierWarmthBonusC)
+                ? Mathf.Max(0f, hearthAndBrazierWarmthBonusC)
+                : 0f;
+            ActiveDehydrationStaminaRegenMultiplier = isCreativeMode
+                ? 1.0f
+                : ThermalAndBiologySystem.EvaluateDehydrationStaminaRegenMultiplier(_vitals.ThirstHydration);
+
+            if (applyFullSurvivalMetabolismStep)
+            {
+                ThermalAndBiologySystem.StepSurvivalMetabolismAndBleedOut(
+                    ref _vitals, dt, isCreativeMode, isSprintingOrCombat, laborMult);
+            }
+            else if (!isCreativeMode && dt > 0f && laborMult > 1.001f)
+            {
+                // StepBiologyWithThermalGear baz 1.0x aclik/susuzluk tuketimini zaten dusmustur;
+                // yalnizca agir is farkini (laborMult - 1.0x) ekleyerek toplamda tam 1.8x-3.0x tuketim uygula.
+                float extraMult = (laborMult - 1.0f) * (isSprintingOrCombat ? 1.25f : 1.0f);
+                _vitals.HungerKcal = MathF.Max(0.0f, _vitals.HungerKcal - 1.15f * extraMult * dt);
+                _vitals.ThirstHydration = MathF.Max(0.0f, _vitals.ThirstHydration - 0.072f * extraMult * dt);
+                ActiveDehydrationStaminaRegenMultiplier =
+                    ThermalAndBiologySystem.EvaluateDehydrationStaminaRegenMultiplier(_vitals.ThirstHydration);
+            }
+
+            int laborTier = ThermalAndBiologySystem.ClassifyHeavyLaborTier(laborMult);
+            bool dehydrated = !isCreativeMode && _vitals.ThirstHydration < ThermalAndBiologySystem.DehydrationStaminaThresholdHydration;
+            bool warmed = ActiveThermalWarmthBonusCelsius >= 1.5f;
+            bool hypothermic = !isCreativeMode && _vitals.CoreBodyTempCelsius < ThermalAndBiologySystem.HypothermiaThresholdCelsius;
+            int stateCode = (dehydrated ? 1 : 0) |
+                            (laborTier << 1) |
+                            (warmed ? 8 : 0) |
+                            (hypothermic ? 16 : 0) |
+                            (isCreativeMode ? 32 : 0);
+
+            if (stateCode != _lastLoggedThermalStateCode)
+            {
+                _lastLoggedThermalStateCode = stateCode;
+                RevisionDiagnosticLogger.LogEvent(
+                    LogTagThermal,
+                    nameof(StepHeavyLaborMetabolismAndThermalTelemetry),
+                    $"laborTier={laborTier} laborMult={laborMult:F2} dehydrated={dehydrated} stamRegenMult={ActiveDehydrationStaminaRegenMultiplier:F2} warmthBonusC={ActiveThermalWarmthBonusCelsius:F1} coreC={_vitals.CoreBodyTempCelsius:F1} creative={isCreativeMode}");
+            }
+        }
         /// <summary>Tekil yapisal fizik otoritesi (Stage1RigidTimberBridge) ve ic mekan/kapi kontrolcusu referanslari.</summary>
         public Stage1RigidTimberBridge? BoundRigidTimberBridge { get; set; }
         public Stage1TimberInteriorController? BoundInteriorController { get; set; }
@@ -1578,16 +1703,31 @@ namespace Stratocraft.Character
             float staminaBeforeMove = _vitals.Stamina;
             _controllerSystem.StepMovement(ref _movementState, ref _vitals, reqStance, (wishDir.x, wishDir.z), headroomBlocks, deltaTime, isCreativeMode);
             float staminaDrainMult = Stage1GameSettings.StaminaDrainMultiplier;
-            if (staminaDrainMult <= 0.01f)
+            if (staminaDrainMult <= 0.01f || isCreativeMode)
             {
                 _vitals.Stamina = _vitals.MaxStamina;
                 _movementState.IsExhaustedStaminaLock = 0;
             }
-            else if (_vitals.Stamina < staminaBeforeMove && Mathf.Abs(staminaDrainMult - 1.0f) > 0.01f)
+            else if (_vitals.Stamina < staminaBeforeMove)
             {
-                float lost = staminaBeforeMove - _vitals.Stamina;
-                _vitals.Stamina = Mathf.Clamp(staminaBeforeMove - lost * staminaDrainMult, 0f, _vitals.MaxStamina);
-                if (_vitals.Stamina > 0.05f && staminaBeforeMove > 0.05f) _movementState.IsExhaustedStaminaLock = 0;
+                float combinedDrainMult = staminaDrainMult * enc.StaminaDrainMultiplier;
+                if (Mathf.Abs(combinedDrainMult - 1.0f) > 0.01f)
+                {
+                    float lost = staminaBeforeMove - _vitals.Stamina;
+                    _vitals.Stamina = Mathf.Clamp(staminaBeforeMove - lost * combinedDrainMult, 0f, _vitals.MaxStamina);
+                    if (_vitals.Stamina > 0.05f && staminaBeforeMove > 0.05f) _movementState.IsExhaustedStaminaLock = 0;
+                }
+            }
+            else if (_vitals.Stamina > staminaBeforeMove)
+            {
+                float dehydRegenMult = ThermalAndBiologySystem.EvaluateDehydrationStaminaRegenMultiplier(_vitals.ThirstHydration);
+                ActiveDehydrationStaminaRegenMultiplier = dehydRegenMult;
+                float combinedRegenMult = dehydRegenMult * enc.StaminaRegenMultiplier;
+                if (Mathf.Abs(combinedRegenMult - 1.0f) > 0.01f)
+                {
+                    float gained = _vitals.Stamina - staminaBeforeMove;
+                    _vitals.Stamina = Mathf.Clamp(staminaBeforeMove + gained * combinedRegenMult, 0f, _vitals.MaxStamina);
+                }
             }
             if (!prevSliding && _movementState.Stance == CharacterStance.Sliding)
                 statusFeedback = "Kayma (Slide) Basladi (-15 EP -> 3.58m)";

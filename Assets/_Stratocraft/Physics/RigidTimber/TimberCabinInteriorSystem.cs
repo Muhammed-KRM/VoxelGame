@@ -2,7 +2,11 @@
 using System;
 using System.Runtime.CompilerServices;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Logging;
 using Stratocraft.Core.Modding;
+#if UNITY_5_3_OR_NEWER
+using UnityEngine;
+#endif
 
 namespace Stratocraft.Physics.RigidTimber
 {
@@ -108,8 +112,76 @@ namespace Stratocraft.Physics.RigidTimber
         public byte ExtinguishedByChoke; // 1 = bu adimda bogulma sonucu sondu
     }
 
+    /// <summary>
+    /// Faz R5.2-R5.5: Bicki Sehpasi toplu kesim urun turleri (Kalas / Kalip Tahtasi / Ahsap Kazik-Kama).
+    /// </summary>
+    public enum SawhorseBatchCutKind : byte
+    {
+        Planks = 0,
+        FormworkBoards = 1,
+        WoodenStakes = 2
+    }
+
+    /// <summary>
+    /// Faz R5.2-R5.5: Bicki Sehpasi toplu kesim sonucu (0-GC deger tipi).
+    /// </summary>
+    public readonly struct SawhorseBatchCutResult
+    {
+        public readonly SawhorseBatchCutKind CutKind;
+        public readonly PlankMillingTier Tier;
+        public readonly int LogsConsumed;
+        public readonly int PrimaryOutputCount;
+        public readonly int OffcutFirewoodCount;
+        public readonly int SawdustFiberCount;
+        public readonly int TotalStrikesRequired;
+        public readonly bool Succeeded;
+
+        public SawhorseBatchCutResult(
+            SawhorseBatchCutKind cutKind,
+            PlankMillingTier tier,
+            int logsConsumed,
+            int primaryOutputCount,
+            int offcutFirewoodCount,
+            int sawdustFiberCount,
+            int totalStrikesRequired,
+            bool succeeded)
+        {
+            CutKind = cutKind;
+            Tier = tier;
+            LogsConsumed = logsConsumed;
+            PrimaryOutputCount = primaryOutputCount;
+            OffcutFirewoodCount = offcutFirewoodCount;
+            SawdustFiberCount = sawdustFiberCount;
+            TotalStrikesRequired = totalStrikesRequired;
+            Succeeded = succeeded;
+        }
+    }
+
+    /// <summary>
+    /// Faz R5.2-R5.5: Dunyadaki aktif ocak / somine termal kaynak kaydi (0-GC sabit dizide tutulur).
+    /// </summary>
+    public struct ActiveHearthRecord
+    {
+        public uint HearthId;
+        public System.Numerics.Vector3 Position;
+        public float WarmthRadiusM;
+        public float PeakWarmthBonusC;
+        public float SealFactor01;
+        public bool IsLit;
+        public bool IsActive;
+    }
+
     public static class TimberCabinInteriorSystem
     {
+        public const string LogTagStation = "[R5-STATION]";
+        public const int MaxRegisteredHearths = 32;
+        public const float DefaultHearthWarmthRadiusM = 8.5f;
+        public const float DefaultHearthPeakWarmthBonusC = 22.0f;
+
+        private static readonly ActiveHearthRecord[] s_Hearths = new ActiveHearthRecord[MaxRegisteredHearths];
+
+        public static int ActiveHearthCount { get; private set; }
+        public static ReadOnlySpan<ActiveHearthRecord> ActiveHearthsSpan => s_Hearths;
         public static readonly TimberInteriorRecipe[] SawhorseRecipes =
         {
             new(TimberInteriorCraftKind.WoodPlanks4,          "Kalas Biç/Yar (İlkel:2 | Testere:4 | Hızar:6)", oakLogs: 1, planks: 0, sticks: 0, fiber: 0, strikes: 2, fasteners: 0, requiresHammerOrAxe: true,  canonicalProductPath: "wood_plank",                          canonicalRecipePath: "recipe_wood_plank_from_oak_log"),
@@ -166,6 +238,279 @@ namespace Stratocraft.Physics.RigidTimber
             ModContentId rid = SawhorseRecipes[idx].RecipeContentId;
             return (registry ?? ModRegistry.Shared).TryGetRecipeByContentId(rid, out recipe);
         }
+
+        /// <summary>
+        /// Faz R5.2-R5.5: SawhorseRecipes uzerinden toplu kalas, kalip tahtasi veya ahsap kazik/kama kesimini hesaplar.
+        /// Basarili oldugunda yalnizca tek [R5-STATION] olay logu yazar (kararli durumda 0 B GC).
+        /// </summary>
+        public static bool TryExecuteSawhorseBatchCut(
+            SawhorseBatchCutKind cutKind,
+            PlankMillingTier millingTier,
+            int requestedLogCount,
+            int availableLogCount,
+            float windmillOmegaRadSec,
+            bool isCreativeMode,
+            out SawhorseBatchCutResult result,
+            ModRegistry? registry = null)
+        {
+            if (requestedLogCount <= 0)
+            {
+                result = default;
+                return false;
+            }
+
+            if (millingTier == PlankMillingTier.WindmillMechanicalSawmill &&
+                !isCreativeMode &&
+                (!float.IsFinite(windmillOmegaRadSec) || windmillOmegaRadSec < TimberPlankAndCabinSystems.MinWindmillSawmillOmegaRadSec))
+            {
+                result = default;
+                return false;
+            }
+
+            int clampedReq = Math.Clamp(requestedLogCount, 1, 32);
+            int logsToProcess = isCreativeMode
+                ? clampedReq
+                : Math.Min(clampedReq, Math.Max(0, availableLogCount));
+            if (logsToProcess <= 0)
+            {
+                result = default;
+                return false;
+            }
+
+            float effectiveOmega = isCreativeMode
+                ? MathF.Max(windmillOmegaRadSec, TimberPlankAndCabinSystems.MinWindmillSawmillOmegaRadSec + 0.5f)
+                : windmillOmegaRadSec;
+
+            TimberPlankAndCabinSystems.EvaluatePlankMillingStep(
+                millingTier,
+                currentStep: 1,
+                effectiveOmega,
+                out _,
+                out int perLogPlanks,
+                out int perLogOffcut,
+                out int perLogSawdust,
+                out bool completed,
+                registry);
+
+            if (!completed || perLogPlanks <= 0)
+            {
+                result = default;
+                return false;
+            }
+
+            int perLogPrimary = cutKind switch
+            {
+                SawhorseBatchCutKind.Planks => perLogPlanks,
+                SawhorseBatchCutKind.FormworkBoards => millingTier switch
+                {
+                    PlankMillingTier.WindmillMechanicalSawmill => 4,
+                    PlankMillingTier.FrameHandSaw => 2,
+                    _ => 1
+                },
+                SawhorseBatchCutKind.WoodenStakes => perLogPlanks * 2,
+                _ => perLogPlanks
+            };
+
+            int baseStrikes = SawhorseRecipes.Length > 0
+                ? Math.Max(1, SawhorseRecipes[(int)TimberInteriorCraftKind.WoodPlanks4].RequiredAxeStrikes)
+                : 2;
+            int totalStrikes = millingTier == PlankMillingTier.WindmillMechanicalSawmill
+                ? logsToProcess
+                : logsToProcess * baseStrikes;
+
+            int totalPrimary = logsToProcess * perLogPrimary;
+            int totalOffcut = logsToProcess * perLogOffcut;
+            int totalSawdust = logsToProcess * perLogSawdust;
+
+            result = new SawhorseBatchCutResult(
+                cutKind,
+                millingTier,
+                isCreativeMode ? 0 : logsToProcess,
+                totalPrimary,
+                totalOffcut,
+                totalSawdust,
+                totalStrikes,
+                succeeded: true);
+
+            RevisionDiagnosticLogger.LogEvent(
+                LogTagStation,
+                nameof(TryExecuteSawhorseBatchCut),
+                $"SawhorseBatch kind={cutKind} tier={millingTier} logs={logsToProcess} out={totalPrimary} offcut={totalOffcut} sawdust={totalSawdust}");
+            return true;
+        }
+
+        // ---------------------------------------------------------------- Faz R5.2-R5.5: Aktif Somine/Ocak Termal Kayit & Sorgu (0-GC)
+
+        public static void ClearRegisteredHearths()
+        {
+            Array.Clear(s_Hearths, 0, s_Hearths.Length);
+            ActiveHearthCount = 0;
+        }
+
+        public static bool RegisterOrUpdateHearth(
+            uint hearthId,
+            System.Numerics.Vector3 position,
+            bool isLit,
+            float warmthRadiusM = DefaultHearthWarmthRadiusM,
+            float peakWarmthBonusC = DefaultHearthPeakWarmthBonusC,
+            float sealFactor01 = 1.0f)
+        {
+            if (hearthId == 0u) return false;
+
+            float safeRadius = float.IsFinite(warmthRadiusM) ? Math.Clamp(warmthRadiusM, 1.0f, 16.0f) : DefaultHearthWarmthRadiusM;
+            float safePeak = float.IsFinite(peakWarmthBonusC) ? Math.Clamp(peakWarmthBonusC, 0.0f, 40.0f) : DefaultHearthPeakWarmthBonusC;
+            float safeSeal = float.IsFinite(sealFactor01) ? Math.Clamp(sealFactor01, 0.0f, 1.0f) : 1.0f;
+
+            int freeIdx = -1;
+            for (int i = 0; i < s_Hearths.Length; i++)
+            {
+                if (s_Hearths[i].IsActive)
+                {
+                    if (s_Hearths[i].HearthId == hearthId)
+                    {
+                        bool litChanged = s_Hearths[i].IsLit != isLit;
+                        s_Hearths[i].Position = position;
+                        s_Hearths[i].WarmthRadiusM = safeRadius;
+                        s_Hearths[i].PeakWarmthBonusC = safePeak;
+                        s_Hearths[i].SealFactor01 = safeSeal;
+                        s_Hearths[i].IsLit = isLit;
+                        if (litChanged)
+                        {
+                            RevisionDiagnosticLogger.LogEvent(
+                                LogTagStation,
+                                nameof(RegisterOrUpdateHearth),
+                                $"HearthState id={hearthId} lit={isLit} peakC={safePeak:F1} radiusM={safeRadius:F1}");
+                        }
+                        return true;
+                    }
+                }
+                else if (freeIdx < 0)
+                {
+                    freeIdx = i;
+                }
+            }
+
+            if (freeIdx < 0) return false;
+
+            s_Hearths[freeIdx] = new ActiveHearthRecord
+            {
+                HearthId = hearthId,
+                Position = position,
+                WarmthRadiusM = safeRadius,
+                PeakWarmthBonusC = safePeak,
+                SealFactor01 = safeSeal,
+                IsLit = isLit,
+                IsActive = true
+            };
+            ActiveHearthCount++;
+            RevisionDiagnosticLogger.LogEvent(
+                LogTagStation,
+                nameof(RegisterOrUpdateHearth),
+                $"HearthRegistered id={hearthId} lit={isLit} peakC={safePeak:F1} radiusM={safeRadius:F1} active={ActiveHearthCount}");
+            return true;
+        }
+
+        public static bool UnregisterHearth(uint hearthId)
+        {
+            if (hearthId == 0u) return false;
+            for (int i = 0; i < s_Hearths.Length; i++)
+            {
+                if (!s_Hearths[i].IsActive || s_Hearths[i].HearthId != hearthId) continue;
+                s_Hearths[i] = default;
+                if (ActiveHearthCount > 0) ActiveHearthCount--;
+                RevisionDiagnosticLogger.LogEvent(
+                    LogTagStation,
+                    nameof(UnregisterHearth),
+                    $"HearthUnregistered id={hearthId} active={ActiveHearthCount}");
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Verilen dunya konumundaki en sicak aktif/yanan somine/ocak isitma katkisi (+C) sorgusu (0 B GC).
+        /// </summary>
+        public static bool TryGetWarmestHearthInfluence(
+            System.Numerics.Vector3 pos,
+            out float warmthBonusC)
+        {
+            return TryGetWarmestHearthInfluence(pos, out warmthBonusC, out _);
+        }
+
+        public static bool TryGetWarmestHearthInfluence(
+            System.Numerics.Vector3 pos,
+            out float warmthBonusC,
+            out System.Numerics.Vector3 hearthWorldPos)
+        {
+            warmthBonusC = 0f;
+            hearthWorldPos = default;
+            if (ActiveHearthCount <= 0) return false;
+
+            float bestBonus = 0f;
+            System.Numerics.Vector3 bestPos = default;
+            for (int i = 0; i < s_Hearths.Length; i++)
+            {
+                ref readonly ActiveHearthRecord h = ref s_Hearths[i];
+                if (!h.IsActive || !h.IsLit || h.WarmthRadiusM <= 0.01f || h.PeakWarmthBonusC <= 0f) continue;
+
+                float dSq = System.Numerics.Vector3.DistanceSquared(pos, h.Position);
+                float rSq = h.WarmthRadiusM * h.WarmthRadiusM;
+                if (dSq > rSq) continue;
+
+                float dist = MathF.Sqrt(dSq);
+                float falloff = 1.0f - (dist / h.WarmthRadiusM);
+                float curve = falloff * (0.65f + 0.35f * falloff);
+                float sealMult = 0.45f + 0.55f * Math.Clamp(h.SealFactor01, 0.0f, 1.0f);
+                float bonus = h.PeakWarmthBonusC * curve * sealMult;
+                if (bonus > bestBonus)
+                {
+                    bestBonus = bonus;
+                    bestPos = h.Position;
+                }
+            }
+
+            if (bestBonus <= 0f) return false;
+            warmthBonusC = bestBonus;
+            hearthWorldPos = bestPos;
+            return true;
+        }
+
+#if UNITY_5_3_OR_NEWER
+        public static bool RegisterOrUpdateHearth(
+            uint hearthId,
+            Vector3 position,
+            bool isLit,
+            float warmthRadiusM = DefaultHearthWarmthRadiusM,
+            float peakWarmthBonusC = DefaultHearthPeakWarmthBonusC,
+            float sealFactor01 = 1.0f) =>
+            RegisterOrUpdateHearth(
+                hearthId,
+                new System.Numerics.Vector3(position.x, position.y, position.z),
+                isLit,
+                warmthRadiusM,
+                peakWarmthBonusC,
+                sealFactor01);
+
+        public static bool TryGetWarmestHearthInfluence(Vector3 pos, out float warmthBonusC) =>
+            TryGetWarmestHearthInfluence(new System.Numerics.Vector3(pos.x, pos.y, pos.z), out warmthBonusC, out _);
+
+        public static bool TryGetWarmestHearthInfluence(
+            Vector3 pos,
+            out float warmthBonusC,
+            out Vector3 hearthWorldPos)
+        {
+            if (TryGetWarmestHearthInfluence(
+                    new System.Numerics.Vector3(pos.x, pos.y, pos.z),
+                    out warmthBonusC,
+                    out System.Numerics.Vector3 sysPos))
+            {
+                hearthWorldPos = new Vector3(sysPos.X, sysPos.Y, sysPos.Z);
+                return true;
+            }
+            hearthWorldPos = Vector3.zero;
+            return false;
+        }
+#endif
 
         /// <summary>
         /// DOK1 AK-05 & DOK5 Bolum 3.4:

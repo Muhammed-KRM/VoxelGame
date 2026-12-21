@@ -99,8 +99,15 @@ namespace Stratocraft.Character
         private readonly GUIContent _fpsHudStatusContent = new();
         private readonly GUIContent _fpsHudDiagContent = new();
         private readonly GUIContent _fpsHudCountsContent = new();
+        private readonly GUIContent _fpsHudBomContent = new();
         private static readonly GUIContent _fpsHudLegendContent = new("Altın: Kaz/Alet | Zümrüt: Hazır | [N] Plan");
         private static readonly GUIContent _fpsHudClearContent = new("Planı Temizle");
+
+        // R5.3: Olay-tabanli 12m Santiye BOM tamponu & 0-GC onbellekli Turkce HUD satiri
+        public SiteBomTrackerBuffer SiteBomTracker { get; } = new();
+        private bool _fpsHudHasBomLine;
+        private bool _fpsHudBomLowStock;
+        private float _nextBomScanTime;
         private int _cachedShovelHintMode = -1;
         private int _cachedShovelHintDistTenths = -1;
         private string _cachedShovelHintText = string.Empty;
@@ -510,6 +517,11 @@ namespace Stratocraft.Character
             _pendingAutoWindows.Clear();
             _activeStoryIndex = 0;
             _lastSyncedRealPieceCount = -1;
+            _fpsHudCachedNodeCount = -1;
+            SiteBomTracker.Clear();
+            _fpsHudHasBomLine = false;
+            _fpsHudBomLowStock = false;
+            _fpsHudBomContent.text = string.Empty;
             ClearRegisteredPlannerArchLadders();
             ResetParametricArchitectState();
             _hologramDirty = true;
@@ -647,6 +659,13 @@ namespace Stratocraft.Character
                 _nextSyncTime = Time.unscaledTime + 0.35f;
                 _lastSyncedRealPieceCount = rigidTimberBridge.ActivePieceCount;
                 SyncBuiltNodesFromWorld(rigidTimberBridge, interiorCtrl, miningCtrl);
+            }
+
+            // R5.3: Aktif plan icin 12m yaricapli Santiye BOM taramasi (0.5s aralikli, degisiklik yoksa 0 B GC)
+            if (_nodes.Count > 0 && Time.unscaledTime >= _nextBomScanTime)
+            {
+                _nextBomScanTime = Time.unscaledTime + 0.50f;
+                RefreshSiteBomNow(playerTr.position);
             }
 
             if (menuOpen || miningCtrl.IsCrystalActive)
@@ -2997,13 +3016,20 @@ namespace Stratocraft.Character
             {
                 return;
             }
+            if (DependencyDag.NodeCount > 0 &&
+                DependencyDag.ReadyDigCount == 0 &&
+                DependencyDag.ReadyBuildCount == 0 &&
+                DependencyDag.LockedCount == 0)
+            {
+                return;
+            }
 
             Vector2 guiMouse = Event.current != null
                 ? Event.current.mousePosition
                 : new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
 
-            float w = 480f;
-            float h = 108f;
+            float w = _fpsHudHasBomLine ? 560f : 480f;
+            float h = _fpsHudHasBomLine ? 156f : 108f;
             float x = Screen.width - w - 16f;
             float y = 156f;
             Rect boxRect = new Rect(x, y, w, h);
@@ -3089,11 +3115,212 @@ namespace Stratocraft.Character
             GUI.Label(new Rect(x + 10f, y + 30f, w - 20f, 22f), _fpsHudDiagContent);
             GUI.Label(new Rect(x + 10f, y + 54f, w - 20f, 22f), _fpsHudCountsContent);
             GUI.Label(new Rect(x + 10f, y + 76f, w - 135f, 22f), _fpsHudLegendContent);
+            if (_fpsHudHasBomLine)
+            {
+                Color prevColor = GUI.color;
+                if (_fpsHudBomLowStock)
+                {
+                    GUI.color = new Color(1.0f, 0.72f, 0.32f, 1.0f);
+                }
+                GUI.Label(new Rect(x + 10f, y + 100f, w - 20f, 46f), _fpsHudBomContent);
+                GUI.color = prevColor;
+            }
             if (StratocraftDualInput.DualGuiButton(new Rect(x + w - 122f, y + 74f, 112f, 22f), _fpsHudClearContent))
             {
                 ConsumedClickThisFrame = true;
                 ClearAllNodes(keepUndoHistory: false);
             }
+        }
+
+        /// <summary>
+        /// Faz R5.3: Aktif planin henuz insa edilmemis parcalarini ve 12 m yaricaptaki santiye malzeme
+        /// yiginlarini <see cref="SiteBomTracker"/> icine besler; degisiklik yoksa 0 B GC yapar.
+        /// </summary>
+        public bool RefreshSiteBomNow(Vector3 fallbackOrigin)
+        {
+            if (_nodes.Count == 0)
+            {
+                if (SiteBomTracker.HasActivePlan)
+                {
+                    SiteBomTracker.Clear();
+                }
+                _fpsHudHasBomLine = false;
+                _fpsHudBomLowStock = false;
+                _fpsHudBomContent.text = string.Empty;
+                return false;
+            }
+
+            SiteBomCounts required = ComputeRemainingRequiredBomCounts();
+            Vector3 bomOrigin = ResolvePlanBomCenter(fallbackOrigin);
+
+            bool changed;
+            if (SiteRigControllerRef != null)
+            {
+                bool reqChanged = SiteBomTracker.SetRequired(in required);
+                bool stockChanged = SiteRigControllerRef.RefreshSiteBomFromNearbyPiles(
+                    bomOrigin,
+                    SiteBomTrackerBuffer.MaxBomRadiusM,
+                    SiteBomTracker,
+                    includeScaffoldMiniPallets: true);
+                changed = reqChanged || stockChanged;
+            }
+            else
+            {
+                SiteBomCounts emptyAvail = default;
+                changed = SiteBomTracker.RecomputeBom(in required, in emptyAvail);
+            }
+            if (changed || !_fpsHudHasBomLine)
+            {
+                string compact = SiteBomTracker.BuildCompactBomHudLine();
+                _fpsHudBomLowStock = SiteBomTracker.LowStockMask != 0u;
+                if (string.IsNullOrEmpty(compact))
+                {
+                    _fpsHudHasBomLine = false;
+                    _fpsHudBomContent.text = string.Empty;
+                }
+                else
+                {
+                    _fpsHudHasBomLine = true;
+                    if (_fpsHudBomLowStock)
+                    {
+                        _fpsHudSb.Clear();
+                        _fpsHudSb.Append("⚠ DÜŞÜK STOK (< %20) | ").Append(compact);
+                        _fpsHudBomContent.text = _fpsHudSb.ToString();
+                    }
+                    else
+                    {
+                        _fpsHudBomContent.text = compact;
+                    }
+                }
+            }
+            return changed;
+        }
+
+        private Vector3 ResolvePlanBomCenter(Vector3 fallbackOrigin)
+        {
+            if (_nodes.Count == 0) return fallbackOrigin;
+            float sx = 0f, sy = 0f, sz = 0f;
+            int cnt = _nodes.Count;
+            for (int i = 0; i < cnt; i++)
+            {
+                SysVec3 p = _nodes[i].Spec.Position;
+                sx += p.X;
+                sy += p.Y;
+                sz += p.Z;
+            }
+            float inv = 1.0f / cnt;
+            return new Vector3(sx * inv, sy * inv, sz * inv);
+        }
+
+        private SiteBomCounts ComputeRemainingRequiredBomCounts()
+        {
+            SiteBomCounts req = default;
+            BuildingSchoolPlanKind school = ModularPlanGraph.School;
+            bool isSteel = ModularPlanGraph.IsSteelFrameVariant;
+            bool hasDag = DependencyDag.NodeCount > 0;
+
+            for (int i = 0; i < _nodes.Count; i++)
+            {
+                PlacedBlueprintNode nd = _nodes[i];
+                if (nd.Spec.IsBuilt) continue;
+
+                if (hasDag)
+                {
+                    switch (nd.ElementKind)
+                    {
+                        case PlanElementKind.Post:
+                            if (school == BuildingSchoolPlanKind.ReinforcedConcrete && isSteel)
+                            {
+                                req.SteelHColumns++;
+                            }
+                            else if (school == BuildingSchoolPlanKind.ReinforcedConcrete)
+                            {
+                                req.ConcreteBuckets += 2;
+                                req.Formwork += 2;
+                                req.Rebar++;
+                            }
+                            else if (school == BuildingSchoolPlanKind.StoneMasonry)
+                            {
+                                req.Ashlar += 4;
+                                req.MortarBuckets++;
+                            }
+                            else
+                            {
+                                req.Logs++;
+                            }
+                            break;
+                        case PlanElementKind.WallLog:
+                            if (school == BuildingSchoolPlanKind.StoneMasonry)
+                            {
+                                req.Bricks += 6;
+                                req.MortarBuckets++;
+                            }
+                            else
+                            {
+                                req.Logs++;
+                            }
+                            break;
+                        case PlanElementKind.FloorBeam:
+                        case PlanElementKind.RidgeOrTieBeam:
+                            req.Logs++;
+                            break;
+                        case PlanElementKind.FloorPlank:
+                        case PlanElementKind.Rafter:
+                        case PlanElementKind.RoofSheathing:
+                        case PlanElementKind.VerticalLadderHatch:
+                            req.Planks++;
+                            break;
+                        case PlanElementKind.MasonryWallBlock:
+                            req.Bricks += 6;
+                            req.MortarBuckets++;
+                            break;
+                        case PlanElementKind.MasonryPier:
+                        case PlanElementKind.ArchVoussoirStone:
+                        case PlanElementKind.ArchKeystone:
+                            req.Ashlar += 4;
+                            req.MortarBuckets++;
+                            break;
+                        case PlanElementKind.ArchCenteringFrame:
+                        case PlanElementKind.FormworkPanel:
+                        case PlanElementKind.ShoringProp:
+                            req.Formwork++;
+                            break;
+                        case PlanElementKind.RebarCage:
+                            req.Rebar++;
+                            break;
+                        case PlanElementKind.ConcreteFoundationSlab:
+                        case PlanElementKind.ConcreteColumn:
+                        case PlanElementKind.ConcreteSlabDeck:
+                            req.ConcreteBuckets += 2;
+                            req.CementBags++;
+                            break;
+                        case PlanElementKind.SteelHColumn:
+                            req.SteelHColumns++;
+                            break;
+                        case PlanElementKind.SteelXBrace:
+                            req.SteelXBraces++;
+                            break;
+                    }
+                }
+                else
+                {
+                    switch (nd.Spec.Kind)
+                    {
+                        case BlueprintPieceKind.Post:
+                        case BlueprintPieceKind.WallLog:
+                        case BlueprintPieceKind.FloorBeam:
+                        case BlueprintPieceKind.RidgeOrTieBeam:
+                            req.Logs++;
+                            break;
+                        case BlueprintPieceKind.FloorDeck:
+                        case BlueprintPieceKind.RoofSlope:
+                            req.Planks++;
+                            break;
+                    }
+                }
+            }
+
+            return req;
         }
 
         private string GetCachedShovelPitHint(int mode, float distM)
@@ -4335,6 +4562,79 @@ namespace Stratocraft.Character
             _hologramDirty = true;
         }
 
+        private static bool IsTemporaryPrepElementKind(PlanElementKind kind)
+            => SchoolStagingStageFilter.IsTemporarySupportElement(kind);
+
+        private static float ResolveSyncMatchToleranceM(BlueprintPieceKind bpKind, PlanElementKind elemKind)
+        {
+            if (bpKind == BlueprintPieceKind.Post || SchoolStagingStageFilter.IsVerticalColumnElement(elemKind))
+            {
+                return 0.35f;
+            }
+
+            if (bpKind == BlueprintPieceKind.RoofSlope ||
+                elemKind == PlanElementKind.Rafter ||
+                elemKind == PlanElementKind.RoofSheathing)
+            {
+                return 0.55f;
+            }
+
+            return 0.42f;
+        }
+
+        private bool HasAnyBuiltDagDependent(int dagNodeId, int maxDepth = 3)
+        {
+            if (maxDepth <= 0) return false;
+            ReadOnlySpan<int> deps = DependencyDag.GetDependents(dagNodeId);
+            for (int k = 0; k < deps.Length; k++)
+            {
+                int depId = deps[k];
+                ref readonly BlueprintDagNode depNode = ref DependencyDag.GetNode(depId);
+                if (depNode.State == DagNodeState.Built)
+                {
+                    return true;
+                }
+                if (maxDepth > 1 && HasAnyBuiltDagDependent(depId, maxDepth - 1))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void SatisfyTemporaryPrerequisitesForBuiltNode(int dagNodeId, int maxDepth, ref bool anyChanged)
+        {
+            if (maxDepth <= 0) return;
+            ReadOnlySpan<int> prereqs = DependencyDag.GetPrerequisites(dagNodeId);
+            for (int k = 0; k < prereqs.Length; k++)
+            {
+                int prereqId = prereqs[k];
+                ref readonly BlueprintDagNode pre = ref DependencyDag.GetNode(prereqId);
+                bool isPrep = pre.Layer == DagLayer.L0_FoundationPit || IsTemporaryPrepElementKind(pre.ElementKind);
+                if (isPrep)
+                {
+                    if (pre.State != DagNodeState.Built && DependencyDag.MarkBuilt(prereqId, allowForceFromLocked: true))
+                    {
+                        if ((uint)pre.BlueprintNodeIndex < (uint)_nodes.Count)
+                        {
+                            _nodes[pre.BlueprintNodeIndex].Spec.IsBuilt = true;
+                        }
+                        anyChanged = true;
+                    }
+                    else if ((uint)pre.BlueprintNodeIndex < (uint)_nodes.Count && !_nodes[pre.BlueprintNodeIndex].Spec.IsBuilt)
+                    {
+                        _nodes[pre.BlueprintNodeIndex].Spec.IsBuilt = true;
+                        anyChanged = true;
+                    }
+                }
+
+                if (maxDepth > 1 && (isPrep || pre.ElementKind == PlanElementKind.RebarCage))
+                {
+                    SatisfyTemporaryPrerequisitesForBuiltNode(prereqId, maxDepth - 1, ref anyChanged);
+                }
+            }
+        }
+
         public void SyncBuiltNodesFromWorld(
             Stage1RigidTimberBridge bridge,
             Stage1TimberInteriorController? interiorCtrl = null,
@@ -4344,11 +4644,15 @@ namespace Stratocraft.Character
 
             bool anyChanged = false;
             int builtCount = 0;
+            int permanentTotal = 0;
+            int permanentBuilt = 0;
+            int tempSkipped = 0;
 
             if (DependencyDag.NodeCount > 0)
             {
-                // Faz R4: 0.35s uzlastirma dongusu — HEM L0 (IsSoilPitReady) HEM L1..L4c (HasStaticPieceMatchingBlueprint)
-                // Yalnizca durumu degisen dugumlerde O(deg) MarkBuilt / MarkUnbuilt cagirir (gereksiz ReanalyzeAllPlacedNodes YOK!)
+                // Faz R4 / R7.5: 0.35s uzlastirma dongusu — HEM L0 (IsSoilPitReady) HEM L1..L4c (HasStaticPieceMatchingBlueprint)
+                // Gecici hazirlik/kalip dugumlerini (L0_FoundationPit, FormworkPanel, ShoringProp, ArchCenteringFrame)
+                // kalici yapi dugumlerinden ayirarak kalip sokumu veya direk dikimi sonrasi plan tamamlanmasini bloke etmez.
                 int dagNodeCount = DependencyDag.NodeCount;
                 for (int d = 0; d < dagNodeCount; d++)
                 {
@@ -4356,7 +4660,16 @@ namespace Stratocraft.Character
 
                     if (dn.Layer == DagLayer.L0_FoundationPit)
                     {
-                        if (_cachedChunksForUi != null)
+                        bool childDependentBuilt = HasAnyBuiltDagDependent(dn.NodeId, maxDepth: 3);
+                        if (childDependentBuilt)
+                        {
+                            if (dn.State != DagNodeState.Built && DependencyDag.MarkBuilt(dn.NodeId, allowForceFromLocked: true))
+                            {
+                                anyChanged = true;
+                            }
+                            tempSkipped++;
+                        }
+                        else if (_cachedChunksForUi != null)
                         {
                             long t0 = Stopwatch.GetTimestamp();
                             bool pitReady = IsSoilPitReady(_cachedChunksForUi, bridge, ToUnity(dn.WorldPosition), 0.45f);
@@ -4371,22 +4684,19 @@ namespace Stratocraft.Character
                             }
                             else if (!pitReady && dn.State == DagNodeState.Built)
                             {
-                                // Cukur tekrar doldurulduysa ve uzerindeki direk henuz dikilmediyse geri sar
-                                bool childPostBuilt = false;
-                                ReadOnlySpan<int> deps = DependencyDag.GetDependents(dn.NodeId);
-                                for (int k = 0; k < deps.Length; k++)
-                                {
-                                    if (DependencyDag.GetNode(deps[k]).State == DagNodeState.Built)
-                                    {
-                                        childPostBuilt = true;
-                                        break;
-                                    }
-                                }
-                                if (!childPostBuilt && DependencyDag.MarkUnbuilt(dn.NodeId))
+                                if (DependencyDag.MarkUnbuilt(dn.NodeId))
                                 {
                                     anyChanged = true;
                                 }
                             }
+                            if (DependencyDag.GetNode(d).State != DagNodeState.Built)
+                            {
+                                tempSkipped++;
+                            }
+                        }
+                        else if (dn.State != DagNodeState.Built)
+                        {
+                            tempSkipped++;
                         }
                         continue;
                     }
@@ -4395,42 +4705,70 @@ namespace Stratocraft.Character
                     if ((uint)bpIdx >= (uint)_nodes.Count) continue;
                     PlacedBlueprintNode nd = _nodes[bpIdx];
 
+                    bool isTempNode = IsTemporaryPrepElementKind(nd.ElementKind) || IsTemporaryPrepElementKind(dn.ElementKind);
                     bool dagWasBuilt = dn.State == DagNodeState.Built;
-                    float matchTolM = 0.72f;
-                    if (nd.Spec.Kind == BlueprintPieceKind.WallLog)
+                    bool isAlreadyBuilt = nd.Spec.IsBuilt || dagWasBuilt;
+                    float matchTolM = ResolveSyncMatchToleranceM(nd.Spec.Kind, nd.ElementKind);
+                    Vector3 queryPos = ToUnity(nd.Spec.Position);
+
+                    // Ust uste yigili duvar siralarinda (WallLog / MasonryWallBlock) 0.42m toleransi korurken
+                    // alt/ust komsu sira veya farkli katlarla sahte dikey Y cakismasini onle.
+                    if (!isAlreadyBuilt &&
+                        dn.Layer == DagLayer.L2a_WallLog &&
+                        (nd.ElementKind == PlanElementKind.WallLog || nd.ElementKind == PlanElementKind.MasonryWallBlock))
                     {
-                        // HasStaticPieceMatchingBlueprint yuzey mesafesi olcer (r=0.18m).
-                        // Insa edilmis veya ilk sira duvar kutugunde 0.55m Y farkina kadar kararli tut (~0.37..0.41m yuzey toleransi);
-                        // henuz insa edilmemis ust siralarda 0.15m yuzey toleransi (0.18+0.15=0.33m < 0.345m pitch) ile alt siradan sahte tasmayi onle.
-                        bool isAlreadyBuilt = nd.Spec.IsBuilt || dagWasBuilt;
-                        bool allowWideGroundSync = isAlreadyBuilt;
-                        if (!allowWideGroundSync && dn.CourseIndex == 0)
+                        bool hasBuiltLowerCourse = false;
+                        ReadOnlySpan<int> prereqs = DependencyDag.GetPrerequisites(dn.NodeId);
+                        for (int k = 0; k < prereqs.Length; k++)
                         {
-                            bool hasBuiltUpper = false;
-                            ReadOnlySpan<int> deps = DependencyDag.GetDependents(dn.NodeId);
-                            for (int k = 0; k < deps.Length; k++)
+                            ref readonly BlueprintDagNode pre = ref DependencyDag.GetNode(prereqs[k]);
+                            if (pre.Layer == DagLayer.L2a_WallLog && pre.State == DagNodeState.Built)
                             {
-                                if (DependencyDag.GetNode(deps[k]).State == DagNodeState.Built)
-                                {
-                                    hasBuiltUpper = true;
-                                    break;
-                                }
+                                hasBuiltLowerCourse = true;
+                                break;
                             }
-                            allowWideGroundSync = !hasBuiltUpper;
                         }
-                        matchTolM = allowWideGroundSync ? 0.37f : 0.15f;
+
+                        bool hasBuiltUpperOrPlate = false;
+                        ReadOnlySpan<int> deps = DependencyDag.GetDependents(dn.NodeId);
+                        for (int k = 0; k < deps.Length; k++)
+                        {
+                            ref readonly BlueprintDagNode dep = ref DependencyDag.GetNode(deps[k]);
+                            if ((dep.Layer == DagLayer.L2a_WallLog || dep.Layer == DagLayer.L2b_FloorBeamOrPlate) &&
+                                dep.State == DagNodeState.Built)
+                            {
+                                hasBuiltUpperOrPlate = true;
+                                break;
+                            }
+                        }
+
+                        if (hasBuiltLowerCourse && !hasBuiltUpperOrPlate)
+                        {
+                            queryPos.y += 0.28f;
+                        }
+                        else if (!hasBuiltLowerCourse && hasBuiltUpperOrPlate)
+                        {
+                            queryPos.y -= 0.28f;
+                        }
+                        else if (hasBuiltLowerCourse && hasBuiltUpperOrPlate)
+                        {
+                            matchTolM = 0.16f;
+                        }
                     }
 
                     bool matched = bridge.HasStaticPieceMatchingBlueprint(
-                        ToUnity(nd.Spec.Position),
+                        queryPos,
                         nd.Spec.Kind,
                         toleranceM: matchTolM);
 
-                    if (matched != nd.Spec.IsBuilt || matched != dagWasBuilt)
+                    // Kalip / dikme / kemer kalibi sokuldugunde uzerindeki kalici yapi zaten insa edildiyse dugumu geri sarma!
+                    bool effectiveMatched = matched || (isTempNode && HasAnyBuiltDagDependent(dn.NodeId, maxDepth: 3));
+
+                    if (effectiveMatched != nd.Spec.IsBuilt || effectiveMatched != dagWasBuilt)
                     {
                         long t0 = Stopwatch.GetTimestamp();
-                        nd.Spec.IsBuilt = matched;
-                        if (matched)
+                        nd.Spec.IsBuilt = effectiveMatched;
+                        if (effectiveMatched)
                         {
                             if (DependencyDag.MarkBuilt(dn.NodeId, allowForceFromLocked: true))
                             {
@@ -4449,7 +4787,21 @@ namespace Stratocraft.Character
                         anyChanged = true;
                     }
 
+                    if (effectiveMatched && !isTempNode)
+                    {
+                        SatisfyTemporaryPrerequisitesForBuiltNode(dn.NodeId, maxDepth: 3, ref anyChanged);
+                    }
+
                     if (nd.Spec.IsBuilt) builtCount++;
+                    if (isTempNode)
+                    {
+                        if (!matched) tempSkipped++;
+                    }
+                    else
+                    {
+                        permanentTotal++;
+                        if (nd.Spec.IsBuilt) permanentBuilt++;
+                    }
                 }
             }
             else
@@ -4458,16 +4810,27 @@ namespace Stratocraft.Character
                 for (int i = 0; i < _nodes.Count; i++)
                 {
                     var nd = _nodes[i];
+                    bool isTempNode = IsTemporaryPrepElementKind(nd.ElementKind);
+                    float matchTolM = ResolveSyncMatchToleranceM(nd.Spec.Kind, nd.ElementKind);
                     bool matched = bridge.HasStaticPieceMatchingBlueprint(
                         ToUnity(nd.Spec.Position),
                         nd.Spec.Kind,
-                        toleranceM: 0.72f);
+                        toleranceM: matchTolM);
                     if (matched != nd.Spec.IsBuilt)
                     {
                         nd.Spec.IsBuilt = matched;
                         anyChanged = true;
                     }
                     if (nd.Spec.IsBuilt) builtCount++;
+                    if (isTempNode)
+                    {
+                        if (!matched) tempSkipped++;
+                    }
+                    else
+                    {
+                        permanentTotal++;
+                        if (nd.Spec.IsBuilt) permanentBuilt++;
+                    }
                 }
             }
 
@@ -4519,16 +4882,25 @@ namespace Stratocraft.Character
             }
             SyncBuiltArchitectLaddersToSiteRig();
 
-            // Ev %100 tamamlandiginda plan hayaletlerini tamamen kapat
-            if (_nodes.Count > 0 && builtCount >= _nodes.Count)
+            // Faz R7.5 (BUG-2): Kalici yapi elemanlarinin tamami (veya tum dugumler) insa edildiginde plan hayaletlerini & HUD'i tamamen temizle
+            bool allNodesBuilt = _nodes.Count > 0 && builtCount >= _nodes.Count;
+            bool allPermanentBuilt = permanentTotal > 0 && permanentBuilt >= permanentTotal;
+            if (allNodesBuilt || allPermanentBuilt)
             {
+                int totalNodesBeforeClear = _nodes.Count;
                 ClearAllNodes(keepUndoHistory: false);
                 _cachedBridgeForUi?.SyncBuiltArchitectLaddersToSiteRigCtrl(SiteRigControllerRef);
                 IsDrawingModeActive = false;
                 _hasFpsPreviewVisual = false;
                 _hasOpeningPreviewVisual = false;
-                LastHudHint = "Ev planı %100 tamamlandı — plan hayaletleri temizlendi!";
+                _awaitingAutoShellConfirm = false;
+                _awaitingAutoRoofConfirm = false;
+                LastHudHint = "✅ Bina planı %100 tamamlandı — plan hayaletleri temizlendi!";
                 if (feedbackCtrl != null) feedbackCtrl.LastFeedbackText = LastHudHint;
+                RevisionDiagnosticLogger.LogEvent(
+                    "[R7.5-PLAN-COMPLETE]",
+                    nameof(SyncBuiltNodesFromWorld),
+                    $"permanentBuilt={permanentBuilt} permanentTotal={permanentTotal} tempSkipped={tempSkipped} totalBuilt={builtCount} totalNodes={totalNodesBeforeClear}");
             }
         }
 

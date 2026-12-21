@@ -721,6 +721,7 @@ namespace Stratocraft.Character
         private readonly DragGhostSlot[] _committedDragSlotsScratch = new DragGhostSlot[ToolSiteLinkDragSession.MaxDragSlots];
         private Func<SysVec3, bool>? _cachedDragSupportCheck;
         private bool _siteLinkDragRmbActive;
+        private int _siteLinkDragActiveMouseButton = 1;
         private bool _siteLinkDragConsumedClickThisFrame;
         private bool _siteLinkIsAshlarDrag;
         private bool _siteLinkDragGroundedSurface;
@@ -740,6 +741,16 @@ namespace Stratocraft.Character
 
         public ToolSiteLinkDragSession SiteLinkDragSession => _siteLinkDragSession;
         public InstancedGhostCourseRenderer InstancedGhostCourseRenderer => _instancedGhostCourseRenderer;
+
+        // Faz R5.4–R5.5: Kirilgan kargo darbe izleyici, yagmur baglayici bozulma sayaclari ve hafriyat (SiteSpoilPile) istatistigi (0 B/kare idle GC)
+        private bool _prevPlayerGroundedForFragile = true;
+        private float _prevPlayerVertVelForFragile;
+        private float _rainCementExposureSec;
+        private float _rainQuicklimeExposureSec;
+        private bool _rainCementSpoiledNotified;
+        private bool _rainQuicklimeSpoiledNotified;
+        public int TotalExcavatedFoundationSoilUnits { get; private set; }
+        public int TotalSpoilPileDepositedUnits { get; private set; }
 
         private enum F2BuildingPresetSchool : byte
         {
@@ -889,9 +900,9 @@ namespace Stratocraft.Character
         private float _cachedF3RightPanelBottomY;
 
         private const string CreativeBannerFlyingText =
-            "★ [F4 YARATICI MOD: ∞ CAN/EP | 🕊️ UÇUŞ AKTİF ([Space]/[Ctrl]) | [C] Kristal | [Tab] Katalog] ★";
+            "[F4] YARATICI MOD: ∞ CAN/EP | UÇUŞ AKTİF ([Space]/[Ctrl]) | [C] Kristal | [Tab] Katalog";
         private const string CreativeBannerWalkingText =
-            "★ [F4 YARATICI MOD: ∞ CAN/EP | Çift [Space]: Uç | [C] Kristal | [Tab] Katalog] ★";
+            "[F4] YARATICI MOD: ∞ CAN/EP | Çift [Space]: Uç | [C] Kristal | [Tab] Katalog";
         private const string PromptBushBerries = "[Sol Tık / E] Böğürtlenli Yabani Çalı Topla";
         private const string PromptBushDryDesert = "[Sol Tık / E] Kuru Çöl Çalısı Topla";
         private const string PromptBushSwampReed = "[Sol Tık / E] Bataklık Sazlığı Topla";
@@ -4493,7 +4504,7 @@ namespace Stratocraft.Character
                     out _lastTimberPreviewHudHint,
                     _blueprintPlannerCtrl);
                 if (string.IsNullOrEmpty(_lastTimberPreviewHudHint) &&
-                    !_blueprintPlannerCtrl.IsDrawingModeActive &&
+                    !(_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive) &&
                     PlayerCamera != null &&
                     _rigidTimberBridge.TryInspectAimedPostGeotechHud(
                         PlayerCamera.transform.position, PlayerCamera.transform.forward, 5.5f, out string aimedPostHud))
@@ -4530,7 +4541,32 @@ namespace Stratocraft.Character
                           heldForHole.Kind == InventoryItemKind.SlakedLimePaste ||
                           heldForHole.Kind == InventoryItemKind.QuicklimePowder))
                 {
-                    if (_selectedWallPaintColorId >= 1 && _selectedWallPaintColorId <= 8)
+                    if (heldForHole.Kind == InventoryItemKind.ToolTrowel &&
+                        (_siteLinkDragSession.IsLinked || _siteLinkDragSession.IsDragging))
+                    {
+                        _lastTimberPreviewHudHint = _siteLinkDragSession.BuildTetherHudSummary();
+                    }
+                    else if (heldForHole.Kind == InventoryItemKind.ToolTrowel)
+                    {
+                        bool aimingAtPlasterableWall = PlayerCamera != null &&
+                            _rigidTimberBridge.IsAimingAtPlasterableWallPiece(
+                                new Ray(PlayerCamera.transform.position, PlayerCamera.transform.forward),
+                                5.5f);
+                        if (!aimingAtPlasterableWall)
+                        {
+                            _lastTimberPreviewHudHint = "🧱 [Mala] Palete & Harca [Sağ Tık]: 2B Duvar Ör | Duvara [Sağ Tık]: Sıva/Badana ([R] Boya)";
+                        }
+                        else if (_selectedWallPaintColorId >= 1 && _selectedWallPaintColorId <= 8)
+                        {
+                            string colName = MaterialIdCatalog.GetDisplayName((byte)(MaterialIdCatalog.PlasterPaintWhite + (_selectedWallPaintColorId - 1)));
+                            _lastTimberPreviewHudHint = $"🎨 BOYA ({_selectedWallPaintColorId}/8: {colName}) — [Sağ Tık] Boya | [Shift+Tık] Tüm Duvar Yüzü | [R] Renk Seç";
+                        }
+                        else
+                        {
+                            _lastTimberPreviewHudHint = "🧱 EVRENSEL SIVA & BADANA — [Sağ Tık] Sıva | [Shift+Tık] Tüm Duvar Yüzü | [R] 8 Renk Boya Seç";
+                        }
+                    }
+                    else if (_selectedWallPaintColorId >= 1 && _selectedWallPaintColorId <= 8)
                     {
                         string colName = MaterialIdCatalog.GetDisplayName((byte)(MaterialIdCatalog.PlasterPaintWhite + (_selectedWallPaintColorId - 1)));
                         _lastTimberPreviewHudHint = $"🎨 BOYA ({_selectedWallPaintColorId}/8: {colName}) — [Sağ Tık] Boya | [Shift+Tık] Tüm Duvar Yüzü | [R] Renk Seç";
@@ -4766,6 +4802,20 @@ namespace Stratocraft.Character
                 }
                 _movementBridge.MovementState.IsGrounded = 1;
             }
+            // Faz R5.4: Sert dusus/carpma aninda korumasiz kirilgan kargo hasari (0 B/kare kararli durum)
+            bool groundedNowForFragile = _movementBridge.MovementState.IsGrounded != 0;
+            if (!_prevPlayerGroundedForFragile &&
+                groundedNowForFragile &&
+                !_movementBridge.IsCreativeFlying &&
+                !_holsterCtrl.IsCreativeMode &&
+                _prevPlayerVertVelForFragile <= -6.8f)
+            {
+                float approxFallM = (_prevPlayerVertVelForFragile * _prevPlayerVertVelForFragile) / (2.0f * 9.81f);
+                float impactSev01 = Mathf.Clamp01((-_prevPlayerVertVelForFragile - 6.0f) / 10.0f);
+                EvaluateFragileCargoInventoryImpact(approxFallM, impactSev01);
+            }
+            _prevPlayerGroundedForFragile = groundedNowForFragile;
+            _prevPlayerVertVelForFragile = _movementBridge.VerticalVelocity;
             RecordMoveSubSpan(7, mt7, out long mt8);
             if (!_movementBridge.IsCreativeFlying)
             {
@@ -5420,7 +5470,7 @@ namespace Stratocraft.Character
                 !_isBodyInspectMode &&
                 !_isPlayerDeathScreenOpen &&
                 !_miningCtrl.IsCrystalActive &&
-                !_blueprintPlannerCtrl.IsDrawingModeActive &&
+                !(_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive) &&
                 !_architectSiteCamera.IsOverheadActive &&
                 Time.frameCount != _recipeBookConsumedHotkeyFrame &&
                 StratocraftDualInput.ConsumeKeyDown(KeyCode.T))
@@ -5434,7 +5484,7 @@ namespace Stratocraft.Character
 
             // [K] BIRLESIK SOKUM / KALDIRMA TUSU (Once gecici kalip/dikme/kemer/gergi sokumu, sonra direk/kutuk geri alma!)
             if (!uiBlocked && !_miningCtrl.IsCrystalActive && !_timberPreviewConsumedClickThisFrame &&
-                !_blueprintPlannerCtrl.IsDrawingModeActive && !_blueprintPlannerCtrl.ConsumedKeyKThisFrame &&
+                !(_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive) && !_blueprintPlannerCtrl.ConsumedKeyKThisFrame &&
                 Input.GetKeyDown(KeyCode.K))
             {
                 bool handledTempSupportStrip = false;
@@ -5563,7 +5613,7 @@ namespace Stratocraft.Character
                 !_isBodyInspectMode &&
                 !_isPlayerDeathScreenOpen &&
                 !_miningCtrl.IsCrystalActive &&
-                !_blueprintPlannerCtrl.IsDrawingModeActive &&
+                !(_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive) &&
                 !_timberPreviewCtrl.IsConsumingKeyR &&
                 !_optionalPlankPreview.IsActive &&
                 !_courseAssistPreview.IsActive &&
@@ -5756,9 +5806,11 @@ namespace Stratocraft.Character
                     _miningCtrl.LastFeedbackText = salvageMsg;
                     consumedEarlyInteract = true;
                 }
-                if (!consumedEarlyInteract && _wheelbarrowCtrl.TryHandleInteractKeyE(PlayerCamera, transform, _miningCtrl, _holsterCtrl, _combatBridge))
+                if (!consumedEarlyInteract && _wheelbarrowCtrl.TryHandleInteractKeyE(
+                    PlayerCamera, transform, _miningCtrl, _holsterCtrl, _combatBridge, _timberSiteRigCtrl, shiftHeldNow))
                 {
                     consumedEarlyInteract = true;
+                    _blueprintPlannerCtrl?.RefreshSiteBomNow(transform.position);
                 }
                 if (!consumedEarlyInteract && _bloomeryCtrl.TryHandleInteractKeyE(PlayerCamera, transform.position, AnvilTransform, _miningCtrl, _holsterCtrl, _combatBridge, _looseBuildSystem, SharedVoxelMaterial))
                 {
@@ -5792,7 +5844,7 @@ namespace Stratocraft.Character
                     swordGo, PickaxeVisualRoot, AxeVisualRoot, SharedVoxelMaterial,
                     ref _movementBridge.MovementState, ref _cameraPitch, ref _pitchBeforeBackpack, _miningCtrl, _combatBridge, _collapseBridge,
                     _worldChunks, _looseBuildSystem,
-                    externalConsumedKeyQ: _cartConsumedKeyQThisFrame || _timberPreviewCtrl.ConsumedKeyQThisFrame || _blueprintPlannerCtrl.ConsumedKeyQThisFrame,
+                    externalConsumedKeyQ: _cartConsumedKeyQThisFrame || _timberPreviewCtrl.ConsumedKeyQThisFrame || (_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.ConsumedKeyQThisFrame),
                     externalConsumedScrollWheel: _timberPreviewCtrl.IsConsumingScrollWheelThisFrame,
                     suppressShoulderTimberPickup: _logArchCartCtrl.IsPullingCart || cartHoldActive);
             }
@@ -5843,6 +5895,21 @@ namespace Stratocraft.Character
                 dt, PlayerCamera, transform, uiBlocked,
                 _miningCtrl, _holsterCtrl, _combatBridge, _worldChunks, SharedVoxelMaterial,
                 out bool wheelbarrowConsumedClick);
+            if (!_holsterCtrl.IsCreativeMode)
+            {
+                float wbStam = _wheelbarrowCtrl.ConsumePendingPushStaminaDrain() * Stage1GameSettings.StaminaDrainMultiplier;
+                if (wbStam > 0f)
+                {
+                    PhysicalCharacterControllerSystem.ConsumeStamina(
+                        ref _movementBridge.Vitals,
+                        ref _movementBridge.MovementState,
+                        wbStam);
+                }
+            }
+            else
+            {
+                _wheelbarrowCtrl.ConsumePendingPushStaminaDrain();
+            }
 
             _isWorldVoxelSolidCached ??= IsWorldVoxelSolidAt;
             _windmillCtrl.Step(
@@ -5872,9 +5939,14 @@ namespace Stratocraft.Character
             _lastMaxWindmillOmega = maxWindmillOmega;
             if (_timberSiteRigCtrl.StationsAndPiles.ActiveArchitecturalStationCount > 0 ||
                 _timberSiteRigCtrl.StationsAndPiles.ActiveSitePileCount > 0 ||
-                _windmillCtrl.ActiveWindmillCount > 0)
+                _windmillCtrl.ActiveWindmillCount > 0 ||
+                _timberSiteRigCtrl.TorqueNetwork.ActiveNodeCount > 0)
             {
                 _timberSiteRigCtrl.StepStationsAndPiles(dt, maxWindmillOmega, _holsterCtrl.IsCreativeMode);
+                if (_timberSiteRigCtrl.TorqueNetwork.ActiveNodeCount > 0)
+                {
+                    _timberSiteRigCtrl.StepTorqueNetwork(dt, _currentPlayerLocalWind3D.SpeedMps);
+                }
                 float stationStam = _timberSiteRigCtrl.ConsumePendingStaminaDrain() * Stage1GameSettings.StaminaDrainMultiplier;
                 if (stationStam > 0f)
                 {
@@ -5916,7 +5988,7 @@ namespace Stratocraft.Character
             bool toolOrMasonryConsumedClick = !uiBlocked && !weatherInstConsumedClick &&
                 !_siteLinkDragConsumedClickThisFrame && !_siteLinkDragSession.IsDragging &&
                 !_miningCtrl.IsCrystalActive &&
-                !_blueprintPlannerCtrl.IsDrawingModeActive &&
+                !(_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive) &&
                 (Input.GetMouseButtonDown(1) || Input.GetMouseButtonDown(0)) &&
                 TryHandleSurvivalConstructionToolOrMaterialClick(isRightClick: Input.GetMouseButtonDown(1));
             bool schoolPieceConsumedClick = !uiBlocked && !weatherInstConsumedClick &&
@@ -5927,7 +5999,7 @@ namespace Stratocraft.Character
             bool freeWorldSchoolConsumedClick = !uiBlocked && !weatherInstConsumedClick &&
                 !_siteLinkDragConsumedClickThisFrame && !_siteLinkDragSession.IsDragging &&
                 !toolOrMasonryConsumedClick &&
-                !schoolPieceConsumedClick && !_miningCtrl.IsCrystalActive && !_blueprintPlannerCtrl.IsDrawingModeActive &&
+                !schoolPieceConsumedClick && !_miningCtrl.IsCrystalActive && !(_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive) &&
                 Input.GetMouseButtonDown(1) && TryPlaceFreeWorldConstructionMaterialRightClick();
             bool anyOtherClickConsumed = campfireConsumedClick || bloomeryConsumedClick || wheelbarrowConsumedClick || windmillConsumedClick || weatherInstConsumedClick || toolOrMasonryConsumedClick || schoolPieceConsumedClick || freeWorldSchoolConsumedClick || shovelConsumedClick || postholeClickWedge || _timberPreviewConsumedClickThisFrame || _siteLinkDragConsumedClickThisFrame || _siteLinkDragSession.IsDragging || _timberPreviewCtrl.IsHoldingPlankAtTarget;
             bool soilBackfillConsumedClick = !uiBlocked &&
@@ -7332,10 +7404,22 @@ namespace Stratocraft.Character
                 {
                     ThermalAndBiologySystem.ApplySporeInfection(ref _movementBridge.Vitals, _thermalSystem, 50.0f);
                 }
-                // Faz A.4 & A.5: Cevresel sicaklik efektleri kapali olsa da Hayatta Kalma aclik/susuzluk & 30sn BleedOut calisir!
+                // Faz A.4 & A.5 + Faz R5.5: Cevresel sicaklik efektleri kapali olsa da Hayatta Kalma aclik/susuzluk (1.8x-3.0x agir is),
+                // <20% susuzluk stamina cezasi, 30sn BleedOut ve yagmur baglayici bozulma kontrolu calisir!
                 bool activeEffort = _movementBridge.MovementState.CurrentSpeedMetersPerSec > 4.2f || _combatBridge.IsActiveAttackSwing;
-                ThermalAndBiologySystem.StepSurvivalMetabolismAndBleedOut(
-                    ref _movementBridge.Vitals, dt, _holsterCtrl.IsCreativeMode, activeEffort);
+                float passiveWarmthC = SampleActiveHearthAndBrazierWarmthBonus(transform.position);
+                _movementBridge.StepHeavyLaborMetabolismAndThermalTelemetry(
+                    dt,
+                    _holsterCtrl.IsCreativeMode,
+                    activeEffort,
+                    _wheelbarrowCtrl.IsPushingWheelbarrow,
+                    _wheelbarrowCtrl.TotalCargoMassKg,
+                    passiveWarmthC,
+                    applyFullSurvivalMetabolismStep: true);
+                bool passiveRainNow = _currentPlayerAtmosphereCell.ActiveKind == PrecipitationKind.Rain &&
+                                      _currentPlayerAtmosphereCell.SurfacePrecipMmPerHour > 0.1f;
+                bool passiveRainProtected = _timberSiteRigCtrl.IsPointProtectedBySiteTarpaulinShed(transform.position);
+                StepRainBinderSpoilageCheck(dt, passiveRainNow, passiveRainProtected);
                 if (WaveADeepDiagnosticProbe.Enabled && Time.time >= _waveAVitalsProbeNextSampleTime)
                 {
                     _waveAVitalsProbeNextSampleTime = Time.time + 0.5f;
@@ -7378,6 +7462,11 @@ namespace Stratocraft.Character
             if (bloomeryHeat > heatBonus)
             {
                 heatBonus = bloomeryHeat;
+            }
+            float hearthAndBrazierBonusC = SampleActiveHearthAndBrazierWarmthBonus(transform.position);
+            if (hearthAndBrazierBonusC > heatBonus)
+            {
+                heatBonus = hearthAndBrazierBonusC;
             }
             if (_placedThermalStations.Count > 0)
             {
@@ -7548,6 +7637,26 @@ namespace Stratocraft.Character
                     _movementBridge.Vitals.BleedOutTimerSeconds = 30.0f;
                 }
             }
+            bool thermalActiveEffort = _movementBridge.MovementState.CurrentSpeedMetersPerSec > 4.2f || _combatBridge.IsActiveAttackSwing;
+            float combinedWarmthForLogC = Mathf.Max(hearthAndBrazierBonusC, Mathf.Max(0f, cabinShelter.IndoorTempDeltaC));
+            _movementBridge.StepHeavyLaborMetabolismAndThermalTelemetry(
+                dt,
+                _holsterCtrl.IsCreativeMode,
+                thermalActiveEffort,
+                _wheelbarrowCtrl.IsPushingWheelbarrow,
+                _wheelbarrowCtrl.TotalCargoMassKg,
+                combinedWarmthForLogC,
+                applyFullSurvivalMetabolismStep: false);
+
+            bool activeRainNowForBinders =
+                (_currentPlayerAtmosphereCell.ActiveKind == PrecipitationKind.Rain &&
+                 _currentPlayerAtmosphereCell.SurfacePrecipMmPerHour > 0.1f) ||
+                _cloudAndRainRenderer.IsWorldPointUnderActiveRain(
+                    transform.position.x, transform.position.y + 1.5f, transform.position.z, 0);
+            bool binderProtectedByShelter = isEnclosedCave ||
+                                            cabinShelter.HasRoofOverhead != 0 ||
+                                            _timberSiteRigCtrl.IsPointProtectedBySiteTarpaulinShed(transform.position);
+            StepRainBinderSpoilageCheck(dt, activeRainNowForBinders, binderProtectedByShelter);
             _holsterCtrl.InventoryUi.LastEffectiveWindChillCelsius = _thermalSystem.EffectiveWindChillCelsius;
 
             if (WaveADeepDiagnosticProbe.Enabled && Time.time >= _waveAVitalsProbeNextSampleTime)
@@ -10653,6 +10762,21 @@ namespace Stratocraft.Character
                 : InventoryItemKind.LooseDirtClod;
             _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(harvestedKind, 0, 2, _miningCtrl);
 
+            // Faz R5.4 & R5.5: Kurek hafriyat eforu (2.25x metabolizma) + SiteSpoilPile dongu sayaci/aktarimi
+            _movementBridge.RegisterHeavyWorkExertion(2.25f, 2.5f);
+            TotalExcavatedFoundationSoilUnits += excavatedCells;
+            int spoilDepositedNow = 0;
+            uint nearestSpoilPileId = FindNearestSitePileId(probe, 8.0f, SiteMaterialPileKind.SpoilPile);
+            if (nearestSpoilPileId != 0u)
+            {
+                spoilDepositedNow = _timberSiteRigCtrl.StationsAndPiles.BulkDepositIntoPile(nearestSpoilPileId, excavatedCells);
+                if (spoilDepositedNow > 0)
+                {
+                    TotalSpoilPileDepositedUnits += spoilDepositedNow;
+                    _timberSiteRigCtrl.RefreshSitePileVisual(nearestSpoilPileId, SharedVoxelMaterial);
+                }
+            }
+
             int rimTopWy = targetWy;
             ReadOnlySpan<int> rimOff = stackalloc int[8] { -2, 0, 3, 0, 0, -2, 0, 3 };
             for (int r = 0; r < 4; r++)
@@ -10677,9 +10801,12 @@ namespace Stratocraft.Character
             string depthAdvice = dugDepthM >= 1.8f
                 ? "✅ 2-3 Katlı Ağır Ev için İDEAL 2.0m Derinlik! Şimdi 8.5m direği dik ve [E] ile Taş Kama göm!"
                 : "🟡 1.0m Sığ Çukur (1 kat için yeterli; 2-3 katlı ev için 1 kez daha kaz -> 2.0m)!";
+            string spoilNote = spoilDepositedNow > 0
+                ? $" | Hafriyat Yığını +{spoilDepositedNow} (Toplam: {TotalSpoilPileDepositedUnits})"
+                : $" | Hafriyat: {TotalExcavatedFoundationSoilUnits}";
             _miningCtrl.LastFeedbackText = snappedToPlanPostHole
-                ? $"🪏 PLAN DİREĞİ ÇUKURU ({dugDepthM:F1}m): {depthAdvice}"
-                : $"🪏 Direk çukuru kazıldı (Derinlik: {dugDepthM:F1}m) — {depthAdvice}";
+                ? $"🪏 PLAN DİREĞİ ÇUKURU ({dugDepthM:F1}m): {depthAdvice}{spoilNote}"
+                : $"🪏 Direk çukuru kazıldı (Derinlik: {dugDepthM:F1}m) — {depthAdvice}{spoilNote}";
             return true;
         }
 
@@ -11590,6 +11717,7 @@ namespace Stratocraft.Character
                     fontSize = 12,
                     alignment = TextAnchor.MiddleCenter,
                     fontStyle = FontStyle.Bold,
+                    padding = new RectOffset(14, 14, 3, 3),
                     normal = { textColor = new Color(1f, 0.92f, 0.45f, 1f), background = GUI.skin.box.normal.background ?? _hudBackdropTex }
                 };
             }
@@ -11820,8 +11948,9 @@ namespace Stratocraft.Character
 
             if (_holsterCtrl.IsCreativeMode && !isArchitectPlannerHud)
             {
+                float creativeBannerW = Mathf.Min(Screen.width - 24f, 680f);
                 GUI.Box(
-                    new Rect(cx - 275f, 8f, 550f, 24f),
+                    new Rect(cx - creativeBannerW * 0.5f, 8f, creativeBannerW, 26f),
                     _movementBridge.IsCreativeFlying ? CreativeBannerFlyingText : CreativeBannerWalkingText,
                     _tooltipStyle);
             }
@@ -14168,6 +14297,7 @@ namespace Stratocraft.Character
                     {
                         if (_rigidTimberBridge.TryApplyCompactionToolWithFeedback(pIdx, compTool, out _, out _, out string compFb))
                         {
+                            _movementBridge.RegisterHeavyWorkExertion(2.40f, 2.5f);
                             _concreteSlurryVisualCtrl.TriggerCompactionRipple(hitPt, compTool, SharedVoxelMaterial);
                             _lastCompactionHudText = compFb;
                             _lastCompactionHudUntilTime = Time.unscaledTime + 3.5f;
@@ -14182,6 +14312,7 @@ namespace Stratocraft.Character
                                 compTool,
                                 out float formPuddleVoid))
                         {
+                            _movementBridge.RegisterHeavyWorkExertion(2.40f, 2.5f);
                             float strMult = ConcreteMixChemistryEvaluator.ComputeAirVoidStrengthMultiplier(formPuddleVoid);
                             _concreteSlurryVisualCtrl.TriggerCompactionRipple(hitPt, compTool, SharedVoxelMaterial);
                             _concreteSlurryVisualCtrl.SyncFromSystem(_concreteSlurrySystem, _concreteSlurrySystem.PendingDirtyMask, SharedVoxelMaterial);
@@ -14209,6 +14340,7 @@ namespace Stratocraft.Character
                                 compTool,
                                 out float newPuddleVoid))
                         {
+                            _movementBridge.RegisterHeavyWorkExertion(2.40f, 2.5f);
                             float strMult = ConcreteMixChemistryEvaluator.ComputeAirVoidStrengthMultiplier(newPuddleVoid);
                             _concreteSlurryVisualCtrl.TriggerCompactionRipple(aimPt, compTool, SharedVoxelMaterial);
                             _concreteSlurryVisualCtrl.SyncFromSystem(_concreteSlurrySystem, _concreteSlurrySystem.PendingDirtyMask, SharedVoxelMaterial);
@@ -14545,11 +14677,12 @@ namespace Stratocraft.Character
                     _inventoryBucketPotLifeSec[s] = started.RemainingSeconds;
                 }
 
+                bool mixerPoweredNearPlayer = _timberSiteRigCtrl.IsMixerPoweredAtPos(transform.position);
                 float nextRem = ConcreteMixChemistryEvaluator.StepPotLifeSeconds(
                     mixKind,
                     _inventoryBucketPotLifeSec[s],
                     stepDt,
-                    isContinuousMixerRunning: false,
+                    isContinuousMixerRunning: mixerPoweredNearPlayer,
                     out bool justExpired,
                     isCreativeMode: false,
                     emitLogOnExpire: true);
@@ -14573,6 +14706,10 @@ namespace Stratocraft.Character
 
         private bool IsNearAnySiteBrazier(Vector3 worldPos)
         {
+            if (_timberSiteRigCtrl.IsPointWarmedBySiteBrazier(worldPos))
+            {
+                return true;
+            }
             if (_campfireCtrl.FindAimedCampfireIndex(PlayerCamera, worldPos, ConcreteMixConstants.SiteBrazierProtectionRadiusM) >= 0)
             {
                 return true;
@@ -15042,9 +15179,9 @@ namespace Stratocraft.Character
                 bool hasMortar = TryConsumeMortarCharge(out MortarType mortar);
 
                 // Harcsiz ust uste tugla/tas yigmada statik kilitlenme yasak: yercekimiyle duser!
-                if (!hasMortar && stackingOnMasonryPiece)
+                if (!creative && !hasMortar && stackingOnMasonryPiece)
                 {
-                    if (!creative && !TryConsumeInventoryOrNearbySitePile(blockKind, 0, 1, pileMat))
+                    if (!TryConsumeInventoryOrNearbySitePile(blockKind, 0, 1, pileMat))
                     {
                         return false;
                     }
@@ -15073,22 +15210,36 @@ namespace Stratocraft.Character
                     return true;
                 }
 
+                // Faz R4.5: Survival modda (Creative haric) tabanda dahi harcsiz kuru tugla/tas dizme yasak!
+                if (!creative && !hasMortar)
+                {
+                    const string dryBlockedMsg = "Harç olmadan tuğla/taş örülemez! Harç Kovası (MortarBucket) veya bağlı Harç Teknesi gerekir.";
+                    _holsterCtrl.InventoryUi.ShowCarryRejectToast(dryBlockedMsg);
+                    _miningCtrl.LastFeedbackText = $"⚠️ {dryBlockedMsg}";
+                    _siteLinkAlertHudText = $"⚠️ {dryBlockedMsg}";
+                    _siteLinkAlertHudUntilTime = Time.unscaledTime + 3.5f;
+                    RevisionDiagnosticLogger.LogEvent(
+                        "[R2-GRAVITY]",
+                        nameof(TryPlaceFreeWorldConstructionMaterialRightClick),
+                        $"item={blockKind} supportRatio={supportRatio:F2} hasFoundation={hasFoundation} state={ghostState} outcome=BlockedNoMortar reason={dryBlockedMsg}");
+                    return true;
+                }
+
                 if (!creative && !TryConsumeInventoryOrNearbySitePile(blockKind, 0, 1, pileMat))
                 {
                     return false;
                 }
 
-                float cure01 = creative ? 1f : (hasMortar ? 0.25f : 0.0f);
+                float cure01 = creative ? 1f : 0.25f;
 
                 if (_rigidTimberBridge.TryPlaceArchitecturalSchoolPiece(
                         placePos, rot, he, RigidTimberPieceKind.MasonryBlock, matId,
-                        StructuralElementRole.AshlarMasonryWall, mortar, cure01,
+                        StructuralElementRole.AshlarMasonryWall, creative ? MortarType.Lime : mortar, cure01,
                         TemporarySupportFlags.None, isGrounded, isCylinder: false,
                         _worldChunks, SharedVoxelMaterial, out _))
                 {
-                    _miningCtrl.LastFeedbackText = hasMortar
-                        ? $"🧱 {(isBrick ? "Tuğla" : "Kesme Taş")} harçlı ve tam destekli yerleştirildi!"
-                        : $"🧱 {(isBrick ? "Tuğla" : "Kesme Taş")} tabana kuru yerleştirildi (üst sıralar için harç kovası gerekir).";
+                    _miningCtrl.LastFeedbackText =
+                        $"🧱 {(isBrick ? "Tuğla" : "Kesme Taş")} harçlı ve tam destekli yerleştirildi!";
                     RevisionDiagnosticLogger.LogEvent(
                         "[R2-GRAVITY]",
                         nameof(TryPlaceFreeWorldConstructionMaterialRightClick),
@@ -15295,14 +15446,21 @@ namespace Stratocraft.Character
                 }
                 else
                 {
+                    bool requiresMortar = dagNode.ElementKind is PlanElementKind.MasonryWallBlock
+                        or PlanElementKind.MasonryPier
+                        or PlanElementKind.ArchVoussoirStone
+                        or PlanElementKind.ArchKeystone;
+                    if (requiresMortar && !TryConsumeMortarCharge(out _))
+                    {
+                        const string dagNoMortar = "Harç olmadan kâgir blok örülemez! Harç Kovası veya Harç Teknesi gerekir.";
+                        _holsterCtrl.InventoryUi.ShowCarryRejectToast(dagNoMortar);
+                        _miningCtrl.LastFeedbackText = $"⚠️ {dagNoMortar}";
+                        return false;
+                    }
                     if (!TryConsumeInventoryOrNearbySitePile(active.Kind, active.SubId, 1))
                     {
                         _miningCtrl.LastFeedbackText = "Malzeme kalmadi — canta veya [B] katalogdan sec!";
                         return false;
-                    }
-                    if (dagNode.ElementKind is PlanElementKind.MasonryWallBlock or PlanElementKind.MasonryPier or PlanElementKind.ArchVoussoirStone or PlanElementKind.ArchKeystone)
-                    {
-                        TryConsumeMortarCharge(out _);
                     }
                 }
             }
@@ -16212,6 +16370,21 @@ namespace Stratocraft.Character
                 SpawnStockedPile(SiteMaterialPileKind.TimberStack, MaterialIdCatalog.FormworkTimberBoard, right * 0.2f - fwd * 5.4f, 48);
                 SpawnStockedPile(SiteMaterialPileKind.TimberStack, MaterialIdCatalog.SteelRebarMesh, right * 2.8f - fwd * 5.4f, 48);
                 SpawnStockedPile(SiteMaterialPileKind.MortarTrough, MaterialIdCatalog.WetPortlandConcrete, right * 5.2f - fwd * 5.2f, 32);
+
+                // Faz R7.5 (BUG-6): Betonarme santiyesinde yagmur sundurmasi (beton teknesi/palet korumasi) ve yanar don-kur mangali
+                _timberSiteRigCtrl.TryPlaceSiteTarpaulinShed(
+                    padGroundBase + right * 5.2f - fwd * 5.2f,
+                    houseYaw,
+                    sharedMat,
+                    out _,
+                    out _);
+                _timberSiteRigCtrl.TryPlaceSiteBrazier(
+                    padGroundBase + right * 2.0f - fwd * 3.4f,
+                    initialFuel: 16,
+                    startLit: true,
+                    sharedMat,
+                    out _,
+                    out _);
 
                 _timberInteriorCtrl.SpawnSiteMortarTrough(padGroundBase - right * 5.2f - fwd * 3.4f, houseYaw, sharedMat);
                 ReadOnlySpan<(InventoryItemKind Kind, byte SubId, int Count)> rcSupplyMain = stackalloc (InventoryItemKind, byte, int)[]
@@ -17726,6 +17899,8 @@ namespace Stratocraft.Character
                 ? new Ray(PlayerCamera.transform.position, PlayerCamera.transform.forward)
                 : new Ray(transform.position + Vector3.up * 1.60f, transform.forward);
             bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+            bool lmbDown = Input.GetMouseButtonDown(0);
+            bool lmbHeld = Input.GetMouseButton(0);
             bool rmbDown = Input.GetMouseButtonDown(1);
             bool rmbHeld = Input.GetMouseButton(1);
 
@@ -17773,7 +17948,7 @@ namespace Stratocraft.Character
 
             DragBuildToolMode toolMode = ResolveDragBuildToolMode(in held, _selectedWallPaintColorId);
 
-            // 6) Aktif surukleme devam ediyorsa guncelle veya RMB birakildiginda dunyaya uygula
+            // 6) Aktif surukleme devam ediyorsa guncelle veya basili tus (Sol/Sag Tik) birakildiginda dunyaya uygula
             if (_siteLinkDragRmbActive && _siteLinkDragSession.IsDragging)
             {
                 if (toolMode == DragBuildToolMode.None)
@@ -17783,7 +17958,8 @@ namespace Stratocraft.Character
                     return false;
                 }
 
-                if (!rmbHeld)
+                bool dragButtonStillHeld = _siteLinkDragActiveMouseButton == 0 ? lmbHeld : rmbHeld;
+                if (!dragButtonStillHeld)
                 {
                     _siteLinkDragRmbActive = false;
                     CommitActiveHoldDragAndApplyToWorld(out _, out string commitFb);
@@ -17795,7 +17971,9 @@ namespace Stratocraft.Character
                     return true;
                 }
 
-                Vector3 aimEndWorld = ResolveDragAimPoint(camRay, _siteLinkDragSession.DragStartWorld.Y);
+                Vector3 aimEndWorld = _siteLinkDragSession.ActiveDragMode == DragBuildToolMode.MasonryTrowel
+                    ? ResolveMasonryWallDragAimPoint(camRay)
+                    : ResolveDragAimPoint(camRay, _siteLinkDragSession.DragStartWorld.Y);
                 ComputeAvailableSiteLinkDragStock(
                     _siteLinkDragSession.ActiveDragMode,
                     _siteLinkIsAshlarDrag,
@@ -17809,6 +17987,7 @@ namespace Stratocraft.Character
                     secondaryStock,
                     _holsterCtrl.IsCreativeMode,
                     _cachedDragSupportCheck);
+                _siteLinkDragSession.TryEmitDrag2DLogIfChanged(nameof(StepToolSiteLinkAndHoldDragSession));
 
                 _siteLinkDragConsumedClickThisFrame = true;
                 return true;
@@ -17829,17 +18008,32 @@ namespace Stratocraft.Character
                     return true;
                 }
 
-                // 8) Site-Link zaten aktifse ve uyumlu alet tutuluyorsa: RMB Basili Tut + Surukle (Hold-Drag) baslat
+                // 8a) Site-Link zaten aktifse ve uyumlu alet tutuluyorsa: RMB Basili Tut + Surukle (Hold-Drag) baslat
                 if (_siteLinkDragSession.IsLinked)
                 {
                     DragBuildToolMode effectiveMode = ResolveEffectiveDragModeForLink(toolMode, _siteLinkDragSession.LinkedToolMode);
                     if (effectiveMode != DragBuildToolMode.None &&
                         TryBeginHoldDragAtAim(camRay, effectiveMode, in held))
                     {
+                        _siteLinkDragActiveMouseButton = 1;
                         _siteLinkDragRmbActive = true;
                         _siteLinkDragConsumedClickThisFrame = true;
                         return true;
                     }
+                }
+            }
+
+            // 8b) Kagir Mala bagliyken Sol Tik Basili Tut + Surukle ile 2B Yatay & Dikey Duvar Orme baslat
+            if (lmbDown && _siteLinkDragSession.IsLinked)
+            {
+                DragBuildToolMode effectiveMode = ResolveEffectiveDragModeForLink(toolMode, _siteLinkDragSession.LinkedToolMode);
+                if (effectiveMode == DragBuildToolMode.MasonryTrowel &&
+                    TryBeginHoldDragAtAim(camRay, effectiveMode, in held))
+                {
+                    _siteLinkDragActiveMouseButton = 0;
+                    _siteLinkDragRmbActive = true;
+                    _siteLinkDragConsumedClickThisFrame = true;
+                    return true;
                 }
             }
 
@@ -17960,18 +18154,21 @@ namespace Stratocraft.Character
                         out feedback);
                 }
 
-                // MortarSlakingTrough: Tasci malasi ise en yakin StoneBrickPallet ile otomatik eslestir
+                // Faz R4.5: Eklemeli (additive) baglanti — MortarSlakingTrough'a tiklaninca PrimaryPileId SESSIZCE aranmaz,
+                // daha once baglanmis Tugla Paleti (PrimaryPileId) KORUNUR!
                 DragBuildToolMode mortarMode = heldToolMode == DragBuildToolMode.PlasterOrPaint
                     ? DragBuildToolMode.PlasterOrPaint
                     : DragBuildToolMode.MasonryTrowel;
-                uint brickPalletId = mortarMode == DragBuildToolMode.MasonryTrowel
-                    ? FindNearestSitePileId(anchor, 8.0f, SiteMaterialPileKind.StoneBrickPallet)
-                    : 0u;
-                uint mortarPileId = FindNearestSitePileId(anchor, 6.0f, SiteMaterialPileKind.MortarTrough);
+                uint preservedPrimaryId = 0u;
+                if (mortarMode == DragBuildToolMode.MasonryTrowel)
+                {
+                    GetPreservedMasonryLinkIds(out preservedPrimaryId, out _);
+                }
+                uint mortarPileId = FindNearestSitePileId(anchor, 1.8f, SiteMaterialPileKind.MortarTrough);
                 return TryCompleteSiteLinkAttach(
                     mortarMode,
                     anchor,
-                    primaryPileId: brickPalletId,
+                    primaryPileId: preservedPrimaryId,
                     secondaryTroughId: mortarPileId != 0u ? mortarPileId : st.Id,
                     scaffoldMiniPalletRigId: 0u,
                     hasUpperReachOverride: false,
@@ -18038,10 +18235,12 @@ namespace Stratocraft.Character
                     DragBuildToolMode m = st.StationType == ArchitecturalStationType.ConcreteMixingTrough
                         ? DragBuildToolMode.ConcretePour
                         : DragBuildToolMode.MasonryTrowel;
-                    uint brickId = m == DragBuildToolMode.MasonryTrowel
-                        ? FindNearestSitePileId(stPos, 8.0f, SiteMaterialPileKind.StoneBrickPallet)
-                        : 0u;
-                    uint mortarPileId = FindNearestSitePileId(stPos, 6.0f, SiteMaterialPileKind.MortarTrough);
+                    uint brickId = 0u;
+                    if (m == DragBuildToolMode.MasonryTrowel)
+                    {
+                        GetPreservedMasonryLinkIds(out brickId, out _);
+                    }
+                    uint mortarPileId = FindNearestSitePileId(stPos, 1.8f, SiteMaterialPileKind.MortarTrough);
                     return TryCompleteSiteLinkAttach(
                         m,
                         stPos,
@@ -18058,6 +18257,58 @@ namespace Stratocraft.Character
             return false;
         }
 
+        private void GetPreservedMasonryLinkIds(out uint preservedPrimaryId, out uint preservedSecondaryId)
+        {
+            preservedPrimaryId = 0u;
+            preservedSecondaryId = 0u;
+            if (!_siteLinkDragSession.IsLinked ||
+                _siteLinkDragSession.LinkedToolMode != DragBuildToolMode.MasonryTrowel)
+            {
+                return;
+            }
+
+            ToolSiteLinkState existing = _siteLinkDragSession.LinkState;
+            if (existing.ScaffoldMiniPalletRigId != 0u)
+            {
+                return;
+            }
+
+            if (existing.PrimaryPileId != 0u &&
+                _timberSiteRigCtrl.StationsAndPiles.TryGetSitePileById(existing.PrimaryPileId, out SiteMaterialPileRecord pRec) &&
+                pRec.IsActive)
+            {
+                preservedPrimaryId = existing.PrimaryPileId;
+            }
+
+            if (existing.SecondaryTroughId != 0u && IsActiveMortarSourceId(existing.SecondaryTroughId))
+            {
+                preservedSecondaryId = existing.SecondaryTroughId;
+            }
+        }
+
+        private bool IsActiveMortarSourceId(uint sourceId)
+        {
+            if (sourceId == 0u) return false;
+            if (_timberSiteRigCtrl.StationsAndPiles.TryGetSitePileById(sourceId, out SiteMaterialPileRecord pileRec) &&
+                pileRec.IsActive &&
+                pileRec.Kind == SiteMaterialPileKind.MortarTrough)
+            {
+                return true;
+            }
+
+            ReadOnlySpan<ArchitecturalStationRecord> stations = _timberSiteRigCtrl.StationsAndPiles.StationsSpan;
+            for (int i = 0; i < stations.Length; i++)
+            {
+                if (stations[i].IsActive &&
+                    stations[i].Id == sourceId &&
+                    stations[i].StationType == ArchitecturalStationType.MortarSlakingTrough)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private bool AttachSiteLinkToPileRecord(
             in SiteMaterialPileRecord pile,
             Vector3 anchor,
@@ -18071,13 +18322,11 @@ namespace Stratocraft.Character
             switch (pile.Kind)
             {
                 case SiteMaterialPileKind.StoneBrickPallet:
+                    // Faz R4.5: 8 m icindeki harci SESSIZCE otomatik baglama KALDIRILDI!
+                    // Yalnizca oyuncunun daha once manuel bagladigi SecondaryTroughId korunur.
                     resolvedMode = DragBuildToolMode.MasonryTrowel;
                     primaryPileId = pile.Id;
-                    secondaryTroughId = FindNearestSitePileId(anchor, 8.0f, SiteMaterialPileKind.MortarTrough);
-                    if (secondaryTroughId == 0u)
-                    {
-                        secondaryTroughId = FindNearestStationId(anchor, 8.0f, ArchitecturalStationType.MortarSlakingTrough);
-                    }
+                    GetPreservedMasonryLinkIds(out _, out secondaryTroughId);
                     break;
 
                 case SiteMaterialPileKind.MortarTrough:
@@ -18088,8 +18337,9 @@ namespace Stratocraft.Character
                     }
                     else
                     {
+                        // Faz R4.5: Eklemeli baglanti — daha once baglanmis PrimaryPileId KORUNUR (silinmez ve otomatik aranmaz).
                         resolvedMode = DragBuildToolMode.MasonryTrowel;
-                        primaryPileId = FindNearestSitePileId(anchor, 8.0f, SiteMaterialPileKind.StoneBrickPallet);
+                        GetPreservedMasonryLinkIds(out primaryPileId, out _);
                         secondaryTroughId = pile.Id;
                     }
                     break;
@@ -18169,6 +18419,39 @@ namespace Stratocraft.Character
                 return true;
             }
 
+            if (mode == DragBuildToolMode.MasonryTrowel)
+            {
+                bool hasMini = scaffoldMiniPalletRigId != 0u;
+                bool hasPrimary = hasMini || primaryPileId != 0u;
+                bool hasMortar = hasMini || secondaryTroughId != 0u;
+                bool bothLinked = hasPrimary && hasMortar;
+
+                RevisionDiagnosticLogger.LogEvent(
+                    ToolSiteLinkDragSession.LogTagLink,
+                    nameof(TryCompleteSiteLinkAttach),
+                    $"action=AttachMasonry primaryPile={primaryPileId} secondaryTrough={secondaryTroughId} miniPalletRig={scaffoldMiniPalletRigId} hasPrimary={hasPrimary} hasMortar={hasMortar} bothLinked={bothLinked}");
+
+                if (bothLinked)
+                {
+                    _siteLinkAlertHudText = string.Empty;
+                    _siteLinkAlertHudUntilTime = -1f;
+                    feedback = "✅ Tuğla + Harç bağlandı! [Sol Tık Basılı Tut + Sürükle] Yatay & Dikey Duvar Ör";
+                }
+                else if (hasPrimary)
+                {
+                    feedback = "🧱 Tuğla Paleti bağlandı — şimdi Harç Teknesine sağ tıkla!";
+                    _siteLinkAlertHudText = feedback;
+                    _siteLinkAlertHudUntilTime = Time.unscaledTime + 4.5f;
+                }
+                else
+                {
+                    feedback = "🪣 Harç Teknesi bağlandı — şimdi Tuğla Paletine sağ tıkla!";
+                    _siteLinkAlertHudText = feedback;
+                    _siteLinkAlertHudUntilTime = Time.unscaledTime + 4.5f;
+                }
+                return true;
+            }
+
             _siteLinkAlertHudText = string.Empty;
             _siteLinkAlertHudUntilTime = -1f;
             feedback = $"🔗 Şantiye Bağı kuruldu: {targetLabel} [{ToolSiteLinkDragSession.GetToolModeDisplayName(mode)}] — [Sağ Tık Basılı Tut + Sürükle] ile sıra inşa edin!";
@@ -18191,6 +18474,7 @@ namespace Stratocraft.Character
 
             bool isAshlar = false;
             bool staggerHalf = false;
+            bool lockWallAxis = false;
             bool isFormworkPanel = held.Kind == InventoryItemKind.WoodenFormworkMallet;
             Vector3 fallbackDir = Vector3.ProjectOnPlane(
                 PlayerCamera != null ? PlayerCamera.transform.right : transform.right,
@@ -18215,6 +18499,7 @@ namespace Stratocraft.Character
                 }
 
                 // Mevcut kagir siranin ustune nisan alindiysa ust siraya yari blok sasirtmali (running-bond) oturt
+                // ve duvarin yatay dogrultusunu dogrudan mevcut duvara kilitle
                 if (hitPiece && hitNrm.y > 0.7f &&
                     (uint)hitPieceIdx < (uint)_rigidTimberBridge.ActivePieceCount &&
                     _rigidTimberBridge.RawPieceRemovedFlags[hitPieceIdx] == 0)
@@ -18224,7 +18509,13 @@ namespace Stratocraft.Character
                     {
                         hitPt.y = hitPc.Position.Y + Mathf.Max(0.05f, hitPc.HalfExtents.Y);
                         Quaternion hRot = new(hitPc.Rotation.X, hitPc.Rotation.Y, hitPc.Rotation.Z, hitPc.Rotation.W);
-                        fallbackDir = hRot * Vector3.right;
+                        Vector3 wallRight = hRot * Vector3.right;
+                        wallRight.y = 0f;
+                        if (wallRight.sqrMagnitude > 1e-4f)
+                        {
+                            fallbackDir = wallRight.normalized;
+                            lockWallAxis = true;
+                        }
                         staggerHalf = true;
                     }
                 }
@@ -18241,7 +18532,8 @@ namespace Stratocraft.Character
                 staggerHalfBlock: staggerHalf,
                 isFormworkPanel: isFormworkPanel,
                 fallbackDirectionWorld: new SysVec3(fallbackDir.x, fallbackDir.y, fallbackDir.z),
-                courseRowCount: 1);
+                courseRowCount: 1,
+                lockFallbackHorizontalAxis: lockWallAxis);
 
             if (!started)
             {
@@ -18255,6 +18547,20 @@ namespace Stratocraft.Character
                 secondaryStock,
                 _holsterCtrl.IsCreativeMode,
                 _cachedDragSupportCheck);
+            _siteLinkDragSession.TryEmitDrag2DLogIfChanged(nameof(TryBeginHoldDragAtAim));
+
+            if (mode == DragBuildToolMode.MasonryTrowel &&
+                !_holsterCtrl.IsCreativeMode &&
+                _siteLinkDragSession.LastBlockReason != DragBlockReason.None)
+            {
+                string blockReasonText = _siteLinkDragSession.LastBlockReasonHudText;
+                if (!string.IsNullOrEmpty(blockReasonText))
+                {
+                    _siteLinkAlertHudText = $"⚠️ {blockReasonText}";
+                    _siteLinkAlertHudUntilTime = Time.unscaledTime + 3.5f;
+                    _miningCtrl.LastFeedbackText = _siteLinkAlertHudText;
+                }
+            }
             return true;
         }
 
@@ -18301,6 +18607,67 @@ namespace Stratocraft.Character
             hitNrm = Vector3.up;
             isGrounded = false;
             return false;
+        }
+
+        private Vector3 ResolveMasonryWallDragAimPoint(Ray camRay)
+        {
+            SysVec3 effStartSys = _siteLinkDragSession.EffectiveStartWorld;
+            Vector3 planeOrigin = new(effStartSys.X, effStartSys.Y, effStartSys.Z);
+
+            // Henuz yatay duvar ekseni kilitlenmediyse once zemin/yuzeyden ilk yatay surukleme yonunu yakala
+            if (!_siteLinkDragSession.HasLockedHorizontalAxis)
+            {
+                if (TryRaycastDragBuildSurface(camRay, 10.0f, out Vector3 surfHit, out _, out _, out _, out _))
+                {
+                    Vector3 horiz = new(surfHit.x - planeOrigin.x, 0f, surfHit.z - planeOrigin.z);
+                    if (horiz.sqrMagnitude <= 144.0f)
+                    {
+                        return surfHit;
+                    }
+                }
+
+                if (Mathf.Abs(camRay.direction.y) > 0.02f)
+                {
+                    float tGround = (planeOrigin.y - camRay.origin.y) / camRay.direction.y;
+                    if (tGround > 0.20f && tGround < 12.0f)
+                    {
+                        return camRay.origin + camRay.direction * tGround;
+                    }
+                }
+            }
+
+            // Faz R4.5: Kameranin isinini effectiveStart noktasindan gecen DIKEY DUVAR DUZLEMIYLE
+            // (normali = Cross(Vector3.up, dragAxis)) kesistir -> havaya bakarken bile aimEndWorld.Y puruzsuz yukselir!
+            SysVec3 axisSys = _siteLinkDragSession.LockedHorizontalAxis;
+            Vector3 dragAxis = new(axisSys.X, 0f, axisSys.Z);
+            if (dragAxis.sqrMagnitude < 1e-6f) dragAxis = Vector3.right;
+            else dragAxis.Normalize();
+
+            Vector3 planeNormal = Vector3.Cross(Vector3.up, dragAxis);
+            if (planeNormal.sqrMagnitude < 1e-6f) planeNormal = Vector3.forward;
+            else planeNormal.Normalize();
+
+            float denom = Vector3.Dot(camRay.direction, planeNormal);
+            if (Mathf.Abs(denom) > 0.08f)
+            {
+                float t = Vector3.Dot(planeOrigin - camRay.origin, planeNormal) / denom;
+                if (t > 0.15f && t <= 18.0f)
+                {
+                    Vector3 hit = camRay.origin + camRay.direction * t;
+                    Vector3 delta = hit - planeOrigin;
+                    float along = Mathf.Clamp(Vector3.Dot(delta, dragAxis), -14.0f, 14.0f);
+                    float upY = Mathf.Clamp(delta.y, 0f, 4.5f);
+                    return planeOrigin + dragAxis * along + Vector3.up * upY;
+                }
+            }
+
+            // Duvar duzlemine neredeyse paralel bakis (glancing angle) guvenli izdusu yedegi
+            float refDist = Mathf.Clamp(Vector3.Distance(camRay.origin, planeOrigin), 2.0f, 7.0f);
+            Vector3 fallbackPt = camRay.origin + camRay.direction * refDist;
+            Vector3 fDelta = fallbackPt - planeOrigin;
+            float fAlong = Mathf.Clamp(Vector3.Dot(fDelta, dragAxis), -14.0f, 14.0f);
+            float fUpY = Mathf.Clamp(fDelta.y, 0f, 4.5f);
+            return planeOrigin + dragAxis * fAlong + Vector3.up * fUpY;
         }
 
         private Vector3 ResolveDragAimPoint(Ray camRay, float planeY)
@@ -18368,7 +18735,11 @@ namespace Stratocraft.Character
 
             if (mode == DragBuildToolMode.MasonryTrowel)
             {
-                if (link.ScaffoldMiniPalletRigId != 0u &&
+                bool hasMiniPallet = link.ScaffoldMiniPalletRigId != 0u;
+                bool hasPrimaryLink = hasMiniPallet || link.PrimaryPileId != 0u;
+                bool hasSecondaryLink = hasMiniPallet || link.SecondaryTroughId != 0u;
+
+                if (hasMiniPallet &&
                     _timberSiteRigCtrl.TryFindScaffoldRigIndexById(link.ScaffoldMiniPalletRigId, out int rigIdx) &&
                     _timberSiteRigCtrl.TryGetScaffoldMiniPalletAnchor(rigIdx, out _, out _, out int miniBricks, out int miniMortar))
                 {
@@ -18396,20 +18767,27 @@ namespace Stratocraft.Character
 
                 if (_holsterCtrl.IsCarryingBrickHod)
                 {
-                    if ((isAshlar && _holsterCtrl.BrickHodPayload == BrickHodPayloadKind.Ashlar) ||
-                        (!isAshlar && _holsterCtrl.BrickHodPayload == BrickHodPayloadKind.Bricks))
+                    if (hasPrimaryLink &&
+                        ((isAshlar && _holsterCtrl.BrickHodPayload == BrickHodPayloadKind.Ashlar) ||
+                         (!isAshlar && _holsterCtrl.BrickHodPayload == BrickHodPayloadKind.Bricks)))
                     {
                         primaryStock += _holsterCtrl.BrickHodCount;
                     }
-                    else if (_holsterCtrl.BrickHodPayload == BrickHodPayloadKind.MortarBuckets)
+                    else if (hasSecondaryLink && _holsterCtrl.BrickHodPayload == BrickHodPayloadKind.MortarBuckets)
                     {
                         secondaryStock += _holsterCtrl.BrickHodCount;
                     }
                 }
 
                 InventoryItemKind blockKind = isAshlar ? InventoryItemKind.AshlarBlock : InventoryItemKind.FiredBrick;
-                primaryStock += _holsterCtrl.InventoryUi.CountItemInInventory(blockKind, 0, ignoreSubId: true);
-                secondaryStock += _holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.MortarBucket, 0, ignoreSubId: true);
+                if (hasPrimaryLink)
+                {
+                    primaryStock += _holsterCtrl.InventoryUi.CountItemInInventory(blockKind, 0, ignoreSubId: true);
+                }
+                if (hasSecondaryLink)
+                {
+                    secondaryStock += _holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.MortarBucket, 0, ignoreSubId: true);
+                }
                 return;
             }
 
@@ -18469,18 +18847,47 @@ namespace Stratocraft.Character
             bool isAshlar = _siteLinkIsAshlarDrag;
             bool isFormwork = _siteLinkDragSession.IsFormworkPanelDrag;
             bool staggerHalf = _siteLinkDragSession.IsStaggeredHalfBlock;
+            float effectiveStartY = _siteLinkDragSession.EffectiveStartWorld.Y;
             ToolSiteLinkState link = _siteLinkDragSession.LinkState;
+            string preCommitBlockReason = _siteLinkDragSession.LastBlockReasonHudText;
 
             if (!_siteLinkDragSession.CommitRelease(out int validCount) || validCount <= 0)
             {
-                feedback = "🧱 Hold-Drag: Yerleştirilecek geçerli yuva yok (stok yetersiz veya desteksiz).";
+                if (!string.IsNullOrEmpty(preCommitBlockReason))
+                {
+                    feedback = $"⚠️ {preCommitBlockReason}";
+                    _holsterCtrl.InventoryUi.ShowCarryRejectToast(preCommitBlockReason);
+                    _siteLinkAlertHudText = feedback;
+                    _siteLinkAlertHudUntilTime = Time.unscaledTime + 4.0f;
+                }
+                else
+                {
+                    feedback = "🧱 Hold-Drag: Yerleştirilecek geçerli yuva yok (stok yetersiz veya desteksiz).";
+                }
                 return false;
             }
 
             int copied = _siteLinkDragSession.CopyLastCommittedSlots(_committedDragSlotsScratch);
             bool creative = _holsterCtrl.IsCreativeMode;
+            if (mode == DragBuildToolMode.MasonryTrowel && !creative)
+            {
+                bool hasPrimaryLink = link.ScaffoldMiniPalletRigId != 0u || link.PrimaryPileId != 0u;
+                bool hasMortarLink = link.ScaffoldMiniPalletRigId != 0u || link.SecondaryTroughId != 0u;
+                if (!hasPrimaryLink || !hasMortarLink)
+                {
+                    string missingMsg = !hasPrimaryLink ? "Tuğla Paleti bağlı değil!" : "Harç Teknesi bağlı değil!";
+                    feedback = $"⚠️ {missingMsg}";
+                    _holsterCtrl.InventoryUi.ShowCarryRejectToast(missingMsg);
+                    _siteLinkAlertHudText = feedback;
+                    _siteLinkAlertHudUntilTime = Time.unscaledTime + 4.0f;
+                    return false;
+                }
+            }
+
             int totalPrimaryToDeduct = 0;
             int totalSecondaryToDeduct = 0;
+            bool batchMasonryDeferred = false;
+            int groundAnchoredCount = 0;
 
             for (int i = 0; i < copied; i++)
             {
@@ -18497,7 +18904,21 @@ namespace Stratocraft.Character
                     StructuralElementRole role = isAshlar
                         ? StructuralElementRole.AshlarMasonryWall
                         : StructuralElementRole.EnglishBondBrickWall;
-                    bool hasMortar = creative || sl.Status == DragSlotStatus.GreenValid || sl.SecondaryCost > 0;
+                    bool isBottomRow = (pos.y - effectiveStartY) <= sl.SizeMeters.Y * 0.75f;
+                    bool isBrickGrounded = _siteLinkDragGroundedSurface && !staggerHalf && isBottomRow;
+                    if (!isBrickGrounded && isBottomRow)
+                    {
+                        float brickBottomY = pos.y - he.y;
+                        if (Stage1LogArchCartController.TryRaycastRenderedTerrainY(
+                                pos.x,
+                                pos.z,
+                                pos.y + 1.25f,
+                                out float renderedTerrainY) &&
+                            Mathf.Abs(brickBottomY - renderedTerrainY) <= 0.35f)
+                        {
+                            isBrickGrounded = true;
+                        }
+                    }
                     slotPlaced = _rigidTimberBridge.TryPlaceArchitecturalSchoolPiece(
                         pos,
                         rot,
@@ -18505,14 +18926,20 @@ namespace Stratocraft.Character
                         RigidTimberPieceKind.MasonryBlock,
                         matId,
                         role,
-                        hasMortar ? MortarType.Lime : MortarType.None,
-                        creative ? 1f : (hasMortar ? 0.25f : 0f),
+                        MortarType.Lime,
+                        creative ? 1f : 0.25f,
                         TemporarySupportFlags.None,
-                        isGrounded: !staggerHalf,
+                        isGrounded: isBrickGrounded,
                         isCylinder: false,
                         _worldChunks,
                         SharedVoxelMaterial,
-                        out _);
+                        out _,
+                        deferStaticReeval: true);
+                    if (slotPlaced)
+                    {
+                        batchMasonryDeferred = true;
+                        if (isBrickGrounded) groundAnchoredCount++;
+                    }
                 }
                 else if (mode == DragBuildToolMode.HammerPlankOrFormwork)
                 {
@@ -18599,6 +19026,16 @@ namespace Stratocraft.Character
 
             if (placedCount > 0)
             {
+                if (batchMasonryDeferred)
+                {
+                    int dirtyIslandsBeforeReeval = _rigidTimberBridge.DirtyIslandCount;
+                    int wokenAfterBatch = _rigidTimberBridge.ReevaluateDirtyStaticEquilibrium(_worldChunks);
+                    _rigidTimberBridge.FlushDirtyStaticTimberChunks(SharedVoxelMaterial, maxChunksBudget: 4);
+                    RevisionDiagnosticLogger.LogEvent(
+                        "[R7.5-MASONRY-BATCH]",
+                        nameof(CommitActiveHoldDragAndApplyToWorld),
+                        $"placedCount={placedCount} islandCount={dirtyIslandsBeforeReeval} groundAnchoredCount={groundAnchoredCount} woken={wokenAfterBatch} mode={mode}");
+                }
                 _blueprintPlannerCtrl.SyncBuiltNodesFromWorld(_rigidTimberBridge, _timberInteriorCtrl, _miningCtrl);
                 if (mode == DragBuildToolMode.PlasterOrPaint)
                 {
@@ -19137,6 +19574,25 @@ namespace Stratocraft.Character
                     : $"{detachedVehicles}+Wheelbarrow";
             }
 
+            // Faz R5.4: Acil [G] yuk birakma sirasinda eldeki korumasiz kirilgan kargo (cam/kiremit/seramik) darbe testi
+            VisualInventorySlot activeBeforeDrop = _holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+            if (!activeBeforeDrop.IsEmpty && FragileCargoDamageEvaluator.IsFragileItem((int)activeBeforeDrop.Kind))
+            {
+                if (EvaluateAndApplyFragileCargoImpact(
+                        activeBeforeDrop.Kind,
+                        activeBeforeDrop.Count,
+                        fallDistanceM: 0f,
+                        impactSeverity01: 0.55f,
+                        out int brokenOnDrop,
+                        out _))
+                {
+                    if (brokenOnDrop > 0 && !_holsterCtrl.IsCreativeMode)
+                    {
+                        _holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(brokenOnDrop);
+                    }
+                }
+            }
+
             int droppedCount = _holsterCtrl.DropAllCarriedLoadsToWorld(
                 transform.position,
                 out string itemDropSummary,
@@ -19171,6 +19627,266 @@ namespace Stratocraft.Character
             return droppedCount > 0 || wasHoldingHeavyLoad || !string.IsNullOrEmpty(detachedVehicles);
         }
 
+        // --- Faz R5.4–R5.5: Kirilgan Kargo Darbesi, Yagmur Baglayici Bozulmasi ve Ocak/Mangal Isi Sorgusu ---
+
+        private bool HasStrawShippingCrateInInventory()
+        {
+            Stage1VisualHotbarAndInventoryUi inv = _holsterCtrl.InventoryUi;
+            for (int i = 0; i < Stage1VisualHotbarAndInventoryUi.HotbarSlotCount; i++)
+            {
+                if (!inv.HotbarSlots[i].IsEmpty && inv.HotbarSlots[i].Kind == InventoryItemKind.StrawShippingCrate)
+                {
+                    return true;
+                }
+            }
+            for (int i = 0; i < Stage1VisualHotbarAndInventoryUi.BackpackSlotCount; i++)
+            {
+                if (!inv.BackpackSlots[i].IsEmpty && inv.BackpackSlots[i].Kind == InventoryItemKind.StrawShippingCrate)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Faz R5.4: Kirilgan esya dusus/sert darbe hasarini <see cref="FragileCargoDamageEvaluator"/> ile degerlendirir;
+        /// <c>StrawShippingCrate</c> icinde ve Yaratıcı Modda %0 kirilma, korumasiz darbede [R5-CARGO] logu + Turkce toast uretir.
+        /// </summary>
+        public bool EvaluateAndApplyFragileCargoImpact(
+            InventoryItemKind itemKind,
+            int stackCount,
+            float fallDistanceM,
+            float impactSeverity01,
+            out int brokenCount,
+            out string feedback)
+        {
+            return EvaluateAndApplyFragileCargoImpact(
+                itemKind,
+                stackCount,
+                fallDistanceM,
+                impactSeverity01,
+                HasStrawShippingCrateInInventory(),
+                out brokenCount,
+                out feedback);
+        }
+
+        public bool EvaluateAndApplyFragileCargoImpact(
+            InventoryItemKind itemKind,
+            int stackCount,
+            float fallDistanceM,
+            float impactSeverity01,
+            bool isInsideStrawShippingCrate,
+            out int brokenCount,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            bool broke = FragileCargoDamageEvaluator.EvaluateFragileBreakage(
+                (int)itemKind,
+                stackCount,
+                fallDistanceM,
+                impactSeverity01,
+                isInsideStrawShippingCrate,
+                _holsterCtrl.IsCreativeMode,
+                out brokenCount);
+
+            if (!broke || brokenCount <= 0)
+            {
+                return false;
+            }
+
+            var tmp = new VisualInventorySlot { Kind = itemKind, Count = brokenCount };
+            string itemLabel = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in tmp, _combatBridge);
+            feedback = $"💥 KIRILGAN KARGO HASARI: {brokenCount}x {itemLabel} kırıldı! (Saman Sandığı içinde koruyun)";
+            RevisionDiagnosticLogger.LogEvent(
+                Stage1WheelbarrowController.LogTagCargo,
+                nameof(EvaluateAndApplyFragileCargoImpact),
+                $"kind={itemKind} stack={stackCount} broken={brokenCount} fallM={fallDistanceM:F2} impact01={impactSeverity01:F2} crate={isInsideStrawShippingCrate}");
+            _miningCtrl.LastFeedbackText = feedback;
+            _holsterCtrl.InventoryUi.ShowCarryRejectToast(feedback);
+            return true;
+        }
+
+        private void EvaluateFragileCargoInventoryImpact(float fallDistanceM, float impactSeverity01)
+        {
+            if (_holsterCtrl.IsCreativeMode || HasStrawShippingCrateInInventory()) return;
+
+            Stage1VisualHotbarAndInventoryUi inv = _holsterCtrl.InventoryUi;
+            int hotbarCount = Stage1VisualHotbarAndInventoryUi.HotbarSlotCount;
+            int totalSlots = hotbarCount + Stage1VisualHotbarAndInventoryUi.BackpackSlotCount;
+
+            for (int s = 0; s < totalSlots; s++)
+            {
+                bool isHotbar = s < hotbarCount;
+                VisualInventorySlot slot = isHotbar ? inv.HotbarSlots[s] : inv.BackpackSlots[s - hotbarCount];
+                if (slot.IsEmpty || slot.Count <= 0 || !FragileCargoDamageEvaluator.IsFragileItem((int)slot.Kind))
+                {
+                    continue;
+                }
+
+                if (EvaluateAndApplyFragileCargoImpact(
+                        slot.Kind,
+                        slot.Count,
+                        fallDistanceM,
+                        impactSeverity01,
+                        isInsideStrawShippingCrate: false,
+                        out int brokenCount,
+                        out _))
+                {
+                    int remaining = slot.Count - brokenCount;
+                    if (remaining <= 0)
+                    {
+                        slot = default;
+                    }
+                    else
+                    {
+                        slot.Count = remaining;
+                    }
+
+                    if (isHotbar) inv.HotbarSlots[s] = slot;
+                    else inv.BackpackSlots[s - hotbarCount] = slot;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Faz R5.4: Aktif yagmur altinda korumasiz (catisiz / <c>SiteTarpaulinShed</c> disinda) kalan
+        /// <c>PortlandCementBag</c> ve <c>QuicklimePowder</c> baglayicilarini 0-GC kararli durumda denetler;
+        /// yalnizca bozulma gecisinde [R5-RAIN] logu ve Turkce uyari uretir.
+        /// </summary>
+        public void StepRainBinderSpoilageCheck(float dt, bool isUnderActiveRain, bool isProtectedByRoofOrTarpaulin)
+        {
+            if (dt <= 0f || _holsterCtrl.IsCreativeMode)
+            {
+                _rainCementExposureSec = 0f;
+                _rainQuicklimeExposureSec = 0f;
+                _rainCementSpoiledNotified = false;
+                _rainQuicklimeSpoiledNotified = false;
+                return;
+            }
+
+            if (!isUnderActiveRain || isProtectedByRoofOrTarpaulin)
+            {
+                if (_rainCementExposureSec > 0f || _rainQuicklimeExposureSec > 0f)
+                {
+                    _rainCementExposureSec = Mathf.Max(0f, _rainCementExposureSec - dt * 2.0f);
+                    _rainQuicklimeExposureSec = Mathf.Max(0f, _rainQuicklimeExposureSec - dt * 2.0f);
+                    if (_rainCementExposureSec <= 0.01f)
+                    {
+                        _rainCementSpoiledNotified = false;
+                        FragileCargoDamageEvaluator.EvaluateRainBinderSpoilage(
+                            CanonicalInventoryItemIds.PortlandCementBag,
+                            isUnderActiveRain: false,
+                            isProtectedByRoofOrTarpaulinShed: true,
+                            isCreativeMode: false,
+                            exposedSeconds: 0f,
+                            out _,
+                            out _);
+                    }
+                    if (_rainQuicklimeExposureSec <= 0.01f)
+                    {
+                        _rainQuicklimeSpoiledNotified = false;
+                        FragileCargoDamageEvaluator.EvaluateRainBinderSpoilage(
+                            CanonicalInventoryItemIds.QuicklimePowder,
+                            isUnderActiveRain: false,
+                            isProtectedByRoofOrTarpaulinShed: true,
+                            isCreativeMode: false,
+                            exposedSeconds: 0f,
+                            out _,
+                            out _);
+                    }
+                }
+                return;
+            }
+
+            bool hasCement = false;
+            bool hasQuicklime = false;
+            Stage1VisualHotbarAndInventoryUi inv = _holsterCtrl.InventoryUi;
+            for (int i = 0; i < Stage1VisualHotbarAndInventoryUi.HotbarSlotCount; i++)
+            {
+                InventoryItemKind k = inv.HotbarSlots[i].Kind;
+                if (k == InventoryItemKind.PortlandCementBag) hasCement = true;
+                else if (k == InventoryItemKind.QuicklimePowder) hasQuicklime = true;
+            }
+            for (int i = 0; i < Stage1VisualHotbarAndInventoryUi.BackpackSlotCount; i++)
+            {
+                InventoryItemKind k = inv.BackpackSlots[i].Kind;
+                if (k == InventoryItemKind.PortlandCementBag) hasCement = true;
+                else if (k == InventoryItemKind.QuicklimePowder) hasQuicklime = true;
+            }
+
+            if (hasCement)
+            {
+                _rainCementExposureSec += dt;
+                if (FragileCargoDamageEvaluator.EvaluateRainBinderSpoilage(
+                        CanonicalInventoryItemIds.PortlandCementBag,
+                        isUnderActiveRain: true,
+                        isProtectedByRoofOrTarpaulinShed: false,
+                        isCreativeMode: false,
+                        exposedSeconds: _rainCementExposureSec,
+                        out bool cementSpoiled,
+                        out _) &&
+                    cementSpoiled &&
+                    !_rainCementSpoiledNotified)
+                {
+                    _rainCementSpoiledNotified = true;
+                    const string cementToast = "🌧️ YAĞMUR BOZULMASI: Açıkta kalan Portland Çimentosu topaklandı (%15 dayanım)! Branda Sundurma veya çatı altına alın.";
+                    _miningCtrl.LastFeedbackText = cementToast;
+                    _holsterCtrl.InventoryUi.ShowCarryRejectToast(cementToast);
+                }
+            }
+            else
+            {
+                _rainCementExposureSec = 0f;
+                _rainCementSpoiledNotified = false;
+            }
+
+            if (hasQuicklime)
+            {
+                _rainQuicklimeExposureSec += dt;
+                if (FragileCargoDamageEvaluator.EvaluateRainBinderSpoilage(
+                        CanonicalInventoryItemIds.QuicklimePowder,
+                        isUnderActiveRain: true,
+                        isProtectedByRoofOrTarpaulinShed: false,
+                        isCreativeMode: false,
+                        exposedSeconds: _rainQuicklimeExposureSec,
+                        out bool limeSpoiled,
+                        out _) &&
+                    limeSpoiled &&
+                    !_rainQuicklimeSpoiledNotified)
+                {
+                    _rainQuicklimeSpoiledNotified = true;
+                    const string limeToast = "🌧️ YAĞMUR TEHLİKESİ: Sönmemiş Kireç ıslandı ve ekzotermik olarak bozuldu! Branda Sundurma altına alın.";
+                    _miningCtrl.LastFeedbackText = limeToast;
+                    _holsterCtrl.InventoryUi.ShowCarryRejectToast(limeToast);
+                }
+            }
+            else
+            {
+                _rainQuicklimeExposureSec = 0f;
+                _rainQuicklimeSpoiledNotified = false;
+            }
+        }
+
+        private float SampleActiveHearthAndBrazierWarmthBonus(Vector3 worldPos)
+        {
+            if (_timberInteriorCtrl.TryGetFirstFireplace(out Stage1TimberInteriorController.InteriorFixture? fp) && fp != null)
+            {
+                TimberCabinInteriorSystem.RegisterOrUpdateHearth(fp.Id, fp.Position, fp.IsOpenOrLit);
+            }
+
+            float bonusC = 0f;
+            if (TimberCabinInteriorSystem.TryGetWarmestHearthInfluence(worldPos, out float hearthC) && hearthC > bonusC)
+            {
+                bonusC = hearthC;
+            }
+            if (_timberSiteRigCtrl.TryGetSiteBrazierWarmthBonus(worldPos, out float brazierC) && brazierC > bonusC)
+            {
+                bonusC = brazierC;
+            }
+            return bonusC;
+        }
+
         private uint FindNearestSitePileId(Vector3 origin, float maxDistM, SiteMaterialPileKind filterKind)
         {
             SysVec3 oSys = new(origin.x, origin.y, origin.z);
@@ -19178,28 +19894,6 @@ namespace Stratocraft.Character
                 oSys, maxDistM, out SiteMaterialPileRecord rec, filterKind: filterKind, requireStock: false)
                 ? rec.Id
                 : 0u;
-        }
-
-        private uint FindNearestStationId(Vector3 origin, float maxDistM, ArchitecturalStationType stationType)
-        {
-            ReadOnlySpan<ArchitecturalStationRecord> stations = _timberSiteRigCtrl.StationsAndPiles.StationsSpan;
-            float bestSq = maxDistM * maxDistM;
-            uint bestId = 0u;
-            for (int i = 0; i < stations.Length; i++)
-            {
-                ref readonly ArchitecturalStationRecord st = ref stations[i];
-                if (!st.IsActive || st.StationType != stationType) continue;
-                float dx = st.Position.X - origin.x;
-                float dy = st.Position.Y - origin.y;
-                float dz = st.Position.Z - origin.z;
-                float dSq = dx * dx + dy * dy + dz * dz;
-                if (dSq <= bestSq)
-                {
-                    bestSq = dSq;
-                    bestId = st.Id;
-                }
-            }
-            return bestId;
         }
 
         private int CountStationReadyOutputById(uint stationId)

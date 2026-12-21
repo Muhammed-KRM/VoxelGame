@@ -314,7 +314,7 @@ namespace Stratocraft.Character
         {
             up = NormalizeDirectionOrDefault(surfaceNormalWorld, Vector3.UnitY);
             dir = NormalizeDirectionOrDefault(courseDirWorld - up * Vector3.Dot(courseDirWorld, up), Vector3.UnitX);
-            depthAxis = NormalizeDirectionOrDefault(Vector3.Cross(up, dir), Vector3.UnitZ);
+            depthAxis = NormalizeDirectionOrDefault(Vector3.Cross(dir, up), Vector3.UnitZ);
 
             GetMasonryBlockDimensions(isAshlar, out slotSizeMeters, out pitchMeters);
             staggerOffsetMeters = staggerHalfBlock ? (pitchMeters * 0.5f) : 0f;

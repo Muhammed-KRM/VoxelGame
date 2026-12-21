@@ -21,10 +21,10 @@ namespace Stratocraft.StandaloneCoreTests
     public sealed class MasonryAndArchContractTests
     {
         [Test]
-        public void WetMortar_3PlusUncuredCourses_FailsWithWetMortarStackOverload()
+        public void WetMortar_UncuredCourseLimits_RespectMortarType_R75()
         {
-            // 1) Tekil kural dogrulamasi: 2 sira gecerli, 3+ sira WetMortarStackOverload
-            MasonrySpanRuleOutcome twoCourses = TimberStaticEquilibriumSolver.EvaluateMasonrySpanAndArchRule(
+            // 1) R7.5 gercekci harc sinirlari: CobMud >= 2, Clay >= 6, Lime/Horasan/Portland >= 13
+            MasonrySpanRuleOutcome lime12Courses = TimberStaticEquilibriumSolver.EvaluateMasonrySpanAndArchRule(
                 StructuralElementRole.AshlarMasonryWall,
                 MaterialIdCatalog.CutAshlarStone,
                 MortarType.Lime,
@@ -34,10 +34,10 @@ namespace Stratocraft.StandaloneCoreTests
                 hasLintelOrArchSupport: true,
                 hasCenteringOrFormwork: false,
                 hasKeystoneLocked: false,
-                stackedUncuredCourses: 2);
-            Assert.That(twoCourses, Is.EqualTo(MasonrySpanRuleOutcome.Valid));
+                stackedUncuredCourses: 12);
+            Assert.That(lime12Courses, Is.EqualTo(MasonrySpanRuleOutcome.Valid));
 
-            MasonrySpanRuleOutcome threeCourses = TimberStaticEquilibriumSolver.EvaluateMasonrySpanAndArchRule(
+            MasonrySpanRuleOutcome lime13Courses = TimberStaticEquilibriumSolver.EvaluateMasonrySpanAndArchRule(
                 StructuralElementRole.AshlarMasonryWall,
                 MaterialIdCatalog.CutAshlarStone,
                 MortarType.Lime,
@@ -47,10 +47,10 @@ namespace Stratocraft.StandaloneCoreTests
                 hasLintelOrArchSupport: true,
                 hasCenteringOrFormwork: false,
                 hasKeystoneLocked: false,
-                stackedUncuredCourses: 3);
-            Assert.That(threeCourses, Is.EqualTo(MasonrySpanRuleOutcome.WetMortarStackOverload));
+                stackedUncuredCourses: 13);
+            Assert.That(lime13Courses, Is.EqualTo(MasonrySpanRuleOutcome.WetMortarStackOverload));
 
-            MasonryStabilityOutcome stability3 = TimberStaticEquilibriumSolver.EvaluateMasonryPieceStability(
+            MasonryStabilityOutcome stability13 = TimberStaticEquilibriumSolver.EvaluateMasonryPieceStability(
                 StructuralElementRole.AshlarMasonryWall,
                 MaterialIdCatalog.CutAshlarStone,
                 MortarType.Lime,
@@ -62,10 +62,10 @@ namespace Stratocraft.StandaloneCoreTests
                 hasLintelOrArchSupport: true,
                 hasCenteringOrFormwork: false,
                 hasKeystoneLocked: false,
-                stackedUncuredCourses: 3);
-            Assert.That(stability3, Is.EqualTo(MasonryStabilityOutcome.WetMortarStackOverload));
+                stackedUncuredCourses: 13);
+            Assert.That(stability13, Is.EqualTo(MasonryStabilityOutcome.WetMortarStackOverload));
 
-            // 2) Gercek EvaluateDirtyIslandWithSnow ada cozucusu uzerinden 3 islak tas sirasi testi
+            // 2) Gercek EvaluateDirtyIslandWithSnow ada cozucusu uzerinden: 3 islak Lime sirasi AYAKTA kalir, 2 islak CobMud sirasi COKER!
             var solver = new TimberStaticEquilibriumSolver();
             var c0 = RigidStructurePiece.Create(1u, RigidTimberPieceKind.MasonryBlock, TimberWoodSpecies.Oak, 0.80f, 0.33f, new Vector3(0f, 0.165f, 0f), Quaternion.Identity, RigidTimberState.StaticAnchored, TimberJoineryKind.MortarBonded);
             c0.Flags |= 2;
@@ -80,8 +80,8 @@ namespace Stratocraft.StandaloneCoreTests
             c2.HalfExtents = new Vector3(0.18f, 0.40f, 0.165f);
             c2.MassKg = 240f;
 
-            RigidStructurePiece[] pieces = { c0, c1, c2 };
-            CornerBond4Interface[] bonds =
+            RigidStructurePiece[] limePieces = { c0, c1, c2 };
+            CornerBond4Interface[] limeBonds =
             {
                 ReducedAemBondEvaluator.CreateInterface(1u, in c0, in c1, new Vector3(0f, 0.33f, 0f), Vector3.UnitY, 0.18f, 0.18f, TimberJoineryKind.MortarBonded),
                 ReducedAemBondEvaluator.CreateInterface(2u, in c1, in c2, new Vector3(0f, 0.66f, 0f), Vector3.UnitY, 0.18f, 0.18f, TimberJoineryKind.MortarBonded)
@@ -89,16 +89,28 @@ namespace Stratocraft.StandaloneCoreTests
 
             byte[] mats = { MaterialIdCatalog.CutAshlarStone, MaterialIdCatalog.CutAshlarStone, MaterialIdCatalog.CutAshlarStone };
             byte[] roles = { (byte)StructuralElementRole.AshlarMasonryWall, (byte)StructuralElementRole.AshlarMasonryWall, (byte)StructuralElementRole.AshlarMasonryWall };
-            byte[] mortars = { (byte)MortarType.Lime, (byte)MortarType.Lime, (byte)MortarType.Lime };
+            byte[] limeMortars = { (byte)MortarType.Lime, (byte)MortarType.Lime, (byte)MortarType.Lime };
             float[] cures = { 0.05f, 0.05f, 0.05f };
             byte[] tempFlags = { 0, 0, 0 };
 
-            int woken = solver.EvaluateDirtyIslandWithSnow(
-                0, pieces, Span<SoilEmbedProfile>.Empty, bonds, Vector3.Zero, 10L, 0f,
-                mats, roles, mortars, cures, tempFlags);
+            int limeWoken = solver.EvaluateDirtyIslandWithSnow(
+                0, limePieces, Span<SoilEmbedProfile>.Empty, limeBonds, Vector3.Zero, 10L, 0f,
+                mats, roles, limeMortars, cures, tempFlags);
+            Assert.That(limeWoken, Is.EqualTo(0), "3 uncured Lime courses must remain standing under R7.5 rules.");
+            Assert.That(limePieces[2].State, Is.EqualTo(RigidTimberState.StaticAnchored));
 
-            Assert.That(woken, Is.GreaterThanOrEqualTo(1), "3rd uncured wet mortar course must collapse with WetMortarStackOverload.");
-            Assert.That(pieces[2].State, Is.EqualTo(RigidTimberState.DynamicActive));
+            RigidStructurePiece[] cobPieces = { c0, c1, c2 };
+            CornerBond4Interface[] cobBonds =
+            {
+                ReducedAemBondEvaluator.CreateInterface(1u, in c0, in c1, new Vector3(0f, 0.33f, 0f), Vector3.UnitY, 0.18f, 0.18f, TimberJoineryKind.MortarBonded),
+                ReducedAemBondEvaluator.CreateInterface(2u, in c1, in c2, new Vector3(0f, 0.66f, 0f), Vector3.UnitY, 0.18f, 0.18f, TimberJoineryKind.MortarBonded)
+            };
+            byte[] cobMortars = { (byte)MortarType.CobMud, (byte)MortarType.CobMud, (byte)MortarType.CobMud };
+            int cobWoken = solver.EvaluateDirtyIslandWithSnow(
+                0, cobPieces, Span<SoilEmbedProfile>.Empty, cobBonds, Vector3.Zero, 10L, 0f,
+                mats, roles, cobMortars, cures, tempFlags);
+            Assert.That(cobWoken, Is.GreaterThanOrEqualTo(1), "2+ uncured CobMud courses must collapse with WetMortarStackOverload.");
+            Assert.That(cobPieces[1].State, Is.EqualTo(RigidTimberState.DynamicActive));
         }
 
         [Test]

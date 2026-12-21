@@ -22,6 +22,16 @@ import bmesh  # type: ignore[import-not-found]
 import bpy  # type: ignore[import-not-found]
 from mathutils import Euler, Matrix, Vector  # type: ignore[import-not-found]
 
+FACTORY_ROOT = Path(__file__).resolve().parents[2]
+if str(FACTORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(FACTORY_ROOT))
+
+from generators.r6_construction_revision_glb_builder import (  # noqa: E402
+    compute_r6_socket_positions,
+    is_r6_asset,
+    sculpt_r6_asset_bmesh,
+)
+
 
 def _reset_blender_scene() -> None:
     """Fabrika sahnesini sifirlar."""
@@ -39,15 +49,17 @@ def _new_part_layer(bm: bmesh.types.BMesh):
 
 
 def _pack_rgba_int(r: int, g: int, b: int, a: int) -> int:
-    return ((r & 0xFF) << 24) | ((g & 0xFF) << 16) | ((b & 0xFF) << 8) | (a & 0xFF)
+    u32 = ((r & 0xFF) << 24) | ((g & 0xFF) << 16) | ((b & 0xFF) << 8) | (a & 0xFF)
+    return u32 - 0x100000000 if u32 >= 0x80000000 else u32
 
 
 def _unpack_rgba_int(packed: int) -> tuple[int, int, int, int]:
+    u32 = packed & 0xFFFFFFFF
     return (
-        (packed >> 24) & 0xFF,
-        (packed >> 16) & 0xFF,
-        (packed >> 8) & 0xFF,
-        packed & 0xFF,
+        (u32 >> 24) & 0xFF,
+        (u32 >> 16) & 0xFF,
+        (u32 >> 8) & 0xFF,
+        u32 & 0xFF,
     )
 
 
@@ -1045,7 +1057,9 @@ def generate_sculpted_job(job: dict[str, Any]) -> dict[str, Any]:
     bm = bmesh.new()
     layer = _new_part_layer(bm)
 
-    if category == "CalibrationProp":
+    if is_r6_asset(asset_id):
+        sculpt_r6_asset_bmesh(bm, layer, asset_id)
+    elif category == "CalibrationProp":
         _sculpt_calibration_anvil(bm, layer)
     elif category == "WeaponHilt":
         _sculpt_weapon_hilt(bm, layer, asset_id)
@@ -1158,7 +1172,10 @@ def generate_sculpted_job(job: dict[str, Any]) -> dict[str, Any]:
         indices.extend((base_i, base_i + 1, base_i + 2))
 
     bm_out.free()
-    sockets = _compute_socket_positions(required_sockets, tx, ty, tz)
+    if is_r6_asset(asset_id):
+        sockets = compute_r6_socket_positions(asset_id, required_sockets, tx, ty, tz)
+    else:
+        sockets = _compute_socket_positions(required_sockets, tx, ty, tz)
     _write_glb_binary(out_glb, asset_id, positions, normals, colors, indices, sockets)
     return {"asset_id": asset_id, "triangles": len(indices) // 3, "path": str(out_glb)}
 

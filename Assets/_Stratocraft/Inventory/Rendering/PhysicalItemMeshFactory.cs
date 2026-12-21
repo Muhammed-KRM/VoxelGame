@@ -136,6 +136,15 @@ namespace Stratocraft.Inventory.Rendering
 
                 string viaWeaponsMod = Path.Combine(dataPath, "Art", "Generated", "Weapons_Modular", cleanName);
                 if (File.Exists(viaWeaponsMod)) return viaWeaponsMod;
+
+                string viaStructuresMod = Path.Combine(dataPath, "Art", "Generated", "Structures_Modular", cleanName);
+                if (File.Exists(viaStructuresMod)) return viaStructuresMod;
+
+                string viaWorkshops = Path.Combine(dataPath, "Art", "Generated", "Workshops_29Devices", cleanName);
+                if (File.Exists(viaWorkshops)) return viaWorkshops;
+
+                string viaVehicles = Path.Combine(dataPath, "Art", "Generated", "Siege_And_Vehicles", cleanName);
+                if (File.Exists(viaVehicles)) return viaVehicles;
             }
 
             string relItems = Path.Combine("Assets", "Art", "Generated", "Items", cleanName);
@@ -143,6 +152,15 @@ namespace Stratocraft.Inventory.Rendering
 
             string relWeaponsMod = Path.Combine("Assets", "Art", "Generated", "Weapons_Modular", cleanName);
             if (File.Exists(relWeaponsMod)) return relWeaponsMod;
+
+            string relStructuresMod = Path.Combine("Assets", "Art", "Generated", "Structures_Modular", cleanName);
+            if (File.Exists(relStructuresMod)) return relStructuresMod;
+
+            string relWorkshops = Path.Combine("Assets", "Art", "Generated", "Workshops_29Devices", cleanName);
+            if (File.Exists(relWorkshops)) return relWorkshops;
+
+            string relVehicles = Path.Combine("Assets", "Art", "Generated", "Siege_And_Vehicles", cleanName);
+            if (File.Exists(relVehicles)) return relVehicles;
 
             return null;
         }
@@ -262,6 +280,49 @@ namespace Stratocraft.Inventory.Rendering
                     glbFileName = "item_tool_stone_hammer.glb";
                     templatePrimaryMatId = MaterialIdCatalog.Cobblestone;
                     return true;
+
+                // Faz R6: Gercekci Tasima, Sivi Beton & Santiye Aletleri (Assets/Art/Generated/Items & Structures_Modular)
+                case PhysicalItemArchetype.IronTampingRodItem:
+                    glbFileName = "IronTampingRod.glb";
+                    templatePrimaryMatId = MaterialIdCatalog.Steel;
+                    return true;
+                case PhysicalItemArchetype.WoodenFormworkMalletItem:
+                    glbFileName = "WoodenFormworkMallet.glb";
+                    templatePrimaryMatId = MaterialIdCatalog.OakWood;
+                    return true;
+                case PhysicalItemArchetype.ResonanceCompactionStaffItem:
+                    glbFileName = "ResonanceCompactionStaff.glb";
+                    templatePrimaryMatId = MaterialIdCatalog.QuartzGem;
+                    return true;
+                case PhysicalItemArchetype.BlacksmithBoxSpannerAndDriftPinItem:
+                    glbFileName = "BlacksmithBoxSpannerAndDriftPin.glb";
+                    templatePrimaryMatId = MaterialIdCatalog.Steel;
+                    return true;
+                case PhysicalItemArchetype.QuarryFeatherAndWedgesItem:
+                    glbFileName = "QuarryFeatherAndWedges.glb";
+                    templatePrimaryMatId = MaterialIdCatalog.Steel;
+                    return true;
+                case PhysicalItemArchetype.BrickHodCarrierItem:
+                    glbFileName = "BrickHod.glb";
+                    templatePrimaryMatId = MaterialIdCatalog.WoodPlank;
+                    return true;
+                case PhysicalItemArchetype.FreshConcreteBucketItem:
+                    glbFileName = "PouringConcreteBucket.glb";
+                    templatePrimaryMatId = MaterialIdCatalog.WetPortlandConcrete;
+                    return true;
+                case PhysicalItemArchetype.HaulerCarryHook:
+                    glbFileName = "HaulerCarryHook.glb";
+                    templatePrimaryMatId = MaterialIdCatalog.Steel;
+                    return true;
+                case PhysicalItemArchetype.TimberFormworkBoardItem:
+                    glbFileName = "TimberFormworkBoard.glb";
+                    templatePrimaryMatId = MaterialIdCatalog.FormworkTimberBoard;
+                    return true;
+                case PhysicalItemArchetype.TimberWedgeShoringPropItem:
+                    glbFileName = "TimberWedgeShoringProp.glb";
+                    templatePrimaryMatId = MaterialIdCatalog.OakWood;
+                    return true;
+
                 default:
                     glbFileName = string.Empty;
                     templatePrimaryMatId = 0;

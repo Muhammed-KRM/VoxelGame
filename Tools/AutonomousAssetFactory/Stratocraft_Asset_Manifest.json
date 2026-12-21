@@ -241,6 +241,447 @@
         "UpperArm.R"
       ],
       "bakeVat": false
+    },
+    {
+      "assetId": "IronTampingRod",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.26, "y": 1.15, "z": 0.08 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 260, "lod1": 130, "lod2": 52 },
+      "defaultMaterialId": 51,
+      "requiredSockets": [
+        "Socket_Grip_Main",
+        "Socket_Tip_Strike"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "WoodenFormworkMallet",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.22, "y": 0.54, "z": 0.13 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 240, "lod1": 120, "lod2": 48 },
+      "defaultMaterialId": 70,
+      "requiredSockets": [
+        "Socket_Grip_Main",
+        "Socket_Impact"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "ResonanceCompactionStaff",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.22, "y": 1.55, "z": 0.22 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 320, "lod1": 160, "lod2": 64 },
+      "defaultMaterialId": 41,
+      "requiredSockets": [
+        "Socket_Grip_Main",
+        "Socket_Grip_Offhand",
+        "Socket_ResonanceTip"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "BlacksmithBoxSpannerAndDriftPin",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.16, "y": 0.52, "z": 0.08 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 240, "lod1": 120, "lod2": 48 },
+      "defaultMaterialId": 134,
+      "requiredSockets": [
+        "Socket_Grip_Main",
+        "Socket_WrenchJaw"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "QuarryFeatherAndWedges",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.18, "y": 0.28, "z": 0.10 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 200, "lod1": 100, "lod2": 40 },
+      "defaultMaterialId": 51,
+      "requiredSockets": [
+        "Socket_Root",
+        "Socket_StrikeHead"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "BrickHod",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.38, "y": 1.32, "z": 0.56 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 290, "lod1": 145, "lod2": 58 },
+      "defaultMaterialId": 70,
+      "requiredSockets": [
+        "Socket_Shoulder_Mount",
+        "Socket_Cargo_Fill"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "PouringConcreteBucket",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.34, "y": 0.38, "z": 0.38 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 310, "lod1": 155, "lod2": 62 },
+      "defaultMaterialId": 51,
+      "requiredSockets": [
+        "Socket_Grip_Main",
+        "Socket_PourSpout"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "StrawShippingCrate",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.76, "y": 0.48, "z": 0.56 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 300, "lod1": 150, "lod2": 60 },
+      "defaultMaterialId": 121,
+      "requiredSockets": [
+        "Socket_Carry_TwoHand",
+        "Socket_Cargo_Fill"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "BeltedWorkLantern",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.18, "y": 0.30, "z": 0.20 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 260, "lod1": 130, "lod2": 52 },
+      "defaultMaterialId": 50,
+      "requiredSockets": [
+        "Socket_Belt_Mount",
+        "Socket_Light_Emitter"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "TripodSiteFloodlight",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.88, "y": 1.72, "z": 0.88 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 380, "lod1": 190, "lod2": 76 },
+      "defaultMaterialId": 30,
+      "requiredSockets": [
+        "Socket_Base",
+        "Socket_Light_Emitter"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "HaulerCarryHook",
+      "category": "CatalogItem",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 1.10, "y": 0.42, "z": 0.18 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 240, "lod1": 120, "lod2": 48 },
+      "defaultMaterialId": 51,
+      "requiredSockets": [
+        "Socket_Grip_Left",
+        "Socket_Grip_Right",
+        "Socket_Cargo_Clamp"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "TimberFormworkBoard",
+      "category": "ModularStructure",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 2.00, "y": 0.80, "z": 0.12 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 220, "lod1": 110, "lod2": 44 },
+      "defaultMaterialId": 152,
+      "requiredSockets": [
+        "Socket_Clamp_Left",
+        "Socket_Clamp_Right"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "TimberWedgeShoringProp",
+      "category": "ModularStructure",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.48, "y": 2.40, "z": 0.42 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 280, "lod1": 140, "lod2": 56 },
+      "defaultMaterialId": 70,
+      "requiredSockets": [
+        "Socket_Base",
+        "Socket_TopCap"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "IronScrewJackProp",
+      "category": "ModularStructure",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.44, "y": 2.40, "z": 0.44 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 360, "lod1": 180, "lod2": 72 },
+      "defaultMaterialId": 134,
+      "requiredSockets": [
+        "Socket_Base",
+        "Socket_TopCap"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "SiteTarpaulinShed",
+      "category": "ModularStructure",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 2.80, "y": 2.15, "z": 2.40 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 420, "lod1": 210, "lod2": 84 },
+      "defaultMaterialId": 74,
+      "requiredSockets": [
+        "Socket_Anchor_FL",
+        "Socket_Anchor_FR",
+        "Socket_Anchor_BL",
+        "Socket_Anchor_BR"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "HandQuernStone",
+      "category": "WorkshopDevice",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.92, "y": 1.02, "z": 0.92 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 460, "lod1": 230, "lod2": 92 },
+      "defaultMaterialId": 1,
+      "requiredSockets": [
+        "Socket_Interact",
+        "Socket_Hopper"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "ConcreteMixingTrough",
+      "category": "WorkshopDevice",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 1.85, "y": 0.68, "z": 1.10 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 400, "lod1": 200, "lod2": 80 },
+      "defaultMaterialId": 70,
+      "requiredSockets": [
+        "Socket_Interact",
+        "Socket_FluidSurface"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "MortarSlakingTrough",
+      "category": "WorkshopDevice",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 1.65, "y": 0.62, "z": 0.96 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 380, "lod1": 190, "lod2": 76 },
+      "defaultMaterialId": 71,
+      "requiredSockets": [
+        "Socket_Interact",
+        "Socket_FluidSurface"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "SiteBrazier",
+      "category": "WorkshopDevice",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.68, "y": 0.94, "z": 0.68 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 320, "lod1": 160, "lod2": 64 },
+      "defaultMaterialId": 134,
+      "requiredSockets": [
+        "Socket_Base",
+        "Socket_Heat_Emitter"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "ContinuousPaddleMixer",
+      "category": "WorkshopDevice",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 1.95, "y": 1.18, "z": 1.15 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 520, "lod1": 260, "lod2": 104 },
+      "defaultMaterialId": 51,
+      "requiredSockets": [
+        "Socket_Shaft_Drive",
+        "Socket_FluidSurface"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "WaterwheelAssembly",
+      "category": "WorkshopDevice",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 1.55, "y": 2.85, "z": 2.60 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 740, "lod1": 370, "lod2": 148 },
+      "defaultMaterialId": 70,
+      "requiredSockets": [
+        "Socket_Water_Pivot",
+        "Socket_Shaft_Out"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "MechanicalAutoBellows",
+      "category": "WorkshopDevice",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 1.25, "y": 1.05, "z": 1.65 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 400, "lod1": 200, "lod2": 80 },
+      "defaultMaterialId": 75,
+      "requiredSockets": [
+        "Socket_Shaft_Drive",
+        "Socket_Nozzle_Kiln"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "LogAndSteelCart",
+      "category": "SiteVehicle",
+      "phase": 6,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 1.48, "y": 1.02, "z": 2.75 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 580, "lod1": 290, "lod2": 116 },
+      "defaultMaterialId": 71,
+      "requiredSockets": [
+        "Socket_Handle_Pull",
+        "Socket_Cargo_Bed"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
     }
   ]
 }

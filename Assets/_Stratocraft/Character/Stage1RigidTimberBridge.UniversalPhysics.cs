@@ -305,15 +305,7 @@ namespace Stratocraft.Character
                     maxPen = pen;
                     hitPieceIdx = i;
                     pushOutMtv = ToUnityVec3(nBtoA) * pen;
-                    hitPartLabel = other.Kind switch
-                    {
-                        RigidTimberPieceKind.Post => "Ahşap Direk",
-                        RigidTimberPieceKind.Beam => "Taşıyıcı Kiriş",
-                        RigidTimberPieceKind.Rafter => "Çatı Merteği",
-                        RigidTimberPieceKind.RoofSheathing => "Çatı Kaplaması",
-                        RigidTimberPieceKind.Plank => "Ahşap Kalas/Döşeme",
-                        _ => "Duvar Kütüğü"
-                    };
+                    hitPartLabel = GetPieceDisplayLabelTr(i, other.Kind);
                 }
             }
 
@@ -363,6 +355,61 @@ namespace Stratocraft.Character
             }
 
             return false;
+        }
+
+        private string GetPieceDisplayLabelTr(int pieceIdx, RigidTimberPieceKind kind)
+        {
+            switch (kind)
+            {
+                case RigidTimberPieceKind.Post:
+                    return "Ahşap Direk";
+                case RigidTimberPieceKind.Beam:
+                    return "Taşıyıcı Kiriş";
+                case RigidTimberPieceKind.TieBeam:
+                    return "Gergi Kirişi";
+                case RigidTimberPieceKind.RidgeBeam:
+                    return "Mahya Kirişi";
+                case RigidTimberPieceKind.Brace:
+                    return "Payanda/Çapraz";
+                case RigidTimberPieceKind.Rafter:
+                    return "Çatı Merteği";
+                case RigidTimberPieceKind.RoofSheathing:
+                    return "Çatı Kaplaması";
+                case RigidTimberPieceKind.Plank:
+                    return "Ahşap Kalas/Döşeme";
+                case RigidTimberPieceKind.MasonryBlock:
+                    if ((uint)pieceIdx < (uint)_pieceMaterialIds.Length &&
+                        _pieceMaterialIds[pieceIdx] == MaterialIdCatalog.FiredClayBrick)
+                    {
+                        return "Tuğla";
+                    }
+                    return "Kesme Taş";
+                case RigidTimberPieceKind.ArchVoussoir:
+                    return "Kemer Taşı";
+                case RigidTimberPieceKind.ArchKeystone:
+                    return "Kemer Kilit Taşı";
+                case RigidTimberPieceKind.FormworkPanel:
+                    return "Kalıp Tahtası";
+                case RigidTimberPieceKind.ShoringProp:
+                    return "Teleskopik Dikme";
+                case RigidTimberPieceKind.RebarCage:
+                    return "Demir Donatı";
+                case RigidTimberPieceKind.ConcreteElement:
+                    if ((uint)pieceIdx < (uint)_pieceRole.Length &&
+                        (StructuralElementRole)_pieceRole[pieceIdx] == StructuralElementRole.RebarColumnCage)
+                    {
+                        return "Demir Donatı";
+                    }
+                    return "Beton Eleman";
+                case RigidTimberPieceKind.SteelHBeam:
+                    return "Çelik Profil";
+                case RigidTimberPieceKind.SteelDeck:
+                    return "Çelik Döşeme";
+                case RigidTimberPieceKind.LadderRungFrame:
+                    return "Dik Merdiven";
+                default:
+                    return "Duvar Kütüğü";
+            }
         }
 
         private bool TryResolveSatOverlapWithPushOut(
@@ -2666,7 +2713,8 @@ namespace Stratocraft.Character
             bool isCylinder,
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
             Material? sharedVoxelMat,
-            out int pieceIdx)
+            out int pieceIdx,
+            bool deferStaticReeval = false)
         {
             pieceIdx = -1;
             if (_livePieceCount >= MaxSchoolTotalLivePieces) return false;
@@ -2717,8 +2765,16 @@ namespace Stratocraft.Character
 
             _pieces[pieceIdx].HalfExtents = ToSysVec3(safeHe);
             _pieceHalfExtents[pieceIdx] = safeHe;
-            _pieceSettlementFlags[pieceIdx] |= 1;
-            if (isGrounded)
+            bool allowGroundAnchor = isGrounded &&
+                                     kind != RigidTimberPieceKind.Plank &&
+                                     kind != RigidTimberPieceKind.RoofSheathing &&
+                                     kind != RigidTimberPieceKind.SteelDeck &&
+                                     kind != RigidTimberPieceKind.Rafter &&
+                                     kind != RigidTimberPieceKind.FormworkPanel &&
+                                     kind != RigidTimberPieceKind.ShoringProp &&
+                                     kind != RigidTimberPieceKind.RebarCage &&
+                                     role != StructuralElementRole.RebarColumnCage;
+            if (allowGroundAnchor)
             {
                 _pieces[pieceIdx].Flags |= 2;
                 if (kind == RigidTimberPieceKind.Post)
@@ -2754,9 +2810,34 @@ namespace Stratocraft.Character
 
             MarkIslandDirty(islandId);
             MarkStructureDirty();
-            ReevaluateStaticEquilibrium(worldChunks);
-            FlushDirtyStaticTimberChunks(sharedVoxelMat, maxChunksBudget: 1);
+            if (!deferStaticReeval)
+            {
+                ReevaluateStaticEquilibrium(worldChunks);
+                FlushDirtyStaticTimberChunks(sharedVoxelMat, maxChunksBudget: 1);
+            }
             return true;
+        }
+
+        /// <summary>
+        /// Faz R7.5 (BUG-1B): Kirli statik ada sayisi (0 B GC).
+        /// </summary>
+        public int DirtyIslandCount => _dirtyIslandIds.Count;
+
+        /// <summary>
+        /// Faz R7.5 (BUG-1B): Toplu (batch) yerlestirme sonrasi kirli adalari tek seferde statik dengeye sokar (0 B GC).
+        /// </summary>
+        public int ReevaluateDirtyStaticEquilibrium(Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            return ReevaluateStaticEquilibrium(worldChunks);
+        }
+
+        /// <summary>
+        /// Faz R7.5 (BUG-3): Oyuncunun nisangahi altindaki parcanin evrensel siva/badanaya uygun bir duvar olup olmadigini kontrol eder (0 B GC).
+        /// </summary>
+        public bool IsAimingAtPlasterableWallPiece(Ray camRay, float maxDist = 5.5f)
+        {
+            if (!TryRaycastAimedPiece(camRay, maxDist, out int pieceIdx, out _)) return false;
+            return IsUniversalPlasterWallPiece(pieceIdx, allowHorizontalConcreteSlab: true);
         }
 
         /// <summary>
@@ -2897,10 +2978,21 @@ namespace Stratocraft.Character
 
                 _pieces[pIdx].HalfExtents = ToSysVec3(safeHe);
                 _pieceHalfExtents[pIdx] = safeHe;
-                _pieceSettlementFlags[pIdx] |= 1;
 
                 Vector3 wHalf = ComputeWorldAabbHalf(worldRot, safeHe);
-                bool grounded = el.IsGrounded || (worldPos.y - wHalf.y) <= buildingBaseY + 0.35f;
+                float bottomY = worldPos.y - wHalf.y;
+                bool isAtGroundBase = el.StoryIndex == 0 && bottomY <= buildingBaseY + 0.25f;
+                bool grounded = el.Kind switch
+                {
+                    PlanElementKind.Post => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
+                    PlanElementKind.ConcreteColumn => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
+                    PlanElementKind.SteelHColumn => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
+                    PlanElementKind.ConcreteFoundationSlab => isAtGroundBase || (el.StoryIndex == 0 && el.IsGrounded),
+                    PlanElementKind.MasonryPier => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
+                    PlanElementKind.MasonryWallBlock => isAtGroundBase && el.IsGrounded && school == BuildingSchoolPlanKind.StoneMasonry,
+                    PlanElementKind.WallLog => isAtGroundBase && el.IsGrounded && school == BuildingSchoolPlanKind.LogCabinNotched,
+                    _ => false
+                };
                 if (grounded)
                 {
                     _pieces[pIdx].Flags |= 2;

@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Logging;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Rendering;
 using Stratocraft.Inventory.Systems;
@@ -27,6 +28,7 @@ namespace Stratocraft.Character
             public Transform? FrontWheelPivot;
             public Material? SharedVoxelMat;
             public float WheelRollAngleDeg;
+            public float CachedCargoMassKg;
             public readonly WheelbarrowCargoBuffer Cargo = new();
             public readonly MeshFilter[] CargoSlotMfs = new MeshFilter[WheelbarrowCargoBuffer.MaxCapacity];
             public readonly MeshRenderer[] CargoSlotMrs = new MeshRenderer[WheelbarrowCargoBuffer.MaxCapacity];
@@ -40,18 +42,43 @@ namespace Stratocraft.Character
         private const float HandleThresholdLocalZ = -0.18f;
         private const byte DefaultAo = 0xE2;
 
+        public const float CartTareMassKg = 18.0f;
+        public const float QuickDumpAutoSortRadiusM = 3.5f;
+        public const string LogTagCargo = "[R5-CARGO]";
+
         private readonly List<WheelbarrowRuntimeEntry> _wheelbarrows = new(4);
         private readonly List<FacetedVoxelTriangle> _meshScratch = new(256);
+        private readonly WheelbarrowCargoEntry[] _quickDumpRemainScratch = new WheelbarrowCargoEntry[WheelbarrowCargoBuffer.MaxCapacity];
 
         private Transform? _wheelbarrowRoot;
         private Mesh? _sharedWheelbarrowBodyMesh;
         private int _activePushedIndex = -1;
+        private float _pendingPushStaminaDrain;
 
         private GUIStyle? _promptBoxStyle;
         private GUIStyle? _promptTextStyle;
+        private int _cachedPromptMode = -1;
+        private int _cachedPromptCount = -1;
+        private int _cachedPromptMassTenths = -1;
+        private string _cachedPromptLine1 = string.Empty;
 
         public bool IsPushingWheelbarrow => _activePushedIndex >= 0;
         public float CurrentPushMoveInputScale { get; private set; } = 1.0f;
+        public float TotalCargoMassKg { get; private set; }
+        public float CurrentPushStaminaDrainPerSec { get; private set; }
+
+        public float ConsumePendingPushStaminaDrain()
+        {
+            float drain = _pendingPushStaminaDrain;
+            _pendingPushStaminaDrain = 0f;
+            return drain;
+        }
+
+        public float GetWheelbarrowTotalMassKg(int index)
+        {
+            if ((uint)index >= (uint)_wheelbarrows.Count) return 0f;
+            return CartTareMassKg + _wheelbarrows[index].CachedCargoMassKg;
+        }
 
         public static bool IsStorableInWheelbarrow(InventoryItemKind kind) => kind switch
         {
@@ -102,6 +129,14 @@ namespace Stratocraft.Character
             InventoryItemKind.RammedEarthMixBucket => true,
             InventoryItemKind.TimberBeam => true,
             InventoryItemKind.LogDebarked => true,
+            InventoryItemKind.GlassPane => true,
+            InventoryItemKind.StrawShippingCrate => true,
+            InventoryItemKind.PozzolanaVolcanicAsh => true,
+            InventoryItemKind.CrushedGravelAggregate => true,
+            InventoryItemKind.CementClinkerNodule => true,
+            InventoryItemKind.GrobetonLevelingBucket => true,
+            InventoryItemKind.RomanPozzolanaConcreteBucket => true,
+            InventoryItemKind.HydraulicResonanceConcreteBucket => true,
             _ => false
         };
 
@@ -327,8 +362,17 @@ namespace Stratocraft.Character
             Transform playerTransform,
             Stage1MatterCrystalAndMiningController miningCtrl,
             Stage1HolsterAndBackpackController holsterCtrl,
-            Stage1DirectionalCombatBridge? combatBridge)
+            Stage1DirectionalCombatBridge? combatBridge,
+            Stage1TimberSiteRigController? siteRigCtrl = null,
+            bool shiftHeld = false)
         {
+            if (shiftHeld && siteRigCtrl != null &&
+                TryQuickDumpAutoSortToNearbyPiles(siteRigCtrl, playerTransform.position, cam, miningCtrl, out int dumped) &&
+                dumped > 0)
+            {
+                return true;
+            }
+
             if (_activePushedIndex >= 0)
             {
                 ReleaseActivePush(miningCtrl);
@@ -349,6 +393,7 @@ namespace Stratocraft.Character
                 }
 
                 entry.CargoSlotMfs[entry.Cargo.Count].gameObject.SetActive(false);
+                RecomputeCargoMassKg(entry);
 
                 InventoryItemKind poppedKind = (InventoryItemKind)popped.ItemKindByte;
                 bool added = holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(
@@ -381,11 +426,214 @@ namespace Stratocraft.Character
             }
 
             _activePushedIndex = idx;
-            CurrentPushMoveInputScale = ComputePushInputScale(entry.Cargo.Count, 0f);
+            RecomputeCargoMassKg(entry);
+            TotalCargoMassKg = CartTareMassKg + entry.CachedCargoMassKg;
+            CurrentPushMoveInputScale = ComputePushInputScaleAndStamina(
+                TotalCargoMassKg, 0f, holsterCtrl.IsCreativeMode, out float stamRate);
+            CurrentPushStaminaDrainPerSec = stamRate;
             holsterCtrl.HolsterMachine.RequestSheatheToEmptyHands();
             miningCtrl.LastFeedbackText =
-                $"🛞 El Arabası tutacaklarından kavrandı! ([WASD] Sür | [E / ESC] Park Et | Yüklü: {entry.Cargo.Count}/{WheelbarrowCargoBuffer.MaxCapacity})";
+                $"🛞 El Arabası tutacaklarından kavrandı ({TotalCargoMassKg:F0} kg)! ([WASD] Sür | [Shift+E] Yığınlara Boşalt | [E / ESC] Park Et | Yüklü: {entry.Cargo.Count}/{WheelbarrowCargoBuffer.MaxCapacity})";
             return true;
+        }
+
+        /// <summary>
+        /// Faz R5.2: El arabasindaki tugla/tas/harc/kereste/cimento/hafriyat yuklerini 3.5 m yaricaptaki
+        /// eslesen aktif <see cref="SiteMaterialPileRecord"/> yiginlarina otomatik tasnif ederek bosaltir (0-GC).
+        /// </summary>
+        public bool TryQuickDumpAutoSortToNearbyPiles(
+            Stage1TimberSiteRigController? siteRigCtrl,
+            Vector3 playerPos,
+            UnityEngine.Camera? cam,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            out int transferredCount,
+            float maxRadiusM = QuickDumpAutoSortRadiusM)
+        {
+            transferredCount = 0;
+            if (siteRigCtrl == null || _wheelbarrows.Count == 0) return false;
+
+            int idx = _activePushedIndex;
+            if (idx < 0)
+            {
+                if (!HasAimedWheelbarrow(cam, playerPos, out idx, out _))
+                {
+                    return false;
+                }
+            }
+            if ((uint)idx >= (uint)_wheelbarrows.Count) return false;
+
+            WheelbarrowRuntimeEntry entry = _wheelbarrows[idx];
+            if (entry.RootGo == null || entry.Cargo.IsEmpty) return false;
+
+            Vector3 wbPos = entry.RootGo.transform.position;
+            SysVec3 wbSys = new SysVec3(wbPos.x, wbPos.y, wbPos.z);
+            float safeRadius = Mathf.Max(0.5f, maxRadiusM);
+            float rSq = safeRadius * safeRadius;
+
+            int originalCount = entry.Cargo.Count;
+            int remainCount = 0;
+            ReadOnlySpan<SiteMaterialPileRecord> piles = siteRigCtrl.StationsAndPiles.SitePilesSpan;
+
+            for (int i = 0; i < originalCount; i++)
+            {
+                WheelbarrowCargoEntry item = entry.Cargo.GetAt(i);
+                InventoryItemKind kind = (InventoryItemKind)item.ItemKindByte;
+                bool deposited = false;
+
+                if (TryMapItemKindToSitePileKind(kind, out SiteMaterialPileKind targetPileKind))
+                {
+                    uint bestPileId = 0u;
+                    float bestDistSq = float.MaxValue;
+                    for (int p = 0; p < piles.Length; p++)
+                    {
+                        ref readonly SiteMaterialPileRecord pile = ref piles[p];
+                        if (!pile.IsActive || pile.Kind != targetPileKind || pile.CurrentCount >= pile.MaxCapacity)
+                        {
+                            continue;
+                        }
+                        float dSq = SysVec3.DistanceSquared(wbSys, pile.Position);
+                        if (dSq <= rSq && dSq < bestDistSq)
+                        {
+                            bestDistSq = dSq;
+                            bestPileId = pile.Id;
+                        }
+                    }
+
+                    if (bestPileId != 0u && siteRigCtrl.StationsAndPiles.BulkDepositIntoPile(bestPileId, 1) > 0)
+                    {
+                        transferredCount++;
+                        deposited = true;
+                        piles = siteRigCtrl.StationsAndPiles.SitePilesSpan;
+                    }
+                }
+
+                if (!deposited && remainCount < _quickDumpRemainScratch.Length)
+                {
+                    _quickDumpRemainScratch[remainCount++] = item;
+                }
+            }
+
+            if (transferredCount <= 0)
+            {
+                return false;
+            }
+
+            entry.Cargo.Clear();
+            for (int i = 0; i < WheelbarrowCargoBuffer.MaxCapacity; i++)
+            {
+                if (entry.CargoSlotMfs[i] != null)
+                {
+                    entry.CargoSlotMfs[i].gameObject.SetActive(false);
+                }
+            }
+
+            for (int i = 0; i < remainCount; i++)
+            {
+                WheelbarrowCargoEntry rem = _quickDumpRemainScratch[i];
+                if (!entry.Cargo.TryPush(rem.ItemKindByte, rem.SubId, in rem.ShapeDna))
+                {
+                    break;
+                }
+                int slotIdx = entry.Cargo.Count - 1;
+                PhysicalItemArchetype arch = VisualInventorySlot.MapToPhysicalArchetype((InventoryItemKind)rem.ItemKindByte, rem.SubId);
+                if (arch == PhysicalItemArchetype.None) arch = PhysicalItemArchetype.RoughStone;
+                Mesh slotMesh = PhysicalItemMeshFactory.GetOrCreateMesh(arch, rem.SubId, in rem.ShapeDna, out Vector3 natScale);
+                Vector3 groundScale = PhysicalItemMeshFactory.GetWorldGroundScale(arch, natScale);
+                MeshFilter mf = entry.CargoSlotMfs[slotIdx];
+                mf.sharedMesh = slotMesh;
+                mf.transform.localScale = groundScale * 0.52f;
+                if (entry.SharedVoxelMat != null)
+                {
+                    entry.CargoSlotMrs[slotIdx].sharedMaterial = entry.SharedVoxelMat;
+                }
+                mf.gameObject.SetActive(true);
+            }
+
+            RecomputeCargoMassKg(entry);
+            if (_activePushedIndex == idx)
+            {
+                TotalCargoMassKg = CartTareMassKg + entry.CachedCargoMassKg;
+            }
+
+            siteRigCtrl.RefreshAllDirtySitePileVisuals(entry.SharedVoxelMat);
+
+            float totalMassNow = CartTareMassKg + entry.CachedCargoMassKg;
+            RevisionDiagnosticLogger.LogEvent(
+                LogTagCargo,
+                nameof(TryQuickDumpAutoSortToNearbyPiles),
+                $"stationId={entry.StationId} dumped={transferredCount} remaining={entry.Cargo.Count} totalMassKg={totalMassNow:F1} radiusM={safeRadius:F1}");
+
+            miningCtrl.LastFeedbackText = entry.Cargo.IsEmpty
+                ? $"🛞 [Shift+E] Hızlı Tasnif: {transferredCount} parça yakındaki şantiye yığınlarına aktarıldı (Kasa boş)."
+                : $"🛞 [Shift+E] Hızlı Tasnif: {transferredCount} parça yığınlara aktarıldı (Kasada kalan: {entry.Cargo.Count}, {totalMassNow:F0} kg).";
+            return true;
+        }
+
+        public static bool TryMapItemKindToSitePileKind(InventoryItemKind kind, out SiteMaterialPileKind pileKind)
+        {
+            switch (kind)
+            {
+                case InventoryItemKind.FiredBrick:
+                case InventoryItemKind.AshlarBlock:
+                case InventoryItemKind.AdobeBrick:
+                case InventoryItemKind.RoughStoneChunk:
+                case InventoryItemKind.LimestoneChunk:
+                case InventoryItemKind.RoofTile:
+                    pileKind = SiteMaterialPileKind.StoneBrickPallet;
+                    return true;
+                case InventoryItemKind.MortarBucket:
+                case InventoryItemKind.SlakedLimePaste:
+                case InventoryItemKind.CobMudBall:
+                case InventoryItemKind.RammedEarthMixBucket:
+                    pileKind = SiteMaterialPileKind.MortarTrough;
+                    return true;
+                case InventoryItemKind.TimberPlank:
+                case InventoryItemKind.TimberBeam:
+                case InventoryItemKind.TimberFormworkBoard:
+                case InventoryItemKind.WoodenArchCentering:
+                case InventoryItemKind.SlidingEarthFormwork:
+                case InventoryItemKind.TimberWedgeShoringProp:
+                case InventoryItemKind.WoodenStake:
+                case InventoryItemKind.WoodShingle:
+                case InventoryItemKind.SplitFirewood:
+                case InventoryItemKind.Stick:
+                    pileKind = SiteMaterialPileKind.TimberStack;
+                    return true;
+                case InventoryItemKind.LogDebarked:
+                    pileKind = SiteMaterialPileKind.LogStack;
+                    return true;
+                case InventoryItemKind.SteelRebarBundle:
+                case InventoryItemKind.SteelHBeamColumn:
+                case InventoryItemKind.SteelGuyWireBrace:
+                case InventoryItemKind.SteelXBraceAndDeck:
+                case InventoryItemKind.SteelAnchorBoltSet:
+                case InventoryItemKind.WroughtIronBar:
+                case InventoryItemKind.MetalIngot:
+                    pileKind = SiteMaterialPileKind.SteelAndRebarRack;
+                    return true;
+                case InventoryItemKind.PortlandCementBag:
+                case InventoryItemKind.QuicklimePowder:
+                case InventoryItemKind.PozzolanaVolcanicAsh:
+                case InventoryItemKind.CementClinkerNodule:
+                    pileKind = SiteMaterialPileKind.CementAndLimeStack;
+                    return true;
+                case InventoryItemKind.FreshConcreteBucket:
+                case InventoryItemKind.GrobetonLevelingBucket:
+                case InventoryItemKind.RomanPozzolanaConcreteBucket:
+                case InventoryItemKind.HydraulicResonanceConcreteBucket:
+                    pileKind = SiteMaterialPileKind.ConcreteMixingTrough;
+                    return true;
+                case InventoryItemKind.LooseDirtClod:
+                case InventoryItemKind.SandPile:
+                case InventoryItemKind.ClayLump:
+                case InventoryItemKind.CrushedGravelAggregate:
+                case InventoryItemKind.SlagShard:
+                    pileKind = SiteMaterialPileKind.SpoilPile;
+                    return true;
+                default:
+                    pileKind = default;
+                    return false;
+            }
         }
 
         public void Step(
@@ -408,6 +656,8 @@ namespace Stratocraft.Character
                 {
                     _activePushedIndex = -1;
                     CurrentPushMoveInputScale = 1.0f;
+                    TotalCargoMassKg = 0f;
+                    CurrentPushStaminaDrainPerSec = 0f;
                     return;
                 }
 
@@ -417,7 +667,7 @@ namespace Stratocraft.Character
                     return;
                 }
 
-                StepPushedWheelbarrow(dt, playerTransform, worldChunks, _wheelbarrows[_activePushedIndex]);
+                StepPushedWheelbarrow(dt, playerTransform, worldChunks, _wheelbarrows[_activePushedIndex], holsterCtrl.IsCreativeMode);
                 return;
             }
 
@@ -502,8 +752,10 @@ namespace Stratocraft.Character
 
             if (pushedCount > 0)
             {
+                RecomputeCargoMassKg(entry);
+                float totalKg = CartTareMassKg + entry.CachedCargoMassKg;
                 miningCtrl.LastFeedbackText =
-                    $"🛞 Kasaya +{pushedCount}x {itemLabel} yerleştirildi (Yüklü: {entry.Cargo.Count}/{WheelbarrowCargoBuffer.MaxCapacity})";
+                    $"🛞 Kasaya +{pushedCount}x {itemLabel} yerleştirildi (Yüklü: {entry.Cargo.Count}/{WheelbarrowCargoBuffer.MaxCapacity} | {totalKg:F0} kg)";
             }
         }
 
@@ -521,10 +773,12 @@ namespace Stratocraft.Character
                 if (pushed.RootGo != null)
                 {
                     EnsureGuiStyles();
-                    DrawPromptBanner(
-                        $"🛞 El Arabası Sürülüyor (Yüklü: {pushed.Cargo.Count}/{WheelbarrowCargoBuffer.MaxCapacity})",
-                        "[WASD] Sür  |  [E / ESC] Park Et",
-                        Screen.height * 0.76f);
+                    float totalKg = CartTareMassKg + pushed.CachedCargoMassKg;
+                    string line1 = GetCachedPromptLine1(0, pushed.Cargo.Count, totalKg);
+                    string line2 = pushed.Cargo.IsEmpty
+                        ? "[WASD] Sür  |  [E / ESC] Park Et"
+                        : "[WASD] Sür  |  [Shift+E] Yığınlara Boşalt  |  [E / ESC] Park Et";
+                    DrawPromptBanner(line1, line2, Screen.height * 0.76f);
                 }
                 return;
             }
@@ -536,24 +790,47 @@ namespace Stratocraft.Character
 
             WheelbarrowRuntimeEntry entry = _wheelbarrows[idx];
             EnsureGuiStyles();
+            float entryKg = CartTareMassKg + entry.CachedCargoMassKg;
 
             if (aimingHandles)
             {
+                string line2 = entry.Cargo.IsEmpty
+                    ? "[E] Kavra & Sür  |  [Sağ Tık] Malzeme Yükle (+5 Shift)"
+                    : "[E] Kavra & Sür  |  [Shift+E] Yığınlara Boşalt  |  [Sağ Tık] Yükle";
                 DrawPromptBanner(
-                    $"🛞 Ahşap El Arabası — Tutacaklar (Yüklü: {entry.Cargo.Count}/{WheelbarrowCargoBuffer.MaxCapacity})",
-                    "[E] Kavra & Sür  |  [Sağ Tık] Malzeme Yükle (+5 Shift)",
+                    GetCachedPromptLine1(1, entry.Cargo.Count, entryKg),
+                    line2,
                     Screen.height * 0.56f);
             }
             else
             {
                 string line2 = entry.Cargo.IsEmpty
                     ? "[Sağ Tık] Malzeme Koy (+5 Shift)  |  [E] Kavra & Sür"
-                    : "[Sağ Tık] Malzeme Koy (+5 Shift)  |  [E] Üstten Al";
+                    : "[Sağ Tık] Malzeme Koy  |  [E] Üstten Al  |  [Shift+E] Yığınlara Boşalt";
                 DrawPromptBanner(
-                    $"🛞 Ahşap El Arabası Kasası ({entry.Cargo.Count}/{WheelbarrowCargoBuffer.MaxCapacity})",
+                    GetCachedPromptLine1(2, entry.Cargo.Count, entryKg),
                     line2,
                     Screen.height * 0.56f);
             }
+        }
+
+        private string GetCachedPromptLine1(int mode, int count, float totalKg)
+        {
+            int massTenths = Mathf.RoundToInt(totalKg * 10f);
+            if (_cachedPromptMode == mode && _cachedPromptCount == count && _cachedPromptMassTenths == massTenths)
+            {
+                return _cachedPromptLine1;
+            }
+            _cachedPromptMode = mode;
+            _cachedPromptCount = count;
+            _cachedPromptMassTenths = massTenths;
+            _cachedPromptLine1 = mode switch
+            {
+                0 => $"🛞 El Arabası Sürülüyor ({count}/{WheelbarrowCargoBuffer.MaxCapacity} | {totalKg:F0} kg)",
+                1 => $"🛞 Ahşap El Arabası — Tutacaklar ({count}/{WheelbarrowCargoBuffer.MaxCapacity} | {totalKg:F0} kg)",
+                _ => $"🛞 Ahşap El Arabası Kasası ({count}/{WheelbarrowCargoBuffer.MaxCapacity} | {totalKg:F0} kg)"
+            };
+            return _cachedPromptLine1;
         }
 
         public void ClearAll()
@@ -568,21 +845,41 @@ namespace Stratocraft.Character
             _wheelbarrows.Clear();
             _activePushedIndex = -1;
             CurrentPushMoveInputScale = 1.0f;
+            TotalCargoMassKg = 0f;
+            CurrentPushStaminaDrainPerSec = 0f;
+            _pendingPushStaminaDrain = 0f;
         }
 
         private void ReleaseActivePush(Stage1MatterCrystalAndMiningController miningCtrl)
         {
             _activePushedIndex = -1;
             CurrentPushMoveInputScale = 1.0f;
+            TotalCargoMassKg = 0f;
+            CurrentPushStaminaDrainPerSec = 0f;
             miningCtrl.LastFeedbackText =
-                "🛞 El Arabası park edildi. Kasaya [Sağ Tık] ile yük koyabilir, [E] ile üstten alabilirsiniz.";
+                "🛞 El Arabası park edildi. Kasaya [Sağ Tık] ile yük koyabilir, [E] ile üstten alabilir veya [Shift+E] ile yığınlara boşaltabilirsiniz.";
+        }
+
+        private static void RecomputeCargoMassKg(WheelbarrowRuntimeEntry entry)
+        {
+            float sum = 0f;
+            int cnt = entry.Cargo.Count;
+            for (int i = 0; i < cnt; i++)
+            {
+                WheelbarrowCargoEntry ce = entry.Cargo.GetAt(i);
+                sum += InventoryWeightAndEncumbranceSystem.TryGetCarrySpec(ce.ItemKindByte, ce.SubId, out ItemCarrySpec spec) && spec.IsValid
+                    ? spec.UnitMassKg
+                    : 1.0f;
+            }
+            entry.CachedCargoMassKg = sum;
         }
 
         private void StepPushedWheelbarrow(
             float dt,
             Transform playerTransform,
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
-            WheelbarrowRuntimeEntry entry)
+            WheelbarrowRuntimeEntry entry,
+            bool isCreativeMode)
         {
             Transform rootTr = entry.RootGo.transform;
             Vector3 prevPos = rootTr.position;
@@ -654,16 +951,48 @@ namespace Stratocraft.Character
                 entry.FrontWheelPivot.localRotation = Quaternion.Euler(entry.WheelRollAngleDeg, 0f, 0f);
             }
 
-            CurrentPushMoveInputScale = ComputePushInputScale(entry.Cargo.Count, frontY - rearY);
+            TotalCargoMassKg = CartTareMassKg + entry.CachedCargoMassKg;
+            CurrentPushMoveInputScale = ComputePushInputScaleAndStamina(
+                TotalCargoMassKg, frontY - rearY, isCreativeMode, out float pushStamPerSec);
+            CurrentPushStaminaDrainPerSec = pushStamPerSec;
+            if (!isCreativeMode && distMoved > 0.002f && pushStamPerSec > 0f && dt > 0f)
+            {
+                _pendingPushStaminaDrain += pushStamPerSec * dt;
+            }
         }
 
-        private static float ComputePushInputScale(int cargoCount, float frontMinusRearY)
+        private static float ComputePushInputScaleAndStamina(
+            float totalMassKg,
+            float frontMinusRearY,
+            bool isCreativeMode,
+            out float staminaDrainPerSec)
         {
-            float loadRatio = Mathf.Clamp01(cargoCount / (float)WheelbarrowCargoBuffer.MaxCapacity);
+            if (isCreativeMode)
+            {
+                staminaDrainPerSec = 0f;
+                return 1.0f;
+            }
+
+            float handleEffectiveKg = Mathf.Max(0f, totalMassKg) * 0.45f;
+            EncumbranceSnapshot bandSnap = InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(handleEffectiveKg, isCreativeMode: false);
+            float bandScale = bandSnap.Band switch
+            {
+                EncumbranceBand.FreeUnder25 => 1.00f,
+                EncumbranceBand.Slow25To45 => 0.94f,
+                EncumbranceBand.Heavy45To60 => 0.87f,
+                _ => 0.80f
+            };
             float uphill01 = Mathf.Clamp01(frontMinusRearY / 0.45f);
-            float flatScale = Mathf.Lerp(1.0f, 0.90f, loadRatio);
-            float uphillPenalty = loadRatio * uphill01 * 0.08f;
-            return Mathf.Clamp(flatScale - uphillPenalty, 0.82f, 1.0f);
+            float uphillPenalty = uphill01 * (0.04f + (1.0f - bandScale) * 0.40f);
+            float baseStam = bandSnap.Band switch
+            {
+                EncumbranceBand.FreeUnder25 => 0.7f,
+                EncumbranceBand.Slow25To45 => 1.5f,
+                EncumbranceBand.Heavy45To60 => 2.5f,
+                _ => 3.6f
+            };
+            staminaDrainPerSec = baseStam * (1.0f + uphill01 * 0.5f);
+            return Mathf.Clamp(bandScale - uphillPenalty, 0.72f, 1.0f);
         }
 
         private void EnsureRootAndSharedMesh()

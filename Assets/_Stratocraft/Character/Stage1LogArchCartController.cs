@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Logging;
 using Stratocraft.Physics.Diagnostics;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
@@ -18,6 +19,9 @@ namespace Stratocraft.Character
     /// </summary>
     public sealed class Stage1LogArchCartController
     {
+        public const string LogTagR75GlbBind = "[R7.5-GLB-BIND]";
+        public const string CartGlbAssetId = "LogAndSteelCart";
+
         public sealed class LogArchCartRuntime
         {
             public const int MaxLogSlots = LogArchCartPhysics.MaxLogSlots;
@@ -27,6 +31,7 @@ namespace Stratocraft.Character
             public Transform? ChassisTr;
             public Transform? LeftWheelTr;
             public Transform? RightWheelTr;
+            public bool UsesGlbChassisVisual;
 
             public readonly GameObject?[] BoundLogVisualGos = new GameObject?[MaxLogSlots];
             public readonly byte[] BoundWoodMats = new byte[MaxLogSlots];
@@ -455,24 +460,34 @@ namespace Stratocraft.Character
                 YawDeg = yawDeg
             };
 
+            Material? effMat = sharedVoxelMat ?? _lastSharedVoxelMat;
             GameObject root = new GameObject($"LogArchCart_{id}");
             root.transform.position = spawnPos;
             root.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
 
             GameObject chassis = new GameObject("ChassisArch");
             chassis.transform.SetParent(root.transform, false);
-            BuildLogArchChassisVisual(chassis, sharedVoxelMat);
-
-            GameObject leftWheel = CreateWheelVisual("Wheel_L", new Vector3(-0.78f, 0.48f, 0f), root.transform, sharedVoxelMat);
-            GameObject rightWheel = CreateWheelVisual("Wheel_R", new Vector3(0.78f, 0.48f, 0f), root.transform, sharedVoxelMat);
+            bool usedGlb = BuildLogArchChassisVisual(chassis, effMat, out int totalTris);
 
             rt.RootGo = root;
             rt.ChassisTr = chassis.transform;
-            rt.LeftWheelTr = leftWheel.transform;
-            rt.RightWheelTr = rightWheel.transform;
+            rt.UsesGlbChassisVisual = usedGlb;
+            if (!usedGlb)
+            {
+                GameObject leftWheel = CreateWheelVisual("Wheel_L", new Vector3(-0.78f, 0.48f, 0f), root.transform, effMat, out int lwTris);
+                GameObject rightWheel = CreateWheelVisual("Wheel_R", new Vector3(0.78f, 0.48f, 0f), root.transform, effMat, out int rwTris);
+                rt.LeftWheelTr = leftWheel.transform;
+                rt.RightWheelTr = rightWheel.transform;
+                totalTris += lwTris + rwTris;
+            }
+
+            RevisionDiagnosticLogger.LogEvent(
+                LogTagR75GlbBind,
+                nameof(SpawnLogArchCart),
+                $"assetId={CartGlbAssetId} cartId={id} usedGlb={usedGlb} tris={totalTris}");
 
             _carts.Add(rt);
-            feedback = "🛞 Kütük El Arabası (Log Arch) kuruldu! Kola nişan alıp [E] basılı tutarak tutabilir, 3 adede kadar kütük/kalas taşıyabilirsiniz.";
+            feedback = "🛞 Kütük & Çelik Arabası (LogAndSteelCart) kuruldu! Kola nişan alıp [E] basılı tutarak tutabilir, 3 adede kadar kütük/kalas/ağır kiriş taşıyabilirsiniz.";
             return rt;
         }
 
@@ -1270,7 +1285,10 @@ namespace Stratocraft.Character
             }
             if (cart.ChassisTr != null)
             {
-                cart.ChassisTr.localRotation = Quaternion.Euler(cart.State.PitchTiltDeg + visualHandlePitch, 0f, 0f);
+                float chassisPitch = cart.UsesGlbChassisVisual
+                    ? Mathf.Clamp((cart.State.PitchTiltDeg + visualHandlePitch) * 0.25f, -5f, 5f)
+                    : (cart.State.PitchTiltDeg + visualHandlePitch);
+                cart.ChassisTr.localRotation = Quaternion.Euler(chassisPitch, 0f, 0f);
             }
             if (cart.LeftWheelTr != null)
             {
@@ -1409,10 +1427,22 @@ namespace Stratocraft.Character
             return Mathf.Min(0.0f, 1.30f - halfL);
         }
 
-        private void BuildLogArchChassisVisual(GameObject chassisGo, Material? sharedMat)
+        private bool BuildLogArchChassisVisual(GameObject chassisGo, Material? sharedMat, out int emittedTris)
         {
+            Mesh? glbMesh = StructureRoleGlbRegistry.LoadConstructionRevisionGlbMeshCached(CartGlbAssetId);
+            if (glbMesh != null &&
+                glbMesh.vertexCount > 0 &&
+                !glbMesh.name.StartsWith("ArchFallback_", StringComparison.Ordinal))
+            {
+                chassisGo.AddComponent<MeshFilter>().sharedMesh = glbMesh;
+                MeshRenderer glbMr = chassisGo.AddComponent<MeshRenderer>();
+                if (sharedMat != null) glbMr.sharedMaterial = sharedMat;
+                emittedTris = glbMesh.subMeshCount > 0 ? (int)(glbMesh.GetIndexCount(0) / 3u) : (glbMesh.vertexCount / 3);
+                return true;
+            }
+
             _meshScratch.Clear();
-            // Genis A-kemer dingil (1:1 kalin tam boy kutuk rahat sigsin: +/-0.95m, kemer yuksekligi 1.55m)
+            // Genis A-kemer dingil yedek mesh (1:1 kalin tam boy kutuk rahat sigsin: +/-0.95m, kemer yuksekligi 1.55m)
             AddColoredBox(_meshScratch, new Vector3(-0.96f, 0.48f, -0.07f), new Vector3(-0.62f, 0.58f, 0.07f), MaterialIdCatalog.IronTieBeamBlock);
             AddColoredBox(_meshScratch, new Vector3(0.62f, 0.48f, -0.07f), new Vector3(0.96f, 0.58f, 0.07f), MaterialIdCatalog.IronTieBeamBlock);
             AddColoredBox(_meshScratch, new Vector3(-0.72f, 0.52f, -0.08f), new Vector3(-0.56f, 1.54f, 0.08f), MaterialIdCatalog.TreatedTimberBeam);
@@ -1422,13 +1452,15 @@ namespace Stratocraft.Character
             AddColoredBox(_meshScratch, new Vector3(-0.06f, 1.12f, 0.00f), new Vector3(0.06f, 1.24f, 2.10f), MaterialIdCatalog.WoodPlank);
             AddColoredBox(_meshScratch, new Vector3(-0.38f, 1.13f, 2.02f), new Vector3(0.38f, 1.23f, 2.14f), MaterialIdCatalog.TreatedTimberBeam);
 
+            emittedTris = _meshScratch.Count;
             Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, "Mesh_LogArchChassis");
             chassisGo.AddComponent<MeshFilter>().sharedMesh = m;
             MeshRenderer mr = chassisGo.AddComponent<MeshRenderer>();
             if (sharedMat != null) mr.sharedMaterial = sharedMat;
+            return false;
         }
 
-        private GameObject CreateWheelVisual(string name, Vector3 localPos, Transform parent, Material? sharedMat)
+        private GameObject CreateWheelVisual(string name, Vector3 localPos, Transform parent, Material? sharedMat, out int wheelTris)
         {
             GameObject wheel = new GameObject(name);
             wheel.transform.SetParent(parent, false);
@@ -1468,6 +1500,7 @@ namespace Stratocraft.Character
             AddColoredBox(_meshScratch, new Vector3(-0.04f, -0.045f, -0.40f), new Vector3(0.04f, 0.045f, 0.40f), MaterialIdCatalog.TreatedTimberBeam);
             AddColoredBox(_meshScratch, new Vector3(-0.09f, -0.11f, -0.11f), new Vector3(0.09f, 0.11f, 0.11f), MaterialIdCatalog.IronTieBeamBlock);
 
+            wheelTris = _meshScratch.Count;
             Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_{name}");
             wheel.AddComponent<MeshFilter>().sharedMesh = m;
             MeshRenderer mr = wheel.AddComponent<MeshRenderer>();

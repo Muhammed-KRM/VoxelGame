@@ -26,7 +26,20 @@ namespace Stratocraft.Character
     {
         GreenValid = 0,
         YellowWarn = 1,
-        RedInvalid = 2
+        RedInvalid = 2,
+        RedNoStock = RedInvalid
+    }
+
+    /// <summary>
+    /// Faz R4.5: Kagir Hold-Drag sirasinda eksik baglanti veya tukenen stok nedeni (0-GC HUD & red geri bildirimi).
+    /// </summary>
+    public enum DragBlockReason : byte
+    {
+        None = 0,
+        MissingPrimaryLink = 1,
+        MissingSecondaryLink = 2,
+        PrimaryStockExhausted = 3,
+        SecondaryStockExhausted = 4
     }
 
     /// <summary>
@@ -284,13 +297,24 @@ namespace Stratocraft.Character
     public sealed class ToolSiteLinkDragSession
     {
         public const string LogTagSiteLink = "[R4-SITELINK]";
+        public const string LogTagLink = "[R4-LINK]";
         public const string LogTagDrag = "[R4-DRAG]";
+        public const string LogTagDrag2D = "[R4-DRAG-2D]";
 
         public const float MaxTetherRadiusM = 5.5f;
         public const float MaxFloorDeltaM = 1.6f;
         public const float MaxCraneVerticalReachM = 14.0f;
         public const int MaxDragSlots = 128;
+        public const int MaxMasonryDragCols = 32;
+        public const int MaxMasonryDragRows = 12;
         public const int FastenersPerPlankSlot = 2;
+        private const float HorizontalAxisLockThresholdM = 0.12f;
+        private const float HorizontalSnapStepDeg = 45.0f;
+
+        private const string BlockReasonMissingPrimaryLinkText = "Tuğla Paleti bağlı değil!";
+        private const string BlockReasonMissingSecondaryLinkText = "Harç Teknesi bağlı değil!";
+        private const string BlockReasonPrimaryStockExhaustedText = "Tuğla/Taş tükendi!";
+        private const string BlockReasonSecondaryStockExhaustedText = "Harç tükendi!";
 
         private const string BreakReasonDistanceExceeded =
             "Şantiye bağı koptu: Malzeme yığınından 5.5 m menzil dışına çıkıldı.";
@@ -301,6 +325,7 @@ namespace Stratocraft.Character
 
         private readonly DragGhostSlot[] _slots = new DragGhostSlot[MaxDragSlots];
         private readonly DragGhostSlot[] _committedSlots = new DragGhostSlot[MaxDragSlots];
+        private readonly byte[] _slotSupportedScratch = new byte[MaxDragSlots];
 
         private ToolSiteLinkState _linkState;
         private ChalkLineSnapState _chalkLine;
@@ -313,11 +338,16 @@ namespace Stratocraft.Character
         private SysVec3 _surfaceNormalWorld = SysVec3.UnitY;
         private SysVec3 _fallbackDirectionWorld = SysVec3.UnitX;
         private SysVec3 _activeCourseDir = SysVec3.UnitX;
+        private SysVec3 _lockedHorizontalAxis = SysVec3.UnitX;
+        private bool _hasLockedHorizontalAxis;
         private bool _isAshlar;
         private bool _staggerHalfBlock;
         private bool _isFormworkPanel;
         private bool _isCurrentDragChalkSnapped;
         private int _courseRowCount = 1;
+        private int _currentDragCols = 1;
+        private int _currentDragRows = 1;
+        private DragBlockReason _lastBlockReason;
         private int _targetPieceOrDagIdBase = -1;
 
         private int _slotCount;
@@ -335,6 +365,8 @@ namespace Stratocraft.Character
         private int _cachedTetherMode = -1;
         private int _cachedTetherDecimeters = -1;
         private int _cachedTetherUpper = -1;
+        private int _cachedTetherPrimaryFlag = -1;
+        private int _cachedTetherSecondaryFlag = -1;
         private string _cachedTetherHud = string.Empty;
 
         private int _cachedDragMode = -1;
@@ -345,11 +377,25 @@ namespace Stratocraft.Character
         private int _cachedDragPrimary = -1;
         private int _cachedDragSecondary = -1;
         private int _cachedDragSnap = -1;
+        private int _cachedDragCols = -1;
+        private int _cachedDragRows = -1;
+        private int _cachedDragBlockReason = -1;
         private string _cachedDragHud = string.Empty;
+
+        // 0-GC [R4-DRAG-2D] degisim dedektoru
+        private int _lastLogged2DRows = -1;
+        private int _lastLogged2DCols = -1;
+        private int _lastLogged2DHasPrimary = -1;
+        private int _lastLogged2DHasMortar = -1;
+        private int _lastLogged2DValidSlots = -1;
 
         public ToolSiteLinkState LinkState => _linkState;
         public bool IsLinked => _linkState.IsLinked;
         public DragBuildToolMode LinkedToolMode => _linkState.ToolMode;
+        public bool HasMasonryPrimaryLink =>
+            _linkState.IsLinked && (_linkState.ScaffoldMiniPalletRigId != 0u || _linkState.PrimaryPileId != 0u);
+        public bool HasMasonrySecondaryLink =>
+            _linkState.IsLinked && (_linkState.ScaffoldMiniPalletRigId != 0u || _linkState.SecondaryTroughId != 0u);
 
         public ChalkLineSnapState ChalkLine => _chalkLine;
         public ref ChalkLineSnapState ChalkLineRef => ref _chalkLine;
@@ -361,6 +407,12 @@ namespace Stratocraft.Character
         public bool IsFormworkPanelDrag => _isFormworkPanel;
         public bool IsChalkSnapped => _isCurrentDragChalkSnapped;
         public int CourseRowCount => _courseRowCount;
+        public int CurrentDragCols => _currentDragCols;
+        public int CurrentDragRows => _currentDragRows;
+        public bool HasLockedHorizontalAxis => _hasLockedHorizontalAxis;
+        public SysVec3 LockedHorizontalAxis => _lockedHorizontalAxis;
+        public DragBlockReason LastBlockReason => _lastBlockReason;
+        public string LastBlockReasonHudText => GetBlockReasonHudText(_lastBlockReason);
 
         public SysVec3 DragStartWorld => _dragStartWorld;
         public SysVec3 EffectiveStartWorld => _effectiveStartWorld;
@@ -613,7 +665,8 @@ namespace Stratocraft.Character
             bool isFormworkPanel = false,
             SysVec3 fallbackDirectionWorld = default,
             int courseRowCount = 1,
-            int targetPieceOrDagIdBase = -1)
+            int targetPieceOrDagIdBase = -1,
+            bool lockFallbackHorizontalAxis = false)
         {
             DragBuildToolMode resolvedMode = mode != DragBuildToolMode.None
                 ? mode
@@ -628,17 +681,44 @@ namespace Stratocraft.Character
             _dragStartWorld = startWorld;
             _effectiveStartWorld = startWorld;
             _effectiveEndWorld = startWorld;
-            _surfaceNormalWorld = CourseAssistPreviewSession.NormalizeDirectionOrDefault(surfaceNormalWorld, SysVec3.UnitY);
+            _surfaceNormalWorld = resolvedMode == DragBuildToolMode.MasonryTrowel
+                ? SysVec3.UnitY
+                : CourseAssistPreviewSession.NormalizeDirectionOrDefault(surfaceNormalWorld, SysVec3.UnitY);
 
             SysVec3 defaultDir = _chalkLine.IsActive ? _chalkLine.GetAxisNormalized() : SysVec3.UnitX;
             _fallbackDirectionWorld = CourseAssistPreviewSession.NormalizeDirectionOrDefault(fallbackDirectionWorld, defaultDir);
-            _activeCourseDir = _fallbackDirectionWorld;
+
+            if (resolvedMode == DragBuildToolMode.MasonryTrowel)
+            {
+                SysVec3 defaultHoriz = NormalizeHorizontalOrDefault(defaultDir, SysVec3.UnitX);
+                SysVec3 fallbackHoriz = NormalizeHorizontalOrDefault(fallbackDirectionWorld, defaultHoriz);
+                if (lockFallbackHorizontalAxis)
+                {
+                    _lockedHorizontalAxis = fallbackHoriz;
+                    _hasLockedHorizontalAxis = true;
+                }
+                else
+                {
+                    _lockedHorizontalAxis = SnapHorizontalDirection(fallbackHoriz, HorizontalSnapStepDeg);
+                    _hasLockedHorizontalAxis = false;
+                }
+                _activeCourseDir = _lockedHorizontalAxis;
+            }
+            else
+            {
+                _lockedHorizontalAxis = NormalizeHorizontalOrDefault(_fallbackDirectionWorld, SysVec3.UnitX);
+                _hasLockedHorizontalAxis = false;
+                _activeCourseDir = _fallbackDirectionWorld;
+            }
 
             _isAshlar = isAshlar;
             _staggerHalfBlock = staggerHalfBlock;
             _isFormworkPanel = isFormworkPanel;
             _isCurrentDragChalkSnapped = false;
-            _courseRowCount = Math.Clamp(courseRowCount, 1, 16);
+            _courseRowCount = Math.Clamp(courseRowCount, 1, MaxMasonryDragRows);
+            _currentDragCols = 1;
+            _currentDragRows = _courseRowCount;
+            _lastBlockReason = DragBlockReason.None;
             _targetPieceOrDagIdBase = targetPieceOrDagIdBase;
 
             _isDragging = true;
@@ -648,6 +728,7 @@ namespace Stratocraft.Character
             _lastCommittedSecondaryCost = 0;
             ResetPreviewCounts();
             InvalidateDragHudCache();
+            ResetDrag2DTelemetryCache();
             return true;
         }
 
@@ -685,36 +766,81 @@ namespace Stratocraft.Character
             if (!_isDragging || _activeDragMode == DragBuildToolMode.None)
             {
                 _slotCount = 0;
+                _lastBlockReason = DragBlockReason.None;
                 ResetPreviewCounts();
                 return 0;
             }
 
-            _isCurrentDragChalkSnapped = _chalkLine.ApplySnap(
-                _dragStartWorld,
-                aimEndWorld,
-                out SysVec3 effectiveStart,
-                out SysVec3 effectiveEnd);
+            bool isMasonry = _activeDragMode == DragBuildToolMode.MasonryTrowel;
 
-            _effectiveStartWorld = effectiveStart;
-            _effectiveEndWorld = effectiveEnd;
-
-            SysVec3 up = CourseAssistPreviewSession.NormalizeDirectionOrDefault(_surfaceNormalWorld, SysVec3.UnitY);
-            SysVec3 rawDelta = effectiveEnd - effectiveStart;
-            SysVec3 planarDelta = rawDelta - up * SysVec3.Dot(rawDelta, up);
-            float planarDist = planarDelta.Length();
-
+            SysVec3 effectiveStart;
+            SysVec3 effectiveEnd;
+            SysVec3 up;
             SysVec3 rawCourseDir;
-            if (planarDist > 1e-4f)
+            float horizontalSpanM;
+
+            if (isMasonry)
             {
-                rawCourseDir = planarDelta / planarDist;
-            }
-            else if (_chalkLine.IsActive)
-            {
-                rawCourseDir = _chalkLine.GetAxisNormalized();
+                // Faz R4.5: Cirpi ipi snap'ini yatay XZ duzleminde uygula, aimEndWorld.Y yuksekligini koru!
+                SysVec3 aimPlanar = new(aimEndWorld.X, _dragStartWorld.Y, aimEndWorld.Z);
+                _isCurrentDragChalkSnapped = _chalkLine.ApplySnap(
+                    _dragStartWorld,
+                    aimPlanar,
+                    out effectiveStart,
+                    out SysVec3 effectiveEndPlanar);
+                effectiveEnd = new SysVec3(effectiveEndPlanar.X, aimEndWorld.Y, effectiveEndPlanar.Z);
+
+                _effectiveStartWorld = effectiveStart;
+                _effectiveEndWorld = effectiveEnd;
+
+                up = SysVec3.UnitY;
+                SysVec3 horizDelta = new(effectiveEnd.X - effectiveStart.X, 0f, effectiveEnd.Z - effectiveStart.Z);
+                float horizDist = horizDelta.Length();
+
+                if (_isCurrentDragChalkSnapped)
+                {
+                    _lockedHorizontalAxis = NormalizeHorizontalOrDefault(_chalkLine.GetAxisNormalized(), _lockedHorizontalAxis);
+                    _hasLockedHorizontalAxis = true;
+                }
+                else if (!_hasLockedHorizontalAxis && horizDist >= HorizontalAxisLockThresholdM)
+                {
+                    SysVec3 rawHorizDir = horizDelta / horizDist;
+                    _lockedHorizontalAxis = SnapHorizontalDirection(rawHorizDir, HorizontalSnapStepDeg);
+                    _hasLockedHorizontalAxis = true;
+                }
+
+                float signedHorizLen = SysVec3.Dot(horizDelta, _lockedHorizontalAxis);
+                horizontalSpanM = MathF.Abs(signedHorizLen);
+                rawCourseDir = signedHorizLen < -1e-4f ? -_lockedHorizontalAxis : _lockedHorizontalAxis;
             }
             else
             {
-                rawCourseDir = _fallbackDirectionWorld;
+                _isCurrentDragChalkSnapped = _chalkLine.ApplySnap(
+                    _dragStartWorld,
+                    aimEndWorld,
+                    out effectiveStart,
+                    out effectiveEnd);
+
+                _effectiveStartWorld = effectiveStart;
+                _effectiveEndWorld = effectiveEnd;
+
+                up = CourseAssistPreviewSession.NormalizeDirectionOrDefault(_surfaceNormalWorld, SysVec3.UnitY);
+                SysVec3 rawDelta = effectiveEnd - effectiveStart;
+                SysVec3 planarDelta = rawDelta - up * SysVec3.Dot(rawDelta, up);
+                horizontalSpanM = planarDelta.Length();
+
+                if (horizontalSpanM > 1e-4f)
+                {
+                    rawCourseDir = planarDelta / horizontalSpanM;
+                }
+                else if (_chalkLine.IsActive)
+                {
+                    rawCourseDir = _chalkLine.GetAxisNormalized();
+                }
+                else
+                {
+                    rawCourseDir = _fallbackDirectionWorld;
+                }
             }
 
             ResolveModeCourseGeometry(
@@ -733,17 +859,32 @@ namespace Stratocraft.Character
 
             _activeCourseDir = dir;
 
-            int cols = Math.Clamp((int)MathF.Floor((planarDist + pitch * 0.5f) / pitch), 1, MaxDragSlots);
-            int rows = _activeDragMode == DragBuildToolMode.MasonryTrowel ? _courseRowCount : 1;
+            int cols;
+            int rows;
+            if (isMasonry)
+            {
+                cols = Math.Clamp((int)MathF.Floor((horizontalSpanM + pitch * 0.5f) / pitch), 1, MaxMasonryDragCols);
+                float vertHeight = MathF.Max(0f, aimEndWorld.Y - effectiveStart.Y);
+                int dragRows = Math.Clamp((int)MathF.Floor(vertHeight / slotSize.Y) + 1, 1, MaxMasonryDragRows);
+                rows = Math.Clamp(Math.Max(_courseRowCount, dragRows), 1, MaxMasonryDragRows);
+            }
+            else
+            {
+                cols = Math.Clamp((int)MathF.Floor((horizontalSpanM + pitch * 0.5f) / pitch), 1, MaxDragSlots);
+                rows = 1;
+            }
 
-            // Adim 1: Geometri yerlesimi ve destek kontrolu (supportCheck her yuva icin en fazla 1 kez cagrilir, 0 B GC)
+            _currentDragCols = cols;
+            _currentDragRows = rows;
+
+            // Adim 1: Geometri yerlesimi ve sakullu destek kontrolu (her (row,col) ayni dikey duzlemde, 0 B GC)
             int totalSlots = 0;
             int totalSupportedSlots = 0;
 
             for (int r = 0; r < rows && totalSlots < MaxDragSlots; r++)
             {
-                bool rowStaggered = ((_staggerHalfBlock ? 1 : 0) + r) % 2 == 1;
-                float rowStaggerOffset = _activeDragMode == DragBuildToolMode.MasonryTrowel
+                bool rowStaggered = (((_staggerHalfBlock ? 1 : 0) + r) & 1) != 0;
+                float rowStaggerOffset = isMasonry
                     ? (rowStaggered ? pitch * 0.5f : 0f)
                     : baseStaggerOffset;
 
@@ -759,7 +900,18 @@ namespace Stratocraft.Character
                         c,
                         r);
 
-                    bool isSupported = supportCheck == null || supportCheck(center);
+                    bool isSupported;
+                    if (!isMasonry || r == 0)
+                    {
+                        isSupported = supportCheck == null || supportCheck(center);
+                    }
+                    else
+                    {
+                        int belowIdx = (r - 1) * cols + c;
+                        isSupported = _slotSupportedScratch[belowIdx] != 0;
+                    }
+
+                    _slotSupportedScratch[totalSlots] = isSupported ? (byte)1 : (byte)0;
                     int targetId = _targetPieceOrDagIdBase >= 0 ? (_targetPieceOrDagIdBase + totalSlots) : -1;
 
                     _slots[totalSlots] = new DragGhostSlot(
@@ -780,9 +932,36 @@ namespace Stratocraft.Character
                 }
             }
 
-            // Adim 2: Stok muhasebesi ve GreenValid / YellowWarn / RedInvalid durum renklendirmesi (0 B GC)
+            // Adim 2: Zorunlu kagir baglanti + harc denetimi ve stok muhasebesi (0 B GC)
             int remPrimary = Math.Max(0, primaryStockAvailable);
             int remSecondary = Math.Max(0, secondaryStockAvailable);
+            DragBlockReason blockReason = DragBlockReason.None;
+
+            bool forceAllRedNoStock = false;
+            if (isMasonry && !isCreativeMode)
+            {
+                if (!HasMasonryPrimaryLink)
+                {
+                    blockReason = DragBlockReason.MissingPrimaryLink;
+                    forceAllRedNoStock = true;
+                }
+                else if (!HasMasonrySecondaryLink)
+                {
+                    blockReason = DragBlockReason.MissingSecondaryLink;
+                    forceAllRedNoStock = true;
+                }
+                else if (remPrimary <= 0)
+                {
+                    blockReason = DragBlockReason.PrimaryStockExhausted;
+                    forceAllRedNoStock = true;
+                }
+                else if (remSecondary <= 0)
+                {
+                    blockReason = DragBlockReason.SecondaryStockExhausted;
+                    forceAllRedNoStock = true;
+                }
+            }
+
             bool primaryWillRunShort = !isCreativeMode && totalSupportedSlots > remPrimary;
 
             int mortarChargesRemaining = remSecondary * CourseAssistPreviewSession.BricksPerMortarBucket;
@@ -806,7 +985,7 @@ namespace Stratocraft.Character
                 if (isCreativeMode)
                 {
                     byte creativeSec = ComputeCreativeSecondaryCost(_activeDragMode, _isFormworkPanel, mortaredBrickCounter);
-                    if (_activeDragMode == DragBuildToolMode.MasonryTrowel)
+                    if (isMasonry)
                     {
                         mortaredBrickCounter++;
                     }
@@ -820,9 +999,26 @@ namespace Stratocraft.Character
                     continue;
                 }
 
-                if (remPrimary <= 0)
+                if (forceAllRedNoStock || remPrimary <= 0)
                 {
-                    slot.Status = DragSlotStatus.RedInvalid;
+                    if (!forceAllRedNoStock && remPrimary <= 0 && blockReason == DragBlockReason.None)
+                    {
+                        blockReason = DragBlockReason.PrimaryStockExhausted;
+                    }
+                    slot.Status = DragSlotStatus.RedNoStock;
+                    slot.PrimaryCost = 0;
+                    slot.SecondaryCost = 0;
+                    red++;
+                    continue;
+                }
+
+                if (isMasonry && mortarChargesRemaining <= 0)
+                {
+                    if (blockReason == DragBlockReason.None)
+                    {
+                        blockReason = DragBlockReason.SecondaryStockExhausted;
+                    }
+                    slot.Status = DragSlotStatus.RedNoStock;
                     slot.PrimaryCost = 0;
                     slot.SecondaryCost = 0;
                     red++;
@@ -837,20 +1033,13 @@ namespace Stratocraft.Character
                 bool missingSecondaryWarn = false;
                 byte secCost = 0;
 
-                if (_activeDragMode == DragBuildToolMode.MasonryTrowel)
+                if (isMasonry)
                 {
-                    if (mortarChargesRemaining > 0)
-                    {
-                        secCost = (mortaredBrickCounter % CourseAssistPreviewSession.BricksPerMortarBucket == 0)
-                            ? (byte)1
-                            : (byte)0;
-                        mortarChargesRemaining--;
-                        mortaredBrickCounter++;
-                    }
-                    else
-                    {
-                        missingSecondaryWarn = true;
-                    }
+                    secCost = (mortaredBrickCounter % CourseAssistPreviewSession.BricksPerMortarBucket == 0)
+                        ? (byte)1
+                        : (byte)0;
+                    mortarChargesRemaining--;
+                    mortaredBrickCounter++;
                 }
                 else if (_activeDragMode == DragBuildToolMode.HammerPlankOrFormwork && !_isFormworkPanel)
                 {
@@ -882,6 +1071,7 @@ namespace Stratocraft.Character
                 }
             }
 
+            _lastBlockReason = blockReason;
             _slotCount = totalSlots;
             _greenCount = green;
             _yellowCount = yellow;
@@ -889,6 +1079,45 @@ namespace Stratocraft.Character
             _pendingPrimaryCost = sumPrimaryCost;
             _pendingSecondaryCost = sumSecondaryCost;
             return _slotCount;
+        }
+
+        /// <summary>
+        /// 2B yatay+dikey surukleme degerleri (rows, cols, hasPrimary, hasMortar, validSlots) yalnizca degistiginde
+        /// <c>[R4-DRAG-2D]</c> logu uretir; degismediginde steady-state 0 B GC Alloc ile false doner.
+        /// </summary>
+        public bool TryEmitDrag2DLogIfChanged(string caller = nameof(UpdateHoldDrag))
+        {
+            if (!_isDragging || _activeDragMode != DragBuildToolMode.MasonryTrowel)
+            {
+                return false;
+            }
+
+            int rows = _currentDragRows;
+            int cols = _currentDragCols;
+            int hasPrimary = HasMasonryPrimaryLink ? 1 : 0;
+            int hasMortar = HasMasonrySecondaryLink ? 1 : 0;
+            int validSlots = ValidCommittableCount;
+
+            if (_lastLogged2DRows == rows &&
+                _lastLogged2DCols == cols &&
+                _lastLogged2DHasPrimary == hasPrimary &&
+                _lastLogged2DHasMortar == hasMortar &&
+                _lastLogged2DValidSlots == validSlots)
+            {
+                return false;
+            }
+
+            _lastLogged2DRows = rows;
+            _lastLogged2DCols = cols;
+            _lastLogged2DHasPrimary = hasPrimary;
+            _lastLogged2DHasMortar = hasMortar;
+            _lastLogged2DValidSlots = validSlots;
+
+            RevisionDiagnosticLogger.LogEvent(
+                LogTagDrag2D,
+                caller,
+                $"rows={rows} cols={cols} hasPrimary={hasPrimary != 0} hasMortar={hasMortar != 0} validSlots={validSlots}");
+            return true;
         }
 
         /// <summary>
@@ -932,6 +1161,8 @@ namespace Stratocraft.Character
             int previewGreen = _greenCount;
             int previewYellow = _yellowCount;
             int previewRed = _redCount;
+            int committedRows = _currentDragRows;
+            int committedCols = _currentDragCols;
             DragBuildToolMode committedMode = _activeDragMode;
             bool snapped = _isCurrentDragChalkSnapped;
 
@@ -942,13 +1173,15 @@ namespace Stratocraft.Character
 
             _isDragging = false;
             _slotCount = 0;
+            _hasLockedHorizontalAxis = false;
             ResetPreviewCounts();
             InvalidateDragHudCache();
+            ResetDrag2DTelemetryCache();
 
             RevisionDiagnosticLogger.LogEvent(
                 LogTagDrag,
                 nameof(CommitRelease),
-                $"action=CommitRelease mode={committedMode} validCount={committed} totalPreview={previewTotal} green={previewGreen} yellow={previewYellow} red={previewRed} primaryCost={committedPrimary} secondaryCost={committedSecondary} chalkSnapped={snapped} primaryPile={_linkState.PrimaryPileId} trough={_linkState.SecondaryTroughId} miniPalletRig={_linkState.ScaffoldMiniPalletRigId}");
+                $"action=CommitRelease mode={committedMode} rows={committedRows} cols={committedCols} validCount={committed} totalPreview={previewTotal} green={previewGreen} yellow={previewYellow} red={previewRed} primaryCost={committedPrimary} secondaryCost={committedSecondary} chalkSnapped={snapped} primaryPile={_linkState.PrimaryPileId} trough={_linkState.SecondaryTroughId} miniPalletRig={_linkState.ScaffoldMiniPalletRigId}");
 
             return committed > 0;
         }
@@ -975,8 +1208,13 @@ namespace Stratocraft.Character
             _isDragging = false;
             _slotCount = 0;
             _isCurrentDragChalkSnapped = false;
+            _hasLockedHorizontalAxis = false;
+            _currentDragCols = 1;
+            _currentDragRows = 1;
+            _lastBlockReason = DragBlockReason.None;
             ResetPreviewCounts();
             InvalidateDragHudCache();
+            ResetDrag2DTelemetryCache();
         }
 
         /// <summary>
@@ -992,10 +1230,14 @@ namespace Stratocraft.Character
             int modeInt = (int)_linkState.ToolMode;
             int distDecimeters = (int)MathF.Round(_linkState.TetherDistanceM * 10f);
             int upperFlag = _linkState.HasUpperFloorReach ? 1 : 0;
+            int primaryFlag = HasMasonryPrimaryLink ? 1 : 0;
+            int secondaryFlag = HasMasonrySecondaryLink ? 1 : 0;
 
             if (_cachedTetherMode == modeInt &&
                 _cachedTetherDecimeters == distDecimeters &&
                 _cachedTetherUpper == upperFlag &&
+                _cachedTetherPrimaryFlag == primaryFlag &&
+                _cachedTetherSecondaryFlag == secondaryFlag &&
                 _cachedTetherHud.Length > 0)
             {
                 return _cachedTetherHud;
@@ -1004,9 +1246,33 @@ namespace Stratocraft.Character
             _cachedTetherMode = modeInt;
             _cachedTetherDecimeters = distDecimeters;
             _cachedTetherUpper = upperFlag;
+            _cachedTetherPrimaryFlag = primaryFlag;
+            _cachedTetherSecondaryFlag = secondaryFlag;
+
+            string reachSuffix = _linkState.HasUpperFloorReach ? " | İskele/Vinç Aktif" : string.Empty;
+            if (_linkState.ToolMode == DragBuildToolMode.MasonryTrowel)
+            {
+                if (primaryFlag != 0 && secondaryFlag == 0)
+                {
+                    _cachedTetherHud =
+                        $"🧱 Tuğla Paleti bağlandı ({_linkState.TetherDistanceM:F1}m/{MaxTetherRadiusM:F1}m) — şimdi Harç Teknesine sağ tıkla!";
+                    return _cachedTetherHud;
+                }
+                if (primaryFlag == 0 && secondaryFlag != 0)
+                {
+                    _cachedTetherHud =
+                        $"🪣 Harç Teknesi bağlandı ({_linkState.TetherDistanceM:F1}m/{MaxTetherRadiusM:F1}m) — şimdi Tuğla Paletine sağ tıkla!";
+                    return _cachedTetherHud;
+                }
+                if (primaryFlag != 0 && secondaryFlag != 0)
+                {
+                    _cachedTetherHud =
+                        $"✅ Tuğla + Harç bağlandı ({_linkState.TetherDistanceM:F1}m/{MaxTetherRadiusM:F1}m{reachSuffix}) — [Sol Tık Basılı Tut + Sürükle] Yatay & Dikey Duvar Ör";
+                    return _cachedTetherHud;
+                }
+            }
 
             string modeLabel = GetToolModeDisplayName(_linkState.ToolMode);
-            string reachSuffix = _linkState.HasUpperFloorReach ? " | İskele/Vinç Aktif" : string.Empty;
             _cachedTetherHud =
                 $"🔗 ŞANTİYE BAĞI [{modeLabel}] {(_linkState.TetherDistanceM):F1}m / {MaxTetherRadiusM:F1}m{reachSuffix} — [Sağ Tık Basılı Tut + Sürükle] Sıra İnşa";
             return _cachedTetherHud;
@@ -1024,6 +1290,7 @@ namespace Stratocraft.Character
 
             int modeInt = (int)_activeDragMode;
             int snapFlag = _isCurrentDragChalkSnapped ? 1 : 0;
+            int blockInt = (int)_lastBlockReason;
 
             if (_cachedDragMode == modeInt &&
                 _cachedDragTotal == _slotCount &&
@@ -1033,6 +1300,9 @@ namespace Stratocraft.Character
                 _cachedDragPrimary == _pendingPrimaryCost &&
                 _cachedDragSecondary == _pendingSecondaryCost &&
                 _cachedDragSnap == snapFlag &&
+                _cachedDragCols == _currentDragCols &&
+                _cachedDragRows == _currentDragRows &&
+                _cachedDragBlockReason == blockInt &&
                 _cachedDragHud.Length > 0)
             {
                 return _cachedDragHud;
@@ -1046,12 +1316,69 @@ namespace Stratocraft.Character
             _cachedDragPrimary = _pendingPrimaryCost;
             _cachedDragSecondary = _pendingSecondaryCost;
             _cachedDragSnap = snapFlag;
+            _cachedDragCols = _currentDragCols;
+            _cachedDragRows = _currentDragRows;
+            _cachedDragBlockReason = blockInt;
 
             string modeLabel = GetToolModeDisplayName(_activeDragMode);
             string chalkTag = _isCurrentDragChalkSnapped ? " [Çırpı İpi Hizalı]" : string.Empty;
+
+            if (_activeDragMode == DragBuildToolMode.MasonryTrowel)
+            {
+                string blockMsg = GetBlockReasonHudText(_lastBlockReason);
+                if (ValidCommittableCount == 0 && !string.IsNullOrEmpty(blockMsg))
+                {
+                    _cachedDragHud =
+                        $"🚫 [{modeLabel}] {blockMsg} ({_currentDragCols}×{_currentDragRows} = {_slotCount} kırmızı) — [ESC] İptal";
+                    return _cachedDragHud;
+                }
+                string warnTag = !string.IsNullOrEmpty(blockMsg) ? $" | ⚠️ {blockMsg}" : string.Empty;
+                _cachedDragHud =
+                    $"🧱 [{modeLabel}{chalkTag}] {_currentDragCols}×{_currentDragRows} | Geçerli: {ValidCommittableCount}/{_slotCount} (Yeşil:{_greenCount} Sarı:{_yellowCount} Kırmızı:{_redCount}){warnTag} | Maliyet: {_pendingPrimaryCost} Tuğla + {_pendingSecondaryCost} Harç — [Bırak] İnşa Et | [ESC] İptal";
+                return _cachedDragHud;
+            }
+
             _cachedDragHud =
                 $"🧱 [{modeLabel}{chalkTag}] Geçerli: {ValidCommittableCount}/{_slotCount} (Yeşil:{_greenCount} Sarı:{_yellowCount} Kırmızı:{_redCount}) | Maliyet: {_pendingPrimaryCost} Ana + {_pendingSecondaryCost} Ek — [Sağ Tık Bırak] İnşa Et | [ESC] İptal";
             return _cachedDragHud;
+        }
+
+        public static string GetBlockReasonHudText(DragBlockReason reason)
+        {
+            return reason switch
+            {
+                DragBlockReason.MissingPrimaryLink => BlockReasonMissingPrimaryLinkText,
+                DragBlockReason.MissingSecondaryLink => BlockReasonMissingSecondaryLinkText,
+                DragBlockReason.PrimaryStockExhausted => BlockReasonPrimaryStockExhaustedText,
+                DragBlockReason.SecondaryStockExhausted => BlockReasonSecondaryStockExhaustedText,
+                _ => string.Empty
+            };
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static SysVec3 NormalizeHorizontalOrDefault(SysVec3 v, SysVec3 fallback)
+        {
+            float lenSq = v.X * v.X + v.Z * v.Z;
+            if (lenSq > 1e-8f)
+            {
+                float inv = 1f / MathF.Sqrt(lenSq);
+                return new SysVec3(v.X * inv, 0f, v.Z * inv);
+            }
+            float fLenSq = fallback.X * fallback.X + fallback.Z * fallback.Z;
+            if (fLenSq > 1e-8f)
+            {
+                float invF = 1f / MathF.Sqrt(fLenSq);
+                return new SysVec3(fallback.X * invF, 0f, fallback.Z * invF);
+            }
+            return SysVec3.UnitX;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static SysVec3 SnapHorizontalDirection(SysVec3 horizUnitDir, float stepDeg)
+        {
+            float angleDeg = MathF.Atan2(horizUnitDir.Z, horizUnitDir.X) * (180.0f / MathF.PI);
+            float snappedRad = MathF.Round(angleDeg / stepDeg) * stepDeg * (MathF.PI / 180.0f);
+            return new SysVec3(MathF.Cos(snappedRad), 0f, MathF.Sin(snappedRad));
         }
 
         public static string GetToolModeDisplayName(DragBuildToolMode mode)
@@ -1102,18 +1429,15 @@ namespace Stratocraft.Character
         {
             if (mode == DragBuildToolMode.MasonryTrowel)
             {
-                CourseAssistPreviewSession.ComputeMasonryCourseBasis(
-                    rawCourseDir,
-                    surfaceNormal,
-                    isAshlar,
-                    staggerHalfBlock,
-                    out dir,
-                    out up,
-                    out _,
-                    out rotation,
-                    out slotSizeMeters,
-                    out pitchMeters,
-                    out staggerOffsetMeters);
+                // Faz R4.5: Tugla/kesme tas uzun ekseni (+X / HalfExtents.X) dogrudan yatay duvar ekseni `dir` ile
+                // birebir hizalanir (Cross(up, dir) det=-1 yansima matrisi yerine kesin +Y eksen acisi;
+                // Transform(UnitX, rot) == dir ve UnityQuat * Vector3.right == dir, dot > 0.9999f, 0 B GC).
+                up = SysVec3.UnitY;
+                dir = NormalizeHorizontalOrDefault(rawCourseDir, SysVec3.UnitX);
+                float yawRad = MathF.Atan2(-dir.Z, dir.X);
+                rotation = SysQuat.Normalize(SysQuat.CreateFromAxisAngle(SysVec3.UnitY, yawRad));
+                CourseAssistPreviewSession.GetMasonryBlockDimensions(isAshlar, out slotSizeMeters, out pitchMeters);
+                staggerOffsetMeters = staggerHalfBlock ? (pitchMeters * 0.5f) : 0f;
                 return;
             }
 
@@ -1121,8 +1445,9 @@ namespace Stratocraft.Character
             dir = CourseAssistPreviewSession.NormalizeDirectionOrDefault(
                 rawCourseDir - up * SysVec3.Dot(rawCourseDir, up),
                 SysVec3.UnitX);
+            // Sag-el ortonormal taban (det = +1): forward = Cross(right, up) = Cross(dir, up)
             SysVec3 depthAxis = CourseAssistPreviewSession.NormalizeDirectionOrDefault(
-                SysVec3.Cross(up, dir),
+                SysVec3.Cross(dir, up),
                 SysVec3.UnitZ);
             rotation = CourseAssistPreviewSession.CreateCourseBasisRotation(dir, up, depthAxis);
             staggerOffsetMeters = 0f;
@@ -1204,6 +1529,8 @@ namespace Stratocraft.Character
             _cachedTetherMode = -1;
             _cachedTetherDecimeters = -1;
             _cachedTetherUpper = -1;
+            _cachedTetherPrimaryFlag = -1;
+            _cachedTetherSecondaryFlag = -1;
             _cachedTetherHud = string.Empty;
         }
 
@@ -1218,7 +1545,20 @@ namespace Stratocraft.Character
             _cachedDragPrimary = -1;
             _cachedDragSecondary = -1;
             _cachedDragSnap = -1;
+            _cachedDragCols = -1;
+            _cachedDragRows = -1;
+            _cachedDragBlockReason = -1;
             _cachedDragHud = string.Empty;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void ResetDrag2DTelemetryCache()
+        {
+            _lastLogged2DRows = -1;
+            _lastLogged2DCols = -1;
+            _lastLogged2DHasPrimary = -1;
+            _lastLogged2DHasMortar = -1;
+            _lastLogged2DValidSlots = -1;
         }
     }
 }

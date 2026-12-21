@@ -52,6 +52,8 @@ namespace Stratocraft.Character
     {
         public const string LogTagDrop = "[R4-DROP]";
         public const string LogTagLadder = "[R4-LADDER]";
+        public const string LogTagR75GlbBind = "[R7.5-GLB-BIND]";
+        public const string BrickHodGlbAssetId = "BrickHod";
 
         public const int MaxShoulderPlankCount = 3;
         public const int MaxBrickHodBricks = 12;
@@ -648,6 +650,10 @@ namespace Stratocraft.Character
         private GameObject? _shoulderTimberLogProxyGo;
         private GameObject? _lastShoulderBodyRoot;
         private Material? _lastShoulderMat;
+        private Mesh? _cachedShoulderBrickHodSourceMesh;
+        private Mesh? _cachedShoulderBrickHodGlbMesh;
+        private int _cachedShoulderBrickHodTris;
+        private bool _wasCarryingBrickHodVisual;
 
         public void ClearCarriedShoulderLog()
         {
@@ -692,9 +698,13 @@ namespace Stratocraft.Character
             {
                 EnsureShoulderTimberLogProxyInitialized(playerBodyRoot ?? _lastShoulderBodyRoot, sharedVoxelMat ?? _lastShoulderMat, CarryCore.BrickHodMaterialId);
             }
-            else if (_shoulderTimberLogProxyGo != null && _shoulderTimberLogProxyGo.activeSelf)
+            else
             {
-                _shoulderTimberLogProxyGo.SetActive(false);
+                _wasCarryingBrickHodVisual = false;
+                if (_shoulderTimberLogProxyGo != null && _shoulderTimberLogProxyGo.activeSelf)
+                {
+                    _shoulderTimberLogProxyGo.SetActive(false);
+                }
             }
 
             RecalculateTotalCarriedMassKg(0f);
@@ -779,6 +789,7 @@ namespace Stratocraft.Character
                 }
             }
 
+            _wasCarryingBrickHodVisual = false;
             if (_shoulderTimberLogProxyGo != null && _shoulderTimberLogProxyGo.activeSelf)
             {
                 _shoulderTimberLogProxyGo.SetActive(false);
@@ -4185,6 +4196,46 @@ namespace Stratocraft.Character
             }
         }
 
+        private bool TryGetOrBuildShoulderBrickHodGlbMesh(out Mesh? shoulderAlignedMesh, out int triCount)
+        {
+            Mesh? rawGlb = StructureRoleGlbRegistry.LoadConstructionRevisionGlbMeshCached(ShoulderAndBrickHodCarryCore.BrickHodGlbAssetId);
+            if (rawGlb == null ||
+                rawGlb.vertexCount <= 0 ||
+                rawGlb.name.StartsWith("ArchFallback_", StringComparison.Ordinal))
+            {
+                shoulderAlignedMesh = null;
+                triCount = 0;
+                return false;
+            }
+
+            if (_cachedShoulderBrickHodGlbMesh != null && ReferenceEquals(_cachedShoulderBrickHodSourceMesh, rawGlb))
+            {
+                shoulderAlignedMesh = _cachedShoulderBrickHodGlbMesh;
+                triCount = _cachedShoulderBrickHodTris;
+                return true;
+            }
+
+            // BrickHod.glb BottomCenter_Zero (sap ucu Y=0, deri omuz yastigi Socket_Shoulder_Mount Y=0.87m, Z=-0.04m)
+            // oldugu icin #366 omuz localPosition ofsetini %100 koruyarak yastik merkezini yerel (0,0,0) omuz noktasina hizala (tek seferlik onbellek -> 0 B/kare GC).
+            Mesh shifted = UnityEngine.Object.Instantiate(rawGlb);
+            shifted.name = "Mesh_BrickHod_GlbShoulderMount";
+            Vector3[] verts = shifted.vertices;
+            Vector3 mountShift = new Vector3(0f, -0.87f, 0.04f);
+            for (int i = 0; i < verts.Length; i++)
+            {
+                verts[i] += mountShift;
+            }
+            shifted.vertices = verts;
+            shifted.RecalculateBounds();
+
+            _cachedShoulderBrickHodSourceMesh = rawGlb;
+            _cachedShoulderBrickHodGlbMesh = shifted;
+            _cachedShoulderBrickHodTris = shifted.subMeshCount > 0 ? (int)(shifted.GetIndexCount(0) / 3u) : (shifted.vertexCount / 3);
+            shoulderAlignedMesh = shifted;
+            triCount = _cachedShoulderBrickHodTris;
+            return true;
+        }
+
         private void EnsureShoulderTimberLogProxyInitialized(GameObject? playerBodyRoot, Material? sharedMat, byte woodMat)
         {
             if (playerBodyRoot != null) _lastShoulderBodyRoot = playerBodyRoot;
@@ -4205,9 +4256,17 @@ namespace Stratocraft.Character
                 var mr = _shoulderTimberLogProxyGo.AddComponent<MeshRenderer>();
                 if (sharedMat != null) mr.sharedMaterial = sharedMat;
             }
-            else if (_shoulderTimberLogProxyGo.transform.parent != attachParent)
+            else
             {
-                _shoulderTimberLogProxyGo.transform.SetParent(attachParent, false);
+                if (_shoulderTimberLogProxyGo.transform.parent != attachParent)
+                {
+                    _shoulderTimberLogProxyGo.transform.SetParent(attachParent, false);
+                }
+                if (sharedMat != null)
+                {
+                    var mr = _shoulderTimberLogProxyGo.GetComponent<MeshRenderer>();
+                    if (mr != null && mr.sharedMaterial == null) mr.sharedMaterial = sharedMat;
+                }
             }
 
             _shoulderTimberLogProxyGo.transform.localPosition = IsCarryingBrickHod
@@ -4223,11 +4282,33 @@ namespace Stratocraft.Character
                     : new Vector3(0.38f, 1.05f, 0.38f));
 
             MeshFilter mf = _shoulderTimberLogProxyGo.GetComponent<MeshFilter>();
+            if (IsCarryingBrickHod)
+            {
+                if (TryGetOrBuildShoulderBrickHodGlbMesh(out Mesh? hodGlbMesh, out int hodTris) && hodGlbMesh != null)
+                {
+                    mf.sharedMesh = hodGlbMesh;
+                    if (!_wasCarryingBrickHodVisual)
+                    {
+                        _wasCarryingBrickHodVisual = true;
+                        RevisionDiagnosticLogger.LogEvent(
+                            ShoulderAndBrickHodCarryCore.LogTagR75GlbBind,
+                            nameof(EnsureShoulderTimberLogProxyInitialized),
+                            $"assetId={ShoulderAndBrickHodCarryCore.BrickHodGlbAssetId} usedGlb=True tris={hodTris}");
+                    }
+                    _shoulderTimberLogProxyGo.SetActive(true);
+                    return;
+                }
+            }
+            else
+            {
+                _wasCarryingBrickHodVisual = false;
+            }
+
             _heldBlockTris.Clear();
             byte actualMat = woodMat != 0 ? woodMat : MaterialIdCatalog.OakWood;
             if (IsCarryingBrickHod)
             {
-                // Ahsap V-tekne omuz tasiyicisi (BrickHod) + uzun tutma sapi + icindeki gorunur tugla/kesme tas/harc kovasi yigini!
+                // Ahsap V-tekne omuz tasiyicisi (BrickHod) + uzun tutma sapi + icindeki gorunur tugla/kesme tas/harc kovasi yigini (yedek prosedurel mesh)!
                 EmitBoxTris(_heldBlockTris, new SysVec3(-0.03f, -0.58f, -0.03f), new SysVec3(0.03f, 0.04f, 0.03f), MaterialIdCatalog.TreatedTimberBeam);
                 EmitBoxTris(_heldBlockTris, new SysVec3(-0.22f, 0.02f, -0.26f), new SysVec3(0.22f, 0.07f, 0.26f), MaterialIdCatalog.OakWood);
                 EmitBoxTris(_heldBlockTris, new SysVec3(-0.24f, 0.07f, -0.26f), new SysVec3(-0.19f, 0.30f, 0.26f), MaterialIdCatalog.WoodPlank);
@@ -4267,6 +4348,15 @@ namespace Stratocraft.Character
                         EmitBoxTris(_heldBlockTris, new SysVec3(-0.14f, 0.07f, zCenter - 0.10f), new SysVec3(0.14f, 0.29f, zCenter + 0.10f), MaterialIdCatalog.OakWood);
                         EmitBoxTris(_heldBlockTris, new SysVec3(-0.12f, 0.24f, zCenter - 0.08f), new SysVec3(0.12f, 0.31f, zCenter + 0.08f), MaterialIdCatalog.LimeWashPlaster);
                     }
+                }
+
+                if (!_wasCarryingBrickHodVisual)
+                {
+                    _wasCarryingBrickHodVisual = true;
+                    RevisionDiagnosticLogger.LogEvent(
+                        ShoulderAndBrickHodCarryCore.LogTagR75GlbBind,
+                        nameof(EnsureShoulderTimberLogProxyInitialized),
+                        $"assetId={ShoulderAndBrickHodCarryCore.BrickHodGlbAssetId} usedGlb=False tris={_heldBlockTris.Count}");
                 }
             }
             else if (IsCarryingLongPlanks)

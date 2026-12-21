@@ -16,6 +16,10 @@ from generators.base_generator import ManifestEntry, build_calibration_glb
 from generators.blender.blender_runner import run_blender_sculpt_batch
 from generators.neural_sculpt_pipeline import NeuralSculptPipeline
 from generators.procedural_creature_builder import ProceduralCreatureBuilder
+from generators.r6_construction_revision_glb_builder import (
+    build_r6_python_fallback_glb,
+    is_r6_asset,
+)
 from generators.voxel_template_generator import (
     compile_25_mine_and_13_cage_templates,
     compile_75_battery_templates,
@@ -52,11 +56,14 @@ def _repo_root() -> Path:
 def _category_to_output_folder(category: str) -> str:
     folder_map = {
         "CalibrationProp": "Calibration",
+        "CatalogItem": "Items",
         "WeaponHilt": "Weapons_Modular",
         "Armor15Piece": "Armors_15Piece",
+        "ModularStructure": "Structures_Modular",
         "WorkshopDevice": "Workshops_29Devices",
         "ClanStructure": "Structures_24Active",
         "SiegeWeapon": "Siege_And_Vehicles",
+        "SiteVehicle": "Siege_And_Vehicles",
         "Creature": "Creatures_21",
         "Boss": "Bosses_13_And_Disasters_12",
     }
@@ -93,6 +100,8 @@ def _generate_single_asset_python_fallback(
     has_cuda_gpu: bool = False,
 ) -> Path:
     """Blender bulunmayan CI ortamlarinda saf Python yedek ureticisini calistirir."""
+    if is_r6_asset(entry.asset_id):
+        return build_r6_python_fallback_glb(entry, out_glb)
     if entry.category == "WeaponHilt":
         return WeaponHiltGenerator().generate(entry, out_glb)
     if entry.category == "Armor15Piece":

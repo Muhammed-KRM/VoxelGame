@@ -1,22 +1,24 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using Stratocraft.Core.Construction;
 using Stratocraft.Core.Logging;
 using Stratocraft.Core.Structures;
 using Stratocraft.Physics.Concrete;
 using Stratocraft.Physics.RigidTimber;
+using Stratocraft.Voxel.Jobs;
+using SysVec3 = System.Numerics.Vector3;
+using SysQuat = System.Numerics.Quaternion;
 #if UNITY_5_3_OR_NEWER
-using System.Collections.Generic;
 using Stratocraft.Core.Constants;
 using Stratocraft.Physics.Diagnostics;
 using Stratocraft.Voxel.Data;
-using Stratocraft.Voxel.Jobs;
 using Stratocraft.WorldGen.Generators;
 using Unity.Jobs;
 using UnityEngine;
-using SysVec3 = System.Numerics.Vector3;
-using SysQuat = System.Numerics.Quaternion;
 #endif
 
 namespace Stratocraft.Character
@@ -322,6 +324,1924 @@ namespace Stratocraft.Character
             pushZ = bestDirZ * bestHorizPush;
             return true;
         }
+
+        // =========================================================================
+        // Faz R7: BinaryFormatVersion = 4 Save/Load Codec (v2/v3 Backward-Compatible)
+        // =========================================================================
+
+        public const uint BinaryFormatMagic = 0x52544232u; // 'RTB2'
+        public const int LegacyV2BinaryFormatVersion = 2;
+        public const int LegacyV3BinaryFormatVersion = 3;
+        public const int BinaryFormatVersion = 4;
+        public const uint RevisionV4TailMagic = 0x52563453u; // 'RV4S'
+
+        public const float MaxSerializedAirVoid01 = 0.35f;
+        public const int MaxSerializedPiecesCap = 32768;
+        public const int MaxSerializedBondsCap = 131072;
+        public const int MaxSerializedCustomVerticesCap = 65535;
+        public const int MaxSerializedCustomIndicesCap = 196605;
+        public const int MaxSerializedRevisionListCap = 256;
+        public const int StreamHeaderByteLength = 24;
+
+        internal static bool HasRemainingStreamBytes(BinaryReader br, long requiredBytes)
+        {
+            if (requiredBytes <= 0) return true;
+            Stream? s = br.BaseStream;
+            if (s == null) return false;
+            if (!s.CanSeek) return true;
+            return (s.Length - s.Position) >= requiredBytes;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void WriteSysVec3(BinaryWriter w, SysVec3 v)
+        {
+            w.Write(v.X);
+            w.Write(v.Y);
+            w.Write(v.Z);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void WriteSysQuat(BinaryWriter w, SysQuat q)
+        {
+            w.Write(q.X);
+            w.Write(q.Y);
+            w.Write(q.Z);
+            w.Write(q.W);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static SysVec3 ReadSysVec3(BinaryReader r) => new SysVec3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static SysQuat ReadSysQuat(BinaryReader r) => new SysQuat(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+
+        public static void WriteStreamHeader(
+            BinaryWriter bw,
+            int formatVersion,
+            uint nextPieceId,
+            uint nextBondId,
+            int nextIslandId,
+            int activePieces)
+        {
+            if (bw == null) throw new ArgumentNullException(nameof(bw));
+            bw.Write(BinaryFormatMagic);
+            bw.Write(formatVersion);
+            bw.Write(nextPieceId);
+            bw.Write(nextBondId);
+            bw.Write(nextIslandId);
+            bw.Write(activePieces);
+        }
+
+        public static bool TryReadAndValidateStreamHeader(
+            BinaryReader? br,
+            out int formatVersion,
+            out uint nextPieceId,
+            out uint nextBondId,
+            out int nextIslandId,
+            out int pieceCount,
+            out BinarySaveReadStatus status)
+        {
+            formatVersion = 0;
+            nextPieceId = 10000u;
+            nextBondId = 1u;
+            nextIslandId = 1;
+            pieceCount = 0;
+
+            if (br == null)
+            {
+                status = BinarySaveReadStatus.NullReader;
+                return false;
+            }
+
+            if (!HasRemainingStreamBytes(br, StreamHeaderByteLength))
+            {
+                status = BinarySaveReadStatus.TruncatedHeader;
+                return false;
+            }
+
+            try
+            {
+                uint magic = br.ReadUInt32();
+                if (magic != BinaryFormatMagic)
+                {
+                    status = BinarySaveReadStatus.InvalidMagic;
+                    return false;
+                }
+
+                int ver = br.ReadInt32();
+                if (ver < 1 || ver > BinaryFormatVersion)
+                {
+                    status = BinarySaveReadStatus.UnsupportedVersion;
+                    return false;
+                }
+
+                uint npId = br.ReadUInt32();
+                uint nbId = br.ReadUInt32();
+                int niId = br.ReadInt32();
+                int rawCount = br.ReadInt32();
+                if (rawCount < 0 || rawCount > MaxSerializedPiecesCap)
+                {
+                    status = BinarySaveReadStatus.InvalidSectionCount;
+                    return false;
+                }
+
+                long minBytesPerPiece = ver >= 4 ? 309L : (ver >= 3 ? 302L : 287L);
+                if (!HasRemainingStreamBytes(br, ((long)rawCount * minBytesPerPiece) + 4L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    return false;
+                }
+
+                formatVersion = ver;
+                nextPieceId = npId;
+                nextBondId = nbId;
+                nextIslandId = niId;
+                pieceCount = rawCount;
+                status = BinarySaveReadStatus.Success;
+                return true;
+            }
+            catch (EndOfStreamException)
+            {
+                status = BinarySaveReadStatus.TruncatedHeader;
+                return false;
+            }
+            catch (IOException)
+            {
+                status = BinarySaveReadStatus.TruncatedHeader;
+                return false;
+            }
+        }
+
+        public static void WritePieceBinaryRecord(
+            BinaryWriter bw,
+            in BridgePieceBinaryRecord rec,
+            int formatVersion = BinaryFormatVersion)
+        {
+            if (bw == null) throw new ArgumentNullException(nameof(bw));
+
+            ref readonly RigidStructurePiece p = ref rec.Piece;
+            bw.Write(p.PieceId);
+            bw.Write(p.SplitParentId);
+            bw.Write(p.IslandId);
+            bw.Write((byte)p.State);
+            bw.Write((byte)p.Kind);
+            bw.Write((byte)p.Species);
+            bw.Write((byte)p.NotchFlags);
+            bw.Write(p.Flags);
+            bw.Write(p.LengthM);
+            bw.Write(p.DiameterM);
+            bw.Write(p.MassKg);
+            bw.Write(p.InvMass);
+            WriteSysVec3(bw, p.Position);
+            WriteSysQuat(bw, p.Rotation);
+            WriteSysVec3(bw, p.LinearVelocity);
+            WriteSysVec3(bw, p.AngularVelocity);
+            WriteSysVec3(bw, p.InvInertiaLocal);
+            WriteSysVec3(bw, p.HalfExtents);
+            bw.Write(p.PlasticTiltRad);
+            bw.Write(p.VisualSagMeters);
+            bw.Write(p.Damage01);
+            bw.Write(p.SleepTimerSec);
+
+            ref readonly SoilEmbedProfile sp = ref rec.Soil;
+            bw.Write(sp.PieceId);
+            bw.Write(sp.EmbedDepthM);
+            bw.Write(sp.DirDepthPosX);
+            bw.Write(sp.DirDepthNegX);
+            bw.Write(sp.DirDepthPosZ);
+            bw.Write(sp.DirDepthNegZ);
+            bw.Write(sp.DirSoilMatPosX);
+            bw.Write(sp.DirSoilMatNegX);
+            bw.Write(sp.DirSoilMatPosZ);
+            bw.Write(sp.DirSoilMatNegZ);
+            bw.Write(sp.CompactionFactor);
+            bw.Write(sp.HasStoneCollar);
+            bw.Write((byte)sp.LastDecision);
+            bw.Write(sp.PivotDepthZr);
+            bw.Write(sp.ResistMomentPosX);
+            bw.Write(sp.ResistMomentNegX);
+            bw.Write(sp.ResistMomentPosZ);
+            bw.Write(sp.ResistMomentNegZ);
+            bw.Write(sp.RotStiffnessPosX);
+            bw.Write(sp.RotStiffnessNegX);
+            bw.Write(sp.RotStiffnessPosZ);
+            bw.Write(sp.RotStiffnessNegZ);
+            bw.Write(sp.AsymmetricPushX);
+            bw.Write(sp.AsymmetricPushZ);
+            bw.Write(sp.LastDriveMomentNm);
+            bw.Write(sp.LastEffectiveResistMomentNm);
+            bw.Write(sp.LastWoodYieldMomentNm);
+            bw.Write(sp.LastTiltAngleRad);
+            bw.Write(sp.OverturnDirX);
+            bw.Write(sp.OverturnDirZ);
+
+            ref readonly PieceCarpentryProfile cp = ref rec.Carpentry;
+            bw.Write(cp.GrooveSectorMask);
+            bw.Write(cp.PendingSector);
+            bw.Write(cp.PendingHits);
+            bw.Write(cp.PendingActionKind);
+            bw.Write(cp.EndSaddleNotchMask);
+            bw.Write(cp.TenonEndMask);
+            bw.Write(cp.ChinkedSeamMask);
+            bw.Write(cp.TopSaddleAxisMask);
+            bw.Write(cp.SideMortiseCount);
+            for (int m = 0; m < 8; m++)
+            {
+                bw.Write(cp.GetMortiseLocalY(m));
+                bw.Write(cp.GetMortiseSector(m));
+            }
+
+            bw.Write(rec.MaterialId);
+            bw.Write(rec.GablePieceRole);
+            bw.Write(rec.GableWattleState);
+            bw.Write(rec.WallPlasterStage);
+            bw.Write(rec.WallPlasterCure01);
+            bw.Write(rec.InteriorRoleFlags);
+            bw.Write(rec.PlankStripCount);
+
+            if (formatVersion >= 3)
+            {
+                bw.Write(rec.StructuralRole);
+                bw.Write(rec.MortarType);
+                bw.Write(rec.CureRatio01);
+                bw.Write(rec.MaturityDegSec);
+                bw.Write(rec.TempFlags);
+                bw.Write(rec.FillRatio01);
+                bw.Write(rec.PaintColorId);
+            }
+
+            if (formatVersion >= 4)
+            {
+                bw.Write((byte)rec.ConcreteMix);
+                bw.Write(rec.AirVoid01);
+                short clampedPuddleIdx = (short)Math.Clamp((int)rec.LinkedSlurryPuddleIdx, -1, ViscousConcreteSlurrySystem.MaxActivePuddles - 1);
+                bw.Write(clampedPuddleIdx);
+            }
+
+            FacetedVoxelTriangle[]? customTris = rec.CustomLocalTris;
+            if (customTris != null && customTris.Length > 0)
+            {
+                int safeTriCount = Math.Min(customTris.Length, 21845); // 21845 * 3 = 65535 max verts
+                int vLen = safeTriCount * 3;
+                bw.Write((byte)1);
+                bw.Write(vLen);
+                for (int ti = 0; ti < safeTriCount; ti++)
+                {
+                    ref readonly FacetedVoxelTriangle ft = ref customTris[ti];
+                    bw.Write(ft.V0.X); bw.Write(ft.V0.Y); bw.Write(ft.V0.Z);
+                    bw.Write(ft.Normal.X); bw.Write(ft.Normal.Y); bw.Write(ft.Normal.Z);
+                    bw.Write(ft.MaterialId); bw.Write(ft.Temperature); bw.Write(ft.FacetShade); bw.Write(ft.AmbientOcclusion);
+
+                    bw.Write(ft.V1.X); bw.Write(ft.V1.Y); bw.Write(ft.V1.Z);
+                    bw.Write(ft.Normal.X); bw.Write(ft.Normal.Y); bw.Write(ft.Normal.Z);
+                    bw.Write(ft.MaterialId); bw.Write(ft.Temperature); bw.Write(ft.FacetShade); bw.Write(ft.AmbientOcclusion);
+
+                    bw.Write(ft.V2.X); bw.Write(ft.V2.Y); bw.Write(ft.V2.Z);
+                    bw.Write(ft.Normal.X); bw.Write(ft.Normal.Y); bw.Write(ft.Normal.Z);
+                    bw.Write(ft.MaterialId); bw.Write(ft.Temperature); bw.Write(ft.FacetShade); bw.Write(ft.AmbientOcclusion);
+                }
+                bw.Write(vLen);
+                for (int idxVal = 0; idxVal < vLen; idxVal++)
+                {
+                    bw.Write(idxVal);
+                }
+            }
+            else
+            {
+                bw.Write((byte)0);
+            }
+        }
+
+        public static bool TryReadPieceBinaryRecord(
+            BinaryReader br,
+            int formatVersion,
+            List<FacetedVoxelTriangle>? triScratch,
+            out BridgePieceBinaryRecord rec,
+            out BinarySaveReadStatus status)
+        {
+            rec = default;
+            if (br == null)
+            {
+                status = BinarySaveReadStatus.NullReader;
+                return false;
+            }
+
+            long minPieceBytes = formatVersion >= 4 ? 309L : (formatVersion >= 3 ? 302L : 287L);
+            if (!HasRemainingStreamBytes(br, minPieceBytes))
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                return false;
+            }
+
+            try
+            {
+                rec.Piece = new RigidStructurePiece
+                {
+                    PieceId = br.ReadUInt32(),
+                    SplitParentId = br.ReadUInt32(),
+                    IslandId = br.ReadInt32(),
+                    State = (RigidTimberState)br.ReadByte(),
+                    Kind = (RigidTimberPieceKind)br.ReadByte(),
+                    Species = (TimberWoodSpecies)br.ReadByte(),
+                    NotchFlags = (TimberJoineryKind)br.ReadByte(),
+                    Flags = br.ReadByte(),
+                    LengthM = br.ReadSingle(),
+                    DiameterM = br.ReadSingle(),
+                    MassKg = br.ReadSingle(),
+                    InvMass = br.ReadSingle(),
+                    Position = ReadSysVec3(br),
+                    Rotation = ReadSysQuat(br),
+                    LinearVelocity = ReadSysVec3(br),
+                    AngularVelocity = ReadSysVec3(br),
+                    InvInertiaLocal = ReadSysVec3(br),
+                    HalfExtents = ReadSysVec3(br),
+                    PlasticTiltRad = br.ReadSingle(),
+                    VisualSagMeters = br.ReadSingle(),
+                    Damage01 = br.ReadSingle(),
+                    SleepTimerSec = br.ReadSingle()
+                };
+
+                rec.Soil = new SoilEmbedProfile
+                {
+                    PieceId = br.ReadUInt32(),
+                    EmbedDepthM = br.ReadSingle(),
+                    DirDepthPosX = br.ReadSingle(),
+                    DirDepthNegX = br.ReadSingle(),
+                    DirDepthPosZ = br.ReadSingle(),
+                    DirDepthNegZ = br.ReadSingle(),
+                    DirSoilMatPosX = br.ReadByte(),
+                    DirSoilMatNegX = br.ReadByte(),
+                    DirSoilMatPosZ = br.ReadByte(),
+                    DirSoilMatNegZ = br.ReadByte(),
+                    CompactionFactor = br.ReadSingle(),
+                    HasStoneCollar = br.ReadByte(),
+                    LastDecision = (SoilEmbedDecision)br.ReadByte(),
+                    PivotDepthZr = br.ReadSingle(),
+                    ResistMomentPosX = br.ReadSingle(),
+                    ResistMomentNegX = br.ReadSingle(),
+                    ResistMomentPosZ = br.ReadSingle(),
+                    ResistMomentNegZ = br.ReadSingle(),
+                    RotStiffnessPosX = br.ReadSingle(),
+                    RotStiffnessNegX = br.ReadSingle(),
+                    RotStiffnessPosZ = br.ReadSingle(),
+                    RotStiffnessNegZ = br.ReadSingle(),
+                    AsymmetricPushX = br.ReadSingle(),
+                    AsymmetricPushZ = br.ReadSingle(),
+                    LastDriveMomentNm = br.ReadSingle(),
+                    LastEffectiveResistMomentNm = br.ReadSingle(),
+                    LastWoodYieldMomentNm = br.ReadSingle(),
+                    LastTiltAngleRad = br.ReadSingle(),
+                    OverturnDirX = br.ReadSingle(),
+                    OverturnDirZ = br.ReadSingle()
+                };
+
+                var cp = new PieceCarpentryProfile
+                {
+                    GrooveSectorMask = br.ReadByte(),
+                    PendingSector = br.ReadByte(),
+                    PendingHits = br.ReadByte(),
+                    PendingActionKind = br.ReadByte(),
+                    EndSaddleNotchMask = br.ReadByte(),
+                    TenonEndMask = br.ReadByte(),
+                    ChinkedSeamMask = br.ReadByte(),
+                    TopSaddleAxisMask = br.ReadByte(),
+                    SideMortiseCount = 0
+                };
+                byte savedMortiseCount = Math.Min(br.ReadByte(), (byte)8);
+                for (int m = 0; m < 8; m++)
+                {
+                    float my = br.ReadSingle();
+                    byte ms = br.ReadByte();
+                    if (m < savedMortiseCount)
+                    {
+                        cp.AddOrUpdateMortise(ms, my);
+                    }
+                }
+                rec.Carpentry = cp;
+
+                rec.MaterialId = br.ReadByte();
+                rec.GablePieceRole = br.ReadByte();
+                rec.GableWattleState = br.ReadByte();
+                rec.WallPlasterStage = br.ReadByte();
+                rec.WallPlasterCure01 = br.ReadSingle();
+                rec.InteriorRoleFlags = br.ReadByte();
+                byte stripCount = br.ReadByte();
+                rec.PlankStripCount = stripCount == 0 ? (byte)1 : stripCount;
+
+                // Graceful defaults for legacy formats
+                rec.StructuralRole = 0;
+                rec.MortarType = 0;
+                rec.CureRatio01 = 1f;
+                rec.MaturityDegSec = 0f;
+                rec.TempFlags = 0;
+                rec.FillRatio01 = 1f;
+                rec.PaintColorId = 0;
+                rec.ConcreteMix = ConcreteMixKind.None;
+                rec.AirVoid01 = 0f;
+                rec.LinkedSlurryPuddleIdx = -1;
+
+                if (formatVersion >= 3)
+                {
+                    rec.StructuralRole = br.ReadByte();
+                    rec.MortarType = br.ReadByte();
+                    float rawCure = br.ReadSingle();
+                    rec.CureRatio01 = float.IsFinite(rawCure) ? Math.Clamp(rawCure, 0f, 1f) : 1f;
+                    float rawMat = br.ReadSingle();
+                    rec.MaturityDegSec = float.IsFinite(rawMat) ? MathF.Max(0f, rawMat) : 0f;
+                    rec.TempFlags = br.ReadByte();
+                    float rawFill = br.ReadSingle();
+                    rec.FillRatio01 = float.IsFinite(rawFill) ? Math.Clamp(rawFill, 0.20f, 1.0f) : 1.0f;
+                    byte savedPaint = br.ReadByte();
+                    rec.PaintColorId = savedPaint <= 8 ? savedPaint : (byte)0;
+                }
+
+                if (formatVersion >= 4)
+                {
+                    byte rawMix = br.ReadByte();
+                    rec.ConcreteMix = rawMix <= (byte)ConcreteMixKind.HydraulicResonanceC40
+                        ? (ConcreteMixKind)rawMix
+                        : ConcreteMixKind.None;
+                    float rawVoid = br.ReadSingle();
+                    rec.AirVoid01 = float.IsFinite(rawVoid) ? Math.Clamp(rawVoid, 0f, MaxSerializedAirVoid01) : 0f;
+                    short rawPuddleIdx = br.ReadInt16();
+                    rec.LinkedSlurryPuddleIdx = (rawPuddleIdx >= -1 && rawPuddleIdx < ViscousConcreteSlurrySystem.MaxActivePuddles)
+                        ? rawPuddleIdx
+                        : (short)-1;
+                }
+                else if (rec.MortarType == (byte)MortarType.PortlandConcrete)
+                {
+                    // Legacy v3 concrete upgrade default: map PortlandConcrete -> StructuralC25
+                    rec.ConcreteMix = ConcreteMixKind.StructuralC25;
+                    bool alreadyCompactedOrCured = rec.CureRatio01 >= 0.99f ||
+                        (rec.TempFlags & (byte)TemporarySupportFlags.IsVibratedConcrete) != 0;
+                    rec.AirVoid01 = alreadyCompactedOrCured ? 0f : ConcreteMixConstants.DefaultInitialAirVoid01;
+                    rec.LinkedSlurryPuddleIdx = -1;
+                }
+
+                byte hasCustomMesh = br.ReadByte();
+                if (hasCustomMesh != 0)
+                {
+                    if (!HasRemainingStreamBytes(br, 4L))
+                    {
+                        status = BinarySaveReadStatus.TruncatedPayload;
+                        return false;
+                    }
+                    int vCount = br.ReadInt32();
+                    if (vCount < 0 || vCount > MaxSerializedCustomVerticesCap)
+                    {
+                        status = BinarySaveReadStatus.InvalidSectionCount;
+                        return false;
+                    }
+                    if (!HasRemainingStreamBytes(br, ((long)vCount * 28L) + 4L))
+                    {
+                        status = BinarySaveReadStatus.TruncatedPayload;
+                        return false;
+                    }
+
+                    var verts = new SysVec3[vCount];
+                    var norms = new SysVec3[vCount];
+                    var colR = new byte[vCount];
+                    var colG = new byte[vCount];
+                    var colB = new byte[vCount];
+                    var colA = new byte[vCount];
+                    for (int vi = 0; vi < vCount; vi++)
+                    {
+                        verts[vi] = ReadSysVec3(br);
+                        norms[vi] = ReadSysVec3(br);
+                        colR[vi] = br.ReadByte();
+                        colG[vi] = br.ReadByte();
+                        colB[vi] = br.ReadByte();
+                        colA[vi] = br.ReadByte();
+                    }
+
+                    int tCount = br.ReadInt32();
+                    if (tCount < 0 || tCount > MaxSerializedCustomIndicesCap)
+                    {
+                        status = BinarySaveReadStatus.InvalidSectionCount;
+                        return false;
+                    }
+                    if (!HasRemainingStreamBytes(br, (long)tCount * 4L))
+                    {
+                        status = BinarySaveReadStatus.TruncatedPayload;
+                        return false;
+                    }
+
+                    var tris = new int[tCount];
+                    for (int ti = 0; ti < tCount; ti++)
+                    {
+                        tris[ti] = br.ReadInt32();
+                    }
+
+                    List<FacetedVoxelTriangle> scratch = triScratch ?? new List<FacetedVoxelTriangle>(Math.Max(4, tCount / 3));
+                    scratch.Clear();
+                    for (int ti = 0; ti + 2 < tCount; ti += 3)
+                    {
+                        int i0 = tris[ti];
+                        int i1 = tris[ti + 1];
+                        int i2 = tris[ti + 2];
+                        if ((uint)i0 >= (uint)vCount || (uint)i1 >= (uint)vCount || (uint)i2 >= (uint)vCount)
+                        {
+                            continue;
+                        }
+                        SysVec3 nSum = norms[i0] + norms[i1] + norms[i2];
+                        SysVec3 nAvg = nSum.LengthSquared() > 1e-8f ? SysVec3.Normalize(nSum) : SysVec3.UnitY;
+                        scratch.Add(new FacetedVoxelTriangle
+                        {
+                            V0 = verts[i0],
+                            V1 = verts[i1],
+                            V2 = verts[i2],
+                            Normal = nAvg,
+                            MaterialId = colR[i0],
+                            Temperature = colG[i0],
+                            FacetShade = colB[i0],
+                            AmbientOcclusion = colA[i0]
+                        });
+                    }
+
+                    if (scratch.Count > 0)
+                    {
+                        var built = new FacetedVoxelTriangle[scratch.Count];
+                        for (int ci = 0; ci < built.Length; ci++)
+                        {
+                            built[ci] = scratch[ci];
+                        }
+                        rec.CustomLocalTris = built;
+                    }
+                }
+
+                status = BinarySaveReadStatus.Success;
+                return true;
+            }
+            catch (EndOfStreamException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                return false;
+            }
+            catch (IOException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                return false;
+            }
+        }
+
+        public static void WriteBondBinaryRecord(
+            BinaryWriter bw,
+            in CornerBond4Interface cb,
+            int formatVersion = BinaryFormatVersion)
+        {
+            if (bw == null) throw new ArgumentNullException(nameof(bw));
+            bw.Write(cb.BondId);
+            bw.Write(cb.PieceA);
+            bw.Write(cb.PieceB);
+            bw.Write((byte)cb.Joinery);
+            if (formatVersion >= 2)
+            {
+                bw.Write((byte)cb.LoadRole);
+            }
+            bw.Write(cb.CornerBrokenMask);
+            bw.Write(cb.IsActive);
+            bw.Write(cb.ContactAreaM2);
+            bw.Write(cb.ComplianceMPerN);
+            bw.Write(cb.LastStressRatio01);
+            WriteSysVec3(bw, cb.LocalA0); WriteSysVec3(bw, cb.LocalA1); WriteSysVec3(bw, cb.LocalA2); WriteSysVec3(bw, cb.LocalA3);
+            WriteSysVec3(bw, cb.LocalB0); WriteSysVec3(bw, cb.LocalB1); WriteSysVec3(bw, cb.LocalB2); WriteSysVec3(bw, cb.LocalB3);
+            bw.Write(cb.LambdaN0); bw.Write(cb.LambdaN1); bw.Write(cb.LambdaN2); bw.Write(cb.LambdaN3);
+            bw.Write(cb.LambdaT0); bw.Write(cb.LambdaT1); bw.Write(cb.LambdaT2); bw.Write(cb.LambdaT3);
+        }
+
+        public static bool TryReadBondBinaryRecord(
+            BinaryReader br,
+            int formatVersion,
+            out CornerBond4Interface cb,
+            out BinarySaveReadStatus status)
+        {
+            cb = default;
+            if (br == null)
+            {
+                status = BinarySaveReadStatus.NullReader;
+                return false;
+            }
+
+            long minBondBytes = formatVersion >= 2 ? 156L : 155L;
+            if (!HasRemainingStreamBytes(br, minBondBytes))
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                return false;
+            }
+
+            try
+            {
+                cb = new CornerBond4Interface
+                {
+                    BondId = br.ReadUInt32(),
+                    PieceA = br.ReadUInt32(),
+                    PieceB = br.ReadUInt32(),
+                    Joinery = (TimberJoineryKind)br.ReadByte(),
+                    LoadRole = formatVersion >= 2
+                        ? (StructuralBondLoadRole)br.ReadByte()
+                        : StructuralBondLoadRole.LoadBearingVerticalOrSeat,
+                    CornerBrokenMask = br.ReadByte(),
+                    IsActive = br.ReadByte(),
+                    ContactAreaM2 = br.ReadSingle(),
+                    ComplianceMPerN = br.ReadSingle(),
+                    LastStressRatio01 = br.ReadSingle(),
+                    LocalA0 = ReadSysVec3(br), LocalA1 = ReadSysVec3(br), LocalA2 = ReadSysVec3(br), LocalA3 = ReadSysVec3(br),
+                    LocalB0 = ReadSysVec3(br), LocalB1 = ReadSysVec3(br), LocalB2 = ReadSysVec3(br), LocalB3 = ReadSysVec3(br),
+                    LambdaN0 = br.ReadSingle(), LambdaN1 = br.ReadSingle(), LambdaN2 = br.ReadSingle(), LambdaN3 = br.ReadSingle(),
+                    LambdaT0 = br.ReadSingle(), LambdaT1 = br.ReadSingle(), LambdaT2 = br.ReadSingle(), LambdaT3 = br.ReadSingle()
+                };
+                status = BinarySaveReadStatus.Success;
+                return true;
+            }
+            catch (EndOfStreamException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                return false;
+            }
+            catch (IOException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                return false;
+            }
+        }
+
+        public static void WriteBinarySnapshot(
+            BinaryWriter bw,
+            in BridgeBinarySaveSnapshot snapshot,
+            int formatVersion = BinaryFormatVersion)
+        {
+            if (bw == null) throw new ArgumentNullException(nameof(bw));
+            if (formatVersion < 1 || formatVersion > BinaryFormatVersion)
+            {
+                throw new ArgumentOutOfRangeException(nameof(formatVersion));
+            }
+
+            BridgePieceBinaryRecord[]? pieces = snapshot.Pieces;
+            int pieceCount = pieces != null ? pieces.Length : 0;
+            WriteStreamHeader(
+                bw,
+                formatVersion,
+                snapshot.NextPieceId == 0u ? 10000u : snapshot.NextPieceId,
+                snapshot.NextBondId == 0u ? 1u : snapshot.NextBondId,
+                snapshot.NextIslandId <= 0 ? 1 : snapshot.NextIslandId,
+                pieceCount);
+
+            for (int i = 0; i < pieceCount; i++)
+            {
+                WritePieceBinaryRecord(bw, in pieces![i], formatVersion);
+            }
+
+            CornerBond4Interface[]? bonds = snapshot.Bonds;
+            int bondCount = bonds != null ? bonds.Length : 0;
+            bw.Write(bondCount);
+            for (int b = 0; b < bondCount; b++)
+            {
+                WriteBondBinaryRecord(bw, in bonds![b], formatVersion);
+            }
+
+            if (formatVersion >= 4)
+            {
+                snapshot.RevisionV4.WriteTo(bw);
+            }
+        }
+
+        public static bool TryReadBinarySnapshot(
+            BinaryReader? br,
+            out BridgeBinarySaveSnapshot snapshot,
+            out BinarySaveReadStatus status)
+        {
+            snapshot = default;
+            snapshot.RevisionV4 = RevisionV4SavePayload.CreateDefault();
+
+            if (!TryReadAndValidateStreamHeader(
+                    br,
+                    out int formatVersion,
+                    out uint nextPieceId,
+                    out uint nextBondId,
+                    out int nextIslandId,
+                    out int pieceCount,
+                    out status))
+            {
+                return false;
+            }
+
+            BinaryReader reader = br!;
+            var triScratch = new List<FacetedVoxelTriangle>(32);
+            BridgePieceBinaryRecord[] pieces = pieceCount > 0
+                ? new BridgePieceBinaryRecord[pieceCount]
+                : Array.Empty<BridgePieceBinaryRecord>();
+
+            for (int i = 0; i < pieceCount; i++)
+            {
+                if (!TryReadPieceBinaryRecord(reader, formatVersion, triScratch, out pieces[i], out status))
+                {
+                    snapshot = default;
+                    return false;
+                }
+            }
+
+            if (!HasRemainingStreamBytes(reader, 4L))
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                snapshot = default;
+                return false;
+            }
+
+            int bondCount;
+            try
+            {
+                bondCount = reader.ReadInt32();
+            }
+            catch (EndOfStreamException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                snapshot = default;
+                return false;
+            }
+            catch (IOException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                snapshot = default;
+                return false;
+            }
+
+            if (bondCount < 0 || bondCount > MaxSerializedBondsCap)
+            {
+                status = BinarySaveReadStatus.InvalidSectionCount;
+                snapshot = default;
+                return false;
+            }
+
+            long minBondBytes = formatVersion >= 2 ? 156L : 155L;
+            if (!HasRemainingStreamBytes(reader, (long)bondCount * minBondBytes))
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                snapshot = default;
+                return false;
+            }
+
+            CornerBond4Interface[] bonds = bondCount > 0
+                ? new CornerBond4Interface[bondCount]
+                : Array.Empty<CornerBond4Interface>();
+            for (int b = 0; b < bondCount; b++)
+            {
+                if (!TryReadBondBinaryRecord(reader, formatVersion, out bonds[b], out status))
+                {
+                    snapshot = default;
+                    return false;
+                }
+            }
+
+            RevisionV4SavePayload revPayload = RevisionV4SavePayload.CreateDefault();
+            if (formatVersion >= 4)
+            {
+                if (!RevisionV4SavePayload.TryReadFrom(reader, out revPayload, out status))
+                {
+                    snapshot = default;
+                    return false;
+                }
+            }
+
+            snapshot = new BridgeBinarySaveSnapshot
+            {
+                FormatVersion = formatVersion,
+                NextPieceId = nextPieceId,
+                NextBondId = nextBondId,
+                NextIslandId = nextIslandId,
+                Pieces = pieces,
+                Bonds = bonds,
+                RevisionV4 = revPayload
+            };
+            status = BinarySaveReadStatus.Success;
+            return true;
+        }
+    }
+
+    public enum BinarySaveReadStatus : byte
+    {
+        Success = 0,
+        NullReader = 1,
+        TruncatedHeader = 2,
+        InvalidMagic = 3,
+        UnsupportedVersion = 4,
+        InvalidSectionCount = 5,
+        TruncatedPayload = 6,
+        InvalidRevisionTailMagic = 7
+    }
+
+    public enum RevisionV4CargoCarrierKind : byte
+    {
+        Wheelbarrow = 0,
+        LogAndSteelCart = 1,
+        BrickHod = 2,
+        ScaffoldMiniPallet = 3
+    }
+
+    public struct RevisionV4SlurryPuddleSnapshot
+    {
+        public SlurryPuddleHeader Header;
+        public SlurryColumnCell[]? Cells;
+    }
+
+    public struct RevisionV4PotLifeEntry
+    {
+        public int SlotOrStationId;
+        public byte IsStationTrough;
+        public byte IsContinuousMixerPowered;
+        public ConcretePotLifeState PotLife;
+    }
+
+    public struct RevisionV4CargoCarrierSnapshot
+    {
+        public uint CarrierId;
+        public RevisionV4CargoCarrierKind CarrierKind;
+        public SysVec3 Position;
+        public float YawDegrees;
+        public float TareMassKg;
+        public float CargoMassKg;
+        public int PrimaryItemId;
+        public int PrimaryCount;
+        public int SecondaryItemId;
+        public int SecondaryCount;
+    }
+
+    public struct BridgePieceBinaryRecord
+    {
+        public RigidStructurePiece Piece;
+        public SoilEmbedProfile Soil;
+        public PieceCarpentryProfile Carpentry;
+        public byte MaterialId;
+        public byte GablePieceRole;
+        public byte GableWattleState;
+        public byte WallPlasterStage;
+        public float WallPlasterCure01;
+        public byte InteriorRoleFlags;
+        public byte PlankStripCount;
+        // v3+
+        public byte StructuralRole;
+        public byte MortarType;
+        public float CureRatio01;
+        public float MaturityDegSec;
+        public byte TempFlags;
+        public float FillRatio01;
+        public byte PaintColorId;
+        // v4+
+        public ConcreteMixKind ConcreteMix;
+        public float AirVoid01;
+        public short LinkedSlurryPuddleIdx;
+        // Custom local mesh triangles
+        public FacetedVoxelTriangle[]? CustomLocalTris;
+    }
+
+    public struct BridgeBinarySaveSnapshot
+    {
+        public int FormatVersion;
+        public uint NextPieceId;
+        public uint NextBondId;
+        public int NextIslandId;
+        public BridgePieceBinaryRecord[]? Pieces;
+        public CornerBond4Interface[]? Bonds;
+        public RevisionV4SavePayload RevisionV4;
+    }
+
+    /// <summary>
+    /// Faz R7 (AK-37 / DOK4): BinaryFormatVersion = 4 opsiyonel revizyon kayit yuku.
+    /// Steady-state oyunda 0 B/kare GC (yalnizca Save/Load aninda seri hale getirilir).
+    /// Hem bos (empty) hem de tam dolu (SlurryPuddles, PotLife, SitePiles/SpoilPile, TarpaulinShed, SiteBrazier, CargoCarriers, SiteBom)
+    /// kayitlari %100 kayipsiz round-trip eder.
+    /// </summary>
+    public struct RevisionV4SavePayload
+    {
+        public bool NearSiteBrazierHint;
+        public float WeatherAmbientTempC;
+        public bool WeatherUnderRain;
+        public bool HasActiveSiteBomPlan;
+        public uint SiteBomLowStockMask;
+        public SiteBomCounts SiteBomRequired;
+        public SiteBomCounts SiteBomAvailable;
+        public RevisionV4SlurryPuddleSnapshot[]? SlurryPuddles;
+        public RevisionV4PotLifeEntry[]? PotLifeEntries;
+        public SiteMaterialPileRecord[]? SitePiles;
+        public SiteTarpaulinShedRecord[]? TarpaulinSheds;
+        public SiteBrazierRecord[]? SiteBraziers;
+        public RevisionV4CargoCarrierSnapshot[]? CargoCarriers;
+
+        public readonly bool HasAnySectionData =>
+            HasActiveSiteBomPlan ||
+            (SlurryPuddles != null && SlurryPuddles.Length > 0) ||
+            (PotLifeEntries != null && PotLifeEntries.Length > 0) ||
+            (SitePiles != null && SitePiles.Length > 0) ||
+            (TarpaulinSheds != null && TarpaulinSheds.Length > 0) ||
+            (SiteBrazierCount > 0) ||
+            (CargoCarriers != null && CargoCarriers.Length > 0);
+
+        public readonly int SiteBrazierCount => SiteBraziers != null ? SiteBraziers.Length : 0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static RevisionV4SavePayload CreateDefault() => new RevisionV4SavePayload
+        {
+            WeatherAmbientTempC = 20.0f
+        };
+
+        public static RevisionV4SlurryPuddleSnapshot[]? CaptureSlurryPuddles(ViscousConcreteSlurrySystem? slurry)
+        {
+            if (slurry == null || slurry.ActivePuddleCount <= 0)
+            {
+                return null;
+            }
+
+            ReadOnlySpan<SlurryPuddleHeader> headers = slurry.PuddleHeadersSpan;
+            int activeCount = 0;
+            for (int p = 0; p < headers.Length; p++)
+            {
+                if (headers[p].IsActive != 0) activeCount++;
+            }
+            if (activeCount == 0)
+            {
+                return null;
+            }
+
+            var snapshots = new RevisionV4SlurryPuddleSnapshot[activeCount];
+            int dst = 0;
+            for (int p = 0; p < headers.Length && dst < activeCount; p++)
+            {
+                if (headers[p].IsActive == 0) continue;
+                ReadOnlySpan<SlurryColumnCell> srcCells = slurry.GetPuddleCellsSpan(p);
+                var cellCopy = new SlurryColumnCell[srcCells.Length];
+                srcCells.CopyTo(cellCopy);
+                snapshots[dst++] = new RevisionV4SlurryPuddleSnapshot
+                {
+                    Header = headers[p],
+                    Cells = cellCopy
+                };
+            }
+            return snapshots;
+        }
+
+        public const string SaveRestoreLogTag = "[R7.5-SAVE-RESTORE]";
+
+        internal static class LiveRestoreAccess
+        {
+            private const BindingFlags NonPublicInst = BindingFlags.Instance | BindingFlags.NonPublic;
+            private const BindingFlags AllInst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+            public static readonly FieldInfo? SlurryPuddlesField =
+                typeof(ViscousConcreteSlurrySystem).GetField("_puddles", NonPublicInst);
+            public static readonly FieldInfo? SlurryCellsField =
+                typeof(ViscousConcreteSlurrySystem).GetField("_cells", NonPublicInst);
+            public static readonly FieldInfo? SlurryActiveCountField =
+                typeof(ViscousConcreteSlurrySystem).GetField("_activePuddleCount", NonPublicInst);
+            public static readonly FieldInfo? SlurryPendingDirtyMaskField =
+                typeof(ViscousConcreteSlurrySystem).GetField("_pendingDirtyMask", NonPublicInst);
+            public static readonly FieldInfo? SlurryTouchSequenceField =
+                typeof(ViscousConcreteSlurrySystem).GetField("_touchSequence", NonPublicInst);
+
+            public static readonly FieldInfo? RegistryPilesField =
+                typeof(SiteStationAndPileRegistry).GetField("_sitePiles", NonPublicInst);
+            public static readonly FieldInfo? RegistryStationsField =
+                typeof(SiteStationAndPileRegistry).GetField("_stations", NonPublicInst);
+            public static readonly FieldInfo? RegistryShedsField =
+                typeof(SiteStationAndPileRegistry).GetField("_tarpaulinSheds", NonPublicInst);
+            public static readonly FieldInfo? RegistryBraziersField =
+                typeof(SiteStationAndPileRegistry).GetField("_siteBraziers", NonPublicInst);
+            public static readonly FieldInfo? RegistryNextIdField =
+                typeof(SiteStationAndPileRegistry).GetField("_nextId", NonPublicInst);
+
+            public static readonly Action<SiteStationAndPileRegistry, int>? SetActivePileCount =
+                CreatePropSetter<int>(nameof(SiteStationAndPileRegistry.ActiveSitePileCount));
+            public static readonly Action<SiteStationAndPileRegistry, int>? SetActiveShedCount =
+                CreatePropSetter<int>(nameof(SiteStationAndPileRegistry.ActiveTarpaulinShedCount));
+            public static readonly Action<SiteStationAndPileRegistry, int>? SetActiveBrazierCount =
+                CreatePropSetter<int>(nameof(SiteStationAndPileRegistry.ActiveSiteBrazierCount));
+            public static readonly Action<SiteStationAndPileRegistry, uint>? SetLastModifiedPileId =
+                CreatePropSetter<uint>(nameof(SiteStationAndPileRegistry.LastModifiedPileId));
+
+            private static Action<SiteStationAndPileRegistry, TVal>? CreatePropSetter<TVal>(string propName)
+            {
+                MethodInfo? setter = typeof(SiteStationAndPileRegistry)
+                    .GetProperty(propName, AllInst)?
+                    .GetSetMethod(nonPublic: true);
+                if (setter == null) return null;
+                return (Action<SiteStationAndPileRegistry, TVal>)Delegate.CreateDelegate(
+                    typeof(Action<SiteStationAndPileRegistry, TVal>),
+                    setter);
+            }
+
+            public static uint ReadRegistryNextId(SiteStationAndPileRegistry registry)
+            {
+                if (RegistryNextIdField?.GetValue(registry) is uint cur && cur >= 1u)
+                {
+                    return cur;
+                }
+                return 1u;
+            }
+
+            public static void AdvanceRegistryNextId(SiteStationAndPileRegistry registry, uint minNextId)
+            {
+                uint cur = ReadRegistryNextId(registry);
+                if (minNextId > cur)
+                {
+                    RegistryNextIdField?.SetValue(registry, minNextId);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Faz R7.5 (BUG-5): Kaydedilmis SlurryPuddleHeader + 256 SlurryColumnCell adalarini canli
+        /// <see cref="ViscousConcreteSlurrySystem"/> havuzuna sifir bozulma ile geri yukler.
+        /// Yalnizca yukleme aninda cagrilir (steady-state 0 B/kare GC).
+        /// </summary>
+        public static int RestoreSlurryPuddles(
+            ViscousConcreteSlurrySystem? slurry,
+            RevisionV4SlurryPuddleSnapshot[]? snapshots)
+        {
+            if (slurry == null || snapshots == null || snapshots.Length == 0)
+            {
+                return 0;
+            }
+
+            int prevActiveMask = 0;
+            ReadOnlySpan<SlurryPuddleHeader> existingHeaders = slurry.PuddleHeadersSpan;
+            for (int p = 0; p < existingHeaders.Length; p++)
+            {
+                if (existingHeaders[p].IsActive != 0)
+                {
+                    prevActiveMask |= (1 << p);
+                }
+            }
+
+            slurry.ClearAll();
+
+            if (LiveRestoreAccess.SlurryPuddlesField?.GetValue(slurry) is not SlurryPuddleHeader[] puddlesArr ||
+                LiveRestoreAccess.SlurryCellsField?.GetValue(slurry) is not SlurryColumnCell[] cellsArr)
+            {
+                return 0;
+            }
+
+            int restoredCount = 0;
+            int restoredDirtyMask = 0;
+            long maxTouchOrder = 0;
+            int limit = Math.Min(snapshots.Length, ViscousConcreteSlurrySystem.MaxActivePuddles);
+
+            for (int i = 0; i < limit; i++)
+            {
+                ref readonly RevisionV4SlurryPuddleSnapshot snap = ref snapshots[i];
+                bool hasFluidCell = false;
+                if (snap.Cells != null)
+                {
+                    int scanLen = Math.Min(snap.Cells.Length, ViscousConcreteSlurrySystem.CellsPerPuddle);
+                    for (int c = 0; c < scanLen; c++)
+                    {
+                        if (snap.Cells[c].HasFluid)
+                        {
+                            hasFluidCell = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (snap.Header.IsActive == 0 && !hasFluidCell)
+                {
+                    continue;
+                }
+
+                int targetSlot = snap.Header.PuddleIndex;
+                if ((uint)targetSlot >= ViscousConcreteSlurrySystem.MaxActivePuddles || puddlesArr[targetSlot].IsActive != 0)
+                {
+                    targetSlot = -1;
+                    for (int candidate = 0; candidate < ViscousConcreteSlurrySystem.MaxActivePuddles; candidate++)
+                    {
+                        if (puddlesArr[candidate].IsActive == 0)
+                        {
+                            targetSlot = candidate;
+                            break;
+                        }
+                    }
+                    if (targetSlot < 0)
+                    {
+                        break;
+                    }
+                }
+
+                SlurryPuddleHeader hdr = snap.Header;
+                hdr.PuddleIndex = targetSlot;
+                hdr.IsActive = 1;
+                if (hdr.CompactionYieldFactor <= 0f)
+                {
+                    hdr.CompactionYieldFactor = 1.0f;
+                }
+
+                int baseOffset = targetSlot * ViscousConcreteSlurrySystem.CellsPerPuddle;
+                SlurryColumnCell[]? srcCells = snap.Cells;
+                int copyCount = srcCells != null
+                    ? Math.Min(srcCells.Length, ViscousConcreteSlurrySystem.CellsPerPuddle)
+                    : 0;
+
+                int wetCount = 0;
+                int confinedCount = 0;
+                float sumDepth = 0f;
+                float maxDepth = 0f;
+                for (int c = 0; c < copyCount; c++)
+                {
+                    SlurryColumnCell cell = srcCells![c];
+                    if (!float.IsFinite(cell.BaseElevationM)) cell.BaseElevationM = hdr.ReferenceWorldY;
+                    if (!float.IsFinite(cell.FluidDepthM) || cell.FluidDepthM < 0f) cell.FluidDepthM = 0f;
+                    cell.AirVoid01 = float.IsFinite(cell.AirVoid01)
+                        ? Math.Clamp(cell.AirVoid01, 0f, Stage1RigidTimberBridge.MaxSerializedAirVoid01)
+                        : 0f;
+                    cell.Cure01 = float.IsFinite(cell.Cure01) ? Math.Clamp(cell.Cure01, 0f, 1f) : 0f;
+                    if ((byte)cell.MixKind > (byte)ConcreteMixKind.HydraulicResonanceC40)
+                    {
+                        cell.MixKind = ConcreteMixKind.None;
+                    }
+
+                    if (cell.IsConfined != 0) confinedCount++;
+                    if (cell.HasFluid)
+                    {
+                        wetCount++;
+                        sumDepth += cell.FluidDepthM;
+                        if (cell.FluidDepthM > maxDepth) maxDepth = cell.FluidDepthM;
+                    }
+                    cellsArr[baseOffset + c] = cell;
+                }
+
+                for (int c = copyCount; c < ViscousConcreteSlurrySystem.CellsPerPuddle; c++)
+                {
+                    cellsArr[baseOffset + c] = new SlurryColumnCell
+                    {
+                        BaseElevationM = hdr.ReferenceWorldY,
+                        FluidDepthM = 0f,
+                        AirVoid01 = 0f,
+                        Cure01 = 0f,
+                        MixKind = ConcreteMixKind.None,
+                        IsConfined = 0,
+                        IsSettled = 1,
+                        HasFrostDamage = 0
+                    };
+                }
+
+                if (hdr.WetCellCount == 0 && wetCount > 0)
+                {
+                    hdr.WetCellCount = (ushort)wetCount;
+                }
+                if (hdr.ConfinedCellCount == 0 && confinedCount > 0)
+                {
+                    hdr.ConfinedCellCount = (ushort)confinedCount;
+                }
+                if (hdr.TotalVolumeLiters <= 0f && sumDepth > 0f)
+                {
+                    hdr.TotalVolumeLiters = (sumDepth * ViscousConcreteSlurrySystem.CellAreaM2) * 1000.0f;
+                }
+                if (hdr.MaxFluidDepthM <= 0f && maxDepth > 0f)
+                {
+                    hdr.MaxFluidDepthM = maxDepth;
+                }
+                if (hdr.LastTouchOrder <= 0)
+                {
+                    hdr.LastTouchOrder = restoredCount + 1;
+                }
+                if (hdr.LastTouchOrder > maxTouchOrder)
+                {
+                    maxTouchOrder = hdr.LastTouchOrder;
+                }
+
+                puddlesArr[targetSlot] = hdr;
+                restoredCount++;
+                restoredDirtyMask |= (1 << targetSlot);
+            }
+
+            LiveRestoreAccess.SlurryActiveCountField?.SetValue(slurry, restoredCount);
+            LiveRestoreAccess.SlurryPendingDirtyMaskField?.SetValue(slurry, prevActiveMask | restoredDirtyMask);
+            LiveRestoreAccess.SlurryTouchSequenceField?.SetValue(slurry, Math.Max(maxTouchOrder, (long)restoredCount));
+
+            return restoredCount;
+        }
+
+        /// <summary>
+        /// Faz R7.5 (BUG-5): Saf C# <see cref="SiteStationAndPileRegistry"/> uzerine BOM, SiteTarpaulinShed,
+        /// SiteBrazier, SiteMaterialPile ve istasyon Pot-Life kayitlarini geri yukler.
+        /// Bos/null bolumlerde mevcut canli kayitlari tahrip etmez.
+        /// </summary>
+        public readonly void RestoreSiteRegistryRecords(
+            SiteStationAndPileRegistry? registry,
+            out int restoredPiles,
+            out int restoredSheds,
+            out int restoredBraziers)
+        {
+            restoredPiles = 0;
+            restoredSheds = 0;
+            restoredBraziers = 0;
+            if (registry == null)
+            {
+                return;
+            }
+
+            if (HasActiveSiteBomPlan)
+            {
+                registry.SiteBomTracker.RecomputeBom(in SiteBomRequired, in SiteBomAvailable);
+            }
+
+            uint nextAutoId = LiveRestoreAccess.ReadRegistryNextId(registry);
+            uint maxSeenId = nextAutoId > 0u ? nextAutoId - 1u : 0u;
+
+            if (TarpaulinSheds != null &&
+                TarpaulinSheds.Length > 0 &&
+                LiveRestoreAccess.RegistryShedsField?.GetValue(registry) is SiteTarpaulinShedRecord[] shedsArr)
+            {
+                Array.Clear(shedsArr, 0, shedsArr.Length);
+                for (int i = 0; i < TarpaulinSheds.Length && restoredSheds < shedsArr.Length; i++)
+                {
+                    SiteTarpaulinShedRecord rec = TarpaulinSheds[i];
+                    if (!rec.IsActive) continue;
+                    if (rec.Id == 0u)
+                    {
+                        rec.Id = ++maxSeenId;
+                    }
+                    else if (rec.Id > maxSeenId)
+                    {
+                        maxSeenId = rec.Id;
+                    }
+                    rec.ShelterRadiusM = rec.ShelterRadiusM > 0f
+                        ? Math.Clamp(rec.ShelterRadiusM, 1.0f, 6.0f)
+                        : SiteStationAndPileRegistry.DefaultTarpaulinShedShelterRadiusM;
+                    rec.CanopyHeightM = rec.CanopyHeightM > 0f
+                        ? Math.Clamp(rec.CanopyHeightM, 1.4f, 4.5f)
+                        : SiteStationAndPileRegistry.DefaultTarpaulinShedCanopyHeightM;
+                    shedsArr[restoredSheds++] = rec;
+                }
+                LiveRestoreAccess.SetActiveShedCount?.Invoke(registry, restoredSheds);
+            }
+
+            if (SiteBraziers != null &&
+                SiteBraziers.Length > 0 &&
+                LiveRestoreAccess.RegistryBraziersField?.GetValue(registry) is SiteBrazierRecord[] braziersArr)
+            {
+                Array.Clear(braziersArr, 0, braziersArr.Length);
+                for (int i = 0; i < SiteBraziers.Length && restoredBraziers < braziersArr.Length; i++)
+                {
+                    SiteBrazierRecord rec = SiteBraziers[i];
+                    if (!rec.IsActive) continue;
+                    if (rec.Id == 0u)
+                    {
+                        rec.Id = ++maxSeenId;
+                    }
+                    else if (rec.Id > maxSeenId)
+                    {
+                        maxSeenId = rec.Id;
+                    }
+                    rec.HeatRadiusM = rec.HeatRadiusM > 0f
+                        ? Math.Clamp(rec.HeatRadiusM, 1.5f, 8.0f)
+                        : SiteStationAndPileRegistry.DefaultSiteBrazierHeatRadiusM;
+                    rec.BurnRemainingSec = float.IsFinite(rec.BurnRemainingSec)
+                        ? MathF.Max(0f, rec.BurnRemainingSec)
+                        : 0f;
+                    braziersArr[restoredBraziers++] = rec;
+                }
+                LiveRestoreAccess.SetActiveBrazierCount?.Invoke(registry, restoredBraziers);
+            }
+
+            if (SitePiles != null &&
+                SitePiles.Length > 0 &&
+                LiveRestoreAccess.RegistryPilesField?.GetValue(registry) is SiteMaterialPileRecord[] pilesArr)
+            {
+                Array.Clear(pilesArr, 0, pilesArr.Length);
+                uint lastPileId = 0u;
+                for (int i = 0; i < SitePiles.Length && restoredPiles < pilesArr.Length; i++)
+                {
+                    SiteMaterialPileRecord rec = SitePiles[i];
+                    if (!rec.IsActive) continue;
+                    if (rec.Id == 0u)
+                    {
+                        rec.Id = ++maxSeenId;
+                    }
+                    else if (rec.Id > maxSeenId)
+                    {
+                        maxSeenId = rec.Id;
+                    }
+                    int cap = rec.MaxCapacity > 0
+                        ? rec.MaxCapacity
+                        : SiteStationAndPileRegistry.GetDefaultPileCapacity(rec.Kind);
+                    rec.MaxCapacity = cap;
+                    rec.CurrentCount = Math.Clamp(rec.CurrentCount, 0, cap);
+                    if (rec.MaterialId == 0)
+                    {
+                        rec.MaterialId = SitePileMeshBuilder.ResolveDefaultMaterialForPileKind(rec.Kind);
+                    }
+                    pilesArr[restoredPiles++] = rec;
+                    lastPileId = rec.Id;
+                }
+                LiveRestoreAccess.SetActivePileCount?.Invoke(registry, restoredPiles);
+                if (lastPileId != 0u)
+                {
+                    LiveRestoreAccess.SetLastModifiedPileId?.Invoke(registry, lastPileId);
+                }
+            }
+
+            RestoreStationPotLifeEntries(registry, PotLifeEntries);
+            LiveRestoreAccess.AdvanceRegistryNextId(registry, maxSeenId + 1u);
+        }
+
+        internal static void RestoreStationPotLifeEntries(
+            SiteStationAndPileRegistry? registry,
+            RevisionV4PotLifeEntry[]? entries)
+        {
+            if (registry == null || entries == null || entries.Length == 0) return;
+            if (LiveRestoreAccess.RegistryStationsField?.GetValue(registry) is not ArchitecturalStationRecord[] stationsArr)
+            {
+                return;
+            }
+
+            for (int e = 0; e < entries.Length; e++)
+            {
+                ref readonly RevisionV4PotLifeEntry pe = ref entries[e];
+                if (pe.IsStationTrough == 0 || pe.SlotOrStationId <= 0) continue;
+                uint targetStationId = (uint)pe.SlotOrStationId;
+                for (int s = 0; s < stationsArr.Length; s++)
+                {
+                    if (!stationsArr[s].IsActive || stationsArr[s].Id != targetStationId) continue;
+                    stationsArr[s].ActiveConcreteMix = pe.PotLife.MixKind;
+                    stationsArr[s].IsContinuousMixerRunning = pe.IsContinuousMixerPowered != 0;
+                    stationsArr[s].IsSolidifiedExpiredBatch = pe.PotLife.IsExpiredSolidified != 0;
+                    stationsArr[s].PotLifeTotalSec = pe.PotLife.TotalPotLifeSeconds;
+                    stationsArr[s].PotLifeRemainingSec = pe.PotLife.RemainingSeconds;
+                    break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Faz R7.5 (BUG-5): Saf C# birim testleri ve headless yuklemeler icin hem <see cref="ViscousConcreteSlurrySystem"/>
+        /// hem de <see cref="SiteStationAndPileRegistry"/> durumlarini tek adimda geri yukler ve [R7.5-SAVE-RESTORE] loglar.
+        /// </summary>
+        public readonly void RestoreLiveSystemsPure(
+            ViscousConcreteSlurrySystem? slurry,
+            SiteStationAndPileRegistry? registry,
+            out int restoredPuddles,
+            out int restoredPiles,
+            out int restoredSheds,
+            out int restoredBraziers,
+            bool emitDiagnosticLog = true)
+        {
+            restoredPuddles = RestoreSlurryPuddles(slurry, SlurryPuddles);
+            RestoreSiteRegistryRecords(registry, out restoredPiles, out restoredSheds, out restoredBraziers);
+            if (emitDiagnosticLog && RevisionDiagnosticLogger.Enabled)
+            {
+                RevisionDiagnosticLogger.LogEvent(
+                    SaveRestoreLogTag,
+                    nameof(RestoreLiveSystemsPure),
+                    $"puddles={restoredPuddles} piles={restoredPiles} sheds={restoredSheds} braziers={restoredBraziers} bom={HasActiveSiteBomPlan}");
+            }
+        }
+
+        public readonly void WriteTo(BinaryWriter bw)
+        {
+            if (bw == null) throw new ArgumentNullException(nameof(bw));
+
+            bw.Write(Stage1RigidTimberBridge.RevisionV4TailMagic);
+            byte flags = 0;
+            if (NearSiteBrazierHint) flags |= 1;
+            if (WeatherUnderRain) flags |= 2;
+            if (HasActiveSiteBomPlan) flags |= 4;
+            bw.Write(flags);
+            bw.Write(float.IsFinite(WeatherAmbientTempC) ? WeatherAmbientTempC : 20.0f);
+            bw.Write(SiteBomLowStockMask);
+
+            if (HasActiveSiteBomPlan)
+            {
+                WriteBomCounts(bw, in SiteBomRequired);
+                WriteBomCounts(bw, in SiteBomAvailable);
+            }
+
+            int puddleCount = SlurryPuddles != null
+                ? Math.Min(SlurryPuddles.Length, ViscousConcreteSlurrySystem.MaxActivePuddles)
+                : 0;
+            bw.Write(puddleCount);
+            for (int i = 0; i < puddleCount; i++)
+            {
+                ref readonly RevisionV4SlurryPuddleSnapshot ps = ref SlurryPuddles![i];
+                ref readonly SlurryPuddleHeader h = ref ps.Header;
+                bw.Write(h.PuddleIndex);
+                bw.Write(h.IsActive);
+                bw.Write(h.IsConfinedFormwork);
+                bw.Write(h.IsFlowSettled);
+                bw.Write(h.IsFullyCured);
+                bw.Write((byte)h.DominantMixKind);
+                bw.Write(h.WasBlownOut);
+                bw.Write(h.IsSubmergedUnderwater);
+                bw.Write(h.LoggedWashoutOrFrost);
+                bw.Write(h.WetCellCount);
+                bw.Write(h.ConfinedCellCount);
+                bw.Write(h.OriginWorldX);
+                bw.Write(h.OriginWorldZ);
+                bw.Write(h.ReferenceWorldY);
+                bw.Write(h.FormCenterX);
+                bw.Write(h.FormCenterZ);
+                bw.Write(h.FormHalfX);
+                bw.Write(h.FormHalfZ);
+                bw.Write(h.TotalVolumeLiters);
+                bw.Write(h.MaxFluidDepthM);
+                bw.Write(h.MinSurfaceElevationM);
+                bw.Write(h.MaxSurfaceElevationM);
+                bw.Write(h.AverageAirVoid01);
+                bw.Write(h.AverageCure01);
+                bw.Write(h.CompactionFluidizeTimerSec);
+                bw.Write(h.CompactionYieldFactor);
+                bw.Write(h.LastVisualCure01);
+                bw.Write(h.LastTouchOrder);
+
+                SlurryColumnCell[]? cells = ps.Cells;
+                int cellCount = cells != null
+                    ? Math.Min(cells.Length, ViscousConcreteSlurrySystem.CellsPerPuddle)
+                    : 0;
+                bw.Write(cellCount);
+                for (int c = 0; c < cellCount; c++)
+                {
+                    ref readonly SlurryColumnCell cell = ref cells![c];
+                    bw.Write(cell.BaseElevationM);
+                    bw.Write(cell.FluidDepthM);
+                    bw.Write(cell.AirVoid01);
+                    bw.Write(cell.Cure01);
+                    bw.Write((byte)cell.MixKind);
+                    bw.Write(cell.IsConfined);
+                    bw.Write(cell.IsSettled);
+                    bw.Write(cell.HasFrostDamage);
+                }
+            }
+
+            int potCount = PotLifeEntries != null
+                ? Math.Min(PotLifeEntries.Length, Stage1RigidTimberBridge.MaxSerializedRevisionListCap)
+                : 0;
+            bw.Write(potCount);
+            for (int i = 0; i < potCount; i++)
+            {
+                ref readonly RevisionV4PotLifeEntry pe = ref PotLifeEntries![i];
+                bw.Write(pe.SlotOrStationId);
+                bw.Write(pe.IsStationTrough);
+                bw.Write(pe.IsContinuousMixerPowered);
+                bw.Write((byte)pe.PotLife.MixKind);
+                bw.Write(pe.PotLife.IsActive);
+                bw.Write(pe.PotLife.IsExpiredSolidified);
+                bw.Write(pe.PotLife.Reserved0);
+                bw.Write(pe.PotLife.TotalPotLifeSeconds);
+                bw.Write(pe.PotLife.RemainingSeconds);
+            }
+
+            int pileCount = SitePiles != null
+                ? Math.Min(SitePiles.Length, Stage1RigidTimberBridge.MaxSerializedRevisionListCap)
+                : 0;
+            bw.Write(pileCount);
+            for (int i = 0; i < pileCount; i++)
+            {
+                ref readonly SiteMaterialPileRecord pile = ref SitePiles![i];
+                bw.Write(pile.Id);
+                bw.Write((byte)pile.Kind);
+                bw.Write(pile.MaterialId);
+                bw.Write(pile.IsActive);
+                bw.Write(pile.Position.X);
+                bw.Write(pile.Position.Y);
+                bw.Write(pile.Position.Z);
+                bw.Write(pile.CurrentCount);
+                bw.Write(pile.MaxCapacity);
+            }
+
+            int shedCount = TarpaulinSheds != null
+                ? Math.Min(TarpaulinSheds.Length, Stage1RigidTimberBridge.MaxSerializedRevisionListCap)
+                : 0;
+            bw.Write(shedCount);
+            for (int i = 0; i < shedCount; i++)
+            {
+                ref readonly SiteTarpaulinShedRecord shed = ref TarpaulinSheds![i];
+                bw.Write(shed.Id);
+                bw.Write(shed.IsActive);
+                bw.Write(shed.Position.X);
+                bw.Write(shed.Position.Y);
+                bw.Write(shed.Position.Z);
+                bw.Write(shed.YawDegrees);
+                bw.Write(shed.ShelterRadiusM);
+                bw.Write(shed.CanopyHeightM);
+            }
+
+            int brazierCount = SiteBraziers != null
+                ? Math.Min(SiteBraziers.Length, Stage1RigidTimberBridge.MaxSerializedRevisionListCap)
+                : 0;
+            bw.Write(brazierCount);
+            for (int i = 0; i < brazierCount; i++)
+            {
+                ref readonly SiteBrazierRecord bz = ref SiteBraziers![i];
+                bw.Write(bz.Id);
+                bw.Write(bz.IsActive);
+                bw.Write(bz.IsLit);
+                bw.Write(bz.FuelCount);
+                bw.Write(bz.Position.X);
+                bw.Write(bz.Position.Y);
+                bw.Write(bz.Position.Z);
+                bw.Write(bz.HeatRadiusM);
+                bw.Write(bz.BurnRemainingSec);
+            }
+
+            int carrierCount = CargoCarriers != null
+                ? Math.Min(CargoCarriers.Length, Stage1RigidTimberBridge.MaxSerializedRevisionListCap)
+                : 0;
+            bw.Write(carrierCount);
+            for (int i = 0; i < carrierCount; i++)
+            {
+                ref readonly RevisionV4CargoCarrierSnapshot cc = ref CargoCarriers![i];
+                bw.Write(cc.CarrierId);
+                bw.Write((byte)cc.CarrierKind);
+                bw.Write(cc.Position.X);
+                bw.Write(cc.Position.Y);
+                bw.Write(cc.Position.Z);
+                bw.Write(cc.YawDegrees);
+                bw.Write(cc.TareMassKg);
+                bw.Write(cc.CargoMassKg);
+                bw.Write(cc.PrimaryItemId);
+                bw.Write(cc.PrimaryCount);
+                bw.Write(cc.SecondaryItemId);
+                bw.Write(cc.SecondaryCount);
+            }
+        }
+
+        public static bool TryReadFrom(
+            BinaryReader? br,
+            out RevisionV4SavePayload payload,
+            out BinarySaveReadStatus status)
+        {
+            payload = CreateDefault();
+            if (br == null)
+            {
+                status = BinarySaveReadStatus.NullReader;
+                return false;
+            }
+
+            // Minimum empty v4 tail size: magic(4) + flags(1) + ambientTemp(4) + bomMask(4) + 6 counts(24) = 37 bytes
+            if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, 37L))
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                return false;
+            }
+
+            try
+            {
+                uint tailMagic = br.ReadUInt32();
+                if (tailMagic != Stage1RigidTimberBridge.RevisionV4TailMagic)
+                {
+                    status = BinarySaveReadStatus.InvalidRevisionTailMagic;
+                    payload = CreateDefault();
+                    return false;
+                }
+
+                byte flags = br.ReadByte();
+                payload.NearSiteBrazierHint = (flags & 1) != 0;
+                payload.WeatherUnderRain = (flags & 2) != 0;
+                payload.HasActiveSiteBomPlan = (flags & 4) != 0;
+
+                float rawTemp = br.ReadSingle();
+                payload.WeatherAmbientTempC = float.IsFinite(rawTemp) ? rawTemp : 20.0f;
+                payload.SiteBomLowStockMask = br.ReadUInt32();
+
+                if (payload.HasActiveSiteBomPlan)
+                {
+                    if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, 88L))
+                    {
+                        status = BinarySaveReadStatus.TruncatedPayload;
+                        payload = CreateDefault();
+                        return false;
+                    }
+                    payload.SiteBomRequired = ReadBomCounts(br);
+                    payload.SiteBomAvailable = ReadBomCounts(br);
+                }
+
+                if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, 4L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    payload = CreateDefault();
+                    return false;
+                }
+                int puddleCount = br.ReadInt32();
+                if (puddleCount < 0 || puddleCount > ViscousConcreteSlurrySystem.MaxActivePuddles)
+                {
+                    status = BinarySaveReadStatus.InvalidSectionCount;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (puddleCount > 0)
+                {
+                    var puddles = new RevisionV4SlurryPuddleSnapshot[puddleCount];
+                    for (int i = 0; i < puddleCount; i++)
+                    {
+                        if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, 92L))
+                        {
+                            status = BinarySaveReadStatus.TruncatedPayload;
+                            payload = CreateDefault();
+                            return false;
+                        }
+                        var h = new SlurryPuddleHeader
+                        {
+                            PuddleIndex = br.ReadInt32(),
+                            IsActive = br.ReadByte(),
+                            IsConfinedFormwork = br.ReadByte(),
+                            IsFlowSettled = br.ReadByte(),
+                            IsFullyCured = br.ReadByte(),
+                            DominantMixKind = SanitizeMixKind(br.ReadByte()),
+                            WasBlownOut = br.ReadByte(),
+                            IsSubmergedUnderwater = br.ReadByte(),
+                            LoggedWashoutOrFrost = br.ReadByte(),
+                            WetCellCount = br.ReadUInt16(),
+                            ConfinedCellCount = br.ReadUInt16(),
+                            OriginWorldX = br.ReadSingle(),
+                            OriginWorldZ = br.ReadSingle(),
+                            ReferenceWorldY = br.ReadSingle(),
+                            FormCenterX = br.ReadSingle(),
+                            FormCenterZ = br.ReadSingle(),
+                            FormHalfX = br.ReadSingle(),
+                            FormHalfZ = br.ReadSingle(),
+                            TotalVolumeLiters = br.ReadSingle(),
+                            MaxFluidDepthM = br.ReadSingle(),
+                            MinSurfaceElevationM = br.ReadSingle(),
+                            MaxSurfaceElevationM = br.ReadSingle(),
+                            AverageAirVoid01 = br.ReadSingle(),
+                            AverageCure01 = br.ReadSingle(),
+                            CompactionFluidizeTimerSec = br.ReadSingle(),
+                            CompactionYieldFactor = br.ReadSingle(),
+                            LastVisualCure01 = br.ReadSingle(),
+                            LastTouchOrder = br.ReadInt64()
+                        };
+
+                        int cellCount = br.ReadInt32();
+                        if (cellCount < 0 || cellCount > ViscousConcreteSlurrySystem.CellsPerPuddle)
+                        {
+                            status = BinarySaveReadStatus.InvalidSectionCount;
+                            payload = CreateDefault();
+                            return false;
+                        }
+                        if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, (long)cellCount * 20L))
+                        {
+                            status = BinarySaveReadStatus.TruncatedPayload;
+                            payload = CreateDefault();
+                            return false;
+                        }
+
+                        SlurryColumnCell[]? cells = cellCount > 0 ? new SlurryColumnCell[cellCount] : null;
+                        for (int c = 0; c < cellCount; c++)
+                        {
+                            cells![c] = new SlurryColumnCell
+                            {
+                                BaseElevationM = br.ReadSingle(),
+                                FluidDepthM = MathF.Max(0f, br.ReadSingle()),
+                                AirVoid01 = Math.Clamp(br.ReadSingle(), 0f, Stage1RigidTimberBridge.MaxSerializedAirVoid01),
+                                Cure01 = Math.Clamp(br.ReadSingle(), 0f, 1f),
+                                MixKind = SanitizeMixKind(br.ReadByte()),
+                                IsConfined = br.ReadByte(),
+                                IsSettled = br.ReadByte(),
+                                HasFrostDamage = br.ReadByte()
+                            };
+                        }
+
+                        puddles[i] = new RevisionV4SlurryPuddleSnapshot
+                        {
+                            Header = h,
+                            Cells = cells
+                        };
+                    }
+                    payload.SlurryPuddles = puddles;
+                }
+
+                if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, 4L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    payload = CreateDefault();
+                    return false;
+                }
+                int potCount = br.ReadInt32();
+                if (potCount < 0 || potCount > Stage1RigidTimberBridge.MaxSerializedRevisionListCap)
+                {
+                    status = BinarySaveReadStatus.InvalidSectionCount;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, ((long)potCount * 18L) + 4L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (potCount > 0)
+                {
+                    var pots = new RevisionV4PotLifeEntry[potCount];
+                    for (int i = 0; i < potCount; i++)
+                    {
+                        pots[i] = new RevisionV4PotLifeEntry
+                        {
+                            SlotOrStationId = br.ReadInt32(),
+                            IsStationTrough = br.ReadByte(),
+                            IsContinuousMixerPowered = br.ReadByte(),
+                            PotLife = new ConcretePotLifeState
+                            {
+                                MixKind = SanitizeMixKind(br.ReadByte()),
+                                IsActive = br.ReadByte(),
+                                IsExpiredSolidified = br.ReadByte(),
+                                Reserved0 = br.ReadByte(),
+                                TotalPotLifeSeconds = MathF.Max(0f, br.ReadSingle()),
+                                RemainingSeconds = MathF.Max(0f, br.ReadSingle())
+                            }
+                        };
+                    }
+                    payload.PotLifeEntries = pots;
+                }
+
+                int pileCount = br.ReadInt32();
+                if (pileCount < 0 || pileCount > Stage1RigidTimberBridge.MaxSerializedRevisionListCap)
+                {
+                    status = BinarySaveReadStatus.InvalidSectionCount;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, ((long)pileCount * 27L) + 4L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (pileCount > 0)
+                {
+                    var piles = new SiteMaterialPileRecord[pileCount];
+                    for (int i = 0; i < pileCount; i++)
+                    {
+                        piles[i] = new SiteMaterialPileRecord
+                        {
+                            Id = br.ReadUInt32(),
+                            Kind = (SiteMaterialPileKind)br.ReadByte(),
+                            MaterialId = br.ReadByte(),
+                            IsActive = br.ReadBoolean(),
+                            Position = new SysVec3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                            CurrentCount = Math.Max(0, br.ReadInt32()),
+                            MaxCapacity = Math.Max(0, br.ReadInt32())
+                        };
+                    }
+                    payload.SitePiles = piles;
+                }
+
+                int shedCount = br.ReadInt32();
+                if (shedCount < 0 || shedCount > Stage1RigidTimberBridge.MaxSerializedRevisionListCap)
+                {
+                    status = BinarySaveReadStatus.InvalidSectionCount;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, ((long)shedCount * 29L) + 4L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (shedCount > 0)
+                {
+                    var sheds = new SiteTarpaulinShedRecord[shedCount];
+                    for (int i = 0; i < shedCount; i++)
+                    {
+                        sheds[i] = new SiteTarpaulinShedRecord
+                        {
+                            Id = br.ReadUInt32(),
+                            IsActive = br.ReadBoolean(),
+                            Position = new SysVec3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                            YawDegrees = br.ReadSingle(),
+                            ShelterRadiusM = MathF.Max(0f, br.ReadSingle()),
+                            CanopyHeightM = MathF.Max(0f, br.ReadSingle())
+                        };
+                    }
+                    payload.TarpaulinSheds = sheds;
+                }
+
+                int brazierCount = br.ReadInt32();
+                if (brazierCount < 0 || brazierCount > Stage1RigidTimberBridge.MaxSerializedRevisionListCap)
+                {
+                    status = BinarySaveReadStatus.InvalidSectionCount;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, ((long)brazierCount * 27L) + 4L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (brazierCount > 0)
+                {
+                    var braziers = new SiteBrazierRecord[brazierCount];
+                    for (int i = 0; i < brazierCount; i++)
+                    {
+                        braziers[i] = new SiteBrazierRecord
+                        {
+                            Id = br.ReadUInt32(),
+                            IsActive = br.ReadBoolean(),
+                            IsLit = br.ReadBoolean(),
+                            FuelCount = br.ReadByte(),
+                            Position = new SysVec3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                            HeatRadiusM = MathF.Max(0f, br.ReadSingle()),
+                            BurnRemainingSec = MathF.Max(0f, br.ReadSingle())
+                        };
+                    }
+                    payload.SiteBraziers = braziers;
+                }
+
+                int carrierCount = br.ReadInt32();
+                if (carrierCount < 0 || carrierCount > Stage1RigidTimberBridge.MaxSerializedRevisionListCap)
+                {
+                    status = BinarySaveReadStatus.InvalidSectionCount;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, (long)carrierCount * 45L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    payload = CreateDefault();
+                    return false;
+                }
+                if (carrierCount > 0)
+                {
+                    var carriers = new RevisionV4CargoCarrierSnapshot[carrierCount];
+                    for (int i = 0; i < carrierCount; i++)
+                    {
+                        byte rawKind = br.ReadByte_AfterId(out uint cid, br);
+                        carriers[i] = new RevisionV4CargoCarrierSnapshot
+                        {
+                            CarrierId = cid,
+                            CarrierKind = rawKind <= (byte)RevisionV4CargoCarrierKind.ScaffoldMiniPallet
+                                ? (RevisionV4CargoCarrierKind)rawKind
+                                : RevisionV4CargoCarrierKind.Wheelbarrow,
+                            Position = new SysVec3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle()),
+                            YawDegrees = br.ReadSingle(),
+                            TareMassKg = MathF.Max(0f, br.ReadSingle()),
+                            CargoMassKg = MathF.Max(0f, br.ReadSingle()),
+                            PrimaryItemId = br.ReadInt32(),
+                            PrimaryCount = Math.Max(0, br.ReadInt32()),
+                            SecondaryItemId = br.ReadInt32(),
+                            SecondaryCount = Math.Max(0, br.ReadInt32())
+                        };
+                    }
+                    payload.CargoCarriers = carriers;
+                }
+
+                status = BinarySaveReadStatus.Success;
+                return true;
+            }
+            catch (EndOfStreamException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                payload = CreateDefault();
+                return false;
+            }
+            catch (IOException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                payload = CreateDefault();
+                return false;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ConcreteMixKind SanitizeMixKind(byte raw) =>
+            raw <= (byte)ConcreteMixKind.HydraulicResonanceC40 ? (ConcreteMixKind)raw : ConcreteMixKind.None;
+
+        private static void WriteBomCounts(BinaryWriter bw, in SiteBomCounts c)
+        {
+            bw.Write(c.Bricks);
+            bw.Write(c.Ashlar);
+            bw.Write(c.Logs);
+            bw.Write(c.Planks);
+            bw.Write(c.MortarBuckets);
+            bw.Write(c.ConcreteBuckets);
+            bw.Write(c.CementBags);
+            bw.Write(c.Formwork);
+            bw.Write(c.Rebar);
+            bw.Write(c.SteelHColumns);
+            bw.Write(c.SteelXBraces);
+        }
+
+        private static SiteBomCounts ReadBomCounts(BinaryReader br) => new SiteBomCounts
+        {
+            Bricks = Math.Max(0, br.ReadInt32()),
+            Ashlar = Math.Max(0, br.ReadInt32()),
+            Logs = Math.Max(0, br.ReadInt32()),
+            Planks = Math.Max(0, br.ReadInt32()),
+            MortarBuckets = Math.Max(0, br.ReadInt32()),
+            ConcreteBuckets = Math.Max(0, br.ReadInt32()),
+            CementBags = Math.Max(0, br.ReadInt32()),
+            Formwork = Math.Max(0, br.ReadInt32()),
+            Rebar = Math.Max(0, br.ReadInt32()),
+            SteelHColumns = Math.Max(0, br.ReadInt32()),
+            SteelXBraces = Math.Max(0, br.ReadInt32())
+        };
+    }
+
+    internal static class RevisionV4BinaryReaderExtensions
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static byte ReadByte_AfterId(this BinaryReader br, out uint id, BinaryReader _)
+        {
+            id = br.ReadUInt32();
+            return br.ReadByte();
+        }
     }
 }
 
@@ -565,6 +2485,11 @@ namespace Stratocraft.Character
         public Func<float, float, float>? SlurryTerrainHeightSamplerRef;
         public bool NearSiteBrazierHint;
         public event Action<Vector3, ConcreteMixKind>? OnConcreteBlowoutOrSpill;
+        private RevisionV4SavePayload _revisionV4Payload = RevisionV4SavePayload.CreateDefault();
+        public BinarySaveReadStatus LastBinaryReadStatus { get; private set; } = BinarySaveReadStatus.Success;
+        public int LastLoadedBinaryFormatVersion { get; private set; } = BinaryFormatVersion;
+        public ref readonly RevisionV4SavePayload CurrentRevisionV4Payload => ref _revisionV4Payload;
+        public void SetPendingRevisionV4Payload(in RevisionV4SavePayload payload) => _revisionV4Payload = payload;
         private float[] _prevVerticalVel = new float[128];
         private byte[] _pieceRemoved = new byte[128];
         private byte[] _pieceAnchoredNotified = new byte[128];
@@ -794,6 +2719,45 @@ namespace Stratocraft.Character
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void SetPieceConcreteRevisionMetadata(
+            int pieceIdx,
+            ConcreteMixKind mixKind,
+            float airVoid01,
+            int linkedSlurryPuddleIdx = -1)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0) return;
+            _pieceConcreteMixKind[pieceIdx] = (byte)mixKind <= (byte)ConcreteMixKind.HydraulicResonanceC40
+                ? (byte)mixKind
+                : (byte)ConcreteMixKind.None;
+            _pieceAirVoid01[pieceIdx] = float.IsFinite(airVoid01)
+                ? Mathf.Clamp(airVoid01, 0f, MaxSerializedAirVoid01)
+                : 0f;
+            _pieceLinkedSlurryPuddleIdx[pieceIdx] = (linkedSlurryPuddleIdx >= -1 && linkedSlurryPuddleIdx < ViscousConcreteSlurrySystem.MaxActivePuddles)
+                ? linkedSlurryPuddleIdx
+                : -1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool TryGetPieceConcreteRevisionMetadata(
+            int pieceIdx,
+            out ConcreteMixKind mixKind,
+            out float airVoid01,
+            out int linkedSlurryPuddleIdx)
+        {
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                mixKind = ConcreteMixKind.None;
+                airVoid01 = 0f;
+                linkedSlurryPuddleIdx = -1;
+                return false;
+            }
+            mixKind = (ConcreteMixKind)_pieceConcreteMixKind[pieceIdx];
+            airVoid01 = _pieceAirVoid01[pieceIdx];
+            linkedSlurryPuddleIdx = _pieceLinkedSlurryPuddleIdx[pieceIdx];
+            return true;
+        }
+
         private void RegisterActiveDynamicPiece(int idx)
         {
             if ((uint)idx >= (uint)_pieceCount || _pieceRemoved[idx] != 0) return;
@@ -996,6 +2960,7 @@ namespace Stratocraft.Character
             _pieceIdToIdx.Clear();
             SpatialIndex.Clear();
             _pendingFastening = default;
+            _revisionV4Payload = RevisionV4SavePayload.CreateDefault();
             MarkStructureDirty();
         }
 
@@ -1967,18 +3932,20 @@ namespace Stratocraft.Character
             retrievedWoodMat = p.Species == TimberWoodSpecies.Ironwood ? MaterialIdCatalog.Ironwood : MaterialIdCatalog.OakWood;
 
             uint pid = p.PieceId;
-            for (int b = 0; b < _bondCount; b++)
-            {
-                if (_bonds[b].PieceA == pid || _bonds[b].PieceB == pid)
-                    _bonds[b].IsActive = 0;
-            }
-
+            RigidTimberPieceKind retrievedKind = p.Kind;
             int removedIsland = p.IslandId;
+            TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), pid);
             MarkPieceRemovedAndCleanupVisual(bestIdx);
             _pieces[bestIdx].State = RigidTimberState.StaticLooseEntity;
+            MarkIslandPlayerModified(removedIsland);
             MarkStructureDirty();
             MarkIslandDirty(removedIsland);
-            feedback = $"♻️ {p.Kind} ({retrievedLengthM:F2}m) sökülüp bütün kütük olarak geri alındı!";
+            int wokenCount = ReevaluateStaticEquilibrium(_soilSampler.WorldChunks);
+            RevisionDiagnosticLogger.LogEvent(
+                "[R4.5-COLLAPSE]",
+                nameof(TryRetrieveAimedTimberPiece),
+                $"pieceId={pid} islandId={removedIsland} kind={retrievedKind} wokenCount={wokenCount}");
+            feedback = $"♻️ {retrievedKind} ({retrievedLengthM:F2}m) sökülüp bütün kütük olarak geri alındı!";
             return true;
         }
 
@@ -6152,17 +8119,14 @@ namespace Stratocraft.Character
             RigidTimberPieceKind kind = _pieces[bestIdx].Kind;
             MarkPieceRemovedAndCleanupVisual(bestIdx);
             _pieces[bestIdx].State = RigidTimberState.StaticLooseEntity;
-
-            for (int b = 0; b < _bondCount; b++)
-            {
-                if (_bonds[b].PieceA == removedId || _bonds[b].PieceB == removedId)
-                {
-                    _bonds[b].IsActive = 0;
-                }
-            }
-
+            TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), removedId);
+            MarkIslandPlayerModified(removedIsland);
             MarkIslandDirty(removedIsland);
-            ReevaluateStaticEquilibrium(worldChunks);
+            int wokenCount = ReevaluateStaticEquilibrium(worldChunks);
+            RevisionDiagnosticLogger.LogEvent(
+                "[R4.5-COLLAPSE]",
+                nameof(TryCutAimedPiece),
+                $"pieceId={removedId} islandId={removedIsland} kind={kind} wokenCount={wokenCount}");
 
             feedback = $"🪓 Tek-parça {kind} (#{removedId}) kesildi! Kalan yapı gerçek zamanlı statik/XPBD analizinden geçirildi.";
             return true;
@@ -6393,23 +8357,50 @@ namespace Stratocraft.Character
             float lenA = halfL + tAlong;
             float lenB = halfL - tAlong;
 
-            if (totalLen <= 1.25f || lenA < 0.45f || lenB < 0.45f || _pieceCount >= MaxActivePiecesCap + 38)
+            bool isBrittleOrPanelBreak =
+                orig.Kind == RigidTimberPieceKind.MasonryBlock ||
+                orig.Kind == RigidTimberPieceKind.ArchVoussoir ||
+                orig.Kind == RigidTimberPieceKind.ArchKeystone ||
+                orig.Kind == RigidTimberPieceKind.SteelDeck;
+
+            if (isBrittleOrPanelBreak || totalLen <= 1.25f || lenA < 0.45f || lenB < 0.45f || _pieceCount >= MaxActivePiecesCap + 38)
             {
-                salvagedMaterialId = orig.Kind == RigidTimberPieceKind.Plank ? MaterialIdCatalog.WoodPlank : MaterialIdCatalog.OakWood;
+                salvagedMaterialId = orig.Kind switch
+                {
+                    RigidTimberPieceKind.Plank => MaterialIdCatalog.WoodPlank,
+                    RigidTimberPieceKind.MasonryBlock or RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone => matId,
+                    RigidTimberPieceKind.ConcreteElement or RigidTimberPieceKind.SteelHBeam or RigidTimberPieceKind.SteelDeck => matId,
+                    _ => MaterialIdCatalog.OakWood
+                };
                 salvagedCount = Mathf.Clamp(Mathf.RoundToInt(totalLen * 1.5f), 1, 3);
                 MarkPieceRemovedAndCleanupVisual(idx);
                 TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), orig.PieceId);
+                MarkIslandPlayerModified(orig.IslandId);
                 MarkStructureDirty();
                 MarkIslandDirty(orig.IslandId);
-                ReevaluateStaticEquilibrium(worldChunks);
+                int wokenShort = ReevaluateStaticEquilibrium(worldChunks);
+                RevisionDiagnosticLogger.LogEvent(
+                    "[R4.5-COLLAPSE]",
+                    nameof(TrySplitPieceAtWorldPoint),
+                    $"pieceId={orig.PieceId} islandId={orig.IslandId} kind={orig.Kind} wokenCount={wokenShort}");
 
-                string itemName = salvagedMaterialId == MaterialIdCatalog.WoodPlank ? "Ahşap Kalas" : "Yarma Odun";
-                feedback = $"🪓 Kısa parça ({totalLen:F1}m) baltayla oduna ayrıldı (+{salvagedCount}x {itemName})!";
+                string itemName = orig.Kind switch
+                {
+                    RigidTimberPieceKind.Plank => "Ahşap Kalas",
+                    RigidTimberPieceKind.MasonryBlock => matId == MaterialIdCatalog.FiredClayBrick ? "Tuğla" : "Kesme Taş",
+                    RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone => "Kemer Taşı",
+                    RigidTimberPieceKind.ConcreteElement => "Beton Eleman",
+                    RigidTimberPieceKind.SteelHBeam => "Çelik Profil",
+                    RigidTimberPieceKind.SteelDeck => "Çelik Döşeme",
+                    _ => "Yarma Odun"
+                };
+                feedback = $"🪓 {itemName} ({totalLen:F1}m) kırıldı (+{salvagedCount}x {itemName}) — yapısal denge yeniden çözüldü!";
                 return true;
             }
 
             MarkPieceRemovedAndCleanupVisual(idx);
             TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), orig.PieceId);
+            MarkIslandPlayerModified(orig.IslandId);
 
             float kerfHalf = 0.05f;
             float spawnLenA = Mathf.Max(0.40f, lenA - kerfHalf);
@@ -6422,13 +8413,13 @@ namespace Stratocraft.Character
             {
                 Vector3 sizeA = splitAlongX ? new Vector3(spawnLenA, halfExt.y * 2f, halfExt.z * 2f) : new Vector3(halfExt.x * 2f, halfExt.y * 2f, spawnLenA);
                 Vector3 sizeB = splitAlongX ? new Vector3(spawnLenB, halfExt.y * 2f, halfExt.z * 2f) : new Vector3(halfExt.x * 2f, halfExt.y * 2f, spawnLenB);
-                idxA = AddBoxPieceInternal(orig.Kind, orig.Species, sizeA, ToSysVec3(posA), orig.Rotation, orig.IslandId, matId, _lastSharedVoxelMat);
-                idxB = AddBoxPieceInternal(orig.Kind, orig.Species, sizeB, ToSysVec3(posB), orig.Rotation, orig.IslandId, matId, _lastSharedVoxelMat);
+                idxA = AddBoxPieceInternal(orig.Kind, orig.Species, sizeA, ToSysVec3(posA), orig.Rotation, 0, matId, _lastSharedVoxelMat);
+                idxB = AddBoxPieceInternal(orig.Kind, orig.Species, sizeB, ToSysVec3(posB), orig.Rotation, 0, matId, _lastSharedVoxelMat);
             }
             else
             {
-                idxA = AddCylinderPieceInternal(orig.Kind, orig.Species, spawnLenA, orig.DiameterM, ToSysVec3(posA), orig.Rotation, orig.IslandId, matId, _lastSharedVoxelMat);
-                idxB = AddCylinderPieceInternal(orig.Kind, orig.Species, spawnLenB, orig.DiameterM, ToSysVec3(posB), orig.Rotation, orig.IslandId, matId, _lastSharedVoxelMat);
+                idxA = AddCylinderPieceInternal(orig.Kind, orig.Species, spawnLenA, orig.DiameterM, ToSysVec3(posA), orig.Rotation, 0, matId, _lastSharedVoxelMat);
+                idxB = AddCylinderPieceInternal(orig.Kind, orig.Species, spawnLenB, orig.DiameterM, ToSysVec3(posB), orig.Rotation, 0, matId, _lastSharedVoxelMat);
             }
 
             _pieces[idxA].SplitParentId = orig.PieceId;
@@ -6455,9 +8446,13 @@ namespace Stratocraft.Character
 
             MarkStructureDirty();
             MarkIslandDirty(orig.IslandId);
-            ReevaluateStaticEquilibrium(worldChunks);
+            int wokenSplit = ReevaluateStaticEquilibrium(worldChunks);
+            RevisionDiagnosticLogger.LogEvent(
+                "[R4.5-COLLAPSE]",
+                nameof(TrySplitPieceAtWorldPoint),
+                $"pieceId={orig.PieceId} islandId={orig.IslandId} kind={orig.Kind} wokenCount={wokenSplit}");
 
-            feedback = $"🪓 Kütük tam vurduğun yerden ikiye kesildi ({lenA:F1}m + {lenB:F1}m)! Üst taşıyıcı denge yeniden çözüldü.";
+            feedback = $"🪓 {orig.Kind} tam vurduğun yerden kırıldı ({lenA:F1}m + {lenB:F1}m)! Üst taşıyıcı denge yeniden çözüldü.";
             return true;
         }
 
@@ -7146,14 +9141,27 @@ namespace Stratocraft.Character
             FlushDirtyStaticTimberChunks(maxChunksBudget: 2);
         }
 
-        private void ReevaluateStaticEquilibrium(Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        private void MarkIslandPlayerModified(int islandId)
+        {
+            if (islandId <= 0) return;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0 || _pieces[i].IslandId != islandId) continue;
+                if ((_pieceSettlementFlags[i] & 1) != 0)
+                {
+                    _pieceSettlementFlags[i] |= 2;
+                }
+            }
+        }
+
+        private int ReevaluateStaticEquilibrium(Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
             _needsStaticReeval = false;
             if (_pieceCount == 0)
             {
                 _dirtyIslandIds.Clear();
                 _reevalAllIslands = false;
-                return;
+                return 0;
             }
 
             bool evalAll = _reevalAllIslands || _dirtyIslandIds.Count == 0;
@@ -7251,7 +9259,13 @@ namespace Stratocraft.Character
                 if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
                 if ((_pieceSettlementFlags[i] & 1) != 0 && (_pieceSettlementFlags[i] & 2) == 0) continue;
                 if (!evalAll && !_dirtyIslandIds.Contains(_pieces[i].IslandId)) continue;
-                if (_pieces[i].Kind != RigidTimberPieceKind.Plank && _pieces[i].Kind != RigidTimberPieceKind.RoofSheathing) continue;
+                RigidTimberPieceKind k = _pieces[i].Kind;
+                bool requiresLiveLoadSupport =
+                    k == RigidTimberPieceKind.Plank ||
+                    k == RigidTimberPieceKind.RoofSheathing ||
+                    k == RigidTimberPieceKind.SteelDeck ||
+                    (k == RigidTimberPieceKind.ConcreteElement && (_pieces[i].Flags & 2) == 0);
+                if (!requiresLiveLoadSupport) continue;
 
                 if (_pieceHasLiveLoadSupportScratch[i] == 0)
                 {
@@ -7278,6 +9292,7 @@ namespace Stratocraft.Character
             }
 
             SyncAllPieceAnchoredNotifications();
+            return totalWoken;
         }
 
         private int AddCylinderPieceInternal(
@@ -8717,9 +10732,11 @@ namespace Stratocraft.Character
                 ? (_pieceMaterialIds[pieceIdx] != 0 ? _pieceMaterialIds[pieceIdx] : MaterialIdCatalog.Steel)
                 : MaterialIdCatalog.FormworkTimberBoard;
 
+            RigidTimberPieceKind supportKind = _pieces[pieceIdx].Kind;
             // Söküm: geçici desteği ve bağlarını kaldır
             TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), supportPid);
             MarkPieceRemovedAndCleanupVisual(pieceIdx);
+            MarkIslandPlayerModified(islandId);
 
             // Erken sökümde desteklenen henüz kürlenmemiş elemanları takip et (özellikle yer ankrajlı kolon kalıbında erken slump çöküşü + bulamaç dökülmesi)
             bool spilledUncuredConcreteToSlurry = false;
@@ -8765,7 +10782,14 @@ namespace Stratocraft.Character
 
             if (islandId > 0) MarkIslandDirty(islandId);
             MarkStructureDirty();
-            ReevaluateStaticEquilibrium(_soilSampler.WorldChunks);
+            int wokenOnStrip = ReevaluateStaticEquilibrium(_soilSampler.WorldChunks);
+            if (wokenOnStrip > 0 || triggeredEarlyCollapse)
+            {
+                RevisionDiagnosticLogger.LogEvent(
+                    "[R4.5-COLLAPSE]",
+                    nameof(TryStripTemporarySupportPiece),
+                    $"pieceId={supportPid} islandId={islandId} kind={supportKind} wokenCount={wokenOnStrip}");
+            }
 
             if (!safe && forceEarlyStrip)
             {
@@ -11087,12 +13111,18 @@ namespace Stratocraft.Character
             {
                 if (p.State == RigidTimberState.StaticAnchored)
                 {
-                    float dmgStep = p.Kind == RigidTimberPieceKind.Post ? 0.36f : 0.52f;
+                    float dmgStep = IsCreativeCuringMode
+                        ? 1.0f
+                        : (p.Kind == RigidTimberPieceKind.Post ||
+                           p.Kind == RigidTimberPieceKind.ConcreteElement ||
+                           p.Kind == RigidTimberPieceKind.SteelHBeam
+                            ? 0.36f
+                            : 0.52f);
                     p.Damage01 += dmgStep;
                     if (p.Damage01 < 1.0f)
                     {
                         int pct = Mathf.Clamp(Mathf.RoundToInt(p.Damage01 * 100f), 1, 99);
-                        feedback = $"🪓 {p.Kind} baltayla kesiliyor (%{pct}) — tekrar vurunca kırılır ve üstündeki döşeme çöker!";
+                        feedback = $"🪓 {p.Kind} kırılıyor (%{pct}) — tekrar vurunca kırılır ve üstündeki döşeme çöker!";
                         return true;
                     }
 
@@ -11220,25 +13250,22 @@ namespace Stratocraft.Character
 
             if (p.State == RigidTimberState.StaticAnchored)
             {
-                float dmgStep = p.Kind == RigidTimberPieceKind.Post ? 0.36f : 0.52f;
+                float dmgStep = IsCreativeCuringMode
+                    ? 1.0f
+                    : (p.Kind == RigidTimberPieceKind.Post ||
+                       p.Kind == RigidTimberPieceKind.ConcreteElement ||
+                       p.Kind == RigidTimberPieceKind.SteelHBeam
+                        ? 0.36f
+                        : 0.52f);
                 p.Damage01 += dmgStep;
                 if (p.Damage01 < 1.0f)
                 {
                     int pct = Mathf.Clamp(Mathf.RoundToInt(p.Damage01 * 100f), 1, 99);
-                    feedback = $"🪚 {p.Kind} kesiliyor (%{pct}) — devam etmek için aynı halkaya tekrar vurun!";
+                    feedback = $"🪚 {p.Kind} kırılıyor (%{pct}) — devam etmek için aynı noktaya tekrar vurun!";
                     return true;
                 }
 
-                uint hitId = p.PieceId;
-                for (int b = 0; b < _bondCount; b++)
-                {
-                    if (_bonds[b].PieceA == hitId || _bonds[b].PieceB == hitId) _bonds[b].IsActive = 0;
-                }
-                int hitIsland = p.IslandId;
-                bool ok = TrySplitPieceAtWorldPoint(idx, st.HitWorldPt, worldChunks, out salvagedMaterialId, out salvagedCount, out feedback);
-                MarkIslandDirty(hitIsland);
-                ReevaluateStaticEquilibrium(worldChunks);
-                return ok;
+                return TrySplitPieceAtWorldPoint(idx, st.HitWorldPt, worldChunks, out salvagedMaterialId, out salvagedCount, out feedback);
             }
 
             return TrySplitPieceAtWorldPoint(idx, st.HitWorldPt, worldChunks, out salvagedMaterialId, out salvagedCount, out feedback);
@@ -11475,11 +13502,12 @@ namespace Stratocraft.Character
             // 3) Kalan durumlarda ([Alt] basiliyken fazla direk ucu kesme veya kolon/duvar kesme): 3 darbede tam bakilan noktadan kes!
             if (p.State == RigidTimberState.StaticAnchored)
             {
-                p.Damage01 += 0.36f;
+                float dmgStep = IsCreativeCuringMode ? 1.0f : 0.36f;
+                p.Damage01 += dmgStep;
                 if (p.Damage01 < 1.0f)
                 {
                     int pct = Mathf.Clamp(Mathf.RoundToInt(p.Damage01 * 100f), 1, 99);
-                    feedback = $"🪓 {p.Kind} baltayla kesiliyor (%{pct}) — 3. darbede tam baktığın metreden ayrılır!";
+                    feedback = $"🪓 {p.Kind} kırılıyor (%{pct}) — 3. darbede tam baktığın metreden ayrılır!";
                     return true;
                 }
 
@@ -11490,16 +13518,7 @@ namespace Stratocraft.Character
                     return true;
                 }
 
-                uint hitId = p.PieceId;
-                for (int b = 0; b < _bondCount; b++)
-                {
-                    if (_bonds[b].PieceA == hitId || _bonds[b].PieceB == hitId) _bonds[b].IsActive = 0;
-                }
-                int hitIsland = p.IslandId;
-                bool ok = TrySplitPieceAtWorldPoint(idx, hitPt, worldChunks, out salvagedMaterialId, out salvagedCount, out feedback);
-                MarkIslandDirty(hitIsland);
-                ReevaluateStaticEquilibrium(worldChunks);
-                return ok;
+                return TrySplitPieceAtWorldPoint(idx, hitPt, worldChunks, out salvagedMaterialId, out salvagedCount, out feedback);
             }
 
             return TrySplitPieceAtWorldPoint(idx, hitPt, worldChunks, out salvagedMaterialId, out salvagedCount, out feedback);
@@ -13311,8 +15330,6 @@ namespace Stratocraft.Character
 
         public const float PlankBlueprintSlotPosToleranceM = 0.18f;
         public const float PlankBlueprintSlotAngleToleranceDeg = 15.0f;
-        public const uint BinaryFormatMagic = 0x52544232u; // 'RTB2'
-        public const int BinaryFormatVersion = 3;
 
         public bool HasStaticPieceMatchingBlueprint(Vector3 blueprintCenter, bool expectPost, float toleranceM = 0.65f)
         {
@@ -13757,146 +15774,177 @@ namespace Stratocraft.Character
         }
 
 
+        private RevisionV4SavePayload CaptureLiveRevisionV4Payload()
+        {
+            RevisionV4SavePayload payload = _revisionV4Payload;
+            payload.NearSiteBrazierHint = NearSiteBrazierHint;
+            payload.WeatherAmbientTempC = WeatherAmbientTempC;
+            payload.WeatherUnderRain = WeatherUnderRain;
+
+            if (ConcreteSlurrySystemRef != null && ConcreteSlurrySystemRef.ActivePuddleCount > 0)
+            {
+                payload.SlurryPuddles = RevisionV4SavePayload.CaptureSlurryPuddles(ConcreteSlurrySystemRef);
+            }
+
+            if (SiteRigControllerRef != null)
+            {
+                SiteStationAndPileRegistry reg = SiteRigControllerRef.StationsAndPiles;
+                SiteBomTrackerBuffer bom = reg.SiteBomTracker;
+                if (bom.HasActivePlan)
+                {
+                    payload.HasActiveSiteBomPlan = true;
+                    payload.SiteBomLowStockMask = bom.LowStockMask;
+                    var req = default(SiteBomCounts);
+                    var avail = default(SiteBomCounts);
+                    for (int c = 0; c < SiteBomTrackerBuffer.CategoryCount; c++)
+                    {
+                        var cat = (SiteBomCategory)c;
+                        req.Set(cat, bom.GetRequired(cat));
+                        avail.Set(cat, bom.GetAvailable(cat));
+                    }
+                    payload.SiteBomRequired = req;
+                    payload.SiteBomAvailable = avail;
+                }
+
+                if (reg.ActiveSitePileCount > 0)
+                {
+                    ReadOnlySpan<SiteMaterialPileRecord> span = reg.SitePilesSpan;
+                    int cnt = 0;
+                    for (int i = 0; i < span.Length; i++) if (span[i].IsActive) cnt++;
+                    if (cnt > 0)
+                    {
+                        var arr = new SiteMaterialPileRecord[cnt];
+                        int dst = 0;
+                        for (int i = 0; i < span.Length && dst < cnt; i++)
+                        {
+                            if (span[i].IsActive) arr[dst++] = span[i];
+                        }
+                        payload.SitePiles = arr;
+                    }
+                }
+
+                if (reg.ActiveTarpaulinShedCount > 0)
+                {
+                    ReadOnlySpan<SiteTarpaulinShedRecord> span = reg.TarpaulinShedsSpan;
+                    int cnt = 0;
+                    for (int i = 0; i < span.Length; i++) if (span[i].IsActive) cnt++;
+                    if (cnt > 0)
+                    {
+                        var arr = new SiteTarpaulinShedRecord[cnt];
+                        int dst = 0;
+                        for (int i = 0; i < span.Length && dst < cnt; i++)
+                        {
+                            if (span[i].IsActive) arr[dst++] = span[i];
+                        }
+                        payload.TarpaulinSheds = arr;
+                    }
+                }
+
+                if (reg.ActiveSiteBrazierCount > 0)
+                {
+                    ReadOnlySpan<SiteBrazierRecord> span = reg.SiteBraziersSpan;
+                    int cnt = 0;
+                    for (int i = 0; i < span.Length; i++) if (span[i].IsActive) cnt++;
+                    if (cnt > 0)
+                    {
+                        var arr = new SiteBrazierRecord[cnt];
+                        int dst = 0;
+                        for (int i = 0; i < span.Length && dst < cnt; i++)
+                        {
+                            if (span[i].IsActive) arr[dst++] = span[i];
+                        }
+                        payload.SiteBraziers = arr;
+                    }
+                }
+
+                if (reg.ActiveArchitecturalStationCount > 0)
+                {
+                    ReadOnlySpan<ArchitecturalStationRecord> span = reg.StationsSpan;
+                    int cnt = 0;
+                    for (int i = 0; i < span.Length; i++)
+                    {
+                        if (span[i].IsActive &&
+                            (span[i].ActiveConcreteMix != ConcreteMixKind.None || span[i].IsSolidifiedExpiredBatch))
+                        {
+                            cnt++;
+                        }
+                    }
+                    if (cnt > 0)
+                    {
+                        var arr = new RevisionV4PotLifeEntry[cnt];
+                        int dst = 0;
+                        for (int i = 0; i < span.Length && dst < cnt; i++)
+                        {
+                            ref readonly ArchitecturalStationRecord st = ref span[i];
+                            if (!st.IsActive || (st.ActiveConcreteMix == ConcreteMixKind.None && !st.IsSolidifiedExpiredBatch))
+                            {
+                                continue;
+                            }
+                            arr[dst++] = new RevisionV4PotLifeEntry
+                            {
+                                SlotOrStationId = (int)st.Id,
+                                IsStationTrough = 1,
+                                IsContinuousMixerPowered = st.IsContinuousMixerRunning ? (byte)1 : (byte)0,
+                                PotLife = new ConcretePotLifeState
+                                {
+                                    MixKind = st.ActiveConcreteMix,
+                                    IsActive = st.ActiveConcreteMix != ConcreteMixKind.None ? (byte)1 : (byte)0,
+                                    IsExpiredSolidified = st.IsSolidifiedExpiredBatch ? (byte)1 : (byte)0,
+                                    TotalPotLifeSeconds = st.PotLifeTotalSec,
+                                    RemainingSeconds = st.PotLifeRemainingSec
+                                }
+                            };
+                        }
+                        payload.PotLifeEntries = arr;
+                    }
+                }
+            }
+
+            return payload;
+        }
+
         public void WriteBinaryState(System.IO.BinaryWriter bw)
         {
             if (bw == null) return;
-            static void WVec(System.IO.BinaryWriter w, SysVec3 v) { w.Write(v.X); w.Write(v.Y); w.Write(v.Z); }
-            static void WQuat(System.IO.BinaryWriter w, SysQuat q) { w.Write(q.X); w.Write(q.Y); w.Write(q.Z); w.Write(q.W); }
-
-            bw.Write(BinaryFormatMagic);
-            bw.Write(BinaryFormatVersion);
-            bw.Write(_nextPieceId);
-            bw.Write(_nextBondId);
-            bw.Write(_nextIslandId);
 
             int activePieces = 0;
             for (int i = 0; i < _pieceCount; i++)
                 if (_pieceRemoved[i] == 0) activePieces++;
-            bw.Write(activePieces);
+
+            WriteStreamHeader(bw, BinaryFormatVersion, _nextPieceId, _nextBondId, _nextIslandId, activePieces);
 
             for (int i = 0; i < _pieceCount; i++)
             {
                 if (_pieceRemoved[i] != 0) continue;
-                ref readonly RigidStructurePiece p = ref _pieces[i];
-                bw.Write(p.PieceId);
-                bw.Write(p.SplitParentId);
-                bw.Write(p.IslandId);
-                bw.Write((byte)p.State);
-                bw.Write((byte)p.Kind);
-                bw.Write((byte)p.Species);
-                bw.Write((byte)p.NotchFlags);
-                bw.Write(p.Flags);
-                bw.Write(p.LengthM);
-                bw.Write(p.DiameterM);
-                bw.Write(p.MassKg);
-                bw.Write(p.InvMass);
-                WVec(bw, p.Position);
-                WQuat(bw, p.Rotation);
-                WVec(bw, p.LinearVelocity);
-                WVec(bw, p.AngularVelocity);
-                WVec(bw, p.InvInertiaLocal);
-                WVec(bw, p.HalfExtents);
-                bw.Write(p.PlasticTiltRad);
-                bw.Write(p.VisualSagMeters);
-                bw.Write(p.Damage01);
-                bw.Write(p.SleepTimerSec);
+                FacetedVoxelTriangle[]? customTris = (_gablePieceRole[i] != 0 || _pieceGeometryShapeKind[i] == 2)
+                    ? _pieceCustomLocalTris[i]
+                    : null;
 
-                ref readonly SoilEmbedProfile sp = ref _soilProfiles[i];
-                bw.Write(sp.PieceId);
-                bw.Write(sp.EmbedDepthM);
-                bw.Write(sp.DirDepthPosX);
-                bw.Write(sp.DirDepthNegX);
-                bw.Write(sp.DirDepthPosZ);
-                bw.Write(sp.DirDepthNegZ);
-                bw.Write(sp.DirSoilMatPosX);
-                bw.Write(sp.DirSoilMatNegX);
-                bw.Write(sp.DirSoilMatPosZ);
-                bw.Write(sp.DirSoilMatNegZ);
-                bw.Write(sp.CompactionFactor);
-                bw.Write(sp.HasStoneCollar);
-                bw.Write((byte)sp.LastDecision);
-                bw.Write(sp.PivotDepthZr);
-                bw.Write(sp.ResistMomentPosX);
-                bw.Write(sp.ResistMomentNegX);
-                bw.Write(sp.ResistMomentPosZ);
-                bw.Write(sp.ResistMomentNegZ);
-                bw.Write(sp.RotStiffnessPosX);
-                bw.Write(sp.RotStiffnessNegX);
-                bw.Write(sp.RotStiffnessPosZ);
-                bw.Write(sp.RotStiffnessNegZ);
-                bw.Write(sp.AsymmetricPushX);
-                bw.Write(sp.AsymmetricPushZ);
-                bw.Write(sp.LastDriveMomentNm);
-                bw.Write(sp.LastEffectiveResistMomentNm);
-                bw.Write(sp.LastWoodYieldMomentNm);
-                bw.Write(sp.LastTiltAngleRad);
-                bw.Write(sp.OverturnDirX);
-                bw.Write(sp.OverturnDirZ);
-
-                ref readonly PieceCarpentryProfile cp = ref _carpentryProfiles[i];
-                bw.Write(cp.GrooveSectorMask);
-                bw.Write(cp.PendingSector);
-                bw.Write(cp.PendingHits);
-                bw.Write(cp.PendingActionKind);
-                bw.Write(cp.EndSaddleNotchMask);
-                bw.Write(cp.TenonEndMask);
-                bw.Write(cp.ChinkedSeamMask);
-                bw.Write(cp.TopSaddleAxisMask);
-                bw.Write(cp.SideMortiseCount);
-                for (int m = 0; m < 8; m++)
+                var rec = new BridgePieceBinaryRecord
                 {
-                    bw.Write(cp.GetMortiseLocalY(m));
-                    bw.Write(cp.GetMortiseSector(m));
-                }
-
-                bw.Write(_pieceMaterialIds[i]);
-                bw.Write(_gablePieceRole[i]);
-                bw.Write(_gableWattleState[i]);
-                bw.Write(_wallPlasterStage[i]);
-                bw.Write(_wallPlasterCure01[i]);
-                bw.Write(_interiorRoleFlags[i]);
-                bw.Write(_plankStripCount[i]);
-                bw.Write(_pieceRole[i]);
-                bw.Write(_pieceMortarType[i]);
-                bw.Write(_pieceCureRatio01[i]);
-                bw.Write(_pieceMaturityDegSec[i]);
-                bw.Write(_pieceTempFlags[i]);
-                bw.Write(_pieceFillRatio01[i]);
-                bw.Write(_piecePaintColorId[i]);
-
-                // Kalkan duvar/kirik ucgen/kemer voussoir gibi ozel meshler varsa dogrudan _pieceCustomLocalTris[i] verisinden sakla (0 _pieceVisuals bagimliligi!)
-                FacetedVoxelTriangle[]? customTris = (_gablePieceRole[i] != 0 || _pieceGeometryShapeKind[i] == 2) ? _pieceCustomLocalTris[i] : null;
-                if (customTris != null && customTris.Length > 0)
-                {
-                    int safeTriCount = Math.Min(customTris.Length, 21845); // 21845 * 3 = 65535 max verts
-                    int vLen = safeTriCount * 3;
-                    bw.Write((byte)1);
-                    bw.Write(vLen);
-                    for (int ti = 0; ti < safeTriCount; ti++)
-                    {
-                        ref readonly FacetedVoxelTriangle ft = ref customTris[ti];
-                        bw.Write(ft.V0.X); bw.Write(ft.V0.Y); bw.Write(ft.V0.Z);
-                        bw.Write(ft.Normal.X); bw.Write(ft.Normal.Y); bw.Write(ft.Normal.Z);
-                        bw.Write(ft.MaterialId); bw.Write(ft.Temperature); bw.Write(ft.FacetShade); bw.Write(ft.AmbientOcclusion);
-
-                        bw.Write(ft.V1.X); bw.Write(ft.V1.Y); bw.Write(ft.V1.Z);
-                        bw.Write(ft.Normal.X); bw.Write(ft.Normal.Y); bw.Write(ft.Normal.Z);
-                        bw.Write(ft.MaterialId); bw.Write(ft.Temperature); bw.Write(ft.FacetShade); bw.Write(ft.AmbientOcclusion);
-
-                        bw.Write(ft.V2.X); bw.Write(ft.V2.Y); bw.Write(ft.V2.Z);
-                        bw.Write(ft.Normal.X); bw.Write(ft.Normal.Y); bw.Write(ft.Normal.Z);
-                        bw.Write(ft.MaterialId); bw.Write(ft.Temperature); bw.Write(ft.FacetShade); bw.Write(ft.AmbientOcclusion);
-                    }
-                    bw.Write(vLen);
-                    for (int idxVal = 0; idxVal < vLen; idxVal++)
-                    {
-                        bw.Write(idxVal);
-                    }
-                }
-                else
-                {
-                    bw.Write((byte)0);
-                }
+                    Piece = _pieces[i],
+                    Soil = _soilProfiles[i],
+                    Carpentry = _carpentryProfiles[i],
+                    MaterialId = _pieceMaterialIds[i],
+                    GablePieceRole = _gablePieceRole[i],
+                    GableWattleState = _gableWattleState[i],
+                    WallPlasterStage = _wallPlasterStage[i],
+                    WallPlasterCure01 = _wallPlasterCure01[i],
+                    InteriorRoleFlags = _interiorRoleFlags[i],
+                    PlankStripCount = _plankStripCount[i],
+                    StructuralRole = _pieceRole[i],
+                    MortarType = _pieceMortarType[i],
+                    CureRatio01 = _pieceCureRatio01[i],
+                    MaturityDegSec = _pieceMaturityDegSec[i],
+                    TempFlags = _pieceTempFlags[i],
+                    FillRatio01 = _pieceFillRatio01[i],
+                    PaintColorId = _piecePaintColorId[i],
+                    ConcreteMix = (ConcreteMixKind)_pieceConcreteMixKind[i],
+                    AirVoid01 = _pieceAirVoid01[i],
+                    LinkedSlurryPuddleIdx = (short)Math.Clamp(_pieceLinkedSlurryPuddleIdx[i], -1, ViscousConcreteSlurrySystem.MaxActivePuddles - 1),
+                    CustomLocalTris = customTris
+                };
+                WritePieceBinaryRecord(bw, in rec, BinaryFormatVersion);
             }
 
             int activeBonds = 0;
@@ -13907,152 +15955,69 @@ namespace Stratocraft.Character
             for (int b = 0; b < _bondCount; b++)
             {
                 if (_bonds[b].IsActive == 0) continue;
-                ref readonly CornerBond4Interface cb = ref _bonds[b];
-                bw.Write(cb.BondId);
-                bw.Write(cb.PieceA);
-                bw.Write(cb.PieceB);
-                bw.Write((byte)cb.Joinery);
-                bw.Write((byte)cb.LoadRole);
-                bw.Write(cb.CornerBrokenMask);
-                bw.Write(cb.IsActive);
-                bw.Write(cb.ContactAreaM2);
-                bw.Write(cb.ComplianceMPerN);
-                bw.Write(cb.LastStressRatio01);
-                WVec(bw, cb.LocalA0); WVec(bw, cb.LocalA1); WVec(bw, cb.LocalA2); WVec(bw, cb.LocalA3);
-                WVec(bw, cb.LocalB0); WVec(bw, cb.LocalB1); WVec(bw, cb.LocalB2); WVec(bw, cb.LocalB3);
-                bw.Write(cb.LambdaN0); bw.Write(cb.LambdaN1); bw.Write(cb.LambdaN2); bw.Write(cb.LambdaN3);
-                bw.Write(cb.LambdaT0); bw.Write(cb.LambdaT1); bw.Write(cb.LambdaT2); bw.Write(cb.LambdaT3);
+                WriteBondBinaryRecord(bw, in _bonds[b], BinaryFormatVersion);
             }
+
+            RevisionV4SavePayload payloadToWrite = CaptureLiveRevisionV4Payload();
+            payloadToWrite.WriteTo(bw);
         }
 
         public void ReadBinaryState(System.IO.BinaryReader br, Material? sharedVoxelMat)
         {
-            if (br == null) return;
-            static SysVec3 RVec(System.IO.BinaryReader r) => new SysVec3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
-            static SysQuat RQuat(System.IO.BinaryReader r) => new SysQuat(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            TryReadBinaryState(br, sharedVoxelMat, out _);
+        }
 
+        public bool TryReadBinaryState(
+            System.IO.BinaryReader? br,
+            Material? sharedVoxelMat,
+            out BinarySaveReadStatus status)
+        {
+            if (!TryReadAndValidateStreamHeader(
+                    br,
+                    out int formatVersion,
+                    out uint nextPieceId,
+                    out uint nextBondId,
+                    out int nextIslandId,
+                    out int count,
+                    out status))
+            {
+                LastBinaryReadStatus = status;
+                return false;
+            }
+
+            System.IO.BinaryReader reader = br!;
             DisposeAll();
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
             Material? useMat = sharedVoxelMat != null ? sharedVoxelMat : _lastSharedVoxelMat;
 
-            uint firstWord = br.ReadUInt32();
-            int formatVersion = 1;
-            if (firstWord == BinaryFormatMagic)
-            {
-                formatVersion = br.ReadInt32();
-                _nextPieceId = br.ReadUInt32();
-            }
-            else
-            {
-                _nextPieceId = firstWord;
-            }
-            _nextBondId = br.ReadUInt32();
-            _nextIslandId = br.ReadInt32();
+            LastLoadedBinaryFormatVersion = formatVersion;
+            _nextPieceId = nextPieceId;
+            _nextBondId = nextBondId;
+            _nextIslandId = nextIslandId;
 
-            int count = Math.Clamp(br.ReadInt32(), 0, 32768);
             EnsurePieceCapacity(count);
             _pieceCount = count;
 
             for (int i = 0; i < count; i++)
             {
-                var p = new RigidStructurePiece
+                if (!TryReadPieceBinaryRecord(reader, formatVersion, _meshScratch, out BridgePieceBinaryRecord rec, out status))
                 {
-                    PieceId = br.ReadUInt32(),
-                    SplitParentId = br.ReadUInt32(),
-                    IslandId = br.ReadInt32(),
-                    State = (RigidTimberState)br.ReadByte(),
-                    Kind = (RigidTimberPieceKind)br.ReadByte(),
-                    Species = (TimberWoodSpecies)br.ReadByte(),
-                    NotchFlags = (TimberJoineryKind)br.ReadByte(),
-                    Flags = br.ReadByte(),
-                    LengthM = br.ReadSingle(),
-                    DiameterM = br.ReadSingle(),
-                    MassKg = br.ReadSingle(),
-                    InvMass = br.ReadSingle(),
-                    Position = RVec(br),
-                    Rotation = RQuat(br),
-                    LinearVelocity = RVec(br),
-                    AngularVelocity = RVec(br),
-                    InvInertiaLocal = RVec(br),
-                    HalfExtents = RVec(br),
-                    PlasticTiltRad = br.ReadSingle(),
-                    VisualSagMeters = br.ReadSingle(),
-                    Damage01 = br.ReadSingle(),
-                    SleepTimerSec = br.ReadSingle()
-                };
-                _pieces[i] = p;
-
-                var sp = new SoilEmbedProfile
-                {
-                    PieceId = br.ReadUInt32(),
-                    EmbedDepthM = br.ReadSingle(),
-                    DirDepthPosX = br.ReadSingle(),
-                    DirDepthNegX = br.ReadSingle(),
-                    DirDepthPosZ = br.ReadSingle(),
-                    DirDepthNegZ = br.ReadSingle(),
-                    DirSoilMatPosX = br.ReadByte(),
-                    DirSoilMatNegX = br.ReadByte(),
-                    DirSoilMatPosZ = br.ReadByte(),
-                    DirSoilMatNegZ = br.ReadByte(),
-                    CompactionFactor = br.ReadSingle(),
-                    HasStoneCollar = br.ReadByte(),
-                    LastDecision = (SoilEmbedDecision)br.ReadByte(),
-                    PivotDepthZr = br.ReadSingle(),
-                    ResistMomentPosX = br.ReadSingle(),
-                    ResistMomentNegX = br.ReadSingle(),
-                    ResistMomentPosZ = br.ReadSingle(),
-                    ResistMomentNegZ = br.ReadSingle(),
-                    RotStiffnessPosX = br.ReadSingle(),
-                    RotStiffnessNegX = br.ReadSingle(),
-                    RotStiffnessPosZ = br.ReadSingle(),
-                    RotStiffnessNegZ = br.ReadSingle(),
-                    AsymmetricPushX = br.ReadSingle(),
-                    AsymmetricPushZ = br.ReadSingle(),
-                    LastDriveMomentNm = br.ReadSingle(),
-                    LastEffectiveResistMomentNm = br.ReadSingle(),
-                    LastWoodYieldMomentNm = br.ReadSingle(),
-                    LastTiltAngleRad = br.ReadSingle(),
-                    OverturnDirX = br.ReadSingle(),
-                    OverturnDirZ = br.ReadSingle()
-                };
-                _soilProfiles[i] = sp;
-
-                var cp = new PieceCarpentryProfile
-                {
-                    GrooveSectorMask = br.ReadByte(),
-                    PendingSector = br.ReadByte(),
-                    PendingHits = br.ReadByte(),
-                    PendingActionKind = br.ReadByte(),
-                    EndSaddleNotchMask = br.ReadByte(),
-                    TenonEndMask = br.ReadByte(),
-                    ChinkedSeamMask = br.ReadByte(),
-                    TopSaddleAxisMask = br.ReadByte(),
-                    SideMortiseCount = 0
-                };
-                byte savedMortiseCount = br.ReadByte();
-                for (int m = 0; m < 8; m++)
-                {
-                    float my = br.ReadSingle();
-                    byte ms = br.ReadByte();
-                    if (m < savedMortiseCount) cp.AddOrUpdateMortise(ms, my);
+                    DisposeAll();
+                    LastBinaryReadStatus = status;
+                    return false;
                 }
-                _carpentryProfiles[i] = cp;
 
-                byte matId = br.ReadByte();
-                byte gableRole = br.ReadByte();
-                byte gableWattle = br.ReadByte();
-                byte plasterStage = br.ReadByte();
-                float plasterCure = br.ReadSingle();
-                byte roleFlags = br.ReadByte();
-                byte stripCount = br.ReadByte();
-
-                _pieceMaterialIds[i] = matId;
-                _gablePieceRole[i] = gableRole;
-                _gableWattleState[i] = gableWattle;
-                _wallPlasterStage[i] = plasterStage;
-                _wallPlasterCure01[i] = plasterCure;
-                _interiorRoleFlags[i] = roleFlags;
-                _plankStripCount[i] = stripCount == 0 ? (byte)1 : stripCount;
+                RigidStructurePiece p = rec.Piece;
+                _pieces[i] = p;
+                _soilProfiles[i] = rec.Soil;
+                _carpentryProfiles[i] = rec.Carpentry;
+                _pieceMaterialIds[i] = rec.MaterialId;
+                _gablePieceRole[i] = rec.GablePieceRole;
+                _gableWattleState[i] = rec.GableWattleState;
+                _wallPlasterStage[i] = rec.WallPlasterStage;
+                _wallPlasterCure01[i] = rec.WallPlasterCure01;
+                _interiorRoleFlags[i] = rec.InteriorRoleFlags;
+                _plankStripCount[i] = rec.PlankStripCount;
                 _pieceRemoved[i] = 0;
                 _pieceIdToIdx[p.PieceId] = i;
                 _pieceVisuals[i] = null;
@@ -14067,14 +16032,25 @@ namespace Stratocraft.Character
                 ResetPieceStructuralMetadataSlot(i);
                 if (formatVersion >= 3)
                 {
-                    _pieceRole[i] = br.ReadByte();
-                    _pieceMortarType[i] = br.ReadByte();
-                    _pieceCureRatio01[i] = Mathf.Clamp01(br.ReadSingle());
-                    _pieceMaturityDegSec[i] = Mathf.Max(0f, br.ReadSingle());
-                    _pieceTempFlags[i] = br.ReadByte();
-                    _pieceFillRatio01[i] = Mathf.Clamp(br.ReadSingle(), 0.20f, 1.0f);
-                    byte savedPaint = br.ReadByte();
-                    _piecePaintColorId[i] = savedPaint <= 8 ? savedPaint : (byte)0;
+                    _pieceRole[i] = rec.StructuralRole;
+                    _pieceMortarType[i] = rec.MortarType;
+                    _pieceCureRatio01[i] = rec.CureRatio01;
+                    _pieceMaturityDegSec[i] = rec.MaturityDegSec;
+                    _pieceTempFlags[i] = rec.TempFlags;
+                    _pieceFillRatio01[i] = rec.FillRatio01;
+                    _piecePaintColorId[i] = rec.PaintColorId;
+                }
+                if (formatVersion >= 4)
+                {
+                    _pieceConcreteMixKind[i] = (byte)rec.ConcreteMix;
+                    _pieceAirVoid01[i] = rec.AirVoid01;
+                    _pieceLinkedSlurryPuddleIdx[i] = rec.LinkedSlurryPuddleIdx;
+                }
+                else if (_pieceMortarType[i] == (byte)MortarType.PortlandConcrete)
+                {
+                    _pieceConcreteMixKind[i] = (byte)rec.ConcreteMix;
+                    _pieceAirVoid01[i] = rec.AirVoid01;
+                    _pieceLinkedSlurryPuddleIdx[i] = -1;
                 }
                 if (_pieceRemoved[i] == 0) _livePieceCount++;
 
@@ -14090,51 +16066,15 @@ namespace Stratocraft.Character
                 }
                 _pieceAnchoredNotified[i] = (byte)(p.State == RigidTimberState.StaticAnchored ? 1 : 0);
 
-                byte hasCustomMesh = br.ReadByte();
-                if (hasCustomMesh != 0)
+                if (rec.CustomLocalTris != null && rec.CustomLocalTris.Length > 0)
                 {
-                    int vCount = Math.Clamp(br.ReadInt32(), 0, 65535);
-                    var verts = new Vector3[vCount];
-                    var norms = new Vector3[vCount];
-                    var cols = new Color32[vCount];
-                    for (int vi = 0; vi < vCount; vi++)
-                    {
-                        verts[vi] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
-                        norms[vi] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
-                        cols[vi] = new Color32(br.ReadByte(), br.ReadByte(), br.ReadByte(), br.ReadByte());
-                    }
-                    int tCount = Math.Clamp(br.ReadInt32(), 0, 196605);
-                    var tris = new int[tCount];
-                    for (int ti = 0; ti < tCount; ti++) tris[ti] = br.ReadInt32();
-
-                    _meshScratch.Clear();
-                    for (int ti = 0; ti + 2 < tCount; ti += 3)
-                    {
-                        int i0 = tris[ti];
-                        int i1 = tris[ti + 1];
-                        int i2 = tris[ti + 2];
-                        if ((uint)i0 >= (uint)vCount || (uint)i1 >= (uint)vCount || (uint)i2 >= (uint)vCount) continue;
-                        Vector3 nAvg = norms[i0] + norms[i1] + norms[i2];
-                        nAvg = nAvg.sqrMagnitude > 1e-8f ? nAvg.normalized : Vector3.up;
-                        Color32 c0 = cols[i0];
-                        _meshScratch.Add(new FacetedVoxelTriangle
-                        {
-                            V0 = ToSysVec3(verts[i0]),
-                            V1 = ToSysVec3(verts[i1]),
-                            V2 = ToSysVec3(verts[i2]),
-                            Normal = ToSysVec3(nAvg),
-                            MaterialId = c0.r,
-                            Temperature = c0.g,
-                            FacetShade = c0.b,
-                            AmbientOcclusion = c0.a
-                        });
-                    }
-                    _pieceCustomLocalTris[i] = CopyTrianglesToArray(_meshScratch);
+                    _pieceCustomLocalTris[i] = rec.CustomLocalTris;
                     _pieceGeometryShapeKind[i] = 2;
                 }
                 else
                 {
                     _pieceCustomLocalTris[i] = null;
+                    byte matId = rec.MaterialId;
                     bool isRebarCyl = p.Kind == RigidTimberPieceKind.ConcreteElement && matId == MaterialIdCatalog.SteelRebarMesh;
                     bool isSteelBraceCyl = p.Kind == RigidTimberPieceKind.SteelHBeam && _pieceRole[i] == (byte)StructuralElementRole.SteelXBrace;
                     bool isBoxPiece = !isRebarCyl && !isSteelBraceCyl && (
@@ -14152,34 +16092,376 @@ namespace Stratocraft.Character
                 SyncPieceVisualLifecycle(i, useMat);
             }
 
-            int bCount = Math.Clamp(br.ReadInt32(), 0, 131072);
-            EnsureBondCapacity(bCount);
-            _bondCount = bCount;
-            for (int b = 0; b < bCount; b++)
+            if (!HasRemainingStreamBytes(reader, 4L))
             {
-                _bonds[b] = new CornerBond4Interface
-                {
-                    BondId = br.ReadUInt32(),
-                    PieceA = br.ReadUInt32(),
-                    PieceB = br.ReadUInt32(),
-                    Joinery = (TimberJoineryKind)br.ReadByte(),
-                    LoadRole = formatVersion >= 2 ? (StructuralBondLoadRole)br.ReadByte() : StructuralBondLoadRole.LoadBearingVerticalOrSeat,
-                    CornerBrokenMask = br.ReadByte(),
-                    IsActive = br.ReadByte(),
-                    ContactAreaM2 = br.ReadSingle(),
-                    ComplianceMPerN = br.ReadSingle(),
-                    LastStressRatio01 = br.ReadSingle(),
-                    LocalA0 = RVec(br), LocalA1 = RVec(br), LocalA2 = RVec(br), LocalA3 = RVec(br),
-                    LocalB0 = RVec(br), LocalB1 = RVec(br), LocalB2 = RVec(br), LocalB3 = RVec(br),
-                    LambdaN0 = br.ReadSingle(), LambdaN1 = br.ReadSingle(), LambdaN2 = br.ReadSingle(), LambdaN3 = br.ReadSingle(),
-                    LambdaT0 = br.ReadSingle(), LambdaT1 = br.ReadSingle(), LambdaT2 = br.ReadSingle(), LambdaT3 = br.ReadSingle()
-                };
+                DisposeAll();
+                status = BinarySaveReadStatus.TruncatedPayload;
+                LastBinaryReadStatus = status;
+                return false;
             }
+
+            int rawBCount;
+            try
+            {
+                rawBCount = reader.ReadInt32();
+            }
+            catch (Exception)
+            {
+                DisposeAll();
+                status = BinarySaveReadStatus.TruncatedPayload;
+                LastBinaryReadStatus = status;
+                return false;
+            }
+
+            if (rawBCount < 0 || rawBCount > MaxSerializedBondsCap)
+            {
+                DisposeAll();
+                status = BinarySaveReadStatus.InvalidSectionCount;
+                LastBinaryReadStatus = status;
+                return false;
+            }
+
+            EnsureBondCapacity(rawBCount);
+            _bondCount = rawBCount;
+            for (int b = 0; b < rawBCount; b++)
+            {
+                if (!TryReadBondBinaryRecord(reader, formatVersion, out _bonds[b], out status))
+                {
+                    DisposeAll();
+                    LastBinaryReadStatus = status;
+                    return false;
+                }
+            }
+
+            if (formatVersion >= 4)
+            {
+                if (!RevisionV4SavePayload.TryReadFrom(reader, out _revisionV4Payload, out status))
+                {
+                    DisposeAll();
+                    LastBinaryReadStatus = status;
+                    return false;
+                }
+                NearSiteBrazierHint = _revisionV4Payload.NearSiteBrazierHint;
+                WeatherAmbientTempC = _revisionV4Payload.WeatherAmbientTempC;
+                WeatherUnderRain = _revisionV4Payload.WeatherUnderRain;
+
+                int restoredPuddles = 0;
+                int restoredPiles = 0;
+                int restoredSheds = 0;
+                int restoredBraziers = 0;
+
+                if (ConcreteSlurrySystemRef != null &&
+                    _revisionV4Payload.SlurryPuddles != null &&
+                    _revisionV4Payload.SlurryPuddles.Length > 0)
+                {
+                    restoredPuddles = RevisionV4SavePayload.RestoreSlurryPuddles(
+                        ConcreteSlurrySystemRef,
+                        _revisionV4Payload.SlurryPuddles);
+                }
+
+                if (SiteRigControllerRef != null)
+                {
+                    RestoreLiveSiteRigFromRevisionV4(
+                        SiteRigControllerRef,
+                        in _revisionV4Payload,
+                        useMat,
+                        out restoredPiles,
+                        out restoredSheds,
+                        out restoredBraziers);
+                }
+
+                if (RevisionDiagnosticLogger.Enabled)
+                {
+                    RevisionDiagnosticLogger.LogEvent(
+                        RevisionV4SavePayload.SaveRestoreLogTag,
+                        nameof(TryReadBinaryState),
+                        $"formatVer={formatVersion} pieces={_pieceCount} bonds={_bondCount} puddles={restoredPuddles} piles={restoredPiles} sheds={restoredSheds} braziers={restoredBraziers} bom={_revisionV4Payload.HasActiveSiteBomPlan}");
+                }
+            }
+            else
+            {
+                _revisionV4Payload = RevisionV4SavePayload.CreateDefault();
+            }
+
             MarkStructureDirty();
             _needsStaticReeval = false;
             _dirtyIslandIds.Clear();
             _reevalAllIslands = false;
             FlushDirtyStaticTimberChunks(useMat);
+            status = BinarySaveReadStatus.Success;
+            LastBinaryReadStatus = BinarySaveReadStatus.Success;
+            return true;
+        }
+
+        private static readonly FieldInfo? s_SiteRigPileVisualsField =
+            typeof(Stage1TimberSiteRigController).GetField("_pileVisuals", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo? s_SiteRigPileFillVisualsField =
+            typeof(Stage1TimberSiteRigController).GetField("_pileFillVisuals", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo? s_SiteRigPileRenderedCountsField =
+            typeof(Stage1TimberSiteRigController).GetField("_pileVisualRenderedCounts", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo? s_SiteRigShedVisualsField =
+            typeof(Stage1TimberSiteRigController).GetField("_tarpaulinShedVisuals", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo? s_SiteRigBrazierVisualsField =
+            typeof(Stage1TimberSiteRigController).GetField("_siteBrazierVisuals", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static void RestoreLiveSiteRigFromRevisionV4(
+            Stage1TimberSiteRigController rigCtrl,
+            in RevisionV4SavePayload payload,
+            Material? sharedVoxelMat,
+            out int restoredPiles,
+            out int restoredSheds,
+            out int restoredBraziers)
+        {
+            restoredPiles = 0;
+            restoredSheds = 0;
+            restoredBraziers = 0;
+
+            SiteStationAndPileRegistry reg = rigCtrl.StationsAndPiles;
+            if (payload.HasActiveSiteBomPlan)
+            {
+                rigCtrl.SiteBomTracker.RecomputeBom(in payload.SiteBomRequired, in payload.SiteBomAvailable);
+            }
+
+            uint maxSeenId = RevisionV4SavePayload.LiveRestoreAccess.ReadRegistryNextId(reg);
+            if (maxSeenId > 0u) maxSeenId--;
+
+            // 1) SiteTarpaulinShed (3B sahne nesnesi + tam kayit alanlari)
+            if (payload.TarpaulinSheds != null && payload.TarpaulinSheds.Length > 0)
+            {
+                GameObject?[]? shedVisuals = s_SiteRigShedVisualsField?.GetValue(rigCtrl) as GameObject?[];
+                if (shedVisuals != null)
+                {
+                    for (int i = 0; i < shedVisuals.Length; i++)
+                    {
+                        if (shedVisuals[i] != null)
+                        {
+                            DestroyUnityObjectSafe(shedVisuals[i]);
+                            shedVisuals[i] = null;
+                        }
+                    }
+                }
+
+                Span<uint> oldShedIds = stackalloc uint[SiteStationAndPileRegistry.MaxTarpaulinSheds];
+                int oldShedCount = 0;
+                ReadOnlySpan<SiteTarpaulinShedRecord> curSheds = reg.TarpaulinShedsSpan;
+                for (int i = 0; i < curSheds.Length && oldShedCount < oldShedIds.Length; i++)
+                {
+                    if (curSheds[i].IsActive && curSheds[i].Id != 0u)
+                    {
+                        oldShedIds[oldShedCount++] = curSheds[i].Id;
+                    }
+                }
+                for (int i = 0; i < oldShedCount; i++)
+                {
+                    rigCtrl.TryRemoveSiteTarpaulinShed(oldShedIds[i]);
+                }
+
+                SiteTarpaulinShedRecord[]? shedsArr =
+                    RevisionV4SavePayload.LiveRestoreAccess.RegistryShedsField?.GetValue(reg) as SiteTarpaulinShedRecord[];
+                for (int i = 0; i < payload.TarpaulinSheds.Length && restoredSheds < SiteStationAndPileRegistry.MaxTarpaulinSheds; i++)
+                {
+                    SiteTarpaulinShedRecord savedShed = payload.TarpaulinSheds[i];
+                    if (!savedShed.IsActive) continue;
+                    float radius = savedShed.ShelterRadiusM > 0f
+                        ? Mathf.Clamp(savedShed.ShelterRadiusM, 1.0f, 6.0f)
+                        : SiteStationAndPileRegistry.DefaultTarpaulinShedShelterRadiusM;
+                    float canopyH = savedShed.CanopyHeightM > 0f
+                        ? Mathf.Clamp(savedShed.CanopyHeightM, 1.4f, 4.5f)
+                        : SiteStationAndPileRegistry.DefaultTarpaulinShedCanopyHeightM;
+
+                    if (!rigCtrl.TryPlaceSiteTarpaulinShed(
+                            ToUnityVec3(savedShed.Position),
+                            savedShed.YawDegrees,
+                            sharedVoxelMat,
+                            out uint placedShedId,
+                            out _,
+                            radius))
+                    {
+                        break;
+                    }
+
+                    uint finalId = savedShed.Id != 0u ? savedShed.Id : placedShedId;
+                    if (finalId > maxSeenId) maxSeenId = finalId;
+                    if (shedsArr != null)
+                    {
+                        for (int s = 0; s < shedsArr.Length; s++)
+                        {
+                            if (shedsArr[s].IsActive && shedsArr[s].Id == placedShedId)
+                            {
+                                shedsArr[s].Id = finalId;
+                                shedsArr[s].ShelterRadiusM = radius;
+                                shedsArr[s].CanopyHeightM = canopyH;
+                                break;
+                            }
+                        }
+                    }
+                    restoredSheds++;
+                }
+            }
+
+            // 2) SiteBrazier (3B sahne nesnesi + tam FuelCount / BurnRemainingSec / IsLit alanlari)
+            if (payload.SiteBraziers != null && payload.SiteBraziers.Length > 0)
+            {
+                GameObject?[]? brazierVisuals = s_SiteRigBrazierVisualsField?.GetValue(rigCtrl) as GameObject?[];
+                if (brazierVisuals != null)
+                {
+                    for (int i = 0; i < brazierVisuals.Length; i++)
+                    {
+                        if (brazierVisuals[i] != null)
+                        {
+                            DestroyUnityObjectSafe(brazierVisuals[i]);
+                            brazierVisuals[i] = null;
+                        }
+                    }
+                }
+
+                Span<uint> oldBrazierIds = stackalloc uint[SiteStationAndPileRegistry.MaxSiteBraziers];
+                int oldBrazierCount = 0;
+                ReadOnlySpan<SiteBrazierRecord> curBraziers = reg.SiteBraziersSpan;
+                for (int i = 0; i < curBraziers.Length && oldBrazierCount < oldBrazierIds.Length; i++)
+                {
+                    if (curBraziers[i].IsActive && curBraziers[i].Id != 0u)
+                    {
+                        oldBrazierIds[oldBrazierCount++] = curBraziers[i].Id;
+                    }
+                }
+                for (int i = 0; i < oldBrazierCount; i++)
+                {
+                    rigCtrl.TryRemoveSiteBrazier(oldBrazierIds[i]);
+                }
+
+                SiteBrazierRecord[]? braziersArr =
+                    RevisionV4SavePayload.LiveRestoreAccess.RegistryBraziersField?.GetValue(reg) as SiteBrazierRecord[];
+                for (int i = 0; i < payload.SiteBraziers.Length && restoredBraziers < SiteStationAndPileRegistry.MaxSiteBraziers; i++)
+                {
+                    SiteBrazierRecord savedBz = payload.SiteBraziers[i];
+                    if (!savedBz.IsActive) continue;
+                    int seedFuel = Math.Max((int)savedBz.FuelCount, savedBz.IsLit ? 1 : 0);
+                    if (!rigCtrl.TryPlaceSiteBrazier(
+                            ToUnityVec3(savedBz.Position),
+                            seedFuel,
+                            savedBz.IsLit,
+                            sharedVoxelMat,
+                            out uint placedBrazierId,
+                            out _))
+                    {
+                        break;
+                    }
+
+                    uint finalId = savedBz.Id != 0u ? savedBz.Id : placedBrazierId;
+                    if (finalId > maxSeenId) maxSeenId = finalId;
+                    if (braziersArr != null)
+                    {
+                        for (int b = 0; b < braziersArr.Length; b++)
+                        {
+                            if (braziersArr[b].IsActive && braziersArr[b].Id == placedBrazierId)
+                            {
+                                braziersArr[b].Id = finalId;
+                                braziersArr[b].HeatRadiusM = savedBz.HeatRadiusM > 0f
+                                    ? Mathf.Clamp(savedBz.HeatRadiusM, 1.5f, 8.0f)
+                                    : SiteStationAndPileRegistry.DefaultSiteBrazierHeatRadiusM;
+                                braziersArr[b].FuelCount = savedBz.FuelCount;
+                                braziersArr[b].BurnRemainingSec = float.IsFinite(savedBz.BurnRemainingSec)
+                                    ? Mathf.Max(0f, savedBz.BurnRemainingSec)
+                                    : 0f;
+                                braziersArr[b].IsLit = savedBz.IsLit;
+                                break;
+                            }
+                        }
+                    }
+                    restoredBraziers++;
+                }
+            }
+
+            // 3) SiteMaterialPile (3B palet/tekne tabani + ayrik 3B tugla/kalas/harc FillMesh + CurrentCount)
+            if (payload.SitePiles != null && payload.SitePiles.Length > 0)
+            {
+                GameObject?[]? pileVisuals = s_SiteRigPileVisualsField?.GetValue(rigCtrl) as GameObject?[];
+                GameObject?[]? pileFillVisuals = s_SiteRigPileFillVisualsField?.GetValue(rigCtrl) as GameObject?[];
+                int[]? renderedCounts = s_SiteRigPileRenderedCountsField?.GetValue(rigCtrl) as int[];
+                if (pileVisuals != null)
+                {
+                    for (int i = 0; i < pileVisuals.Length; i++)
+                    {
+                        if (pileVisuals[i] != null)
+                        {
+                            DestroyUnityObjectSafe(pileVisuals[i]);
+                            pileVisuals[i] = null;
+                        }
+                        if (pileFillVisuals != null && i < pileFillVisuals.Length)
+                        {
+                            pileFillVisuals[i] = null;
+                        }
+                        if (renderedCounts != null && i < renderedCounts.Length)
+                        {
+                            renderedCounts[i] = -1;
+                        }
+                    }
+                }
+
+                SiteMaterialPileRecord[]? pilesArr =
+                    RevisionV4SavePayload.LiveRestoreAccess.RegistryPilesField?.GetValue(reg) as SiteMaterialPileRecord[];
+                if (pilesArr != null)
+                {
+                    Array.Clear(pilesArr, 0, pilesArr.Length);
+                    RevisionV4SavePayload.LiveRestoreAccess.SetActivePileCount?.Invoke(reg, 0);
+                }
+
+                uint lastPileId = 0u;
+                for (int i = 0; i < payload.SitePiles.Length && restoredPiles < SiteStationAndPileRegistry.MaxSitePiles; i++)
+                {
+                    SiteMaterialPileRecord savedPile = payload.SitePiles[i];
+                    if (!savedPile.IsActive) continue;
+                    byte effMat = savedPile.MaterialId != 0
+                        ? savedPile.MaterialId
+                        : SitePileMeshBuilder.ResolveDefaultMaterialForPileKind(savedPile.Kind);
+
+                    if (!rigCtrl.TryPlaceSiteMaterialPile(
+                            savedPile.Kind,
+                            effMat,
+                            ToUnityVec3(savedPile.Position),
+                            sharedVoxelMat,
+                            out uint placedPileId,
+                            out _))
+                    {
+                        break;
+                    }
+
+                    uint finalId = savedPile.Id != 0u ? savedPile.Id : placedPileId;
+                    if (finalId > maxSeenId) maxSeenId = finalId;
+                    int cap = savedPile.MaxCapacity > 0
+                        ? savedPile.MaxCapacity
+                        : SiteStationAndPileRegistry.GetDefaultPileCapacity(savedPile.Kind);
+                    int clampedCount = Math.Clamp(savedPile.CurrentCount, 0, cap);
+
+                    if (pilesArr != null)
+                    {
+                        for (int p = 0; p < pilesArr.Length; p++)
+                        {
+                            if (pilesArr[p].IsActive && pilesArr[p].Id == placedPileId)
+                            {
+                                pilesArr[p].Id = finalId;
+                                pilesArr[p].MaterialId = effMat;
+                                pilesArr[p].MaxCapacity = cap;
+                                pilesArr[p].CurrentCount = clampedCount;
+                                break;
+                            }
+                        }
+                    }
+
+                    rigCtrl.RefreshSitePileVisual(finalId, sharedVoxelMat);
+                    lastPileId = finalId;
+                    restoredPiles++;
+                }
+
+                if (lastPileId != 0u)
+                {
+                    RevisionV4SavePayload.LiveRestoreAccess.SetLastModifiedPileId?.Invoke(reg, lastPileId);
+                }
+            }
+
+            RevisionV4SavePayload.RestoreStationPotLifeEntries(reg, payload.PotLifeEntries);
+            RevisionV4SavePayload.LiveRestoreAccess.AdvanceRegistryNextId(reg, maxSeenId + 1u);
         }
 
         private static SysVec3 ToSysVec3(Vector3 v) => new SysVec3(v.x, v.y, v.z);

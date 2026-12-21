@@ -211,11 +211,13 @@ namespace Stratocraft.Physics.RigidTimber
                 cureRatio01 < MortarConstants.WetCureThreshold &&
                 !isCompactedOrTamped)
             {
-                if (mortar == MortarType.CobMud && stackedUncuredCourses >= 2)
+                int maxSafeUncuredCourses = mortar switch
                 {
-                    return MasonrySpanRuleOutcome.WetMortarStackOverload;
-                }
-                if (stackedUncuredCourses >= 3)
+                    MortarType.CobMud => 2,
+                    MortarType.Clay => 6,
+                    _ => 13 // Lime, Horasan, PortlandConcrete: tek vardiyada 8-12 sira guvenli, 13+ islak sira ezilme
+                };
+                if (stackedUncuredCourses >= maxSafeUncuredCourses)
                 {
                     return MasonrySpanRuleOutcome.WetMortarStackOverload;
                 }
@@ -246,7 +248,7 @@ namespace Stratocraft.Physics.RigidTimber
         /// <summary>
         /// Tekil yigma / kagir / kemer / harcli parca icin 3'lu fizik kuralini dogrular (0 B GC):
         /// (1) Basinc ezilmesi (CompressionCrush),
-        /// (2) Yigma aciklik / islak harc (&gt;= 3 sira) / kemer kalibi &amp; kilit tasi kurali,
+        /// (2) Yigma aciklik / islak harc (Cob &gt;= 2, Kil &gt;= 6, Kirec/Horasan/Portland &gt;= 13 sira) / kemer kalibi &amp; kilit tasi kurali,
         /// (3) Heyman kemer yatay itki kontrolu (H = W_tot * L / (8 * f)).
         /// </summary>
         public static MasonryStabilityOutcome EvaluateMasonryPieceStability(
@@ -764,7 +766,7 @@ namespace Stratocraft.Physics.RigidTimber
                 }
                 bool hasRoofTieOrRidge = hasTieBeam || hasSupportedRidgeBeam;
 
-                // 2) Ground-Anchor BFS: Saglam gomulu kok sutunlardan basla (Plank ve RoofSheathing ASLA Flags |= 2 ile yer ankraji alamaz!)
+                // 2) Ground-Anchor BFS: Saglam gomulu kok sutunlardan basla (Plank, RoofSheathing, SteelDeck ve RebarCage ASLA Flags |= 2 ile yer ankraji alamaz!)
                 int qHead = 0, qTail = 0;
                 for (int ip = 0; ip < islandPieceCount; ip++)
                 {
@@ -774,7 +776,10 @@ namespace Stratocraft.Physics.RigidTimber
 
                     bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank ||
                                               p.Kind == RigidTimberPieceKind.RoofSheathing ||
-                                              p.Kind == RigidTimberPieceKind.SteelDeck;
+                                              p.Kind == RigidTimberPieceKind.SteelDeck ||
+                                              p.Kind == RigidTimberPieceKind.RebarCage ||
+                                              ((uint)i < (uint)pieceRoles.Length &&
+                                               (StructuralElementRole)pieceRoles[i] == StructuralElementRole.RebarColumnCage);
                     if (isPlankOrSheathing)
                     {
                         continue;
@@ -801,9 +806,22 @@ namespace Stratocraft.Physics.RigidTimber
                 {
                     int curIdx = queue[qHead++];
                     ref readonly RigidStructurePiece curPiece = ref pieces[curIdx];
+                    bool curIsRebarLeaf = curPiece.Kind == RigidTimberPieceKind.RebarCage ||
+                                          ((uint)curIdx < (uint)pieceRoles.Length &&
+                                           (StructuralElementRole)pieceRoles[curIdx] == StructuralElementRole.RebarColumnCage);
+                    if (curIsRebarLeaf)
+                    {
+                        // Ciplak demir donati (beton kolonu kirildiginda) tek basina ust kat kirisini/tabliyesini yukaridan tasiyamaz!
+                        continue;
+                    }
+
+                    bool curIsHorizontalConcreteSlab = curPiece.Kind == RigidTimberPieceKind.ConcreteElement &&
+                                                       (curPiece.Flags & 2) == 0 &&
+                                                       curPiece.HalfExtents.Y <= MathF.Min(curPiece.HalfExtents.X, curPiece.HalfExtents.Z) * 0.45f;
                     bool curIsDeckLeaf = curPiece.Kind == RigidTimberPieceKind.Plank ||
                                          curPiece.Kind == RigidTimberPieceKind.RoofSheathing ||
-                                         curPiece.Kind == RigidTimberPieceKind.SteelDeck;
+                                         curPiece.Kind == RigidTimberPieceKind.SteelDeck ||
+                                         curIsHorizontalConcreteSlab;
 
                     for (int e = adjHead[curIdx]; e >= 0; e = adjNext[e])
                     {
@@ -817,7 +835,7 @@ namespace Stratocraft.Physics.RigidTimber
                             pieces[otherIdx].IslandId == islandId &&
                             pieces[otherIdx].State == RigidTimberState.StaticAnchored)
                         {
-                            // Doseme/cati kaplama kalasi kendisinden ALTTAKI kirisi/mertegi yukaridan asili tutamaz!
+                            // Doseme/cati kaplama kalasi, celik deck veya yatay beton doseme kendisinden ALTTAKI kirisi/mertegi/kolonu yukaridan asili tutamaz!
                             if (curIsDeckLeaf && pieces[otherIdx].Position.Y < curPiece.Position.Y - 0.08f)
                             {
                                 continue;
@@ -864,7 +882,14 @@ namespace Stratocraft.Physics.RigidTimber
                     totalMass += p.MassKg;
                     comX += p.Position.X * p.MassKg;
                     comZ += p.Position.Z * p.MassKg;
-                    if (p.Kind == RigidTimberPieceKind.Post)
+                    bool isAnchoredVerticalColumn =
+                        p.Kind == RigidTimberPieceKind.Post ||
+                        ((p.Kind == RigidTimberPieceKind.ConcreteElement || p.Kind == RigidTimberPieceKind.SteelHBeam) &&
+                         p.HalfExtents.Y >= MathF.Max(p.HalfExtents.X, p.HalfExtents.Z) * 1.4f &&
+                         (p.Flags & 2) != 0 &&
+                         !((uint)i < (uint)pieceRoles.Length &&
+                           (StructuralElementRole)pieceRoles[i] == StructuralElementRole.RebarColumnCage));
+                    if (isAnchoredVerticalColumn)
                     {
                         if (anchoredPostCount < postXZ.Length)
                         {
@@ -1344,14 +1369,16 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
 
-            // 4.5) Son Dogrulama: StaticAnchored kalan her Plank / RoofSheathing en az bir aktif StaticAnchored
+            // 4.5) Son Dogrulama: StaticAnchored kalan her Plank / RoofSheathing / SteelDeck en az bir aktif StaticAnchored
             //      LoadBearingVerticalOrSeat alt destek hedefine bagli olmalidir; aksi halde aninda DynamicActive uyanir!
             for (int ip = 0; ip < islandPieceCount; ip++)
             {
                 int i = islandPieces[ip];
                 ref RigidStructurePiece p = ref pieces[i];
                 if (p.State != RigidTimberState.StaticAnchored) continue;
-                if (p.Kind != RigidTimberPieceKind.Plank && p.Kind != RigidTimberPieceKind.RoofSheathing) continue;
+                if (p.Kind != RigidTimberPieceKind.Plank &&
+                    p.Kind != RigidTimberPieceKind.RoofSheathing &&
+                    p.Kind != RigidTimberPieceKind.SteelDeck) continue;
 
                 bool hasValidSupportTarget = false;
                 for (int e = adjHead[i]; e >= 0; e = adjNext[e])
@@ -1383,7 +1410,9 @@ namespace Stratocraft.Physics.RigidTimber
                 int i = islandPieces[ip];
                 ref RigidStructurePiece p = ref pieces[i];
                 if (p.State != RigidTimberState.RestingUnfastened) continue;
-                bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.RoofSheathing;
+                bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank ||
+                                          p.Kind == RigidTimberPieceKind.RoofSheathing ||
+                                          p.Kind == RigidTimberPieceKind.SteelDeck;
                 if (!isPlankOrSheathing && (p.Flags & 2) != 0) continue;
                 if (HasActiveIntactBondFast(bonds, i)) continue;
 
