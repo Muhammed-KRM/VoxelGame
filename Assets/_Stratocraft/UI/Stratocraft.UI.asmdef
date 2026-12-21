@@ -1,0 +1,20 @@
+{
+  "name": "Stratocraft.UI",
+  "rootNamespace": "Stratocraft.UI",
+  "references": [
+    "Stratocraft.Core",
+    "Stratocraft.Networking",
+    "Stratocraft.WorldGen",
+    "Unity.InputSystem",
+    "Unity.Mathematics"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

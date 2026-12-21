@@ -1,0 +1,260 @@
+/* Stratocraft Unity 6 UI Toolkit Theme — +0.0 MB Texture2D VRAM (Pure Vector/Flex USS)
+ * Responsive 1280x720, 1280x800 (16:10), 1920x1080, 2560x1440, 3840x2160 (4K) & 21:9 Ultrawide
+ * Palette: Deep Slate (#0D131A / #141D26), Warm Amber (#E09F3E), Survival Emerald (#2EB872), Alert Crimson (#E05252)
+ */
+
+:root {
+    --sc-bg-glass: rgba(13, 19, 26, 0.84);
+    --sc-bg-panel: rgba(18, 26, 35, 0.90);
+    --sc-bg-card: rgba(25, 36, 48, 0.88);
+    --sc-bg-card-hover: rgba(34, 49, 66, 0.95);
+    --sc-bg-input: rgba(10, 15, 21, 0.92);
+    --sc-border-subtle: rgba(148, 175, 201, 0.22);
+    --sc-border-strong: rgba(224, 159, 62, 0.65);
+    --sc-accent-amber: #E09F3E;
+    --sc-accent-emerald: #2EB872;
+    --sc-accent-crimson: #E05252;
+    --sc-text-primary: #F0F4F8;
+    --sc-text-secondary: #A9BACB;
+    --sc-text-muted: #7C91A6;
+}
+
+.sc-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    flex-direction: column;
+    color: var(--sc-text-primary);
+    font-size: 14px;
+}
+
+.sc-screen {
+    position: absolute;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    padding: 24px 32px;
+    flex-direction: column;
+    justify-content: space-between;
+}
+
+.sc-screen-dimmed {
+    background-color: rgba(8, 12, 18, 0.62);
+}
+
+.sc-panel {
+    background-color: var(--sc-bg-panel);
+    border-width: 1px;
+    border-color: var(--sc-border-subtle);
+    border-radius: 10px;
+    padding: 18px 20px;
+}
+
+.sc-card {
+    background-color: var(--sc-bg-card);
+    border-width: 1px;
+    border-color: var(--sc-border-subtle);
+    border-radius: 8px;
+    padding: 12px 14px;
+    margin-bottom: 8px;
+}
+
+.sc-card:hover {
+    background-color: var(--sc-bg-card-hover);
+    border-color: var(--sc-border-strong);
+}
+
+.sc-card-selected {
+    background-color: rgba(40, 56, 72, 0.96);
+    border-width: 2px;
+    border-color: var(--sc-accent-amber);
+}
+
+.sc-title-hero {
+    font-size: 42px;
+    -unity-font-style: bold;
+    color: var(--sc-text-primary);
+    letter-spacing: 5px;
+    margin-bottom: 2px;
+}
+
+.sc-subtitle-hero {
+    font-size: 13px;
+    color: var(--sc-accent-amber);
+    letter-spacing: 2px;
+    margin-bottom: 18px;
+}
+
+.sc-section-title {
+    font-size: 20px;
+    -unity-font-style: bold;
+    color: var(--sc-text-primary);
+    margin-bottom: 8px;
+}
+
+.sc-btn {
+    height: 40px;
+    padding-left: 16px;
+    padding-right: 16px;
+    margin-bottom: 8px;
+    background-color: var(--sc-bg-card);
+    border-width: 1px;
+    border-color: var(--sc-border-subtle);
+    border-radius: 7px;
+    color: var(--sc-text-primary);
+    font-size: 14px;
+    -unity-font-style: bold;
+    -unity-text-align: middle-left;
+}
+
+.sc-btn:hover {
+    background-color: var(--sc-bg-card-hover);
+    border-color: var(--sc-accent-amber);
+}
+
+.sc-btn:focus {
+    border-width: 2px;
+    border-color: var(--sc-accent-amber);
+}
+
+.sc-btn:active {
+    background-color: rgba(224, 159, 62, 0.25);
+}
+
+.sc-btn-primary {
+    background-color: rgba(46, 184, 114, 0.24);
+    border-color: var(--sc-accent-emerald);
+    color: #E8FFF3;
+}
+
+.sc-btn-primary:hover {
+    background-color: rgba(46, 184, 114, 0.40);
+}
+
+.sc-btn-amber {
+    background-color: rgba(224, 159, 62, 0.22);
+    border-color: var(--sc-accent-amber);
+    color: #FFF5E2;
+}
+
+.sc-btn-amber:hover {
+    background-color: rgba(224, 159, 62, 0.38);
+}
+
+.sc-btn-danger {
+    background-color: rgba(224, 82, 82, 0.20);
+    border-color: var(--sc-accent-crimson);
+    color: #FFEAEA;
+}
+
+.sc-btn-danger:hover {
+    background-color: rgba(224, 82, 82, 0.38);
+}
+
+.sc-tab-strip {
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.sc-tab-btn {
+    height: 34px;
+    padding-left: 12px;
+    padding-right: 12px;
+    margin-right: 6px;
+    margin-bottom: 6px;
+    background-color: rgba(16, 24, 33, 0.85);
+    border-width: 1px;
+    border-color: var(--sc-border-subtle);
+    border-radius: 6px;
+    color: var(--sc-text-secondary);
+    font-size: 13px;
+    -unity-text-align: middle-center;
+}
+
+.sc-tab-btn-active {
+    background-color: rgba(224, 159, 62, 0.28);
+    border-color: var(--sc-accent-amber);
+    color: #FFFFFF;
+    -unity-font-style: bold;
+}
+
+.sc-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+}
+
+.sc-badge {
+    padding: 2px 8px;
+    border-radius: 5px;
+    font-size: 11px;
+    -unity-font-style: bold;
+    background-color: rgba(224, 159, 62, 0.20);
+    border-width: 1px;
+    border-color: rgba(224, 159, 62, 0.55);
+    color: #FFE8BF;
+}
+
+.sc-badge-green {
+    background-color: rgba(46, 184, 114, 0.22);
+    border-color: rgba(46, 184, 114, 0.65);
+    color: #D2FFE8;
+}
+
+.sc-badge-red {
+    background-color: rgba(224, 82, 82, 0.22);
+    border-color: rgba(224, 82, 82, 0.65);
+    color: #FFD6D6;
+}
+
+.sc-toast-container {
+    position: absolute;
+    right: 24px;
+    bottom: 24px;
+    width: 380px;
+    flex-direction: column;
+    align-items: flex-end;
+}
+
+.sc-toast-item {
+    background-color: rgba(14, 21, 30, 0.92);
+    border-left-width: 4px;
+    border-left-color: var(--sc-accent-emerald);
+    border-top-width: 1px;
+    border-right-width: 1px;
+    border-bottom-width: 1px;
+    border-top-color: var(--sc-border-subtle);
+    border-right-color: var(--sc-border-subtle);
+    border-bottom-color: var(--sc-border-subtle);
+    border-radius: 6px;
+    padding: 8px 12px;
+    margin-top: 6px;
+    max-width: 380px;
+    color: var(--sc-text-primary);
+    font-size: 13px;
+}
+
+.sc-toast-warn {
+    border-left-color: var(--sc-accent-amber);
+}
+
+/* Colorblind high-contrast palette overrides */
+.sc-cb-deuteranopia {
+    --sc-accent-emerald: #3B82F6;
+    --sc-accent-crimson: #F59E0B;
+}
+
+.sc-cb-protanopia {
+    --sc-accent-emerald: #06B6D4;
+    --sc-accent-crimson: #EAB308;
+}
+
+.sc-cb-tritanopia {
+    --sc-accent-amber: #F43F5E;
+    --sc-accent-emerald: #14B8A6;
+}
