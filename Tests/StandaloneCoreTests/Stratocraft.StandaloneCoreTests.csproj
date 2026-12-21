@@ -21,8 +21,7 @@
     <Compile Include="..\..\Assets\_Stratocraft\Voxel\**\*.cs" Link="Voxel\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\Assets\_Stratocraft\Physics\**\*.cs" Link="Physics\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\Assets\_Stratocraft\WorldGen\**\*.cs" Link="WorldGen\%(RecursiveDir)%(Filename)%(Extension)" />
-    <Compile Include="..\..\Assets\_Stratocraft\Networking\SpatialAoiAndSwarmNetSystem.cs" Link="Networking\SpatialAoiAndSwarmNetSystem.cs" />
-    <Compile Include="..\..\Assets\_Stratocraft\Networking\AtmosphereAoiSyncPacket.cs" Link="Networking\AtmosphereAoiSyncPacket.cs" />
+    <Compile Include="..\..\Assets\_Stratocraft\Networking\**\*.cs" Link="Networking\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\Assets\_Stratocraft\Character\**\*.cs" Link="Character\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\Assets\_Stratocraft\Inventory\**\*.cs" Link="Inventory\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\Assets\_Stratocraft\CreaturesAI\**\*.cs" Link="CreaturesAI\%(RecursiveDir)%(Filename)%(Extension)" />
@@ -33,6 +32,7 @@
 
   <ItemGroup>
     <None Include="..\..\Assets\Plugins\x86_64\StratocraftNative.dll"
+          Condition="Exists('..\..\Assets\Plugins\x86_64\StratocraftNative.dll')"
           Link="StratocraftNative.dll"
           CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
