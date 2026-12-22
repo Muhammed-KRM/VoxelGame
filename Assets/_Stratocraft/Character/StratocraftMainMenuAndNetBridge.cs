@@ -9,6 +9,7 @@ using System.Threading;
 using Stratocraft.Networking;
 using Stratocraft.Networking.Config;
 using Stratocraft.Networking.Discovery;
+using Stratocraft.Networking.Replication;
 using Stratocraft.Networking.Session;
 using Stratocraft.Networking.Sharding;
 using Stratocraft.Networking.Transport;
@@ -410,6 +411,13 @@ namespace Stratocraft.Character
         private float _lanPollTimer;
         private bool _clientWasConnected;
         private bool _isInitialized;
+        private bool _cliStartupHandled;
+        private float _hostLogTimer;
+        private int _lastLoggedOnlineCount = -1;
+        private readonly Dictionary<ushort, GameObject> _remotePlayerAvatars = new Dictionary<ushort, GameObject>(16);
+        private readonly List<NetEntityStateSnapshot> _replicatedEntityScratch = new List<NetEntityStateSnapshot>(32);
+        private readonly HashSet<ushort> _activeRemoteIdsScratch = new HashSet<ushort>();
+        private readonly List<ushort> _staleRemoteIdsScratch = new List<ushort>(16);
 
         public StratocraftMainMenuHost? MenuHost => _menuHost;
         public ListenServerSession? ActiveListenServer => _listenServerSession;
@@ -508,6 +516,118 @@ namespace Stratocraft.Character
             HandleApplyUserSettings(_menuHost.Navigation.UserSettings);
             EnsureSeededDefaultWorldSlotIfEmpty();
             SyncDioramaOrbitPivot();
+            ApplyCliNetworkOverridesAndAutoConnect();
+        }
+
+        private void ApplyCliNetworkOverridesAndAutoConnect()
+        {
+            if (_cliStartupHandled || _menuHost == null)
+            {
+                return;
+            }
+
+            _cliStartupHandled = true;
+            string[] args = Environment.GetCommandLineArgs();
+            if (args == null || args.Length == 0)
+            {
+                return;
+            }
+
+            string? cliPlayerName = null;
+            string? cliPlayerUuid = null;
+            string? cliAutoHostPort = null;
+            string? cliAutoJoinAddr = null;
+
+            for (int i = 0; i < args.Length; i++)
+            {
+                string a = args[i];
+                if (string.Equals(a, "-playerName", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    cliPlayerName = args[++i];
+                }
+                else if (string.Equals(a, "-playerUuid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    cliPlayerUuid = args[++i];
+                }
+                else if (string.Equals(a, "-autoHost", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 < args.Length && int.TryParse(args[i + 1], NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                    {
+                        cliAutoHostPort = args[++i];
+                    }
+                    else
+                    {
+                        cliAutoHostPort = "7777";
+                    }
+                }
+                else if (string.Equals(a, "-autoJoin", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    cliAutoJoinAddr = args[++i];
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(cliPlayerName) || !string.IsNullOrWhiteSpace(cliPlayerUuid))
+            {
+                // Override in-memory only so shared user_settings_v1.json is never overwritten by multi-instance tests
+                UserSettingsConfig userCfg = _menuHost.Navigation.UserSettings;
+                if (!string.IsNullOrWhiteSpace(cliPlayerName))
+                {
+                    userCfg.Profile.PlayerDisplayName = cliPlayerName!.Trim();
+                    userCfg.Profile.PlayerDeterministicUuid = PlayerProfileSettings.GenerateDeterministicUuid(userCfg.Profile.PlayerDisplayName);
+                }
+                if (!string.IsNullOrWhiteSpace(cliPlayerUuid))
+                {
+                    userCfg.Profile.PlayerDeterministicUuid = cliPlayerUuid!.Trim();
+                }
+                Debug.Log(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[NET-CLI] Session identity overridden: name='{0}' uuid='{1}'",
+                    userCfg.Profile.PlayerDisplayName,
+                    userCfg.Profile.PlayerDeterministicUuid));
+            }
+
+            if (!string.IsNullOrWhiteSpace(cliAutoHostPort))
+            {
+                int port = 7777;
+                if (int.TryParse(cliAutoHostPort, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+                {
+                    port = Math.Clamp(parsed, 1, 65535);
+                }
+
+                var req = new HostSessionRequest
+                {
+                    RoomName = "AutoHost_" + _menuHost.Navigation.UserSettings.Profile.PlayerDisplayName,
+                    MaxPlayers = 16,
+                    NetcodePort = port,
+                    Visibility = RoomVisibilityMode.LanOnly,
+                    WorldRules = new WorldRulesConfig()
+                };
+                Debug.Log("[NET-CLI] Auto-hosting Listen-Server on UDP port " + port);
+                HandleHostListenServer(req);
+            }
+            else if (!string.IsNullOrWhiteSpace(cliAutoJoinAddr))
+            {
+                string addr = cliAutoJoinAddr!.Trim();
+                string hostIp = addr;
+                int joinPort = 7777;
+                int colon = addr.LastIndexOf(':');
+                if (colon > 0 && colon < addr.Length - 1 &&
+                    int.TryParse(addr.Substring(colon + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedJoinPort))
+                {
+                    hostIp = addr.Substring(0, colon);
+                    joinPort = Math.Clamp(parsedJoinPort, 1, 65535);
+                }
+
+                var req = new JoinServerRequest
+                {
+                    HostAddress = hostIp,
+                    Port = joinPort,
+                    InviteCode = string.Empty,
+                    Password = string.Empty
+                };
+                Debug.Log("[NET-CLI] Auto-joining UDP server at " + hostIp + ":" + joinPort);
+                HandleJoinServer(req);
+            }
         }
 
         private void EnsureSeededDefaultWorldSlotIfEmpty()
@@ -950,6 +1070,21 @@ namespace Stratocraft.Character
 
                 if (_listenServerSession != null && _listenServerSession.Transport.IsBound)
                 {
+                    if (_playController != null && _listenServerSession.HostPlayerNetId != 0)
+                    {
+                        Vector3 hp = _playController.transform.position;
+                        float hYaw = _playController.PlayerCamera != null
+                            ? _playController.PlayerCamera.transform.eulerAngles.y
+                            : _playController.transform.eulerAngles.y;
+                        float hPitch = _playController.PlayerCamera != null
+                            ? NormalizeSignedPitch(_playController.PlayerCamera.transform.eulerAngles.x)
+                            : 0f;
+                        _listenServerSession.SetAuthoritativePlayerPose(
+                            _listenServerSession.HostPlayerNetId,
+                            new SysVec3(hp.x, hp.y, hp.z),
+                            hYaw,
+                            hPitch);
+                    }
                     _listenServerSession.StepListenServerTick(FixedNetworkStepSeconds);
                 }
 
@@ -991,6 +1126,166 @@ namespace Stratocraft.Character
                     EmitDedicatedLanBeaconOnce();
                 }
             }
+
+            SyncRemotePlayerAvatars(unscaledDt);
+
+            if (_listenServerSession != null && _listenServerSession.Transport.IsBound)
+            {
+                _hostLogTimer += unscaledDt;
+                int online = _listenServerSession.ActiveOnlinePlayerCount;
+                if (online != _lastLoggedOnlineCount || _hostLogTimer >= 5.0f)
+                {
+                    _lastLoggedOnlineCount = online;
+                    _hostLogTimer = 0f;
+                    Debug.Log(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "[NET-HOST-STATUS] online={0} port={1} avatars={2}",
+                        online,
+                        _listenServerSession.BoundPort,
+                        _remotePlayerAvatars.Count));
+                }
+            }
+        }
+
+        private void SyncRemotePlayerAvatars(float dt)
+        {
+            ushort localNetId = 0;
+            bool hasSource = false;
+
+            if (_clientSession != null && _clientSession.State == ClientConnectionState.Connected)
+            {
+                localNetId = _clientSession.AssignedPlayerNetId;
+                _clientSession.CopyReplicatedEntities(_replicatedEntityScratch);
+                hasSource = true;
+            }
+            else if (_listenServerSession != null && _listenServerSession.Transport.IsBound)
+            {
+                localNetId = _listenServerSession.HostPlayerNetId;
+                _listenServerSession.CopyActivePlayers(_replicatedEntityScratch);
+                hasSource = true;
+            }
+
+            if (!hasSource)
+            {
+                if (_remotePlayerAvatars.Count > 0)
+                {
+                    ClearRemotePlayerAvatars();
+                }
+                return;
+            }
+
+            _activeRemoteIdsScratch.Clear();
+            float lerpT = Mathf.Clamp01(dt * 12.0f);
+
+            for (int i = 0; i < _replicatedEntityScratch.Count; i++)
+            {
+                NetEntityStateSnapshot snap = _replicatedEntityScratch[i];
+                ushort id = snap.EntityNetId;
+                if (id == 0 || id == localNetId)
+                {
+                    continue;
+                }
+
+                _activeRemoteIdsScratch.Add(id);
+                Vector3 targetPos = new Vector3(snap.WorldX, snap.WorldY, snap.WorldZ);
+                Quaternion targetRot = Quaternion.Euler(0f, snap.YawDegrees, 0f);
+
+                if (!_remotePlayerAvatars.TryGetValue(id, out GameObject? avatar) || avatar == null)
+                {
+                    avatar = CreateRemotePlayerAvatar(id, targetPos, targetRot);
+                    _remotePlayerAvatars[id] = avatar;
+                    Debug.Log(string.Format(
+                        CultureInfo.InvariantCulture,
+                        "[NET-AVATAR] Spawned remote player proxy netId={0} pos=({1:0.0},{2:0.0},{3:0.0})",
+                        id,
+                        targetPos.x,
+                        targetPos.y,
+                        targetPos.z));
+                }
+                else
+                {
+                    avatar.transform.position = Vector3.Lerp(avatar.transform.position, targetPos, lerpT);
+                    avatar.transform.rotation = Quaternion.Slerp(avatar.transform.rotation, targetRot, lerpT);
+                }
+            }
+
+            _staleRemoteIdsScratch.Clear();
+            foreach (KeyValuePair<ushort, GameObject> kvp in _remotePlayerAvatars)
+            {
+                if (!_activeRemoteIdsScratch.Contains(kvp.Key))
+                {
+                    _staleRemoteIdsScratch.Add(kvp.Key);
+                }
+            }
+
+            for (int i = 0; i < _staleRemoteIdsScratch.Count; i++)
+            {
+                ushort staleId = _staleRemoteIdsScratch[i];
+                if (_remotePlayerAvatars.TryGetValue(staleId, out GameObject? go) && go != null)
+                {
+                    Destroy(go);
+                }
+                _remotePlayerAvatars.Remove(staleId);
+            }
+        }
+
+        private static GameObject CreateRemotePlayerAvatar(ushort netId, Vector3 pos, Quaternion rot)
+        {
+            var root = new GameObject("RemotePlayer_" + netId);
+            root.transform.position = pos;
+            root.transform.rotation = rot;
+
+            var body = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            body.name = "Body";
+            body.transform.SetParent(root.transform, false);
+            body.transform.localPosition = new Vector3(0f, 0.9f, 0f);
+            body.transform.localScale = new Vector3(0.62f, 0.9f, 0.62f);
+            Collider? bodyCol = body.GetComponent<Collider>();
+            if (bodyCol != null) Destroy(bodyCol);
+            Renderer? bodyRend = body.GetComponent<Renderer>();
+            if (bodyRend != null)
+            {
+                float hue = (netId * 0.19f) % 1.0f;
+                bodyRend.material.color = Color.HSVToRGB(hue, 0.75f, 0.92f);
+            }
+
+            var visor = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            visor.name = "Visor";
+            visor.transform.SetParent(root.transform, false);
+            visor.transform.localPosition = new Vector3(0f, 1.48f, 0.25f);
+            visor.transform.localScale = new Vector3(0.42f, 0.16f, 0.18f);
+            Collider? visorCol = visor.GetComponent<Collider>();
+            if (visorCol != null) Destroy(visorCol);
+            Renderer? visorRend = visor.GetComponent<Renderer>();
+            if (visorRend != null)
+            {
+                visorRend.material.color = new Color(0.12f, 0.14f, 0.18f, 1f);
+            }
+
+            var labelGo = new GameObject("NameLabel");
+            labelGo.transform.SetParent(root.transform, false);
+            labelGo.transform.localPosition = new Vector3(0f, 2.25f, 0f);
+            TextMesh tm = labelGo.AddComponent<TextMesh>();
+            tm.text = "Player #" + netId;
+            tm.alignment = TextAlignment.Center;
+            tm.anchor = TextAnchor.MiddleCenter;
+            tm.characterSize = 0.08f;
+            tm.fontSize = 40;
+            tm.color = Color.white;
+
+            return root;
+        }
+
+        private void ClearRemotePlayerAvatars()
+        {
+            foreach (KeyValuePair<ushort, GameObject> kvp in _remotePlayerAvatars)
+            {
+                if (kvp.Value != null)
+                {
+                    Destroy(kvp.Value);
+                }
+            }
+            _remotePlayerAvatars.Clear();
         }
 
         private void SyncClientStateTransitions(ClientConnectionState prevState, NetworkClientSession client)
@@ -1278,7 +1573,9 @@ namespace Stratocraft.Character
                 _listenServerSession = null;
             }
 
+            ClearRemotePlayerAvatars();
             _clientWasConnected = false;
+            _lastLoggedOnlineCount = -1;
         }
 
         private void StopDedicatedRunnerOnly()

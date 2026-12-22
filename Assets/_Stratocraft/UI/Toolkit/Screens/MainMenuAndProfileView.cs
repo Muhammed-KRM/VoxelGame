@@ -233,9 +233,14 @@ namespace Stratocraft.UI.Toolkit.Screens
             Button saveBtn = StratocraftUiStyleHelper.CreateButton("Profili Kaydet", () =>
             {
                 UserSettingsConfig copy = _nav.UserSettings.Clone();
+                string previousName = copy.Profile.PlayerDisplayName;
                 copy.Profile.PlayerDisplayName = nameField.value;
                 copy.Profile.ArmorPreviewPreset = selectedArmor;
                 copy.Profile.ClampAndValidate();
+                if (!string.Equals(previousName, copy.Profile.PlayerDisplayName, StringComparison.Ordinal))
+                {
+                    copy.Profile.PlayerDeterministicUuid = PlayerProfileSettings.GenerateDeterministicUuid(copy.Profile.PlayerDisplayName);
+                }
                 _nav.ApplyUserSettings(copy);
                 uuidLabel.text = "Yerel UUID: " + _nav.UserSettings.Profile.PlayerDeterministicUuid;
                 _onProfileSaved();

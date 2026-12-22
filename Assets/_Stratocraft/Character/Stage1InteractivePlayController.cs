@@ -144,6 +144,7 @@ namespace Stratocraft.Character
         private DragBuildToolMode _rmbPendingToolMode;
         private StratocraftMainMenuAndNetBridge? _mainMenuBridge;
         private int _lastInGameEscapeConsumedFrame = -1;
+        private uint _carriedSitePileId;
 
         public StratocraftMainMenuAndNetBridge? MainMenuBridge => _mainMenuBridge;
 
@@ -1746,9 +1747,38 @@ namespace Stratocraft.Character
             return true;
         }
 
+        private static bool HasHeadlessNetCliMode()
+        {
+            if (!Application.isBatchMode || SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+            {
+                return false;
+            }
+
+            string[] cmdArgs = Environment.GetCommandLineArgs();
+            for (int i = 0; i < cmdArgs.Length; i++)
+            {
+                if (string.Equals(cmdArgs[i], "-autoHost", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(cmdArgs[i], "-autoJoin", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private void Start()
         {
             _activeInstance = this;
+            if (HasHeadlessNetCliMode())
+            {
+                EnsureModRegistryAndSurfaceResolverWired();
+                Stage1GameSettings.EnsureLoaded();
+                EnsureCameraAndSceneReferences();
+                _mainMenuBridge = StratocraftMainMenuAndNetBridge.EnsureAttached(this);
+                Debug.Log("[NET-CLI] Headless net mode active: skipped visual worldgen/meshing for fast RUDP startup.");
+                return;
+            }
+
             DestroyEditorVillagePreviewIfPresent();
             GlbVoxelKitTemplateBank.PrewarmOnMainThread();
             EnsureModRegistryAndSurfaceResolverWired();
@@ -4427,6 +4457,7 @@ namespace Stratocraft.Character
         {
             ActiveModalFlags moveModalFlags = CollectActiveModalFlags();
             bool menuOpen = Stage1ModalInputPolicy.BlocksPlayerMovement(moveModalFlags);
+            bool nonWheelMenuOpen = Stage1ModalInputPolicy.BlocksPlayerMovement(moveModalFlags & ~ActiveModalFlags.RadialWheel);
             Vector2 moveInput = menuOpen ? Vector2.zero : new Vector2(Input.GetAxisRaw("Horizontal"), Input.GetAxisRaw("Vertical"));
             bool wantSprint = !menuOpen && Input.GetKey(KeyCode.LeftShift);
             bool wantCrouch = _stoneKnappingCtrl.ForcePlayerCrouch ||
@@ -4453,7 +4484,7 @@ namespace Stratocraft.Character
             }
             // Evrensel ARK Pasta-Dilimli Radyal Cark (14 tikla-gec sisteminin tek merkezi!)
             long mt0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            StepUnifiedRadialWheelAndTrigger(menuOpen);
+            StepUnifiedRadialWheelAndTrigger(nonWheelMenuOpen);
             RecordMoveSubSpan(0, mt0, out long mt1);
 
             // [N] 3B Mimari Ev Plani: [N] gecisini ve Mimar Kamerasini Step() ONCESINDE isle (0. kare FPS WallLine sizintisini onler!)
@@ -4462,7 +4493,7 @@ namespace Stratocraft.Character
             {
                 _blueprintPlannerCtrl.ToggleIsometricPlannerMode(transform, PlayerCamera, _miningCtrl, _architectSiteCamera);
             }
-            bool preBlueprintDrawing = _blueprintPlannerCtrl.IsDrawingModeActive && !menuOpen;
+            bool preBlueprintDrawing = _blueprintPlannerCtrl.IsDrawingModeActive && !nonWheelMenuOpen;
             if (preBlueprintDrawing != _wasBlueprintDrawingActive)
             {
                 _wasBlueprintDrawingActive = preBlueprintDrawing;
@@ -4503,7 +4534,7 @@ namespace Stratocraft.Character
                 _timberInteriorCtrl,
                 _architectSiteCamera,
                 toggleHandledExternally: true);
-            bool nowBlueprintDrawing = _blueprintPlannerCtrl.IsDrawingModeActive && !menuOpen;
+            bool nowBlueprintDrawing = _blueprintPlannerCtrl.IsDrawingModeActive && !nonWheelMenuOpen;
             if (nowBlueprintDrawing != _wasBlueprintDrawingActive)
             {
                 _wasBlueprintDrawingActive = nowBlueprintDrawing;
@@ -6896,6 +6927,11 @@ namespace Stratocraft.Character
                 {
                     ToggleCourseAssistPreview(assistHeld.Kind);
                 }
+            }
+            if (!globalHotkeysBlocked && Input.GetKeyDown(KeyCode.P) && !_holsterCtrl.IsBackpackOpen &&
+                !_holsterCtrl.InventoryUi.IsCreativeCatalogOpen && !_isPlayerDeathScreenOpen)
+            {
+                HandlePalletRelocateHotkeyP();
             }
             if (!globalHotkeysBlocked && Input.GetKeyDown(KeyCode.U) && !_holsterCtrl.IsBackpackOpen &&
                 !_holsterCtrl.InventoryUi.IsCreativeCatalogOpen && !_isPlayerDeathScreenOpen)
@@ -12741,6 +12777,8 @@ namespace Stratocraft.Character
                 _recipeBookUi.OpenHub(1);
             };
             _recipeBookUi.OnBuildArchitecturalStationAction = HandleBuildArchitecturalStation;
+            _recipeBookUi.OnCraftRevisionItemAction = HandleCraftRevisionLogisticsItem;
+            _recipeBookUi.OnPlaceSitePalletAction = HandlePlaceSitePallet;
             _holsterCtrl.InventoryUi.OnCreativeWeatherInstrumentRequested = GrantCreativeWeatherInstrumentForPlacement;
             _holsterCtrl.InventoryUi.RecipePreviewTextureProvider = id => _recipeBookPreviewRenderer.GetWeatherInstrumentPreview(id);
 
@@ -14418,6 +14456,145 @@ namespace Stratocraft.Character
                 SharedVoxelMaterial,
                 out string fb);
             _miningCtrl.LastFeedbackText = fb;
+        }
+
+        private void HandleCraftRevisionLogisticsItem(int canonicalItemKindId)
+        {
+            if (!PrimitiveSurvivalCraftingCatalog.TryGetRevisionLogisticsOrStationRecipe(canonicalItemKindId, out ConcreteChemistryItemRecipe recipe))
+            {
+                _miningCtrl.LastFeedbackText = "⚠️ Tarif bulunamadı (ID=" + canonicalItemKindId + ").";
+                return;
+            }
+
+            if (!_holsterCtrl.IsCreativeMode)
+            {
+                bool ok = true;
+                string missing = string.Empty;
+                void Check(int id, int count)
+                {
+                    if (id <= 0 || count <= 0) return;
+                    InventoryItemKind k = (InventoryItemKind)id;
+                    int have = _holsterCtrl.InventoryUi.CountItemInInventory(k, 0, ignoreSubId: true);
+                    if (have < count)
+                    {
+                        ok = false;
+                        if (missing.Length > 0) missing += ", ";
+                        missing += $"{count - have}× {k}";
+                    }
+                }
+                Check(recipe.InputCanonicalItem0, recipe.InputCount0);
+                Check(recipe.InputCanonicalItem1, recipe.InputCount1);
+                Check(recipe.InputCanonicalItem2, recipe.InputCount2);
+                Check(recipe.InputCanonicalItem3, recipe.InputCount3);
+                if (!ok)
+                {
+                    _miningCtrl.LastFeedbackText = $"⚠️ {recipe.DisplayName} için eksik malzeme: {missing}";
+                    return;
+                }
+
+                void Consume(int id, int count)
+                {
+                    if (id <= 0 || count <= 0) return;
+                    _holsterCtrl.InventoryUi.TryConsumeItemFromInventory((InventoryItemKind)id, 0, count, _miningCtrl, ignoreSubId: true);
+                }
+                Consume(recipe.InputCanonicalItem0, recipe.InputCount0);
+                Consume(recipe.InputCanonicalItem1, recipe.InputCount1);
+                Consume(recipe.InputCanonicalItem2, recipe.InputCount2);
+                Consume(recipe.InputCanonicalItem3, recipe.InputCount3);
+            }
+
+            VisualInventorySlot slot = Stage1VisualHotbarAndInventoryUi.BuildSlotForCraftOutput(recipe.OutputId);
+            _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(slot.Kind, slot.SubId, Math.Max(1, slot.Count), _miningCtrl);
+            _miningCtrl.LastFeedbackText = $"✅ Üretildi: {recipe.DisplayName} ({slot.Kind})";
+        }
+
+        private Vector3 ComputeGroundPlacementPosInFront(float distanceMeters = 2.4f)
+        {
+            Vector3 fwd = PlayerCamera != null
+                ? new Vector3(PlayerCamera.transform.forward.x, 0f, PlayerCamera.transform.forward.z)
+                : new Vector3(transform.forward.x, 0f, transform.forward.z);
+            if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
+            fwd.Normalize();
+
+            Vector3 placePos;
+            if (_miningCtrl.HasAimHit && _miningCtrl.AimHit.distance <= 5.0f)
+            {
+                placePos = _miningCtrl.AimHit.point;
+            }
+            else
+            {
+                placePos = transform.position + fwd * distanceMeters;
+                if (_worldSurfaceResolver.TrySampleHighestSupportBelow(
+                        new SysVec3(placePos.x, placePos.y + 2.5f, placePos.z),
+                        placePos.y + 3.0f,
+                        0.15f,
+                        out WorldSurfaceHit hit) && hit.HasHit)
+                {
+                    placePos.y = hit.SurfaceY;
+                }
+                else
+                {
+                    placePos.y = StratocraftFloatingIslandWorldGen.SampleIslandTopSurfaceY(placePos.x, placePos.z) + 0.50f;
+                }
+            }
+            return placePos;
+        }
+
+        private void HandlePlaceSitePallet(SiteMaterialPileKind pileKind)
+        {
+            if (!_holsterCtrl.IsCreativeMode)
+            {
+                bool hasPlanks = _holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true) >= 2;
+                bool hasSticksFiber = _holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true) >= 4 &&
+                                      _holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true) >= 2;
+                if (!hasPlanks && !hasSticksFiber)
+                {
+                    _miningCtrl.LastFeedbackText = "⚠️ Şantiye paleti için 2× Kalas (TimberPlank) veya 4× Dal + 2× Bitki Lifi gerekir!";
+                    return;
+                }
+                if (hasPlanks)
+                {
+                    _holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 2, _miningCtrl, ignoreSubId: true);
+                }
+                else
+                {
+                    _holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 4, _miningCtrl, ignoreSubId: true);
+                    _holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 2, _miningCtrl, ignoreSubId: true);
+                }
+            }
+
+            Vector3 placePos = ComputeGroundPlacementPosInFront(2.4f);
+            _timberSiteRigCtrl.TryPlaceSiteMaterialPile(pileKind, 0, placePos, SharedVoxelMaterial, out uint pileId, out string fb);
+            if (pileId != 0u)
+            {
+                fb += " | [P] ile alıp taşıyabilirsin.";
+            }
+            _miningCtrl.LastFeedbackText = fb;
+        }
+
+        private void HandlePalletRelocateHotkeyP()
+        {
+            if (_carriedSitePileId != 0u)
+            {
+                Vector3 dropPos = ComputeGroundPlacementPosInFront(2.4f);
+                _timberSiteRigCtrl.TryRelocateSiteMaterialPile(_carriedSitePileId, dropPos, out string fb);
+                _carriedSitePileId = 0u;
+                _miningCtrl.LastFeedbackText = fb;
+                return;
+            }
+
+            Vector3 searchPos = (_miningCtrl.HasAimHit && _miningCtrl.AimHit.distance <= 5.0f)
+                ? _miningCtrl.AimHit.point
+                : transform.position;
+            if (_timberSiteRigCtrl.TryFindNearestSitePile(searchPos, 4.0f, out uint pileId, out SiteMaterialPileKind kind))
+            {
+                _carriedSitePileId = pileId;
+                _miningCtrl.LastFeedbackText = $"📦 Palet taşınıyor: {kind} (#{pileId}) — Yeni konuma git ve [P] ile bırak!";
+            }
+            else
+            {
+                _miningCtrl.LastFeedbackText = "ℹ️ Yakında taşınacak palet yok. [B] -> Sekme 5'ten yeni palet kurabilirsin.";
+            }
         }
 
         private int CountInventoryOrNearbySitePile(InventoryItemKind kind, byte subId, byte sitePileMatId = 0)

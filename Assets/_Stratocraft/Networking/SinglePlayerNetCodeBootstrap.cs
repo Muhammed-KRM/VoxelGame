@@ -67,12 +67,8 @@ namespace Stratocraft.Networking
                 return true;
             }
 
-            if (Application.isBatchMode)
-            {
-                return true;
-            }
-
             string[] cmdArgs = Environment.GetCommandLineArgs();
+            bool hasCustomNetCli = false;
             for (int i = 0; i < cmdArgs.Length; i++)
             {
                 string arg = cmdArgs[i];
@@ -82,6 +78,21 @@ namespace Stratocraft.Networking
                 {
                     return true;
                 }
+                if (string.Equals(arg, "-autoHost", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(arg, "-autoJoin", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasCustomNetCli = true;
+                }
+            }
+
+            if (hasCustomNetCli)
+            {
+                return false;
+            }
+
+            if (Application.isBatchMode)
+            {
+                return true;
             }
 
             // If Unity Test Runner / NUnit is actively executing a test (real InitTestScene /

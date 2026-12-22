@@ -431,6 +431,21 @@ namespace Stratocraft.Networking.Session
             return _replicatedEntities.TryGetValue(entityNetId, out snapshot);
         }
 
+        public int CopyReplicatedEntities(List<NetEntityStateSnapshot> destination)
+        {
+            if (destination == null)
+            {
+                return 0;
+            }
+
+            destination.Clear();
+            foreach (KeyValuePair<ushort, NetEntityStateSnapshot> kvp in _replicatedEntities)
+            {
+                destination.Add(kvp.Value);
+            }
+            return destination.Count;
+        }
+
         public bool TryGetReplicatedStructure(uint pieceId, out NetStructurePieceDelta piece)
         {
             return _replicatedStructures.TryGetValue(pieceId, out piece);

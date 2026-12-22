@@ -315,30 +315,94 @@ namespace Stratocraft.UI.ViewModels
                 clean = clean.Substring(4);
             }
 
+            if (clean.Length == 8)
+            {
+                if (!TryReadBase32BitsLocal(clean, out ulong packed40))
+                {
+                    return false;
+                }
+
+                int profile = (int)((packed40 >> 38) & 0x03UL);
+                if (profile == 0)
+                {
+                    ulong payload34 = packed40 >> 6;
+                    if (((uint)packed40 & 0x3Fu) != ComputeInviteChecksum(payload34, 6))
+                    {
+                        return false;
+                    }
+
+                    port = (int)((payload34 >> 16) & 0xFFFFUL);
+                    if (port <= 0)
+                    {
+                        return false;
+                    }
+
+                    salt = (ushort)(payload34 & 0xFFFFUL);
+                    ipv4Address = "127.0.0.1";
+                    return true;
+                }
+                else
+                {
+                    ulong payload36 = packed40 >> 4;
+                    if (((uint)packed40 & 0x0Fu) != ComputeInviteChecksum(payload36, 4))
+                    {
+                        return false;
+                    }
+
+                    port = (int)((payload36 >> 18) & 0xFFFFUL);
+                    if (port <= 0)
+                    {
+                        return false;
+                    }
+
+                    ushort tail = (ushort)((payload36 >> 2) & 0xFFFFUL);
+                    salt = (ushort)(payload36 & 0x03UL);
+                    byte c = (byte)(tail >> 8);
+                    byte d = (byte)(tail & 0xFF);
+                    ipv4Address = profile switch
+                    {
+                        1 => string.Format(CultureInfo.InvariantCulture, "192.168.{0}.{1}", c, d),
+                        2 => string.Format(CultureInfo.InvariantCulture, "10.0.{0}.{1}", c, d),
+                        _ => string.Format(CultureInfo.InvariantCulture, "172.16.{0}.{1}", c, d)
+                    };
+                    return true;
+                }
+            }
+
             if (clean.Length != 12)
             {
                 return false;
             }
 
-            ulong packed = 0;
-            for (int i = 0; i < 12; i++)
+            if (!TryReadBase32BitsLocal(clean, out ulong packed60))
             {
-                char c = clean[i];
-                if (c == 'O') c = '0';
-                else if (c == 'I' || c == 'L') c = '1';
-
-                int idx = CrockfordAlphabet.IndexOf(c);
-                if (idx < 0)
-                {
-                    return false;
-                }
-
-                packed = (packed << 5) | (uint)idx;
+                return false;
             }
 
-            salt = (ushort)(packed & 0x0FFFul);
-            port = (int)((packed >> 12) & 0xFFFFul);
-            uint ipBits = (uint)((packed >> 28) & 0xFFFFFFFFul);
+            // Support InviteCodeCodec 60-bit checksummed WAN token first, fallback to legacy raw layout
+            ulong wanPayload54 = packed60 >> 6;
+            if (((uint)packed60 & 0x3Fu) == ComputeInviteChecksum(wanPayload54, 6))
+            {
+                uint wanIpBits = (uint)((wanPayload54 >> 22) & 0xFFFFFFFFUL);
+                int wanPort = (int)((wanPayload54 >> 6) & 0xFFFFUL);
+                if (wanPort > 0)
+                {
+                    port = wanPort;
+                    salt = (ushort)(wanPayload54 & 0x3FUL);
+                    ipv4Address = string.Format(
+                        CultureInfo.InvariantCulture,
+                        "{0}.{1}.{2}.{3}",
+                        (wanIpBits >> 24) & 0xFF,
+                        (wanIpBits >> 16) & 0xFF,
+                        (wanIpBits >> 8) & 0xFF,
+                        wanIpBits & 0xFF);
+                    return true;
+                }
+            }
+
+            salt = (ushort)(packed60 & 0x0FFFul);
+            port = (int)((packed60 >> 12) & 0xFFFFul);
+            uint ipBits = (uint)((packed60 >> 28) & 0xFFFFFFFFul);
 
             if (port <= 0)
             {
@@ -353,6 +417,38 @@ namespace Stratocraft.UI.ViewModels
                 (ipBits >> 8) & 0xFF,
                 ipBits & 0xFF);
             return true;
+        }
+
+        private static bool TryReadBase32BitsLocal(string clean, out ulong value)
+        {
+            value = 0UL;
+            for (int i = 0; i < clean.Length; i++)
+            {
+                char c = clean[i];
+                if (c == 'O') c = '0';
+                else if (c == 'I' || c == 'L') c = '1';
+
+                int idx = CrockfordAlphabet.IndexOf(c);
+                if (idx < 0)
+                {
+                    return false;
+                }
+
+                value = (value << 5) | (uint)idx;
+            }
+            return true;
+        }
+
+        private static uint ComputeInviteChecksum(ulong payload, int bitWidth)
+        {
+            ulong mix = payload ^ 0x5343_1453_2026_9E37UL;
+            mix ^= mix >> 30;
+            mix *= 0xBF58476D1CE4E5B9UL;
+            mix ^= mix >> 27;
+            mix *= 0x94D049BB133111EBUL;
+            mix ^= mix >> 31;
+            uint mask = (1u << bitWidth) - 1u;
+            return (uint)mix & mask;
         }
     }
 }

@@ -365,6 +365,25 @@ namespace Stratocraft.Networking.Session
             return false;
         }
 
+        public int CopyActivePlayers(List<NetEntityStateSnapshot> destination)
+        {
+            if (destination == null)
+            {
+                return 0;
+            }
+
+            destination.Clear();
+            for (int i = 1; i < _slotCapacity; i++)
+            {
+                ServerPlayerSlot slot = _slots[i];
+                if (slot != null && slot.LifecycleState == PlayerLifecycleNetState.ActiveOnline)
+                {
+                    destination.Add(slot.EntityState);
+                }
+            }
+            return destination.Count;
+        }
+
         public void SetAuthoritativePlayerPose(
             ushort playerNetId,
             Vector3 worldPos,

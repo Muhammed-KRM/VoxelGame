@@ -239,6 +239,7 @@ namespace Stratocraft.Character
             PrimitiveCraftOutputId.CutAshlarStone,
             PrimitiveCraftOutputId.DressedMarbleBlock,
             PrimitiveCraftOutputId.CrushedLimeAggregate,
+            PrimitiveCraftOutputId.PozzolanaVolcanicAsh,
             PrimitiveCraftOutputId.PortlandCementBag
         };
 
@@ -263,13 +264,15 @@ namespace Stratocraft.Character
         private static readonly PrimitiveCraftOutputId[] HandQuernStoneProfiles =
         {
             PrimitiveCraftOutputId.PortlandCementBag,
-            PrimitiveCraftOutputId.CrushedLimeAggregate
+            PrimitiveCraftOutputId.CrushedLimeAggregate,
+            PrimitiveCraftOutputId.PozzolanaVolcanicAsh
         };
 
         private static readonly PrimitiveCraftOutputId[] MortarSlakingTroughProfiles =
         {
             PrimitiveCraftOutputId.SlakedLimePaste,
-            PrimitiveCraftOutputId.LimeMortarMix
+            PrimitiveCraftOutputId.LimeMortarMix,
+            PrimitiveCraftOutputId.AdobeBrickBlock
         };
 
         private static readonly PrimitiveCraftOutputId[] ConcreteMixingTroughProfiles =
@@ -466,6 +469,22 @@ namespace Stratocraft.Character
             ActiveSitePileCount++;
             LastModifiedPileId = pileId;
             return true;
+        }
+
+        public bool TryRelocateSiteMaterialPile(uint pileId, SysVec3 newPosition, out SiteMaterialPileKind kind)
+        {
+            kind = SiteMaterialPileKind.StoneBrickPallet;
+            if (pileId == 0u) return false;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                ref SiteMaterialPileRecord pile = ref _sitePiles[i];
+                if (!pile.IsActive || pile.Id != pileId) continue;
+                pile.Position = newPosition;
+                kind = pile.Kind;
+                LastModifiedPileId = pileId;
+                return true;
+            }
+            return false;
         }
 
         public int BulkDepositIntoPile(uint pileId, int amountToDeposit)
@@ -3821,6 +3840,52 @@ namespace Stratocraft.Character
             return true;
         }
 
+        public bool TryFindNearestSitePile(Vector3 worldPos, float maxRadius, out uint pileId, out SiteMaterialPileKind kind)
+        {
+            pileId = 0u;
+            kind = SiteMaterialPileKind.StoneBrickPallet;
+            float bestDistSq = maxRadius * maxRadius;
+            SysVec3 p = new SysVec3(worldPos.x, worldPos.y, worldPos.z);
+            ReadOnlySpan<SiteMaterialPileRecord> span = StationsAndPiles.SitePilesSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                ref readonly SiteMaterialPileRecord rec = ref span[i];
+                if (!rec.IsActive) continue;
+                float dSq = SysVec3.DistanceSquared(p, rec.Position);
+                if (dSq <= bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    pileId = rec.Id;
+                    kind = rec.Kind;
+                }
+            }
+            return pileId != 0u;
+        }
+
+        public bool TryRelocateSiteMaterialPile(uint pileId, Vector3 newWorldPos, out string feedback)
+        {
+            SysVec3 sysPos = new SysVec3(newWorldPos.x, newWorldPos.y, newWorldPos.z);
+            if (!StationsAndPiles.TryRelocateSiteMaterialPile(pileId, sysPos, out SiteMaterialPileKind kind))
+            {
+                feedback = "⚠️ Taşınacak şantiye paleti bulunamadı!";
+                return false;
+            }
+
+            ReadOnlySpan<SiteMaterialPileRecord> span = StationsAndPiles.SitePilesSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive || span[i].Id != pileId) continue;
+                if (_pileVisuals[i] != null)
+                {
+                    _pileVisuals[i]!.transform.position = newWorldPos;
+                }
+                break;
+            }
+
+            feedback = $"📦 Palet taşındı: {kind} (#{pileId}) -> yeni konuma yerleştirildi!";
+            return true;
+        }
+
         /// <summary>
         /// Faz R4.2A: Verilen santiye yigini veya harc/beton teknesinin 3B doluluk gorselini yalnizca stok degistiginde gunceller (0-GC idle).
         /// Stok tuketildikce palet siralari / tekne harc seviyesi gozle gorulur bicimde kuculur!
@@ -6110,6 +6175,34 @@ namespace Stratocraft.Character
                         return true;
                     }
                     missingMessage = "⚠️ Kesme Taş / Kemer Taşı yontmak için 1× Kaba Taş veya Kireçtaşı gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.PozzolanaVolcanicAsh:
+                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.CharcoalChunk, 0, 1, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Basalt, 1, miningCtrl) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 1, miningCtrl, ignoreSubId: true) ||
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 0, 1, miningCtrl, ignoreSubId: true))
+                    {
+                        return true;
+                    }
+                    missingMessage = "⚠️ Puzolan Volkanik Külü öğütmek için 1× Kömür / Bazalt / Taş veya Kil Topağı gerekir!";
+                    return false;
+
+                case PrimitiveCraftOutputId.AdobeBrickBlock:
+                    if (inv.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true) >= 2 &&
+                        (inv.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true) >= 1 ||
+                         inv.CountItemInInventory(InventoryItemKind.ThatchBundle, 0, ignoreSubId: true) >= 1 ||
+                         inv.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true) >= 1))
+                    {
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 0, 2, miningCtrl, ignoreSubId: true);
+                        if (!inv.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 1, miningCtrl, ignoreSubId: true) &&
+                            !inv.TryConsumeItemFromInventory(InventoryItemKind.ThatchBundle, 0, 1, miningCtrl, ignoreSubId: true))
+                        {
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 1, miningCtrl, ignoreSubId: true);
+                        }
+                        return true;
+                    }
+                    missingMessage = "⚠️ Kerpiç Tuğla (Adobe) için 2× Kil Topağı + 1× Bitki Lifi / Saman / Kum gerekir!";
                     return false;
 
                 case PrimitiveCraftOutputId.LeadedGlassPane:

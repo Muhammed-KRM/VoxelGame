@@ -38,12 +38,12 @@ namespace Stratocraft.Character
 
         public void SelectHubTab(int hubTabIndex)
         {
-            HubTabIndex = Math.Clamp(hubTabIndex, 0, 3);
+            HubTabIndex = Math.Clamp(hubTabIndex, 0, 4);
         }
 
         public void OpenHub(int hubTabIndex)
         {
-            int clamped = Math.Clamp(hubTabIndex, 0, 3);
+            int clamped = Math.Clamp(hubTabIndex, 0, 4);
             if (IsOpen && HubTabIndex == clamped)
             {
                 Close(restoreCursorLock: true);
@@ -155,14 +155,17 @@ namespace Stratocraft.Character
         public Action<MindStructureBlueprintId>? OnValidateMindClusterAction;
         public Action<int>? OnSelectSawhorseRecipeAction;
         public Action<ArchitecturalStationType>? OnBuildArchitecturalStationAction;
+        public Action<int>? OnCraftRevisionItemAction;
+        public Action<SiteMaterialPileKind>? OnPlaceSitePalletAction;
         public Action? OnOpenAdvanced9SchoolMenuAction;
 
         private static readonly GUIContent[] s_HubTabLabels =
         {
             new("1: 📐 Ev Planı [N]"),
             new("2: 🌿 İlkel & Şantiye"),
-            new("3: 🚪 Kapı, Mobilya & Ocaklar"),
-            new("4: 📖 Tarifler & Rehber")
+            new("3: 🚪 Kapı, Mobilya & Ocak"),
+            new("4: 📖 Tarifler & Rehber"),
+            new("5: 📦 Palet & R1/R6")
         };
 
         private sealed class CachedEntryGuiContent
@@ -359,6 +362,7 @@ namespace Stratocraft.Character
             if (Input.GetKeyDown(KeyCode.Alpha2)) { SelectHubTab(1); return true; }
             if (Input.GetKeyDown(KeyCode.Alpha3)) { SelectHubTab(2); return true; }
             if (Input.GetKeyDown(KeyCode.Alpha4)) { SelectHubTab(3); return true; }
+            if (HubTabIndex != 3 && Input.GetKeyDown(KeyCode.Alpha5)) { SelectHubTab(4); return true; }
             if (HubTabIndex == 3 && Input.GetKeyDown(KeyCode.Alpha5)) { SelectTab(4); return true; }
 
             if (HubTabIndex == 3 && (Input.GetKeyDown(KeyCode.A) || Input.GetKeyDown(KeyCode.LeftArrow)))
@@ -461,11 +465,11 @@ namespace Stratocraft.Character
                 CurrentSpreadIndex = 0;
             }
 
-            // 3) Ust kenardan disari tasan 4 Ana Birlesik Merkez Sekmesi ([1]..[4])
+            // 3) Ust kenardan disari tasan 5 Ana Birlesik Merkez Sekmesi ([1]..[5])
             float tabsStartX = bookX + 24f;
             float tabsTotalW = bookW - 48f;
-            float tabGap = 8f;
-            const int hubTabCount = 4;
+            float tabGap = 6f;
+            const int hubTabCount = 5;
             float singleTabW = (tabsTotalW - tabGap * (hubTabCount - 1)) / hubTabCount;
 
             for (int t = 0; t < hubTabCount; t++)
@@ -566,6 +570,7 @@ namespace Stratocraft.Character
                 0 => "📐 3B EV PLANI & MİMARİ ÇİZİM ([N])",
                 1 => "🌿 İLKEL BARINAK & ŞANTİYE LOJİSTİĞİ ([T])",
                 2 => "🚪 KAPI, MOBİLYA, BIÇKI & OCAKLAR",
+                4 => "📦 R1/R6 LOJİSTİK, İSTASYON & TORK ÜRETİMİ",
                 _ => _tabTitleContents![activeTab].text
             };
             string rightSubStr = HubTabIndex switch
@@ -573,6 +578,7 @@ namespace Stratocraft.Character
                 0 => "Çizim araçlarını, kat yüksekliğini ve ölçü kısayollarını buradan seçin.",
                 1 => "0 Metal başlangıç kulübesinden ağır kütük taşıma & temel şantiyesine.",
                 2 => "Üretilmiş kitlerle kapı/mobilya kurun, kömür & izabe ocaklarını mühürleyin.",
+                4 => "Palet kur ([P] ile taşı), R1/R6 ekipman (131..142) üret & tekne istasyonlarını kur.",
                 _ => _tabSubtitleContents![activeTab].text
             };
             GUI.Label(
@@ -631,6 +637,10 @@ namespace Stratocraft.Character
             else if (HubTabIndex == 2)
             {
                 DrawDoorsFurnitureAndKilnsHubSpread(leftBodyRect, rightBodyRect);
+            }
+            else if (HubTabIndex == 4)
+            {
+                DrawPalletsAndR1R6HubSpread(leftBodyRect, rightBodyRect);
             }
             else
             {
@@ -1059,6 +1069,83 @@ namespace Stratocraft.Character
                     SelectTab(SurvivalRecipeBookTab.MindBuildingStructures);
                 }
             }
+        }
+
+        private Vector2 _r1r6LeftScroll;
+
+        private void DrawPalletsAndR1R6HubSpread(Rect leftBody, Rect rightBody)
+        {
+            const float gap = 5f;
+            ReadOnlySpan<ConcreteChemistryItemRecipe> recipes = PrimitiveSurvivalCraftingCatalog.RevisionLogisticsAndStationRecipes;
+            float itemH = 44f;
+            float contentH = recipes.Length * (itemH + gap) + 4f;
+            Rect viewRect = new Rect(0f, 0f, Mathf.Max(120f, leftBody.width - 18f), contentH);
+
+            _r1r6LeftScroll = GUI.BeginScrollView(leftBody, _r1r6LeftScroll, viewRect);
+            for (int i = 0; i < recipes.Length; i++)
+            {
+                ref readonly ConcreteChemistryItemRecipe rec = ref recipes[i];
+                Rect r = new Rect(0f, i * (itemH + gap), viewRect.width, itemH);
+                string cost = FormatRecipeShortCost(in rec);
+                if (DrawHubCardButton(r, rec.DisplayName, cost, "Üret", null, out _))
+                {
+                    OnCraftRevisionItemAction?.Invoke(rec.OutputCanonicalItemId);
+                }
+            }
+            GUI.EndScrollView();
+
+            float rH = Mathf.Floor((rightBody.height - gap * 8f) / 9f);
+            void PalletBtn(int slot, SiteMaterialPileKind pileKind, string title, string desc)
+            {
+                Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
+                if (DrawHubCardButton(r, title, desc, "Palet Kur", null, out _))
+                {
+                    OnPlaceSitePalletAction?.Invoke(pileKind);
+                    Close(restoreCursorLock: true);
+                }
+            }
+
+            PalletBtn(0, SiteMaterialPileKind.StoneBrickPallet, "🧱 Tuğla / Taş Paleti (64 kapasite)", "Survival: 2× Kalas (veya 4× Dal + 2× Lif) | [P] Taşı/Bırak");
+            PalletBtn(1, SiteMaterialPileKind.LogStack, "🪵 Kütük İstifi (16 kapasite)", "Survival: 2× Kalas (veya 4× Dal + 2× Lif) | [P] Taşı/Bırak");
+            PalletBtn(2, SiteMaterialPileKind.TimberStack, "📏 Kereste / Kalas İstifi (48 kapasite)", "Survival: 2× Kalas (veya 4× Dal + 2× Lif) | [P] Taşı/Bırak");
+            PalletBtn(3, SiteMaterialPileKind.SteelAndRebarRack, "🔩 Çelik & Donatı Rafı (24 kapasite)", "Survival: 2× Kalas (veya 4× Dal + 2× Lif) | [P] Taşı/Bırak");
+            PalletBtn(4, SiteMaterialPileKind.CementAndLimeStack, "🛍️ Çimento & Kireç İstifi (32 kapasite)", "Survival: 2× Kalas (veya 4× Dal + 2× Lif) | [P] Taşı/Bırak");
+
+            void StationBtn(int slot, ArchitecturalStationType stType, string title, string desc)
+            {
+                Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
+                if (DrawHubCardButton(r, title, desc, "İstasyon Kur", null, out _))
+                {
+                    OnBuildArchitecturalStationAction?.Invoke(stType);
+                    Close(restoreCursorLock: true);
+                }
+            }
+
+            StationBtn(5, ArchitecturalStationType.HandQuernStone, "⚙️ El Değirmeni (HandQuernStone)", "Çimento/Puzolan/Çakıl öğütme | [Shift+E] Profil | [E] Öğüt");
+            StationBtn(6, ArchitecturalStationType.MortarSlakingTrough, "🥣 Kireç Söndürme & Harç Teknesi", "Sönmüş kireç, Kireç harcı & Kerpiç | [Shift+E]/[E]");
+            StationBtn(7, ArchitecturalStationType.ConcreteMixingTrough, "🏗️ Beton Karıştırma Teknesi (4 Karışım)", "C25, Grobeton, Roma Puzolan & C40 | [Shift+E]/[E]");
+
+            Rect infoRect = new Rect(rightBody.x, rightBody.y + 8f * (rH + gap), rightBody.width, rH);
+            DrawFramedRect(infoRect, ColCardFill, ColCardBorder, 1.5f);
+            GUI.Label(new Rect(infoRect.x + 8f, infoRect.y + 4f, infoRect.width - 16f, 18f), "🚚 PALET TAŞIMA & SITE-LINK İPUCU", _entryTitleStyle!);
+            GUI.Label(new Rect(infoRect.x + 8f, infoRect.y + 21f, infoRect.width - 16f, Mathf.Max(14f, infoRect.height - 23f)),
+                "Bir paletin yanında [P] tuşuna basıp al, yeni konuma gidip tekrar [P] ile bırak! Yaratıcı modda tümü ücretsizdir.", _guideBodyStyle!);
+        }
+
+        private static string FormatRecipeShortCost(in ConcreteChemistryItemRecipe rec)
+        {
+            string s = string.Empty;
+            void Append(int id, int count)
+            {
+                if (id <= 0 || count <= 0) return;
+                if (s.Length > 0) s += " + ";
+                s += count + "× " + (InventoryItemKind)id;
+            }
+            Append(rec.InputCanonicalItem0, rec.InputCount0);
+            Append(rec.InputCanonicalItem1, rec.InputCount1);
+            Append(rec.InputCanonicalItem2, rec.InputCount2);
+            Append(rec.InputCanonicalItem3, rec.InputCount3);
+            return s.Length > 0 ? s : "Ücretsiz";
         }
 
         private void DrawPageCards(

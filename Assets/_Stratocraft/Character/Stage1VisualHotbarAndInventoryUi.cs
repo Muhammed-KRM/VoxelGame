@@ -1819,6 +1819,50 @@ namespace Stratocraft.Character
                     return new VisualInventorySlot { Kind = InventoryItemKind.IronTampingRod, SubId = 0, Count = 1, Durability01 = 1.0f };
                 case PrimitiveCraftOutputId.BlacksmithBoxSpannerAndDriftPin:
                     return new VisualInventorySlot { Kind = InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.FiredClayBrick:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.FiredBrick, SubId = 0, Count = 4, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.CutAshlarStone:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.AshlarBlock, SubId = 0, Count = 4, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.RoofClayTile:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.RoofTile, SubId = 0, Count = 4, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.LeadedGlassPane:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.GlassPane, SubId = 0, Count = 4, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.CrushedLimeAggregate:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.CrushedGravelAggregate, SubId = 0, Count = 4, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.LimeMortarMix:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.MortarBucket, SubId = 0, Count = 4, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.AdobeBrickBlock:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.AdobeBrick, SubId = 0, Count = 4, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.PozzolanaVolcanicAsh:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.PozzolanaVolcanicAsh, SubId = 0, Count = 4, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.WoodenFormworkMallet:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.WoodenFormworkMallet, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.ResonanceCompactionStaff:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.ResonanceCompactionStaff, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.BrickHod:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.BrickHod, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.LogAndSteelCart:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.LogAndSteelCart, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.SiteTarpaulinShed:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.SiteTarpaulinShed, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.StrawShippingCrate:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.StrawShippingCrate, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.HandQuernStone:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.HandQuernStone, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.ConcreteMixingTrough:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.ConcreteMixingTrough, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.MortarSlakingTrough:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.MortarSlakingTrough, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.SiteBrazier:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.SiteBrazier, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.WaterwheelAssembly:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.WaterwheelAssembly, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.MechanicalAutoBellows:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.MechanicalAutoBellows, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.ContinuousPaddleMixer:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.ContinuousPaddleMixer, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.HaulerCarryHook:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.HaulerCarryHook, SubId = 0, Count = 1, Durability01 = 1.0f };
             }
 
             if (PrimitiveSurvivalCraftingCatalog.TryResolveBuildingMaterialId(outputId, out byte buildingMaterialId))
@@ -7251,7 +7295,8 @@ namespace Stratocraft.Character
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.MagmaBlock),
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.TitaniumOre),
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.OrichalcumOre),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.ObsidianBrick)
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.ObsidianBrick),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.ReinforcedSteelBlock)
         };
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeTools =
@@ -7391,7 +7436,9 @@ namespace Stratocraft.Character
             (InventoryItemKind.RawHide, 0),
             (InventoryItemKind.FoodRawMeat, 0),
             (InventoryItemKind.FoodCookedMeat, 0),
-            (InventoryItemKind.FoodWildBerries, 0)
+            (InventoryItemKind.FoodWildBerries, 0),
+            (InventoryItemKind.FoodCleanWater, 0),
+            (InventoryItemKind.SlagShard, 0)
         };
 
         /// <summary>
@@ -7555,7 +7602,17 @@ namespace Stratocraft.Character
             (InventoryItemKind.WaterwheelAssembly, 0),
             (InventoryItemKind.MechanicalAutoBellows, 0),
             (InventoryItemKind.ContinuousPaddleMixer, 0),
-            (InventoryItemKind.HaulerCarryHook, 0)
+            (InventoryItemKind.HaulerCarryHook, 0),
+
+            // 8-Renkli Mineral Boyali Siva Bloklari (200..207)
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintWhite),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintTerracotta),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintOchre),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintSage),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintIndigo),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintCharcoal),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintCream),
+            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintBurgundy)
         };
 
         private static readonly GUIContent[] CreativeCategoryContents = CreateCreativeCategoryContents();

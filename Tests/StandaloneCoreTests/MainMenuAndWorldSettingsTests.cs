@@ -888,5 +888,31 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(Stage1ModalInputPolicy.BlocksGlobalHudHotkeys(flag), Is.True);
             Assert.That(Stage1ModalInputPolicy.ShouldRelockCursorOnLeftClick(flag), Is.False);
         }
+
+        [Test]
+        public void RadialWheelFlag_BlocksMovement_ButExcludedMaskAllowsWheelTriggerToStayOpen()
+        {
+            const ActiveModalFlags wheelFlag = ActiveModalFlags.RadialWheel;
+            Assert.That(Stage1ModalInputPolicy.BlocksPlayerMovement(wheelFlag), Is.True);
+            Assert.That(Stage1ModalInputPolicy.BlocksPlayerMovement(wheelFlag & ~ActiveModalFlags.RadialWheel), Is.False);
+            Assert.That(
+                Stage1ModalInputPolicy.BlocksPlayerMovement((ActiveModalFlags.RadialWheel | ActiveModalFlags.EscapeMenu) & ~ActiveModalFlags.RadialWheel),
+                Is.True);
+        }
+
+        [Test]
+        public void HostSessionViewModel_TryDecodeInviteCode_SupportsCompact8CharLoopbackAndLanCodes()
+        {
+            string loopbackCode = InviteCodeCodec.Encode(NetworkEndpoint.LocalhostIPv4(7777), 0x1234);
+            Assert.That(HostSessionViewModel.TryDecodeInviteCode(loopbackCode, out string ip1, out int port1, out ushort salt1), Is.True);
+            Assert.That(ip1, Is.EqualTo("127.0.0.1"));
+            Assert.That(port1, Is.EqualTo(7777));
+            Assert.That(salt1, Is.EqualTo(0x1234));
+
+            string lanCode = InviteCodeCodec.Encode(NetworkEndpoint.FromIPv4(192, 168, 1, 42, 7778), 0x02);
+            Assert.That(HostSessionViewModel.TryDecodeInviteCode(lanCode, out string ip2, out int port2, out _), Is.True);
+            Assert.That(ip2, Is.EqualTo("192.168.1.42"));
+            Assert.That(port2, Is.EqualTo(7778));
+        }
     }
 }
