@@ -4031,6 +4031,47 @@ namespace Stratocraft.WorldGen.Generators
             ReadOnlySpan<float> cachedTopH = default,
             ReadOnlySpan<byte> cachedBiomes = default)
         {
+            return TryResolveNaturalTreeCandidate(
+                chunkX,
+                chunkZ,
+                lx,
+                lz,
+                trunkHeight,
+                isIronwood,
+                out wx,
+                out wz,
+                out baseY,
+                out effectiveTrunkH,
+                out biomeId,
+                out woodMat,
+                out isPine,
+                out _,
+                cachedTopH,
+                cachedBiomes);
+        }
+
+        /// <summary>
+        /// Faz U1: Tam TreeTrunkProfile (14 agac turu, 5 yas kademesi, BaseDiameterM 12..85 cm, TopDiameterM konik incelme,
+        /// TrunkLengthM 4..22 m ve 14 ahsap MaterialID) donduren kanonik dogal agac aday cozucusu (0 B GC).
+        /// </summary>
+        public static bool TryResolveNaturalTreeCandidate(
+            int chunkX,
+            int chunkZ,
+            int lx,
+            int lz,
+            int trunkHeight,
+            bool isIronwood,
+            out int wx,
+            out int wz,
+            out int baseY,
+            out int effectiveTrunkH,
+            out int biomeId,
+            out byte woodMat,
+            out bool isPine,
+            out Stratocraft.Physics.RigidTimber.TreeTrunkProfile trunkProfile,
+            ReadOnlySpan<float> cachedTopH = default,
+            ReadOnlySpan<byte> cachedBiomes = default)
+        {
             lx = Math.Clamp(lx, 3, 12);
             lz = Math.Clamp(lz, 3, 12);
             wx = chunkX * 16 + lx;
@@ -4040,6 +4081,7 @@ namespace Stratocraft.WorldGen.Generators
             biomeId = 0;
             woodMat = MaterialIdCatalog.OakWood;
             isPine = false;
+            trunkProfile = default;
 
             if (SettlementLayoutSystem.IsColumnReservedBySettlement(wx, wz))
             {
@@ -4084,16 +4126,120 @@ namespace Stratocraft.WorldGen.Generators
                 return false;
             }
 
-            baseY = Math.Clamp(RoundToInt(surfTopY), 12, MaxEditableVoxelY - 18);
-            var trunkProfile = Stratocraft.Physics.RigidTimber.TimberLogHarvestCatalog.ResolveTreeTrunkProfile(
-                wx, wz, biomeId, unchecked((uint)ActiveWorldSeed));
-            effectiveTrunkH = Math.Clamp(RoundToInt(trunkProfile.TrunkLengthM), 2, 18);
-            isPine = biomeId == 4 || biomeId == 5 || trunkProfile.Species == Stratocraft.Physics.RigidTimber.TimberWoodSpecies.Pine || trunkProfile.Species == Stratocraft.Physics.RigidTimber.TimberWoodSpecies.Spruce;
-            bool isSwampWillow = biomeId == 3;
-            woodMat = (isIronwood || biomeId == 1 || trunkProfile.Species == Stratocraft.Physics.RigidTimber.TimberWoodSpecies.Ironwood)
-                ? MaterialIdCatalog.Ironwood
-                : (isSwampWillow ? MaterialIdCatalog.SpiritWood : MaterialIdCatalog.OakWood);
+            baseY = Math.Clamp(RoundToInt(surfTopY), 12, MaxEditableVoxelY - 24);
+            Stratocraft.Physics.RigidTimber.TimberWoodSpecies? explicitOverride =
+                (isIronwood && isCoreTestChunk)
+                    ? Stratocraft.Physics.RigidTimber.TimberWoodSpecies.Ironwood
+                    : null;
 
+            trunkProfile = Stratocraft.Physics.RigidTimber.TimberLogHarvestCatalog.ResolveTreeTrunkProfile(
+                wx, wz, biomeId, unchecked((uint)ActiveWorldSeed), explicitOverride);
+
+            effectiveTrunkH = Math.Clamp(RoundToInt(trunkProfile.TrunkLengthM), 4, 22);
+            isPine = biomeId == 4 ||
+                     biomeId == 5 ||
+                     trunkProfile.Species is Stratocraft.Physics.RigidTimber.TimberWoodSpecies.Spruce
+                         or Stratocraft.Physics.RigidTimber.TimberWoodSpecies.Pine
+                         or Stratocraft.Physics.RigidTimber.TimberWoodSpecies.Larch
+                         or Stratocraft.Physics.RigidTimber.TimberWoodSpecies.Cedar;
+            woodMat = trunkProfile.WoodMaterialId;
+
+            return true;
+        }
+
+        /// <summary>
+        /// Faz U1: Canli voksel chunk sutunundaki (lx, lz) dikili dogal agacin 14 ahsap materyal ID'sini ve
+        /// voksel 7-bit yogunluk alanina kodlanmis BaseDiameterM / TopDiameterM konik profilini 1:1 cikarir (0 B GC).
+        /// </summary>
+        public static bool TryExtractStandingTreeTrunkProfileFromVoxels(
+            int chunkX,
+            int chunkZ,
+            int lx,
+            int lz,
+            uint[] voxels,
+            out int minTrunkY,
+            out int maxTrunkY,
+            out Stratocraft.Physics.RigidTimber.TreeTrunkProfile trunkProfile)
+        {
+            minTrunkY = -1;
+            maxTrunkY = -1;
+            trunkProfile = default;
+
+            if ((uint)lx >= 16u || (uint)lz >= 16u || voxels == null || voxels.Length < 256)
+            {
+                return false;
+            }
+
+            int maxY = Math.Min(MaxEditableVoxelY - 1, (voxels.Length >> 8) - 1);
+            int col = (lz << 4) | lx;
+            byte trunkWoodMat = MaterialIdCatalog.OakWood;
+            byte baseDensity7 = VoxelBitUtility.FullDensity;
+            byte topDensity7 = VoxelBitUtility.FullDensity;
+
+            for (int y = 12; y <= maxY; y++)
+            {
+                uint raw = voxels[(y << 8) | col];
+                if (raw == 0u) continue;
+                if (VoxelBitUtility.GetOriginState(raw) != BlokKokenDurumu.DogalKutle) continue;
+                if (VoxelBitUtility.GetShapeId(raw) != 2) continue;
+
+                byte mat = VoxelBitUtility.GetMaterialId(raw);
+                if (!MaterialIdCatalog.IsNaturalTreeWoodMaterial(mat)) continue;
+
+                if (minTrunkY < 0)
+                {
+                    minTrunkY = y;
+                    trunkWoodMat = mat;
+                    baseDensity7 = VoxelBitUtility.GetDensityOrLiquid(raw);
+                }
+                maxTrunkY = y;
+                topDensity7 = VoxelBitUtility.GetDensityOrLiquid(raw);
+            }
+
+            int spanH = maxTrunkY - minTrunkY;
+            if (minTrunkY < 0 || spanH < 2)
+            {
+                return false;
+            }
+
+            int wx = chunkX * 16 + lx;
+            int wz = chunkZ * 16 + lz;
+            int biomeId = GetBiomeId(wx, wz);
+            Stratocraft.Physics.RigidTimber.TimberWoodSpecies species =
+                Stratocraft.Physics.RigidTimber.WoodSpeciesPhysicsLut.FromMaterialIdOrDefault(trunkWoodMat);
+
+            var detProfile = Stratocraft.Physics.RigidTimber.TimberLogHarvestCatalog.ResolveTreeTrunkProfile(
+                wx, wz, biomeId, unchecked((uint)ActiveWorldSeed), species);
+
+            if (Math.Clamp(RoundToInt(detProfile.TrunkLengthM), 4, 22) == spanH)
+            {
+                trunkProfile = detProfile;
+                return true;
+            }
+
+            // Ozel yerlestirilmis voksel agac govdesi: voksel yogunluk kodundan (65..126) 1:1 cap coz
+            float decodedBaseD = Stratocraft.Physics.RigidTimber.TimberLogHarvestCatalog.TryDecodeTrunkDiameterFromVoxelDensity7(baseDensity7, out float bd)
+                ? bd
+                : detProfile.BaseDiameterM;
+            float decodedTopD = Stratocraft.Physics.RigidTimber.TimberLogHarvestCatalog.TryDecodeTrunkDiameterFromVoxelDensity7(topDensity7, out float td)
+                ? MathF.Min(decodedBaseD, td)
+                : Stratocraft.Physics.RigidTimber.TimberLogHarvestCatalog.ComputeTopDiameterM(decodedBaseD);
+            float lenM = spanH;
+            float massKg = Stratocraft.Physics.RigidTimber.WoodSpeciesPhysicsLut.ComputeTaperedFrustumMassKg(
+                species, lenM, decodedBaseD, decodedTopD, moisture01: 1.0f);
+            bool canShoulder = Stratocraft.Physics.RigidTimber.TimberLogHarvestCatalog.CanCarryOnShoulder(
+                species, lenM, massKg, out _);
+
+            trunkProfile = new Stratocraft.Physics.RigidTimber.TreeTrunkProfile(
+                species: species,
+                ageTier: detProfile.AgeTier,
+                ageNormalized01: detProfile.AgeNormalized01,
+                trunkLengthM: lenM,
+                baseDiameterM: decodedBaseD,
+                topDiameterM: decodedTopD,
+                woodMaterialId: trunkWoodMat,
+                massKg: massKg,
+                canShoulderCarry: canShoulder);
             return true;
         }
 
@@ -4114,6 +4260,7 @@ namespace Stratocraft.WorldGen.Generators
                     chunkX, chunkZ, lx, lz, trunkHeight, isIronwood,
                     out int wx, out int wz, out int baseY, out int effectiveTrunkH,
                     out int biomeId, out byte woodMat, out bool isPine,
+                    out Stratocraft.Physics.RigidTimber.TreeTrunkProfile trunkProfile,
                     cachedTopH, cachedBiomes))
             {
                 return;
@@ -4144,21 +4291,38 @@ namespace Stratocraft.WorldGen.Generators
                 }
             }
 
+            // Faz U1: BaseDiameterM -> TopDiameterM konik cap profilini ve 14 kanonik ahsap MaterialID'sini
+            // atmadan her voksel dilimine (density7 in 65..126 >= IsoDensity) damgala!
+            float invSpan = effectiveTrunkH > 0 ? (1.0f / effectiveTrunkH) : 0.0f;
             for (int dy = 0; dy <= effectiveTrunkH; dy++)
-                SetNaturalTreeVoxel(voxels, lx, baseY + dy, lz, woodMat, shapeId: 2, rot: 0);
+            {
+                float tHeight = dy * invSpan;
+                float localDiameterM = trunkProfile.BaseDiameterM + (trunkProfile.TopDiameterM - trunkProfile.BaseDiameterM) * tHeight;
+                byte encodedDensity7 = Stratocraft.Physics.RigidTimber.TimberLogHarvestCatalog.EncodeTrunkDiameterToVoxelDensity7(localDiameterM);
+                SetNaturalTreeVoxel(voxels, lx, baseY + dy, lz, woodMat, shapeId: 2, rot: 0, encodedDensity7);
+            }
 
             // 1m³ Minecraft kup yaprak vokselleri (shapeId: 1, leafMat) kaldirildi:
             // Dogal voksel govde (FallenTreeLogInstance kesim/devrilme fizigi icin) korunur;
             // gercek 3B organik cam/karli-cam/mese yaprak taci, 2-katmanli (kalin/ince) dal mimarisi
-            // ve kok mahmuzu OrganicTreeCanopyVisualSystem ile birebir ayni koordinat ve malzemede baglanir!
+            // ve kok mahmuzu OrganicTreeCanopyVisualSystem ile birebir ayni koordinat, cap ve malzemede baglanir!
             _ = isPine;
         }
 
-        private static void SetNaturalTreeVoxel(uint[] voxels, int lx, int ly, int lz, byte matId, byte shapeId, byte rot)
+        private static void SetNaturalTreeVoxel(
+            uint[] voxels,
+            int lx,
+            int ly,
+            int lz,
+            byte matId,
+            byte shapeId,
+            byte rot,
+            byte density7 = VoxelBitUtility.FullDensity)
         {
             if ((uint)lx >= 16u || (uint)ly >= (uint)MaxEditableVoxelY || (uint)lz >= 16u) return;
+            byte safeDensity = density7 >= VoxelBitUtility.IsoDensity ? density7 : VoxelBitUtility.FullDensity;
             voxels[(ly << 8) | (lz << 4) | lx] = VoxelBitUtility.PackStandard(
-                matId, VoxelBitUtility.FullDensity, shapeId, rot, BlokKokenDurumu.DogalKutle, 0);
+                matId, safeDensity, shapeId, rot, BlokKokenDurumu.DogalKutle, 0);
         }
 
         public static byte ResolveBiomeFoundationMaterial(int biomeId, int baseY = DefaultSurfaceBaseY, bool isTopLayer = true)

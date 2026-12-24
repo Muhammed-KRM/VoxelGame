@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using Stratocraft.Core.Constants;
+using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.WorldGen.Generators;
 #if UNITY_5_3_OR_NEWER
@@ -51,6 +52,7 @@ namespace Stratocraft.WorldGen
 
     /// <summary>
     /// StratocraftFloatingIslandWorldGen tarafindan chunk basina deterministik uretilen tekil 3B agac yerlesim tanimi (0-GC).
+    /// Faz U1: 14 agac turu (WoodSpecies &amp; WoodMaterialId), 5 yas kademesi (AgeTier) ve 1:1 BaseDiameterM / TopDiameterM tasir.
     /// </summary>
     public readonly struct OrganicTreePlacementSpec
     {
@@ -62,6 +64,11 @@ namespace Stratocraft.WorldGen
         public readonly int BiomeId;
         public readonly bool IsPine;
         public readonly byte WoodMaterialId;
+        public readonly TimberWoodSpecies WoodSpecies;
+        public readonly TreeAgeTier AgeTier;
+        public readonly float BaseDiameterM;
+        public readonly float TopDiameterM;
+        public readonly float TrunkLengthM;
         public readonly OrganicTreeSpeciesKind SpeciesKind;
 
         public OrganicTreePlacementSpec(
@@ -73,6 +80,11 @@ namespace Stratocraft.WorldGen
             bool isPine)
         {
             int clampedTrunk = Math.Max(1, trunkHeight);
+            int wx = (int)MathF.Floor(worldX);
+            int wz = (int)MathF.Floor(worldZ);
+            TreeTrunkProfile prof = TimberLogHarvestCatalog.ResolveTreeTrunkProfile(
+                wx, wz, biomeId, unchecked((uint)StratocraftFloatingIslandWorldGen.ActiveWorldSeed));
+
             WorldX = worldX;
             CrownBaseY = crownBaseY;
             BaseY = crownBaseY - clampedTrunk;
@@ -80,9 +92,14 @@ namespace Stratocraft.WorldGen
             TrunkHeight = clampedTrunk;
             BiomeId = biomeId;
             IsPine = isPine;
-            WoodMaterialId = ResolveDefaultWoodMaterialForBiome(biomeId, isIronwoodHint: false);
+            WoodSpecies = prof.Species;
+            AgeTier = prof.AgeTier;
+            WoodMaterialId = prof.WoodMaterialId;
+            BaseDiameterM = prof.BaseDiameterM;
+            TopDiameterM = prof.TopDiameterM;
+            TrunkLengthM = prof.TrunkLengthM;
             SpeciesKind = OrganicTreeCanopyVisualSystem.SelectSpeciesForTree(
-                biomeId, isPine, crownBaseY, WoodMaterialId, (int)MathF.Floor(worldX), (int)MathF.Floor(worldZ));
+                biomeId, isPine, crownBaseY, WoodMaterialId, wx, wz);
         }
 
         public OrganicTreePlacementSpec(
@@ -96,6 +113,14 @@ namespace Stratocraft.WorldGen
             byte woodMaterialId = 0,
             OrganicTreeSpeciesKind? explicitSpecies = null)
         {
+            int wx = (int)MathF.Floor(worldX);
+            int wz = (int)MathF.Floor(worldZ);
+            TimberWoodSpecies? overrideSp = woodMaterialId != 0 && WoodSpeciesPhysicsLut.TryFromMaterialId(woodMaterialId, out TimberWoodSpecies parsedSp)
+                ? parsedSp
+                : null;
+            TreeTrunkProfile prof = TimberLogHarvestCatalog.ResolveTreeTrunkProfile(
+                wx, wz, biomeId, unchecked((uint)StratocraftFloatingIslandWorldGen.ActiveWorldSeed), overrideSp);
+
             WorldX = worldX;
             BaseY = baseY;
             CrownBaseY = crownBaseY;
@@ -103,18 +128,46 @@ namespace Stratocraft.WorldGen
             TrunkHeight = Math.Max(1, trunkHeight);
             BiomeId = biomeId;
             IsPine = isPine;
-            WoodMaterialId = woodMaterialId != 0
-                ? woodMaterialId
-                : ResolveDefaultWoodMaterialForBiome(biomeId, isIronwoodHint: false);
+            WoodSpecies = prof.Species;
+            AgeTier = prof.AgeTier;
+            WoodMaterialId = woodMaterialId != 0 ? woodMaterialId : prof.WoodMaterialId;
+            BaseDiameterM = prof.BaseDiameterM;
+            TopDiameterM = prof.TopDiameterM;
+            TrunkLengthM = prof.TrunkLengthM;
             SpeciesKind = explicitSpecies ?? OrganicTreeCanopyVisualSystem.SelectSpeciesForTree(
-                biomeId, isPine, crownBaseY, WoodMaterialId, (int)MathF.Floor(worldX), (int)MathF.Floor(worldZ));
+                biomeId, isPine, crownBaseY, WoodMaterialId, wx, wz);
         }
 
-        private static byte ResolveDefaultWoodMaterialForBiome(int biomeId, bool isIronwoodHint)
+        public OrganicTreePlacementSpec(
+            float worldX,
+            float baseY,
+            float crownBaseY,
+            float worldZ,
+            int trunkHeight,
+            int biomeId,
+            bool isPine,
+            in TreeTrunkProfile trunkProfile,
+            OrganicTreeSpeciesKind? explicitSpecies = null)
         {
-            if (isIronwoodHint || biomeId == 1) return MaterialIdCatalog.Ironwood;
-            if (biomeId == 3) return MaterialIdCatalog.SpiritWood;
-            return MaterialIdCatalog.OakWood;
+            int wx = (int)MathF.Floor(worldX);
+            int wz = (int)MathF.Floor(worldZ);
+            WorldX = worldX;
+            BaseY = baseY;
+            CrownBaseY = crownBaseY;
+            WorldZ = worldZ;
+            TrunkHeight = Math.Max(1, trunkHeight);
+            BiomeId = biomeId;
+            IsPine = isPine;
+            WoodSpecies = trunkProfile.Species;
+            AgeTier = trunkProfile.AgeTier;
+            WoodMaterialId = trunkProfile.WoodMaterialId != 0
+                ? trunkProfile.WoodMaterialId
+                : WoodSpeciesPhysicsLut.ToMaterialId(trunkProfile.Species);
+            BaseDiameterM = trunkProfile.BaseDiameterM;
+            TopDiameterM = trunkProfile.TopDiameterM;
+            TrunkLengthM = trunkProfile.TrunkLengthM;
+            SpeciesKind = explicitSpecies ?? OrganicTreeCanopyVisualSystem.SelectSpeciesForTree(
+                biomeId, isPine, crownBaseY, WoodMaterialId, wx, wz);
         }
     }
 
@@ -133,6 +186,8 @@ namespace Stratocraft.WorldGen
         public int BiomeId;
         public bool IsPine;
         public byte WoodMaterialId;
+        public TimberWoodSpecies WoodSpecies;
+        public TreeAgeTier AgeTier;
         public OrganicTreeSpeciesKind SpeciesKind;
         public OrganicFloraKind CanopyKind;
         public float WorldX;
@@ -140,6 +195,9 @@ namespace Stratocraft.WorldGen
         public float CrownWorldY;
         public float TrunkCollarWorldY;
         public float WorldZ;
+        public float BaseDiameterM;
+        public float TopDiameterM;
+        public float TrunkLengthM;
         public float YawDegrees;
         public float UniformScale;
         public int FirstBranchIndex;
@@ -149,11 +207,14 @@ namespace Stratocraft.WorldGen
         public int IntactBranchCount;
         public bool IsCanopyActive;
         public bool IsRootActive;
+
+        public readonly float BaseRadiusM => BaseDiameterM * 0.5f;
     }
 
     /// <summary>
     /// 3B voksel chunk yuklemeden deterministik analitik agac yerlesimiyle 420m ufuk tepelerine kadar
     /// cizilen uzak orman (LOD1 govde + tur-eslesmeli 3B tac) dugumu (0-GC deger turu).
+    /// Faz U1 (U1-8): LOD0 ile birebir ayni BaseDiameterM / TopDiameterM / WoodSpecies / WoodMaterialId tasir.
     /// </summary>
     public readonly struct DistantHorizonTreeNode
     {
@@ -165,9 +226,15 @@ namespace Stratocraft.WorldGen
         public readonly float CrownWorldY;
         public readonly float WorldZ;
         public readonly float TrunkHeight;
+        public readonly float BaseDiameterM;
+        public readonly float TopDiameterM;
         public readonly float YawDegrees;
         public readonly float UniformScale;
+        public readonly byte WoodMaterialId;
+        public readonly TimberWoodSpecies WoodSpecies;
         public readonly OrganicFloraKind CanopyKind;
+
+        public float BaseRadiusM => BaseDiameterM * 0.5f;
 
         public DistantHorizonTreeNode(
             int chunkOwnerKey,
@@ -190,8 +257,46 @@ namespace Stratocraft.WorldGen
             CrownWorldY = crownWorldY;
             WorldZ = worldZ;
             TrunkHeight = trunkHeight;
+            BaseDiameterM = 0.42f;
+            TopDiameterM = TimberLogHarvestCatalog.ComputeTopDiameterM(0.42f);
             YawDegrees = yawDegrees;
             UniformScale = uniformScale;
+            WoodMaterialId = MaterialIdCatalog.OakWood;
+            WoodSpecies = TimberWoodSpecies.Oak;
+            CanopyKind = canopyKind;
+        }
+
+        public DistantHorizonTreeNode(
+            int chunkOwnerKey,
+            int chunkX,
+            int chunkZ,
+            float worldX,
+            float baseWorldY,
+            float crownWorldY,
+            float worldZ,
+            float trunkHeight,
+            float baseDiameterM,
+            float topDiameterM,
+            float yawDegrees,
+            float uniformScale,
+            byte woodMaterialId,
+            TimberWoodSpecies woodSpecies,
+            OrganicFloraKind canopyKind)
+        {
+            ChunkOwnerKey = chunkOwnerKey;
+            ChunkX = chunkX;
+            ChunkZ = chunkZ;
+            WorldX = worldX;
+            BaseWorldY = baseWorldY;
+            CrownWorldY = crownWorldY;
+            WorldZ = worldZ;
+            TrunkHeight = trunkHeight;
+            BaseDiameterM = baseDiameterM;
+            TopDiameterM = topDiameterM;
+            YawDegrees = yawDegrees;
+            UniformScale = uniformScale;
+            WoodMaterialId = woodMaterialId;
+            WoodSpecies = woodSpecies;
             CanopyKind = canopyKind;
         }
     }
@@ -388,7 +493,7 @@ namespace Stratocraft.WorldGen
         }
 
         /// <summary>
-        /// Biyom, irtifa, ahsap malzemesi ve dunya koordinatina gore 7 farkli agac turu mimarisinden birini secer.
+        /// Biyom, irtifa, 14 ahsap malzemesi ve dunya koordinatina gore 7 farkli agac dal/tac mimarisinden birini secer.
         /// </summary>
         public static OrganicTreeSpeciesKind SelectSpeciesForTree(
             int biomeId,
@@ -402,15 +507,36 @@ namespace Stratocraft.WorldGen
             {
                 return OrganicTreeSpeciesKind.SnowPine;
             }
-            if (isPine || biomeId == 5)
-            {
-                return OrganicTreeSpeciesKind.NordicPine;
-            }
-            if (biomeId == 3 || woodMaterialId == MaterialIdCatalog.SpiritWood)
+            if (woodMaterialId == MaterialIdCatalog.SpiritWood)
             {
                 return OrganicTreeSpeciesKind.WeepingWillow;
             }
-            if (biomeId == 1 || woodMaterialId == MaterialIdCatalog.Ironwood)
+            if (woodMaterialId == MaterialIdCatalog.Ironwood)
+            {
+                return OrganicTreeSpeciesKind.IronwoodGiant;
+            }
+            if (woodMaterialId == MaterialIdCatalog.PalmWood)
+            {
+                return OrganicTreeSpeciesKind.CoastalPalm;
+            }
+            if (woodMaterialId == MaterialIdCatalog.BirchWood || woodMaterialId == MaterialIdCatalog.PoplarWood)
+            {
+                return OrganicTreeSpeciesKind.SilverBirch;
+            }
+            if (woodMaterialId == MaterialIdCatalog.SpruceWood ||
+                woodMaterialId == MaterialIdCatalog.PineWood ||
+                woodMaterialId == MaterialIdCatalog.LarchWood ||
+                woodMaterialId == MaterialIdCatalog.CedarWood ||
+                isPine ||
+                biomeId == 5)
+            {
+                return OrganicTreeSpeciesKind.NordicPine;
+            }
+            if (biomeId == 3)
+            {
+                return OrganicTreeSpeciesKind.WeepingWillow;
+            }
+            if (biomeId == 1 && woodMaterialId == 0)
             {
                 return OrganicTreeSpeciesKind.IronwoodGiant;
             }
@@ -420,7 +546,7 @@ namespace Stratocraft.WorldGen
             }
 
             uint hash = (uint)((worldX * 73856093) ^ (worldZ * 19349663) ^ (biomeId * 83492791));
-            if (biomeId == 2 || (biomeId == 0 && (hash % 5u) == 3u))
+            if (biomeId == 2 || (biomeId == 0 && woodMaterialId == 0 && (hash % 5u) == 3u))
             {
                 return OrganicTreeSpeciesKind.SilverBirch;
             }
@@ -644,7 +770,8 @@ namespace Stratocraft.WorldGen
             if (!StratocraftFloatingIslandWorldGen.TryResolveNaturalTreeCandidate(
                     chunkX, chunkZ, lx, lz, trunkHeight, isIronwood,
                     out int wx, out int wz, out int baseY, out int effectiveTrunkH,
-                    out int biomeId, out byte woodMat, out bool isPine))
+                    out int biomeId, out byte _, out bool isPine,
+                    out TreeTrunkProfile trunkProfile))
             {
                 return;
             }
@@ -659,7 +786,7 @@ namespace Stratocraft.WorldGen
                 trunkHeight: effectiveTrunkH,
                 biomeId: biomeId,
                 isPine: isPine,
-                woodMaterialId: woodMat);
+                trunkProfile: in trunkProfile);
         }
 
         private static int ExtractTreeSpecsFromChunkVoxels(
@@ -669,7 +796,6 @@ namespace Stratocraft.WorldGen
             Span<OrganicTreePlacementSpec> outSpecs)
         {
             int writeCount = 0;
-            int maxY = Math.Min(StratocraftFloatingIslandWorldGen.MaxEditableVoxelY - 1, (voxels.Length >> 8) - 1);
 
             for (int lz = 2; lz <= 13 && writeCount < outSpecs.Length; lz++)
             {
@@ -680,39 +806,24 @@ namespace Stratocraft.WorldGen
                     {
                         continue;
                     }
-                    int col = (lz << 4) | lx;
-                    int minTrunkY = -1;
-                    int maxTrunkY = -1;
-                    byte trunkWoodMat = MaterialIdCatalog.OakWood;
 
-                    for (int y = 12; y <= maxY; y++)
+                    if (!StratocraftFloatingIslandWorldGen.TryExtractStandingTreeTrunkProfileFromVoxels(
+                            chunkX, chunkZ, lx, lz, voxels,
+                            out int minTrunkY, out int maxTrunkY, out TreeTrunkProfile trunkProfile))
                     {
-                        uint raw = voxels[(y << 8) | col];
-                        if (raw == 0u) continue;
-                        if (VoxelBitUtility.GetOriginState(raw) != BlokKokenDurumu.DogalKutle) continue;
-                        if (VoxelBitUtility.GetShapeId(raw) != 2) continue; // OctagonalColumn agac govdesi
-
-                        byte mat = VoxelBitUtility.GetMaterialId(raw);
-                        if (mat == MaterialIdCatalog.OakWood ||
-                            mat == MaterialIdCatalog.Ironwood ||
-                            mat == MaterialIdCatalog.SpiritWood)
-                        {
-                            if (minTrunkY < 0)
-                            {
-                                minTrunkY = y;
-                                trunkWoodMat = mat;
-                            }
-                            maxTrunkY = y;
-                        }
+                        continue;
                     }
 
                     int spanH = maxTrunkY - minTrunkY;
-                    if (minTrunkY < 0 || spanH < 2) continue;
-
                     int wx = chunkX * 16 + lx;
                     int wz = chunkZ * 16 + lz;
                     int biomeId = StratocraftFloatingIslandWorldGen.GetBiomeId(wx, wz);
-                    bool isPine = biomeId == 4 || biomeId == 5;
+                    bool isPine = biomeId == 4 ||
+                                  biomeId == 5 ||
+                                  trunkProfile.Species is TimberWoodSpecies.Spruce
+                                      or TimberWoodSpecies.Pine
+                                      or TimberWoodSpecies.Larch
+                                      or TimberWoodSpecies.Cedar;
 
                     outSpecs[writeCount++] = new OrganicTreePlacementSpec(
                         worldX: wx + 0.5f,
@@ -722,7 +833,7 @@ namespace Stratocraft.WorldGen
                         trunkHeight: spanH,
                         biomeId: biomeId,
                         isPine: isPine,
-                        woodMaterialId: trunkWoodMat);
+                        trunkProfile: in trunkProfile);
                 }
             }
 
@@ -951,10 +1062,13 @@ namespace Stratocraft.WorldGen
                     attachY = tree.CrownWorldY - 0.55f + ((p - 2) * 0.48f);
                 }
 
-                // Govde bilezigi kenetlenmesi: Anchor noktasini voksel govde yaricapi (0.38m) icinde r=0.34m'ye yerlestir
-                float anchorX = tree.WorldX + dirXZ_X * TrunkCollarAnchorRadiusMeters;
+                // Govde bilezigi kenetlenmesi: Agacin gercek BaseDiameterM yaricapi icinde (ve <= TrunkCollarAnchorRadiusMeters) kenetlenir
+                float collarAnchorR = tree.BaseDiameterM > 0.05f
+                    ? Math.Clamp(tree.BaseDiameterM * 0.38f, 0.045f, TrunkCollarAnchorRadiusMeters)
+                    : TrunkCollarAnchorRadiusMeters;
+                float anchorX = tree.WorldX + dirXZ_X * collarAnchorR;
                 float anchorY = attachY;
-                float anchorZ = tree.WorldZ + dirXZ_Z * TrunkCollarAnchorRadiusMeters;
+                float anchorZ = tree.WorldZ + dirXZ_Z * collarAnchorR;
 
                 float reachVar = primaryBaseReach * (0.94f + 0.06f * (p % 3));
                 float dy = reachVar * primaryElevSin;
@@ -1305,8 +1419,12 @@ namespace Stratocraft.WorldGen
                             crownY,
                             spec.WorldZ,
                             spec.TrunkHeight,
+                            spec.BaseDiameterM,
+                            spec.TopDiameterM,
                             yawDeg,
                             uniformScale,
+                            spec.WoodMaterialId,
+                            spec.WoodSpecies,
                             canopyKind);
                     }
                 }
@@ -2211,10 +2329,10 @@ namespace Stratocraft.WorldGen
                 return _cachedDistantTrunkMesh;
             }
 
-            // 5-kenarli hafif 3B ufuk agac govdesi (10 ucgen, egimli yuzeye -0.25*TrunkHeight gomulen etek)
+            // 5-kenarli hafif 3B ufuk agac govdesi (birim D_dip = 1.00 m -> rBot = 0.50 m, D_top = 0.82 m -> rTop = 0.41 m konik incelme)
             const int sides = 5;
-            const float rBot = 0.42f;
-            const float rTop = 0.28f;
+            const float rBot = 0.50f;
+            const float rTop = 0.41f;
             const float yBot = -0.25f;
             const float yTop = 1.05f;
             Color32 barkDark = new Color32(108, 72, 46, 255);
@@ -2518,10 +2636,13 @@ namespace Stratocraft.WorldGen
                 }
 
                 Quaternion hRot = Quaternion.Euler(0f, hNode.YawDegrees, 0f);
+                float lod1DiamM = hNode.BaseDiameterM > 0.05f
+                    ? Mathf.Clamp(hNode.BaseDiameterM, TimberLogHarvestCatalog.GlobalMinTreeDiameterM, TimberLogHarvestCatalog.GlobalMaxTreeDiameterM)
+                    : 0.42f;
                 _distantTrunkBatch[_distantTrunkBatchCount++] = Matrix4x4.TRS(
                     new Vector3(hNode.WorldX, hNode.BaseWorldY, hNode.WorldZ),
                     hRot,
-                    new Vector3(1.0f, Mathf.Max(2.0f, hNode.TrunkHeight), 1.0f));
+                    new Vector3(lod1DiamM, Mathf.Max(2.0f, hNode.TrunkHeight), lod1DiamM));
                 if (_distantTrunkBatchCount == MaxInstancedBatchSize)
                 {
                     Graphics.RenderMeshInstanced(rpNoShadow, distantTrunkMesh, 0, _distantTrunkBatch, MaxInstancedBatchSize);
@@ -3178,6 +3299,8 @@ namespace Stratocraft.WorldGen
                 BiomeId = spec.BiomeId,
                 IsPine = spec.IsPine,
                 WoodMaterialId = spec.WoodMaterialId,
+                WoodSpecies = spec.WoodSpecies,
+                AgeTier = spec.AgeTier,
                 SpeciesKind = spec.SpeciesKind,
                 CanopyKind = canopyKind,
                 WorldX = spec.WorldX,
@@ -3185,6 +3308,9 @@ namespace Stratocraft.WorldGen
                 CrownWorldY = spec.CrownBaseY,
                 TrunkCollarWorldY = spec.CrownBaseY + 1.0f,
                 WorldZ = spec.WorldZ,
+                BaseDiameterM = spec.BaseDiameterM,
+                TopDiameterM = spec.TopDiameterM,
+                TrunkLengthM = spec.TrunkLengthM,
                 YawDegrees = yawDeg,
                 UniformScale = scale,
                 FirstBranchIndex = firstBranchIdx,
@@ -3411,6 +3537,8 @@ namespace Stratocraft.WorldGen
                 BiomeId = spec.BiomeId,
                 IsPine = spec.IsPine,
                 WoodMaterialId = spec.WoodMaterialId,
+                WoodSpecies = spec.WoodSpecies,
+                AgeTier = spec.AgeTier,
                 SpeciesKind = spec.SpeciesKind,
                 CanopyKind = canopyKind,
                 WorldX = spec.WorldX,
@@ -3418,6 +3546,9 @@ namespace Stratocraft.WorldGen
                 CrownWorldY = spec.CrownBaseY,
                 TrunkCollarWorldY = spec.CrownBaseY + 1.0f,
                 WorldZ = spec.WorldZ,
+                BaseDiameterM = spec.BaseDiameterM,
+                TopDiameterM = spec.TopDiameterM,
+                TrunkLengthM = spec.TrunkLengthM,
                 YawDegrees = yawDeg,
                 UniformScale = scale,
                 FirstBranchIndex = firstBranchIdx,
