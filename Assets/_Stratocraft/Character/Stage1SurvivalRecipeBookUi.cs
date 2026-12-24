@@ -31,6 +31,44 @@ namespace Stratocraft.Character
         public int CurrentSpreadIndex { get; private set; }
         public ModRegistry? ActiveModRegistry { get; set; }
 
+        /// <summary>
+        /// Faz U5 (DOK1 §6.1 / KN-17): Yalnizca [F4] Yaratici Modda Sekme 5 hizli test spawner'i acilir.
+        /// Survival modunda [B] kitabi sihirli tek-tik istasyon/ekipman uretmez; yalnizca fiziksel tezgah &amp; santiye rehberidir.
+        /// </summary>
+        public bool IsCreativeMode { get; set; }
+
+        public static bool AllowsTab5DirectMagicCraft(bool isCreativeMode) => isCreativeMode;
+
+        public static string ResolvePhysicalAssemblyStationGuideForItem(int canonicalItemKindId) => canonicalItemKindId switch
+        {
+            CanonicalInventoryItemIds.BrickHod or
+            CanonicalInventoryItemIds.StrawShippingCrate or
+            CanonicalInventoryItemIds.SiteTarpaulinShed or
+            CanonicalInventoryItemIds.WaterwheelAssembly or
+            CanonicalInventoryItemIds.TimberFormworkBoard or
+            CanonicalInventoryItemIds.WoodenFormworkMallet or
+            CanonicalInventoryItemIds.TimberWedgeShoringProp =>
+                "Marangozluk Montaj Tezgâhı (CarpentryAssemblyBench)",
+
+            CanonicalInventoryItemIds.IronScrewJackProp or
+            CanonicalInventoryItemIds.ContinuousPaddleMixer or
+            CanonicalInventoryItemIds.SiteBrazier or
+            CanonicalInventoryItemIds.HaulerCarryHook or
+            CanonicalInventoryItemIds.LogAndSteelCart or
+            CanonicalInventoryItemIds.IronTampingRod or
+            CanonicalInventoryItemIds.BlacksmithBoxSpannerAndDriftPin or
+            CanonicalInventoryItemIds.QuarryFeatherAndWedges =>
+                "Demirci & Kaynak Tezgâhı (BlacksmithWeldingBench)",
+
+            CanonicalInventoryItemIds.HandQuernStone or
+            CanonicalInventoryItemIds.ConcreteMixingTrough or
+            CanonicalInventoryItemIds.MortarSlakingTrough or
+            CanonicalInventoryItemIds.MechanicalAutoBellows =>
+                "Yerinde Şablon Montajı (On-Site Blueprint Assembly)",
+
+            _ => "Marangozluk / Demirci Tezgâhı veya Yerinde Fiziksel Şablon"
+        };
+
         public int GetRegisteredModRecipeCount()
         {
             return (ActiveModRegistry ?? ModRegistry.Shared).RecipeCount;
@@ -165,7 +203,7 @@ namespace Stratocraft.Character
             new("2: 🌿 İlkel & Şantiye"),
             new("3: 🚪 Kapı, Mobilya & Ocak"),
             new("4: 📖 Tarifler & Rehber"),
-            new("5: 📦 Palet & R1/R6")
+            new("5: 📋 Fiziksel Montaj & Palet")
         };
 
         private sealed class CachedEntryGuiContent
@@ -570,7 +608,7 @@ namespace Stratocraft.Character
                 0 => "📐 3B EV PLANI & MİMARİ ÇİZİM ([N])",
                 1 => "🌿 İLKEL BARINAK & ŞANTİYE LOJİSTİĞİ ([T])",
                 2 => "🚪 KAPI, MOBİLYA, BIÇKI & OCAKLAR",
-                4 => "📦 R1/R6 LOJİSTİK, İSTASYON & TORK ÜRETİMİ",
+                4 => "📋 FİZİKSEL MONTAJ REHBERİ, TEZGÂHLAR & PALETLER",
                 _ => _tabTitleContents![activeTab].text
             };
             string rightSubStr = HubTabIndex switch
@@ -578,7 +616,9 @@ namespace Stratocraft.Character
                 0 => "Çizim araçlarını, kat yüksekliğini ve ölçü kısayollarını buradan seçin.",
                 1 => "0 Metal başlangıç kulübesinden ağır kütük taşıma & temel şantiyesine.",
                 2 => "Üretilmiş kitlerle kapı/mobilya kurun, kömür & izabe ocaklarını mühürleyin.",
-                4 => "Palet kur ([P] ile taşı), R1/R6 ekipman (131..142) üret & tekne istasyonlarını kur.",
+                4 => IsCreativeMode
+                    ? "[F4] Yaratıcı Mod açık: Fiziksel rehber + Yaratıcı hızlı şantiye yerleştirme aktif."
+                    : "Sihirli üretim yok! Tüm ekipman & istasyonlar fiziksel tezgâhlarda veya yerinde şablonla kurulur.",
                 _ => _tabSubtitleContents![activeTab].text
             };
             GUI.Label(
@@ -1077,59 +1117,107 @@ namespace Stratocraft.Character
         {
             const float gap = 5f;
             ReadOnlySpan<ConcreteChemistryItemRecipe> recipes = PrimitiveSurvivalCraftingCatalog.RevisionLogisticsAndStationRecipes;
-            float itemH = 44f;
-            float contentH = recipes.Length * (itemH + gap) + 4f;
-            Rect viewRect = new Rect(0f, 0f, Mathf.Max(120f, leftBody.width - 18f), contentH);
 
-            _r1r6LeftScroll = GUI.BeginScrollView(leftBody, _r1r6LeftScroll, viewRect);
+            // Sol Sayfa: Sihirli tek-tik Survival uretimi KALDIRILDI (DOK1 §6.1 / KN-17).
+            // Tum ekipman ve istasyonlar icin Fiziksel Tezgah / Yerinde Sablon Rehberi; yalnizca [F4] Yaratici modda hizli test spawn butonu aciktir!
+            const float bannerH = 44f;
+            Rect guideBanner = new Rect(leftBody.x, leftBody.y, leftBody.width, bannerH);
+            DrawFramedRect(guideBanner, ColCardFill, ColBrassCornerShadow, 1.5f);
+            GUI.Label(
+                new Rect(guideBanner.x + 8f, guideBanner.y + 3f, guideBanner.width - 16f, 18f),
+                IsCreativeMode
+                    ? "★ [F4] YARATICI HIZLI TEST + FİZİKSEL MONTAJ REHBERİ"
+                    : "📋 FİZİKSEL MONTAJ & ŞANTİYE PLAN REHBERİ (SİHİRSİZ)",
+                _hubCardTitleStyle ?? _entryTitleStyle!);
+            GUI.Label(
+                new Rect(guideBanner.x + 8f, guideBanner.y + 21f, guideBanner.width - 16f, 20f),
+                IsCreativeMode
+                    ? "Yaratıcı modda test için tek-tık yerleştirme açık; Survival'da tümü fiziksel tezgâhta kurulur."
+                    : "Ahşap: CarpentryAssemblyBench | Metal: BlacksmithWeldingBench | Büyük İstasyon: Yerinde Şablon!",
+                _hubCardSubStyle ?? _guideBodyStyle!);
+
+            Rect listViewport = new Rect(leftBody.x, leftBody.y + bannerH + gap, leftBody.width, Mathf.Max(80f, leftBody.height - bannerH - gap));
+            float itemH = 48f;
+            float contentH = recipes.Length * (itemH + gap) + 4f;
+            Rect viewRect = new Rect(0f, 0f, Mathf.Max(120f, listViewport.width - 18f), contentH);
+
+            _r1r6LeftScroll = GUI.BeginScrollView(listViewport, _r1r6LeftScroll, viewRect);
             for (int i = 0; i < recipes.Length; i++)
             {
                 ref readonly ConcreteChemistryItemRecipe rec = ref recipes[i];
                 Rect r = new Rect(0f, i * (itemH + gap), viewRect.width, itemH);
-                string cost = FormatRecipeShortCost(in rec);
-                if (DrawHubCardButton(r, rec.DisplayName, cost, "Üret", null, out _))
+                string stationGuide = ResolvePhysicalAssemblyStationGuideForItem(rec.OutputCanonicalItemId);
+                string cost = $"{stationGuide}  |  Gereken: {FormatRecipeShortCost(in rec)}";
+
+                if (IsCreativeMode)
                 {
-                    OnCraftRevisionItemAction?.Invoke(rec.OutputCanonicalItemId);
+                    if (DrawHubCardButton(r, rec.DisplayName, cost, "[F4] Test Ver", null, out _))
+                    {
+                        OnCraftRevisionItemAction?.Invoke(rec.OutputCanonicalItemId);
+                    }
+                }
+                else
+                {
+                    DrawFramedRect(r, ColCardFill, ColCardBorder, 1.2f);
+                    GUI.Label(new Rect(r.x + 8f, r.y + 3f, r.width - 16f, 18f), rec.DisplayName, _hubCardTitleStyle ?? _entryTitleStyle!);
+                    GUI.Label(new Rect(r.x + 8f, r.y + 21f, r.width - 16f, 24f), cost, _hubCardSubStyle ?? _guideBodyStyle!);
                 }
             }
             GUI.EndScrollView();
 
-            float rH = Mathf.Floor((rightBody.height - gap * 8f) / 9f);
-            void PalletBtn(int slot, SiteMaterialPileKind pileKind, string title, string desc)
+            // Sag Sayfa: 3 Fiziksel Montaj Yolu + Tugla/Kiremit Zinciri + Palet & Kizak Kurallari (+ [F4] Creative hizli yerlestirme)
+            float rH = Mathf.Floor((rightBody.height - gap * 7f) / 8f);
+            void DrawGuideCard(int slot, string title, string desc, Action? creativeQuickAction = null, string? creativeBtnLbl = null)
             {
                 Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
-                if (DrawHubCardButton(r, title, desc, "Palet Kur", null, out _))
+                if (IsCreativeMode && creativeQuickAction != null && !string.IsNullOrEmpty(creativeBtnLbl))
                 {
-                    OnPlaceSitePalletAction?.Invoke(pileKind);
-                    Close(restoreCursorLock: true);
+                    if (DrawHubCardButton(r, title, desc, creativeBtnLbl, null, out _))
+                    {
+                        creativeQuickAction();
+                        Close(restoreCursorLock: true);
+                    }
+                }
+                else
+                {
+                    DrawFramedRect(r, ColCardFill, ColCardBorder, 1.4f);
+                    GUI.Label(new Rect(r.x + 8f, r.y + 3f, r.width - 16f, 18f), title, _hubCardTitleStyle ?? _entryTitleStyle!);
+                    GUI.Label(new Rect(r.x + 8f, r.y + 21f, r.width - 16f, Mathf.Max(14f, r.height - 23f)), desc, _hubCardSubStyle ?? _guideBodyStyle!);
                 }
             }
 
-            PalletBtn(0, SiteMaterialPileKind.StoneBrickPallet, "🧱 Tuğla / Taş Paleti (64 kapasite)", "Survival: 2× Kalas (veya 4× Dal + 2× Lif) | [P] Taşı/Bırak");
-            PalletBtn(1, SiteMaterialPileKind.LogStack, "🪵 Kütük İstifi (16 kapasite)", "Survival: 2× Kalas (veya 4× Dal + 2× Lif) | [P] Taşı/Bırak");
-            PalletBtn(2, SiteMaterialPileKind.TimberStack, "📏 Kereste / Kalas İstifi (48 kapasite)", "Survival: 2× Kalas (veya 4× Dal + 2× Lif) | [P] Taşı/Bırak");
-            PalletBtn(3, SiteMaterialPileKind.SteelAndRebarRack, "🔩 Çelik & Donatı Rafı (24 kapasite)", "Survival: 2× Kalas (veya 4× Dal + 2× Lif) | [P] Taşı/Bırak");
-            PalletBtn(4, SiteMaterialPileKind.CementAndLimeStack, "🛍️ Çimento & Kireç İstifi (32 kapasite)", "Survival: 2× Kalas (veya 4× Dal + 2× Lif) | [P] Taşı/Bırak");
-
-            void StationBtn(int slot, ArchitecturalStationType stType, string title, string desc)
-            {
-                Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
-                if (DrawHubCardButton(r, title, desc, "İstasyon Kur", null, out _))
-                {
-                    OnBuildArchitecturalStationAction?.Invoke(stType);
-                    Close(restoreCursorLock: true);
-                }
-            }
-
-            StationBtn(5, ArchitecturalStationType.HandQuernStone, "⚙️ El Değirmeni (HandQuernStone)", "Çimento/Puzolan/Çakıl öğütme | [Shift+E] Profil | [E] Öğüt");
-            StationBtn(6, ArchitecturalStationType.MortarSlakingTrough, "🥣 Kireç Söndürme & Harç Teknesi", "Sönmüş kireç, Kireç harcı & Kerpiç | [Shift+E]/[E]");
-            StationBtn(7, ArchitecturalStationType.ConcreteMixingTrough, "🏗️ Beton Karıştırma Teknesi (4 Karışım)", "C25, Grobeton, Roma Puzolan & C40 | [Shift+E]/[E]");
-
-            Rect infoRect = new Rect(rightBody.x, rightBody.y + 8f * (rH + gap), rightBody.width, rH);
-            DrawFramedRect(infoRect, ColCardFill, ColCardBorder, 1.5f);
-            GUI.Label(new Rect(infoRect.x + 8f, infoRect.y + 4f, infoRect.width - 16f, 18f), "🚚 PALET TAŞIMA & SITE-LINK İPUCU", _entryTitleStyle!);
-            GUI.Label(new Rect(infoRect.x + 8f, infoRect.y + 21f, infoRect.width - 16f, Mathf.Max(14f, infoRect.height - 23f)),
-                "Bir paletin yanında [P] tuşuna basıp al, yeni konuma gidip tekrar [P] ile bırak! Yaratıcı modda tümü ücretsizdir.", _guideBodyStyle!);
+            DrawGuideCard(0,
+                "🪚 1. Marangozluk Montaj Tezgâhı (CarpentryAssemblyBench)",
+                "2.2×1.1m (+3.2m kızak) | Boş Palet, BrickMold1/4, CurvedTileMold, BrickDryingRack, BrickHod, PalletSled & Bileşik Kapı!");
+            DrawGuideCard(1,
+                "🔥 2. Demirci & Kaynak Tezgâhı (BlacksmithWeldingBench)",
+                ">900°C kızgın demir/çelik | IronHingeHardware, Donatı, H-Kiriş, SiteBrazier, IronScrewJackProp & HaulerCarryHook!");
+            DrawGuideCard(2,
+                "📐 3. Yerinde Şablon Montajı (On-Site Blueprint Assembly)",
+                "Büyük şantiye istasyonları: MasonryKiln, ClampKiln (16..64 kuru tuğla), Harç/Beton Teknesi, HandQuernStone & Su Çarkı!");
+            DrawGuideCard(3,
+                "🧱 Tuğla & Kiremit Zinciri (Kalıp -> Kurutma -> Fırın)",
+                "1) Kil Yoğur -> 2) Kalıbı Kumla+Bas+Sıyır+Çıkar (kalıp fırına girmez!) -> 3) Kurutma Rafı (%22->%5) -> 4) Clamp/MasonryKiln 950°C!");
+            DrawGuideCard(4,
+                "📦 Palet Lojistiği: [E] Dizme & Boş Palet (18 kg)",
+                "Kucaktan/BrickHod'dan [E] ile 64'lük çapraz istife diz | 0/64 boşalınca malzeme sıfırlanır | [F4] Shift+E tam 64/64!",
+                () => OnPlaceSitePalletAction?.Invoke(SiteMaterialPileKind.StoneBrickPallet),
+                "[F4] Tuğla Palet");
+            DrawGuideCard(5,
+                "🛷 Dolu Palet (223 kg) Taşıma: [P] Işınlama YOK!",
+                "Survival'da dolu palet elle taşınamaz! El Arabası, BrickHod, Palet Kızağı (PalletSled) veya Makaralı Vinç (GinPoleHoist) kullan!",
+                () => OnPlaceSitePalletAction?.Invoke(SiteMaterialPileKind.TimberStack),
+                "[F4] Kereste İstif");
+            DrawGuideCard(6,
+                "🥣 İstasyonlar: El Değirmeni, Harç & Beton Teknesi",
+                "Kireç Söndürme (CaO+Su), 4 Beton Karışımı (Pot-Life) & Potaslı Cam (Odun Külü -> Potas -> 1250°C -> Yavaş Tavlama)!",
+                () => OnBuildArchitecturalStationAction?.Invoke(ArchitecturalStationType.ConcreteMixingTrough),
+                "[F4] Beton Tekne");
+            DrawGuideCard(7,
+                "✋ Merkezi İki-El Kilidi & [G] Acil Bırakma (0.1s)",
+                "Tuğla/Taş/Kiremit/Kalas/Dolu Kova cebe girmez! Eldeyken [G] 0.1s'de sıfır kayıpla yere bırakır (BrickHod 1 eli merdiven için serbest bırakır)!",
+                () => OnBuildArchitecturalStationAction?.Invoke(ArchitecturalStationType.MortarSlakingTrough),
+                "[F4] Harç Tekne");
         }
 
         private static string FormatRecipeShortCost(in ConcreteChemistryItemRecipe rec)

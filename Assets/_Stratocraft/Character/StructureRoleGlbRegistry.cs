@@ -117,7 +117,24 @@ namespace Stratocraft.Character
         MechanicalAutoBellows = 86,        // MechanicalAutoBellows.glb
 
         // Siege_And_Vehicles (87) — Assets/Art/Generated/Siege_And_Vehicles/
-        LogAndSteelCart = 87               // LogAndSteelCart.glb
+        LogAndSteelCart = 87,              // LogAndSteelCart.glb
+
+        // --- Faz U7: 11 Gercekci Malzeme, Kalip, Kurutma, Fiziksel Montaj Tezgahi, Mentese & Kizak .glb Varliklari (88..98) ---
+        // Items (88..90, 94..97) — Assets/Art/Generated/Items/
+        BrickMold1 = 88,                   // BrickMold1.glb
+        BrickMold4 = 89,                   // BrickMold4.glb
+        CurvedTileMold = 90,               // CurvedTileMold.glb
+        // Workshops_29Devices (91..93) — Assets/Art/Generated/Workshops_29Devices/
+        BrickDryingRack = 91,              // BrickDryingRack.glb
+        CarpentryAssemblyBench = 92,       // CarpentryAssemblyBench.glb
+        BlacksmithWeldingBench = 93,       // BlacksmithWeldingBench.glb
+        // Items (94..97) — Assets/Art/Generated/Items/
+        ToolBroadaxe = 94,                 // ToolBroadaxe.glb
+        ToolFroeWedge = 95,                // ToolFroeWedge.glb
+        IronHingeHardware = 96,            // IronHingeHardware.glb
+        LeatherStrapHinge = 97,            // LeatherStrapHinge.glb
+        // Siege_And_Vehicles (98) — Assets/Art/Generated/Siege_And_Vehicles/
+        PalletSled = 98                    // PalletSled.glb
     }
 
     /// <summary>
@@ -198,7 +215,9 @@ namespace Stratocraft.Character
         public const int BaseModularGlbAssetCount = 65;
         public const int ConstructionRevisionGlbAssetCount = 23;
         public const int ConstructionRevisionFirstAssetIndex = BaseModularGlbAssetCount;
-        public const int TotalGlbAssetCount = BaseModularGlbAssetCount + ConstructionRevisionGlbAssetCount;
+        public const int RealismCraftU7GlbAssetCount = 11;
+        public const int RealismCraftU7FirstAssetIndex = BaseModularGlbAssetCount + ConstructionRevisionGlbAssetCount;
+        public const int TotalGlbAssetCount = BaseModularGlbAssetCount + ConstructionRevisionGlbAssetCount + RealismCraftU7GlbAssetCount;
         public const int TotalStructuralRoleCount = 64;
         public const int TotalArchitecturalSchoolCount = 11;
         public const string ModularGlbDirectoryRelative = "Assets/Art/Generated/Structures_Modular";
@@ -212,6 +231,9 @@ namespace Stratocraft.Character
 
         public static ReadOnlySpan<StructureGlbAssetMetadata> ConstructionRevisionAssetsSpan
             => Assets.AsSpan(ConstructionRevisionFirstAssetIndex, ConstructionRevisionGlbAssetCount);
+
+        public static ReadOnlySpan<StructureGlbAssetMetadata> RealismCraftU7AssetsSpan
+            => Assets.AsSpan(RealismCraftU7FirstAssetIndex, RealismCraftU7GlbAssetCount);
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int ClampAssetIndex(int glbAssetIndex)
@@ -298,7 +320,7 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// Kayitli tum 88 .glb varligi icinde (0..87) varlik kimligi veya dosya adiyla sifir tahsisli arama yapar.
+        /// Kayitli tum 99 .glb varligi icinde (0..98) varlik kimligi veya dosya adiyla sifir tahsisli arama yapar.
         /// </summary>
         public static bool TryGetGlbAssetIdByName(string? assetIdOrFileName, out StructureGlbAssetId glbAssetId)
         {
@@ -309,6 +331,79 @@ namespace Stratocraft.Character
             }
 
             glbAssetId = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Faz U7 kapsamindaki 11 yeni UV-free COLOR_0 .glb varligindan birini (BrickMold1..PalletSled)
+        /// sifir tahsisle (0 B GC) goreli Unity varlik yoluna ("Assets/Art/Generated/...") cozer.
+        /// </summary>
+        public static bool TryGetRealismCraftU7GlbPath(string? assetId, out string relativeAssetPath)
+        {
+            if (TryGetRealismCraftU7AssetId(assetId, out StructureGlbAssetId glbAssetId))
+            {
+                relativeAssetPath = Assets[(int)glbAssetId].RelativeAssetPath;
+                return true;
+            }
+
+            relativeAssetPath = string.Empty;
+            return false;
+        }
+
+        /// <summary>
+        /// Faz U7 kapsamindaki 11 yeni .glb varligindan birinin <see cref="StructureGlbAssetId"/> kimligini
+        /// sifir tahsisle (0 B GC) cozer.
+        /// </summary>
+        public static bool TryGetRealismCraftU7AssetId(string? assetId, out StructureGlbAssetId glbAssetId)
+        {
+            if (TryMatchAssetStemOrFileName(
+                    assetId,
+                    RealismCraftU7FirstAssetIndex,
+                    TotalGlbAssetCount,
+                    out int matchedIndex))
+            {
+                glbAssetId = Assets[matchedIndex].AssetId;
+                return true;
+            }
+
+            glbAssetId = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Faz U7 kapsamindaki 11 yeni .glb varligindan birinin tam metaverisini sifir tahsisle doner.
+        /// </summary>
+        public static bool TryGetRealismCraftU7Metadata(string? assetId, out StructureGlbAssetMetadata metadata)
+        {
+            if (TryMatchAssetStemOrFileName(
+                    assetId,
+                    RealismCraftU7FirstAssetIndex,
+                    TotalGlbAssetCount,
+                    out int matchedIndex))
+            {
+                metadata = Assets[matchedIndex];
+                return true;
+            }
+
+            metadata = default;
+            return false;
+        }
+
+        /// <summary>
+        /// Faz U7 varlik kimligi (orn. "BrickDryingRack", "CarpentryAssemblyBench", "PalletSled") icin disk yolunu goreli yolla cozer.
+        /// </summary>
+        public static bool TryResolveRealismCraftU7GlbDiskPath(
+            string? assetId,
+            out string diskPath,
+            string? unityDataPath = null)
+        {
+            if (TryGetRealismCraftU7AssetId(assetId, out StructureGlbAssetId glbAssetId))
+            {
+                diskPath = ResolveGlbDiskPath((int)glbAssetId, unityDataPath);
+                return true;
+            }
+
+            diskPath = string.Empty;
             return false;
         }
 
@@ -1389,6 +1484,73 @@ namespace Stratocraft.Character
                 StructuralElementRole.ModularScaffolding, ArchitecturalSchool.ReinforcedConcreteAndSteel, MaterialIdCatalog.Ironwood,
                 subDir: "Siege_And_Vehicles", usesMaterialIdColor0: true);
 
+            // 88..98: Faz U7 11 Yeni Gercekci Malzeme, Kalip, Kurutma, Fiziksel Montaj Tezgahi, Mentese & Kizak (UV-free COLOR_0 LUT, +0.0 MB VRAM)
+            Reg(StructureGlbAssetId.BrickMold1, "BrickMold1.glb",
+                new SysVec3(-0.20f, 0.00f, -0.08f), new SysVec3(0.20f, 0.085f, 0.08f),
+                StructureGlbAssetId.SiteMaterialPile,
+                StructuralElementRole.EnglishBondBrickWall, ArchitecturalSchool.BrickMasonry, MaterialIdCatalog.OakWood,
+                subDir: "Items", usesMaterialIdColor0: true);
+
+            Reg(StructureGlbAssetId.BrickMold4, "BrickMold4.glb",
+                new SysVec3(-0.35f, 0.00f, -0.15f), new SysVec3(0.35f, 0.09f, 0.15f),
+                StructureGlbAssetId.BrickMold1,
+                StructuralElementRole.EnglishBondBrickWall, ArchitecturalSchool.BrickMasonry, MaterialIdCatalog.OakWood,
+                subDir: "Items", usesMaterialIdColor0: true);
+
+            Reg(StructureGlbAssetId.CurvedTileMold, "CurvedTileMold.glb",
+                new SysVec3(-0.19f, 0.00f, -0.24f), new SysVec3(0.19f, 0.18f, 0.24f),
+                StructureGlbAssetId.BrickMold1,
+                StructuralElementRole.RoofCoveringCourse, ArchitecturalSchool.BrickMasonry, MaterialIdCatalog.OakWood,
+                subDir: "Items", usesMaterialIdColor0: true);
+
+            Reg(StructureGlbAssetId.BrickDryingRack, "BrickDryingRack.glb",
+                new SysVec3(-1.10f, 0.00f, -0.575f), new SysVec3(1.10f, 2.15f, 0.575f),
+                StructureGlbAssetId.SiteTarpaulinShed,
+                StructuralElementRole.TemporaryCenteringScaffold, ArchitecturalSchool.BrickMasonry, MaterialIdCatalog.OakWood,
+                subDir: "Workshops_29Devices", usesMaterialIdColor0: true);
+
+            Reg(StructureGlbAssetId.CarpentryAssemblyBench, "CarpentryAssemblyBench.glb",
+                new SysVec3(-1.10f, 0.00f, -0.55f), new SysVec3(1.10f, 0.96f, 0.55f),
+                StructureGlbAssetId.StationSawhorseKilnBundle,
+                StructuralElementRole.StonePlinthFoundation, ArchitecturalSchool.TimberFrame, MaterialIdCatalog.OakWood,
+                subDir: "Workshops_29Devices", usesMaterialIdColor0: true);
+
+            Reg(StructureGlbAssetId.BlacksmithWeldingBench, "BlacksmithWeldingBench.glb",
+                new SysVec3(-0.95f, 0.00f, -0.525f), new SysVec3(0.95f, 0.98f, 0.525f),
+                StructureGlbAssetId.StationTroughChiselSteel,
+                StructuralElementRole.StonePlinthFoundation, ArchitecturalSchool.ReinforcedConcreteAndSteel, MaterialIdCatalog.IronTieBeamBlock,
+                subDir: "Workshops_29Devices", usesMaterialIdColor0: true);
+
+            Reg(StructureGlbAssetId.ToolBroadaxe, "ToolBroadaxe.glb",
+                new SysVec3(-0.17f, 0.00f, -0.07f), new SysVec3(0.17f, 0.78f, 0.07f),
+                StructureGlbAssetId.WoodenFormworkMallet,
+                StructuralElementRole.TimberPost, ArchitecturalSchool.TimberFrame, MaterialIdCatalog.Steel,
+                subDir: "Items", usesMaterialIdColor0: true);
+
+            Reg(StructureGlbAssetId.ToolFroeWedge, "ToolFroeWedge.glb",
+                new SysVec3(-0.21f, 0.00f, -0.07f), new SysVec3(0.21f, 0.48f, 0.07f),
+                StructureGlbAssetId.QuarryFeatherAndWedges,
+                StructuralElementRole.TimberPost, ArchitecturalSchool.TimberFrame, MaterialIdCatalog.Steel,
+                subDir: "Items", usesMaterialIdColor0: true);
+
+            Reg(StructureGlbAssetId.IronHingeHardware, "IronHingeHardware.glb",
+                new SysVec3(-0.26f, 0.00f, -0.045f), new SysVec3(0.26f, 0.16f, 0.045f),
+                StructureGlbAssetId.HingedDoorLeaf,
+                StructuralElementRole.DoorFrameOpening, ArchitecturalSchool.ReinforcedConcreteAndSteel, MaterialIdCatalog.IronTieBeamBlock,
+                subDir: "Items", usesMaterialIdColor0: true);
+
+            Reg(StructureGlbAssetId.LeatherStrapHinge, "LeatherStrapHinge.glb",
+                new SysVec3(-0.19f, 0.00f, -0.04f), new SysVec3(0.19f, 0.15f, 0.04f),
+                StructureGlbAssetId.HingedDoorLeaf,
+                StructuralElementRole.DoorFrameOpening, ArchitecturalSchool.TimberFrame, MaterialIdCatalog.LeatherPadding,
+                subDir: "Items", usesMaterialIdColor0: true);
+
+            Reg(StructureGlbAssetId.PalletSled, "PalletSled.glb",
+                new SysVec3(-0.68f, 0.00f, -0.975f), new SysVec3(0.68f, 0.38f, 0.975f),
+                StructureGlbAssetId.LogAndSteelCart,
+                StructuralElementRole.ModularScaffolding, ArchitecturalSchool.TimberFrame, MaterialIdCatalog.OakWood,
+                subDir: "Siege_And_Vehicles", usesMaterialIdColor0: true);
+
             return t;
         }
 
@@ -1445,12 +1607,21 @@ namespace Stratocraft.Character
             => LoadGlbMeshCached((int)assetId);
 
         /// <summary>
-        /// Faz R6 varlik kimligi (orn. "SiteBrazier", "SiteTarpaulinShed", "LogAndSteelCart") ile
+        /// Faz R6 veya Faz U7 varlik kimligi (orn. "SiteBrazier", "BrickDryingRack", "PalletSled") ile
         /// tek seferlik onbellekli Mesh yukler; kararli durumda 0 B/kare GC ile doner.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static Mesh? LoadConstructionRevisionGlbMeshCached(string? assetId)
             => TryGetConstructionRevisionAssetId(assetId, out StructureGlbAssetId glbAssetId)
+                ? LoadGlbMeshCached((int)glbAssetId)
+                : null;
+
+        /// <summary>
+        /// Faz U7 varlik kimligi (BrickMold1..PalletSled) ile tek seferlik onbellekli COLOR_0 Mesh yukler.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Mesh? LoadRealismCraftU7GlbMeshCached(string? assetId)
+            => TryGetRealismCraftU7AssetId(assetId, out StructureGlbAssetId glbAssetId)
                 ? LoadGlbMeshCached((int)glbAssetId)
                 : null;
 
