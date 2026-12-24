@@ -6,6 +6,7 @@ using System.Numerics;
 using NUnit.Framework;
 using Stratocraft.Character;
 using Stratocraft.Core.Constants;
+using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.Diagnostics;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
@@ -166,10 +167,16 @@ namespace Stratocraft.StandaloneCoreTests
             {
                 for (int z = -120; z <= 120; z += 12)
                 {
-                    TreeTrunkProfile p = TimberLogHarvestCatalog.ResolveTreeTrunkProfile(x, z, biomeId: 0, worldSeed: 1453u);
-                    if (p.TrunkLengthM < 4.0f) shortCount++;
-                    else if (p.TrunkLengthM < 6.8f) mediumCount++;
-                    else if (p.TrunkLengthM < 10.2f) tallCount++;
+                    int biome = (((x / 12) + (z / 12)) & 1) == 0 ? 0 : 3; // Iliman orman (0) + dere/bataklik Sogut (3)
+                    TreeTrunkProfile p = TimberLogHarvestCatalog.ResolveTreeTrunkProfile(x, z, biomeId: biome, worldSeed: 1453u);
+                    Assert.That(p.TrunkLengthM, Is.InRange(TimberLogHarvestCatalog.GlobalMinTreeLengthM, TimberLogHarvestCatalog.GlobalMaxTreeLengthM),
+                        "Faz U1 kanonik agac boyu [4.0..22.0 m] zarfinda olmali.");
+                    Assert.That(p.BaseDiameterM, Is.InRange(TimberLogHarvestCatalog.GlobalMinTreeDiameterM, TimberLogHarvestCatalog.GlobalMaxTreeDiameterM),
+                        "Faz U1 kanonik agac govde capi [0.12..0.85 m] zarfinda olmali.");
+
+                    if (p.TrunkLengthM < 7.5f) shortCount++;
+                    else if (p.TrunkLengthM < 10.5f) mediumCount++;
+                    else if (p.TrunkLengthM < 13.5f) tallCount++;
                     else giantCount++;
 
                     if (p.CanShoulderCarry) shoulderCarryCount++;
@@ -177,11 +184,11 @@ namespace Stratocraft.StandaloneCoreTests
                 }
             }
 
-            Assert.That(shortCount, Is.GreaterThan(10), "Kisa (2.5-3.8m) agaclar olmali.");
-            Assert.That(mediumCount, Is.GreaterThan(15), "Orta (4.2-6.5m) agaclar olmali.");
-            Assert.That(tallCount, Is.GreaterThan(15), "Buyuk (7.0-9.8m) agaclar olmali.");
-            Assert.That(giantCount, Is.GreaterThan(10), "3 katli eve yetecek kadim dev (10.5-14.0m+) agaclar olmali.");
-            Assert.That(shoulderCarryCount, Is.GreaterThan(0), "Omuzlanabilir kucuk kutukler olmali.");
+            Assert.That(shortCount, Is.GreaterThan(10), "Fidan/genc kisa (4.0-7.5m) agaclar olmali.");
+            Assert.That(mediumCount, Is.GreaterThan(15), "Orta (7.5-10.5m) agaclar olmali.");
+            Assert.That(tallCount, Is.GreaterThan(15), "Buyuk (10.5-13.5m) agaclar olmali.");
+            Assert.That(giantCount, Is.GreaterThan(10), "3 katli eve yetecek kadim dev (13.5-22.0m) agaclar olmali.");
+            Assert.That(shoulderCarryCount, Is.GreaterThan(0), "Omuzlanabilir kucuk/hafif kutukler olmali.");
             Assert.That(logArchRequiredCount, Is.GreaterThan(0), "Log Arch / El Arabasi gerektiren uzun/agir kutukler olmali.");
         }
 
@@ -774,6 +781,156 @@ namespace Stratocraft.StandaloneCoreTests
             bool bound = LogArchCartPhysics.TryBindFullLog(ref cart, in heavyOak, 0.14f, 1, out string msg);
             Assert.That(bound, Is.True, $"14m kalin mese kutugu arabadan geri alinirken reddedilmemeli: {msg}");
             Assert.That(cart.HasBoundLog, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void U7_SaveLoadV5_RoundTripsSpeciesDimensionsBenchDoorsAndCarry_AndReadsLegacyV4()
+        {
+            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(5));
+            Assert.That(Stage1RigidTimberBridge.LegacyV4BinaryFormatVersion, Is.EqualTo(4));
+
+            // 1) Yarim montaj tezgahi hazirla
+            var bench = new CompositeAssemblyBench(benchId: 77, AssemblyBenchKind.CarpentryAssemblyBench, hasExtensionRail: true);
+            bench.TryAddPart(AssemblyPartSlot.CreateWoodBoard(
+                TimberWoodSpecies.Walnut,
+                MaterialIdCatalog.WalnutWood,
+                AssemblyStructuralRole.VerticalLeafPlank,
+                new Vector3(0.15f, 1.0f, 0f),
+                new Vector3(0.20f, 2.0f, 0.04f),
+                requiredFasteners: 2));
+            bench.TryCommitNextFastenerAtomic(0, playerNetId: 3, AssemblyFastenerKind.WroughtIronNail, out _);
+            byte[] benchBlob = new byte[bench.GetRequiredSerializationBytes()];
+            bench.WriteBinaryState(benchBlob);
+
+            // 2) Bilesik kapi kaydi
+            var door = new CompositeDoorRecord
+            {
+                DoorId = 501,
+                AssemblyRefId = 77001,
+                PartCount = 5,
+                MassKg = 48.5f,
+                ComOffsetM = new Vector3(0.52f, 1.05f, 0f),
+                InertiaY = 18.4f,
+                CurrentAngleRad = -0.78f,
+                AngularVelRadSec = 0.12f,
+                MinAngleRad = -1.92f,
+                MaxAngleRad = 1.92f,
+                HingeKind = HingeKind.IronHinge,
+                HingeCount = 2,
+                SupportPieceIdx = 0,
+                SupportMaxTorqueNm = 2400f,
+                IsBolted = false,
+                HasZBrace = false,
+                SagAngleRad = 0.025f,
+                HingeOriginWorld = new Vector3(10f, 50f, 12f),
+                HingeBaseRotation = Quaternion.Identity,
+                LeafBoundsMinLocalM = new Vector3(0f, 0f, -0.04f),
+                LeafBoundsMaxLocalM = new Vector3(1.10f, 2.10f, 0.04f)
+            };
+
+            // 3) Oyuncu aktif fiziksel tasima durumu
+            var carry = default(PhysicalCarryState);
+            bool picked = carry.TryPickupRoundLog((byte)TimberWoodSpecies.Birch, diameterM: 0.22f, lengthM: 2.20f, massKg: 58.0f, moisture01: 0.40f, emitLog: false);
+            Assert.That(picked, Is.True);
+
+            var pieceRec = new BridgePieceBinaryRecord
+            {
+                Piece = RigidStructurePiece.Create(
+                    pieceId: 1001,
+                    kind: RigidTimberPieceKind.Log,
+                    species: TimberWoodSpecies.Cedar,
+                    lengthM: 3.4f,
+                    diameterM: 0.62f,
+                    position: new Vector3(4f, 52f, 6f),
+                    rotation: Quaternion.Identity,
+                    initialState: RigidTimberState.StaticAnchored),
+                MaterialId = MaterialIdCatalog.CedarWood,
+                PlankStripCount = 1,
+                WoodSpeciesId = (byte)TimberWoodSpecies.Cedar,
+                RealWidthM = 0.62f,
+                RealThicknessM = 0.62f,
+                Moisture01 = 0.18f,
+                Decay01 = 0.07f,
+                SawCutProgress01 = 0.45f
+            };
+
+            var snapV5 = new BridgeBinarySaveSnapshot
+            {
+                FormatVersion = Stage1RigidTimberBridge.BinaryFormatVersion,
+                NextPieceId = 1002,
+                NextBondId = 5,
+                NextIslandId = 2,
+                Pieces = new[] { pieceRec },
+                Bonds = Array.Empty<CornerBond4Interface>(),
+                RevisionV4 = RevisionV4SavePayload.CreateDefault(),
+                RevisionV5 = new RevisionV5SavePayload
+                {
+                    AssemblyBenches = new[]
+                    {
+                        new RevisionV5BenchSnapshot
+                        {
+                            FixtureId = 77,
+                            Position = new Vector3(2f, 50f, 3f),
+                            YawDeg = 90f,
+                            BenchBinaryState = benchBlob
+                        }
+                    },
+                    CompositeDoors = new[] { door },
+                    HasPlayerCarryState = true,
+                    PlayerCarryState = carry
+                }
+            };
+
+            using var msV5 = new MemoryStream();
+            using (var bw = new BinaryWriter(msV5, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                Stage1RigidTimberBridge.WriteBinarySnapshot(bw, in snapV5, Stage1RigidTimberBridge.BinaryFormatVersion);
+            }
+            msV5.Position = 0;
+            using (var br = new BinaryReader(msV5, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                bool ok = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot loaded, out BinarySaveReadStatus status);
+                Assert.That(ok, Is.True, $"v5 okuma basarili olmali: {status}");
+                Assert.That(loaded.FormatVersion, Is.EqualTo(5));
+                Assert.That(loaded.Pieces, Has.Length.EqualTo(1));
+                Assert.That(loaded.Pieces![0].WoodSpeciesId, Is.EqualTo((byte)TimberWoodSpecies.Cedar));
+                Assert.That(loaded.Pieces[0].Piece.DiameterM, Is.EqualTo(0.62f).Within(1e-4f));
+                Assert.That(loaded.Pieces[0].Moisture01, Is.EqualTo(0.18f).Within(1e-4f));
+                Assert.That(loaded.Pieces[0].Decay01, Is.EqualTo(0.07f).Within(1e-4f));
+                Assert.That(loaded.Pieces[0].SawCutProgress01, Is.EqualTo(0.45f).Within(1e-4f));
+
+                Assert.That(loaded.RevisionV5.AssemblyBenches, Has.Length.EqualTo(1));
+                var restoredBench = new CompositeAssemblyBench(0, AssemblyBenchKind.CarpentryAssemblyBench);
+                Assert.That(restoredBench.TryReadBinaryState(loaded.RevisionV5.AssemblyBenches![0].BenchBinaryState!), Is.True);
+                Assert.That(restoredBench.HasExtensionRail, Is.True);
+                Assert.That(restoredBench.OccupiedPartCount, Is.EqualTo(1));
+                Assert.That(restoredBench.GetSlotRef(0).CompletedFasteners, Is.EqualTo(1));
+
+                Assert.That(loaded.RevisionV5.CompositeDoors, Has.Length.EqualTo(1));
+                Assert.That(loaded.RevisionV5.CompositeDoors![0].DoorId, Is.EqualTo(501u));
+                Assert.That(loaded.RevisionV5.CompositeDoors[0].CurrentAngleRad, Is.EqualTo(-0.78f).Within(1e-4f));
+                Assert.That(loaded.RevisionV5.CompositeDoors[0].SagAngleRad, Is.EqualTo(0.025f).Within(1e-4f));
+
+                Assert.That(loaded.RevisionV5.HasPlayerCarryState, Is.True);
+                Assert.That(loaded.RevisionV5.PlayerCarryState.Kind, Is.EqualTo(CarryKind.RoundLog));
+                Assert.That(loaded.RevisionV5.PlayerCarryState.TotalMassKg, Is.EqualTo(58.0f).Within(0.05f));
+            }
+
+            // 4) Legacy v4 stream geriye uyumluluk kontrolu
+            using var msV4 = new MemoryStream();
+            using (var bw = new BinaryWriter(msV4, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                Stage1RigidTimberBridge.WriteBinarySnapshot(bw, in snapV5, Stage1RigidTimberBridge.LegacyV4BinaryFormatVersion);
+            }
+            msV4.Position = 0;
+            using (var br = new BinaryReader(msV4, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                bool okV4 = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot loadedV4, out BinarySaveReadStatus statusV4);
+                Assert.That(okV4, Is.True, $"Legacy v4 kayit v5 okuyucuda sorunsuz acilmali: {statusV4}");
+                Assert.That(loadedV4.FormatVersion, Is.EqualTo(4));
+                Assert.That(loadedV4.Pieces, Has.Length.EqualTo(1));
+                Assert.That(loadedV4.Pieces![0].Piece.Species, Is.EqualTo(TimberWoodSpecies.Cedar));
+            }
         }
     }
 }

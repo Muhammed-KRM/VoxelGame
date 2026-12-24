@@ -1808,8 +1808,8 @@ namespace Stratocraft.Character
             if (holsterCtrl.IsCarryingRoundLog)
             {
                 sourceKind = 2;
-                lengthM = Mathf.Clamp(holsterCtrl.ShoulderLogExactLengthM, 1.0f, 5.0f);
-                diamM = Mathf.Clamp(holsterCtrl.ShoulderLogDiameterM, 0.36f, 0.56f);
+                lengthM = Mathf.Clamp(holsterCtrl.ShoulderLogExactLengthM, TimberLogHarvestCatalog.MinSplitSegmentLengthM, 18.0f);
+                diamM = Mathf.Clamp(holsterCtrl.ShoulderLogDiameterM, WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM, WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM);
                 woodMat = holsterCtrl.ShoulderLogMaterialId != 0 ? holsterCtrl.ShoulderLogMaterialId : MaterialIdCatalog.OakWood;
                 tenonEndMask = holsterCtrl.ShoulderLogTenonEndMask;
                 return true;
@@ -1847,8 +1847,8 @@ namespace Stratocraft.Character
             }
             if (sourceKind == 2 && holsterCtrl.IsCarryingShoulderLog)
             {
-                lengthM = Mathf.Clamp(holsterCtrl.ShoulderLogExactLengthM, 1.0f, 5.0f);
-                diamM = Mathf.Clamp(holsterCtrl.ShoulderLogDiameterM, 0.36f, 0.56f);
+                lengthM = Mathf.Clamp(holsterCtrl.ShoulderLogExactLengthM, TimberLogHarvestCatalog.MinSplitSegmentLengthM, 18.0f);
+                diamM = Mathf.Clamp(holsterCtrl.ShoulderLogDiameterM, WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM, WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM);
                 woodMat = holsterCtrl.ShoulderLogMaterialId != 0 ? holsterCtrl.ShoulderLogMaterialId : MaterialIdCatalog.OakWood;
                 tenonEndMask = holsterCtrl.ShoulderLogTenonEndMask;
                 holsterCtrl.ClearCarriedShoulderLog();
@@ -2404,21 +2404,35 @@ namespace Stratocraft.Character
                     if (carryingShoulderPlanks && !holsterCtrl.IsCreativeMode &&
                         holsterCtrl.TryPopShoulderPlank(out float poppedLen, out byte poppedMat))
                     {
-                        float leftover = poppedLen - rigidTimberBridge.LastConsumedPlankSpanLengthM;
-                        if (leftover >= 0.55f)
+                        TimberWoodSpecies plankSp = WoodSpeciesPhysicsLut.FromMaterialIdOrDefault(poppedMat, TimberWoodSpecies.Pine);
+                        var sourceBoardSpec = new TimberBoardSpec(plankSp, 0.15f, 0.03f, poppedLen, 0.20f, (byte)TimberMillingTier.FrameSaw);
+                        bool hasPhysicalRemainder = TimberCrossSectionPlanner.EvaluateBoardTrimRemainder(
+                            in sourceBoardSpec,
+                            rigidTimberBridge.LastConsumedPlankSpanLengthM,
+                            out TimberBoardSpec remainderBoard,
+                            out int offcutFirewoodCount);
+                        if (hasPhysicalRemainder)
                         {
-                            if (leftover <= 1.35f)
-                            {
-                                holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.TimberPlank, 0, 1, miningCtrl);
-                                placedPlankMsg += $" (Artan {leftover:F1}m -> +1× Kısa Tahta cebe alındı!)";
-                            }
-                            else
-                            {
-                                Vector3 dropF = new Vector3(playerTr.forward.x, 0f, playerTr.forward.z).normalized;
-                                if (dropF.sqrMagnitude < 1e-4f) dropF = Vector3.forward;
-                                collapseBridge.SpawnExactLengthFallenPlank(playerTr.position + dropF * 1.1f + Vector3.up * 0.35f, dropF, poppedMat, leftover, sharedVoxelMat);
-                                placedPlankMsg += $" (Artan {leftover:F2}m uzun parça yere düştü!)";
-                            }
+                            Vector3 dropF = new Vector3(playerTr.forward.x, 0f, playerTr.forward.z).normalized;
+                            if (dropF.sqrMagnitude < 1e-4f) dropF = Vector3.forward;
+                            byte dropMat = poppedMat != 0 ? poppedMat : WoodSpeciesPhysicsLut.ToMaterialId(plankSp);
+                            collapseBridge.SpawnExactLengthFallenPlank(
+                                playerTr.position + dropF * 1.1f + Vector3.up * 0.35f,
+                                dropF,
+                                dropMat,
+                                remainderBoard.LengthM,
+                                sharedVoxelMat,
+                                remainderBoard.WidthM,
+                                remainderBoard.ThicknessM,
+                                remainderBoard.Moisture01,
+                                remainderBoard.MillingTier);
+                            placedPlankMsg += $" (Artan {remainderBoard.LengthM:F2}m fiziksel kısa tahta yere bırakıldı!)";
+                        }
+                        else if (offcutFirewoodCount > 0)
+                        {
+                            byte fireMat = poppedMat != 0 ? poppedMat : MaterialIdCatalog.OakWood;
+                            holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SplitFirewood, fireMat, offcutFirewoodCount, miningCtrl);
+                            placedPlankMsg += $" (Artan <0.50m parça -> +{offcutFirewoodCount}× Yakacak Odun)";
                         }
                     }
 
@@ -2772,6 +2786,16 @@ namespace Stratocraft.Character
                         _ =>
                             $"🪵 TABAN KÜTÜĞÜ ({availLogLen:F2}m — {srcTag}) | [V Basılı Tut] Çark | [R] 15° ({_previewYawDeg:0}°) | [Sol Tık] Yatır"
                     });
+                    if (horizEval.CanPlace && horizEval.CourseSafetyState != StackedLogSafetyState.GreenSafe)
+                    {
+                        hudHint += horizEval.CourseSafetyState == StackedLogSafetyState.CrushingOrBendingFailure
+                            ? $" | ⚠️ SARI/KRİTİK UYARI: Alttaki ince kütük ezilme riskinde (%{horizEval.CourseStressRatio * 100f:0} — koyulursa kırılabilir!)"
+                            : $" | ⚠️ SARI UYARI: Çap/kertik uyumsuzluğu dayanımı düşürür (%{horizEval.CourseStressRatio * 100f:0})";
+                    }
+                    if (horizEval.CanPlace && horizEval.CourseSeamAirLeakPenalty > 0.01f)
+                    {
+                        hudHint += " | 💨 |ΔD|>8cm derz boşluğu (ekstra chinking gerekir)";
+                    }
                 }
             }
             else if (snappedToOpeningFrame)
@@ -2845,7 +2869,7 @@ namespace Stratocraft.Character
 
                     if (TryConsumeAvailableRealLog(logSourceKind, playerTr, logCartCtrl, holsterCtrl, siteRigCtrl, out float len, out float diam, out byte wMat, out byte consumedTenonMask))
                     {
-                        TimberWoodSpecies sp = wMat == MaterialIdCatalog.Ironwood ? TimberWoodSpecies.Ironwood : TimberWoodSpecies.Oak;
+                        TimberWoodSpecies sp = WoodSpeciesPhysicsLut.FromMaterialIdOrDefault(wMat, TimberWoodSpecies.Oak);
                         if (effectiveVertical)
                         {
                             rigidTimberBridge.TryTipInLogIntoHole(targetPos, len, diam, sp, sharedVoxelMat, worldChunks, out string tipMsg, lockExactXZ: snappedToBlueprintPost);
@@ -4170,10 +4194,25 @@ namespace Stratocraft.Character
                     {
                         if (salvCnt > 0)
                         {
-                            InventoryItemKind outKind = salvMat == MaterialIdCatalog.WoodPlank
-                                ? InventoryItemKind.TimberPlank
-                                : InventoryItemKind.SplitFirewood;
-                            holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(outKind, salvMat, salvCnt, miningCtrl);
+                            if (salvMat == MaterialIdCatalog.WoodPlank)
+                            {
+                                // U2/U3: Yapi kalas/tahta fire parcasi asla cebe TimberPlank olarak girmez; fiziksel kisa tahta olarak yere duser!
+                                Vector3 dropFwd = new Vector3(cam.transform.forward.x, 0f, cam.transform.forward.z);
+                                if (dropFwd.sqrMagnitude < 1e-4f) dropFwd = Vector3.forward;
+                                dropFwd.Normalize();
+                                collapseBridge.SpawnExactLengthFallenPlank(
+                                    cam.transform.position + dropFwd * 1.15f - Vector3.up * 0.45f,
+                                    dropFwd,
+                                    MaterialIdCatalog.OakWood,
+                                    Mathf.Max(TimberCrossSectionPlanner.MinBoardLengthM, salvCnt * 0.50f),
+                                    sharedVoxelMat,
+                                    0.15f,
+                                    0.03f);
+                            }
+                            else
+                            {
+                                holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SplitFirewood, salvMat, salvCnt, miningCtrl);
+                            }
                         }
                         miningCtrl.LastFeedbackText = actMsg;
                         return true;
