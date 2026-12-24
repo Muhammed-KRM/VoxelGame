@@ -4205,7 +4205,7 @@ namespace Stratocraft.Character
                                     dropFwd,
                                     MaterialIdCatalog.OakWood,
                                     Mathf.Max(TimberCrossSectionPlanner.MinBoardLengthM, salvCnt * 0.50f),
-                                    sharedVoxelMat,
+                                    collapseBridge.DefaultVoxelMaterial,
                                     0.15f,
                                     0.03f);
                             }

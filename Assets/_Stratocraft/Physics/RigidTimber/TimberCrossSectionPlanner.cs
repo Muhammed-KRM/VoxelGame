@@ -3,7 +3,6 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Stratocraft.Core.Logging;
-using Stratocraft.Inventory.Systems;
 
 namespace Stratocraft.Physics.RigidTimber
 {
@@ -275,16 +274,21 @@ namespace Stratocraft.Physics.RigidTimber
             return true;
         }
 
+        private const int CanonicalSplitFirewoodId = 11;
+        private const int CanonicalLogDebarkedId = 63;
+        private const int CanonicalTimberBeamId = 65;
+        private const int CanonicalGroovedTimberPostId = 101;
+
         /// <summary>
-        /// DOK1 §2.1 &amp; DOK2 KN-07: Yakacak odun (<see cref="CanonicalInventoryItemIds.SplitFirewood"/>) veya daldan
+        /// DOK1 §2.1 &amp; DOK2 KN-07: Yakacak odun (SplitFirewood=11) veya daldan
         /// kalas uretimini kesin olarak reddeder; yalnizca gercek yapisal kutuk/kiris girdisine izin verir.
         /// </summary>
         public static bool ValidateMillingSourceItem(int itemKindId, out string rejectReason, bool emitLog = true)
         {
             bool isStructuralLog =
-                itemKindId == CanonicalInventoryItemIds.LogDebarked ||
-                itemKindId == CanonicalInventoryItemIds.TimberBeam ||
-                itemKindId == CanonicalInventoryItemIds.GroovedTimberPost;
+                itemKindId == CanonicalLogDebarkedId ||
+                itemKindId == CanonicalTimberBeamId ||
+                itemKindId == CanonicalGroovedTimberPostId;
 
             if (isStructuralLog)
             {
@@ -292,7 +296,7 @@ namespace Stratocraft.Physics.RigidTimber
                 return true;
             }
 
-            rejectReason = itemKindId == CanonicalInventoryItemIds.SplitFirewood
+            rejectReason = itemKindId == CanonicalSplitFirewoodId
                 ? "Yakacak odundan (SplitFirewood) yapisal tahta veya kalas bicilemez! Gercek kutuk yatirin."
                 : "Bicki sehpasina yalnizca gercek tomruk/kutuk yatirilabilir.";
 

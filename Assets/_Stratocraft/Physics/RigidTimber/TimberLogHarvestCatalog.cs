@@ -249,8 +249,7 @@ namespace Stratocraft.Physics.RigidTimber
                 WoodTransitionOp.WoodDecay => "WoodDecay",
                 _ => "LogOp"
             };
-            return string.Create(
-                CultureInfo.InvariantCulture,
+            return FormattableString.Invariant(
                 $"[U1-WOOD] op={opName} species={rec.Species} age={rec.AgeTier} dDip={rec.BaseDiameterM:F3} dTop={rec.TopDiameterM:F3} len={rec.LengthM:F2} massKg={rec.MassKg:F1}");
         }
 

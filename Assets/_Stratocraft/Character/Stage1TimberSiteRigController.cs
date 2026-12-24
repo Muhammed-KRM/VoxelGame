@@ -2293,7 +2293,7 @@ namespace Stratocraft.Character
             MaterialIdCatalog.Stone or MaterialIdCatalog.Cobblestone => CanonicalInventoryItemIds.RoughStoneChunk,
             MaterialIdCatalog.WoodPlank => CanonicalInventoryItemIds.TimberPlank,
             MaterialIdCatalog.FormworkTimberBoard => CanonicalInventoryItemIds.TimberFormworkBoard,
-            MaterialIdCatalog.OakWood or MaterialIdCatalog.Ironwood or MaterialIdCatalog.SpiritWood => CanonicalInventoryItemIds.LogDebarked,
+            byte woodMat when MaterialIdCatalog.IsNaturalTreeWoodMaterial(woodMat) => CanonicalInventoryItemIds.LogDebarked,
             _ => CanonicalInventoryItemIds.FiredBrick
         };
 
@@ -2655,7 +2655,7 @@ namespace Stratocraft.Character
             }
 
             _palletSleds[sIdx].LoadedPileId = pileId;
-            _sitePiles[pIdx].Position = _palletSleds[sIdx].Position + new SysVec3(0f, 0.14f, 0f);
+            _sitePiles[pIdx].Position = _palletSleds[sIdx].Position + new SysVec3(0f, 0.26f, 0f);
             float massKg = ComputePalletTotalMassKg(in _sitePiles[pIdx]);
             feedback = $"🛷 Palet (#{pileId}, {massKg:F0} kg) Palet Kızağına yüklendi — fiziksel olarak çekilebilir!";
             return true;
@@ -2686,7 +2686,7 @@ namespace Stratocraft.Character
             uint loadedPileId = _palletSleds[sIdx].LoadedPileId;
             if (loadedPileId != 0u)
             {
-                TryRelocateSiteMaterialPile(loadedPileId, targetPos + new SysVec3(0f, 0.14f, 0f), isCreativeMode: false, usingPalletSled: true, out _, out _);
+                TryRelocateSiteMaterialPile(loadedPileId, targetPos + new SysVec3(0f, 0.26f, 0f), isCreativeMode: false, usingPalletSled: true, out _, out _);
                 speedMultiplier = DefaultPalletSledHaulSpeedMultiplier;
             }
             else
@@ -3635,6 +3635,10 @@ namespace Stratocraft.Character
         private readonly GameObject?[] _pileFillVisuals = new GameObject?[SiteStationAndPileRegistry.MaxSitePiles];
         private readonly GameObject?[] _tarpaulinShedVisuals = new GameObject?[SiteStationAndPileRegistry.MaxTarpaulinSheds];
         private readonly GameObject?[] _siteBrazierVisuals = new GameObject?[SiteStationAndPileRegistry.MaxSiteBraziers];
+        private readonly GameObject?[] _brickMoldVisuals = new GameObject?[SiteStationAndPileRegistry.MaxBrickMolds];
+        private readonly GameObject?[] _dryingRackVisuals = new GameObject?[SiteStationAndPileRegistry.MaxBrickDryingRacks];
+        private readonly GameObject?[] _clampKilnVisuals = new GameObject?[SiteStationAndPileRegistry.MaxClampKilns];
+        private readonly GameObject?[] _palletSledVisuals = new GameObject?[SiteStationAndPileRegistry.MaxPalletSleds];
         private readonly GameObject?[] _torqueNodeVisuals = new GameObject?[MechanicalTorqueNetworkSystem.MaxNodes];
         private readonly int[] _pileVisualRenderedCounts = new int[SiteStationAndPileRegistry.MaxSitePiles];
 
@@ -3867,6 +3871,42 @@ namespace Stratocraft.Character
                 {
                     UnityEngine.Object.Destroy(_siteBrazierVisuals[i]);
                     _siteBrazierVisuals[i] = null;
+                }
+            }
+
+            for (int i = 0; i < _brickMoldVisuals.Length; i++)
+            {
+                if (_brickMoldVisuals[i] != null)
+                {
+                    UnityEngine.Object.Destroy(_brickMoldVisuals[i]);
+                    _brickMoldVisuals[i] = null;
+                }
+            }
+
+            for (int i = 0; i < _dryingRackVisuals.Length; i++)
+            {
+                if (_dryingRackVisuals[i] != null)
+                {
+                    UnityEngine.Object.Destroy(_dryingRackVisuals[i]);
+                    _dryingRackVisuals[i] = null;
+                }
+            }
+
+            for (int i = 0; i < _clampKilnVisuals.Length; i++)
+            {
+                if (_clampKilnVisuals[i] != null)
+                {
+                    UnityEngine.Object.Destroy(_clampKilnVisuals[i]);
+                    _clampKilnVisuals[i] = null;
+                }
+            }
+
+            for (int i = 0; i < _palletSledVisuals.Length; i++)
+            {
+                if (_palletSledVisuals[i] != null)
+                {
+                    UnityEngine.Object.Destroy(_palletSledVisuals[i]);
+                    _palletSledVisuals[i] = null;
                 }
             }
 
@@ -4442,6 +4482,408 @@ namespace Stratocraft.Character
                 _siteBrazierVisuals[slot] = null;
             }
             return true;
+        }
+
+        // =====================================================================
+        // FAZ U4 & U7: TUGLA KALIBI, KURUTMA RAFI, CLAMP KILN & PALET KIZAGI 3B BAGLANTILARI
+        // =====================================================================
+
+        public bool TryPlaceBrickMoldVisual(
+            BrickMoldKind kind,
+            Vector3 worldPos,
+            Material? sharedVoxelMat,
+            out uint moldId,
+            out string feedback)
+        {
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            if (!StationsAndPiles.TryPlaceBrickMold(kind, new SysVec3(worldPos.x, worldPos.y, worldPos.z), out moldId))
+            {
+                feedback = "⚠️ Sahada aktif ahşap tuğla kalıbı kapasitesi dolu!";
+                return false;
+            }
+
+            string glbId = kind switch
+            {
+                BrickMoldKind.BrickMold4 or BrickMoldKind.BrickMold6 => "BrickMold4",
+                BrickMoldKind.CurvedTileMold => "CurvedTileMold",
+                _ => "BrickMold1"
+            };
+            ReadOnlySpan<SiteStationAndPileRegistry.BrickMoldSiteRecord> span = StationsAndPiles.BrickMoldsSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive || span[i].Id != moldId) continue;
+                if (_brickMoldVisuals[i] != null) UnityEngine.Object.Destroy(_brickMoldVisuals[i]);
+
+                GameObject go = new GameObject($"BrickMold_{kind}_{moldId}");
+                go.transform.position = worldPos;
+                Mesh m;
+                bool usedGlb = TryLoadRealRevisionGlbMesh(glbId, out Mesh? glbMesh, out int tris);
+                if (usedGlb && glbMesh != null)
+                {
+                    m = glbMesh;
+                }
+                else
+                {
+                    _meshScratch.Clear();
+                    bool isMultiCavity = kind == BrickMoldKind.BrickMold4 || kind == BrickMoldKind.BrickMold6;
+                    float hx = isMultiCavity ? 0.34f : 0.18f;
+                    float hz = isMultiCavity ? 0.14f : 0.08f;
+                    EmitBox(_meshScratch, new Vector3(-hx, 0f, -hz), new Vector3(hx, 0.085f, hz), MaterialIdCatalog.OakWood);
+                    tris = _meshScratch.Count;
+                    m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_BrickMold_{moldId}");
+                }
+                go.AddComponent<MeshFilter>().sharedMesh = m;
+                MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                Material? mat = sharedVoxelMat ?? _lastSharedVoxelMat;
+                if (mat != null) mr.sharedMaterial = mat;
+                BoxCollider bc = go.AddComponent<BoxCollider>();
+                bc.center = new Vector3(0f, 0.05f, 0f);
+                bc.size = (kind == BrickMoldKind.BrickMold4 || kind == BrickMoldKind.BrickMold6) ? new Vector3(0.70f, 0.10f, 0.30f) : new Vector3(0.40f, 0.10f, 0.18f);
+                _brickMoldVisuals[i] = go;
+                LogRevisionGlbBindOnce(nameof(TryPlaceBrickMoldVisual), glbId, usedGlb, tris);
+                break;
+            }
+
+            feedback = $"🧱 Ahşap Kalıp ({kind}, #{moldId}) kuruldu — önce kumlayın, sonra yoğrulmuş kil basın!";
+            return true;
+        }
+
+        public bool TryStepBrickMoldVisual(
+            uint moldId,
+            bool sandStep,
+            bool fillClayStep,
+            bool strikeStep,
+            bool demoldStep,
+            bool isAdobeMix,
+            float temperProgress01,
+            Span<DryingBrickSlot> outDemoldedSlots,
+            out DemoldResult demoldResult,
+            out string feedback)
+        {
+            return StationsAndPiles.TryStepBrickMoldOperation(
+                moldId, sandStep, fillClayStep, strikeStep, demoldStep,
+                isAdobeMix, temperProgress01, outDemoldedSlots, out demoldResult, out feedback);
+        }
+
+        public bool TryPlaceBrickDryingRackVisual(
+            Vector3 worldPos,
+            float yawDeg,
+            bool isSheltered,
+            Material? sharedVoxelMat,
+            out uint rackId,
+            out string feedback)
+        {
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            if (!StationsAndPiles.TryPlaceBrickDryingRack(new SysVec3(worldPos.x, worldPos.y, worldPos.z), yawDeg, isSheltered, out rackId))
+            {
+                feedback = "⚠️ Sahada aktif Tuğla Kurutma Rafı kapasitesi dolu!";
+                return false;
+            }
+
+            ReadOnlySpan<SiteStationAndPileRegistry.BrickDryingRackSiteRecord> span = StationsAndPiles.DryingRacksSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive || span[i].Id != rackId) continue;
+                if (_dryingRackVisuals[i] != null) UnityEngine.Object.Destroy(_dryingRackVisuals[i]);
+
+                GameObject go = new GameObject($"BrickDryingRack_{rackId}");
+                go.transform.SetPositionAndRotation(worldPos, Quaternion.Euler(0f, yawDeg, 0f));
+                Mesh m;
+                bool usedGlb = TryLoadRealRevisionGlbMesh("BrickDryingRack", out Mesh? glbMesh, out int tris);
+                if (usedGlb && glbMesh != null)
+                {
+                    m = glbMesh;
+                }
+                else
+                {
+                    _meshScratch.Clear();
+                    EmitBox(_meshScratch, new Vector3(-1.05f, 0f, -0.52f), new Vector3(-0.95f, 2.05f, -0.42f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3( 0.95f, 0f, -0.52f), new Vector3( 1.05f, 2.05f, -0.42f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-1.05f, 0f,  0.42f), new Vector3(-0.95f, 2.05f,  0.52f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3( 0.95f, 0f,  0.42f), new Vector3( 1.05f, 2.05f,  0.52f), MaterialIdCatalog.OakWood);
+                    for (int tier = 0; tier < 4; tier++)
+                    {
+                        float y = 0.35f + tier * 0.42f;
+                        EmitBox(_meshScratch, new Vector3(-1.02f, y, -0.50f), new Vector3(1.02f, y + 0.04f, 0.50f), MaterialIdCatalog.WoodPlank);
+                    }
+                    tris = _meshScratch.Count;
+                    m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_BrickDryingRack_{rackId}");
+                }
+                go.AddComponent<MeshFilter>().sharedMesh = m;
+                MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                Material? mat = sharedVoxelMat ?? _lastSharedVoxelMat;
+                if (mat != null) mr.sharedMaterial = mat;
+                BoxCollider bc = go.AddComponent<BoxCollider>();
+                bc.center = new Vector3(0f, 1.05f, 0f);
+                bc.size = new Vector3(2.15f, 2.10f, 1.10f);
+                _dryingRackVisuals[i] = go;
+                LogRevisionGlbBindOnce(nameof(TryPlaceBrickDryingRackVisual), "BrickDryingRack", usedGlb, tris);
+                break;
+            }
+
+            feedback = isSheltered
+                ? $"🪵 Gölgelikli Tuğla Kurutma Rafı (#{rackId}, 24 yuva) kuruldu — yağmur korumalı!"
+                : $"🪵 Açık Hava Tuğla Kurutma Rafı (#{rackId}, 24 yuva) kuruldu — yağmurdan korumak için Branda Sundurma altına alın!";
+            return true;
+        }
+
+        public bool TryLoadGreenBrickIntoDryingRackVisual(uint rackId, in DryingBrickSlot greenSlot, out int slotLocalIndex)
+            => StationsAndPiles.TryLoadGreenBrickIntoDryingRack(rackId, in greenSlot, out slotLocalIndex);
+
+        public bool TryAssembleClampKilnVisual(
+            Vector3 worldPos,
+            ReadOnlySpan<DryingBrickSlot> slots,
+            int fuelUnits,
+            bool mudSealed,
+            Material? sharedVoxelMat,
+            out uint kilnId,
+            out string feedback)
+        {
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            if (!StationsAndPiles.TryAssembleClampKilnAtSite(
+                    new SysVec3(worldPos.x, worldPos.y, worldPos.z),
+                    slots,
+                    fuelUnits,
+                    mudSealed,
+                    out kilnId,
+                    out feedback))
+            {
+                return false;
+            }
+
+            ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> span = StationsAndPiles.ClampKilnsSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive || span[i].Id != kilnId) continue;
+                if (_clampKilnVisuals[i] != null) UnityEngine.Object.Destroy(_clampKilnVisuals[i]);
+
+                GameObject go = new GameObject($"ClampKiln_{kilnId}");
+                go.transform.position = worldPos;
+                _meshScratch.Clear();
+                byte outerMat = mudSealed ? MaterialIdCatalog.AdobeBrickBlock : MaterialIdCatalog.FiredClayBrick;
+                EmitBox(_meshScratch, new Vector3(-0.95f, 0.0f, -0.95f), new Vector3(0.95f, 0.55f, 0.95f), outerMat);
+                EmitBox(_meshScratch, new Vector3(-0.78f, 0.55f, -0.78f), new Vector3(0.78f, 1.05f, 0.78f), MaterialIdCatalog.FiredClayBrick);
+                EmitBox(_meshScratch, new Vector3(-0.55f, 1.05f, -0.55f), new Vector3(0.55f, 1.42f, 0.55f), outerMat);
+                EmitBox(_meshScratch, new Vector3(-0.22f, 0.0f, -0.98f), new Vector3(0.22f, 0.34f, -0.78f), MaterialIdCatalog.Coal);
+                Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_ClampKiln_{kilnId}");
+                go.AddComponent<MeshFilter>().sharedMesh = m;
+                MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                Material? mat = sharedVoxelMat ?? _lastSharedVoxelMat;
+                if (mat != null) mr.sharedMaterial = mat;
+                BoxCollider bc = go.AddComponent<BoxCollider>();
+                bc.center = new Vector3(0f, 0.72f, 0f);
+                bc.size = new Vector3(1.92f, 1.44f, 1.92f);
+                _clampKilnVisuals[i] = go;
+                break;
+            }
+            return true;
+        }
+
+        public bool TryIgniteClampKilnVisual(uint kilnId)
+            => StationsAndPiles.TryIgniteClampKilnAtSite(kilnId);
+
+        public bool TryUnloadClampKilnVisual(
+            uint kilnId,
+            int requestedCount,
+            bool usingIronTongs,
+            out KilnUnloadAttemptResult result,
+            out int woodAshCollected,
+            out string feedback)
+            => StationsAndPiles.TryUnloadClampKilnAtSite(kilnId, requestedCount, usingIronTongs, out result, out woodAshCollected, out feedback);
+
+        public bool TryCreatePalletSledVisual(
+            Vector3 worldPos,
+            float yawDeg,
+            Material? sharedVoxelMat,
+            out uint sledId,
+            out string feedback)
+        {
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            if (!StationsAndPiles.TryCreatePalletSled(new SysVec3(worldPos.x, worldPos.y, worldPos.z), yawDeg, out sledId))
+            {
+                feedback = "⚠️ Sahada aktif Palet Kızağı kapasitesi dolu!";
+                return false;
+            }
+
+            ReadOnlySpan<SiteStationAndPileRegistry.PalletSledSiteRecord> span = StationsAndPiles.PalletSledsSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive || span[i].Id != sledId) continue;
+                if (_palletSledVisuals[i] != null) UnityEngine.Object.Destroy(_palletSledVisuals[i]);
+
+                GameObject go = new GameObject($"PalletSled_{sledId}");
+                go.transform.SetPositionAndRotation(worldPos, Quaternion.Euler(0f, yawDeg, 0f));
+                Mesh m;
+                bool usedGlb = TryLoadRealRevisionGlbMesh("PalletSled", out Mesh? glbMesh, out int tris);
+                if (usedGlb && glbMesh != null)
+                {
+                    m = glbMesh;
+                }
+                else
+                {
+                    _meshScratch.Clear();
+                    EmitBox(_meshScratch, new Vector3(-0.62f, 0f, -0.92f), new Vector3(-0.50f, 0.14f, 0.92f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3( 0.50f, 0f, -0.92f), new Vector3( 0.62f, 0.14f, 0.92f), MaterialIdCatalog.OakWood);
+                    EmitBox(_meshScratch, new Vector3(-0.64f, 0.12f, -0.70f), new Vector3(0.64f, 0.18f, 0.70f), MaterialIdCatalog.WoodPlank);
+                    tris = _meshScratch.Count;
+                    m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_PalletSled_{sledId}");
+                }
+                go.AddComponent<MeshFilter>().sharedMesh = m;
+                MeshRenderer mr = go.AddComponent<MeshRenderer>();
+                Material? mat = sharedVoxelMat ?? _lastSharedVoxelMat;
+                if (mat != null) mr.sharedMaterial = mat;
+                BoxCollider bc = go.AddComponent<BoxCollider>();
+                bc.center = new Vector3(0f, 0.16f, 0f);
+                bc.size = new Vector3(1.32f, 0.32f, 1.90f);
+                _palletSledVisuals[i] = go;
+                LogRevisionGlbBindOnce(nameof(TryCreatePalletSledVisual), "PalletSled", usedGlb, tris);
+                break;
+            }
+
+            feedback = $"🛷 Palet Kızağı (#{sledId}) kuruldu — dolu paleti yükleyip çekebilirsiniz (≤14° eğim)!";
+            return true;
+        }
+
+        public bool TryLoadPalletOntoSledVisual(uint sledId, uint pileId, out string feedback)
+        {
+            if (!StationsAndPiles.TryLoadPalletOntoSled(sledId, pileId, out feedback))
+                return false;
+            SyncPalletAndSledVisualPositions(sledId, pileId);
+            return true;
+        }
+
+        public bool TryMovePalletSledVisual(
+            uint sledId,
+            Vector3 targetPos,
+            float upslopeAngleDeg,
+            out float speedMultiplier,
+            out string feedback)
+        {
+            if (!StationsAndPiles.TryMovePalletSled(
+                    sledId,
+                    new SysVec3(targetPos.x, targetPos.y, targetPos.z),
+                    upslopeAngleDeg,
+                    out speedMultiplier,
+                    out feedback))
+            {
+                return false;
+            }
+
+            uint loadedPileId = 0u;
+            ReadOnlySpan<SiteStationAndPileRegistry.PalletSledSiteRecord> sleds = StationsAndPiles.PalletSledsSpan;
+            for (int i = 0; i < sleds.Length; i++)
+            {
+                if (!sleds[i].IsActive || sleds[i].Id != sledId) continue;
+                loadedPileId = sleds[i].LoadedPileId;
+                if (_palletSledVisuals[i] != null)
+                {
+                    _palletSledVisuals[i]!.transform.position = targetPos;
+                }
+                break;
+            }
+            if (loadedPileId != 0u)
+            {
+                SyncPalletAndSledVisualPositions(sledId, loadedPileId);
+            }
+            return true;
+        }
+
+        public bool TryUnloadPalletFromSledVisual(uint sledId, Vector3 groundPos, out uint unloadedPileId)
+        {
+            if (!StationsAndPiles.TryUnloadPalletFromSled(sledId, new SysVec3(groundPos.x, groundPos.y, groundPos.z), out unloadedPileId))
+                return false;
+            SyncPalletAndSledVisualPositions(sledId, unloadedPileId);
+            return true;
+        }
+
+        private void SyncPalletAndSledVisualPositions(uint sledId, uint pileId)
+        {
+            ReadOnlySpan<SiteStationAndPileRegistry.PalletSledSiteRecord> sleds = StationsAndPiles.PalletSledsSpan;
+            for (int i = 0; i < sleds.Length; i++)
+            {
+                if (!sleds[i].IsActive || sleds[i].Id != sledId) continue;
+                if (_palletSledVisuals[i] != null)
+                {
+                    SysVec3 sp = sleds[i].Position;
+                    _palletSledVisuals[i]!.transform.position = new Vector3(sp.X, sp.Y, sp.Z);
+                }
+                break;
+            }
+            ReadOnlySpan<SiteMaterialPileRecord> piles = StationsAndPiles.SitePilesSpan;
+            for (int i = 0; i < piles.Length; i++)
+            {
+                if (!piles[i].IsActive || piles[i].Id != pileId) continue;
+                if (_pileVisuals[i] != null)
+                {
+                    SysVec3 pp = piles[i].Position;
+                    _pileVisuals[i]!.transform.position = new Vector3(pp.X, pp.Y, pp.Z);
+                }
+                break;
+            }
+        }
+
+        public bool TryFindNearestBrickMold(Vector3 searchPos, float maxDist, out uint moldId)
+        {
+            moldId = 0u;
+            float bestSq = maxDist * maxDist;
+            ReadOnlySpan<SiteStationAndPileRegistry.BrickMoldSiteRecord> span = StationsAndPiles.BrickMoldsSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive) continue;
+                float dx = span[i].Position.X - searchPos.x;
+                float dz = span[i].Position.Z - searchPos.z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq < bestSq) { bestSq = dSq; moldId = span[i].Id; }
+            }
+            return moldId != 0u;
+        }
+
+        public bool TryFindNearestDryingRack(Vector3 searchPos, float maxDist, out uint rackId)
+        {
+            rackId = 0u;
+            float bestSq = maxDist * maxDist;
+            ReadOnlySpan<SiteStationAndPileRegistry.BrickDryingRackSiteRecord> span = StationsAndPiles.DryingRacksSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive) continue;
+                float dx = span[i].Position.X - searchPos.x;
+                float dz = span[i].Position.Z - searchPos.z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq < bestSq) { bestSq = dSq; rackId = span[i].Id; }
+            }
+            return rackId != 0u;
+        }
+
+        public bool TryFindNearestClampKiln(Vector3 searchPos, float maxDist, out uint kilnId)
+        {
+            kilnId = 0u;
+            float bestSq = maxDist * maxDist;
+            ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> span = StationsAndPiles.ClampKilnsSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive) continue;
+                float dx = span[i].Position.X - searchPos.x;
+                float dz = span[i].Position.Z - searchPos.z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq < bestSq) { bestSq = dSq; kilnId = span[i].Id; }
+            }
+            return kilnId != 0u;
+        }
+
+        public bool TryFindNearestPalletSled(Vector3 searchPos, float maxDist, out uint sledId)
+        {
+            sledId = 0u;
+            float bestSq = maxDist * maxDist;
+            ReadOnlySpan<SiteStationAndPileRegistry.PalletSledSiteRecord> span = StationsAndPiles.PalletSledsSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive) continue;
+                float dx = span[i].Position.X - searchPos.x;
+                float dz = span[i].Position.Z - searchPos.z;
+                float dSq = dx * dx + dz * dz;
+                if (dSq < bestSq) { bestSq = dSq; sledId = span[i].Id; }
+            }
+            return sledId != 0u;
         }
 
         public bool TryBatchFeedStationFuel(
@@ -5797,6 +6239,13 @@ namespace Stratocraft.Character
             out string feedback)
         {
             feedback = string.Empty;
+            if (!eHeldContinuous &&
+                (holsterCtrl.PhysicalCarry.IsCarrying || (holsterCtrl.IsCreativeMode && shiftHeld)) &&
+                TryDepositFromHolsterCarryIntoNearestPallet(playerPos, holsterCtrl, shiftHeld, sharedVoxelMat, out feedback))
+            {
+                return true;
+            }
+
             int idx = FindNearestRig(playerPos, 3.8f);
             if (idx < 0)
             {
@@ -5824,7 +6273,7 @@ namespace Stratocraft.Character
             {
                 if (eHeldContinuous) return false;
 
-                if (rig.Kind == TimberSiteRigKind.GinPoleHoist && holsterCtrl != null)
+                if (rig.Kind == TimberSiteRigKind.GinPoleHoist)
                 {
                     VisualInventorySlot heldPayload = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
                     if (!heldPayload.IsEmpty && TryResolveHoistPayloadSpec(heldPayload.Kind, out HoistPayloadKind payloadKind, out int maxBatch, out byte payloadMat))

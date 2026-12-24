@@ -119,7 +119,7 @@ namespace Stratocraft.StandaloneCoreTests
                 (6,   "VoxelBlock",                      24.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (7,   "OreChunk",                         2.50f,  CarryTier.PocketClothMat,    8,   false),
                 (8,   "MetalIngot",                       2.90f,  CarryTier.PocketClothMat,    8,   false),
-                (9,   "RoughStoneChunk",                  6.50f,  CarryTier.PocketClothMat,    4,   false),
+                (9,   "RoughStoneChunk",                  6.50f,  CarryTier.HandsAndArms,      0,   false),
                 (10,  "LooseDirtClod",                    1.50f,  CarryTier.PocketClothMat,   12,   false),
                 (26,  "FlintStone",                       0.45f,  CarryTier.PocketClothMat,   24,   false),
                 (27,  "PlantFiber",                       0.15f,  CarryTier.PocketClothMat,   32,   false),
@@ -138,7 +138,7 @@ namespace Stratocraft.StandaloneCoreTests
                 (48,  "SlagShard",                        0.55f,  CarryTier.PocketClothMat,   24,   false),
                 (50,  "ResonanceCrystal",                 0.85f,  CarryTier.PocketClothMat,   16,   false),
                 (54,  "CrushedFluxPowder",                1.00f,  CarryTier.PocketClothMat,   16,   false),
-                (69,  "LimestoneChunk",                   6.50f,  CarryTier.PocketClothMat,    4,   false),
+                (69,  "LimestoneChunk",                   6.50f,  CarryTier.HandsAndArms,      0,   false),
                 (124, "PozzolanaVolcanicAsh",             1.20f,  CarryTier.PocketClothMat,   12,   false),
                 (125, "CrushedGravelAggregate",           2.50f,  CarryTier.PocketClothMat,    8,   false),
 
@@ -160,13 +160,13 @@ namespace Stratocraft.StandaloneCoreTests
                 // Kategori 5: Kagir, Seramik, Kirec, Cimento ve 4 Beton Karisimi
                 (43,  "ClayTuyerePipe",                   2.60f,  CarryTier.PocketClothMat,    4,   false),
                 (45,  "ClayCruciblePot",                  2.20f,  CarryTier.PocketClothMat,    4,   false),
-                (67,  "AdobeBrick",                       5.00f,  CarryTier.PocketClothMat,    2,   false),
+                (67,  "AdobeBrick",                       5.00f,  CarryTier.HandsAndArms,      0,   false),
                 (70,  "QuicklimePowder",                 25.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (71,  "SlakedLimePaste",                 14.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (72,  "MortarBucket",                    20.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (73,  "AshlarBlock",                     36.00f,  CarryTier.ExternalWorldOnly, 0,   false),
-                (74,  "FiredBrick",                       3.20f,  CarryTier.PocketClothMat,    4,   false),
-                (75,  "RoofTile",                         3.20f,  CarryTier.PocketClothMat,    4,   false),
+                (74,  "FiredBrick",                       3.20f,  CarryTier.HandsAndArms,      0,   false),
+                (75,  "RoofTile",                         3.20f,  CarryTier.HandsAndArms,      0,   false),
                 (77,  "GlassPane",                        6.00f,  CarryTier.HandsAndArms,      0,   false),
                 (99,  "CobMudBall",                       4.00f,  CarryTier.PocketClothMat,    4,   false),
                 (100, "RammedEarthMixBucket",            22.00f,  CarryTier.ExternalWorldOnly, 0,   false),
@@ -408,10 +408,10 @@ namespace Stratocraft.StandaloneCoreTests
         {
             Assert.That(InventoryWeightAndEncumbranceSystem.BackpackMaxMassKg, Is.EqualTo(35.0f).Within(1e-5f));
 
-            // Tam 35.00 kg sinirinda (31.80 kg + 1x FiredBrick 3.20 kg = 35.00 kg) kabul edilmeli
+            // Tam 35.00 kg sinirinda (31.80 kg + 1x WroughtIronBar 3.20 kg = 35.00 kg) kabul edilmeli
             _capturedLogs.Clear();
             bool exactBoundaryOk = InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
-                CanonicalInventoryItemIds.FiredBrick,
+                CanonicalInventoryItemIds.WroughtIronBar,
                 subId: 0,
                 currentQty: 0,
                 addQty: 1,
@@ -457,14 +457,14 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(_capturedLogs.Count, Is.EqualTo(1));
             Assert.That(_capturedLogs[0], Does.Contain("DECISION=ALLOW_CREATIVE_BYPASS"));
 
-            // Tek yuva istif tavani asimi (FiredBrick PocketMaxStack = 4 -> 4 + 1 = 5 reddedilmeli)
+            // Tek yuva istif tavani asimi (IronBloomSponge PocketMaxStack = 4 -> 4 + 1 = 5 reddedilmeli)
             _capturedLogs.Clear();
             bool stackOverflowOk = InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
-                CanonicalInventoryItemIds.FiredBrick,
+                CanonicalInventoryItemIds.IronBloomSponge,
                 subId: 0,
                 currentQty: 4,
                 addQty: 1,
-                currentBagMassKg: 12.80f,
+                currentBagMassKg: 19.20f,
                 isCreativeMode: false,
                 isHotbar: false,
                 out string stackReason);

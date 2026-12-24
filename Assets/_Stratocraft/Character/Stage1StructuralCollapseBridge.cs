@@ -2076,7 +2076,7 @@ namespace Stratocraft.Character
                                 trunkLxSum += lx;
                                 trunkLzSum += lz;
                                 trunkColumnCount++;
-                                byte dens7 = VoxelBitUtility.GetDensity(raw);
+                                byte dens7 = VoxelBitUtility.GetDensityOrLiquid(raw);
                                 if (TimberLogHarvestCatalog.TryDecodeTrunkDiameterFromVoxelDensity7(dens7, out float voxDiamM))
                                 {
                                     if (voxDiamM > decodedMaxDiamM) decodedMaxDiamM = voxDiamM;

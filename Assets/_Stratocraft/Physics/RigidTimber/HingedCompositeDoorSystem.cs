@@ -376,7 +376,7 @@ namespace Stratocraft.Physics.RigidTimber
             float overloadCrackDelaySec = 0.25f,
             bool emitLog = false)
         {
-            if (supportPieceIdx < 0 || hingeKind == HingeKind.None || hingeCount == 0)
+            if ((supportPieceIdx < 0 && supportMaxTorqueNm <= 0f) || hingeKind == HingeKind.None || hingeCount == 0)
             {
                 evaluation = default;
                 return false;
@@ -406,10 +406,11 @@ namespace Stratocraft.Physics.RigidTimber
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryDismountIntactDoor(ref CompositeDoorRecord door)
         {
-            if (door.IsBrokenFree || door.SupportPieceIdx < 0)
+            if (door.IsBrokenFree || (door.SupportPieceIdx < 0 && door.SupportMaxTorqueNm <= 0f))
                 return false;
 
             door.SupportPieceIdx = -1;
+            door.SupportMaxTorqueNm = 0f;
             door.AngularVelRadSec = 0f;
             door.IsBolted = false;
             door.IsSleeping = true;
@@ -511,7 +512,7 @@ namespace Stratocraft.Physics.RigidTimber
             bool isWetWeather = false,
             bool emitLog = false)
         {
-            if (dtSeconds <= 0f || door.IsBrokenFree || door.SupportPieceIdx < 0)
+            if (dtSeconds <= 0f || door.IsBrokenFree || (door.SupportPieceIdx < 0 && door.SupportMaxTorqueNm <= 0f))
             {
                 return default;
             }
@@ -623,12 +624,12 @@ namespace Stratocraft.Physics.RigidTimber
                         StepZBracelessSag(ref door, subDt, 0f);
                         continue;
                     }
-                    float netBreakaway = driveTorque - MathF.CopySign(totalStaticFrictionNm, driveTorque);
+                    float netBreakaway = driveTorque - (driveTorque < 0f ? -MathF.Abs(totalStaticFrictionNm) : MathF.Abs(totalStaticFrictionNm));
                     alpha = netBreakaway / inertiaY;
                 }
                 else
                 {
-                    float coulombOppose = -MathF.CopySign(totalStaticFrictionNm, omega);
+                    float coulombOppose = -(omega < 0f ? -MathF.Abs(totalStaticFrictionNm) : MathF.Abs(totalStaticFrictionNm));
                     float viscousOppose = -viscousDamping * omega;
                     alpha = (driveTorque + coulombOppose + viscousOppose) / inertiaY;
                 }

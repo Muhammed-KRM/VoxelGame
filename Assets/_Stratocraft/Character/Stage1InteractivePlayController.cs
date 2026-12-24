@@ -2,6 +2,41 @@
 using System;
 using Stratocraft.Core.Constants;
 using Stratocraft.Inventory.Systems;
+#if UNITY_5_3_OR_NEWER
+using System.Collections.Generic;
+using System.IO;
+using Stratocraft.Character.Data;
+using Stratocraft.Character.Diagnostics;
+using Stratocraft.Character.Systems;
+using Stratocraft.Core.Construction;
+using Stratocraft.Core.Logging;
+using Stratocraft.Core.Modding;
+using Stratocraft.Core.Persistence;
+using Stratocraft.Core.Structures;
+using Stratocraft.Core.Weather;
+using Stratocraft.CreaturesAI.OffScreen;
+using Stratocraft.Inventory.Data;
+using Stratocraft.Inventory.Rendering;
+using Stratocraft.Networking;
+using Stratocraft.UI.Config;
+using Stratocraft.Physics.Concrete;
+using Stratocraft.Physics.Data;
+using Stratocraft.Physics.Diagnostics;
+using Stratocraft.Physics.Jobs;
+using Stratocraft.Physics.Materials;
+using Stratocraft.Physics.RigidTimber;
+using Stratocraft.Physics.Systems;
+using Stratocraft.Rendering;
+using Stratocraft.Voxel.Data;
+using Stratocraft.Voxel.Jobs;
+using Stratocraft.Voxel.Systems;
+using Stratocraft.WorldGen;
+using Stratocraft.WorldGen.Generators;
+using Input = Stratocraft.Character.StratocraftDualInput;
+using UnityEngine;
+using UnityEngine.Rendering;
+using SysVec3 = System.Numerics.Vector3;
+#endif
 
 namespace Stratocraft.Character
 {
@@ -127,42 +162,6 @@ namespace Stratocraft.Character
 }
 
 #if UNITY_5_3_OR_NEWER
-using System.Collections.Generic;
-using System.IO;
-using Stratocraft.Character.Data;
-using Stratocraft.Character.Diagnostics;
-using Stratocraft.Character.Systems;
-using Stratocraft.Core.Constants;
-using Stratocraft.Core.Construction;
-using Stratocraft.Core.Logging;
-using Stratocraft.Core.Modding;
-using Stratocraft.Core.Persistence;
-using Stratocraft.Core.Structures;
-using Stratocraft.Core.Weather;
-using Stratocraft.CreaturesAI.OffScreen;
-using Stratocraft.Inventory.Data;
-using Stratocraft.Inventory.Rendering;
-using Stratocraft.Inventory.Systems;
-using Stratocraft.Networking;
-using Stratocraft.UI.Config;
-using Stratocraft.Physics.Concrete;
-using Stratocraft.Physics.Data;
-using Stratocraft.Physics.Diagnostics;
-using Stratocraft.Physics.Jobs;
-using Stratocraft.Physics.Materials;
-using Stratocraft.Physics.RigidTimber;
-using Stratocraft.Physics.Systems;
-using Stratocraft.Rendering;
-using Stratocraft.Voxel.Data;
-using Stratocraft.Voxel.Jobs;
-using Stratocraft.Voxel.Systems;
-using Stratocraft.WorldGen;
-using Stratocraft.WorldGen.Generators;
-using Input = Stratocraft.Character.StratocraftDualInput;
-using UnityEngine;
-using UnityEngine.Rendering;
-using SysVec3 = System.Numerics.Vector3;
-
 namespace Stratocraft.Character
 {
     /// <summary>
@@ -235,7 +234,7 @@ namespace Stratocraft.Character
             MaterialIdCatalog.AdobeBrickBlock => InventoryItemKind.AdobeBrick,
             MaterialIdCatalog.WoodPlank => InventoryItemKind.TimberPlank,
             MaterialIdCatalog.TreatedTimberBeam or MaterialIdCatalog.GroovedLogTimber => InventoryItemKind.TimberBeam,
-            MaterialIdCatalog.OakWood or MaterialIdCatalog.Ironwood or MaterialIdCatalog.SpiritWood => InventoryItemKind.LogDebarked,
+            byte woodMat when MaterialIdCatalog.IsNaturalTreeWoodMaterial(woodMat) => InventoryItemKind.LogDebarked,
             MaterialIdCatalog.PlywoodOsbPanel or MaterialIdCatalog.FormworkTimberBoard => InventoryItemKind.TimberFormworkBoard,
             MaterialIdCatalog.WetPortlandConcrete or MaterialIdCatalog.CuredReinforcedConcrete => InventoryItemKind.FreshConcreteBucket,
             MaterialIdCatalog.SteelRebarMesh => InventoryItemKind.SteelRebarBundle,
@@ -264,6 +263,16 @@ namespace Stratocraft.Character
         private readonly Stage1CrosshairPromptArbiter _crosshairPromptArbiter = new();
         private readonly GUIContent _crosshairPromptContent = new();
         private int _lastObservedFeedbackRev = -1;
+
+        // Faz U3 (PT-U04/U05): 0-GC Bicki Sehpasi 2B kesit onizleme HUD onbellegi
+        private readonly System.Numerics.Vector2[] _sawhorseHudCentersScratch = new System.Numerics.Vector2[64];
+        private bool _sawhorseHudPreviewActive;
+        private TimberMillingPlanResult _sawhorseHudPlan;
+        private TimberBoardSpec _sawhorseHudSpec;
+        private string _sawhorseHudHeaderCache = string.Empty;
+        private string _sawhorseHudFooterCache = string.Empty;
+        private Texture2D? _sawhorseCircleTex;
+        private GUIStyle? _sawhorsePreviewBadgeStyle;
         private GUIStyle? _toastBoxStyle;
         private bool _rmbPendingHoldDrag;
         private float _rmbPendingHoldStartSec;
@@ -950,6 +959,9 @@ namespace Stratocraft.Character
         public ToolSiteLinkDragSession SiteLinkDragSession => _siteLinkDragSession;
         public InstancedGhostCourseRenderer InstancedGhostCourseRenderer => _instancedGhostCourseRenderer;
         public Stage1TimberSiteRigController TimberSiteRigCtrl => _timberSiteRigCtrl;
+        public Stage1RigidTimberBridge RigidTimberBridge => _rigidTimberBridge;
+        public Stage1TimberInteriorController TimberInteriorCtrl => _timberInteriorCtrl;
+        public Stage1HolsterAndBackpackController HolsterCtrl => _holsterCtrl;
 
         // Faz R5.4–R5.5: Kirilgan kargo darbe izleyici, yagmur baglayici bozulma sayaclari ve hafriyat (SiteSpoilPile) istatistigi (0 B/kare idle GC)
         private bool _prevPlayerGroundedForFragile = true;
@@ -1713,12 +1725,284 @@ namespace Stratocraft.Character
             _rigidTimberBridge.ActiveIkSequencerRef = _dualHandIkSequencer;
             _rigidTimberBridge.PlayerTransformRef = transform;
             _rigidTimberBridge.InteriorControllerRef = _timberInteriorCtrl;
+            _rigidTimberBridge.CapturePlayerCarryStateCallback = CaptureLivePlayerCarryStateForSaveV5;
+            _rigidTimberBridge.RestorePlayerCarryStateCallback = RestoreLivePlayerCarryStateFromSaveV5;
 
             _holsterCtrl.WorldSurfaceQuery = _worldSurfaceResolver;
             _miningCtrl.WorldSurfaceQuery = _worldSurfaceResolver;
             _miningCtrl.BoundRigidTimberBridge = _rigidTimberBridge;
             _timberInteriorCtrl.SurfaceQueryRef = _worldSurfaceResolver;
+            _timberInteriorCtrl.SitePileRegistryRef = _timberSiteRigCtrl.StationsAndPiles;
         }
+
+        private PhysicalCarryState? CaptureLivePlayerCarryStateForSaveV5()
+            => _holsterCtrl.PhysicalCarry;
+
+        private void RestoreLivePlayerCarryStateFromSaveV5(PhysicalCarryState loadedCarry)
+            => _holsterCtrl.RestorePhysicalCarryState(in loadedCarry);
+
+        /// <summary>
+        /// Faz U7: Canli montaj tezgahlari, bilesik kapilar ve oyuncu fiziksel tasima durumunu
+        /// Stage1RigidTimberBridge.CurrentRevisionV5Payload uzerine aninda senkronlar (0-GC).
+        /// </summary>
+        public void SyncLiveRevisionV5Payload()
+        {
+            var payload = new RevisionV5SavePayload
+            {
+                AssemblyBenches = _timberInteriorCtrl.CaptureAssemblyBenchesForSaveV5(),
+                CompositeDoors = _timberInteriorCtrl.CaptureCompositeDoorsForSaveV5(),
+                HasPlayerCarryState = true,
+                PlayerCarryState = _holsterCtrl.PhysicalCarry
+            };
+            _rigidTimberBridge.SetPendingRevisionV5Payload(in payload);
+        }
+
+        // =====================================================================
+        // FAZ U3-U6: BICKI SEHPASI, MONTAJ TEZGAHLARI, BILESIK KAPI & TUGLA/KIZAK FACADE
+        // =====================================================================
+
+        public bool TryGetSawhorseCrossSectionPreview(
+            Span<System.Numerics.Vector2> outBoardCenters2D,
+            out TimberMillingPlanResult plan,
+            out TimberBoardSpec spec,
+            out string summaryText,
+            float maxDist = 4.2f)
+            => _timberInteriorCtrl.TryGetSawhorseCrossSectionPreview(
+                transform.position, outBoardCenters2D, out plan, out spec, out summaryText, maxDist);
+
+        public bool SetSawhorseSectionPreset(int presetIdx, out string feedback, float maxDist = 4.2f)
+            => _timberInteriorCtrl.SetSawhorseRecipeNear(transform.position, presetIdx, out feedback, maxDist);
+
+        public bool TrySetSawhorseFreeDimensions(float widthM, float thicknessM, float cutLengthM, out string feedback, float maxDist = 4.2f)
+            => _timberInteriorCtrl.TrySetSawhorseFreeDimensionsNear(transform.position, widthM, thicknessM, cutLengthM, out feedback, maxDist);
+
+        private Texture2D EnsureSawhorseCircleTexture()
+        {
+            if (_sawhorseCircleTex != null) return _sawhorseCircleTex;
+            const int size = 64;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, mipChain: false)
+            {
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+            float half = (size - 1) * 0.5f;
+            float r = half - 1.0f;
+            var pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float dy = y - half;
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x - half;
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    byte a = dist <= r - 1.0f
+                        ? (byte)255
+                        : (dist >= r + 1.0f ? (byte)0 : (byte)Mathf.RoundToInt((1f - (dist - (r - 1.0f)) * 0.5f) * 255f));
+                    pixels[y * size + x] = new Color32(255, 255, 255, a);
+                }
+            }
+            tex.SetPixels32(pixels);
+            tex.Apply(updateMipmaps: false, makeNoLongerReadable: true);
+            _sawhorseCircleTex = tex;
+            return tex;
+        }
+
+        private void DrawSawhorseCrossSectionPreviewWidget(float wsX, float wsY, float wsW, float wsH)
+        {
+            const float cardW = 224f;
+            const float cardH = 206f;
+            float cardX = (wsX + wsW + 10f + cardW <= Screen.width - 8f)
+                ? (wsX + wsW + 10f)
+                : Mathf.Max(8f, wsX - cardW - 10f);
+            float cardY = Mathf.Clamp(wsY + wsH - cardH, 8f, Screen.height - cardH - 8f);
+
+            if (IsHudStyleBroken(_sawhorsePreviewBadgeStyle, requiresBackground: false))
+            {
+                _sawhorsePreviewBadgeStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 11,
+                    fontStyle = FontStyle.Bold,
+                    wordWrap = true,
+                    normal = { textColor = Color.white }
+                };
+            }
+
+            GUI.Box(new Rect(cardX, cardY, cardW, cardH), GUIContent.none, _wsHudBoxStyle);
+            GUI.Label(new Rect(cardX + 4f, cardY + 4f, cardW - 8f, 18f), _sawhorseHudHeaderCache, _wsHudCtrlStyle);
+
+            float innerDiamM = Mathf.Max(0.05f, _sawhorseHudPlan.InnerBarkFreeDiameterM);
+            float outerDiamM = innerDiamM + 0.03f;
+            float maxReqM = Mathf.Max(_sawhorseHudSpec.WidthM, _sawhorseHudSpec.ThicknessM);
+            float viewSpanM = Mathf.Max(outerDiamM, maxReqM * 1.18f);
+            const float drawBoxPx = 122f;
+            float pxPerM = drawBoxPx / Mathf.Max(0.05f, viewSpanM);
+            float centerX = cardX + cardW * 0.5f;
+            float centerY = cardY + 98f;
+
+            Color prevCol = GUI.color;
+            Texture2D circleTex = EnsureSawhorseCircleTexture();
+
+            // 1) Dis kabuk dairesi + ic kullanilabilir odun dairesi
+            float outerPx = outerDiamM * pxPerM;
+            GUI.color = new Color(0.36f, 0.22f, 0.12f, 0.96f);
+            GUI.DrawTexture(new Rect(centerX - outerPx * 0.5f, centerY - outerPx * 0.5f, outerPx, outerPx), circleTex);
+
+            float innerPx = innerDiamM * pxPerM;
+            GUI.color = new Color(0.78f, 0.62f, 0.40f, 0.96f);
+            GUI.DrawTexture(new Rect(centerX - innerPx * 0.5f, centerY - innerPx * 0.5f, innerPx, innerPx), circleTex);
+
+            // 2) Yesil paketlenmis tahtalar VEYA yari-saydam kirmizi sigmayan kesit + ustte gorunur daire kontrast halka
+            float bwPx = Mathf.Max(3f, _sawhorseHudSpec.WidthM * pxPerM);
+            float btPx = Mathf.Max(3f, _sawhorseHudSpec.ThicknessM * pxPerM);
+            if (_sawhorseHudPlan.IsGeometricallyValid && _sawhorseHudPlan.BoardsPerCrossSection > 0)
+            {
+                int drawCnt = Mathf.Min(_sawhorseHudPlan.BoardsPerCrossSection, _sawhorseHudCentersScratch.Length);
+                for (int i = 0; i < drawCnt; i++)
+                {
+                    System.Numerics.Vector2 c = _sawhorseHudCentersScratch[i];
+                    float rx = centerX + c.X * pxPerM - bwPx * 0.5f;
+                    float ry = centerY - c.Y * pxPerM - btPx * 0.5f;
+                    GUI.color = new Color(0.07f, 0.26f, 0.11f, 0.95f);
+                    GUI.DrawTexture(new Rect(rx - 1f, ry - 1f, bwPx + 2f, btPx + 2f), Texture2D.whiteTexture);
+                    GUI.color = new Color(0.18f, 0.86f, 0.38f, 0.92f);
+                    GUI.DrawTexture(new Rect(rx, ry, bwPx, btPx), Texture2D.whiteTexture);
+                }
+                GUI.color = new Color(0.38f, 1.0f, 0.55f, 1.0f);
+            }
+            else
+            {
+                float rx = centerX - bwPx * 0.5f;
+                float ry = centerY - btPx * 0.5f;
+                // Yari-saydam kirmizi dolgu: icerideki kucuk Ø14.8cm kutuk dairesi net gorunur!
+                GUI.color = new Color(0.95f, 0.16f, 0.14f, 0.45f);
+                GUI.DrawTexture(new Rect(rx, ry, bwPx, btPx), Texture2D.whiteTexture);
+                // Keskin 2px kirmizi cerceve
+                GUI.color = new Color(1.0f, 0.24f, 0.20f, 0.98f);
+                GUI.DrawTexture(new Rect(rx, ry, bwPx, 2f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(rx, ry + btPx - 2f, bwPx, 2f), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(rx, ry, 2f, btPx), Texture2D.whiteTexture);
+                GUI.DrawTexture(new Rect(rx + bwPx - 2f, ry, 2f, btPx), Texture2D.whiteTexture);
+                // Ust katmanda parlak altin-beyaz ic kutuk sinir halkasi (uyumsuzluk aninda belli olur!)
+                GUI.color = new Color(1.0f, 0.92f, 0.58f, 0.55f);
+                GUI.DrawTexture(new Rect(centerX - innerPx * 0.5f, centerY - innerPx * 0.5f, innerPx, innerPx), circleTex);
+                GUI.color = new Color(0.80f, 0.62f, 0.38f, 0.65f);
+                float corePx = Mathf.Max(4f, innerPx - 4f);
+                GUI.DrawTexture(new Rect(centerX - corePx * 0.5f, centerY - corePx * 0.5f, corePx, corePx), circleTex);
+                GUI.color = new Color(1.0f, 0.42f, 0.38f, 1.0f);
+            }
+
+            GUI.Label(new Rect(cardX + 4f, cardY + cardH - 28f, cardW - 8f, 24f), _sawhorseHudFooterCache, _sawhorsePreviewBadgeStyle);
+            GUI.color = prevCol;
+        }
+
+        public bool TryPlaceAssemblyBench(bool isBlacksmithWelding, Vector3 worldPos, float yawDeg, out string feedback)
+        {
+            InteriorFixtureKind kind = isBlacksmithWelding
+                ? InteriorFixtureKind.BlacksmithWeldingBench
+                : InteriorFixtureKind.CarpentryAssemblyBench;
+            return _timberInteriorCtrl.TryPlaceInteriorFixture(
+                kind, worldPos, yawDeg, _holsterCtrl.IsCreativeMode, _holsterCtrl, SharedVoxelMaterial, out feedback,
+                rigidTimberBridge: _rigidTimberBridge);
+        }
+
+        public bool TryAddPartToAssemblyBench(uint benchFixtureId, in AssemblyPartSlot part, out AddPartOutcome outcome, out string feedback)
+            => _timberInteriorCtrl.TryAddPartToAssemblyBench(benchFixtureId, in part, out outcome, out feedback);
+
+        public bool StepHoldFastenAssemblyBench(
+            uint benchFixtureId,
+            AssemblyFastenerKind fastenerKind,
+            float holdDtSeconds,
+            bool hasHammerOrWelderTool,
+            out string feedback)
+            => _timberInteriorCtrl.StepHoldFastenAssemblyBench(
+                benchFixtureId, playerNetId: 1, fastenerKind, holdDtSeconds, hasHammerOrWelderTool, out feedback);
+
+        public bool TryPryPartFromAssemblyBench(
+            uint benchFixtureId,
+            int slotIndex,
+            out AssemblyPartSlot removedPart,
+            out PryRemovalResult salvage,
+            out string feedback)
+            => _timberInteriorCtrl.TryPryPartFromAssemblyBench(benchFixtureId, slotIndex, out removedPart, out salvage, out feedback);
+
+        public bool TryFinalizeAssemblyBench(
+            uint benchFixtureId,
+            out FinalizedCompositeObject finalized,
+            out string feedback,
+            bool clearBenchOnSuccess = true)
+            => _timberInteriorCtrl.TryFinalizeAssemblyBench(benchFixtureId, out finalized, out feedback, clearBenchOnSuccess);
+
+        public bool TryMountCompositeDoorAtWorld(
+            in FinalizedCompositeObject finalized,
+            ReadOnlySpan<AssemblyPartSlot> parts,
+            Vector3 hingeWorldPos,
+            float yawDeg,
+            HingeKind hingeKind,
+            byte hingeCount,
+            out HingeMountEvaluation mountEvaluation,
+            out uint spawnedDoorFixtureId,
+            out string feedback,
+            int explicitSupportPieceIdx = -1,
+            float explicitSupportMaxTorqueNm = -1f)
+        {
+            int supportIdx = explicitSupportPieceIdx;
+            float supportMaxTorqueNm = explicitSupportMaxTorqueNm;
+            if (supportIdx < 0 || supportMaxTorqueNm <= 0f)
+            {
+                if (_rigidTimberBridge.TryFindNearestDoorSupportPiece(
+                        hingeWorldPos, 1.8f, out int foundIdx, out float foundMaxTorque, out _))
+                {
+                    if (supportIdx < 0) supportIdx = foundIdx;
+                    if (supportMaxTorqueNm <= 0f) supportMaxTorqueNm = foundMaxTorque;
+                }
+                else if (supportMaxTorqueNm <= 0f)
+                {
+                    supportMaxTorqueNm = HingedCompositeDoorSystem.GetPresetSupportMaxTorqueNm(DoorSupportPresetKind.PineStud10x10);
+                }
+            }
+
+            return _timberInteriorCtrl.TryMountCompositeDoor(
+                in finalized,
+                parts,
+                hingeWorldPos,
+                yawDeg,
+                hingeKind,
+                hingeCount,
+                supportIdx,
+                supportMaxTorqueNm,
+                SharedVoxelMaterial,
+                out mountEvaluation,
+                out spawnedDoorFixtureId,
+                out feedback);
+        }
+
+        public bool TryPlaceBrickMold(BrickMoldKind kind, Vector3 worldPos, out uint moldId, out string feedback)
+            => _timberSiteRigCtrl.TryPlaceBrickMoldVisual(kind, worldPos, SharedVoxelMaterial, out moldId, out feedback);
+
+        public bool TryPlaceBrickDryingRack(Vector3 worldPos, float yawDeg, bool isSheltered, out uint rackId, out string feedback)
+            => _timberSiteRigCtrl.TryPlaceBrickDryingRackVisual(worldPos, yawDeg, isSheltered, SharedVoxelMaterial, out rackId, out feedback);
+
+        public bool TryAssembleClampKiln(
+            Vector3 worldPos,
+            ReadOnlySpan<DryingBrickSlot> slots,
+            int fuelUnits,
+            bool mudSealed,
+            out uint kilnId,
+            out string feedback)
+            => _timberSiteRigCtrl.TryAssembleClampKilnVisual(worldPos, slots, fuelUnits, mudSealed, SharedVoxelMaterial, out kilnId, out feedback);
+
+        public bool TryCreatePalletSled(Vector3 worldPos, float yawDeg, out uint sledId, out string feedback)
+            => _timberSiteRigCtrl.TryCreatePalletSledVisual(worldPos, yawDeg, SharedVoxelMaterial, out sledId, out feedback);
+
+        public bool TryLoadPalletOntoSled(uint sledId, uint pileId, out string feedback)
+            => _timberSiteRigCtrl.TryLoadPalletOntoSledVisual(sledId, pileId, out feedback);
+
+        public bool TryMovePalletSled(uint sledId, Vector3 targetPos, float upslopeAngleDeg, out float speedMultiplier, out string feedback)
+            => _timberSiteRigCtrl.TryMovePalletSledVisual(sledId, targetPos, upslopeAngleDeg, out speedMultiplier, out feedback);
+
+        public bool TryUnloadPalletFromSled(uint sledId, Vector3 groundPos, out uint unloadedPileId)
+            => _timberSiteRigCtrl.TryUnloadPalletFromSledVisual(sledId, groundPos, out unloadedPileId);
 
         private int ResolveCombinedStructureDirtyGeneration()
         {
@@ -4787,7 +5071,7 @@ namespace Stratocraft.Character
                     out _lastTimberPreviewHudHint,
                     _blueprintPlannerCtrl);
                 if (string.IsNullOrEmpty(_lastTimberPreviewHudHint) &&
-                    !(_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive) &&
+                    !_blueprintPlannerCtrl.IsDrawingModeActive &&
                     PlayerCamera != null &&
                     _rigidTimberBridge.TryInspectAimedPostGeotechHud(
                         PlayerCamera.transform.position, PlayerCamera.transform.forward, 5.5f, out string aimedPostHud))
@@ -5753,8 +6037,8 @@ namespace Stratocraft.Character
                 !_isBodyInspectMode &&
                 !_isPlayerDeathScreenOpen &&
                 !_miningCtrl.IsCrystalActive &&
-                !(_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive) &&
-                !_architectSiteCamera.IsOverheadActive &&
+                !_blueprintPlannerCtrl.IsDrawingModeActive &&
+                !(_architectSiteCamera != null && _architectSiteCamera.IsOverheadActive) &&
                 Time.frameCount != _recipeBookConsumedHotkeyFrame &&
                 StratocraftDualInput.ConsumeKeyDown(KeyCode.T))
             {
@@ -5767,7 +6051,7 @@ namespace Stratocraft.Character
 
             // [K] BIRLESIK SOKUM / KALDIRMA TUSU (Once gecici kalip/dikme/kemer/gergi sokumu, sonra direk/kutuk geri alma!)
             if (!uiBlocked && !_miningCtrl.IsCrystalActive && !_timberPreviewConsumedClickThisFrame &&
-                !(_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.IsDrawingModeActive) && !_blueprintPlannerCtrl.ConsumedKeyKThisFrame &&
+                !_blueprintPlannerCtrl.IsDrawingModeActive && !_blueprintPlannerCtrl.ConsumedKeyKThisFrame &&
                 Input.GetKeyDown(KeyCode.K))
             {
                 bool handledTempSupportStrip = false;
@@ -7149,7 +7433,7 @@ namespace Stratocraft.Character
             }
             if (!globalHotkeysBlocked &&
                 Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyCameraToggle) &&
-                !_architectSiteCamera.IsActive)
+                !(_architectSiteCamera != null && _architectSiteCamera.IsActive))
             {
                 _isFirstPersonMode = !_isFirstPersonMode;
                 ApplyFirstPersonVisibility();
@@ -7741,6 +8025,10 @@ namespace Stratocraft.Character
 
                 _rigidTimberBridge.ReadBinaryState(br, SharedVoxelMaterial);
                 _timberInteriorCtrl.ReadBinaryState(br, SharedVoxelMaterial, _bedSpawnService, _rigidTimberBridge);
+                if (_rigidTimberBridge.LastLoadedBinaryFormatVersion >= 5)
+                {
+                    _timberInteriorCtrl.RestoreFromSaveV5(in _rigidTimberBridge.CurrentRevisionV5Payload, SharedVoxelMaterial);
+                }
                 _blueprintPlannerCtrl.ReadBinaryState(br, _rigidTimberBridge);
                 return true;
             }
@@ -10685,13 +10973,11 @@ namespace Stratocraft.Character
 
         public static bool IsVoxelDoorCandidateMaterial(byte materialId)
         {
-            return materialId is
+            return MaterialIdCatalog.IsNaturalTreeWoodMaterial(materialId) ||
+                materialId is
                 MaterialIdCatalog.WoodPlank or
                 MaterialIdCatalog.IronGrating or
                 MaterialIdCatalog.TreatedTimberBeam or
-                MaterialIdCatalog.OakWood or
-                MaterialIdCatalog.Ironwood or
-                MaterialIdCatalog.SpiritWood or
                 MaterialIdCatalog.ChinkedLogBlock or
                 MaterialIdCatalog.IronTieBeamBlock or
                 MaterialIdCatalog.StructuralSteelHBeam;
@@ -11591,9 +11877,10 @@ namespace Stratocraft.Character
                     => new Color(0.18f, 0.17f, 0.21f, 1.0f), // Koyu bazalt / obsidyen
                 MaterialIdCatalog.MagmaBlock or MaterialIdCatalog.CampfireBlock or MaterialIdCatalog.PrimitiveStoneKilnBlock
                     => new Color(0.56f, 0.21f, 0.09f, 1.0f), // Kor volkanik kaya
-                MaterialIdCatalog.OakWood or MaterialIdCatalog.Ironwood or MaterialIdCatalog.SpiritWood or
+                byte woodMat when MaterialIdCatalog.IsNaturalTreeWoodMaterial(woodMat)
+                    => new Color(0.44f, 0.29f, 0.16f, 1.0f), // Ahsap / agac govdesi (14 tur)
                 MaterialIdCatalog.YggdrasilBranch or MaterialIdCatalog.WoodPlank
-                    => new Color(0.44f, 0.29f, 0.16f, 1.0f), // Ahsap / agac govdesi
+                    => new Color(0.44f, 0.29f, 0.16f, 1.0f), // Ahsap / kalas
                 _ => new Color(0.39f, 0.40f, 0.42f, 1.0f)    // Kaya / maden tasi grisi
             };
         }
@@ -12253,6 +12540,23 @@ namespace Stratocraft.Character
                     _wsHudVisible = _timberInteriorCtrl.TryBuildCrosshairOrProximityPrompt(
                         transform.position, camP, camF, _holsterCtrl, _windmillCtrl.GetMaxOmegaNear(transform.position, 14.0f),
                         out _wsHudTitle, out _wsHudDetail, out _wsHudControls);
+
+                    _sawhorseHudPreviewActive = _wsHudVisible &&
+                        _timberInteriorCtrl.TryGetSawhorseCrossSectionPreview(
+                            transform.position,
+                            _sawhorseHudCentersScratch,
+                            out _sawhorseHudPlan,
+                            out _sawhorseHudSpec,
+                            out _,
+                            4.2f);
+                    if (_sawhorseHudPreviewActive)
+                    {
+                        _sawhorseHudHeaderCache =
+                            $"Ø{_sawhorseHudPlan.InnerBarkFreeDiameterM * 100f:0.#}cm iç → {_sawhorseHudSpec.WidthM * 100f:0.#}×{_sawhorseHudSpec.ThicknessM * 100f:0.#}cm";
+                        _sawhorseHudFooterCache = _sawhorseHudPlan.IsGeometricallyValid
+                            ? $"🟢 {_sawhorseHudPlan.TotalBoards}× TAHTA + {_sawhorseHudPlan.ReusableFlitchCount} Kapak"
+                            : "🔴 SIĞMIYOR! (Ø < Köşegen)";
+                    }
                 }
 
                 if (_wsHudVisible && !_unifiedRadialWheel.IsOpen)
@@ -12280,6 +12584,7 @@ namespace Stratocraft.Character
                         {
                             alignment = TextAnchor.MiddleCenter,
                             fontSize = 12,
+                            wordWrap = true,
                             normal = { textColor = new Color(0.95f, 0.96f, 0.98f, 0.98f) }
                         };
                     }
@@ -12294,14 +12599,19 @@ namespace Stratocraft.Character
                         };
                     }
 
-                    const float wsW = 640f;
-                    const float wsH = 74f;
+                    const float wsW = 740f;
+                    const float wsH = 84f;
                     float wsX = cx - wsW * 0.5f;
-                    float wsY = Mathf.Max(cy + 48f, Screen.height - 230f);
+                    float wsY = Mathf.Max(cy + 48f, Screen.height - 238f);
                     GUI.Box(new Rect(wsX, wsY, wsW, wsH), GUIContent.none, _wsHudBoxStyle);
                     GUI.Label(new Rect(wsX + 8f, wsY + 4f, wsW - 16f, 22f), _wsHudTitle, _wsHudTitleStyle);
-                    GUI.Label(new Rect(wsX + 8f, wsY + 26f, wsW - 16f, 20f), _wsHudDetail, _wsHudDetailStyle);
-                    GUI.Label(new Rect(wsX + 8f, wsY + 48f, wsW - 16f, 20f), _wsHudControls, _wsHudCtrlStyle);
+                    GUI.Label(new Rect(wsX + 8f, wsY + 25f, wsW - 16f, 32f), _wsHudDetail, _wsHudDetailStyle);
+                    GUI.Label(new Rect(wsX + 8f, wsY + 58f, wsW - 16f, 22f), _wsHudControls, _wsHudCtrlStyle);
+
+                    if (_sawhorseHudPreviewActive)
+                    {
+                        DrawSawhorseCrossSectionPreviewWidget(wsX, wsY, wsW, wsH);
+                    }
                 }
             }
 
@@ -16590,6 +16900,7 @@ namespace Stratocraft.Character
             Color prevBg = GUI.backgroundColor;
             Color prevContent = GUI.contentColor;
 
+            float curY = topY;
             for (int i = 0; i < visibleCount; i++)
             {
                 ref readonly HudToastEntry entry = ref _hudToastScratch[i];
@@ -16602,7 +16913,10 @@ namespace Stratocraft.Character
                     _ => new Color(0.32f, 0.70f, 0.96f, fade01)
                 };
 
-                Rect r = new Rect(baseX, topY + i * 34f, toastW, 30f);
+                _hudToastContents[i].text = entry.Message;
+                float toastH = Mathf.Max(30f, _toastBoxStyle!.CalcHeight(_hudToastContents[i], toastW) + 6f);
+                Rect r = new Rect(baseX, curY, toastW, toastH);
+                curY += toastH + 4f;
                 GUI.color = new Color(0.06f, 0.09f, 0.13f, 0.94f * fade01);
                 GUI.DrawTexture(r, Texture2D.whiteTexture);
                 GUI.color = accentColor;
@@ -16611,7 +16925,6 @@ namespace Stratocraft.Character
                 GUI.color = Color.white;
                 GUI.backgroundColor = new Color(0f, 0f, 0f, 0f);
                 GUI.contentColor = new Color(0.98f, 0.99f, 1.0f, fade01);
-                _hudToastContents[i].text = entry.Message;
                 GUI.Box(r, _hudToastContents[i], _toastBoxStyle!);
             }
 
@@ -18381,11 +18694,15 @@ namespace Stratocraft.Character
 
             if (_timberInteriorCtrl.HasNearbySawhorse(transform.position, 4.2f))
             {
-                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.SawhorseRecipes, "🪚 BIÇKI\nSEHPASI", w =>
+                int curPreset = _timberInteriorCtrl.GetSawhorseSelectedRecipeNear(transform.position, 4.2f);
+                _unifiedRadialWheel.StartKeyHoldOrToggle(KeyCode.V, RadialWheelContextId.SawhorseRecipes, "🪚 BIÇKI\nKESİTİ", w =>
                 {
-                    w.AddMainSlice(0, "🪵 Yapı Parçaları", "4× Kalas, Kat Merdiveni Kiti, Vinç Makarası (3)", new Color(0.32f, 0.44f, 0.26f, 0.88f), opensSubWheel: true);
-                    w.AddMainSlice(1, "🚪 Kapı & Mobilya Kitleri", "Kapı, Pencere Kepengi, Yatak, Sandık, Masa, Meşale, Raf (7)", new Color(0.46f, 0.34f, 0.22f, 0.88f), opensSubWheel: true);
-                    w.AddMainSlice(2, "🏡 Yaşayan Ev & Sıva Kitleri", "Harç Teknesi, Odun Rafı, Kazan, Fıçı, Kiler, Halı, Kandil, Korkuluk, Hızar (10)", new Color(0.28f, 0.42f, 0.56f, 0.88f), opensSubWheel: true);
+                    w.AddMainSlice(0, "📏 3×10 cm Çıta", "Board3x10Cm — Çatı latası / ince çıta", new Color(0.32f, 0.46f, 0.28f, 0.90f), isActiveCurrent: curPreset == 0);
+                    w.AddMainSlice(1, "🪵 3×15 cm Tahta", "Board3x15Cm — Kapı / duvar kaplama tahtası", new Color(0.36f, 0.50f, 0.28f, 0.90f), isActiveCurrent: curPreset == 1);
+                    w.AddMainSlice(2, "🪵 5×20 cm Kalas", "Plank5x20Cm — Döşeme / iskele kalası", new Color(0.46f, 0.40f, 0.24f, 0.90f), isActiveCurrent: curPreset == 2);
+                    w.AddMainSlice(3, "🧱 10×10 cm Dikme", "Post10x10Cm — Taşıyıcı ahşap dikme", new Color(0.50f, 0.34f, 0.22f, 0.90f), isActiveCurrent: curPreset == 3);
+                    w.AddMainSlice(4, "🏗️ 15×15 cm Kiriş", "Beam15x15Cm — Yatay ana kiriş", new Color(0.44f, 0.32f, 0.46f, 0.90f), isActiveCurrent: curPreset == 4);
+                    w.AddMainSlice(5, "🏛️ 20×20 cm Sütun", "Column20x20Cm — Ağır ana sütun (kalın tomruk)", new Color(0.30f, 0.40f, 0.56f, 0.90f), isActiveCurrent: curPreset == 5);
                 });
                 return;
             }
@@ -18490,34 +18807,7 @@ namespace Stratocraft.Character
 
             if (ctx == RadialWheelContextId.SawhorseRecipes)
             {
-                int curIdx = _timberInteriorCtrl.GetSawhorseSelectedRecipeNear(transform.position, 4.2f);
-                if (parentActionId == 0)
-                {
-                    int[] ids = { 0, 9, 8 };
-                    for (int i = 0; i < ids.Length; i++)
-                    {
-                        var rec = Stratocraft.Physics.RigidTimber.TimberCabinInteriorSystem.SawhorseRecipes[ids[i]];
-                        _unifiedRadialWheel.AddSubSlice(ids[i], rec.DisplayName, "Bıçkı Sehpası [E] üretim tarifini ayarla", new Color(0.30f, 0.46f, 0.26f, 0.88f), isActiveCurrent: curIdx == ids[i]);
-                    }
-                }
-                else if (parentActionId == 1)
-                {
-                    int[] ids = { 1, 2, 3, 4, 5, 6, 7 };
-                    for (int i = 0; i < ids.Length; i++)
-                    {
-                        var rec = Stratocraft.Physics.RigidTimber.TimberCabinInteriorSystem.SawhorseRecipes[ids[i]];
-                        _unifiedRadialWheel.AddSubSlice(ids[i], rec.DisplayName, "Bıçkı Sehpası [E] kit tarifini ayarla", new Color(0.46f, 0.34f, 0.22f, 0.88f), isActiveCurrent: curIdx == ids[i]);
-                    }
-                }
-                else
-                {
-                    int[] ids = { 10, 11, 12, 13, 14, 15, 16, 17, 18, 19 };
-                    for (int i = 0; i < ids.Length; i++)
-                    {
-                        var rec = Stratocraft.Physics.RigidTimber.TimberCabinInteriorSystem.SawhorseRecipes[ids[i]];
-                        _unifiedRadialWheel.AddSubSlice(ids[i], rec.DisplayName, "Bıçkı Sehpası [E] yaşayan ev kiti tarifini ayarla", new Color(0.28f, 0.42f, 0.56f, 0.88f), isActiveCurrent: curIdx == ids[i]);
-                    }
-                }
+                // 6 TimberCrossSectionPlanner kesit sablonu dogrudan ana carkta secilir (alt menuye gerek yok).
                 return;
             }
 
@@ -20592,6 +20882,7 @@ namespace Stratocraft.Character
                 }
             }
 
+            string carriedPalletSummary = string.Empty;
             if (_carriedSitePileId != 0u)
             {
                 Vector3 dropPos = ComputeGroundPlacementPosInFront(1.8f);
@@ -20602,7 +20893,11 @@ namespace Stratocraft.Character
                     isCreativeMode: _holsterCtrl.IsCreativeMode,
                     usingPalletSled: false);
                 _carriedSitePileId = 0u;
+                carriedPalletSummary = "Boş Palet";
             }
+
+            PhysicalCarryState carryBeforeDrop = _holsterCtrl.PhysicalCarry;
+            string centralDropSummary = FormatPhysicalCarryDropSummary(in carryBeforeDrop);
 
             int centralDropped = _holsterCtrl.DropCentralizedPhysicalCarryToWorld(
                 transform,
@@ -20614,11 +20909,9 @@ namespace Stratocraft.Character
                 transform.position,
                 out string itemDropSummary,
                 out bool wasHoldingHeavyLoad);
-            if (centralDropped > 0) wasHoldingHeavyLoad = true;
+            if (centralDropped > 0 || !string.IsNullOrEmpty(carriedPalletSummary)) wasHoldingHeavyLoad = true;
 
-            string combinedSummary = string.IsNullOrEmpty(itemDropSummary)
-                ? detachedVehicles
-                : (string.IsNullOrEmpty(detachedVehicles) ? itemDropSummary : $"{itemDropSummary}+{detachedVehicles}");
+            string combinedSummary = JoinNonEmptyDropParts(centralDropSummary, itemDropSummary, carriedPalletSummary, detachedVehicles);
 
             // Yalnizca araba/el arabasi birakildiysa [R4-DROP] logunu burada yaz (esya birakildiysa DropAllCarriedLoadsToWorld zaten yazdi)
             if (droppedCount == 0 && !string.IsNullOrEmpty(detachedVehicles))
@@ -20643,6 +20936,46 @@ namespace Stratocraft.Character
             _lastTimberPreviewHudHint = feedback;
             _holsterCtrl.InventoryUi.ShowCarryRejectToast(feedback);
             return droppedCount > 0 || wasHoldingHeavyLoad || !string.IsNullOrEmpty(detachedVehicles);
+        }
+
+        private static string FormatPhysicalCarryDropSummary(in PhysicalCarryState carry)
+        {
+            if (!carry.IsCarrying) return string.Empty;
+            int cnt = Mathf.Max(1, carry.TotalUnitCount);
+            return carry.Kind switch
+            {
+                CarryKind.BrickStack => $"{cnt}× Pişmiş Tuğla",
+                CarryKind.GreenBrickStack => $"{cnt}× Islak Yeşil Tuğla",
+                CarryKind.AshlarBlock => $"{cnt}× Kesme Taş",
+                CarryKind.RoofTileStack => $"{cnt}× Kiremit",
+                CarryKind.RoundLog => $"{cnt}× Kütük ({carry.TotalMassKg:F0} kg)",
+                CarryKind.TimberBoardStack => $"{cnt}× Tahta/Kalas",
+                CarryKind.BrickHod => $"{cnt}× Tuğla Teknesi (BrickHod)",
+                CarryKind.DualBuckets => $"{cnt}× Dolu Kova",
+                CarryKind.CementSack => $"{cnt}× Çimento/Kireç Çuvalı",
+                CarryKind.GlassPane => $"{cnt}× Kurşunlu Cam",
+                CarryKind.HackBoard => $"{cnt}× Yeşil Tuğla Tablası",
+                CarryKind.MoldCrate => $"{cnt}× Tuğla Kalıbı",
+                CarryKind.EmptyPallet => "Boş Palet",
+                CarryKind.CompositeDoor => $"Bileşik Kapı ({carry.TotalMassKg:F0} kg)",
+                CarryKind.FurnitureObj => $"Ahşap Mobilya ({carry.TotalMassKg:F0} kg)",
+                _ => $"{cnt}× Fiziksel Yük"
+            };
+        }
+
+        private static string JoinNonEmptyDropParts(string a, string b, string c, string d)
+        {
+            string res = string.Empty;
+            void Append(string part)
+            {
+                if (string.IsNullOrWhiteSpace(part)) return;
+                res = string.IsNullOrEmpty(res) ? part : $"{res} + {part}";
+            }
+            Append(a);
+            if (!string.Equals(b, a, StringComparison.Ordinal)) Append(b);
+            Append(c);
+            Append(d);
+            return string.IsNullOrEmpty(res) ? "Elde Taşınan Yük" : res;
         }
 
         // --- Faz R5.4–R5.5: Kirilgan Kargo Darbesi, Yagmur Baglayici Bozulmasi ve Ocak/Mangal Isi Sorgusu ---

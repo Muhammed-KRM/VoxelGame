@@ -1169,7 +1169,8 @@ namespace Stratocraft.StandaloneCoreTests
             // Burada hem v3 ikili akis duzeninin cekirdek alanlari hem de kaynak dosya sozlesmesi dogrulanir.
             string repoRoot = FindRepoRoot();
             string bridgeSrc = File.ReadAllText(Path.Combine(repoRoot, "Assets", "_Stratocraft", "Character", "Stage1RigidTimberBridge.cs"));
-            Assert.That(bridgeSrc, Does.Contain("public const int BinaryFormatVersion = 4;"));
+            Assert.That(bridgeSrc, Does.Contain("public const int BinaryFormatVersion = 5;"));
+            Assert.That(bridgeSrc, Does.Contain("public const int LegacyV4BinaryFormatVersion = 4;"));
             Assert.That(bridgeSrc, Does.Contain("LegacyV3BinaryFormatVersion = 3;"));
             Assert.That(bridgeSrc, Does.Contain("_pieceRole[i]"));
             Assert.That(bridgeSrc, Does.Contain("_pieceMortarType[i]"));

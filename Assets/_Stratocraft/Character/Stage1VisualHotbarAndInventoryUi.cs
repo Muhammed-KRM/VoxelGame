@@ -228,7 +228,7 @@ namespace Stratocraft.Character
             if (kind == InventoryItemKind.VoxelBlock)
             {
                 if (subId == MaterialIdCatalog.QuartzGem) return PhysicalItemArchetype.QuartzCrystalCluster;
-                return (subId == MaterialIdCatalog.OakWood || subId == MaterialIdCatalog.Ironwood || subId == MaterialIdCatalog.SpiritWood ||
+                return (MaterialIdCatalog.IsNaturalTreeWoodMaterial(subId) ||
                         subId == MaterialIdCatalog.WoodPlank || subId == MaterialIdCatalog.TreatedTimberBeam)
                     ? PhysicalItemArchetype.SplitFirewood
                     : PhysicalItemArchetype.ArchitecturalBlock;

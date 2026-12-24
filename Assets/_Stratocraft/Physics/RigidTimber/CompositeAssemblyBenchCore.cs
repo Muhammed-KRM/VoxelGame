@@ -1098,11 +1098,11 @@ namespace Stratocraft.Physics.RigidTimber
                 WriteVector3(b.Slice(8, 12), s.LocalCenterM);
                 WriteVector3(b.Slice(20, 12), s.DimensionsM);
                 WriteQuaternion(b.Slice(32, 16), s.LocalRotation);
-                BinaryPrimitives.WriteSingleLittleEndian(b.Slice(48, 4), s.Moisture01);
-                BinaryPrimitives.WriteSingleLittleEndian(b.Slice(52, 4), s.MassKg);
+                WriteSingleLe(b.Slice(48, 4), s.Moisture01);
+                WriteSingleLe(b.Slice(52, 4), s.MassKg);
                 BinaryPrimitives.WriteInt32LittleEndian(b.Slice(56, 4), s.RequiredFasteners);
                 BinaryPrimitives.WriteInt32LittleEndian(b.Slice(60, 4), s.CompletedFasteners);
-                BinaryPrimitives.WriteSingleLittleEndian(b.Slice(64, 4), s.CurrentHoldProgressSec);
+                WriteSingleLe(b.Slice(64, 4), s.CurrentHoldProgressSec);
                 offset += SerializedSlotByteSize;
             }
 
@@ -1149,12 +1149,12 @@ namespace Stratocraft.Physics.RigidTimber
                     LocalCenterM = ReadVector3(b.Slice(8, 12)),
                     DimensionsM = ReadVector3(b.Slice(20, 12)),
                     LocalRotation = ReadQuaternion(b.Slice(32, 16)),
-                    Moisture01 = BinaryPrimitives.ReadSingleLittleEndian(b.Slice(48, 4)),
-                    MassKg = BinaryPrimitives.ReadSingleLittleEndian(b.Slice(52, 4)),
+                    Moisture01 = ReadSingleLe(b.Slice(48, 4)),
+                    MassKg = ReadSingleLe(b.Slice(52, 4)),
                     MetalTempC = 20f,
                     RequiredFasteners = BinaryPrimitives.ReadInt32LittleEndian(b.Slice(56, 4)),
                     CompletedFasteners = BinaryPrimitives.ReadInt32LittleEndian(b.Slice(60, 4)),
-                    CurrentHoldProgressSec = BinaryPrimitives.ReadSingleLittleEndian(b.Slice(64, 4))
+                    CurrentHoldProgressSec = ReadSingleLe(b.Slice(64, 4))
                 };
                 _slots[i] = s;
                 if (s.IsOccupied)
@@ -1217,33 +1217,41 @@ namespace Stratocraft.Physics.RigidTimber
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void WriteSingleLe(Span<byte> dst, float value)
+            => BinaryPrimitives.WriteInt32LittleEndian(dst, BitConverter.SingleToInt32Bits(value));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float ReadSingleLe(ReadOnlySpan<byte> src)
+            => BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(src));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void WriteVector3(Span<byte> dst, Vector3 v)
         {
-            BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(0, 4), v.X);
-            BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(4, 4), v.Y);
-            BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(8, 4), v.Z);
+            WriteSingleLe(dst.Slice(0, 4), v.X);
+            WriteSingleLe(dst.Slice(4, 4), v.Y);
+            WriteSingleLe(dst.Slice(8, 4), v.Z);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Vector3 ReadVector3(ReadOnlySpan<byte> src) => new Vector3(
-            BinaryPrimitives.ReadSingleLittleEndian(src.Slice(0, 4)),
-            BinaryPrimitives.ReadSingleLittleEndian(src.Slice(4, 4)),
-            BinaryPrimitives.ReadSingleLittleEndian(src.Slice(8, 4)));
+            ReadSingleLe(src.Slice(0, 4)),
+            ReadSingleLe(src.Slice(4, 4)),
+            ReadSingleLe(src.Slice(8, 4)));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static void WriteQuaternion(Span<byte> dst, Quaternion q)
         {
-            BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(0, 4), q.X);
-            BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(4, 4), q.Y);
-            BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(8, 4), q.Z);
-            BinaryPrimitives.WriteSingleLittleEndian(dst.Slice(12, 4), q.W);
+            WriteSingleLe(dst.Slice(0, 4), q.X);
+            WriteSingleLe(dst.Slice(4, 4), q.Y);
+            WriteSingleLe(dst.Slice(8, 4), q.Z);
+            WriteSingleLe(dst.Slice(12, 4), q.W);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static Quaternion ReadQuaternion(ReadOnlySpan<byte> src) => new Quaternion(
-            BinaryPrimitives.ReadSingleLittleEndian(src.Slice(0, 4)),
-            BinaryPrimitives.ReadSingleLittleEndian(src.Slice(4, 4)),
-            BinaryPrimitives.ReadSingleLittleEndian(src.Slice(8, 4)),
-            BinaryPrimitives.ReadSingleLittleEndian(src.Slice(12, 4)));
+            ReadSingleLe(src.Slice(0, 4)),
+            ReadSingleLe(src.Slice(4, 4)),
+            ReadSingleLe(src.Slice(8, 4)),
+            ReadSingleLe(src.Slice(12, 4)));
     }
 }

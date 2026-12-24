@@ -108,7 +108,7 @@ def _define_base_materials() -> dict[int, tuple[tuple[int, int, int], int, int, 
         150: ((204, 178, 104), 232, 0, 0, 3),    # StrawChinkingBundle
         151: ((194, 188, 176), 214, 0, 0, 7),    # CrushedLimeAggregate
         152: ((184, 142, 84), 190, 0, 2, 27),    # FormworkTimberBoard
-        # Faz U1: 11 Yeni Kanonik Dogal Agac Turu Odun Malzemesi (153..159, 161..164, ProcMode = 2, +0.0 MB VRAM)
+        # Faz U1: 11 yeni kanonik agac odun malzemesi (153..159, 161..164, ProcMode=2, +0.0 MB)
         153: ((216, 192, 152), 178, 0, 2, 26),   # BirchWood (Hus)
         154: ((202, 176, 128), 192, 0, 2, 26),   # PoplarWood (Kavak)
         155: ((210, 174, 122), 184, 0, 2, 24),   # SpruceWood (Ladin)

@@ -91,9 +91,7 @@ namespace Stratocraft.Character
                 return MaterialImpactClass.FoliageOrAir;
             }
 
-            if (materialId == MaterialIdCatalog.OakWood ||
-                materialId == MaterialIdCatalog.Ironwood ||
-                materialId == MaterialIdCatalog.SpiritWood ||
+            if (MaterialIdCatalog.IsNaturalTreeWoodMaterial(materialId) ||
                 materialId == MaterialIdCatalog.YggdrasilBranch ||
                 materialId == MaterialIdCatalog.WoodPlank)
             {

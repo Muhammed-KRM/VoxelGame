@@ -967,9 +967,7 @@ namespace Stratocraft.Character
 
             TimberWoodSpecies sp = target.IsPlank
                 ? TimberWoodSpecies.Pine
-                : (target.WoodMat == MaterialIdCatalog.Ironwood
-                    ? TimberWoodSpecies.Ironwood
-                    : (target.WoodMat == MaterialIdCatalog.SpiritWood ? TimberWoodSpecies.Cedar : TimberWoodSpecies.Oak));
+                : WoodSpeciesPhysicsLut.FromMaterialIdOrDefault(target.WoodMat);
 
             RigidTimberPieceKind pieceKind = target.IsPlank ? RigidTimberPieceKind.Plank : RigidTimberPieceKind.Log;
             RigidStructurePiece piece = RigidStructurePiece.Create(
@@ -1424,9 +1422,7 @@ namespace Stratocraft.Character
             byte mat = VoxelBitUtility.GetMaterialId(raw);
             byte shape = VoxelBitUtility.GetShapeId(raw);
             if (shape == ArchitecturalShapeCatalog.OctagonalColumn ||
-                mat == MaterialIdCatalog.OakWood ||
-                mat == MaterialIdCatalog.Ironwood ||
-                mat == MaterialIdCatalog.SpiritWood)
+                MaterialIdCatalog.IsNaturalTreeWoodMaterial(mat))
             {
                 return true;
             }

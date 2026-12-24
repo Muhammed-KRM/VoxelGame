@@ -89,6 +89,7 @@ namespace Stratocraft.Character
             public float CustomCutLengthM;
             public TimberMillingTier SelectedMillingTier = TimberMillingTier.FrameSaw;
             public CompositeAssemblyBench? AssemblyBench;
+            public GameObject? AssemblyPartsGo;
             public CompositeDoorRecord DoorRecord;
             public bool HasCompositeDoorRecord;
             public AssemblyPartSlot[]? DoorCompositeParts;
@@ -2259,12 +2260,17 @@ namespace Stratocraft.Character
                 fx.PhysicsBody.Position.Y - bodyCenterOffsetY,
                 fx.PhysicsBody.Position.Z);
 
+            bool isBrokenDetachedDoor = fx.Kind == InteriorFixtureKind.HingedDoor && fx.HasCompositeDoorRecord && fx.DoorRecord.IsBrokenFree;
             bool landed = newPos.y <= supportY + 0.025f && MathF.Abs(fx.PhysicsBody.LinearVelocity.Y) <= 0.15f;
+            if (isBrokenDetachedDoor && fx.ToppleTiltDeg < 84f)
+            {
+                fx.ToppleAngularVelDeg = Mathf.Min(210f, Mathf.Max(fx.ToppleAngularVelDeg, 95f) + 220f * dt);
+            }
             if (fx.ToppleAngularVelDeg > 0.5f)
             {
-                float maxTilt = desc.IsWallMounted ? 86f : 32f;
+                float maxTilt = (desc.IsWallMounted || isBrokenDetachedDoor) ? 86f : 32f;
                 fx.ToppleTiltDeg = Mathf.Min(maxTilt, fx.ToppleTiltDeg + fx.ToppleAngularVelDeg * dt);
-                if (landed)
+                if (landed && (!isBrokenDetachedDoor || fx.ToppleTiltDeg >= 84f))
                 {
                     fx.ToppleAngularVelDeg = Mathf.Max(0f, fx.ToppleAngularVelDeg - 260f * dt);
                 }
@@ -2369,7 +2375,7 @@ namespace Stratocraft.Character
             }
 
             byte placedSubId = 0;
-            if (!isCreativeMode && !TryConsumeFixtureMaterials(kind, holster, out string miss, out placedSubId))
+            if (!isCreativeMode && !TryConsumeFixtureMaterials(kind, worldPos, holster, out string miss, out placedSubId))
             {
                 feedback = miss;
                 return false;
@@ -4178,7 +4184,73 @@ namespace Stratocraft.Character
             return false;
         }
 
-        private static bool TryConsumeFixtureMaterials(InteriorFixtureKind kind, Stage1HolsterAndBackpackController holster, out string missing, out byte placedSubId)
+        private bool TryConsumeWoodBoardOrLogSource(
+            Vector3 worldPos,
+            Stage1HolsterAndBackpackController holster,
+            int neededBoards,
+            int fallbackFirewood,
+            out string missingSummary)
+        {
+            missingSummary = string.Empty;
+            var ui = holster.InventoryUi;
+
+            // 1) Kucaktaki fiziksel tasima (PhysicalCarry: TimberBoardStack veya RoundLog)
+            if (holster.PhysicalCarry.IsCarrying)
+            {
+                if (holster.PhysicalCarry.Kind == CarryKind.TimberBoardStack && holster.PhysicalCarry.TotalUnitCount >= neededBoards)
+                {
+                    if (holster.PhysicalCarryRef.TryDepositMatchingUnits(expectedItemKindId: 0, maxUnitsToDeposit: neededBoards, out _, emitLog: false) >= neededBoards)
+                    {
+                        if (!holster.PhysicalCarry.IsCarrying) holster.CarryCore.ClearAllShoulderCargo();
+                        holster.RecalculateTotalCarriedMassKg(0f);
+                        return true;
+                    }
+                }
+                else if (holster.PhysicalCarry.Kind == CarryKind.RoundLog)
+                {
+                    holster.ClearCarriedShoulderLog();
+                    holster.RecalculateTotalCarriedMassKg(0f);
+                    return true;
+                }
+            }
+
+            // 2) Yakindaki santiye kereste/kutuk paleti (<= 8.0m)
+            if (SitePileRegistryRef != null)
+            {
+                SysVec3 p = new SysVec3(worldPos.x, worldPos.y, worldPos.z);
+                if (SitePileRegistryRef.TryFindNearestSitePile(p, 8.0f, out SiteMaterialPileRecord timberPile, filterKind: SiteMaterialPileKind.TimberStack, requireStock: true) &&
+                    timberPile.CurrentCount >= neededBoards &&
+                    SitePileRegistryRef.TryConsumeFromSpecificSitePile(timberPile.Id, neededBoards, out _))
+                {
+                    return true;
+                }
+                if (SitePileRegistryRef.TryFindNearestSitePile(p, 8.0f, out SiteMaterialPileRecord logPile, filterKind: SiteMaterialPileKind.LogStack, requireStock: true) &&
+                    logPile.CurrentCount >= 1 &&
+                    SitePileRegistryRef.TryConsumeFromSpecificSitePile(logPile.Id, 1, out _))
+                {
+                    return true;
+                }
+            }
+
+            // 3) Ham Survival canta malzemeleri (SplitFirewood veya mevcutsa TimberPlank)
+            int havePlanks = ui.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true);
+            if (havePlanks >= neededBoards && ui.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, neededBoards, ignoreSubId: true))
+                return true;
+
+            int haveFirewood = ui.CountItemInInventory(InventoryItemKind.SplitFirewood, 0, ignoreSubId: true);
+            if (haveFirewood >= fallbackFirewood && ui.TryConsumeItemFromInventory(InventoryItemKind.SplitFirewood, 0, fallbackFirewood, ignoreSubId: true))
+                return true;
+
+            missingSummary = $"Kucakta {neededBoards}× Tahta / 1× Kütük, yakında (8m) Kereste/Kütük Paleti VEYA {fallbackFirewood}× Yarma Odun ({haveFirewood}/{fallbackFirewood})";
+            return false;
+        }
+
+        private bool TryConsumeFixtureMaterials(
+            InteriorFixtureKind kind,
+            Vector3 worldPos,
+            Stage1HolsterAndBackpackController holster,
+            out string missing,
+            out byte placedSubId)
         {
             missing = string.Empty;
             placedSubId = 0;
@@ -4200,31 +4272,121 @@ namespace Stratocraft.Character
                     return false;
 
                 case InteriorFixtureKind.SawhorseBench:
+                {
                     if (TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 1, out placedSubId))
                         return true;
-                    missing = "🪚 Bıçkı Sehpası için önce [I] Bez Örtüde Sehpa Kiti üret (2 Yarma Odun + 2 Dal + 2 Bitki Lifi)!";
+                    // Survival ham malzeme yolu: 2x Yarma Odun (veya fiziksel kutuk/palet) + 2x Dal + 2x Bitki Lifi (yasakli canta kiti gerekmez!)
+                    int shSticks = ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true);
+                    int shFiber = ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true);
+                    if (shSticks >= 2 && shFiber >= 2 &&
+                        TryConsumeWoodBoardOrLogSource(worldPos, holster, neededBoards: 2, fallbackFirewood: 2, out _))
+                    {
+                        ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 2, ignoreSubId: true);
+                        ui.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 2, ignoreSubId: true);
+                        return true;
+                    }
+                    int shWood = ui.CountItemInInventory(InventoryItemKind.SplitFirewood, 0, ignoreSubId: true);
+                    missing = $"🪚 Bıçkı Sehpası için 2× Yarma Odun ({shWood}/2) [veya Kütük/Kereste Paleti] + 2× Dal ({shSticks}/2) + 2× Bitki Lifi ({shFiber}/2) gerekir!";
                     return false;
+                }
+
+                case InteriorFixtureKind.CarpentryAssemblyBench:
+                {
+                    if (TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, GetKitSubIdForFixture(kind), out placedSubId) ||
+                        TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 0, out placedSubId))
+                        return true;
+                    int cbSticks = ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true);
+                    int cbFiber = ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true);
+                    if (cbSticks >= 2 && cbFiber >= 2 &&
+                        TryConsumeWoodBoardOrLogSource(worldPos, holster, neededBoards: 2, fallbackFirewood: 4, out _))
+                    {
+                        ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 2, ignoreSubId: true);
+                        ui.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 2, ignoreSubId: true);
+                        return true;
+                    }
+                    missing = $"🪚 Marangozluk Montaj Tezgâhı için 2× Tahta (Kucak/Kereste Paleti veya 4× Yarma Odun) + 2× Dal ({cbSticks}/2) + 2× Bitki Lifi ({cbFiber}/2) gerekir!";
+                    return false;
+                }
+
+                case InteriorFixtureKind.BlacksmithWeldingBench:
+                {
+                    if (TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, GetKitSubIdForFixture(kind), out placedSubId) ||
+                        TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 0, out placedSubId))
+                        return true;
+                    int ironCnt = ui.CountItemInInventory(InventoryItemKind.WroughtIronBar, 0, ignoreSubId: true)
+                                + ui.CountItemInInventory(InventoryItemKind.MetalIngot, 0, ignoreSubId: true)
+                                + ui.CountItemInInventory(InventoryItemKind.IronHardware, 0, ignoreSubId: true)
+                                + ui.CountItemInInventory(InventoryItemKind.WroughtIronNail, 0, ignoreSubId: true);
+                    int stoneCnt = ui.CountItemInInventory(InventoryItemKind.RoughStoneChunk, 0, ignoreSubId: true);
+                    bool hasMetalOrStone = ironCnt >= 2 || stoneCnt >= 4;
+                    if (hasMetalOrStone &&
+                        TryConsumeWoodBoardOrLogSource(worldPos, holster, neededBoards: 2, fallbackFirewood: 4, out _))
+                    {
+                        if (ironCnt >= 2)
+                        {
+                            int rem = 2;
+                            int takeBar = Mathf.Min(rem, ui.CountItemInInventory(InventoryItemKind.WroughtIronBar, 0, ignoreSubId: true));
+                            if (takeBar > 0 && ui.TryConsumeItemFromInventory(InventoryItemKind.WroughtIronBar, 0, takeBar, ignoreSubId: true)) rem -= takeBar;
+                            if (rem > 0)
+                            {
+                                int takeIngot = Mathf.Min(rem, ui.CountItemInInventory(InventoryItemKind.MetalIngot, 0, ignoreSubId: true));
+                                if (takeIngot > 0 && ui.TryConsumeItemFromInventory(InventoryItemKind.MetalIngot, 0, takeIngot, ignoreSubId: true)) rem -= takeIngot;
+                            }
+                            if (rem > 0)
+                            {
+                                int takeHw = Mathf.Min(rem, ui.CountItemInInventory(InventoryItemKind.IronHardware, 0, ignoreSubId: true));
+                                if (takeHw > 0 && ui.TryConsumeItemFromInventory(InventoryItemKind.IronHardware, 0, takeHw, ignoreSubId: true)) rem -= takeHw;
+                            }
+                            if (rem > 0) ui.TryConsumeItemFromInventory(InventoryItemKind.WroughtIronNail, 0, rem, ignoreSubId: true);
+                        }
+                        else
+                        {
+                            ui.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 4, ignoreSubId: true);
+                        }
+                        return true;
+                    }
+                    missing = $"⚒️ Demirci / Kaynak Tezgâhı için (2× Demir [{ironCnt}/2] veya 4× Taş [{stoneCnt}/4]) + 2× Tahta (Palet/Kucak veya 4× Yarma Odun) gerekir!";
+                    return false;
+                }
 
                 case InteriorFixtureKind.WoodBed:
                     if (TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 2, out placedSubId) ||
                         TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 5, out placedSubId) ||
                         TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 0, out placedSubId))
                         return true;
-                    missing = "🛏️ Yatak için Bıçkı Sehpasında Yatak Kiti veya [I] Bez Örtüde İlkel Yaprak Döşek (6 Yaprak + 2 Dal + 2 Lif) üret!";
+                    if (ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true) >= 4 &&
+                        TryConsumeWoodBoardOrLogSource(worldPos, holster, neededBoards: 2, fallbackFirewood: 4, out _))
+                    {
+                        ui.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 4, ignoreSubId: true);
+                        return true;
+                    }
+                    missing = "🛏️ Yatak için 2× Tahta (Kucak/Palet veya 4× Yarma Odun) + 4× Bitki Lifi gerekir!";
                     return false;
 
                 case InteriorFixtureKind.StorageChest:
                     if (TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 3, out placedSubId) ||
                         TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 0, out placedSubId))
                         return true;
-                    missing = "📦 Eşya Sandığı için önce Bıçkı Sehpasında Sandık Kiti (6 Kalas + 2 Lif) üretmelisin!";
+                    if (ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true) >= 2 &&
+                        TryConsumeWoodBoardOrLogSource(worldPos, holster, neededBoards: 4, fallbackFirewood: 4, out _))
+                    {
+                        ui.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 2, ignoreSubId: true);
+                        return true;
+                    }
+                    missing = "📦 Eşya Sandığı için 4× Tahta (Kucak/Palet veya 4× Yarma Odun) + 2× Bitki Lifi gerekir!";
                     return false;
 
                 case InteriorFixtureKind.TableAndBench:
                     if (TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 4, out placedSubId) ||
                         TryConsumeSpecificKit(ui, InventoryItemKind.InteriorFurnitureKit, 0, out placedSubId))
                         return true;
-                    missing = "🪑 Masa & Bank için önce Bıçkı Sehpasında Masa Kiti üretmelisin!";
+                    if (ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true) >= 2 &&
+                        TryConsumeWoodBoardOrLogSource(worldPos, holster, neededBoards: 2, fallbackFirewood: 4, out _))
+                    {
+                        ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 2, ignoreSubId: true);
+                        return true;
+                    }
+                    missing = "🪑 Masa & Bank için 2× Tahta (Kucak/Palet veya 4× Yarma Odun) + 2× Dal gerekir!";
                     return false;
 
                 case InteriorFixtureKind.StoneFireplaceWithChimney:
@@ -4275,7 +4437,6 @@ namespace Stratocraft.Character
                         return false;
                     }
 
-                    int havePlanks = ui.CountItemInInventory(InventoryItemKind.TimberPlank, 0, ignoreSubId: true);
                     int haveSticks = ui.CountItemInInventory(InventoryItemKind.Stick, 0, ignoreSubId: true);
                     int haveFib = ui.CountItemInInventory(InventoryItemKind.PlantFiber, 0, ignoreSubId: true);
                     if (kind == InteriorFixtureKind.WovenRugAndHideMat && haveFib >= 6)
@@ -4283,13 +4444,13 @@ namespace Stratocraft.Character
                         ui.TryConsumeItemFromInventory(InventoryItemKind.PlantFiber, 0, 6, ignoreSubId: true);
                         return true;
                     }
-                    if (havePlanks >= 2 && haveSticks >= 2)
+                    if (haveSticks >= 2 &&
+                        TryConsumeWoodBoardOrLogSource(worldPos, holster, neededBoards: 2, fallbackFirewood: 3, out _))
                     {
-                        ui.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 2, ignoreSubId: true);
                         ui.TryConsumeItemFromInventory(InventoryItemKind.Stick, 0, 2, ignoreSubId: true);
                         return true;
                     }
-                    missing = $"🪚 {kind} için Bıçkı Sehpasında ilgili kiti veya 2× Kalas ({havePlanks}/2) + 2× Dal ({haveSticks}/2) gerekir!";
+                    missing = $"🪚 {kind} için 2× Tahta (Kucak/Kereste Paleti veya 3× Yarma Odun) + 2× Dal ({haveSticks}/2) gerekir!";
                     return false;
                 }
             }
@@ -5295,9 +5456,9 @@ namespace Stratocraft.Character
             if (SitePileRegistryRef != null &&
                 SitePileRegistryRef.TryFindNearestSitePile(
                     new SysVec3(benchPos.x, benchPos.y, benchPos.z),
-                    maxRadiusMeters: 4.5f,
-                    SiteMaterialPileKind.TimberStack,
-                    out SiteMaterialPileRecord pileRec))
+                    maxDistM: 4.5f,
+                    out SiteMaterialPileRecord pileRec,
+                    filterKind: SiteMaterialPileKind.TimberStack))
             {
                 depositedToPile = SitePileRegistryRef.BulkDepositIntoPile(pileRec.Id, totalBoards);
             }
@@ -5621,12 +5782,41 @@ namespace Stratocraft.Character
             return true;
         }
 
+        private static void EmitOrientedBox(
+            List<FacetedVoxelTriangle> dst,
+            Vector3 center,
+            Vector3 halfExtents,
+            Quaternion rot,
+            byte matId)
+        {
+            Vector3 c0 = center + rot * new Vector3(-halfExtents.x, -halfExtents.y, -halfExtents.z);
+            Vector3 c1 = center + rot * new Vector3( halfExtents.x, -halfExtents.y, -halfExtents.z);
+            Vector3 c2 = center + rot * new Vector3( halfExtents.x,  halfExtents.y, -halfExtents.z);
+            Vector3 c3 = center + rot * new Vector3(-halfExtents.x,  halfExtents.y, -halfExtents.z);
+            Vector3 c4 = center + rot * new Vector3(-halfExtents.x, -halfExtents.y,  halfExtents.z);
+            Vector3 c5 = center + rot * new Vector3( halfExtents.x, -halfExtents.y,  halfExtents.z);
+            Vector3 c6 = center + rot * new Vector3( halfExtents.x,  halfExtents.y,  halfExtents.z);
+            Vector3 c7 = center + rot * new Vector3(-halfExtents.x,  halfExtents.y,  halfExtents.z);
+
+            EmitQuad(dst, c3, c2, c1, c0, rot * Vector3.back, matId);
+            EmitQuad(dst, c4, c5, c6, c7, rot * Vector3.forward, matId);
+            EmitQuad(dst, c0, c4, c7, c3, rot * Vector3.left, matId);
+            EmitQuad(dst, c5, c1, c2, c6, rot * Vector3.right, matId);
+            EmitQuad(dst, c7, c6, c2, c3, rot * Vector3.up, matId);
+            EmitQuad(dst, c0, c1, c5, c4, rot * Vector3.down, matId);
+        }
+
         private void RebuildCompositeDoorVisual(InteriorFixture fx)
         {
             if (fx.PivotTr == null || fx.DoorCompositeParts == null || fx.DoorCompositePartCount <= 0)
                 return;
 
             _meshScratch.Clear();
+            float maxX = Mathf.Max(0.45f, fx.DoorRecord.LeafWidthM);
+            float maxY = Mathf.Max(0.90f, fx.DoorRecord.LeafHeightM);
+            float baseLeafHalfZ = 0.025f;
+            int plankOrdinal = 0;
+
             for (int p = 0; p < fx.DoorCompositePartCount; p++)
             {
                 ref readonly AssemblyPartSlot part = ref fx.DoorCompositeParts[p];
@@ -5642,18 +5832,217 @@ namespace Stratocraft.Character
                             : WoodSpeciesPhysicsLut.ToMaterialId(part.WoodSpecies)));
 
                 Vector3 c = new Vector3(part.LocalCenterM.X, part.LocalCenterM.Y, part.LocalCenterM.Z);
-                Vector3 half = new Vector3(
-                    Mathf.Max(0.01f, part.DimensionsM.X * 0.5f),
-                    Mathf.Max(0.01f, part.DimensionsM.Y * 0.5f),
-                    Mathf.Max(0.005f, part.DimensionsM.Z * 0.5f));
-                EmitBox(_meshScratch, c - half, c + half, mat);
+                float hx = Mathf.Max(0.01f, part.DimensionsM.X * 0.5f);
+                float hy = Mathf.Max(0.01f, part.DimensionsM.Y * 0.5f);
+                float hz = Mathf.Max(0.008f, part.DimensionsM.Z * 0.5f);
+
+                bool isBraceOrRail = part.Role == AssemblyStructuralRole.DiagonalZBrace
+                                  || part.Role == AssemblyStructuralRole.HorizontalLedgeBatten;
+                Quaternion q = new Quaternion(part.LocalRotation.X, part.LocalRotation.Y, part.LocalRotation.Z, part.LocalRotation.W);
+                bool hasRotation = q.x * q.x + q.y * q.y + q.z * q.z > 1e-4f && q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w > 0.1f;
+
+                if (isBraceOrRail)
+                {
+                    // Kuşak ve çapraz Z-kuşak kapı kanadından belirgin taşsın (±0.052m Z)
+                    float braceHz = Mathf.Max(hz, 0.022f);
+                    byte braceMat = mat == MaterialIdCatalog.PineWood ? MaterialIdCatalog.OakWood : mat;
+                    Vector3 frontCenter = new Vector3(c.x, c.y, baseLeafHalfZ + braceHz * 0.72f);
+                    Vector3 backCenter = new Vector3(c.x, c.y, -(baseLeafHalfZ + braceHz * 0.72f));
+                    if (hasRotation)
+                    {
+                        q = Quaternion.Normalize(q);
+                        EmitOrientedBox(_meshScratch, frontCenter, new Vector3(hx, hy, braceHz), q, braceMat);
+                        EmitOrientedBox(_meshScratch, backCenter, new Vector3(hx, hy, braceHz), q, braceMat);
+                    }
+                    else
+                    {
+                        EmitBox(_meshScratch, frontCenter - new Vector3(hx, hy, braceHz), frontCenter + new Vector3(hx, hy, braceHz), braceMat);
+                        EmitBox(_meshScratch, backCenter - new Vector3(hx, hy, braceHz), backCenter + new Vector3(hx, hy, braceHz), braceMat);
+                    }
+                }
+                else
+                {
+                    // Dikey kapı tahtalarında 0.004m derz aralığı ve hafif ton kontrastı
+                    if (part.PartKind == AssemblyPartKind.WoodBoard && hx > 0.025f)
+                    {
+                        hx = Mathf.Max(0.01f, hx - 0.002f);
+                        if ((plankOrdinal & 1) == 1 && mat == MaterialIdCatalog.OakWood)
+                        {
+                            mat = MaterialIdCatalog.PineWood;
+                        }
+                        else if ((plankOrdinal & 1) == 1 && mat == MaterialIdCatalog.PineWood)
+                        {
+                            mat = MaterialIdCatalog.OakWood;
+                        }
+                        plankOrdinal++;
+                    }
+                    baseLeafHalfZ = Mathf.Max(baseLeafHalfZ, hz);
+                    if (hasRotation)
+                    {
+                        EmitOrientedBox(_meshScratch, c, new Vector3(hx, hy, hz), Quaternion.Normalize(q), mat);
+                    }
+                    else
+                    {
+                        EmitBox(_meshScratch, c - new Vector3(hx, hy, hz), c + new Vector3(hx, hy, hz), mat);
+                    }
+                }
+
+                maxX = Mathf.Max(maxX, c.x + hx);
+                maxY = Mathf.Max(maxY, c.y + hy);
             }
+
+            // Menteşe şeritleri (HingeCount adet, sol menteşe ekseninde x=0) + menteşe milleri + kilit mandalı
+            byte hingeMat = fx.DoorRecord.HingeKind switch
+            {
+                HingeKind.LeatherStrapHinge => MaterialIdCatalog.LeatherPadding,
+                HingeKind.HeavyForgedHinge => MaterialIdCatalog.Steel,
+                _ => MaterialIdCatalog.IronTieBeamBlock
+            };
+            int hingeCount = Mathf.Clamp(fx.DoorRecord.HingeCount, 2, 4);
+            float strapZ = baseLeafHalfZ + 0.036f;
+            float strapLen = Mathf.Min(0.36f, maxX * 0.42f);
+            for (int h = 0; h < hingeCount; h++)
+            {
+                float t = hingeCount == 1 ? 0.5f : (h / (float)(hingeCount - 1));
+                float hyPos = Mathf.Lerp(0.28f, Mathf.Max(0.55f, maxY - 0.30f), t);
+                EmitBox(_meshScratch, new Vector3(0.0f, hyPos - 0.045f, -strapZ), new Vector3(strapLen, hyPos + 0.045f, strapZ), hingeMat);
+                // Düşey menteşe pimi / kovanı (x=0 ekseni)
+                EmitBox(_meshScratch, new Vector3(-0.025f, hyPos - 0.065f, -0.025f), new Vector3(0.025f, hyPos + 0.065f, 0.025f), MaterialIdCatalog.Steel);
+            }
+
+            // Kapı kolu & mandal bloğu (sağ serbest kenar)
+            float handleX = Mathf.Max(0.28f, maxX - 0.14f);
+            float handleY = Mathf.Clamp(maxY * 0.48f, 0.70f, maxY - 0.30f);
+            EmitBox(_meshScratch, new Vector3(handleX - 0.03f, handleY - 0.07f, -(baseLeafHalfZ + 0.045f)), new Vector3(handleX + 0.03f, handleY + 0.07f, baseLeafHalfZ + 0.045f), MaterialIdCatalog.IronTieBeamBlock);
+            EmitBox(_meshScratch, new Vector3(handleX - 0.06f, handleY - 0.02f, -(baseLeafHalfZ + 0.068f)), new Vector3(handleX + 0.06f, handleY + 0.02f, baseLeafHalfZ + 0.068f), MaterialIdCatalog.Steel);
 
             if (_meshScratch.Count == 0) return;
             MeshFilter? mf = fx.PivotTr.GetComponent<MeshFilter>();
             if (mf != null)
             {
-                mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_CompositeDoor_{fx.Id}");
+                mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_CompositeDoor_{fx.Id}", mf.sharedMesh);
+            }
+        }
+
+        private void RebuildAssemblyBenchPartsVisual(InteriorFixture fx)
+        {
+            if (fx.RootGo == null || fx.AssemblyBench == null)
+                return;
+
+            if (fx.AssemblyBench.OccupiedPartCount <= 0)
+            {
+                if (fx.AssemblyPartsGo != null && fx.AssemblyPartsGo.activeSelf)
+                {
+                    fx.AssemblyPartsGo.SetActive(false);
+                }
+                return;
+            }
+
+            // Parça sınırlarının merkezini hesapla ki kapı/panel tezgah üstüne tam ortalı yatsın
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minY = float.MaxValue, maxY = float.MinValue;
+            for (int s = 0; s < fx.AssemblyBench.Capacity; s++)
+            {
+                ref readonly AssemblyPartSlot slot = ref fx.AssemblyBench.GetSlotRef(s);
+                if (!slot.IsOccupied) continue;
+                minX = Mathf.Min(minX, slot.LocalCenterM.X - slot.DimensionsM.X * 0.5f);
+                maxX = Mathf.Max(maxX, slot.LocalCenterM.X + slot.DimensionsM.X * 0.5f);
+                minY = Mathf.Min(minY, slot.LocalCenterM.Y - slot.DimensionsM.Y * 0.5f);
+                maxY = Mathf.Max(maxY, slot.LocalCenterM.Y + slot.DimensionsM.Y * 0.5f);
+            }
+            if (minX > maxX) return;
+
+            float midX = (minX + maxX) * 0.5f;
+            float midY = (minY + maxY) * 0.5f;
+            const float tableTopY = 0.90f;
+
+            _meshScratch.Clear();
+            int plankOrd = 0;
+            for (int s = 0; s < fx.AssemblyBench.Capacity; s++)
+            {
+                ref readonly AssemblyPartSlot slot = ref fx.AssemblyBench.GetSlotRef(s);
+                if (!slot.IsOccupied) continue;
+
+                byte mat = slot.MaterialId != 0
+                    ? slot.MaterialId
+                    : (slot.PartKind == AssemblyPartKind.SteelPlateOrBar
+                        ? MaterialIdCatalog.Steel
+                        : (slot.PartKind == AssemblyPartKind.GlassPaneInsert
+                            ? MaterialIdCatalog.LeadedGlassPane
+                            : WoodSpeciesPhysicsLut.ToMaterialId(slot.WoodSpecies)));
+
+                bool isBraceOrRail = slot.Role == AssemblyStructuralRole.DiagonalZBrace
+                                  || slot.Role == AssemblyStructuralRole.HorizontalLedgeBatten;
+
+                // Kapı yerel (X=genişlik, Y=boy, Z=kalınlık) -> Tezgâh üstü (X=boy, Z=genişlik, Y=0.90m + kalınlık)
+                float benchX = slot.LocalCenterM.Y - midY;
+                float benchZ = slot.LocalCenterM.X - midX;
+                float halfLenX = Mathf.Max(0.015f, slot.DimensionsM.Y * 0.5f);
+                float halfWidZ = Mathf.Max(0.015f, slot.DimensionsM.X * 0.5f);
+                float halfThickY = Mathf.Max(0.010f, slot.DimensionsM.Z * 0.5f);
+
+                if (slot.PartKind == AssemblyPartKind.WoodBoard && !isBraceOrRail && halfWidZ > 0.025f)
+                {
+                    halfWidZ = Mathf.Max(0.012f, halfWidZ - 0.003f);
+                    if ((plankOrd & 1) == 1 && mat == MaterialIdCatalog.OakWood) mat = MaterialIdCatalog.PineWood;
+                    else if ((plankOrd & 1) == 1 && mat == MaterialIdCatalog.PineWood) mat = MaterialIdCatalog.OakWood;
+                    plankOrd++;
+                }
+
+                float centerY = isBraceOrRail
+                    ? (tableTopY + 0.036f + halfThickY)
+                    : (tableTopY + halfThickY + 0.004f);
+
+                // Eğer parça yerel Z ekseninde döndürülmüşse (örn. çapraz Z-kuşak), tezgâh üstü Y eksenine yansıt
+                float rotZDeg = new Quaternion(slot.LocalRotation.X, slot.LocalRotation.Y, slot.LocalRotation.Z, slot.LocalRotation.W).eulerAngles.z;
+                bool hasBenchYaw = Mathf.Abs(Mathf.DeltaAngle(0f, rotZDeg)) > 1.0f;
+                Vector3 partCenter = new Vector3(benchX, centerY, benchZ);
+                Vector3 partHalf = new Vector3(halfLenX, halfThickY, halfWidZ);
+
+                if (hasBenchYaw)
+                {
+                    EmitOrientedBox(_meshScratch, partCenter, partHalf, Quaternion.Euler(0f, -rotZDeg, 0f), mat);
+                }
+                else
+                {
+                    EmitBox(_meshScratch, partCenter - partHalf, partCenter + partHalf, mat);
+                }
+
+                // Çakılmış çivi/perçin başlarını tezgah üzerindeki tahta üstünde belirgin koyu metal noktalar olarak göster
+                int nails = Mathf.Clamp(slot.CompletedFasteners, 0, 8);
+                if (nails > 0)
+                {
+                    byte nailMat = slot.AppliedFastenerKind == AssemblyFastenerKind.WoodenDowelPeg
+                        ? MaterialIdCatalog.TreatedTimberBeam
+                        : MaterialIdCatalog.IronTieBeamBlock;
+                    float nailY = centerY + halfThickY + 0.006f;
+                    for (int n = 0; n < nails; n++)
+                    {
+                        float frac = nails == 1 ? 0f : Mathf.Lerp(-0.70f, 0.70f, n / (float)(nails - 1));
+                        float nx = benchX + frac * halfLenX;
+                        EmitBox(_meshScratch, new Vector3(nx - 0.012f, nailY - 0.006f, benchZ - 0.012f), new Vector3(nx + 0.012f, nailY + 0.008f, benchZ + 0.012f), nailMat);
+                    }
+                }
+            }
+
+            if (_meshScratch.Count == 0) return;
+            if (fx.AssemblyPartsGo == null)
+            {
+                fx.AssemblyPartsGo = new GameObject($"AssemblyBenchParts_{fx.Id}");
+                fx.AssemblyPartsGo.transform.SetParent(fx.RootGo.transform, false);
+                fx.AssemblyPartsGo.AddComponent<MeshFilter>();
+                MeshRenderer mr = fx.AssemblyPartsGo.AddComponent<MeshRenderer>();
+                MeshRenderer? parentMr = fx.RootGo.GetComponent<MeshRenderer>();
+                if (parentMr != null && parentMr.sharedMaterial != null)
+                {
+                    mr.sharedMaterial = parentMr.sharedMaterial;
+                }
+            }
+            if (!fx.AssemblyPartsGo.activeSelf) fx.AssemblyPartsGo.SetActive(true);
+            MeshFilter? partsMf = fx.AssemblyPartsGo.GetComponent<MeshFilter>();
+            if (partsMf != null)
+            {
+                partsMf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_AssemblyParts_{fx.Id}", partsMf.sharedMesh);
             }
         }
 
@@ -5672,6 +6061,7 @@ namespace Stratocraft.Character
                 feedback = "⛔ Montaj tezgâhı parça kapasitesi dolu!";
                 return false;
             }
+            RebuildAssemblyBenchPartsVisual(fx);
             feedback = outcome.HasOverflowWarning
                 ? $"⚠️ TABLA TAŞMA UYARISI ({outcome.CurrentSpanLengthM:F2}×{outcome.CurrentSpanWidthM:F2}m)! [Shift+E] Uzatma Kızağı veya Yerinde Şablon kullanın."
                 : $"🪵 Parça tezgâha yerleştirildi (Slot #{outcome.SlotIndex + 1} | Toplam: {fx.AssemblyBench.OccupiedPartCount}).";
@@ -5701,6 +6091,7 @@ namespace Stratocraft.Character
                         s, playerNetId, fastenerKind, holdDtSeconds, hasHammerOrWelderTool,
                         out int newlyFastened, out bool partDone, emitLog: true))
                 {
+                    RebuildAssemblyBenchPartsVisual(fx);
                     ref readonly AssemblyPartSlot updated = ref fx.AssemblyBench.GetSlotRef(s);
                     feedback = partDone
                         ? $"🔨 Parça #{s + 1} tamamen sabitlendi ({updated.CompletedFasteners}/{updated.RequiredFasteners} {fastenerKind})!"
@@ -5730,6 +6121,7 @@ namespace Stratocraft.Character
                 feedback = "⛔ Sökülecek parça bulunamadı.";
                 return false;
             }
+            RebuildAssemblyBenchPartsVisual(fx);
             feedback = $"🔧 Parça #{slotIndex + 1} [K] ile söküldü (+{salvage.BentIronNailCount}× BentIronNail).";
             return true;
         }
@@ -5752,6 +6144,7 @@ namespace Stratocraft.Character
                 feedback = "⚠️ Montaj tamamlanmadı! Önce tüm parçaların bağlantılarını sabitleyin.";
                 return false;
             }
+            RebuildAssemblyBenchPartsVisual(fx);
             feedback = $"✅ Bileşik Nesne #{finalized.AssemblyId} kilitlendi!";
             return true;
         }
@@ -5843,6 +6236,7 @@ namespace Stratocraft.Character
                     {
                         fx.AssemblyBench ??= new CompositeAssemblyBench(fx.Id, AssemblyBenchKind.CarpentryAssemblyBench);
                         fx.AssemblyBench.TryReadBinaryState(bs.BenchBinaryState);
+                        RebuildAssemblyBenchPartsVisual(fx);
                     }
                 }
             }

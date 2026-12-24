@@ -1218,9 +1218,7 @@ namespace Stratocraft.Character
             }
 
             float hardness = GetMaterialHardness(mat);
-            bool isWood = mat == MaterialIdCatalog.OakWood ||
-                          mat == MaterialIdCatalog.Ironwood ||
-                          mat == MaterialIdCatalog.SpiritWood ||
+            bool isWood = MaterialIdCatalog.IsNaturalTreeWoodMaterial(mat) ||
                           mat == MaterialIdCatalog.WoodPlank;
             bool isSoftEarth = mat == MaterialIdCatalog.Dirt || mat == MaterialIdCatalog.Grass ||
                                mat == MaterialIdCatalog.Sand || mat == MaterialIdCatalog.LooseRubble ||
@@ -1378,9 +1376,7 @@ namespace Stratocraft.Character
             uint raw = voxels[idx];
             byte mat = VoxelBitUtility.GetMaterialId(raw);
             if (mat == MaterialIdCatalog.Air || mat == MaterialIdCatalog.Bedrock) return;
-            bool isWood = mat == MaterialIdCatalog.OakWood ||
-                          mat == MaterialIdCatalog.Ironwood ||
-                          mat == MaterialIdCatalog.SpiritWood ||
+            bool isWood = MaterialIdCatalog.IsNaturalTreeWoodMaterial(mat) ||
                           mat == MaterialIdCatalog.WoodPlank;
 
             byte brokenShape = VoxelBitUtility.GetShapeId(raw);
@@ -2354,8 +2350,7 @@ namespace Stratocraft.Character
                 subId = 0;
             }
             else if (string.Equals(customLabel, "Yarma Odun", StringComparison.OrdinalIgnoreCase) ||
-                     materialId == MaterialIdCatalog.OakWood || materialId == MaterialIdCatalog.Ironwood ||
-                     materialId == MaterialIdCatalog.SpiritWood)
+                     MaterialIdCatalog.IsNaturalTreeWoodMaterial(materialId))
             {
                 kind = InventoryItemKind.SplitFirewood;
                 subId = materialId;
@@ -2563,8 +2558,7 @@ namespace Stratocraft.Character
             Material? sharedMat)
         {
             byte mat = AimMaterialId;
-            bool isWood = mat == MaterialIdCatalog.OakWood || mat == MaterialIdCatalog.Ironwood ||
-                          mat == MaterialIdCatalog.SpiritWood || mat == MaterialIdCatalog.WoodPlank;
+            bool isWood = MaterialIdCatalog.IsNaturalTreeWoodMaterial(mat) || mat == MaterialIdCatalog.WoodPlank;
             float hardness = GetMaterialHardness(mat);
             bool isHardAnvilRock = !isWood && mat != MaterialIdCatalog.Air && hardness >= 2.0f;
             if (!isHardAnvilRock)
@@ -3692,6 +3686,7 @@ namespace Stratocraft.Character
             MaterialIdCatalog.Dirt or MaterialIdCatalog.Grass or MaterialIdCatalog.Sand or MaterialIdCatalog.LooseRubble or MaterialIdCatalog.GlowingMoss => 0.8f,
             MaterialIdCatalog.OakWood or MaterialIdCatalog.WoodPlank or MaterialIdCatalog.CampfireBlock => 1.4f,
             MaterialIdCatalog.Ironwood => 2.1f,
+            byte woodMat when MaterialIdCatalog.IsNaturalTreeWoodMaterial(woodMat) => 1.4f,
             MaterialIdCatalog.Stone or MaterialIdCatalog.Cobblestone or MaterialIdCatalog.StoneBrick or MaterialIdCatalog.Marble or MaterialIdCatalog.PrimitiveStoneKilnBlock or MaterialIdCatalog.Coal => 2.2f,
             MaterialIdCatalog.QuartzGem or MaterialIdCatalog.CopperOre or MaterialIdCatalog.TinOre => 2.6f,
             MaterialIdCatalog.IronOre or MaterialIdCatalog.GoldOre or MaterialIdCatalog.AmethystGem => 3.4f,
@@ -3720,6 +3715,7 @@ namespace Stratocraft.Character
             MaterialIdCatalog.Marble => "Kadim Mermer",
             MaterialIdCatalog.OakWood => "Mese Odunu",
             MaterialIdCatalog.Ironwood => "Demiragac Odunu",
+            byte woodMat when MaterialIdCatalog.IsNaturalTreeWoodMaterial(woodMat) => MaterialIdCatalog.GetDisplayName(woodMat),
             MaterialIdCatalog.WoodPlank => "Ahsap Kalas",
             MaterialIdCatalog.GlowingMoss => "Parlayan Yosun Yapragi",
             MaterialIdCatalog.LooseRubble => "Tas Moloz",

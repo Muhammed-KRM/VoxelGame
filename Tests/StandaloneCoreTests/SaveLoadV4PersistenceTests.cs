@@ -29,8 +29,10 @@ namespace Stratocraft.StandaloneCoreTests
         {
             Assert.That(Stage1RigidTimberBridge.BinaryFormatMagic, Is.EqualTo(0x52544232u));
             Assert.That(Stage1RigidTimberBridge.LegacyV3BinaryFormatVersion, Is.EqualTo(3));
-            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(4));
+            Assert.That(Stage1RigidTimberBridge.LegacyV4BinaryFormatVersion, Is.EqualTo(4));
+            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(5));
             Assert.That(Stage1RigidTimberBridge.RevisionV4TailMagic, Is.EqualTo(0x52563453u));
+            Assert.That(Stage1RigidTimberBridge.RevisionV5TailMagic, Is.EqualTo(0x52563553u));
         }
 
         [Test]
@@ -63,7 +65,7 @@ namespace Stratocraft.StandaloneCoreTests
 
             Assert.That(ok, Is.True);
             Assert.That(status, Is.EqualTo(BinarySaveReadStatus.Success));
-            Assert.That(loaded.FormatVersion, Is.EqualTo(4));
+            Assert.That(loaded.FormatVersion, Is.EqualTo(Stage1RigidTimberBridge.BinaryFormatVersion));
             Assert.That(loaded.NextPieceId, Is.EqualTo(10050u));
             Assert.That(loaded.NextBondId, Is.EqualTo(510u));
             Assert.That(loaded.NextIslandId, Is.EqualTo(7));
@@ -328,7 +330,7 @@ namespace Stratocraft.StandaloneCoreTests
 
             Assert.That(ok, Is.True);
             Assert.That(status, Is.EqualTo(BinarySaveReadStatus.Success));
-            Assert.That(loaded.FormatVersion, Is.EqualTo(4));
+            Assert.That(loaded.FormatVersion, Is.EqualTo(Stage1RigidTimberBridge.BinaryFormatVersion));
             Assert.That(loaded.NextPieceId, Is.EqualTo(20010u));
             Assert.That(loaded.NextBondId, Is.EqualTo(900u));
             Assert.That(loaded.NextIslandId, Is.EqualTo(14));
@@ -559,8 +561,8 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(st, Is.EqualTo(BinarySaveReadStatus.InvalidMagic));
             }
 
-            // 4) Unsupported version (0, -2, 99)
-            foreach (int badVer in new[] { 0, -2, 5, 99 })
+            // 4) Unsupported version (0, -2, BinaryFormatVersion+1, 99)
+            foreach (int badVer in new[] { 0, -2, Stage1RigidTimberBridge.BinaryFormatVersion + 1, 99 })
             {
                 using var badVerMs = new MemoryStream();
                 using (var bw = new BinaryWriter(badVerMs, System.Text.Encoding.UTF8, leaveOpen: true))

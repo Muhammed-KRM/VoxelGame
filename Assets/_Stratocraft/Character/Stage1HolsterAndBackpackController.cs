@@ -400,11 +400,8 @@ namespace Stratocraft.Character
         /// <summary>
         /// Save/Load v5 kancasi: kaydedilmis aktif fiziksel tasima durumunu geri yukler ve omuz durumunu senkronlar.
         /// </summary>
-        public bool TryReadActiveCarryStateV5(ReadOnlySpan<byte> source)
+        public void RestorePhysicalCarryState(in PhysicalCarryState loaded)
         {
-            if (!PhysicalCarryState.TryReadFromSpan(source, out PhysicalCarryState loaded))
-                return false;
-
             ClearAllShoulderCargo();
             _physicalCarry = loaded;
             if (loaded.Kind == CarryKind.RoundLog && loaded.TryGetSubEntry(0, out PhysicalCarrySubEntry logEntry))
@@ -436,6 +433,14 @@ namespace Stratocraft.Character
                     BrickHodCount = loaded.TotalUnitCount;
                 }
             }
+        }
+
+        public bool TryReadActiveCarryStateV5(ReadOnlySpan<byte> source)
+        {
+            if (!PhysicalCarryState.TryReadFromSpan(source, out PhysicalCarryState loaded))
+                return false;
+
+            RestorePhysicalCarryState(in loaded);
             return true;
         }
 
@@ -890,6 +895,28 @@ namespace Stratocraft.Character
 
         public bool TryReadActivePhysicalCarryV5(ReadOnlySpan<byte> source)
             => CarryCore.TryReadActiveCarryStateV5(source);
+
+        public void RestorePhysicalCarryState(in PhysicalCarryState loaded)
+        {
+            CarryCore.RestorePhysicalCarryState(in loaded);
+            if (CarryCore.IsCarryingAnyShoulderCargo)
+            {
+                byte matId = CarryCore.IsCarryingBrickHod ? CarryCore.BrickHodMaterialId : CarryCore.ShoulderLogMaterialId;
+                if (_lastShoulderBodyRoot != null)
+                {
+                    EnsureShoulderTimberLogProxyInitialized(_lastShoulderBodyRoot, _lastShoulderMat, matId);
+                }
+            }
+            else
+            {
+                _wasCarryingBrickHodVisual = false;
+                if (_shoulderTimberLogProxyGo != null && _shoulderTimberLogProxyGo.activeSelf)
+                {
+                    _shoulderTimberLogProxyGo.SetActive(false);
+                }
+            }
+            RecalculateTotalCarriedMassKg(0f);
+        }
 
         public byte ShoulderLogMaterialId
         {
