@@ -5,6 +5,7 @@ using Stratocraft.Core.Constants;
 using Stratocraft.Core.Structures;
 using Stratocraft.Physics.Data;
 using Stratocraft.Physics.Jobs;
+using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Physics.Systems;
 using Stratocraft.Voxel.Data;
 using Stratocraft.WorldGen.Generators;
@@ -365,9 +366,7 @@ namespace Stratocraft.Character
         }
 
         internal static bool IsTreeTrunkMaterial(byte matId) =>
-            matId == MaterialIdCatalog.OakWood ||
-            matId == MaterialIdCatalog.Ironwood ||
-            matId == MaterialIdCatalog.SpiritWood;
+            WoodSpeciesPhysicsLut.TryFromMaterialId(matId, out _);
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         private static int FloorDiv16(int v) => v >= 0 ? (v >> 4) : -(((-v) + 15) >> 4);
@@ -1531,6 +1530,14 @@ namespace Stratocraft.Character
             public uint SplitParentId;
             public Stratocraft.Physics.RigidTimber.TimberWoodSpecies Species;
             public float DiameterMeters;
+            public float BaseDiameterMeters;
+            public float TopDiameterMeters;
+            public float PlankWidthMeters = 0.15f;
+            public float PlankThicknessMeters = 0.03f;
+            public float Moisture01 = 0.35f;
+            public float Decay01;
+            public float SawCutProgress01;
+            public byte MillingTier;
             public float MassKg;
             public GameObject? LogObject;
             public Rigidbody? Body;
@@ -1568,6 +1575,8 @@ namespace Stratocraft.Character
             public float AngularSpeedRad;
             public bool IsTreeCluster;
             public byte DominantShapeId;
+            public float TreeBaseDiameterM;
+            public float TreeTopDiameterM;
             public Vector3 AngularVelocityDeg;
             public GameObject? VisualProxy;
             public Rigidbody? ProxyRigidbody;
@@ -1621,7 +1630,10 @@ namespace Stratocraft.Character
                     ? log.ExactLengthMeters
                     : log.RemainingSegments * Mathf.Max(0.8f, log.SegmentLengthMeters);
                 float halfLen = Mathf.Max(0.6f, effLen * 0.5f);
-                float logRadius = Mathf.Clamp(log.DiameterMeters * 0.5f, 0.24f, 0.45f);
+                float logRadius = Mathf.Clamp(
+                    log.DiameterMeters > 0.05f ? log.DiameterMeters * 0.5f : 0.21f,
+                    WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM * 0.5f,
+                    WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM * 0.5f);
 
                 // Oyuncu kapsul merkezini (bel hizasi) kutuk dogru parcasina izdusur
                 Vector3 pMid = playerPos + Vector3.up * Mathf.Min(0.65f, playerHeight * 0.4f);
@@ -2042,6 +2054,8 @@ namespace Stratocraft.Character
             byte dominantShape = ArchitecturalShapeCatalog.FullMasonryCube;
             int trunkLxSum = 0, trunkLzSum = 0, trunkColumnCount = 0;
 
+            float decodedMaxDiamM = 0f;
+            float decodedMinDiamM = float.MaxValue;
             for (int ly = minLy; ly <= maxLy; ly++)
             {
                 for (int lz = minLz; lz <= maxLz; lz++)
@@ -2062,6 +2076,12 @@ namespace Stratocraft.Character
                                 trunkLxSum += lx;
                                 trunkLzSum += lz;
                                 trunkColumnCount++;
+                                byte dens7 = VoxelBitUtility.GetDensity(raw);
+                                if (TimberLogHarvestCatalog.TryDecodeTrunkDiameterFromVoxelDensity7(dens7, out float voxDiamM))
+                                {
+                                    if (voxDiamM > decodedMaxDiamM) decodedMaxDiamM = voxDiamM;
+                                    if (voxDiamM < decodedMinDiamM) decodedMinDiamM = voxDiamM;
+                                }
                             }
                         }
                     }
@@ -2226,6 +2246,36 @@ namespace Stratocraft.Character
             float initialAngSpeedRad = isTree ? 0.92f : 0.75f;
             Vector3 angVelDeg = toppleAxis * (initialAngSpeedRad * Mathf.Rad2Deg);
 
+            float resolvedTreeBaseDiamM = 0.42f;
+            float resolvedTreeTopDiamM = TimberLogHarvestCatalog.ComputeTopDiameterM(0.42f);
+            if (isTree)
+            {
+                if (decodedMaxDiamM >= WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM - 0.005f)
+                {
+                    resolvedTreeBaseDiamM = Mathf.Clamp(
+                        decodedMaxDiamM,
+                        WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM,
+                        WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM);
+                    resolvedTreeTopDiamM = decodedMinDiamM < decodedMaxDiamM - 0.005f
+                        ? Mathf.Clamp(decodedMinDiamM, TimberLogHarvestCatalog.MinTrunkTopDiameterM, resolvedTreeBaseDiamM)
+                        : TimberLogHarvestCatalog.ComputeTopDiameterM(resolvedTreeBaseDiamM);
+                }
+                else
+                {
+                    TimberWoodSpecies fellSpecies = WoodSpeciesPhysicsLut.FromMaterialIdOrDefault(
+                        hasWoodTrunk ? detectedWoodMat : cluster.DominantMaterialId,
+                        TimberWoodSpecies.Oak);
+                    TreeTrunkProfile fellProfile = TimberLogHarvestCatalog.ResolveTreeTrunkProfile(
+                        Mathf.FloorToInt(hingePivot.x),
+                        Mathf.FloorToInt(hingePivot.z),
+                        biomeId: 0,
+                        worldSeed: 1453u,
+                        explicitSpeciesOverride: fellSpecies);
+                    resolvedTreeBaseDiamM = fellProfile.BaseDiameterM;
+                    resolvedTreeTopDiamM = fellProfile.TopDiameterM;
+                }
+            }
+
             _ringBuffer[slotIdx] = new ActiveFallingClusterSlot
             {
                 IsActive = true,
@@ -2247,6 +2297,8 @@ namespace Stratocraft.Character
                 AngularSpeedRad = initialAngSpeedRad,
                 IsTreeCluster = isTree,
                 DominantShapeId = dominantShape,
+                TreeBaseDiameterM = resolvedTreeBaseDiamM,
+                TreeTopDiameterM = resolvedTreeTopDiamM,
                 AngularVelocityDeg = angVelDeg,
                 VisualProxy = proxy,
                 ProxyRigidbody = rb,
@@ -2574,8 +2626,23 @@ namespace Stratocraft.Character
             float yMid = SampleActualVoxelGroundY(worldChunks, midXZ.x, midXZ.z, refY);
             float yTip = SampleActualVoxelGroundY(worldChunks, tipXZ.x, tipXZ.z, refY);
 
+            TimberWoodSpecies treeSpecies = WoodSpeciesPhysicsLut.FromMaterialIdOrDefault(woodMat, TimberWoodSpecies.Oak);
+            float baseDiamM = slot.TreeBaseDiameterM >= WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM
+                ? Mathf.Clamp(slot.TreeBaseDiameterM, WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM, WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM)
+                : TimberLogHarvestCatalog.ResolveTreeTrunkProfile(
+                    Mathf.FloorToInt(slot.HingePivotWorld.x),
+                    Mathf.FloorToInt(slot.HingePivotWorld.z),
+                    biomeId: 0,
+                    worldSeed: 1453u,
+                    explicitSpeciesOverride: treeSpecies).BaseDiameterM;
+            float topDiamM = slot.TreeTopDiameterM >= TimberLogHarvestCatalog.MinTrunkTopDiameterM
+                ? Mathf.Clamp(slot.TreeTopDiameterM, TimberLogHarvestCatalog.MinTrunkTopDiameterM, baseDiamM)
+                : TimberLogHarvestCatalog.ComputeTopDiameterM(baseDiamM);
+            float meanDiamM = 0.5f * (baseDiamM + topDiamM);
+            float realMassKg = WoodSpeciesPhysicsLut.ComputeTaperedFrustumMassKg(treeSpecies, totalLogLength, baseDiamM, topDiamM, moisture01: 1.0f);
+
             float centerGroundY = Mathf.Max((yButt + yTip) * 0.5f, yMid);
-            Vector3 baseGroundPos = new Vector3(midXZ.x, centerGroundY + 0.44f, midXZ.z);
+            Vector3 baseGroundPos = new Vector3(midXZ.x, centerGroundY + meanDiamM * 0.5f, midXZ.z);
             Vector3 logSlopeDir = new Vector3(dirXZ.x * totalLogLength, yTip - yButt, dirXZ.z * totalLogLength).normalized;
             if (logSlopeDir.sqrMagnitude < 0.01f) logSlopeDir = dirXZ;
 
@@ -2590,18 +2657,7 @@ namespace Stratocraft.Character
             }
 
             _proxyTris.Clear();
-            for (int s = 0; s < segments; s++)
-            {
-                float offsetY = (s - (segments - 1) * 0.5f);
-                HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
-                    new System.Numerics.Vector3(-0.5f, offsetY - 0.5f, -0.5f),
-                    woodMat,
-                    ArchitecturalShapeCatalog.OctagonalColumn,
-                    0,
-                    1,
-                    _proxyTris,
-                    extendFoundationSkirt: false);
-            }
+            BuildFallenLogVisualTris(_proxyTris, segments, woodMat, tenonEndMask: 0, baseDiameterM: baseDiamM, topDiameterM: topDiamM);
 
             Mesh logMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_proxyTris, $"Mesh_FallenTreeLog_{Time.frameCount}");
             GameObject logGo = new GameObject($"FallenTreeLog_{woodMat}_{Time.frameCount}");
@@ -2618,18 +2674,27 @@ namespace Stratocraft.Character
             logGo.transform.rotation = Quaternion.LookRotation(skyUpZ, logSlopeDir);
 
             BoxCollider col = logGo.AddComponent<BoxCollider>();
-            col.size = new Vector3(1.15f, segments * 1.05f, 1.15f);
+            float colWidth = Mathf.Max(0.16f, baseDiamM * 1.06f);
+            col.size = new Vector3(colWidth, segments * 1.02f, colWidth);
 
             // KRITIK DUZELTME: Voksel arazi chunk'larinda PhysX MeshCollider kapali oldugundan (NearPhysicsColliderRadius = -1),
             // rb.useGravity = true ve isKinematic = false birakilirsa kutuk zeminin icinden gecerek sonsuzluga duser!
             // Bu yuzden Rigidbody kinematik tutulur ve dikey yercekimi/zemin oturma fizigi StepGroundedTreeLogs ile canli vokseller uzerinde cozulur.
             Rigidbody rb = logGo.AddComponent<Rigidbody>();
-            rb.mass = segments * 85f;
+            rb.mass = Mathf.Max(8f, realMassKg);
             rb.useGravity = false;
             rb.isKinematic = true;
 
+            uint felledPieceId = ++_nextRigidTimberPieceId;
             _fallenTreeLogs.Add(new FallenTreeLogInstance
             {
+                PieceId = felledPieceId,
+                Species = treeSpecies,
+                DiameterMeters = meanDiamM,
+                BaseDiameterMeters = baseDiamM,
+                TopDiameterMeters = topDiamM,
+                Moisture01 = 1.0f,
+                MassKg = realMassKg,
                 LogObject = logGo,
                 Body = rb,
                 Collider = col,
@@ -2637,10 +2702,20 @@ namespace Stratocraft.Character
                 RemainingSegments = segments,
                 InitialSegments = segments,
                 SegmentLengthMeters = 1.0f,
+                ExactLengthMeters = totalLogLength,
                 TrunkDirection = dirXZ,
                 CurrentDamage = 0f,
                 VerticalVelocity = 0f
             });
+
+            TimberLogHarvestCatalog.RecordWoodTransition(
+                WoodTransitionOp.TreeFell,
+                treeSpecies,
+                TreeAgeTier.Olgun,
+                baseDiamM,
+                topDiamM,
+                totalLogLength,
+                realMassKg);
 
             // Yaprak tacindan yere 2 adet fidan/dal parcasi duser; asil odunlar yerdeki kutugu baltayla parcalayinca toplanir!
             if (MiningControllerForItemDrops != null)
@@ -2683,9 +2758,13 @@ namespace Stratocraft.Character
                 float yMid = SampleActualVoxelGroundY(worldChunks, pos.x, pos.z, refY);
                 float yTip = SampleActualVoxelGroundY(worldChunks, pos.x + dirXZ.x * halfSpan, pos.z + dirXZ.z * halfSpan, refY);
 
-                float logRad = Mathf.Clamp(log.DiameterMeters > 0.1f ? log.DiameterMeters * 0.52f : 0.44f, 0.24f, 0.46f);
-                // OctagonalColumn mesh genisligi ~0.88m (yaricap 0.44m) oldugu icin tam yuzeye oturt:
-                float targetY = Mathf.Max((yButt + yTip) * 0.5f, yMid) + Mathf.Max(0.42f, logRad);
+                float logRad = log.IsSawnLongPlank
+                    ? Mathf.Clamp(log.PlankThicknessMeters * 0.5f, 0.015f, 0.30f)
+                    : Mathf.Clamp(
+                        log.DiameterMeters > 0.05f ? log.DiameterMeters * 0.5f : 0.21f,
+                        WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM * 0.5f,
+                        WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM * 0.5f);
+                float targetY = Mathf.Max((yButt + yTip) * 0.5f, yMid) + logRad;
                 if (pos.y > targetY + 0.04f)
                 {
                     log.VerticalVelocity = Mathf.Max(log.VerticalVelocity - GravityAcceleration * dt, -18f);
@@ -2855,10 +2934,13 @@ namespace Stratocraft.Character
             float distAlongAxis = Vector3.Dot(hitPoint - pBase, u);
             float t = Mathf.Clamp01(distAlongAxis / Mathf.Max(0.5f, currentLength));
 
-            // Eger govde son 2 bolumdeyse, dogrudan son kutuge donusur
+            float origBaseD = target.BaseDiameterMeters > 0.05f ? target.BaseDiameterMeters : (target.DiameterMeters > 0.05f ? target.DiameterMeters : 0.42f);
+            float origTopD = target.TopDiameterMeters > 0.05f ? target.TopDiameterMeters : TimberLogHarvestCatalog.ComputeTopDiameterM(origBaseD);
+
+            // Eger govde son 2 bolumdeyse, dogrudan son kutuge donusur (1:1 cap korunur)
             if (target.RemainingSegments <= 2)
             {
-                SpawnBuckedTimberLog(pCenter, target.WoodMaterialId, target.TrunkDirection);
+                SpawnBuckedTimberLog(pCenter, target.WoodMaterialId, target.TrunkDirection, DefaultVoxelMaterial, origBaseD, origTopD);
                 if (MiningControllerForItemDrops != null)
                 {
                     MiningControllerForItemDrops.SpawnDroppedWorldItem(
@@ -2866,13 +2948,15 @@ namespace Stratocraft.Character
                 }
                 if (target.LogObject != null) UnityEngine.Object.Destroy(target.LogObject);
                 _fallenTreeLogs.RemoveAt(hitIndex);
-                feedback = "AGAC GOVDESI TAMAMEN BOYLNDI! Son Agir Kutuk ayrildi (Omuzlamak icin [E], yarmak icin baltayla vurun).";
+                feedback = "AGAC GOVDESI TAMAMEN BOYLANDI! Son Agir Kutuk ayrildi (Omuzlamak icin [E], yarmak icin baltayla vurun).";
                 return true;
             }
 
-            // KM-1.3: Vurulan noktadan kalici 2 ayri tek-parca kutuge bolme (ONCE listeden cikar ki index kaymasiyla kutuk silinmesin!)
+            // KM-1.3 & U1: Vurulan noktadan kalici 2 ayri tek-parca kutuge bolme (konik cap dip -> kesim -> tepe surekliligiyle!)
             int baseSegs = Mathf.Clamp(Mathf.RoundToInt(t * target.RemainingSegments), 1, target.RemainingSegments - 1);
             int tipSegs = target.RemainingSegments - baseSegs;
+            float cutFrac = Mathf.Clamp01(baseSegs / (float)Mathf.Max(1, target.RemainingSegments));
+            float cutDiamD = Mathf.Lerp(origBaseD, origTopD, cutFrac);
             const float cutSepHalfM = 0.24f;
             Quaternion origRot = target.LogObject != null ? target.LogObject.transform.rotation : Quaternion.identity;
 
@@ -2882,43 +2966,54 @@ namespace Stratocraft.Character
                 _fallenTreeLogs.RemoveAt(hitIndex);
                 Vector3 basePos = pBase + u * (baseSegs * target.SegmentLengthMeters * 0.5f) - u * cutSepHalfM;
                 Vector3 tipPos = pTip - u * (tipSegs * target.SegmentLengthMeters * 0.5f) + u * cutSepHalfM;
-                SpawnBuckedTimberLog(basePos, target.WoodMaterialId, target.TrunkDirection, DefaultVoxelMaterial);
-                SpawnBuckedTimberLog(tipPos, target.WoodMaterialId, target.TrunkDirection, DefaultVoxelMaterial);
-                feedback = $"🪓 KÜTÜK VURDUĞUN YERDEN İKİ AYRI PARÇAYA AYRILDI! ({baseSegs}m + {tipSegs}m — [E] ile omuzlayıp götürebilirsin!).";
+                SpawnBuckedTimberLog(basePos, target.WoodMaterialId, target.TrunkDirection, DefaultVoxelMaterial, origBaseD, cutDiamD);
+                SpawnBuckedTimberLog(tipPos, target.WoodMaterialId, target.TrunkDirection, DefaultVoxelMaterial, cutDiamD, origTopD);
+                feedback = $"🪓 KÜTÜK VURDUĞUN YERDEN İKİ AYRI PARÇAYA AYRILDI! ({baseSegs}m Ø{0.5f * (origBaseD + cutDiamD) * 100f:0}cm + {tipSegs}m Ø{0.5f * (cutDiamD + origTopD) * 100f:0}cm).";
             }
             else if (baseSegs <= 2)
             {
                 float newLen = tipSegs * target.SegmentLengthMeters;
                 Vector3 newCenter = pTip - u * (newLen * 0.5f) + u * cutSepHalfM;
                 if (target.LogObject != null) target.LogObject.transform.position = newCenter;
+                target.BaseDiameterMeters = cutDiamD;
+                target.TopDiameterMeters = origTopD;
+                target.DiameterMeters = 0.5f * (cutDiamD + origTopD);
                 RebuildLogMeshAndCollider(target, tipSegs);
 
                 Vector3 buckedBasePos = pBase + u * (baseSegs * target.SegmentLengthMeters * 0.5f) - u * cutSepHalfM;
-                SpawnBuckedTimberLog(buckedBasePos, target.WoodMaterialId, target.TrunkDirection, DefaultVoxelMaterial);
-                feedback = $"🪓 KÖK TARAFINDAN KESİLDİ! ({baseSegs}m ayrı kütük [E] ile taşınabilir | Kalan gövde: {tipSegs}m).";
+                SpawnBuckedTimberLog(buckedBasePos, target.WoodMaterialId, target.TrunkDirection, DefaultVoxelMaterial, origBaseD, cutDiamD);
+                feedback = $"🪓 KÖK TARAFINDAN KESİLDİ! ({baseSegs}m Ø{0.5f * (origBaseD + cutDiamD) * 100f:0}cm | Kalan gövde: {tipSegs}m).";
             }
             else if (tipSegs <= 2)
             {
                 float newLen = baseSegs * target.SegmentLengthMeters;
                 Vector3 newCenter = pBase + u * (newLen * 0.5f) - u * cutSepHalfM;
                 if (target.LogObject != null) target.LogObject.transform.position = newCenter;
+                target.BaseDiameterMeters = origBaseD;
+                target.TopDiameterMeters = cutDiamD;
+                target.DiameterMeters = 0.5f * (origBaseD + cutDiamD);
                 RebuildLogMeshAndCollider(target, baseSegs);
 
                 Vector3 buckedTipPos = pTip - u * (tipSegs * target.SegmentLengthMeters * 0.5f) + u * cutSepHalfM;
-                SpawnBuckedTimberLog(buckedTipPos, target.WoodMaterialId, target.TrunkDirection, DefaultVoxelMaterial);
-                feedback = $"🪓 UÇ TARAFINDAN KESİLDİ! ({tipSegs}m ayrı kütük [E] ile taşınabilir | Kalan gövde: {baseSegs}m).";
+                SpawnBuckedTimberLog(buckedTipPos, target.WoodMaterialId, target.TrunkDirection, DefaultVoxelMaterial, cutDiamD, origTopD);
+                feedback = $"🪓 UÇ TARAFINDAN KESİLDİ! ({tipSegs}m Ø{0.5f * (cutDiamD + origTopD) * 100f:0}cm | Kalan gövde: {baseSegs}m).";
             }
             else
             {
                 float baseLen = baseSegs * target.SegmentLengthMeters;
                 Vector3 newBaseCenter = pBase + u * (baseLen * 0.5f) - u * cutSepHalfM;
                 if (target.LogObject != null) target.LogObject.transform.position = newBaseCenter;
+                target.BaseDiameterMeters = origBaseD;
+                target.TopDiameterMeters = cutDiamD;
+                target.DiameterMeters = 0.5f * (origBaseD + cutDiamD);
                 RebuildLogMeshAndCollider(target, baseSegs);
 
                 float tipLen = tipSegs * target.SegmentLengthMeters;
                 Vector3 newTipCenter = pTip - u * (tipLen * 0.5f) + u * cutSepHalfM;
-                SpawnPartialFallenTreeLog(newTipCenter, origRot, target.WoodMaterialId, tipSegs, target.TrunkDirection);
-                feedback = $"🪓 GÖVDE TAM VURDUĞUN YERDEN İKİ BAĞIMSIZ KÜTÜĞE AYRILDI! ({baseSegs}m + {tipSegs}m — <=3m ise [E] Omuzla, >3m ise Arabayla [E] Yükle!).";
+                SpawnPartialFallenTreeLog(
+                    newTipCenter, origRot, target.WoodMaterialId, tipSegs, target.TrunkDirection,
+                    exactLengthOverride: tipLen, diameterM: cutDiamD, topDiameterM: origTopD, moisture01: target.Moisture01);
+                feedback = $"🪓 GÖVDE İKİ BAĞIMSIZ KÜTÜĞE AYRILDI! ({baseSegs}m Ø{0.5f * (origBaseD + cutDiamD) * 100f:0}cm + {tipSegs}m Ø{0.5f * (cutDiamD + origTopD) * 100f:0}cm).";
             }
 
             uint splitPid = target.PieceId != 0 ? target.PieceId : ++_nextRigidTimberPieceId;
@@ -3112,7 +3207,11 @@ namespace Stratocraft.Character
             float totalLenM = target.ExactLengthMeters > 0.2f
                 ? target.ExactLengthMeters
                 : Mathf.Max(1.0f, target.RemainingSegments * Mathf.Max(0.5f, target.SegmentLengthMeters));
-            float diamM = target.DiameterMeters > 0.1f ? target.DiameterMeters : 0.42f;
+            float diamM = target.DiameterMeters > 0.05f ? target.DiameterMeters : 0.42f;
+            float baseDiamM = target.BaseDiameterMeters > 0.05f ? target.BaseDiameterMeters : diamM;
+            float topDiamM = target.TopDiameterMeters > 0.05f
+                ? target.TopDiameterMeters
+                : TimberLogHarvestCatalog.ComputeTopDiameterM(baseDiamM);
             byte woodMat = target.WoodMaterialId != 0 ? target.WoodMaterialId : MaterialIdCatalog.OakWood;
             byte oldMask = target.TenonEndMask;
 
@@ -3131,6 +3230,9 @@ namespace Stratocraft.Character
             float remLenM = totalLenM - savedLenM;
             Vector3 pBase = pCenter - u * (totalLenM * 0.5f);
             Vector3 pTip = pCenter + u * (totalLenM * 0.5f);
+            float cutFromBaseM = fromTip ? remLenM : savedLenM;
+            float cutFrac01 = Mathf.Clamp01(cutFromBaseM / Mathf.Max(0.1f, totalLenM));
+            float cutDiamM = Mathf.Lerp(baseDiamM, topDiamM, cutFrac01);
 
             if (target.LogObject != null) UnityEngine.Object.Destroy(target.LogObject);
             _fallenTreeLogs.RemoveAt(bestIdx);
@@ -3140,17 +3242,19 @@ namespace Stratocraft.Character
             if (axisXZ.sqrMagnitude < 1e-4f) axisXZ = Vector3.forward;
             axisXZ.Normalize();
 
-            if (remLenM < 0.85f)
+            if (remLenM < TimberLogHarvestCatalog.MinSplitSegmentLengthM)
             {
                 byte trimmedMask = fromTip ? (byte)(oldMask & 1) : (byte)(oldMask & 2);
                 Vector3 keptPos = fromTip ? (pTip - u * (savedLenM * 0.5f)) : (pBase + u * (savedLenM * 0.5f));
-                SpawnExactLengthFallenLog(keptPos, axisXZ, woodMat, savedLenM, diamM, DefaultVoxelMaterial, trimmedMask);
+                float keptBaseD = fromTip ? cutDiamM : baseDiamM;
+                float keptTopD = fromTip ? topDiamM : cutDiamM;
+                SpawnExactLengthFallenLog(keptPos, axisXZ, woodMat, savedLenM, keptBaseD, DefaultVoxelMaterial, trimmedMask, keptTopD);
                 if (MiningControllerForItemDrops != null)
                 {
                     MiningControllerForItemDrops.SpawnDroppedWorldItem(
                         bestHit + new Vector3(0f, 0.25f, 0f), woodMat, shape: 6, count: 1, DefaultVoxelMaterial, "Yonga Odun");
                 }
-                feedback = $"🪓 Tam ölçüde budandı: {savedLenM:F2}m kütük hazır (+1 Yonga Odun)! Şimdi iki ucuna zıvana açabilirsin.";
+                feedback = $"🪓 Tam ölçüde budandı: {savedLenM:F2}m kütük (Ø{0.5f * (keptBaseD + keptTopD) * 100f:0} cm) hazır (+1 Yonga Odun)!";
                 return true;
             }
 
@@ -3158,15 +3262,15 @@ namespace Stratocraft.Character
             {
                 Vector3 baseCenter = pBase + u * (remLenM * 0.5f) - u * sepHalf;
                 Vector3 tipCenter = pTip - u * (savedLenM * 0.5f) + u * sepHalf;
-                SpawnExactLengthFallenLog(baseCenter, axisXZ, woodMat, remLenM, diamM, DefaultVoxelMaterial, (byte)(oldMask & 1));
-                SpawnExactLengthFallenLog(tipCenter, axisXZ, woodMat, savedLenM, diamM, DefaultVoxelMaterial, (byte)(oldMask & 2));
+                SpawnExactLengthFallenLog(baseCenter, axisXZ, woodMat, remLenM, baseDiamM, DefaultVoxelMaterial, (byte)(oldMask & 1), cutDiamM);
+                SpawnExactLengthFallenLog(tipCenter, axisXZ, woodMat, savedLenM, cutDiamM, DefaultVoxelMaterial, (byte)(oldMask & 2), topDiamM);
             }
             else
             {
                 Vector3 baseCenter = pBase + u * (savedLenM * 0.5f) - u * sepHalf;
                 Vector3 tipCenter = pTip - u * (remLenM * 0.5f) + u * sepHalf;
-                SpawnExactLengthFallenLog(baseCenter, axisXZ, woodMat, savedLenM, diamM, DefaultVoxelMaterial, (byte)(oldMask & 1));
-                SpawnExactLengthFallenLog(tipCenter, axisXZ, woodMat, remLenM, diamM, DefaultVoxelMaterial, (byte)(oldMask & 2));
+                SpawnExactLengthFallenLog(baseCenter, axisXZ, woodMat, savedLenM, baseDiamM, DefaultVoxelMaterial, (byte)(oldMask & 1), cutDiamM);
+                SpawnExactLengthFallenLog(tipCenter, axisXZ, woodMat, remLenM, cutDiamM, DefaultVoxelMaterial, (byte)(oldMask & 2), topDiamM);
             }
 
             feedback = $"🪓 TAM ÖLÇÜDE KESİLDİ: {savedLenM:F2}m (hedef parça) + {remLenM:F2}m (artan parça)! Şimdi [2] Balta Kip 3/4 ile uçları yont.";
@@ -3795,17 +3899,28 @@ namespace Stratocraft.Character
             Vector3 forwardDirXZ,
             byte woodMat,
             float exactLengthM,
-            Material? sharedMat = null)
+            Material? sharedMat = null,
+            float widthM = 0.15f,
+            float thicknessM = 0.03f,
+            float moisture01 = 0.20f,
+            byte millingTier = 2)
         {
             if (sharedMat != null) DefaultVoxelMaterial = sharedMat;
             Vector3 dir = new Vector3(forwardDirXZ.x, 0f, forwardDirXZ.z);
             if (dir.sqrMagnitude < 1e-4f) dir = Vector3.forward;
             dir.Normalize();
 
-            float clampedLen = Mathf.Clamp(exactLengthM, 1.0f, 6.5f);
-            int segs = Mathf.Clamp(Mathf.RoundToInt(clampedLen), 1, 8);
+            float clampedLen = Mathf.Clamp(exactLengthM, TimberCrossSectionPlanner.MinBoardLengthM, 18.0f);
+            float clampedW = Mathf.Clamp(widthM, TimberCrossSectionPlanner.MinBoardWidthM, TimberCrossSectionPlanner.MaxBoardWidthM);
+            float clampedT = Mathf.Clamp(thicknessM, TimberCrossSectionPlanner.MinBoardThicknessM, TimberCrossSectionPlanner.MaxBoardThicknessM);
+            int segs = Mathf.Clamp(Mathf.RoundToInt(clampedLen), 1, 18);
             Quaternion rot = Quaternion.FromToRotation(Vector3.up, dir);
-            SpawnPartialFallenTreeLog(dropCenter, rot, woodMat != 0 ? woodMat : MaterialIdCatalog.WoodPlank, segs, dir, clampedLen, 0.30f, 0, isSawnLongPlank: true);
+            byte resolvedMat = woodMat != 0 ? woodMat : MaterialIdCatalog.OakWood;
+            SpawnPartialFallenTreeLog(
+                dropCenter, rot, resolvedMat, segs, dir, clampedLen,
+                diameterM: clampedW, tenonEndMask: 0, isSawnLongPlank: true,
+                topDiameterM: clampedW, plankWidthM: clampedW, plankThicknessM: clampedT,
+                moisture01: moisture01, millingTier: millingTier);
         }
 
         public void SpawnExactLengthFallenLog(
@@ -3815,40 +3930,66 @@ namespace Stratocraft.Character
             float exactLengthM,
             float diameterM = 0.42f,
             Material? sharedMat = null,
-            byte tenonEndMask = 0)
+            byte tenonEndMask = 0,
+            float topDiameterM = 0f,
+            float moisture01 = 0.35f)
         {
             if (sharedMat != null) DefaultVoxelMaterial = sharedMat;
             Vector3 dir = new Vector3(forwardDirXZ.x, 0f, forwardDirXZ.z);
             if (dir.sqrMagnitude < 1e-4f) dir = Vector3.forward;
             dir.Normalize();
 
-            float clampedLen = Mathf.Clamp(exactLengthM, 0.85f, 18.0f);
-            int segs = Mathf.Clamp(Mathf.RoundToInt(clampedLen), 1, 18);
+            float clampedLen = Mathf.Clamp(exactLengthM, TimberLogHarvestCatalog.MinSplitSegmentLengthM, 22.0f);
+            float clampedBaseD = Mathf.Clamp(diameterM, WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM, WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM);
+            float clampedTopD = topDiameterM >= TimberLogHarvestCatalog.MinTrunkTopDiameterM
+                ? Mathf.Clamp(topDiameterM, TimberLogHarvestCatalog.MinTrunkTopDiameterM, clampedBaseD)
+                : TimberLogHarvestCatalog.ComputeTopDiameterM(clampedBaseD);
+            int segs = Mathf.Clamp(Mathf.RoundToInt(clampedLen), 1, 22);
             Quaternion rot = Quaternion.FromToRotation(Vector3.up, dir);
-            SpawnPartialFallenTreeLog(dropCenter, rot, woodMat, segs, dir, clampedLen, diameterM, tenonEndMask, isSawnLongPlank: false);
+            SpawnPartialFallenTreeLog(
+                dropCenter, rot, woodMat, segs, dir, clampedLen,
+                diameterM: clampedBaseD, tenonEndMask: tenonEndMask, isSawnLongPlank: false,
+                topDiameterM: clampedTopD, moisture01: moisture01);
         }
 
         /// <summary>
-        /// Oyuncu omuzundaki Agir Kutugu [E], [G] veya [X] ile onune yere birakir.
+        /// Oyuncu omuzundaki Agir Kutugu [E], [G] veya [X] ile onune yere birakir (1:1 gercek cap korunur).
         /// </summary>
-        public void SpawnDroppedTimberLogFromShoulder(Vector3 playerPos, Vector3 playerForward, byte woodMat, Material? sharedMat = null, float exactLengthM = 2.0f, byte tenonEndMask = 0)
+        public void SpawnDroppedTimberLogFromShoulder(
+            Vector3 playerPos,
+            Vector3 playerForward,
+            byte woodMat,
+            Material? sharedMat = null,
+            float exactLengthM = 2.0f,
+            byte tenonEndMask = 0,
+            float diameterM = 0.42f,
+            float topDiameterM = 0f)
         {
             Vector3 fwdXZ = new Vector3(playerForward.x, 0f, playerForward.z);
             if (fwdXZ.sqrMagnitude < 0.01f) fwdXZ = Vector3.forward;
             fwdXZ.Normalize();
 
-            Vector3 spawnPos = playerPos + fwdXZ * 1.25f + new Vector3(0f, 0.45f, 0f);
-            if (exactLengthM > 2.35f)
-            {
-                SpawnExactLengthFallenLog(spawnPos, fwdXZ, woodMat, exactLengthM, 0.42f, sharedMat, tenonEndMask);
-            }
-            else
-            {
-                SpawnExactLengthFallenLog(spawnPos, fwdXZ, woodMat, Mathf.Clamp(exactLengthM, 1.0f, 2.35f), 0.42f, sharedMat, tenonEndMask);
-            }
+            float safeDiam = Mathf.Clamp(diameterM, WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM, WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM);
+            Vector3 spawnPos = playerPos + fwdXZ * 1.25f + new Vector3(0f, Mathf.Max(0.20f, safeDiam * 0.55f), 0f);
+            float clampedLen = Mathf.Clamp(exactLengthM, TimberLogHarvestCatalog.MinSplitSegmentLengthM, 22.0f);
+            SpawnExactLengthFallenLog(spawnPos, fwdXZ, woodMat, clampedLen, safeDiam, sharedMat, tenonEndMask, topDiameterM);
         }
 
-        private void SpawnPartialFallenTreeLog(Vector3 centerPos, Quaternion rot, byte woodMat, int segments, Vector3 trunkDir, float exactLengthOverride = 0f, float diameterM = 0.42f, byte tenonEndMask = 0, bool isSawnLongPlank = false)
+        private void SpawnPartialFallenTreeLog(
+            Vector3 centerPos,
+            Quaternion rot,
+            byte woodMat,
+            int segments,
+            Vector3 trunkDir,
+            float exactLengthOverride = 0f,
+            float diameterM = 0.42f,
+            byte tenonEndMask = 0,
+            bool isSawnLongPlank = false,
+            float topDiameterM = 0f,
+            float plankWidthM = 0.15f,
+            float plankThicknessM = 0.03f,
+            float moisture01 = 0.35f,
+            byte millingTier = 2)
         {
             if (woodMat == MaterialIdCatalog.Air) woodMat = MaterialIdCatalog.OakWood;
             if (_fallenTreeLogs.Count >= 64)
@@ -3862,24 +4003,34 @@ namespace Stratocraft.Character
 
             int safeSegs = Mathf.Max(1, segments);
             float realExactLen = exactLengthOverride > 0.2f ? exactLengthOverride : safeSegs * 1.0f;
+            TimberWoodSpecies species = WoodSpeciesPhysicsLut.FromMaterialIdOrDefault(woodMat, TimberWoodSpecies.Oak);
+            float clampedBaseD = Mathf.Clamp(diameterM, WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM, WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM);
+            float clampedTopD = topDiameterM >= TimberLogHarvestCatalog.MinTrunkTopDiameterM
+                ? Mathf.Clamp(topDiameterM, TimberLogHarvestCatalog.MinTrunkTopDiameterM, clampedBaseD)
+                : TimberLogHarvestCatalog.ComputeTopDiameterM(clampedBaseD);
+            float meanDiamM = isSawnLongPlank ? plankWidthM : 0.5f * (clampedBaseD + clampedTopD);
+            float realW = Mathf.Clamp(plankWidthM, TimberCrossSectionPlanner.MinBoardWidthM, TimberCrossSectionPlanner.MaxBoardWidthM);
+            float realT = Mathf.Clamp(plankThicknessM, TimberCrossSectionPlanner.MinBoardThicknessM, TimberCrossSectionPlanner.MaxBoardThicknessM);
 
             _proxyTris.Clear();
             if (isSawnLongPlank)
             {
                 float halfY = safeSegs * 0.5f;
+                float halfW = realW * 0.5f;
+                float halfT = realT * 0.5f;
                 EmitScaledTenonBox(
                     _proxyTris,
-                    new System.Numerics.Vector3(-0.16f, -halfY, -0.045f),
-                    new System.Numerics.Vector3(0.16f, halfY, 0.045f),
-                    MaterialIdCatalog.WoodPlank);
+                    new System.Numerics.Vector3(-halfW, -halfY, -halfT),
+                    new System.Numerics.Vector3(halfW, halfY, halfT),
+                    woodMat);
             }
             else
             {
-                BuildFallenLogVisualTris(_proxyTris, safeSegs, woodMat, tenonEndMask);
+                BuildFallenLogVisualTris(_proxyTris, safeSegs, woodMat, tenonEndMask, clampedBaseD, clampedTopD);
             }
 
             Mesh logMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_proxyTris, $"Mesh_PartialTreeLog_{Time.frameCount}");
-            GameObject logGo = new GameObject(isSawnLongPlank ? $"FallenLongPlank_{Time.frameCount}" : $"FallenTreeLog_{woodMat}_{Time.frameCount}");
+            GameObject logGo = new GameObject(isSawnLongPlank ? $"FallenLongPlank_{woodMat}_{Time.frameCount}" : $"FallenTreeLog_{woodMat}_{Time.frameCount}");
             logGo.AddComponent<MeshFilter>().sharedMesh = logMesh;
             MeshRenderer mr = logGo.AddComponent<MeshRenderer>();
             if (DefaultVoxelMaterial != null) mr.sharedMaterial = DefaultVoxelMaterial;
@@ -3889,25 +4040,40 @@ namespace Stratocraft.Character
             logGo.transform.localScale = new Vector3(1f, realExactLen / safeSegs, 1f);
 
             BoxCollider col = logGo.AddComponent<BoxCollider>();
-            col.size = isSawnLongPlank ? new Vector3(0.45f, safeSegs * 1.02f, 0.28f) : new Vector3(1.15f, safeSegs * 1.02f, 1.15f);
+            col.size = isSawnLongPlank
+                ? new Vector3(Mathf.Max(0.12f, realW * 1.15f), safeSegs * 1.02f, Mathf.Max(0.08f, realT * 1.80f))
+                : new Vector3(Mathf.Max(0.16f, clampedBaseD * 1.06f), safeSegs * 1.02f, Mathf.Max(0.16f, clampedBaseD * 1.06f));
+
+            float realMassKg = isSawnLongPlank
+                ? TimberCrossSectionPlanner.ComputeBoardMassKg(species, realW, realT, realExactLen, moisture01)
+                : WoodSpeciesPhysicsLut.ComputeTaperedFrustumMassKg(species, realExactLen, clampedBaseD, clampedTopD, moisture01);
 
             Rigidbody rb = logGo.AddComponent<Rigidbody>();
-            rb.mass = isSawnLongPlank ? realExactLen * 18f : realExactLen * 85f;
+            rb.mass = Mathf.Max(1.0f, realMassKg);
             rb.useGravity = false;
             rb.isKinematic = true;
 
             _fallenTreeLogs.Add(new FallenTreeLogInstance
             {
+                PieceId = ++_nextRigidTimberPieceId,
+                Species = species,
                 LogObject = logGo,
                 Body = rb,
                 Collider = col,
                 WoodMaterialId = woodMat,
-                DiameterMeters = Mathf.Clamp(diameterM, 0.24f, 0.56f),
+                DiameterMeters = meanDiamM,
+                BaseDiameterMeters = clampedBaseD,
+                TopDiameterMeters = clampedTopD,
+                PlankWidthMeters = realW,
+                PlankThicknessMeters = realT,
+                Moisture01 = Mathf.Clamp01(moisture01),
+                MillingTier = millingTier,
+                MassKg = realMassKg,
                 RemainingSegments = safeSegs,
                 InitialSegments = safeSegs,
                 SegmentLengthMeters = realExactLen / safeSegs,
                 ExactLengthMeters = realExactLen,
-                IsBuckedTimberLog = isSawnLongPlank || realExactLen <= 2.35f,
+                IsBuckedTimberLog = isSawnLongPlank || realExactLen <= 2.50f,
                 IsSawnLongPlank = isSawnLongPlank,
                 TenonEndMask = tenonEndMask,
                 TrunkDirection = trunkDir,
@@ -3920,8 +4086,10 @@ namespace Stratocraft.Character
         {
             if (log.LogObject == null) return;
             int safeSegs = Mathf.Max(1, log.RemainingSegments);
+            float baseD = log.BaseDiameterMeters > 0.05f ? log.BaseDiameterMeters : (log.DiameterMeters > 0.05f ? log.DiameterMeters : 0.42f);
+            float topD = log.TopDiameterMeters > 0.05f ? log.TopDiameterMeters : TimberLogHarvestCatalog.ComputeTopDiameterM(baseD);
             _proxyTris.Clear();
-            BuildFallenLogVisualTris(_proxyTris, safeSegs, log.WoodMaterialId != 0 ? log.WoodMaterialId : MaterialIdCatalog.OakWood, log.TenonEndMask);
+            BuildFallenLogVisualTris(_proxyTris, safeSegs, log.WoodMaterialId != 0 ? log.WoodMaterialId : MaterialIdCatalog.OakWood, log.TenonEndMask, baseD, topD);
             Mesh newMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_proxyTris, $"Mesh_TenonLog_{Time.frameCount}");
             var mf = log.LogObject.GetComponent<MeshFilter>();
             if (mf != null)
@@ -3931,30 +4099,61 @@ namespace Stratocraft.Character
             }
         }
 
-        private static void BuildFallenLogVisualTris(List<FacetedVoxelTriangle> dst, int safeSegs, byte woodMat, byte tenonEndMask)
+        private static void BuildFallenLogVisualTris(
+            List<FacetedVoxelTriangle> dst,
+            int safeSegs,
+            byte woodMat,
+            byte tenonEndMask,
+            float baseDiameterM = 0.42f,
+            float topDiameterM = 0f)
         {
-            for (int s = 0; s < safeSegs; s++)
+            float clampedBaseD = Mathf.Clamp(baseDiameterM, WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM, WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM);
+            float clampedTopD = topDiameterM >= TimberLogHarvestCatalog.MinTrunkTopDiameterM
+                ? Mathf.Clamp(topDiameterM, TimberLogHarvestCatalog.MinTrunkTopDiameterM, clampedBaseD)
+                : TimberLogHarvestCatalog.ComputeTopDiameterM(clampedBaseD);
+            float rBase = clampedBaseD * 0.5f;
+            float rTop = clampedTopD * 0.5f;
+            float halfTotalY = safeSegs * 0.5f;
+
+            // 1:1 gercek capli ve konik incelmeli (dip -> tepe) 8-kenarli sekizgen tomruk govdesi (0-GC)
+            const int sides = 8;
+            const float stepAngle = (MathF.PI * 2.0f) / sides;
+            var botCenter = new System.Numerics.Vector3(0f, -halfTotalY, 0f);
+            var topCenter = new System.Numerics.Vector3(0f, halfTotalY, 0f);
+
+            for (int i = 0; i < sides; i++)
             {
-                float offsetY = (s - (safeSegs - 1) * 0.5f);
-                HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
-                    new System.Numerics.Vector3(-0.5f, offsetY - 0.5f, -0.5f),
-                    woodMat,
-                    ArchitecturalShapeCatalog.OctagonalColumn,
-                    0,
-                    1,
-                    dst,
-                    extendFoundationSkirt: false);
+                float a0 = i * stepAngle;
+                float a1 = (i + 1) * stepAngle;
+                float c0 = MathF.Cos(a0), s0 = MathF.Sin(a0);
+                float c1 = MathF.Cos(a1), s1 = MathF.Sin(a1);
+                float aMid = (i + 0.5f) * stepAngle;
+                var sideNormal = System.Numerics.Vector3.Normalize(new System.Numerics.Vector3(MathF.Cos(aMid), 0f, MathF.Sin(aMid)));
+
+                var b0 = new System.Numerics.Vector3(c0 * rBase, -halfTotalY, s0 * rBase);
+                var b1 = new System.Numerics.Vector3(c1 * rBase, -halfTotalY, s1 * rBase);
+                var t0 = new System.Numerics.Vector3(c0 * rTop, halfTotalY, s0 * rTop);
+                var t1 = new System.Numerics.Vector3(c1 * rTop, halfTotalY, s1 * rTop);
+
+                byte sideShade = (byte)((i & 1) == 0 ? 228 : 206);
+                dst.Add(new FacetedVoxelTriangle { V0 = b0, V1 = t0, V2 = t1, Normal = sideNormal, MaterialId = woodMat, FacetShade = sideShade, AmbientOcclusion = 240 });
+                dst.Add(new FacetedVoxelTriangle { V0 = b0, V1 = t1, V2 = b1, Normal = sideNormal, MaterialId = woodMat, FacetShade = sideShade, AmbientOcclusion = 240 });
+
+                // Dip (-Y) ve Tepe (+Y) kesit kapaklari
+                dst.Add(new FacetedVoxelTriangle { V0 = botCenter, V1 = b0, V2 = b1, Normal = -System.Numerics.Vector3.UnitY, MaterialId = woodMat, FacetShade = 192, AmbientOcclusion = 232 });
+                dst.Add(new FacetedVoxelTriangle { V0 = topCenter, V1 = t1, V2 = t0, Normal = System.Numerics.Vector3.UnitY, MaterialId = woodMat, FacetShade = 244, AmbientOcclusion = 244 });
             }
 
-            // Yontulan uclarda gorsel acik renkli 3B zivana dili cikar (WoodPlank yontulmus odun rengi)
-            float halfTotalY = safeSegs * 0.5f;
+            // Yontulan uclarda gercek capa orantili acik renkli 3B zivana dili cikar
+            float tenonHalfBase = Mathf.Clamp(rBase * 0.58f, 0.035f, 0.14f);
+            float tenonHalfTop = Mathf.Clamp(rTop * 0.58f, 0.035f, 0.14f);
             if ((tenonEndMask & 1) != 0)
             {
-                EmitScaledTenonBox(dst, new System.Numerics.Vector3(-0.14f, -halfTotalY - 0.16f, -0.14f), new System.Numerics.Vector3(0.14f, -halfTotalY + 0.02f, 0.14f), MaterialIdCatalog.WoodPlank);
+                EmitScaledTenonBox(dst, new System.Numerics.Vector3(-tenonHalfBase, -halfTotalY - 0.16f, -tenonHalfBase), new System.Numerics.Vector3(tenonHalfBase, -halfTotalY + 0.02f, tenonHalfBase), MaterialIdCatalog.WoodPlank);
             }
             if ((tenonEndMask & 2) != 0)
             {
-                EmitScaledTenonBox(dst, new System.Numerics.Vector3(-0.14f, halfTotalY - 0.02f, -0.14f), new System.Numerics.Vector3(0.14f, halfTotalY + 0.16f, 0.14f), MaterialIdCatalog.WoodPlank);
+                EmitScaledTenonBox(dst, new System.Numerics.Vector3(-tenonHalfTop, halfTotalY - 0.02f, -tenonHalfTop), new System.Numerics.Vector3(tenonHalfTop, halfTotalY + 0.16f, tenonHalfTop), MaterialIdCatalog.WoodPlank);
             }
         }
 
@@ -3986,21 +4185,13 @@ namespace Stratocraft.Character
         {
             if (log.LogObject == null) return;
             log.RemainingSegments = newSegments;
+            log.ExactLengthMeters = newSegments * Mathf.Max(0.5f, log.SegmentLengthMeters);
             log.LogObject.transform.localScale = Vector3.one;
 
+            float baseD = log.BaseDiameterMeters > 0.05f ? log.BaseDiameterMeters : (log.DiameterMeters > 0.05f ? log.DiameterMeters : 0.42f);
+            float topD = log.TopDiameterMeters > 0.05f ? log.TopDiameterMeters : TimberLogHarvestCatalog.ComputeTopDiameterM(baseD);
             _proxyTris.Clear();
-            for (int s = 0; s < newSegments; s++)
-            {
-                float offsetY = (s - (newSegments - 1) * 0.5f);
-                HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
-                    new System.Numerics.Vector3(-0.5f, offsetY - 0.5f, -0.5f),
-                    log.WoodMaterialId,
-                    ArchitecturalShapeCatalog.OctagonalColumn,
-                    0,
-                    1,
-                    _proxyTris,
-                    extendFoundationSkirt: false);
-            }
+            BuildFallenLogVisualTris(_proxyTris, newSegments, log.WoodMaterialId != 0 ? log.WoodMaterialId : MaterialIdCatalog.OakWood, log.TenonEndMask, baseD, topD);
 
             Mesh newMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_proxyTris, $"Mesh_FallenTreeLog_{Time.frameCount}");
             var mf = log.LogObject.GetComponent<MeshFilter>();
@@ -4013,20 +4204,23 @@ namespace Stratocraft.Character
             var col = log.LogObject.GetComponent<BoxCollider>();
             if (col != null)
             {
-                col.size = new Vector3(1.15f, newSegments * 1.05f, 1.15f);
+                float colW = Mathf.Max(0.16f, baseD * 1.06f);
+                col.size = new Vector3(colW, newSegments * 1.02f, colW);
             }
 
             var rb = log.LogObject.GetComponent<Rigidbody>();
             if (rb != null)
             {
-                rb.mass = newSegments * 85f;
+                TimberWoodSpecies sp = WoodSpeciesPhysicsLut.FromMaterialIdOrDefault(log.WoodMaterialId, TimberWoodSpecies.Oak);
+                log.MassKg = WoodSpeciesPhysicsLut.ComputeTaperedFrustumMassKg(sp, log.ExactLengthMeters, baseD, topD, log.Moisture01);
+                rb.mass = Mathf.Max(4f, log.MassKg);
             }
         }
 
         /// <summary>
-        /// 2 metrelik bağımsız Agir Kutuk nesnesi olusturur (The Forest stili omuzlanabilir/yarilabilir kutuk).
+        /// 2 metrelik bağımsız Agir Kutuk nesnesi olusturur (1:1 gercek cap ve tur korunur).
         /// </summary>
-        public void SpawnBuckedTimberLog(Vector3 basePos, byte woodMat, Vector3 dirXZ, Material? sharedMat = null)
+        public void SpawnBuckedTimberLog(Vector3 basePos, byte woodMat, Vector3 dirXZ, Material? sharedMat = null, float diameterM = 0.42f, float topDiameterM = 0f)
         {
             if (woodMat == MaterialIdCatalog.Air) woodMat = MaterialIdCatalog.OakWood;
             if (sharedMat != null) DefaultVoxelMaterial = sharedMat;
@@ -4040,20 +4234,17 @@ namespace Stratocraft.Character
                 _fallenTreeLogs.RemoveAt(0);
             }
 
-            _proxyTris.Clear();
             const int buckedSegments = 2;
-            for (int s = 0; s < buckedSegments; s++)
-            {
-                float offsetY = (s - (buckedSegments - 1) * 0.5f);
-                HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
-                    new System.Numerics.Vector3(-0.5f, offsetY - 0.5f, -0.5f),
-                    woodMat,
-                    ArchitecturalShapeCatalog.OctagonalColumn,
-                    0,
-                    1,
-                    _proxyTris,
-                    extendFoundationSkirt: false);
-            }
+            float baseD = Mathf.Clamp(diameterM, WoodSpeciesPhysicsLut.MinCanonicalLogDiameterM, WoodSpeciesPhysicsLut.MaxCanonicalLogDiameterM);
+            float topD = topDiameterM >= TimberLogHarvestCatalog.MinTrunkTopDiameterM
+                ? Mathf.Clamp(topDiameterM, TimberLogHarvestCatalog.MinTrunkTopDiameterM, baseD)
+                : TimberLogHarvestCatalog.ComputeTopDiameterM(baseD);
+            float meanD = 0.5f * (baseD + topD);
+            TimberWoodSpecies sp = WoodSpeciesPhysicsLut.FromMaterialIdOrDefault(woodMat, TimberWoodSpecies.Oak);
+            float realMassKg = WoodSpeciesPhysicsLut.ComputeTaperedFrustumMassKg(sp, buckedSegments, baseD, topD, 0.50f);
+
+            _proxyTris.Clear();
+            BuildFallenLogVisualTris(_proxyTris, buckedSegments, woodMat, tenonEndMask: 0, baseD, topD);
 
             Mesh logMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_proxyTris, $"Mesh_BuckedTimberLog_{Time.frameCount}");
             GameObject logGo = new GameObject($"BuckedTimberLog_{woodMat}_{Time.frameCount}");
@@ -4070,15 +4261,23 @@ namespace Stratocraft.Character
             logGo.transform.rotation = Quaternion.LookRotation(skyUpZ, logSlopeDir);
 
             BoxCollider col = logGo.AddComponent<BoxCollider>();
-            col.size = new Vector3(1.15f, buckedSegments * 1.05f, 1.15f);
+            float colW = Mathf.Max(0.16f, baseD * 1.06f);
+            col.size = new Vector3(colW, buckedSegments * 1.02f, colW);
 
             Rigidbody rb = logGo.AddComponent<Rigidbody>();
-            rb.mass = 32.0f;
+            rb.mass = Mathf.Max(4f, realMassKg);
             rb.useGravity = false;
             rb.isKinematic = true;
 
             _fallenTreeLogs.Add(new FallenTreeLogInstance
             {
+                PieceId = ++_nextRigidTimberPieceId,
+                Species = sp,
+                DiameterMeters = meanD,
+                BaseDiameterMeters = baseD,
+                TopDiameterMeters = topD,
+                Moisture01 = 0.50f,
+                MassKg = realMassKg,
                 LogObject = logGo,
                 Body = rb,
                 Collider = col,
@@ -4086,6 +4285,7 @@ namespace Stratocraft.Character
                 RemainingSegments = buckedSegments,
                 InitialSegments = buckedSegments,
                 SegmentLengthMeters = 1.0f,
+                ExactLengthMeters = buckedSegments,
                 TrunkDirection = logSlopeDir,
                 CurrentDamage = 0f,
                 VerticalVelocity = 0f,
