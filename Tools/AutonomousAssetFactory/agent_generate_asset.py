@@ -20,6 +20,10 @@ from generators.r6_construction_revision_glb_builder import (
     build_r6_python_fallback_glb,
     is_r6_asset,
 )
+from generators.u7_realism_craft_glb_builder import (
+    build_u7_python_fallback_glb,
+    is_u7_asset,
+)
 from generators.voxel_template_generator import (
     compile_25_mine_and_13_cage_templates,
     compile_75_battery_templates,
@@ -100,6 +104,8 @@ def _generate_single_asset_python_fallback(
     has_cuda_gpu: bool = False,
 ) -> Path:
     """Blender bulunmayan CI ortamlarinda saf Python yedek ureticisini calistirir."""
+    if is_u7_asset(entry.asset_id):
+        return build_u7_python_fallback_glb(entry, out_glb)
     if is_r6_asset(entry.asset_id):
         return build_r6_python_fallback_glb(entry, out_glb)
     if entry.category == "WeaponHilt":
@@ -135,10 +141,28 @@ def run_self_correction_loop(
     return validate_glb_asset(glb_path, entry, contact_sheet_png=preview_png_path)
 
 
-def generate_assets_for_phase(phase: int, force_cpu_fallback: bool = True) -> AssetBatchReport:
+def _measure_existing_global_textures_mb(repo_root: Path) -> float:
+    tex_dir = repo_root / "Assets" / "Art" / "Generated" / "Textures"
+    names = (
+        "T_Stratocraft_MaterialLUT_256x16.png",
+        "T_Stratocraft_MatCap_16x.png",
+        "T_Stratocraft_MicroDetail_Array32.dds",
+        "T_Stratocraft_Noise3D_64.bin",
+    )
+    total_bytes = sum((tex_dir / n).stat().st_size for n in names if (tex_dir / n).is_file())
+    return round(total_bytes / (1024.0 * 1024.0), 4)
+
+
+def generate_assets_for_phase(
+    phase: int,
+    force_cpu_fallback: bool = True,
+    bake_textures: bool = True,
+) -> AssetBatchReport:
     """Belirtilen faza ait kuresel dokulari, .svox sablonlarini ve manifesto 3B modellerini uretir."""
     repo = _repo_root()
-    total_vram_mb = bake_global_ubershader_textures(repo)
+    total_vram_mb = (
+        bake_global_ubershader_textures(repo) if bake_textures else _measure_existing_global_textures_mb(repo)
+    )
 
     manifest_path = Path(__file__).resolve().parent / "Stratocraft_Asset_Manifest.json"
     manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -198,9 +222,18 @@ def main() -> int:
     """Komut satiri giris noktasi."""
     parser = argparse.ArgumentParser(description="Stratocraft Otonom 3B Varlik Fabrikasi")
     parser.add_argument("--phase", type=int, default=0, help="Uretilecek faz numarasi (0..10)")
+    parser.add_argument(
+        "--skip-textures",
+        action="store_true",
+        help="Kuresel LUT/MatCap dokularini yeniden firinlamadan mevcut dokularla boyut olcer",
+    )
     args = parser.parse_args()
 
-    report = generate_assets_for_phase(phase=args.phase, force_cpu_fallback=True)
+    report = generate_assets_for_phase(
+        phase=args.phase,
+        force_cpu_fallback=True,
+        bake_textures=(not args.skip_textures),
+    )
     print(
         f"[AssetFactory] Faz={report.phase} | Toplam Kaplama VRAM={report.total_texture_vram_mb:.3f} MB | "
         f"Basarili Varlik={len(report.generated_assets)} | "
