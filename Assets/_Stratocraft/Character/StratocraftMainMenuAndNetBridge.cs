@@ -1,11 +1,14 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Threading;
+using Stratocraft.Core.Logging;
 using Stratocraft.Networking;
 using Stratocraft.Networking.Config;
 using Stratocraft.Networking.Discovery;
@@ -13,6 +16,8 @@ using Stratocraft.Networking.Replication;
 using Stratocraft.Networking.Session;
 using Stratocraft.Networking.Sharding;
 using Stratocraft.Networking.Transport;
+using Stratocraft.Physics.Materials;
+using Stratocraft.Physics.RigidTimber;
 using Stratocraft.UI.Config;
 using Stratocraft.UI.Input;
 using Stratocraft.UI.Persistence;
@@ -371,6 +376,488 @@ namespace Stratocraft.Character
         }
     }
 
+    /// <summary>
+    /// Faz U7 (DOK4 §8.3): Cok oyunculu montaj tezgahi CAS baglanti noktasi paketi (sabit 16 B, 0-GC).
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    public readonly struct BenchFastenerCasSyncPacket
+    {
+        public const int ByteSize = 16;
+
+        public readonly uint BenchId;
+        public readonly ushort SlotIndex;
+        public readonly ushort FastenerPointIndex;
+        public readonly int PlayerNetId;
+        public readonly byte FastenerKind;
+        public readonly byte Accepted;
+        public readonly ushort Reserved;
+
+        public BenchFastenerCasSyncPacket(
+            uint benchId,
+            ushort slotIndex,
+            ushort fastenerPointIndex,
+            int playerNetId,
+            AssemblyFastenerKind fastenerKind,
+            bool accepted)
+        {
+            BenchId = benchId;
+            SlotIndex = slotIndex;
+            FastenerPointIndex = fastenerPointIndex;
+            PlayerNetId = playerNetId;
+            FastenerKind = (byte)fastenerKind;
+            Accepted = accepted ? (byte)1 : (byte)0;
+            Reserved = 0;
+        }
+
+        public int Encode(Span<byte> dst)
+        {
+            if (dst.Length < ByteSize) return -1;
+            BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(0, 4), BenchId);
+            BinaryPrimitives.WriteUInt16LittleEndian(dst.Slice(4, 2), SlotIndex);
+            BinaryPrimitives.WriteUInt16LittleEndian(dst.Slice(6, 2), FastenerPointIndex);
+            BinaryPrimitives.WriteInt32LittleEndian(dst.Slice(8, 4), PlayerNetId);
+            dst[12] = FastenerKind;
+            dst[13] = Accepted;
+            BinaryPrimitives.WriteUInt16LittleEndian(dst.Slice(14, 2), Reserved);
+            return ByteSize;
+        }
+
+        public static bool TryDecode(ReadOnlySpan<byte> src, out BenchFastenerCasSyncPacket packet)
+        {
+            packet = default;
+            if (src.Length < ByteSize) return false;
+            packet = new BenchFastenerCasSyncPacket(
+                BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(0, 4)),
+                BinaryPrimitives.ReadUInt16LittleEndian(src.Slice(4, 2)),
+                BinaryPrimitives.ReadUInt16LittleEndian(src.Slice(6, 2)),
+                BinaryPrimitives.ReadInt32LittleEndian(src.Slice(8, 4)),
+                (AssemblyFastenerKind)src[12],
+                src[13] != 0);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Faz U7 (DOK4 §8.3): Palet stok, kurutma rafi nem ve Clamp/MasonryKiln sicaklik deltasi (sabit 24 B, &lt;= 2 Hz, yalnizca degistiginde).
+    /// </summary>
+    public enum SiteCeramicDeltaKind : byte
+    {
+        PalletStock = 1,
+        DryingRackSlot = 2,
+        KilnState = 3
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    public readonly struct SitePalletAndCeramicDeltaPacket
+    {
+        public const int ByteSize = 24;
+
+        public readonly SiteCeramicDeltaKind DeltaKind;
+        public readonly byte MaterialOrOutcome;
+        public readonly ushort SubSlotIndex;
+        public readonly uint EntityId;
+        public readonly int PrimaryCount;
+        public readonly int SecondaryCount;
+        public readonly float PrimaryFloat;   // Moisture01 veya CurrentTempC
+        public readonly float SecondaryFloat; // FiringProgress01 veya PeakTempC
+
+        public SitePalletAndCeramicDeltaPacket(
+            SiteCeramicDeltaKind deltaKind,
+            byte materialOrOutcome,
+            ushort subSlotIndex,
+            uint entityId,
+            int primaryCount,
+            int secondaryCount,
+            float primaryFloat,
+            float secondaryFloat)
+        {
+            DeltaKind = deltaKind;
+            MaterialOrOutcome = materialOrOutcome;
+            SubSlotIndex = subSlotIndex;
+            EntityId = entityId;
+            PrimaryCount = primaryCount;
+            SecondaryCount = secondaryCount;
+            PrimaryFloat = primaryFloat;
+            SecondaryFloat = secondaryFloat;
+        }
+
+        public int Encode(Span<byte> dst)
+        {
+            if (dst.Length < ByteSize) return -1;
+            dst[0] = (byte)DeltaKind;
+            dst[1] = MaterialOrOutcome;
+            BinaryPrimitives.WriteUInt16LittleEndian(dst.Slice(2, 2), SubSlotIndex);
+            BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(4, 4), EntityId);
+            BinaryPrimitives.WriteInt32LittleEndian(dst.Slice(8, 4), PrimaryCount);
+            BinaryPrimitives.WriteInt32LittleEndian(dst.Slice(12, 4), SecondaryCount);
+            BinaryPrimitives.WriteInt32LittleEndian(dst.Slice(16, 4), BitConverter.SingleToInt32Bits(PrimaryFloat));
+            BinaryPrimitives.WriteInt32LittleEndian(dst.Slice(20, 4), BitConverter.SingleToInt32Bits(SecondaryFloat));
+            return ByteSize;
+        }
+
+        public static bool TryDecode(ReadOnlySpan<byte> src, out SitePalletAndCeramicDeltaPacket packet)
+        {
+            packet = default;
+            if (src.Length < ByteSize) return false;
+            packet = new SitePalletAndCeramicDeltaPacket(
+                (SiteCeramicDeltaKind)src[0],
+                src[1],
+                BinaryPrimitives.ReadUInt16LittleEndian(src.Slice(2, 2)),
+                BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(4, 4)),
+                BinaryPrimitives.ReadInt32LittleEndian(src.Slice(8, 4)),
+                BinaryPrimitives.ReadInt32LittleEndian(src.Slice(12, 4)),
+                BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(src.Slice(16, 4))),
+                BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(src.Slice(20, 4))));
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Faz U7 (DOK4 §8.3): Hareketli bilesik kapi aci/hiz paketi (sabit 20 B; hareketliyken 20 Hz, uyurken 0 B/s).
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    public readonly struct MovingDoorAngleSyncPacket
+    {
+        public const int ByteSize = 20;
+
+        public readonly uint DoorId;
+        public readonly float AngleRad;
+        public readonly float AngularVelRadSec;
+        public readonly float SagAngleRad;
+        public readonly byte Flags; // bit0=IsBolted, bit1=HasBrokenFree
+        public readonly byte Pad0;
+        public readonly ushort Pad1;
+
+        public bool IsBolted => (Flags & 1) != 0;
+        public bool HasBrokenFree => (Flags & 2) != 0;
+
+        public MovingDoorAngleSyncPacket(
+            uint doorId,
+            float angleRad,
+            float angularVelRadSec,
+            float sagAngleRad,
+            bool isBolted,
+            bool hasBrokenFree)
+        {
+            DoorId = doorId;
+            AngleRad = angleRad;
+            AngularVelRadSec = angularVelRadSec;
+            SagAngleRad = sagAngleRad;
+            Flags = (byte)((isBolted ? 1 : 0) | (hasBrokenFree ? 2 : 0));
+            Pad0 = 0;
+            Pad1 = 0;
+        }
+
+        public int Encode(Span<byte> dst)
+        {
+            if (dst.Length < ByteSize) return -1;
+            BinaryPrimitives.WriteUInt32LittleEndian(dst.Slice(0, 4), DoorId);
+            BinaryPrimitives.WriteInt32LittleEndian(dst.Slice(4, 4), BitConverter.SingleToInt32Bits(AngleRad));
+            BinaryPrimitives.WriteInt32LittleEndian(dst.Slice(8, 4), BitConverter.SingleToInt32Bits(AngularVelRadSec));
+            BinaryPrimitives.WriteInt32LittleEndian(dst.Slice(12, 4), BitConverter.SingleToInt32Bits(SagAngleRad));
+            dst[16] = Flags;
+            dst[17] = 0;
+            dst[18] = 0;
+            dst[19] = 0;
+            return ByteSize;
+        }
+
+        public static bool TryDecode(ReadOnlySpan<byte> src, out MovingDoorAngleSyncPacket packet)
+        {
+            packet = default;
+            if (src.Length < ByteSize) return false;
+            byte flags = src[16];
+            packet = new MovingDoorAngleSyncPacket(
+                BinaryPrimitives.ReadUInt32LittleEndian(src.Slice(0, 4)),
+                BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(src.Slice(4, 4))),
+                BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(src.Slice(8, 4))),
+                BitConverter.Int32BitsToSingle(BinaryPrimitives.ReadInt32LittleEndian(src.Slice(12, 4))),
+                (flags & 1) != 0,
+                (flags & 2) != 0);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Faz U7 (DOK4 §8.3): Saf C# 0-GC RUDP replikasyon kancalari:
+    /// - Tezgah CAS civi/percin atomik senkronizasyonu (<see cref="TryApplyAuthoritativeBenchFastenerCas"/>),
+    /// - Palet stok &amp; kurutma/firin degisim-bazli &lt;= 2 Hz delta sinirlayicisi,
+    /// - Hareket eden kapilar icin 20 Hz, uyuyan kapilar icin 0 B/s aci yayini,
+    /// - Kapi mentese kirilma/devrilme olayi icin 64 B <see cref="StructureCollapseNetEvent"/> yayini.
+    /// </summary>
+    public sealed class RealismCraftRudpSyncBridge
+    {
+        public const float LowFreqDeltaMinIntervalSec = 0.50f; // <= 2 Hz
+        public const float MovingDoorSyncIntervalSec = 0.05f;  // 20 Hz
+        public const float SleepingDoorAngularVelThresholdRadSec = 0.005f;
+        public const int MaxTrackedLowFreqKeys = 128;
+        public const int MaxTrackedDoors = 64;
+
+        private struct LowFreqHashSlot
+        {
+            public ulong Key;
+            public int LastStateHash;
+            public float LastSentTimeSec;
+            public bool Occupied;
+        }
+
+        private struct DoorSyncSlot
+        {
+            public uint DoorId;
+            public float LastAngleRad;
+            public float LastSentTimeSec;
+            public byte LastFlags;
+            public bool Occupied;
+        }
+
+        private readonly LowFreqHashSlot[] _lowFreqSlots = new LowFreqHashSlot[MaxTrackedLowFreqKeys];
+        private readonly DoorSyncSlot[] _doorSlots = new DoorSyncSlot[MaxTrackedDoors];
+        private float _clockSec;
+
+        public long TotalBenchCasPacketsEmitted { get; private set; }
+        public long TotalLowFreqDeltaPacketsEmitted { get; private set; }
+        public long TotalDoorAnglePacketsEmitted { get; private set; }
+        public long TotalDoorBreakCollapseEventsEmitted { get; private set; }
+
+        public void Reset()
+        {
+            Array.Clear(_lowFreqSlots, 0, _lowFreqSlots.Length);
+            Array.Clear(_doorSlots, 0, _doorSlots.Length);
+            _clockSec = 0f;
+            TotalBenchCasPacketsEmitted = 0;
+            TotalLowFreqDeltaPacketsEmitted = 0;
+            TotalDoorAnglePacketsEmitted = 0;
+            TotalDoorBreakCollapseEventsEmitted = 0;
+        }
+
+        public void AdvanceClock(float dtSeconds)
+        {
+            if (dtSeconds > 0f) _clockSec += dtSeconds;
+        }
+
+        /// <summary>
+        /// Sunucu-otoriter montaj tezgahi CAS baglanti kilidi: ayni noktaya eszamanli 2 oyuncu vurursa
+        /// yalnizca biri onaylanir, 16 B sonuc paketi <paramref name="outEncodedPacket"/> icine yazilir.
+        /// </summary>
+        public bool TryApplyAuthoritativeBenchFastenerCas(
+            CompositeAssemblyBench bench,
+            int slotIndex,
+            int fastenerPointIndex,
+            int playerNetId,
+            AssemblyFastenerKind fastenerKind,
+            Span<byte> outEncodedPacket,
+            out int encodedBytes)
+        {
+            bool accepted = bench.TryCommitFastenerPointCAS(slotIndex, fastenerPointIndex, playerNetId, fastenerKind);
+            var pkt = new BenchFastenerCasSyncPacket(
+                bench.BenchId,
+                (ushort)Math.Clamp(slotIndex, 0, ushort.MaxValue),
+                (ushort)Math.Clamp(fastenerPointIndex, 0, ushort.MaxValue),
+                playerNetId,
+                fastenerKind,
+                accepted);
+            encodedBytes = pkt.Encode(outEncodedPacket);
+            if (encodedBytes > 0)
+            {
+                TotalBenchCasPacketsEmitted++;
+            }
+            return accepted;
+        }
+
+        /// <summary>
+        /// Palet stogu, kurutma yuvasi veya firin durumu icin &lt;= 2 Hz ve yalnizca degistiginde 24 B delta uretir (0 B GC).
+        /// </summary>
+        public bool TryEmitLowFreqSiteOrCeramicDelta(
+            in SitePalletAndCeramicDeltaPacket packet,
+            Span<byte> outEncodedPacket,
+            out int encodedBytes)
+        {
+            encodedBytes = 0;
+            ulong key = ((ulong)(byte)packet.DeltaKind << 48) | ((ulong)packet.SubSlotIndex << 32) | packet.EntityId;
+            int quantizedFloatA = (int)MathF.Round(packet.PrimaryFloat * 100f);
+            int quantizedFloatB = (int)MathF.Round(packet.SecondaryFloat * 100f);
+            int stateHash = HashCode.Combine(packet.MaterialOrOutcome, packet.PrimaryCount, packet.SecondaryCount, quantizedFloatA, quantizedFloatB);
+
+            int slotIdx = -1;
+            int freeIdx = -1;
+            for (int i = 0; i < _lowFreqSlots.Length; i++)
+            {
+                if (_lowFreqSlots[i].Occupied)
+                {
+                    if (_lowFreqSlots[i].Key == key)
+                    {
+                        slotIdx = i;
+                        break;
+                    }
+                }
+                else if (freeIdx < 0)
+                {
+                    freeIdx = i;
+                }
+            }
+
+            if (slotIdx >= 0)
+            {
+                ref LowFreqHashSlot existing = ref _lowFreqSlots[slotIdx];
+                if (existing.LastStateHash == stateHash)
+                    return false; // Degisiklik yok -> 0 B/s!
+
+                if (_clockSec - existing.LastSentTimeSec < LowFreqDeltaMinIntervalSec - 1e-5f)
+                    return false; // <= 2 Hz siniri
+
+                existing.LastStateHash = stateHash;
+                existing.LastSentTimeSec = _clockSec;
+            }
+            else
+            {
+                int target = freeIdx >= 0 ? freeIdx : 0;
+                _lowFreqSlots[target] = new LowFreqHashSlot
+                {
+                    Key = key,
+                    LastStateHash = stateHash,
+                    LastSentTimeSec = _clockSec,
+                    Occupied = true
+                };
+            }
+
+            encodedBytes = packet.Encode(outEncodedPacket);
+            if (encodedBytes > 0)
+            {
+                TotalLowFreqDeltaPacketsEmitted++;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Bilesik kapi hareketliyken 20 Hz aci paketi uretir; uyuyan kapilarda (|omega| &lt;= 0.005 rad/s ve degisim yok) 0 B/s!
+        /// </summary>
+        public bool TryEmitMovingDoorAngleDelta(
+            uint doorId,
+            float angleRad,
+            float angularVelRadSec,
+            float sagAngleRad,
+            bool isBolted,
+            bool hasBrokenFree,
+            Span<byte> outEncodedPacket,
+            out int encodedBytes)
+        {
+            encodedBytes = 0;
+            byte flags = (byte)((isBolted ? 1 : 0) | (hasBrokenFree ? 2 : 0));
+            bool isMoving = MathF.Abs(angularVelRadSec) > SleepingDoorAngularVelThresholdRadSec;
+
+            int slotIdx = -1;
+            int freeIdx = -1;
+            for (int i = 0; i < _doorSlots.Length; i++)
+            {
+                if (_doorSlots[i].Occupied)
+                {
+                    if (_doorSlots[i].DoorId == doorId)
+                    {
+                        slotIdx = i;
+                        break;
+                    }
+                }
+                else if (freeIdx < 0)
+                {
+                    freeIdx = i;
+                }
+            }
+
+            if (slotIdx >= 0)
+            {
+                ref DoorSyncSlot slot = ref _doorSlots[slotIdx];
+                bool angleChanged = MathF.Abs(angleRad - slot.LastAngleRad) > 0.002f;
+                bool flagsChanged = flags != slot.LastFlags;
+
+                if (!isMoving && !angleChanged && !flagsChanged)
+                    return false; // Uyuyan kapi -> 0 B/s!
+
+                if (!flagsChanged && (_clockSec - slot.LastSentTimeSec < MovingDoorSyncIntervalSec - 1e-5f))
+                    return false; // 20 Hz tavan
+
+                slot.LastAngleRad = angleRad;
+                slot.LastFlags = flags;
+                slot.LastSentTimeSec = _clockSec;
+            }
+            else
+            {
+                if (!isMoving && !hasBrokenFree)
+                {
+                    // Ilk kayitta uyuyan kapiyi hafizaya al ama ag trafigi uretme (0 B/s)
+                    int target = freeIdx >= 0 ? freeIdx : 0;
+                    _doorSlots[target] = new DoorSyncSlot
+                    {
+                        DoorId = doorId,
+                        LastAngleRad = angleRad,
+                        LastFlags = flags,
+                        LastSentTimeSec = -100f, // Henuz paket gonderilmedi; kapi uyandigi an ilk hareket paketi aninda gider!
+                        Occupied = true
+                    };
+                    return false;
+                }
+
+                int insertIdx = freeIdx >= 0 ? freeIdx : 0;
+                _doorSlots[insertIdx] = new DoorSyncSlot
+                {
+                    DoorId = doorId,
+                    LastAngleRad = angleRad,
+                    LastFlags = flags,
+                    LastSentTimeSec = _clockSec,
+                    Occupied = true
+                };
+            }
+
+            var pkt = new MovingDoorAngleSyncPacket(doorId, angleRad, angularVelRadSec, sagAngleRad, isBolted, hasBrokenFree);
+            encodedBytes = pkt.Encode(outEncodedPacket);
+            if (encodedBytes > 0)
+            {
+                TotalDoorAnglePacketsEmitted++;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Kapi mentese/cita kirilmasi veya direk kesilmesi sonucu devrilme olayini mevcut 64 B
+        /// <see cref="StructureCollapseNetEvent"/> hattindan kodlar ve istege bagli sunucuya yayinlar.
+        /// </summary>
+        public int BroadcastOrEncodeDoorBreakFreeCollapseEvent(
+            uint doorGroupId,
+            uint serverTick,
+            uint deterministicSeed,
+            SysVec3 hingeEpicenterWorld,
+            SysVec3 fallDirectionWorld,
+            ushort supportPieceId,
+            Span<byte> outCollapsePacket,
+            AuthoritativeServerSession? optionalServerSession = null)
+        {
+            Span<ushort> severedIds = stackalloc ushort[1];
+            severedIds[0] = supportPieceId;
+
+            int len = StructureCollapseNetEvent.Encode(
+                doorGroupId,
+                serverTick,
+                deterministicSeed,
+                hingeEpicenterWorld,
+                fallDirectionWorld,
+                severedIds,
+                outCollapsePacket);
+
+            if (len > 0)
+            {
+                TotalDoorBreakCollapseEventsEmitted++;
+                optionalServerSession?.BroadcastDeterministicStructureCollapse(
+                    doorGroupId,
+                    deterministicSeed,
+                    hingeEpicenterWorld,
+                    fallDirectionWorld,
+                    severedIds);
+            }
+            return len;
+        }
+    }
+
 #if UNITY_5_3_OR_NEWER
     /// <summary>
     /// Runtime integration bridge connecting <see cref="StratocraftMainMenuHost"/> (UI Toolkit Main Menu,
@@ -418,6 +905,10 @@ namespace Stratocraft.Character
         private readonly List<NetEntityStateSnapshot> _replicatedEntityScratch = new List<NetEntityStateSnapshot>(32);
         private readonly HashSet<ushort> _activeRemoteIdsScratch = new HashSet<ushort>();
         private readonly List<ushort> _staleRemoteIdsScratch = new List<ushort>(16);
+        private readonly RealismCraftRudpSyncBridge _realismRudpSync = new RealismCraftRudpSyncBridge();
+        private readonly byte[] _realismSyncPacketScratch = new byte[64];
+
+        public RealismCraftRudpSyncBridge RealismRudpSync => _realismRudpSync;
 
         public StratocraftMainMenuHost? MenuHost => _menuHost;
         public ListenServerSession? ActiveListenServer => _listenServerSession;
@@ -1128,6 +1619,7 @@ namespace Stratocraft.Character
             }
 
             SyncRemotePlayerAvatars(unscaledDt);
+            StepRealismCraftRudpSyncHooks(unscaledDt);
 
             if (_listenServerSession != null && _listenServerSession.Transport.IsBound)
             {
@@ -2001,6 +2493,36 @@ namespace Stratocraft.Character
                 }
             }
             return new string(chars);
+        }
+
+        private void StepRealismCraftRudpSyncHooks(float dt)
+        {
+            _realismRudpSync.AdvanceClock(dt);
+            if (_playController == null) return;
+
+            bool isAuthoritativeHost = (_listenServerSession != null && _listenServerSession.Transport.IsBound) ||
+                                       (_dedicatedRunner != null && _dedicatedRunner.IsRunning);
+            if (!isAuthoritativeHost) return;
+
+            Stage1TimberSiteRigController? rig = _playController.TimberSiteRigCtrl;
+            if (rig == null) return;
+
+            ReadOnlySpan<SiteMaterialPileRecord> piles = rig.StationsAndPiles.SitePilesSpan;
+            for (int i = 0; i < piles.Length; i++)
+            {
+                ref readonly SiteMaterialPileRecord pile = ref piles[i];
+                if (!pile.IsActive) continue;
+                var delta = new SitePalletAndCeramicDeltaPacket(
+                    SiteCeramicDeltaKind.PalletStock,
+                    pile.MaterialId,
+                    (ushort)i,
+                    pile.Id,
+                    pile.CurrentCount,
+                    pile.MaxCapacity,
+                    0f,
+                    0f);
+                _realismRudpSync.TryEmitLowFreqSiteOrCeramicDelta(in delta, _realismSyncPacketScratch, out _);
+            }
         }
     }
 #endif

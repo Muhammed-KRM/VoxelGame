@@ -9,6 +9,7 @@ using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.Concrete;
+using Stratocraft.Physics.Materials;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
@@ -185,6 +186,61 @@ namespace Stratocraft.Character
         public const int MaxTrackedWindmills = 16;
         public const int MaxTarpaulinSheds = 16;
         public const int MaxSiteBraziers = 16;
+        public const int MaxBrickMolds = 32;
+        public const int MaxBrickDryingRacks = 16;
+        public const int MaxSlotsPerDryingRack = 24;
+        public const int MaxClampKilns = 16;
+        public const int MaxPalletSleds = 16;
+        public const float EmptyPalletMassKg = PhysicalCarryState.EmptyPalletMassKg; // 18.0 kg
+        public const float DefaultPalletSledHaulSpeedMultiplier = 0.42f;
+        public const float MaxPalletSledUpslopeDeg = 14.0f;
+
+        /// <summary>
+        /// Faz U4: Sahada yerlestirilen ahsap tugla/kiremit kalibi kaydi (0-GC). Kalip ASLA firina girmez!
+        /// </summary>
+        public struct BrickMoldSiteRecord
+        {
+            public uint Id;
+            public SysVec3 Position;
+            public BrickMoldInstance Mold;
+            public bool IsActive;
+        }
+
+        /// <summary>
+        /// Faz U4: Kurutma rafi (IsSheltered=true) veya acik hava hack sirasi (IsSheltered=false) (0-GC).
+        /// </summary>
+        public struct BrickDryingRackSiteRecord
+        {
+            public uint Id;
+            public SysVec3 Position;
+            public float YawDegrees;
+            public bool IsSheltered;
+            public int OccupiedSlotCount;
+            public bool IsActive;
+        }
+
+        /// <summary>
+        /// Faz U4: Sahadaki ClampKiln (16..64 kuru yesil tugla) kaydi (0-GC).
+        /// </summary>
+        public struct ClampKilnSiteRecord
+        {
+            public uint Id;
+            public SysVec3 Position;
+            public ClampKilnRecord Kiln;
+            public bool IsActive;
+        }
+
+        /// <summary>
+        /// Faz U2/U4: Dolu paleti Survival'da fiziksel olarak cekmek icin Palet Kizagi (PalletSled) kaydi (0-GC).
+        /// </summary>
+        public struct PalletSledSiteRecord
+        {
+            public uint Id;
+            public SysVec3 Position;
+            public float YawDegrees;
+            public uint LoadedPileId;
+            public bool IsActive;
+        }
 
         public const float DefaultTarpaulinShedShelterRadiusM = 2.60f;
         public const float DefaultTarpaulinShedCanopyHeightM = 2.30f;
@@ -203,6 +259,17 @@ namespace Stratocraft.Character
         private readonly ArchitecturalStationRecord[] _stations = new ArchitecturalStationRecord[MaxArchitecturalStations];
         private readonly SiteTarpaulinShedRecord[] _tarpaulinSheds = new SiteTarpaulinShedRecord[MaxTarpaulinSheds];
         private readonly SiteBrazierRecord[] _siteBraziers = new SiteBrazierRecord[MaxSiteBraziers];
+        private readonly BrickMoldSiteRecord[] _brickMolds = new BrickMoldSiteRecord[MaxBrickMolds];
+        private readonly BrickDryingRackSiteRecord[] _dryingRacks = new BrickDryingRackSiteRecord[MaxBrickDryingRacks];
+        private readonly DryingBrickSlot[] _dryingRackSlots = new DryingBrickSlot[MaxBrickDryingRacks * MaxSlotsPerDryingRack];
+        private readonly byte[] _dryingRackSlotOccupied = new byte[MaxBrickDryingRacks * MaxSlotsPerDryingRack];
+        private readonly ClampKilnSiteRecord[] _clampKilns = new ClampKilnSiteRecord[MaxClampKilns];
+        private readonly PalletSledSiteRecord[] _palletSleds = new PalletSledSiteRecord[MaxPalletSleds];
+        private readonly Ashlar4FaceState[] _stationAshlarStates = new Ashlar4FaceState[MaxArchitecturalStations];
+        private readonly PotashGlassBatch[] _stationGlassBatches = new PotashGlassBatch[MaxArchitecturalStations];
+        private readonly HeatedSteelForgeState[] _stationSteelForgeStates = new HeatedSteelForgeState[MaxArchitecturalStations];
+        private readonly ClampKilnRecord[] _masonryKilnCeramicBatches = new ClampKilnRecord[MaxArchitecturalStations];
+        private readonly byte[] _masonryKilnHasCeramicBatch = new byte[MaxArchitecturalStations];
         private readonly byte[] _windmillClinkerInputBatches = new byte[MaxTrackedWindmills];
         private readonly byte[] _windmillReadyCementBags = new byte[MaxTrackedWindmills];
         private readonly float[] _windmillClinkerWorkSec = new float[MaxTrackedWindmills];
@@ -287,12 +354,20 @@ namespace Stratocraft.Character
         public int ActiveArchitecturalStationCount { get; private set; }
         public int ActiveTarpaulinShedCount { get; private set; }
         public int ActiveSiteBrazierCount { get; private set; }
+        public int ActiveBrickMoldCount { get; private set; }
+        public int ActiveDryingRackCount { get; private set; }
+        public int ActiveClampKilnCount { get; private set; }
+        public int ActivePalletSledCount { get; private set; }
         public uint LastModifiedPileId { get; private set; }
 
         public ReadOnlySpan<SiteMaterialPileRecord> SitePilesSpan => _sitePiles;
         public ReadOnlySpan<ArchitecturalStationRecord> StationsSpan => _stations;
         public ReadOnlySpan<SiteTarpaulinShedRecord> TarpaulinShedsSpan => _tarpaulinSheds;
         public ReadOnlySpan<SiteBrazierRecord> SiteBraziersSpan => _siteBraziers;
+        public ReadOnlySpan<BrickMoldSiteRecord> BrickMoldsSpan => _brickMolds;
+        public ReadOnlySpan<BrickDryingRackSiteRecord> DryingRacksSpan => _dryingRacks;
+        public ReadOnlySpan<ClampKilnSiteRecord> ClampKilnsSpan => _clampKilns;
+        public ReadOnlySpan<PalletSledSiteRecord> PalletSledsSpan => _palletSleds;
 
         public void ClearAll()
         {
@@ -302,6 +377,17 @@ namespace Stratocraft.Character
             Array.Clear(_stations, 0, _stations.Length);
             Array.Clear(_tarpaulinSheds, 0, _tarpaulinSheds.Length);
             Array.Clear(_siteBraziers, 0, _siteBraziers.Length);
+            Array.Clear(_brickMolds, 0, _brickMolds.Length);
+            Array.Clear(_dryingRacks, 0, _dryingRacks.Length);
+            Array.Clear(_dryingRackSlots, 0, _dryingRackSlots.Length);
+            Array.Clear(_dryingRackSlotOccupied, 0, _dryingRackSlotOccupied.Length);
+            Array.Clear(_clampKilns, 0, _clampKilns.Length);
+            Array.Clear(_palletSleds, 0, _palletSleds.Length);
+            Array.Clear(_stationAshlarStates, 0, _stationAshlarStates.Length);
+            Array.Clear(_stationGlassBatches, 0, _stationGlassBatches.Length);
+            Array.Clear(_stationSteelForgeStates, 0, _stationSteelForgeStates.Length);
+            Array.Clear(_masonryKilnCeramicBatches, 0, _masonryKilnCeramicBatches.Length);
+            Array.Clear(_masonryKilnHasCeramicBatch, 0, _masonryKilnHasCeramicBatch.Length);
             Array.Clear(_windmillClinkerInputBatches, 0, _windmillClinkerInputBatches.Length);
             Array.Clear(_windmillReadyCementBags, 0, _windmillReadyCementBags.Length);
             Array.Clear(_windmillClinkerWorkSec, 0, _windmillClinkerWorkSec.Length);
@@ -321,6 +407,10 @@ namespace Stratocraft.Character
             ActiveArchitecturalStationCount = 0;
             ActiveTarpaulinShedCount = 0;
             ActiveSiteBrazierCount = 0;
+            ActiveBrickMoldCount = 0;
+            ActiveDryingRackCount = 0;
+            ActiveClampKilnCount = 0;
+            ActivePalletSledCount = 0;
             LastModifiedPileId = 0u;
             _nextId = 1u;
         }
@@ -429,6 +519,15 @@ namespace Stratocraft.Character
                 }
                 pile.CurrentCount -= requiredCount;
                 remainingInPile = pile.CurrentCount;
+                if (pile.CurrentCount <= 0)
+                {
+                    pile.CurrentCount = 0;
+                    // DOK1 U4-5: 0/64 bosalinca paletin kilitli MaterialId'si sifirlanir (baska malzeme icin tekrar kullanilabilir)
+                    if (pile.Kind == SiteMaterialPileKind.StoneBrickPallet)
+                    {
+                        pile.MaterialId = MaterialIdCatalog.Air;
+                    }
+                }
                 LastModifiedPileId = pileId;
                 return true;
             }
@@ -553,6 +652,14 @@ namespace Stratocraft.Character
             _sitePiles[bestIdx].CurrentCount -= requiredCount;
             consumedPileId = _sitePiles[bestIdx].Id;
             remainingInPile = _sitePiles[bestIdx].CurrentCount;
+            if (_sitePiles[bestIdx].CurrentCount <= 0)
+            {
+                _sitePiles[bestIdx].CurrentCount = 0;
+                if (_sitePiles[bestIdx].Kind == SiteMaterialPileKind.StoneBrickPallet)
+                {
+                    _sitePiles[bestIdx].MaterialId = MaterialIdCatalog.Air;
+                }
+            }
             LastModifiedPileId = consumedPileId;
             return true;
         }
@@ -571,6 +678,14 @@ namespace Stratocraft.Character
                 pile.CurrentCount -= take;
                 materialId = pile.MaterialId;
                 withdrawnCount = take;
+                if (pile.CurrentCount <= 0)
+                {
+                    pile.CurrentCount = 0;
+                    if (pile.Kind == SiteMaterialPileKind.StoneBrickPallet)
+                    {
+                        pile.MaterialId = MaterialIdCatalog.Air;
+                    }
+                }
                 LastModifiedPileId = pileId;
                 return true;
             }
@@ -2149,6 +2264,912 @@ namespace Stratocraft.Character
         {
             float r = deg % 360.0f;
             return r < 0f ? r + 360.0f : r;
+        }
+
+        // =====================================================================
+        // FAZ U2 & U4: PALET [E] DIZME, DOLU [P] REDDI, PALET KIZAGI & KIRILMA
+        // =====================================================================
+
+        public static byte MapCarryItemToSitePileMaterialId(ushort itemKindId) => itemKindId switch
+        {
+            CanonicalInventoryItemIds.FiredBrick => MaterialIdCatalog.FiredClayBrick,
+            CanonicalInventoryItemIds.AdobeBrick => MaterialIdCatalog.AdobeBrickBlock,
+            CanonicalInventoryItemIds.RoofTile => MaterialIdCatalog.RoofClayTile,
+            CanonicalInventoryItemIds.AshlarBlock => MaterialIdCatalog.CutAshlarStone,
+            CanonicalInventoryItemIds.RoughStoneChunk => MaterialIdCatalog.Stone,
+            CanonicalInventoryItemIds.LimestoneChunk => MaterialIdCatalog.Limestone,
+            CanonicalInventoryItemIds.TimberPlank or CanonicalInventoryItemIds.TimberFormworkBoard => MaterialIdCatalog.WoodPlank,
+            CanonicalInventoryItemIds.LogDebarked or CanonicalInventoryItemIds.TimberBeam or CanonicalInventoryItemIds.GroovedTimberPost => MaterialIdCatalog.OakWood,
+            _ => MaterialIdCatalog.Air
+        };
+
+        public static ushort MapSitePileMaterialIdToCanonicalItemId(byte materialId) => materialId switch
+        {
+            MaterialIdCatalog.FiredClayBrick or MaterialIdCatalog.EnglishBondBrickMasonry => CanonicalInventoryItemIds.FiredBrick,
+            MaterialIdCatalog.AdobeBrickBlock => CanonicalInventoryItemIds.AdobeBrick,
+            MaterialIdCatalog.RoofClayTile => CanonicalInventoryItemIds.RoofTile,
+            MaterialIdCatalog.CutAshlarStone or MaterialIdCatalog.DressedMarbleBlock => CanonicalInventoryItemIds.AshlarBlock,
+            MaterialIdCatalog.Limestone => CanonicalInventoryItemIds.LimestoneChunk,
+            MaterialIdCatalog.Stone or MaterialIdCatalog.Cobblestone => CanonicalInventoryItemIds.RoughStoneChunk,
+            MaterialIdCatalog.WoodPlank => CanonicalInventoryItemIds.TimberPlank,
+            MaterialIdCatalog.FormworkTimberBoard => CanonicalInventoryItemIds.TimberFormworkBoard,
+            MaterialIdCatalog.OakWood or MaterialIdCatalog.Ironwood or MaterialIdCatalog.SpiritWood => CanonicalInventoryItemIds.LogDebarked,
+            _ => CanonicalInventoryItemIds.FiredBrick
+        };
+
+        public static bool IsItemCompatibleWithPileKind(SiteMaterialPileKind pileKind, ushort itemKindId) => pileKind switch
+        {
+            SiteMaterialPileKind.StoneBrickPallet => itemKindId is
+                CanonicalInventoryItemIds.FiredBrick or
+                CanonicalInventoryItemIds.AdobeBrick or
+                CanonicalInventoryItemIds.RoofTile or
+                CanonicalInventoryItemIds.AshlarBlock or
+                CanonicalInventoryItemIds.RoughStoneChunk or
+                CanonicalInventoryItemIds.LimestoneChunk,
+            SiteMaterialPileKind.TimberStack => itemKindId is
+                CanonicalInventoryItemIds.TimberPlank or
+                CanonicalInventoryItemIds.TimberFormworkBoard,
+            SiteMaterialPileKind.LogStack => itemKindId is
+                CanonicalInventoryItemIds.LogDebarked or
+                CanonicalInventoryItemIds.TimberBeam or
+                CanonicalInventoryItemIds.GroovedTimberPost,
+            _ => false
+        };
+
+        /// <summary>
+        /// DOK1 §4.1: [F2] ve HUD icin ayrik palet etiketi ve RGB rengi (Tugla terakota kirmizi, Kesme Tas acik gri/krem, Kiremit kavisli kirmizi).
+        /// </summary>
+        public static void ResolveDistinctPalletLabelAndRgb(
+            in SiteMaterialPileRecord pile,
+            out string label,
+            out byte r,
+            out byte g,
+            out byte b)
+        {
+            if (pile.Kind == SiteMaterialPileKind.StoneBrickPallet)
+            {
+                if (pile.CurrentCount <= 0 && pile.MaterialId == MaterialIdCatalog.Air)
+                {
+                    label = "📦 Boş Palet (0/64 — Tuğla / Kesme Taş / Kiremit)";
+                    r = 186; g = 156; b = 112;
+                    return;
+                }
+                switch (pile.MaterialId)
+                {
+                    case MaterialIdCatalog.CutAshlarStone:
+                    case MaterialIdCatalog.DressedMarbleBlock:
+                    case MaterialIdCatalog.Limestone:
+                        label = "⬜ Kesme Taş Paleti";
+                        r = 207; g = 198; b = 178;
+                        return;
+                    case MaterialIdCatalog.RoofClayTile:
+                        label = "🏠 Kiremit Paleti";
+                        r = 178; g = 76; b = 50;
+                        return;
+                    case MaterialIdCatalog.AdobeBrickBlock:
+                        label = "🟫 Kerpiç Paleti";
+                        r = 204; g = 178; b = 104;
+                        return;
+                    default:
+                        label = "🧱 Tuğla Paleti";
+                        r = 188; g = 92; b = 62;
+                        return;
+                }
+            }
+            if (pile.Kind == SiteMaterialPileKind.TimberStack)
+            {
+                label = "📏 Kereste / Kalas İstifi";
+                r = 184; g = 142; b = 92;
+                return;
+            }
+            if (pile.Kind == SiteMaterialPileKind.LogStack)
+            {
+                label = "🪵 Kütük İstifi";
+                r = 136; g = 98; b = 64;
+                return;
+            }
+            label = pile.Kind.ToString();
+            r = 180; g = 180; b = 180;
+        }
+
+        public static float ComputePalletTotalMassKg(in SiteMaterialPileRecord pile)
+        {
+            if (pile.CurrentCount <= 0) return EmptyPalletMassKg;
+            ushort itemId = MapSitePileMaterialIdToCanonicalItemId(pile.MaterialId);
+            float unitKg = InventoryWeightAndEncumbranceSystem.GetUnitMassKg(itemId, 0);
+            if (unitKg <= 0f) unitKg = 3.20f;
+            return EmptyPalletMassKg + pile.CurrentCount * unitKg;
+        }
+
+        /// <summary>
+        /// DOK1 §4.2 &amp; T-U19/T-U20: Eldeki fiziksel yukten veya BrickHod'dan dogrudan [E] ile bos veya uyumlu palete dizme.
+        /// [F4] Yaratici modda isCreativeInstantFill=true ile tek tikta 64/64 (MaxCapacity) doldurur.
+        /// Malzeme uyumsuzlugunda sari/kirmizi uyari ve [U2-CARRY] op=PalletReject logu uretir!
+        /// </summary>
+        public bool TryDepositFromCarryIntoSitePile(
+            uint pileId,
+            ref PhysicalCarryState carry,
+            int maxUnits,
+            out int depositedCount,
+            out string feedback,
+            bool isCreativeInstantFill = false,
+            byte creativeFillMaterialId = 0)
+        {
+            depositedCount = 0;
+            feedback = string.Empty;
+            int idx = FindSitePileSlotById(pileId);
+            if (idx < 0)
+            {
+                feedback = "⚠️ Hedef şantiye paleti bulunamadı!";
+                return false;
+            }
+
+            ref SiteMaterialPileRecord pile = ref _sitePiles[idx];
+            int freeSpace = Math.Max(0, pile.MaxCapacity - pile.CurrentCount);
+
+            if (isCreativeInstantFill)
+            {
+                if (freeSpace <= 0)
+                {
+                    feedback = $"ℹ️ Palet zaten dolu ({pile.CurrentCount}/{pile.MaxCapacity}).";
+                    return false;
+                }
+                if (pile.CurrentCount == 0 && pile.MaterialId == MaterialIdCatalog.Air)
+                {
+                    pile.MaterialId = creativeFillMaterialId != 0
+                        ? creativeFillMaterialId
+                        : SitePileMeshBuilder.ResolveDefaultMaterialForPileKind(pile.Kind);
+                }
+                pile.CurrentCount = pile.MaxCapacity;
+                depositedCount = freeSpace;
+                LastModifiedPileId = pileId;
+                ResolveDistinctPalletLabelAndRgb(in pile, out string lblC, out _, out _, out _);
+                feedback = $"★ [F4] {lblC} tek tıkla dolduruldu ({pile.CurrentCount}/{pile.MaxCapacity})!";
+                return true;
+            }
+
+            if (!carry.IsCarrying || carry.SubEntryCount <= 0)
+            {
+                feedback = "⚠️ Palete dizmek için kucağınızda/BrickHod'da tuğla, taş, kiremit veya kalas olmalıdır.";
+                return false;
+            }
+
+            if (freeSpace <= 0)
+            {
+                feedback = $"⚠️ Palet dolu ({pile.CurrentCount}/{pile.MaxCapacity})!";
+                return false;
+            }
+
+            if (!carry.TryGetSubEntry(0, out PhysicalCarrySubEntry firstEntry) || firstEntry.ItemKindId == 0)
+            {
+                feedback = "⚠️ Eldeki yük paletle uyumlu değil.";
+                return false;
+            }
+
+            if (!IsItemCompatibleWithPileKind(pile.Kind, firstEntry.ItemKindId))
+            {
+                feedback = $"⚠️ Bu malzeme {pile.Kind} paletine dizilemez!";
+                RevisionDiagnosticLogger.LogEvent(
+                    PhysicalCarryState.LogTag,
+                    nameof(TryDepositFromCarryIntoSitePile),
+                    $"op=PalletReject reason=IncompatiblePileKind pileId={pileId} pileKind={pile.Kind} itemId={firstEntry.ItemKindId}");
+                return false;
+            }
+
+            byte incomingMat = MapCarryItemToSitePileMaterialId(firstEntry.ItemKindId);
+            if (pile.CurrentCount > 0 && pile.MaterialId != MaterialIdCatalog.Air && pile.MaterialId != incomingMat)
+            {
+                ResolveDistinctPalletLabelAndRgb(in pile, out string existingLabel, out _, out _, out _);
+                feedback = $"⚠️ Bu palet {existingLabel} için; farklı malzeme için boş palet kullanın!";
+                RevisionDiagnosticLogger.LogEvent(
+                    PhysicalCarryState.LogTag,
+                    nameof(TryDepositFromCarryIntoSitePile),
+                    $"op=PalletReject reason=MaterialMismatch pileId={pileId} pileMat={pile.MaterialId} incomingMat={incomingMat}");
+                return false;
+            }
+
+            int want = maxUnits > 0 ? Math.Min(maxUnits, freeSpace) : freeSpace;
+            int taken = carry.TryDepositMatchingUnits(firstEntry.ItemKindId, want, out float depMassKg, emitLog: true);
+            if (taken <= 0)
+            {
+                feedback = "⚠️ Elden palete aktarılacak eşleşen malzeme bulunamadı.";
+                return false;
+            }
+
+            if (pile.CurrentCount == 0 || pile.MaterialId == MaterialIdCatalog.Air)
+            {
+                pile.MaterialId = incomingMat;
+            }
+            pile.CurrentCount += taken;
+            depositedCount = taken;
+            LastModifiedPileId = pileId;
+
+            ResolveDistinctPalletLabelAndRgb(in pile, out string updatedLabel, out _, out _, out _);
+            feedback = $"📦 {updatedLabel}: +{taken} adet çapraz istife dizildi ({pile.CurrentCount}/{pile.MaxCapacity} | {depMassKg:F1} kg aktarıldı)!";
+            return true;
+        }
+
+        /// <summary>
+        /// DOK1 §4.2 &amp; T-U21: Survival modda dolu palet ([P] isinlamasi) yasaktir (64 tugla + 18 kg = ~223 kg)!
+        /// Yalnizca bos palet (18 kg, iki elle), [F4] Yaratici Mod veya Palet Kizagi (PalletSled) uzerinden tasinabilir.
+        /// </summary>
+        public bool CanRelocateSiteMaterialPile(
+            uint pileId,
+            bool isCreativeMode,
+            bool usingPalletSled,
+            out float totalPalletMassKg,
+            out string rejectReason)
+        {
+            totalPalletMassKg = 0f;
+            rejectReason = string.Empty;
+            int idx = FindSitePileSlotById(pileId);
+            if (idx < 0)
+            {
+                rejectReason = "⚠️ Taşınacak şantiye paleti bulunamadı!";
+                return false;
+            }
+
+            ref readonly SiteMaterialPileRecord pile = ref _sitePiles[idx];
+            totalPalletMassKg = ComputePalletTotalMassKg(in pile);
+            if (isCreativeMode || usingPalletSled || pile.CurrentCount <= 0)
+            {
+                return true;
+            }
+
+            int roundedKg = (int)MathF.Round(totalPalletMassKg);
+            rejectReason = $"⚠️ Dolu palet ({roundedKg} kg — {pile.CurrentCount}/{pile.MaxCapacity}) elle taşınamaz! El arabası, BrickHod, Palet Kızağı (PalletSled) veya Makaralı Vinç (GinPoleHoist) kullanın.";
+            RevisionDiagnosticLogger.LogEvent(
+                PhysicalCarryState.LogTag,
+                nameof(CanRelocateSiteMaterialPile),
+                $"op=PalletReject reason=LoadedPalletTeleportBlocked pileId={pileId} count={pile.CurrentCount} massKg={totalPalletMassKg:F1}");
+            return false;
+        }
+
+        public bool TryRelocateSiteMaterialPile(
+            uint pileId,
+            SysVec3 newPosition,
+            bool isCreativeMode,
+            bool usingPalletSled,
+            out SiteMaterialPileKind kind,
+            out string feedback)
+        {
+            kind = SiteMaterialPileKind.StoneBrickPallet;
+            if (!CanRelocateSiteMaterialPile(pileId, isCreativeMode, usingPalletSled, out float massKg, out string reject))
+            {
+                feedback = reject;
+                return false;
+            }
+            if (!TryRelocateSiteMaterialPile(pileId, newPosition, out kind))
+            {
+                feedback = "⚠️ Taşınacak şantiye paleti bulunamadı!";
+                return false;
+            }
+            feedback = usingPalletSled
+                ? $"🛷 Palet Kızağı (PalletSled) ile palet ({massKg:F0} kg) fiziksel olarak taşındı!"
+                : $"📦 Boş/Yaratıcı Palet ({massKg:F0} kg) yeni konuma yerleştirildi!";
+            return true;
+        }
+
+        /// <summary>
+        /// DOK1 U4-1 &amp; T-U22: Dolu palet kirildiginda veya alti kazildiginda icindeki TUM (or. 64) tugla
+        /// tek bir adet bile silinmeden fiziksel yigin kaydi olarak yere duser!
+        /// </summary>
+        public bool TryBreakOrUndermineSitePile(
+            uint pileId,
+            Span<PhysicalCarryDropItem> outDroppedItems,
+            out int droppedEntryCount,
+            out int totalDroppedUnits,
+            out string feedback)
+        {
+            droppedEntryCount = 0;
+            totalDroppedUnits = 0;
+            feedback = string.Empty;
+            int idx = FindSitePileSlotById(pileId);
+            if (idx < 0)
+            {
+                feedback = "⚠️ Kırılacak palet bulunamadı.";
+                return false;
+            }
+
+            ref SiteMaterialPileRecord pile = ref _sitePiles[idx];
+            int count = pile.CurrentCount;
+            byte matId = pile.MaterialId;
+            ushort itemId = MapSitePileMaterialIdToCanonicalItemId(matId);
+            float unitKg = InventoryWeightAndEncumbranceSystem.GetUnitMassKg(itemId, 0);
+            if (unitKg <= 0f) unitKg = 3.20f;
+
+            if (count > 0 && outDroppedItems.Length > 0)
+            {
+                var entry = new PhysicalCarrySubEntry
+                {
+                    ItemKindId = itemId,
+                    SubId = matId,
+                    Count = (ushort)Math.Min(count, ushort.MaxValue),
+                    UnitMassKg = unitKg
+                };
+                outDroppedItems[0] = new PhysicalCarryDropItem(
+                    PhysicalCarryState.ClassifyDefaultCarryKindForItem(itemId, 0),
+                    in entry);
+                droppedEntryCount = 1;
+                totalDroppedUnits = count;
+            }
+
+            pile.CurrentCount = 0;
+            pile.MaterialId = MaterialIdCatalog.Air;
+            pile.IsActive = false;
+            ActiveSitePileCount = Math.Max(0, ActiveSitePileCount - 1);
+            LastModifiedPileId = pileId;
+
+            RevisionDiagnosticLogger.LogEvent(
+                PhysicalCarryState.LogTag,
+                nameof(TryBreakOrUndermineSitePile),
+                $"op=PalletBreakZeroLoss pileId={pileId} droppedUnits={totalDroppedUnits} itemId={itemId}");
+            feedback = totalDroppedUnits > 0
+                ? $"💥 Palet kırıldı — içindeki {totalDroppedUnits} adet malzeme tek bir kayıp olmadan yere saçıldı!"
+                : "💥 Boş palet kırıldı.";
+            return true;
+        }
+
+        // --- Palet Kizagi (PalletSled) Fiziksel Tasima ---
+        public bool TryCreatePalletSled(SysVec3 position, float yawDeg, out uint sledId)
+        {
+            sledId = 0u;
+            for (int i = 0; i < _palletSleds.Length; i++)
+            {
+                if (_palletSleds[i].IsActive) continue;
+                sledId = _nextId++;
+                _palletSleds[i] = new PalletSledSiteRecord
+                {
+                    Id = sledId,
+                    Position = position,
+                    YawDegrees = NormalizeYaw360(yawDeg),
+                    LoadedPileId = 0u,
+                    IsActive = true
+                };
+                ActivePalletSledCount++;
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryLoadPalletOntoSled(uint sledId, uint pileId, out string feedback)
+        {
+            feedback = string.Empty;
+            int sIdx = FindPalletSledSlotById(sledId);
+            int pIdx = FindSitePileSlotById(pileId);
+            if (sIdx < 0 || pIdx < 0)
+            {
+                feedback = "⚠️ Palet Kızağı veya hedef palet bulunamadı.";
+                return false;
+            }
+            if (_palletSleds[sIdx].LoadedPileId != 0u)
+            {
+                feedback = "⚠️ Palet Kızağı üzerinde zaten yüklü bir palet var!";
+                return false;
+            }
+            float distSq = SysVec3.DistanceSquared(_palletSleds[sIdx].Position, _sitePiles[pIdx].Position);
+            if (distSq > 3.5f * 3.5f)
+            {
+                feedback = "⚠️ Palet Kızağını dolu paletin altına/yanına (<= 3.5m) yanaştırın.";
+                return false;
+            }
+
+            _palletSleds[sIdx].LoadedPileId = pileId;
+            _sitePiles[pIdx].Position = _palletSleds[sIdx].Position + new SysVec3(0f, 0.14f, 0f);
+            float massKg = ComputePalletTotalMassKg(in _sitePiles[pIdx]);
+            feedback = $"🛷 Palet (#{pileId}, {massKg:F0} kg) Palet Kızağına yüklendi — fiziksel olarak çekilebilir!";
+            return true;
+        }
+
+        public bool TryMovePalletSled(
+            uint sledId,
+            SysVec3 targetPos,
+            float upslopeAngleDeg,
+            out float speedMultiplier,
+            out string feedback)
+        {
+            speedMultiplier = 0f;
+            feedback = string.Empty;
+            int sIdx = FindPalletSledSlotById(sledId);
+            if (sIdx < 0)
+            {
+                feedback = "⚠️ Palet Kızağı bulunamadı.";
+                return false;
+            }
+            if (upslopeAngleDeg > MaxPalletSledUpslopeDeg)
+            {
+                feedback = "⚠️ Yokuş çok dik (> 14°) — yüklü Palet Kızağı yukarı çekilemez! Makaralı Vinç (GinPoleHoist) kullanın.";
+                return false;
+            }
+
+            _palletSleds[sIdx].Position = targetPos;
+            uint loadedPileId = _palletSleds[sIdx].LoadedPileId;
+            if (loadedPileId != 0u)
+            {
+                TryRelocateSiteMaterialPile(loadedPileId, targetPos + new SysVec3(0f, 0.14f, 0f), isCreativeMode: false, usingPalletSled: true, out _, out _);
+                speedMultiplier = DefaultPalletSledHaulSpeedMultiplier;
+            }
+            else
+            {
+                speedMultiplier = 0.85f;
+            }
+            return true;
+        }
+
+        public bool TryUnloadPalletFromSled(uint sledId, SysVec3 groundPos, out uint unloadedPileId)
+        {
+            unloadedPileId = 0u;
+            int sIdx = FindPalletSledSlotById(sledId);
+            if (sIdx < 0 || _palletSleds[sIdx].LoadedPileId == 0u) return false;
+            unloadedPileId = _palletSleds[sIdx].LoadedPileId;
+            _palletSleds[sIdx].LoadedPileId = 0u;
+            TryRelocateSiteMaterialPile(unloadedPileId, groundPos, isCreativeMode: false, usingPalletSled: true, out _, out _);
+            return true;
+        }
+
+        // =====================================================================
+        // FAZ U4: TUGLA/KIREMIT KALIBI, KURUTMA RAFI, CLAMP KILN & DERINLESTIRME
+        // =====================================================================
+
+        public bool TryPlaceBrickMold(BrickMoldKind kind, SysVec3 position, out uint moldId)
+        {
+            moldId = 0u;
+            for (int i = 0; i < _brickMolds.Length; i++)
+            {
+                if (_brickMolds[i].IsActive) continue;
+                BrickMoldInstance inst = default;
+                if (!BrickAndCeramicProcessCore.TryPlaceMold(ref inst, kind)) return false;
+                moldId = _nextId++;
+                _brickMolds[i] = new BrickMoldSiteRecord
+                {
+                    Id = moldId,
+                    Position = position,
+                    Mold = inst,
+                    IsActive = true
+                };
+                ActiveBrickMoldCount++;
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryStepBrickMoldOperation(
+            uint moldId,
+            bool sandStep,
+            bool fillClayStep,
+            bool strikeStep,
+            bool demoldStep,
+            bool isAdobeMix,
+            float temperProgress01,
+            Span<DryingBrickSlot> outDemoldedSlots,
+            out DemoldResult demoldResult,
+            out string feedback)
+        {
+            demoldResult = default;
+            feedback = string.Empty;
+            int idx = FindBrickMoldSlotById(moldId);
+            if (idx < 0)
+            {
+                feedback = "⚠️ Ahşap kalıp bulunamadı.";
+                return false;
+            }
+
+            ref BrickMoldInstance mold = ref _brickMolds[idx].Mold;
+            if (sandStep)
+            {
+                if (!BrickAndCeramicProcessCore.TrySandMold(ref mold)) return false;
+                feedback = "🏜️ Kalıp içi ince kumla kumlandı — kil yapışmadan çıkacak!";
+                return true;
+            }
+            if (fillClayStep)
+            {
+                if (!BrickAndCeramicProcessCore.TryFillMoldWithClay(ref mold, isAdobeMix, temperProgress01, out bool skippedSand))
+                {
+                    feedback = "⚠️ Bu kalıba seçilen kil hamuru basılamaz!";
+                    return false;
+                }
+                feedback = skippedSand
+                    ? "⚠️ Uyarı: Kalıp kumlanmadan kil basıldı — çıkarırken %50 yapışma riski!"
+                    : "🧱 Yoğrulmuş kil kalıba basıldı — üstünü sıyırın.";
+                return true;
+            }
+            if (strikeStep)
+            {
+                if (!BrickAndCeramicProcessCore.TryStrikeFlat(ref mold)) return false;
+                feedback = "📏 Kalıp üstü düz sıyrıldı — ters çevirip çıkarabilirsiniz (kalıp fırına girmez!).";
+                return true;
+            }
+            if (demoldStep)
+            {
+                if (!BrickAndCeramicProcessCore.TryDemold(ref mold, outDemoldedSlots, out demoldResult, emitLog: true))
+                    return false;
+                feedback = demoldResult.RuinedStuckCount > 0
+                    ? $"⚠️ {demoldResult.IntactGreenCount} yeşil tuğla çıktı, {demoldResult.RuinedStuckCount} yapıştı (ClayLump geri döndü). Kalıp sağlam!"
+                    : $"✅ {demoldResult.IntactGreenCount} sağlam yeşil tuğla/kiremit (%22 nem) çıkarıldı — kurutma rafına dizin!";
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryPlaceBrickDryingRack(SysVec3 position, float yawDeg, bool isSheltered, out uint rackId)
+        {
+            rackId = 0u;
+            for (int i = 0; i < _dryingRacks.Length; i++)
+            {
+                if (_dryingRacks[i].IsActive) continue;
+                rackId = _nextId++;
+                _dryingRacks[i] = new BrickDryingRackSiteRecord
+                {
+                    Id = rackId,
+                    Position = position,
+                    YawDegrees = NormalizeYaw360(yawDeg),
+                    IsSheltered = isSheltered,
+                    OccupiedSlotCount = 0,
+                    IsActive = true
+                };
+                int baseSlot = i * MaxSlotsPerDryingRack;
+                Array.Clear(_dryingRackSlots, baseSlot, MaxSlotsPerDryingRack);
+                Array.Clear(_dryingRackSlotOccupied, baseSlot, MaxSlotsPerDryingRack);
+                ActiveDryingRackCount++;
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryLoadGreenBrickIntoDryingRack(uint rackId, in DryingBrickSlot greenSlot, out int slotLocalIndex)
+        {
+            slotLocalIndex = -1;
+            int rIdx = FindDryingRackSlotById(rackId);
+            if (rIdx < 0) return false;
+            int baseSlot = rIdx * MaxSlotsPerDryingRack;
+            for (int s = 0; s < MaxSlotsPerDryingRack; s++)
+            {
+                if (_dryingRackSlotOccupied[baseSlot + s] != 0) continue;
+                DryingBrickSlot copy = greenSlot;
+                copy.IsSheltered = _dryingRacks[rIdx].IsSheltered || IsPointProtectedBySiteTarpaulinShed(_dryingRacks[rIdx].Position);
+                _dryingRackSlots[baseSlot + s] = copy;
+                _dryingRackSlotOccupied[baseSlot + s] = 1;
+                _dryingRacks[rIdx].OccupiedSlotCount++;
+                slotLocalIndex = s;
+                return true;
+            }
+            return false;
+        }
+
+        public void StepAllDryingRacks(
+            float dtSeconds,
+            float ambientTempC,
+            bool isRaining,
+            float rainIntensity01,
+            out int meltedClayLumpsReturned,
+            out int frostCrackedCount)
+        {
+            meltedClayLumpsReturned = 0;
+            frostCrackedCount = 0;
+            if (dtSeconds <= 0f || ActiveDryingRackCount <= 0) return;
+
+            for (int r = 0; r < _dryingRacks.Length; r++)
+            {
+                if (!_dryingRacks[r].IsActive || _dryingRacks[r].OccupiedSlotCount <= 0) continue;
+                bool sheltered = _dryingRacks[r].IsSheltered || IsPointProtectedBySiteTarpaulinShed(_dryingRacks[r].Position);
+                bool nearHeat = IsPointWarmedBySiteBrazier(_dryingRacks[r].Position);
+                int baseSlot = r * MaxSlotsPerDryingRack;
+
+                for (int s = 0; s < MaxSlotsPerDryingRack; s++)
+                {
+                    if (_dryingRackSlotOccupied[baseSlot + s] == 0) continue;
+                    ref DryingBrickSlot slot = ref _dryingRackSlots[baseSlot + s];
+                    slot.IsSheltered = sheltered;
+                    DryingStepOutcome res = BrickAndCeramicProcessCore.StepDryingSlot(
+                        ref slot, dtSeconds, ambientTempC, isRaining, nearHeat, rainIntensity01, emitLog: true);
+                    meltedClayLumpsReturned += res.ReturnedClayLumps;
+                    if (res.JustCrackedFromFrost) frostCrackedCount++;
+                }
+            }
+        }
+
+        public int TryWithdrawDriedSlotsFromRack(uint rackId, Span<DryingBrickSlot> destination, bool requireFullyDry = true)
+        {
+            int rIdx = FindDryingRackSlotById(rackId);
+            if (rIdx < 0 || destination.Length <= 0) return 0;
+            int baseSlot = rIdx * MaxSlotsPerDryingRack;
+            int taken = 0;
+            for (int s = 0; s < MaxSlotsPerDryingRack && taken < destination.Length; s++)
+            {
+                if (_dryingRackSlotOccupied[baseSlot + s] == 0) continue;
+                ref readonly DryingBrickSlot slot = ref _dryingRackSlots[baseSlot + s];
+                if (slot.IsMelted || slot.IsCracked) continue;
+                if (requireFullyDry && !(slot.IsFullyDriedForKiln || slot.IsFinishedAdobeBrick)) continue;
+                destination[taken++] = slot;
+                _dryingRackSlotOccupied[baseSlot + s] = 0;
+                _dryingRackSlots[baseSlot + s] = default;
+                _dryingRacks[rIdx].OccupiedSlotCount = Math.Max(0, _dryingRacks[rIdx].OccupiedSlotCount - 1);
+            }
+            return taken;
+        }
+
+        public bool TryAssembleClampKilnAtSite(
+            SysVec3 position,
+            ReadOnlySpan<DryingBrickSlot> slots,
+            int fuelUnits,
+            bool mudSealed,
+            out uint kilnId,
+            out string feedback)
+        {
+            kilnId = 0u;
+            feedback = string.Empty;
+            if (!BrickAndCeramicProcessCore.TryAssembleClampKiln(slots, fuelUnits, mudSealed, out ClampKilnRecord kiln, isPermanentMasonryKiln: false, emitLog: true))
+            {
+                feedback = "⚠️ Clamp Kiln için 16..64 arası yeşil tuğla/kiremit ve yeterli yakıt (1 yakıt / 4 tuğla) gerekir!";
+                return false;
+            }
+            for (int i = 0; i < _clampKilns.Length; i++)
+            {
+                if (_clampKilns[i].IsActive) continue;
+                kilnId = _nextId++;
+                _clampKilns[i] = new ClampKilnSiteRecord
+                {
+                    Id = kilnId,
+                    Position = position,
+                    Kiln = kiln,
+                    IsActive = true
+                };
+                ActiveClampKilnCount++;
+                feedback = kiln.HasWetBrickSteamWarning
+                    ? $"⚠️ Clamp Kiln (#{kilnId}) kuruldu ancak {kiln.WetBricksAbove10Pct} ıslak tuğla (>%10 nem) buhar patlaması riski taşıyor!"
+                    : (mudSealed
+                        ? $"🔥 Çamur sıvalı Clamp Kiln (#{kilnId}, {kiln.TotalLoadedBricks} tuğla) yakılmaya hazır!"
+                        : $"⚠️ Sıvasız Clamp Kiln (#{kilnId}): çamurla sıvanmazsa 720°C'yi geçemez (yarı pişmiş çıkar)!");
+                return true;
+            }
+            feedback = "⚠️ Sahada aktif Clamp Kiln kapasitesi dolu.";
+            return false;
+        }
+
+        public bool TryIgniteClampKilnAtSite(uint kilnId)
+        {
+            int idx = FindClampKilnSlotById(kilnId);
+            return idx >= 0 && BrickAndCeramicProcessCore.TryIgniteKiln(ref _clampKilns[idx].Kiln);
+        }
+
+        public void StepAllClampKilns(float dtSeconds, float forcedTargetTempC = BrickAndCeramicProcessCore.StandardKilnTargetTempC, float ambientTempC = 20f)
+        {
+            if (dtSeconds <= 0f || ActiveClampKilnCount <= 0) return;
+            for (int i = 0; i < _clampKilns.Length; i++)
+            {
+                if (!_clampKilns[i].IsActive) continue;
+                BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref _clampKilns[i].Kiln, dtSeconds, forcedTargetTempC, ambientTempC, emitLog: true);
+            }
+        }
+
+        public bool TryUnloadClampKilnAtSite(
+            uint kilnId,
+            int requestedCount,
+            bool usingIronTongs,
+            out KilnUnloadAttemptResult result,
+            out int woodAshCollected,
+            out string feedback)
+        {
+            result = default;
+            woodAshCollected = 0;
+            feedback = string.Empty;
+            int idx = FindClampKilnSlotById(kilnId);
+            if (idx < 0)
+            {
+                feedback = "⚠️ Clamp Kiln bulunamadı.";
+                return false;
+            }
+
+            ref ClampKilnRecord kiln = ref _clampKilns[idx].Kiln;
+            result = BrickAndCeramicProcessCore.TryUnloadFiredBricks(ref kiln, requestedCount, usingIronTongs, emitLog: true);
+            if (result.BurnDamageHp > 0f)
+            {
+                feedback = $"🔥 YANIK ({result.BurnDamageHp:F0} HP)! Fırın hâlâ {kiln.CoolDownTempC:F0}°C sıcak — < 65°C soğumasını bekleyin veya Demir Maşa kullanın!";
+                return false;
+            }
+            if (!result.Succeeded)
+            {
+                feedback = $"⚠️ Fırın ({kiln.CoolDownTempC:F0}°C) çıplak elle boşaltmak için fazla sıcak veya pişirme bitmedi.";
+                return false;
+            }
+
+            if (kiln.WoodAshEmitted > 0)
+            {
+                woodAshCollected = kiln.WoodAshEmitted;
+                kiln.WoodAshEmitted = 0;
+            }
+            feedback = woodAshCollected > 0
+                ? $"🧱 Fırından +{result.UnloadedCount} pişmiş tuğla ve +{woodAshCollected}× Odun Külü (WoodAsh — Potas hammaddesi!) alındı!"
+                : $"🧱 Fırından +{result.UnloadedCount} pişmiş tuğla alındı (Kalan: {result.RemainingInKiln}).";
+            return true;
+        }
+
+        /// <summary>
+        /// DOK1 §3.1 &amp; T-U23: Kalici MasonryKiln YALNIZCA kurumus yesil tugla/kiremit kabul eder;
+        /// ham "2 Kil + 1 Kum" kisayolu Survival'da kesin olarak reddedilir!
+        /// </summary>
+        public bool TryLoadDriedGreenBricksIntoMasonryKiln(
+            uint stationId,
+            ReadOnlySpan<DryingBrickSlot> driedSlots,
+            int fuelUnits,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            int stIdx = FindStationSlotById(stationId);
+            if (stIdx < 0 || _stations[stIdx].StationType != ArchitecturalStationType.MasonryKiln)
+            {
+                feedback = "⚠️ Hedef MasonryKiln bulunamadı.";
+                return false;
+            }
+            if (!BrickAndCeramicProcessCore.TryAssembleClampKiln(
+                    driedSlots, fuelUnits, mudSealed: true, out ClampKilnRecord batch, isPermanentMasonryKiln: true, emitLog: true))
+            {
+                feedback = "⚠️ MasonryKiln ham kil kabul etmez! Önce Kalıp (BrickMold/CurvedTileMold) -> Kurutma Rafı (%22->%5) ile 16..64 kurumuş yeşil tuğla/kiremit hazırlayın.";
+                return false;
+            }
+            _masonryKilnCeramicBatches[stIdx] = batch;
+            _masonryKilnHasCeramicBatch[stIdx] = 1;
+            _stations[stIdx].LoadedRawCount = (byte)Math.Min(255, driedSlots.Length);
+            _stations[stIdx].FuelCount = (byte)Math.Min(255, _stations[stIdx].FuelCount + fuelUnits);
+            feedback = batch.HasWetBrickSteamWarning
+                ? $"⚠️ MasonryKiln'e {driedSlots.Length} yeşil tuğla yüklendi (%40 yakıt tasarrufu), ancak {batch.WetBricksAbove10Pct} ıslak tuğla buhar patlaması riski taşıyor!"
+                : $"🔥 MasonryKiln'e {driedSlots.Length} kurumuş yeşil tuğla/kiremit yüklendi (%40 yakıt tasarrufu)!";
+            return true;
+        }
+
+        /// <summary>
+        /// DOK1 §3.3 &amp; KN-11: MasonryKiln ham kil kisayolunu reddeder; yalnizca kurumus yesil tugla/kiremit gecit verir.
+        /// </summary>
+        public static bool ValidateMasonryKilnAllowsRawClayShortcut(bool isCreativeMode, out string rejectReason)
+        {
+            if (isCreativeMode)
+            {
+                rejectReason = string.Empty;
+                return true;
+            }
+            rejectReason = "⚠️ MasonryKiln ham 2× Kil + 1× Kum kısayolunu kabul etmez! Sıra: Yoğurma -> BrickMold1/4 veya CurvedTileMold -> BrickDryingRack (%22→%5) -> Fırın (950°C)!";
+            return false;
+        }
+
+        // --- Derinlestirilmis Istasyon Cekirdekleri (4-Face Ashlar, Potash Glass, >900C Steel) ---
+        public bool TryStepMasonsChisel4FaceAshlar(
+            uint stationId,
+            int faceIndex,
+            bool hasMasonChisel,
+            bool hasHammer,
+            float progressDelta01,
+            out int stoneChipsDropped,
+            out bool ashlarCompleted)
+        {
+            stoneChipsDropped = 0;
+            ashlarCompleted = false;
+            int stIdx = FindStationSlotById(stationId);
+            if (stIdx < 0 || _stations[stIdx].StationType != ArchitecturalStationType.MasonsChiselTable)
+                return false;
+            if (!_stationAshlarStates[stIdx].HasRoughQuarryBlock)
+            {
+                _stationAshlarStates[stIdx] = BrickAndCeramicProcessCore.CreateAshlarStateFromRoughBlock();
+            }
+            bool ok = BrickAndCeramicProcessCore.TryChiselAshlarFace(
+                ref _stationAshlarStates[stIdx], faceIndex, hasMasonChisel, hasHammer, progressDelta01, out stoneChipsDropped, emitLog: true);
+            ashlarCompleted = _stationAshlarStates[stIdx].IsCompletedAshlar;
+            if (ashlarCompleted)
+            {
+                _stations[stIdx].ReadyOutputCount++;
+                _stationAshlarStates[stIdx] = default;
+            }
+            return ok;
+        }
+
+        public GlassMeltStatus TryStepPotashGlassFurnaceBatch(
+            uint stationId,
+            in PotashGlassBatch incomingBatch,
+            float dtSeconds,
+            out PotashGlassBatch updatedBatch)
+        {
+            updatedBatch = incomingBatch;
+            int stIdx = FindStationSlotById(stationId);
+            if (stIdx < 0 || _stations[stIdx].StationType != ArchitecturalStationType.GlassPotFurnace)
+                return GlassMeltStatus.InvalidMix;
+            _stationGlassBatches[stIdx] = incomingBatch;
+            GlassMeltStatus status = BrickAndCeramicProcessCore.StepPotashGlassMelting(ref _stationGlassBatches[stIdx], dtSeconds);
+            updatedBatch = _stationGlassBatches[stIdx];
+            return status;
+        }
+
+        public bool TryStepHeatedSteelRebarBenchStrike(
+            uint stationId,
+            SteelForgeProductKind productKind,
+            int ironStockUnits,
+            float heatedTempC,
+            bool hasTongs,
+            bool hasForgeHammer,
+            out bool rejectedColdBelow900C,
+            out bool forgeCompleted)
+        {
+            rejectedColdBelow900C = false;
+            forgeCompleted = false;
+            int stIdx = FindStationSlotById(stationId);
+            if (stIdx < 0 || _stations[stIdx].StationType != ArchitecturalStationType.SteelRebarBench)
+                return false;
+            ref HeatedSteelForgeState st = ref _stationSteelForgeStates[stIdx];
+            if (st.IronStockUnits == 0 || st.ProductKind != productKind || st.IsCompleted)
+            {
+                st = BrickAndCeramicProcessCore.CreateSteelForgeBatch(productKind, ironStockUnits, heatedTempC);
+            }
+            else if (heatedTempC > st.CurrentTempC)
+            {
+                st.CurrentTempC = heatedTempC;
+            }
+
+            bool ok = BrickAndCeramicProcessCore.TryApplyHeatedSteelForgeStrike(
+                ref st, hasTongs, hasForgeHammer, out rejectedColdBelow900C, emitLog: true);
+            forgeCompleted = st.IsCompleted;
+            if (forgeCompleted)
+            {
+                _stations[stIdx].ReadyOutputCount++;
+            }
+            return ok;
+        }
+
+        private int FindSitePileSlotById(uint pileId)
+        {
+            if (pileId == 0u) return -1;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                if (_sitePiles[i].IsActive && _sitePiles[i].Id == pileId) return i;
+            }
+            return -1;
+        }
+
+        private int FindStationSlotById(uint stationId)
+        {
+            if (stationId == 0u) return -1;
+            for (int i = 0; i < _stations.Length; i++)
+            {
+                if (_stations[i].IsActive && _stations[i].Id == stationId) return i;
+            }
+            return -1;
+        }
+
+        private int FindBrickMoldSlotById(uint moldId)
+        {
+            if (moldId == 0u) return -1;
+            for (int i = 0; i < _brickMolds.Length; i++)
+            {
+                if (_brickMolds[i].IsActive && _brickMolds[i].Id == moldId) return i;
+            }
+            return -1;
+        }
+
+        private int FindDryingRackSlotById(uint rackId)
+        {
+            if (rackId == 0u) return -1;
+            for (int i = 0; i < _dryingRacks.Length; i++)
+            {
+                if (_dryingRacks[i].IsActive && _dryingRacks[i].Id == rackId) return i;
+            }
+            return -1;
+        }
+
+        private int FindClampKilnSlotById(uint kilnId)
+        {
+            if (kilnId == 0u) return -1;
+            for (int i = 0; i < _clampKilns.Length; i++)
+            {
+                if (_clampKilns[i].IsActive && _clampKilns[i].Id == kilnId) return i;
+            }
+            return -1;
+        }
+
+        private int FindPalletSledSlotById(uint sledId)
+        {
+            if (sledId == 0u) return -1;
+            for (int i = 0; i < _palletSleds.Length; i++)
+            {
+                if (_palletSleds[i].IsActive && _palletSleds[i].Id == sledId) return i;
+            }
+            return -1;
         }
     }
 
@@ -3862,12 +4883,17 @@ namespace Stratocraft.Character
             return pileId != 0u;
         }
 
-        public bool TryRelocateSiteMaterialPile(uint pileId, Vector3 newWorldPos, out string feedback)
+        public bool TryRelocateSiteMaterialPile(
+            uint pileId,
+            Vector3 newWorldPos,
+            out string feedback,
+            bool isCreativeMode = false,
+            bool usingPalletSled = false)
         {
             SysVec3 sysPos = new SysVec3(newWorldPos.x, newWorldPos.y, newWorldPos.z);
-            if (!StationsAndPiles.TryRelocateSiteMaterialPile(pileId, sysPos, out SiteMaterialPileKind kind))
+            if (!StationsAndPiles.TryRelocateSiteMaterialPile(
+                    pileId, sysPos, isCreativeMode, usingPalletSled, out SiteMaterialPileKind kind, out feedback))
             {
-                feedback = "⚠️ Taşınacak şantiye paleti bulunamadı!";
                 return false;
             }
 
@@ -3882,8 +4908,50 @@ namespace Stratocraft.Character
                 break;
             }
 
-            feedback = $"📦 Palet taşındı: {kind} (#{pileId}) -> yeni konuma yerleştirildi!";
+            feedback = usingPalletSled
+                ? $"🛷 Palet Kızağı ile taşındı: {kind} (#{pileId}) -> yeni konuma yerleştirildi!"
+                : $"📦 Palet taşındı: {kind} (#{pileId}) -> yeni konuma yerleştirildi!";
             return true;
+        }
+
+        /// <summary>
+        /// Faz U2 (DOK1 §4.2): Oyuncunun kucagindaki veya BrickHod'daki tugla/tas/kiremit/kalas yukunu
+        /// yakindaki bos veya uyumlu palete dogrudan [E] ile 64'luk capraz istif olarak dizer!
+        /// [F4] Yaratici Modda [Shift+E] ile tek tikta 64/64 tam doldurur.
+        /// </summary>
+        public bool TryDepositFromHolsterCarryIntoNearestPallet(
+            Vector3 searchPos,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            bool shiftHeld,
+            Material? sharedVoxelMat,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if (!TryFindNearestSitePile(searchPos, 3.8f, out uint pileId, out _))
+                return false;
+
+            bool creativeInstant = holsterCtrl.IsCreativeMode && shiftHeld;
+            if (!creativeInstant && !holsterCtrl.PhysicalCarry.IsCarrying)
+                return false;
+
+            bool ok = StationsAndPiles.TryDepositFromCarryIntoSitePile(
+                pileId,
+                ref holsterCtrl.PhysicalCarryRef,
+                maxUnits: creativeInstant ? 64 : 12,
+                out int deposited,
+                out feedback,
+                isCreativeInstantFill: creativeInstant);
+            if (ok && deposited > 0)
+            {
+                if (!holsterCtrl.PhysicalCarry.IsCarrying)
+                {
+                    holsterCtrl.CarryCore.ClearAllShoulderCargo();
+                }
+                RefreshSitePileVisual(pileId, sharedVoxelMat ?? _lastSharedVoxelMat);
+                holsterCtrl.RecalculateTotalCarriedMassKg(0f);
+                return true;
+            }
+            return !string.IsNullOrEmpty(feedback);
         }
 
         /// <summary>
@@ -6043,14 +7111,9 @@ namespace Stratocraft.Character
                 case PrimitiveCraftOutputId.FiredClayBrick:
                 case PrimitiveCraftOutputId.RoofClayTile:
                 case PrimitiveCraftOutputId.EnglishBondBrickMasonry:
-                    if (inv.CountItemInInventory(InventoryItemKind.ClayLump, 0, ignoreSubId: true) >= 2 &&
-                        inv.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true) >= 1)
-                    {
-                        inv.TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 0, 2, miningCtrl, ignoreSubId: true);
-                        inv.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 1, miningCtrl, ignoreSubId: true);
-                        return true;
-                    }
-                    missingMessage = "⚠️ Pişmiş Tuğla / Kiremit (950°C) için 2× Kil Topağı + 1× Kum Öbeği gerekir!";
+                    // Faz U4 (DOK1 §3.1, KN-10): MasonryKiln Survival'da ham 2 Kil + 1 Kum kisayolunu KABUL ETMEZ!
+                    // Yalnizca kalip (BrickMold1/4 / CurvedTileMold) -> Kurutma Rafi (%22->%5) -> kurumus yesil tugla/kiremit kabul edilir.
+                    SiteStationAndPileRegistry.ValidateMasonryKilnAllowsRawClayShortcut(isCreativeMode: false, out missingMessage);
                     return false;
 
                 case PrimitiveCraftOutputId.CementClinkerNodule:
@@ -6206,12 +7269,21 @@ namespace Stratocraft.Character
                     return false;
 
                 case PrimitiveCraftOutputId.LeadedGlassPane:
-                    if (inv.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true) >= 2)
+                    // Faz U4 (DOK1 §3.3, KN-11): Odun kulu Potas (PozzolanaVolcanicAsh / CharcoalChunk kul) olmadan saf kum 1700C ister ve erimez!
+                    if (inv.CountItemInInventory(InventoryItemKind.SandPile, 0, ignoreSubId: true) >= 2 &&
+                        (inv.CountItemInInventory(InventoryItemKind.PozzolanaVolcanicAsh, 0, ignoreSubId: true) >= 1 ||
+                         inv.CountItemInInventory(InventoryItemKind.CharcoalChunk, 0, ignoreSubId: true) >= 1) &&
+                        inv.CountItemInInventory(InventoryItemKind.QuicklimePowder, 0, ignoreSubId: true) >= 1)
                     {
                         inv.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 2, miningCtrl, ignoreSubId: true);
+                        if (!inv.TryConsumeItemFromInventory(InventoryItemKind.PozzolanaVolcanicAsh, 0, 1, miningCtrl, ignoreSubId: true))
+                        {
+                            inv.TryConsumeItemFromInventory(InventoryItemKind.CharcoalChunk, 0, 1, miningCtrl, ignoreSubId: true);
+                        }
+                        inv.TryConsumeItemFromInventory(InventoryItemKind.QuicklimePowder, 0, 1, miningCtrl, ignoreSubId: true);
                         return true;
                     }
-                    missingMessage = "⚠️ Kurşunlu Cam (1150°C) için 2× Kum Öbeği gerekir!";
+                    missingMessage = "⚠️ Potaslı Cam (1150–1350°C) için 2× Kum + 1× Odun Külü/Potas + 1× Kireç gerekir (Potassız saf kum 1700°C'de erimez)!";
                     return false;
 
                 case PrimitiveCraftOutputId.SteelRebarBundle:
