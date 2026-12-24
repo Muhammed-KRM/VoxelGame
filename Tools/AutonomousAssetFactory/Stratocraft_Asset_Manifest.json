@@ -682,6 +682,234 @@
       ],
       "dismemberableBones": [],
       "bakeVat": false
+    },
+    {
+      "assetId": "BrickMold1",
+      "category": "CatalogItem",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.40, "y": 0.085, "z": 0.16 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 300, "lod1": 150, "lod2": 60 },
+      "defaultMaterialId": 70,
+      "requiredSockets": [
+        "Socket_Grip_Left",
+        "Socket_Grip_Right",
+        "Socket_Cavity_Center"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "BrickMold4",
+      "category": "CatalogItem",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.70, "y": 0.09, "z": 0.30 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 420, "lod1": 210, "lod2": 84 },
+      "defaultMaterialId": 70,
+      "requiredSockets": [
+        "Socket_Grip_Left",
+        "Socket_Grip_Right",
+        "Socket_Slot_1",
+        "Socket_Slot_2",
+        "Socket_Slot_3",
+        "Socket_Slot_4"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "CurvedTileMold",
+      "category": "CatalogItem",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.38, "y": 0.18, "z": 0.48 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 380, "lod1": 190, "lod2": 76 },
+      "defaultMaterialId": 152,
+      "requiredSockets": [
+        "Socket_Carry_TwoHand",
+        "Socket_TileArchSurface",
+        "Socket_StrikeWire"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "BrickDryingRack",
+      "category": "WorkshopDevice",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 2.20, "y": 2.15, "z": 1.15 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 720, "lod1": 360, "lod2": 144 },
+      "defaultMaterialId": 70,
+      "requiredSockets": [
+        "Socket_Interact",
+        "Socket_Shelf_Tier1",
+        "Socket_Shelf_Tier2",
+        "Socket_Shelf_Tier3",
+        "Socket_RoofApex"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "CarpentryAssemblyBench",
+      "category": "WorkshopDevice",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 2.20, "y": 0.96, "z": 1.10 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 720, "lod1": 360, "lod2": 144 },
+      "defaultMaterialId": 152,
+      "requiredSockets": [
+        "Socket_Interact",
+        "Socket_WorkSurface",
+        "Socket_ViseJaw",
+        "Socket_ExtensionRail",
+        "Socket_ToolRail"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "BlacksmithWeldingBench",
+      "category": "WorkshopDevice",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 1.90, "y": 0.98, "z": 1.05 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 720, "lod1": 360, "lod2": 144 },
+      "defaultMaterialId": 134,
+      "requiredSockets": [
+        "Socket_Interact",
+        "Socket_WorkSurface",
+        "Socket_ClampJig",
+        "Socket_QuenchLip"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "ToolBroadaxe",
+      "category": "CatalogItem",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.34, "y": 0.78, "z": 0.14 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 320, "lod1": 160, "lod2": 64 },
+      "defaultMaterialId": 60,
+      "requiredSockets": [
+        "Socket_Grip_Main",
+        "Socket_Grip_Offhand",
+        "Socket_BladeEdge"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "ToolFroeWedge",
+      "category": "CatalogItem",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.42, "y": 0.48, "z": 0.14 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 320, "lod1": 160, "lod2": 64 },
+      "defaultMaterialId": 134,
+      "requiredSockets": [
+        "Socket_Grip_Main",
+        "Socket_StrikeSpine",
+        "Socket_RivingEdge"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "IronHingeHardware",
+      "category": "CatalogItem",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.52, "y": 0.16, "z": 0.09 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 340, "lod1": 170, "lod2": 68 },
+      "defaultMaterialId": 134,
+      "requiredSockets": [
+        "Socket_HingePinAxis",
+        "Socket_JambMount",
+        "Socket_LeafStrap"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "LeatherStrapHinge",
+      "category": "CatalogItem",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 0.38, "y": 0.15, "z": 0.08 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 320, "lod1": 160, "lod2": 64 },
+      "defaultMaterialId": 75,
+      "requiredSockets": [
+        "Socket_HingePinAxis",
+        "Socket_JambMount",
+        "Socket_LeafStrap"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
+    },
+    {
+      "assetId": "PalletSled",
+      "category": "SiteVehicle",
+      "phase": 7,
+      "generatorPath": "PathA_BlenderBpy",
+      "targetDimensionsMeters": { "x": 1.36, "y": 0.38, "z": 1.95 },
+      "dimensionToleranceRatio": 0.02,
+      "pivotRule": "BottomCenter_Zero",
+      "forwardAxis": "+Z",
+      "upAxis": "+Y",
+      "polyBudget": { "lod0": 460, "lod1": 230, "lod2": 92 },
+      "defaultMaterialId": 71,
+      "requiredSockets": [
+        "Socket_TowRing",
+        "Socket_PalletDeck",
+        "Socket_RearTieDown"
+      ],
+      "dismemberableBones": [],
+      "bakeVat": false
     }
   ]
 }

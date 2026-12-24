@@ -1308,142 +1308,309 @@ def _sculpt_hand_quern_stone(bm: Any, layer: Any) -> None:
 
 
 def _sculpt_concrete_mixing_trough(bm: Any, layer: Any) -> None:
-    """17. ConcreteMixingTrough (1.85 x 0.68 x 1.10m) - Agir beton karistirma teknesi."""
+    """17. ConcreteMixingTrough (1.85x0.68x1.10m) - Yamuk kalas-kusakli beton teknesi + kapak."""
+    # 3 adet pahli A-kizak travers ayagi + boyuna alt sasi (X in [-0.925, +0.925], Z in [-0.55, +0.55])
     for sx in (-0.72, 0.0, 0.72):
-        _bmesh_box(bm, layer, (sx, 0.055, 0.0), (0.12, 0.11, 1.06), (MAT_IRONWOOD, 0, 165, 238))
-    _bmesh_box(bm, layer, (0.0, 0.13, 0.0), (1.72, 0.06, 0.88), (MAT_OAK_WOOD, 0, 172, 242))
-    for sz in (-0.47, 0.47):
-        _bmesh_box(
-            bm,
-            layer,
-            (0.0, 0.37, sz),
-            (1.80, 0.50, 0.07),
-            (MAT_OAK_WOOD, 0, 176, 244),
-            bevel_amt=0.14,
-            rot_euler=(0.16 * (1 if sz > 0 else -1), 0.0, 0.0),
-        )
-    for sx in (-0.86, 0.86):
-        _bmesh_box(
-            bm,
-            layer,
-            (sx, 0.37, 0.0),
-            (0.07, 0.50, 0.94),
-            (MAT_IRONWOOD, 0, 170, 242),
-            bevel_amt=0.14,
-            rot_euler=(0.0, 0.0, -0.14 * (1 if sx > 0 else -1)),
-        )
-    for sx in (-0.88, 0.88):
-        for sz in (-0.51, 0.51):
-            _bmesh_box(bm, layer, (sx, 0.38, sz), (0.09, 0.48, 0.09), (MAT_WROUGHT_IRON, 0, 228, 248))
-    for sx in (-0.45, 0.45):
-        _bmesh_box(bm, layer, (sx, 0.60, 0.0), (0.04, 0.04, 1.08), (MAT_WROUGHT_IRON, 0, 232, 248))
-    _bmesh_box(
-        bm,
-        layer,
-        (0.0, 0.38, 0.0),
-        (1.62, 0.22, 0.84),
-        (MAT_WET_CONCRETE, 0, 138, 242),
-        bevel_amt=0.16,
-    )
-    _bmesh_box(bm, layer, (0.0, 0.42, 0.53), (0.28, 0.52, 0.04), (MAT_STEEL, 0, 236, 250))
-
-
-def _sculpt_mortar_slaking_trough(bm: Any, layer: Any) -> None:
-    """18. MortarSlakingTrough (1.65 x 0.62 x 0.96m) - Ekzotermik kirec sondurme teknesi."""
-    for sx in (-0.64, 0.0, 0.64):
         _bmesh_box(
             bm,
             layer,
             (sx, 0.06, 0.0),
-            (0.18, 0.12, 0.94),
-            (MAT_COBBLESTONE, 0, 185, 240),
+            (0.14, 0.12, 1.04),
+            (MAT_IRONWOOD, 0, 168, 232),
             bevel_amt=0.16,
         )
-    _bmesh_box(bm, layer, (0.0, 0.14, 0.0), (1.58, 0.06, 0.86), (MAT_IRONWOOD, 0, 168, 240))
-    for sz in (-0.44, 0.44):
-        _bmesh_box(bm, layer, (0.0, 0.34, sz), (1.62, 0.40, 0.06), (MAT_OAK_WOOD, 0, 174, 244))
-    for sx in (-0.79, 0.79):
-        _bmesh_box(bm, layer, (sx, 0.34, 0.0), (0.06, 0.40, 0.84), (MAT_IRONWOOD, 0, 170, 242))
-    for sx in (-0.80, 0.80):
-        for sz in (-0.45, 0.45):
-            _bmesh_box(bm, layer, (sx, 0.34, sz), (0.06, 0.40, 0.06), (MAT_WROUGHT_IRON, 0, 228, 248))
-    _bmesh_box(bm, layer, (-0.22, 0.35, 0.0), (0.03, 0.36, 0.82), (MAT_STEEL, 0, 232, 248))
-    _bmesh_box(
-        bm,
-        layer,
-        (0.02, 0.33, 0.0),
-        (1.48, 0.22, 0.78),
-        (MAT_SLAKED_LIME, 18, 198, 250),
-        bevel_amt=0.16,
-    )
+    for sz in (-0.34, 0.34):
+        _bmesh_box(bm, layer, (0.0, 0.14, sz), (1.70, 0.06, 0.12), (MAT_OAK_WOOD, 0, 174, 236))
+
+    # Tek parca kutu duvar yerine disari acilan (flared) 2 sira bindirmeli kalas yanak + dis kaburgalar!
+    for sign_z in (-1.0, 1.0):
+        tilt_x = sign_z * 0.22
+        _bmesh_box(
+            bm,
+            layer,
+            (0.0, 0.28, sign_z * 0.43),
+            (1.74, 0.22, 0.055),
+            (MAT_OAK_WOOD, 0, 176, 240),
+            rot_euler=(tilt_x, 0.0, 0.0),
+        )
+        _bmesh_box(
+            bm,
+            layer,
+            (0.0, 0.48, sign_z * 0.48),
+            (1.78, 0.22, 0.055),
+            (MAT_WOOD_PLANK, 0, 184, 246),
+            rot_euler=(tilt_x, 0.0, 0.0),
+        )
+        # Ust kupeste dudagi
+        _bmesh_box(bm, layer, (0.0, 0.59, sign_z * 0.515), (1.82, 0.045, 0.07), (MAT_IRONWOOD, 0, 178, 248))
+
+    for sign_x in (-1.0, 1.0):
+        tilt_z = -sign_x * 0.18
+        _bmesh_box(
+            bm,
+            layer,
+            (sign_x * 0.85, 0.38, 0.0),
+            (0.06, 0.44, 0.88),
+            (MAT_IRONWOOD, 0, 172, 242),
+            rot_euler=(0.0, 0.0, tilt_z),
+        )
+
+    # 4 kose ve orta dikey demir kusak kaburgalari + ust gergi milleri
+    for sx in (-0.88, -0.44, 0.44, 0.88):
+        for sign_z in (-1.0, 1.0):
+            _bmesh_box(
+                bm, layer, (sx, 0.39, sign_z * 0.50), (0.06, 0.44, 0.06), (MAT_WROUGHT_IRON, 0, 230, 248)
+            )
+    for sx in (-0.44, 0.44):
+        _bmesh_box(bm, layer, (sx, 0.61, 0.0), (0.036, 0.036, 1.06), (MAT_WROUGHT_IRON, 0, 236, 250))
+
+    # Duvarlardan net iceride 3 parcali fasetli yas beton harci tepeleri (sifir painter sort tasmasi!)
+    for cx, cy, wx in ((-0.46, 0.36, 0.46), (0.0, 0.39, 0.48), (0.46, 0.35, 0.46)):
+        _bmesh_box(
+            bm,
+            layer,
+            (cx, cy, 0.0),
+            (wx, 0.16, 0.68),
+            (MAT_WET_CONCRETE, 0, 146, 242),
+            bevel_amt=0.22,
+        )
+
+    # On (+Z = +0.55) surgulu celik beton bosaltma savagi (pouring chute + gate lever)
+    _bmesh_box(bm, layer, (0.0, 0.38, 0.53), (0.28, 0.34, 0.04), (MAT_STEEL, 0, 238, 250))
+    for sx in (-0.13, 0.13):
+        _bmesh_box(
+            bm,
+            layer,
+            (sx, 0.27, 0.54),
+            (0.03, 0.20, 0.06),
+            (MAT_WROUGHT_IRON, 0, 228, 246),
+            rot_euler=(0.24, 0.0, 0.0),
+        )
+    # Tekne ustunde capraz duran uzun sapli demir beton karistirma capasi (Y -> 0.68m)
     _bmesh_spine(
         bm,
         layer,
-        [((-0.68, 0.58, -0.18), 0.020, 0.020), ((0.72, 0.58, 0.22), 0.020, 0.020)],
+        [((-0.78, 0.63, -0.24), 0.020, 0.020), ((0.76, 0.67, 0.22), 0.020, 0.020)],
         sides=6,
-        rgba=(MAT_OAK_WOOD, 0, 176, 244),
+        rgba=(MAT_FORMWORK_BOARD, 0, 188, 250),
     )
-    _bmesh_box(bm, layer, (-0.66, 0.54, -0.18), (0.04, 0.14, 0.20), (MAT_WROUGHT_IRON, 0, 226, 246))
+    _bmesh_box(
+        bm,
+        layer,
+        (-0.76, 0.57, -0.24),
+        (0.04, 0.15, 0.22),
+        (MAT_STEEL, 0, 240, 250),
+        rot_euler=(0.0, 0.28, 0.22),
+    )
+
+
+def _sculpt_mortar_slaking_trough(bm: Any, layer: Any) -> None:
+    """18. MortarSlakingTrough (1.65x0.62x0.96m) - Cift hazneli ekzotermik kirec sondurme teknesi."""
+    # 3 adet pahli kesme tas ocak ayagi + alt kiris tabani
+    for sx in (-0.64, 0.0, 0.64):
+        _bmesh_box(
+            bm,
+            layer,
+            (sx, 0.065, 0.0),
+            (0.18, 0.13, 0.90),
+            (MAT_COBBLESTONE, 0, 186, 236),
+            bevel_amt=0.18,
+        )
+    _bmesh_box(bm, layer, (0.0, 0.145, 0.0), (1.52, 0.05, 0.78), (MAT_IRONWOOD, 0, 168, 238))
+
+    # Disari egimli (splayed) sol/sag bolmeli kalas yanaklar + orta demir kusak + ust kupeste cercevesi
+    for sign_z in (-1.0, 1.0):
+        tilt_x = sign_z * 0.19
+        for half_x in (-0.39, 0.39):
+            _bmesh_box(
+                bm,
+                layer,
+                (half_x, 0.26, sign_z * 0.39),
+                (0.78, 0.20, 0.05),
+                (MAT_IRONWOOD, 0, 172, 240),
+                rot_euler=(tilt_x, 0.0, 0.0),
+            )
+            _bmesh_box(
+                bm,
+                layer,
+                (half_x, 0.44, sign_z * 0.43),
+                (0.80, 0.20, 0.05),
+                (MAT_OAK_WOOD, 0, 180, 246),
+                rot_euler=(tilt_x, 0.0, 0.0),
+            )
+        _bmesh_box(
+            bm, layer, (0.0, 0.54, sign_z * 0.455), (1.65, 0.04, 0.05), (MAT_FORMWORK_BOARD, 0, 188, 250)
+        )
+        _bmesh_box(
+            bm, layer, (-0.18, 0.36, sign_z * 0.45), (0.05, 0.38, 0.05), (MAT_WROUGHT_IRON, 0, 230, 248)
+        )
+
+    for sign_x in (-1.0, 1.0):
+        _bmesh_box(
+            bm,
+            layer,
+            (sign_x * 0.78, 0.35, 0.0),
+            (0.055, 0.39, 0.80),
+            (MAT_IRONWOOD, 0, 172, 242),
+            rot_euler=(0.0, 0.0, -sign_x * 0.15),
+        )
+        for sign_z in (-1.0, 1.0):
+            _bmesh_box(
+                bm,
+                layer,
+                (sign_x * 0.80, 0.36, sign_z * 0.44),
+                (0.05, 0.38, 0.05),
+                (MAT_WROUGHT_IRON, 0, 230, 248),
+            )
+
+    # Orta delikli demir suzgec bolmesi (Perforated Strainer Gate: X = -0.18)
+    _bmesh_box(bm, layer, (-0.18, 0.38, 0.0), (0.035, 0.36, 0.74), (MAT_WROUGHT_IRON, 0, 232, 248))
+    _bmesh_box(bm, layer, (-0.18, 0.57, 0.0), (0.06, 0.04, 0.22), (MAT_STEEL, 0, 242, 252))
+
+    # Sol hazne: kaynayan sonmemis kirec topaklari + sag hazne: dinlenmis kaymak kirec (duvardan net iceride!)
+    _bmesh_box(
+        bm,
+        layer,
+        (-0.47, 0.34, 0.0),
+        (0.42, 0.16, 0.58),
+        (MAT_LIMESTONE, 28, 204, 246),
+        bevel_amt=0.16,
+    )
+    for lx, wx in ((0.10, 0.42), (0.48, 0.34)):
+        _bmesh_box(
+            bm,
+            layer,
+            (lx, 0.33, 0.0),
+            (wx, 0.15, 0.58),
+            (MAT_SLAKED_LIME, 16, 202, 250),
+            bevel_amt=0.16,
+        )
+
+    # Ustte capraz duran delikli kirec gelberi kuregi (Mortar Larry Hoe: Y -> 0.62m)
+    _bmesh_spine(
+        bm,
+        layer,
+        [((-0.66, 0.58, -0.20), 0.018, 0.018), ((0.72, 0.61, 0.20), 0.018, 0.018)],
+        sides=6,
+        rgba=(MAT_OAK_WOOD, 0, 182, 248),
+    )
+    _bmesh_box(
+        bm,
+        layer,
+        (-0.64, 0.53, -0.20),
+        (0.035, 0.13, 0.20),
+        (MAT_WROUGHT_IRON, 0, 232, 248),
+        rot_euler=(0.0, 0.26, 0.18),
+    )
 
 
 def _sculpt_site_brazier(bm: Any, layer: Any) -> None:
-    """19. SiteBrazier (0.68 x 0.94 x 0.68m) - Delikli demir don-kur santiye mangali."""
+    """19. SiteBrazier (0.68x0.94x0.68m) - Disa acilan kafes kaburgali, kozlu santiye mangali."""
+    # Sekizgen pahli kul/tas alt tablası
     _bmesh_loft(
         bm,
         layer,
-        [((0.0, 0.00, 0.0), (0.28, 0.28), 0.0), ((0.0, 0.06, 0.0), (0.26, 0.26), 0.0)],
+        [((0.0, 0.00, 0.0), (0.30, 0.30), 0.0), ((0.0, 0.055, 0.0), (0.27, 0.27), 0.0)],
         sides=8,
-        rgba=(MAT_COBBLESTONE, 0, 185, 240),
+        rgba=(MAT_COBBLESTONE, 0, 186, 236),
     )
+
+    # 3 adet kavisli disa acilan dovme demir ayak (Tripod Scroll Legs)
+    for i in range(3):
+        ang = 2.0 * math.pi * i / 3.0 + 0.26
+        ca, sa = math.cos(ang), math.sin(ang)
+        _bmesh_spine(
+            bm,
+            layer,
+            [
+                ((ca * 0.31, 0.03, sa * 0.31), 0.024, 0.024),
+                ((ca * 0.25, 0.17, sa * 0.25), 0.022, 0.022),
+                ((ca * 0.17, 0.33, sa * 0.17), 0.025, 0.025),
+            ],
+            sides=5,
+            rgba=(MAT_WROUGHT_IRON, 0, 228, 246),
+        )
+
+    # Alt konik ates canagi (Fire Pan: Y = 0.29 .. 0.43m)
+    _bmesh_loft(
+        bm,
+        layer,
+        [
+            ((0.0, 0.29, 0.0), (0.14, 0.14), 0.0),
+            ((0.0, 0.36, 0.0), (0.22, 0.22), 0.0),
+            ((0.0, 0.43, 0.0), (0.25, 0.25), 0.0),
+        ],
+        sides=8,
+        rgba=(MAT_IRON_CAST, 22, 224, 246),
+    )
+
+    # 2 yatay percinli kasnak cemberi + Yan tasima halkalari
+    for yh, rh in ((0.55, 0.275), (0.71, 0.305)):
+        _bmesh_loft(
+            bm,
+            layer,
+            [((0.0, yh, 0.0), (rh, rh), 0.0), ((0.0, yh + 0.034, 0.0), (rh, rh), 0.0)],
+            sides=8,
+            rgba=(MAT_WROUGHT_IRON, 28, 234, 248),
+            cap_bottom=False,
+            cap_top=False,
+        )
+    for sign_x in (-1.0, 1.0):
+        _bmesh_box(bm, layer, (sign_x * 0.315, 0.565, 0.0), (0.04, 0.055, 0.08), (MAT_STEEL, 0, 240, 250))
+
+    # Canak kenarindan baslayip disa acilan 8 adet egimli demir sepet kaburgasi (asla canak altina sarkmaz!)
+    for i in range(8):
+        ang = 2.0 * math.pi * i / 8.0
+        ca, sa = math.cos(ang), math.sin(ang)
+        _bmesh_spine(
+            bm,
+            layer,
+            [((ca * 0.235, 0.41, sa * 0.235), 0.016, 0.016), ((ca * 0.295, 0.74, sa * 0.295), 0.016, 0.016)],
+            sides=4,
+            rgba=(MAT_WROUGHT_IRON, 26, 230, 248),
+        )
+
+    # Kafes icinde fasetli komur yatagi + parlayan kor tepecikleri (T^4 Blackbody kor!)
+    _bmesh_loft(
+        bm,
+        layer,
+        [((0.0, 0.38, 0.0), (0.20, 0.20), 0.0), ((0.0, 0.50, 0.0), (0.18, 0.18), 0.0)],
+        sides=7,
+        rgba=(MAT_COAL, 65, 205, 242),
+    )
+    _bmesh_loft(
+        bm,
+        layer,
+        [
+            ((0.0, 0.46, 0.0), (0.17, 0.17), 0.0),
+            ((0.0, 0.59, 0.0), (0.13, 0.13), 0.0),
+            ((0.0, 0.67, 0.0), (0.04, 0.04), 0.0),
+        ],
+        sides=7,
+        rgba=(MAT_EMBER, 242, 248, 255),
+    )
+
+    # 3 dikme uzerinde yukselen duman bosluklu kivilcim siperi sapkasi + tepe bacasi (Y = 0.73 .. 0.94m)
     for i in range(3):
         ang = 2.0 * math.pi * i / 3.0
         ca, sa = math.cos(ang), math.sin(ang)
         _bmesh_spine(
             bm,
             layer,
-            [((ca * 0.31, 0.02, sa * 0.31), 0.024, 0.024), ((ca * 0.19, 0.36, sa * 0.19), 0.026, 0.026)],
-            sides=5,
-            rgba=(MAT_WROUGHT_IRON, 0, 224, 246),
+            [((ca * 0.285, 0.72, sa * 0.285), 0.014, 0.014), ((ca * 0.24, 0.83, sa * 0.24), 0.014, 0.014)],
+            sides=4,
+            rgba=(MAT_WROUGHT_IRON, 20, 230, 246),
         )
     _bmesh_loft(
         bm,
         layer,
-        [((0.0, 0.30, 0.0), (0.18, 0.18), 0.0), ((0.0, 0.42, 0.0), (0.24, 0.24), 0.0)],
+        [
+            ((0.0, 0.81, 0.0), (0.335, 0.335), 0.0),
+            ((0.0, 0.89, 0.0), (0.11, 0.11), 0.0),
+            ((0.0, 0.94, 0.0), (0.07, 0.07), 0.0),
+        ],
         sides=8,
-        rgba=(MAT_WROUGHT_IRON, 24, 228, 248),
-    )
-    for yh, rh in ((0.56, 0.27), (0.76, 0.30)):
-        _bmesh_loft(
-            bm,
-            layer,
-            [((0.0, yh, 0.0), (rh, rh), 0.0), ((0.0, yh + 0.035, 0.0), (rh, rh), 0.0)],
-            sides=8,
-            rgba=(MAT_WROUGHT_IRON, 30, 232, 248),
-            cap_bottom=False,
-            cap_top=False,
-        )
-    for i in range(6):
-        ang = 2.0 * math.pi * i / 6.0
-        _bmesh_box(
-            bm,
-            layer,
-            (math.cos(ang) * 0.26, 0.61, math.sin(ang) * 0.26),
-            (0.026, 0.49, 0.026),
-            (MAT_WROUGHT_IRON, 25, 228, 246),
-        )
-    _bmesh_loft(
-        bm,
-        layer,
-        [((0.0, 0.40, 0.0), (0.21, 0.21), 0.0), ((0.0, 0.64, 0.0), (0.16, 0.16), 0.0)],
-        sides=7,
-        rgba=(MAT_EMBER, 238, 245, 255),
-    )
-    _bmesh_loft(
-        bm,
-        layer,
-        [((0.0, 0.84, 0.0), (0.33, 0.33), 0.0), ((0.0, 0.94, 0.0), (0.06, 0.06), 0.0)],
-        sides=8,
-        rgba=(MAT_IRON_CAST, 35, 225, 248),
+        rgba=(MAT_IRON_CAST, 32, 230, 250),
     )
 
 

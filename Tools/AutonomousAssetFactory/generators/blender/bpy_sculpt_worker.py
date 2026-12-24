@@ -31,6 +31,11 @@ from generators.r6_construction_revision_glb_builder import (  # noqa: E402
     is_r6_asset,
     sculpt_r6_asset_bmesh,
 )
+from generators.u7_realism_craft_glb_builder import (  # noqa: E402
+    compute_u7_socket_positions,
+    is_u7_asset,
+    sculpt_u7_asset_bmesh,
+)
 
 
 def _reset_blender_scene() -> None:
@@ -248,25 +253,31 @@ def _add_chamfered_box(
 def _sculpt_calibration_anvil(bm: bmesh.types.BMesh, layer: Any) -> None:
     # Sekizgen tas kaide + bel oyuntulu demir govde + sivri konik boynuzlu celik ors yuzeyi
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [((0.0, 0.0, 0.0), (0.38, 0.24), 0.0), ((0.0, 0.22, 0.0), (0.32, 0.20), 0.0)],
-        sides=8, rgba=(7, 0, 140, 225),
+        sides=8,
+        rgba=(7, 0, 140, 225),
     )
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [
             ((0.0, 0.22, 0.0), (0.26, 0.16), 0.0),
             ((0.0, 0.44, 0.0), (0.16, 0.11), 0.0),
             ((0.0, 0.64, 0.0), (0.28, 0.17), 0.0),
         ],
-        sides=8, rgba=(32, 0, 185, 235),
+        sides=8,
+        rgba=(32, 0, 185, 235),
     )
     _add_chamfered_box(bm, layer, (0.0, 0.74, 0.0), (0.50, 0.20, 0.26), (51, 0, 230, 250), bevel_amt=0.14)
     # Konik Ors Boynuzu (+X) ve Arka Topuk (-X)
     _add_extruded_spine_limb(
-        bm, layer,
+        bm,
+        layer,
         [((0.22, 0.75, 0.0), 0.11, 0.09), ((0.34, 0.76, 0.0), 0.06, 0.05), ((0.42, 0.77, 0.0), 0.015, 0.015)],
-        sides=8, rgba=(51, 0, 245, 252),
+        sides=8,
+        rgba=(51, 0, 245, 252),
     )
     _add_chamfered_box(bm, layer, (-0.30, 0.75, 0.0), (0.18, 0.13, 0.20), (51, 0, 220, 245), bevel_amt=0.12)
 
@@ -274,89 +285,110 @@ def _sculpt_calibration_anvil(bm: bmesh.types.BMesh, layer: Any) -> None:
 def _sculpt_workshop_anvil_station(bm: bmesh.types.BMesh, layer: Any) -> None:
     # 16x32x4 Demirci Istasyonu: Tas ocak + Kor komur yatagi (T^4) + Cift boynuzlu ors + 4 Katalizor sutunu
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [((0.0, 0.0, 0.0), (0.56, 0.38), 0.0), ((0.0, 0.16, 0.0), (0.52, 0.35), 0.0)],
-        sides=8, rgba=(7, 0, 130, 220),
+        sides=8,
+        rgba=(7, 0, 130, 220),
     )
     # Ana Ors kutugu (Ironwood) ve Cift Boynuzlu Sam Celigi Ors
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [((0.0, 0.16, 0.04), (0.26, 0.22), 0.0), ((0.0, 0.56, 0.04), (0.23, 0.19), 0.0)],
-        sides=10, rgba=(71, 0, 155, 235),
+        sides=10,
+        rgba=(71, 0, 155, 235),
     )
     _add_chamfered_box(bm, layer, (0.0, 0.72, 0.04), (0.52, 0.24, 0.26), (60, 18, 235, 250), bevel_amt=0.14)
     _add_extruded_spine_limb(
-        bm, layer,
+        bm,
+        layer,
         [((0.24, 0.74, 0.04), 0.11, 0.09), ((0.46, 0.76, 0.04), 0.02, 0.02)],
-        sides=8, rgba=(60, 25, 248, 252),
+        sides=8,
+        rgba=(60, 25, 248, 252),
     )
     _add_extruded_spine_limb(
-        bm, layer,
+        bm,
+        layer,
         [((-0.24, 0.74, 0.04), 0.10, 0.08), ((-0.44, 0.75, 0.04), 0.03, 0.025)],
-        sides=6, rgba=(60, 20, 240, 250),
+        sides=6,
+        rgba=(60, 20, 240, 250),
     )
     # Arka Kor Ocak Haznesi (G=225 yuksek sicaklik -> UberShader T^4 Blackbody kor pariltisi!)
     _add_chamfered_box(bm, layer, (0.0, 0.42, -0.24), (0.64, 0.52, 0.24), (1, 0, 145, 230), bevel_amt=0.10)
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [((0.0, 0.66, -0.24), (0.24, 0.09), 0.0), ((0.0, 0.76, -0.24), (0.16, 0.06), 0.0)],
-        sides=7, rgba=(13, 225, 210, 255),
+        sides=7,
+        rgba=(13, 225, 210, 255),
     )
     # Ors uzerinde dovulen kizgin celik kulce
     _add_chamfered_box(bm, layer, (0.02, 0.87, 0.04), (0.22, 0.06, 0.07), (51, 195, 230, 255), bevel_amt=0.18)
     # 4 Kardinal Harmonizer Katalizor Kaidesi
     for kx, kz, mat in ((0.48, 0.0, 35), (-0.48, 0.0, 37), (0.0, 0.32, 38), (0.0, -0.34, 41)):
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((kx, 0.14, kz), (0.08, 0.08), 0.0),
                 ((kx, 0.86, kz), (0.055, 0.055), 0.0),
                 ((kx, 1.04, kz), (0.012, 0.012), 0.0),
             ],
-            sides=6, rgba=(mat, 45, 235, 250),
+            sides=6,
+            rgba=(mat, 45, 235, 250),
         )
 
 
 def _sculpt_clan_crystal(bm: bmesh.types.BMesh, layer: Any) -> None:
     # Sekizgen bazalt sunak + 4 pencesi + Havada suzulen cok fasetli Astral Rezonans Obeliski + 4 Uydu Kristal
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [
             ((0.0, 0.0, 0.0), (0.78, 0.78), 0.0),
             ((0.0, 0.24, 0.0), (0.68, 0.68), 0.0),
             ((0.0, 0.44, 0.0), (0.50, 0.50), 0.0),
         ],
-        sides=8, rgba=(6, 0, 180, 230),
+        sides=8,
+        rgba=(6, 0, 180, 230),
     )
     # Altin runik cember
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [((0.0, 0.44, 0.0), (0.52, 0.52), 0.0), ((0.0, 0.52, 0.0), (0.44, 0.44), 0.0)],
-        sides=8, rgba=(35, 35, 240, 250),
+        sides=8,
+        rgba=(35, 35, 240, 250),
     )
     # Merkez Cift Uclu Fasetli Ana Kristal Monolit (y = 0.62 .. 2.80)
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [
             ((0.0, 0.60, 0.0), (0.03, 0.03), 0.0),
             ((0.0, 1.05, 0.0), (0.30, 0.26), 0.0),
             ((0.0, 2.15, 0.0), (0.34, 0.28), 0.0),
             ((0.0, 2.80, 0.0), (0.015, 0.015), 0.0),
         ],
-        sides=7, rgba=(41, 65, 248, 255), twist_rad=0.28,
+        sides=7,
+        rgba=(41, 65, 248, 255),
+        twist_rad=0.28,
     )
     # 4 dis uydu kristal pence/salkim
     for i in range(4):
         ang = i * (math.pi * 0.5) + (math.pi * 0.25)
         ca, sa = math.cos(ang), math.sin(ang)
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((ca * 0.46, 0.35, sa * 0.46), 0.13, 0.11),
                 ((ca * 0.64, 1.15, sa * 0.64), 0.11, 0.09),
                 ((ca * 0.54, 1.88, sa * 0.54), 0.015, 0.015),
             ],
-            sides=6, rgba=(37, 45, 242, 250),
+            sides=6,
+            rgba=(37, 45, 242, 250),
         )
 
 
@@ -364,20 +396,23 @@ def _sculpt_weapon_hilt(bm: bmesh.types.BMesh, layer: Any, asset_id: str) -> Non
     if "pickaxe" in asset_id:
         # Cift Uclu Madenci Kazmasi (Demiragaci Sap + Kavisli Celik Kazma Basi + Topuz)
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((0.0, 0.0, 0.0), (0.024, 0.020), 0.0),
                 ((0.0, 0.05, 0.0), (0.017, 0.015), 0.0),
                 ((0.0, 0.58, 0.0), (0.022, 0.018), 0.0),
                 ((0.0, 0.72, 0.0), (0.028, 0.024), 0.0),
             ],
-            sides=8, rgba=(71, 0, 170, 240),
+            sides=8,
+            rgba=(71, 0, 170, 240),
         )
         _add_chamfered_box(
             bm, layer, (0.0, 0.62, 0.0), (0.09, 0.08, 0.075), (51, 0, 238, 250), bevel_amt=0.18
         )
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((-0.26, 0.56, 0.0), 0.008, 0.008),
                 ((-0.14, 0.61, 0.0), 0.026, 0.022),
@@ -385,20 +420,23 @@ def _sculpt_weapon_hilt(bm: bmesh.types.BMesh, layer: Any, asset_id: str) -> Non
                 ((0.14, 0.61, 0.0), 0.026, 0.022),
                 ((0.26, 0.56, 0.0), 0.008, 0.008),
             ],
-            sides=6, rgba=(60, 0, 248, 252),
+            sides=6,
+            rgba=(60, 0, 248, 252),
         )
         return
     if "axe" in asset_id:
         # Sakalli Oduncu/Savas Baltasi (Disbudak Sap + Genis Kavisli Celik Agiz + Arka Cekic)
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((0.0, 0.0, 0.0), (0.025, 0.018), 0.0),
                 ((0.0, 0.06, 0.0), (0.018, 0.014), 0.0),
                 ((0.0, 0.54, 0.0), (0.022, 0.017), 0.0),
                 ((0.0, 0.68, 0.0), (0.026, 0.020), 0.0),
             ],
-            sides=8, rgba=(70, 0, 168, 240),
+            sides=8,
+            rgba=(70, 0, 168, 240),
         )
         _add_chamfered_box(
             bm, layer, (-0.06, 0.57, 0.0), (0.08, 0.07, 0.065), (51, 0, 232, 248), bevel_amt=0.16
@@ -415,7 +453,8 @@ def _sculpt_weapon_hilt(bm: bmesh.types.BMesh, layer: Any, asset_id: str) -> Non
     if is_polearm:
         # 1.65m Disbudak Mizrak/Halberd Sapi + Bronz/Celik bogum halkalari + Ust namlu bilezigi
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((0.0, 0.0, 0.0), (0.024, 0.018), 0.0),
                 ((0.0, 0.09, 0.0), (0.016, 0.016), 0.0),
@@ -423,13 +462,16 @@ def _sculpt_weapon_hilt(bm: bmesh.types.BMesh, layer: Any, asset_id: str) -> Non
                 ((0.0, 1.48, 0.0), (0.022, 0.020), 0.0),
                 ((0.0, 1.65, 0.0), (0.032, 0.024), 0.0),
             ],
-            sides=8, rgba=(70, 0, 165, 240),
+            sides=8,
+            rgba=(70, 0, 165, 240),
         )
         # Alt mahmuz ve ust kanatli balcik
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [((0.0, 0.0, 0.0), (0.006, 0.006), 0.0), ((0.0, 0.11, 0.0), (0.026, 0.022), 0.0)],
-            sides=6, rgba=(51, 0, 235, 250),
+            sides=6,
+            rgba=(51, 0, 235, 250),
         )
         _add_chamfered_box(
             bm, layer, (0.0, 1.54, 0.0), (0.16, 0.06, 0.048), (50, 0, 238, 250), bevel_amt=0.18
@@ -437,26 +479,32 @@ def _sculpt_weapon_hilt(bm: bmesh.types.BMesh, layer: Any, asset_id: str) -> Non
     else:
         # Uzun Kilic Kabzasi: Elmas kesitli Altin Topuz + Burgulu Demiragaci Sap + Kanatli Balcik
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((0.0, 0.0, 0.0), (0.008, 0.006), 0.0),
                 ((0.0, 0.032, 0.0), (0.028, 0.020), 0.0),
                 ((0.0, 0.058, 0.0), (0.016, 0.013), 0.0),
             ],
-            sides=6, rgba=(35, 0, 245, 252),
+            sides=6,
+            rgba=(35, 0, 245, 252),
         )
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((0.0, 0.058, 0.0), (0.017, 0.012), 0.0),
                 ((0.0, 0.155, 0.0), (0.021, 0.014), 0.0),
                 ((0.0, 0.250, 0.0), (0.018, 0.013), 0.0),
             ],
-            sides=8, rgba=(71, 0, 175, 242), twist_rad=0.65,
+            sides=8,
+            rgba=(71, 0, 175, 242),
+            twist_rad=0.65,
         )
         # Yukari kavisli sovalye balcigi (Crossguard) + Merkez Kalkan (Ecusson)
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((-0.12, 0.278, 0.0), 0.010, 0.009),
                 ((-0.05, 0.265, 0.0), 0.016, 0.014),
@@ -464,12 +512,15 @@ def _sculpt_weapon_hilt(bm: bmesh.types.BMesh, layer: Any, asset_id: str) -> Non
                 ((0.05, 0.265, 0.0), 0.016, 0.014),
                 ((0.12, 0.278, 0.0), 0.010, 0.009),
             ],
-            sides=6, rgba=(60, 0, 242, 252),
+            sides=6,
+            rgba=(60, 0, 242, 252),
         )
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [((0.0, 0.255, 0.0), (0.026, 0.022), 0.0), ((0.0, 0.320, 0.0), (0.020, 0.012), 0.0)],
-            sides=6, rgba=(50, 0, 240, 250),
+            sides=6,
+            rgba=(50, 0, 240, 250),
         )
 
 
@@ -477,30 +528,36 @@ def _sculpt_full_armor_vanguard(bm: bmesh.types.BMesh, layer: Any) -> None:
     # 1.76m Tam Boy Sovalye Zirh Takimi (Sallet Migfer, Gogus Zirhi, Omuzluklar, Eldivenler, Greaves)
     # 1. Migfer (Sallet + Altin Sorguc + Vizor yarigi)
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [
             ((0.0, 1.48, 0.0), (0.105, 0.115), 0.0),
             ((0.0, 1.58, 0.02), (0.125, 0.145), 0.0),
             ((0.0, 1.69, -0.01), (0.105, 0.125), 0.0),
             ((0.0, 1.76, -0.02), (0.030, 0.085), 0.0),
         ],
-        sides=8, rgba=(51, 0, 238, 252),
+        sides=8,
+        rgba=(51, 0, 238, 252),
     )
     # 2. Gogus Plakasi (Cuirass) + Zincir Etek (Hauberk)
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [
             ((0.0, 0.88, 0.0), (0.175, 0.125), 0.0),
             ((0.0, 1.04, 0.0), (0.155, 0.115), 0.0),
             ((0.0, 1.26, 0.02), (0.215, 0.155), 0.0),
             ((0.0, 1.45, 0.0), (0.165, 0.120), 0.0),
         ],
-        sides=8, rgba=(51, 0, 232, 248),
+        sides=8,
+        rgba=(51, 0, 232, 248),
     )
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [((0.0, 0.74, 0.0), (0.185, 0.132), 0.0), ((0.0, 0.90, 0.0), (0.170, 0.122), 0.0)],
-        sides=8, rgba=(32, 0, 185, 228),
+        sides=8,
+        rgba=(32, 0, 185, 228),
     )
     # Altin Gogus Armasi ve Kemer Tokasi
     _add_chamfered_box(bm, layer, (0.0, 1.25, 0.15), (0.12, 0.16, 0.04), (50, 0, 245, 252), bevel_amt=0.22)
@@ -508,35 +565,41 @@ def _sculpt_full_armor_vanguard(bm: bmesh.types.BMesh, layer: Any) -> None:
     for sign in (-1.0, 1.0):
         # Pauldron
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((sign * 0.24, 1.32, 0.0), (0.095, 0.115), 0.0),
                 ((sign * 0.27, 1.41, 0.0), (0.085, 0.105), 0.0),
                 ((sign * 0.22, 1.48, 0.0), (0.045, 0.065), 0.0),
             ],
-            sides=7, rgba=(51, 0, 240, 250),
+            sides=7,
+            rgba=(51, 0, 240, 250),
         )
         # Kol + Vambrace + Gauntlet
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((sign * 0.26, 1.32, 0.0), 0.062, 0.062),
                 ((sign * 0.28, 1.08, 0.03), 0.056, 0.056),
                 ((sign * 0.27, 0.84, 0.07), 0.052, 0.048),
                 ((sign * 0.26, 0.72, 0.09), 0.042, 0.032),
             ],
-            sides=7, rgba=(32, 0, 205, 240),
+            sides=7,
+            rgba=(32, 0, 205, 240),
         )
         # Uyluk (Cuisse) + Dizlik (Poleyn) + Incik Zirhi (Greave) + Sabaton Cizme
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((sign * 0.11, 0.78, 0.0), 0.082, 0.085),
                 ((sign * 0.115, 0.44, 0.02), 0.072, 0.076),
                 ((sign * 0.11, 0.10, 0.0), 0.060, 0.065),
                 ((sign * 0.11, 0.03, 0.07), 0.058, 0.045),
             ],
-            sides=7, rgba=(51, 0, 228, 245),
+            sides=7,
+            rgba=(51, 0, 228, 245),
         )
 
 
@@ -558,66 +621,76 @@ def _sculpt_individual_armor_slot(bm: bmesh.types.BMesh, layer: Any, asset_id: s
     if "_head_" in asset_id:
         # Anatomik Migfer / Baslik + Yanaklik + Sorguc
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((0.0, 0.0, 0.0), (0.12, 0.13), 0.0),
                 ((0.0, 0.11, 0.01), (0.135, 0.155), 0.0),
                 ((0.0, 0.22, -0.01), (0.115, 0.135), 0.0),
                 ((0.0, 0.28, -0.02), (0.03, 0.08), 0.0),
             ],
-            sides=sides, rgba=rgba,
+            sides=sides,
+            rgba=rgba,
         )
         if "layer3" in asset_id:
             _add_chamfered_box(bm, layer, (0.0, 0.13, 0.14), (0.16, 0.09, 0.06), trim_rgba, bevel_amt=0.2)
     elif "_torso_" in asset_id:
         # Bel oyuntulu Gambeson / Hauberk / Gogus Zirhi + Omuz askilari
         _add_lofted_tube(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((0.0, 0.0, 0.0), (0.19, 0.135), 0.0),
                 ((0.0, 0.18, 0.0), (0.165, 0.120), 0.0),
                 ((0.0, 0.40, 0.02), (0.225, 0.160), 0.0),
                 ((0.0, 0.56, 0.0), (0.175, 0.120), 0.0),
             ],
-            sides=sides, rgba=rgba,
+            sides=sides,
+            rgba=rgba,
         )
         _add_chamfered_box(bm, layer, (0.0, 0.36, 0.15), (0.14, 0.18, 0.04), trim_rgba, bevel_amt=0.2)
     elif "_arms_" in asset_id:
         # Cift Kol / Omuzluk & Vambrace Takimi
         for sign in (-1.0, 1.0):
             _add_extruded_spine_limb(
-                bm, layer,
+                bm,
+                layer,
                 [
                     ((sign * 0.15, 0.48, 0.0), 0.085, 0.095),
                     ((sign * 0.17, 0.26, 0.02), 0.065, 0.068),
                     ((sign * 0.16, 0.02, 0.04), 0.052, 0.054),
                 ],
-                sides=sides, rgba=rgba,
+                sides=sides,
+                rgba=rgba,
             )
     elif "_hands_" in asset_id:
         # Cift Zirhli Eldiven (Manset + El Tarak Zirhi + Parmaklar)
         for sign in (-1.0, 1.0):
             _add_lofted_tube(
-                bm, layer,
+                bm,
+                layer,
                 [
                     ((sign * 0.11, 0.0, 0.0), (0.055, 0.048), 0.0),
                     ((sign * 0.11, 0.12, 0.0), (0.045, 0.038), 0.0),
                     ((sign * 0.11, 0.24, 0.02), (0.052, 0.028), 0.0),
                 ],
-                sides=sides, rgba=rgba,
+                sides=sides,
+                rgba=rgba,
             )
     else:
         # Cift Bacak Zirhi (Chausses / Greaves + Diz Kalkanlari)
         for sign in (-1.0, 1.0):
             _add_extruded_spine_limb(
-                bm, layer,
+                bm,
+                layer,
                 [
                     ((sign * 0.12, 0.72, 0.0), 0.085, 0.088),
                     ((sign * 0.12, 0.38, 0.03), 0.075, 0.082),
                     ((sign * 0.12, 0.06, 0.0), 0.062, 0.065),
                     ((sign * 0.12, 0.02, 0.08), 0.058, 0.042),
                 ],
-                sides=sides, rgba=rgba,
+                sides=sides,
+                rgba=rgba,
             )
 
 
@@ -631,95 +704,113 @@ def _sculpt_creature_ash_stalker(bm: bmesh.types.BMesh, layer: Any) -> None:
 
     # Bel -> Kasli Kambur Gogus -> Boyun omurgasi (+Y yukari, hafif +Z one egik)
     _add_extruded_spine_limb(
-        bm, layer,
+        bm,
+        layer,
         [
             ((0.0, 0.82, -0.06), 0.15, 0.13),
             ((0.0, 1.06, -0.03), 0.18, 0.15),
             ((0.0, 1.34, 0.04), 0.24, 0.20),
             ((0.0, 1.54, 0.10), 0.16, 0.15),
         ],
-        sides=8, rgba=fur_col,
+        sides=8,
+        rgba=fur_col,
     )
     # One uzanan Yirtici Kafatasi + Cene (+Z ileri)
     _add_extruded_spine_limb(
-        bm, layer,
+        bm,
+        layer,
         [
             ((0.0, 1.56, 0.10), 0.13, 0.13),
             ((0.0, 1.68, 0.18), 0.125, 0.12),
             ((0.0, 1.64, 0.29), 0.075, 0.070),
             ((0.0, 1.60, 0.35), 0.042, 0.038),
         ],
-        sides=7, rgba=fur_col,
+        sides=7,
+        rgba=fur_col,
     )
     # Geriye kavisli Boynuz/Kulaklar, Kor Gozler ve Fildisi Disler
     for sign in (-1.0, 1.0):
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [((sign * 0.08, 1.72, 0.14), 0.038, 0.032), ((sign * 0.13, 1.85, 0.02), 0.010, 0.010)],
-            sides=5, rgba=plate_col,
+            sides=5,
+            rgba=plate_col,
         )
         _add_chamfered_box(
             bm, layer, (sign * 0.075, 1.69, 0.23), (0.035, 0.028, 0.04), ember_col, bevel_amt=0.2
         )
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [((sign * 0.038, 1.59, 0.31), 0.015, 0.015), ((sign * 0.036, 1.51, 0.32), 0.004, 0.004)],
-            sides=5, rgba=claw_col,
+            sides=5,
+            rgba=claw_col,
         )
 
     # Sirt Obsidyen Zirh Dikenleri + Gogus Kor Cekirdegi (WeakPoint_ChestCore)
     _add_chamfered_box(bm, layer, (0.0, 1.32, 0.21), (0.12, 0.15, 0.06), ember_col, bevel_amt=0.22)
     for y_sp, z_sp, len_sp in ((1.52, -0.02, 0.18), (1.36, -0.10, 0.20), (1.16, -0.12, 0.16)):
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [((0.0, y_sp, z_sp), 0.05, 0.06), ((0.0, y_sp + len_sp * 0.7, z_sp - len_sp), 0.010, 0.012)],
-            sides=5, rgba=plate_col,
+            sides=5,
+            rgba=plate_col,
         )
 
     # Uzun Penceli Yirtici Kollar (UpperArm + ForeArm + Pence)
     for sign in (-1.0, 1.0):
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((sign * 0.24, 1.40, 0.04), 0.095, 0.095),
                 ((sign * 0.35, 1.12, 0.08), 0.072, 0.072),
                 ((sign * 0.38, 0.82, 0.18), 0.062, 0.058),
                 ((sign * 0.36, 0.66, 0.25), 0.055, 0.035),
             ],
-            sides=7, rgba=fur_col,
+            sides=7,
+            rgba=fur_col,
         )
         # Uzun Fildisi El Penceleri
         for c_off in (-0.025, 0.0, 0.025):
             _add_extruded_spine_limb(
-                bm, layer,
+                bm,
+                layer,
                 [
                     ((sign * 0.36 + c_off, 0.66, 0.25), 0.014, 0.014),
                     ((sign * 0.35 + c_off, 0.54, 0.31), 0.003, 0.003),
                 ],
-                sides=4, rgba=claw_col,
+                sides=4,
+                rgba=claw_col,
             )
 
         # Digitigrade (Ters Eklemli) Guclu Avci Bacaklari
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((sign * 0.16, 0.86, -0.04), 0.105, 0.110),
                 ((sign * 0.19, 0.52, 0.10), 0.078, 0.082),
                 ((sign * 0.18, 0.24, -0.10), 0.056, 0.060),
                 ((sign * 0.18, 0.04, 0.06), 0.068, 0.042),
             ],
-            sides=7, rgba=fur_col,
+            sides=7,
+            rgba=fur_col,
         )
 
     # Dengeli Kuyruk
     _add_extruded_spine_limb(
-        bm, layer,
+        bm,
+        layer,
         [
             ((0.0, 0.82, -0.10), 0.065, 0.065),
             ((0.0, 0.56, -0.24), 0.042, 0.042),
             ((0.0, 0.38, -0.30), 0.016, 0.016),
         ],
-        sides=6, rgba=fur_col,
+        sides=6,
+        rgba=fur_col,
     )
 
 
@@ -730,26 +821,31 @@ def _sculpt_boss_phoenix(bm: bmesh.types.BMesh, layer: Any) -> None:
     ember_core = (13, 248, 250, 255)
     beak_gold = (46, 80, 248, 255)
 
-    #Suzulen Kayalik/Kor Sunak Tabani + Penceler (y=0.0..1.4)
+    # Suzulen Kayalik/Kor Sunak Tabani + Penceler (y=0.0..1.4)
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [((0.0, 0.0, 0.0), (0.55, 0.48), 0.0), ((0.0, 0.35, 0.0), (0.32, 0.28), 0.0)],
-        sides=7, rgba=(6, 90, 200, 235),
+        sides=7,
+        rgba=(6, 90, 200, 235),
     )
     for sign in (-1.0, 1.0):
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((sign * 0.26, 1.65, 0.05), 0.14, 0.15),
                 ((sign * 0.30, 0.95, 0.12), 0.09, 0.09),
                 ((sign * 0.28, 0.32, 0.18), 0.08, 0.06),
             ],
-            sides=6, rgba=beak_gold,
+            sides=6,
+            rgba=beak_gold,
         )
 
     # Kavisli Kus Govdesi + Parlayan Kor Gogus Cekirdegi + Kancali Gaga + Tac Sorgucu
     _add_extruded_spine_limb(
-        bm, layer,
+        bm,
+        layer,
         [
             ((0.0, 1.55, -0.35), 0.34, 0.36),
             ((0.0, 2.25, 0.10), 0.48, 0.52),
@@ -757,39 +853,48 @@ def _sculpt_boss_phoenix(bm: bmesh.types.BMesh, layer: Any) -> None:
             ((0.0, 3.55, 0.62), 0.22, 0.22),
             ((0.0, 3.62, 0.95), 0.11, 0.10),
         ],
-        sides=8, rgba=crimson,
+        sides=8,
+        rgba=crimson,
     )
     # Kancali Altin Gaga
     _add_extruded_spine_limb(
-        bm, layer,
+        bm,
+        layer,
         [((0.0, 3.60, 0.92), 0.11, 0.10), ((0.0, 3.48, 1.24), 0.02, 0.025)],
-        sides=5, rgba=beak_gold,
+        sides=5,
+        rgba=beak_gold,
     )
     # Gogus Kor Cekirdegi
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [((0.0, 2.05, 0.48), (0.18, 0.12), 0.0), ((0.0, 2.55, 0.54), (0.22, 0.14), 0.0)],
-        sides=7, rgba=ember_core,
+        sides=7,
+        rgba=ember_core,
     )
     # 3'lu Bas Tac Sorgucu
     for sx, h_off in ((-0.12, 4.05), (0.0, 4.20), (0.12, 4.05)):
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [((sx * 0.5, 3.68, 0.58), 0.05, 0.05), ((sx, h_off, 0.22), 0.012, 0.015)],
-            sides=5, rgba=ember_core,
+            sides=5,
+            rgba=ember_core,
         )
 
     # Acilmis Gorjemli Cift Katmanli Kanatlar + Telek Tuyleri
     for sign in (-1.0, 1.0):
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((sign * 0.35, 2.55, 0.15), 0.22, 0.14),
                 ((sign * 1.05, 3.15, -0.05), 0.18, 0.11),
                 ((sign * 1.65, 3.55, -0.25), 0.12, 0.08),
                 ((sign * 1.80, 3.30, -0.45), 0.04, 0.03),
             ],
-            sides=6, rgba=crimson,
+            sides=6,
+            rgba=crimson,
         )
         # 4 Uzun Altin-Kor Kanat Telek Tuyu
         for f_idx in range(4):
@@ -797,23 +902,27 @@ def _sculpt_boss_phoenix(bm: bmesh.types.BMesh, layer: Any) -> None:
             wx = sign * (0.65 + t * 1.10)
             wy = 2.65 + t * 0.70
             _add_extruded_spine_limb(
-                bm, layer,
+                bm,
+                layer,
                 [
                     ((wx, wy, -0.05 - t * 0.2), 0.11, 0.04),
                     ((wx * 0.96, wy - 0.85, -0.55 - t * 0.25), 0.02, 0.015),
                 ],
-                sides=5, rgba=gold_plume if f_idx % 2 == 0 else ember_core,
+                sides=5,
+                rgba=gold_plume if f_idx % 2 == 0 else ember_core,
             )
 
     # Yelpaze Kuyruk Tuyleri
     for t_idx in range(-2, 3):
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [
                 ((t_idx * 0.10, 1.55, -0.35), 0.10, 0.05),
                 ((t_idx * 0.26, 0.85, -1.35), 0.025, 0.015),
             ],
-            sides=5, rgba=gold_plume if abs(t_idx) == 1 else crimson,
+            sides=5,
+            rgba=gold_plume if abs(t_idx) == 1 else crimson,
         )
 
 
@@ -834,30 +943,38 @@ def _sculpt_siege_trebuchet(bm: bmesh.types.BMesh, layer: Any) -> None:
     for sx in (-1.18, 1.18):
         for sz in (-1.45, 1.45):
             _add_extruded_spine_limb(
-                bm, layer,
+                bm,
+                layer,
                 [((sx - 0.12, 0.42, sz), 0.42, 0.42), ((sx + 0.12, 0.42, sz), 0.42, 0.42)],
-                sides=8, rgba=iron_band,
+                sides=8,
+                rgba=iron_band,
             )
 
     # Cift A-Cerceve Ana Tasiyici Dikmeler ve Ust Demir Mil
     for sign in (-1.0, 1.0):
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [((sign * 0.92, 0.48, -1.15), 0.12, 0.12), ((sign * 0.62, 2.55, 0.20), 0.10, 0.10)],
-            sides=6, rgba=wood_dark,
+            sides=6,
+            rgba=wood_dark,
         )
         _add_extruded_spine_limb(
-            bm, layer,
+            bm,
+            layer,
             [((sign * 0.92, 0.48, 1.45), 0.12, 0.12), ((sign * 0.62, 2.55, 0.20), 0.10, 0.10)],
-            sides=6, rgba=wood_dark,
+            sides=6,
+            rgba=wood_dark,
         )
     _add_extruded_spine_limb(
-        bm, layer,
+        bm,
+        layer,
         [((-0.82, 2.52, 0.20), 0.08, 0.08), ((0.82, 2.52, 0.20), 0.08, 0.08)],
-        sides=8, rgba=iron_band,
+        sides=8,
+        rgba=iron_band,
     )
 
-    #Egik Uzun Atis Kolu + Asili Karsi Agirlik Sandigi
+    # Egik Uzun Atis Kolu + Asili Karsi Agirlik Sandigi
     _add_extruded_spine_limb(
         bm,
         layer,
@@ -870,9 +987,11 @@ def _sculpt_siege_trebuchet(bm: bmesh.types.BMesh, layer: Any) -> None:
         rgba=wood_arm,
     )
     _add_lofted_tube(
-        bm, layer,
+        bm,
+        layer,
         [((0.0, 1.05, 1.10), (0.36, 0.36), 0.0), ((0.0, 1.95, 1.10), (0.46, 0.44), 0.0)],
-        sides=6, rgba=stone_wt,
+        sides=6,
+        rgba=stone_wt,
     )
 
 
@@ -1057,7 +1176,9 @@ def generate_sculpted_job(job: dict[str, Any]) -> dict[str, Any]:
     bm = bmesh.new()
     layer = _new_part_layer(bm)
 
-    if is_r6_asset(asset_id):
+    if is_u7_asset(asset_id):
+        sculpt_u7_asset_bmesh(bm, layer, asset_id)
+    elif is_r6_asset(asset_id):
         sculpt_r6_asset_bmesh(bm, layer, asset_id)
     elif category == "CalibrationProp":
         _sculpt_calibration_anvil(bm, layer)
@@ -1172,7 +1293,9 @@ def generate_sculpted_job(job: dict[str, Any]) -> dict[str, Any]:
         indices.extend((base_i, base_i + 1, base_i + 2))
 
     bm_out.free()
-    if is_r6_asset(asset_id):
+    if is_u7_asset(asset_id):
+        sockets = compute_u7_socket_positions(asset_id, required_sockets, tx, ty, tz)
+    elif is_r6_asset(asset_id):
         sockets = compute_r6_socket_positions(asset_id, required_sockets, tx, ty, tz)
     else:
         sockets = _compute_socket_positions(required_sockets, tx, ty, tz)
