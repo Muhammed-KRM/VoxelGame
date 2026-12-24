@@ -167,14 +167,23 @@ namespace Stratocraft.Core.Constants
         public const byte DamascusSteel = 60;
 
         // ---------- Ahsaplar ve Organik Zanaat Malzemeleri (70..89) ----------
-        /// <summary>Mese Odunu (70).</summary>
+        /// <summary>Mese Odunu (70 - Kanonik Oak).</summary>
         public const byte OakWood = 70;
 
-        /// <summary>Demir Agaci / Ironwood (71).</summary>
+        /// <summary>Mese Odunu kisa es-anlamli sabiti (70).</summary>
+        public const byte Oak = OakWood;
+
+        /// <summary>Demir Agaci / Ironwood (71 - Kanonik Ironwood).</summary>
         public const byte Ironwood = 71;
 
-        /// <summary>Ruh Agaci / SpiritWood (72).</summary>
+        /// <summary>Sogut / Ruh Agaci (72 - Eski kayitlarla %100 geri uyumlu kanonik Willow eslemesi).</summary>
         public const byte SpiritWood = 72;
+
+        /// <summary>Sogut Odunu es-anlamli sabiti (72 -> SpiritWood).</summary>
+        public const byte WillowWood = SpiritWood;
+
+        /// <summary>Sogut kisa es-anlamli sabiti (72 -> SpiritWood).</summary>
+        public const byte Willow = SpiritWood;
 
         /// <summary>Yggdrasil Dali (73).</summary>
         public const byte YggdrasilBranch = 73;
@@ -295,8 +304,53 @@ namespace Stratocraft.Core.Constants
         /// <summary>Kalip ve Kemer Iskelesi Tahtasi (152 - Gecici kalip, kayar toprak kalibi &amp; kemer kalibi, vakum bagisik).</summary>
         public const byte FormworkTimberBoard = 152;
 
+        // ---------- Faz U1: 11 Yeni Kanonik Dogal Agac Turu Odun Malzemesi (153..159, 161..164) ----------
+        /// <summary>Hus Odunu / Birch (153 - Dogal agac govdesi).</summary>
+        public const byte BirchWood = 153;
+        public const byte Birch = BirchWood;
+
+        /// <summary>Kavak Odunu / Poplar (154 - Dogal agac govdesi).</summary>
+        public const byte PoplarWood = 154;
+        public const byte Poplar = PoplarWood;
+
+        /// <summary>Ladin-Koknar Odunu / Spruce (155 - Dogal agac govdesi).</summary>
+        public const byte SpruceWood = 155;
+        public const byte Spruce = SpruceWood;
+
+        /// <summary>Saricam Odunu / Pine (156 - Dogal agac govdesi).</summary>
+        public const byte PineWood = 156;
+        public const byte Pine = PineWood;
+
+        /// <summary>Sedir Odunu / Cedar (157 - Dogal agac govdesi).</summary>
+        public const byte CedarWood = 157;
+        public const byte Cedar = CedarWood;
+
+        /// <summary>Karacam Odunu / Larch (158 - Dogal agac govdesi).</summary>
+        public const byte LarchWood = 158;
+        public const byte Larch = LarchWood;
+
+        /// <summary>Disbudak Odunu / Ash (159 - Dogal agac govdesi).</summary>
+        public const byte AshWood = 159;
+        public const byte Ash = AshWood;
+
         /// <summary>Kusaklama Batarya Cekirdegi (160).</summary>
         public const byte BatteryCore = 160;
+
+        /// <summary>Kayin Odunu / Beech (161 - Dogal agac govdesi).</summary>
+        public const byte BeechWood = 161;
+        public const byte Beech = BeechWood;
+
+        /// <summary>Kestane Odunu / Chestnut (162 - Dogal agac govdesi).</summary>
+        public const byte ChestnutWood = 162;
+        public const byte Chestnut = ChestnutWood;
+
+        /// <summary>Ceviz Odunu / Walnut (163 - Dogal agac govdesi).</summary>
+        public const byte WalnutWood = 163;
+        public const byte Walnut = WalnutWood;
+
+        /// <summary>Kiyi Palmiyesi Odunu / Palm (164 - Dogal agac govdesi).</summary>
+        public const byte PalmWood = 164;
+        public const byte Palm = PalmWood;
 
         /// <summary>Parlayan Magara Yosunu (165 - Kapali magarada +O2 uretir).</summary>
         public const byte GlowingMoss = 165;
@@ -359,7 +413,21 @@ namespace Stratocraft.Core.Constants
         }
 
         /// <summary>
+        /// Verilen MaterialID'nin 14 kanonik dogal agac turu govde malzemesinden biri olup olmadigini doner (0 B GC).
+        /// (70=Oak, 71=Ironwood, 72=Willow/SpiritWood, 153..159=Birch..Ash, 161..164=Beech..Palm).
+        /// </summary>
+        public static bool IsNaturalTreeWoodMaterial(byte materialId)
+        {
+            return materialId == OakWood ||
+                   materialId == Ironwood ||
+                   materialId == SpiritWood ||
+                   (materialId >= BirchWood && materialId <= AshWood) ||
+                   (materialId >= BeechWood && materialId <= PalmWood);
+        }
+
+        /// <summary>
         /// Verilen MaterialID'nin dogustan uretilmis esya-blok (IS_ITEM_BLOCK) kategorisinde olup olmadigini doner.
+        /// Dogal agac govde odunlari (153..159, 161..164) tipki OakWood/Ironwood/SpiritWood ve GlowingMoss gibi ham dogal kutledir.
         /// </summary>
         public static bool IsCraftedItemBlockMaterial(byte materialId)
         {
@@ -371,6 +439,11 @@ namespace Stratocraft.Core.Constants
             if (materialId >= TacticalCloth && materialId <= PhoenixFeatherGold)
             {
                 return true;
+            }
+
+            if (IsNaturalTreeWoodMaterial(materialId))
+            {
+                return false;
             }
 
             return materialId >= StoneBrick && materialId < DungeonSanctumImmuneStart && materialId != GlowingMoss;
@@ -412,7 +485,10 @@ namespace Stratocraft.Core.Constants
             return materialId switch
             {
                 Dirt or Grass or Sand or Gravel or Clay or LooseRubble or GlowingMoss => 1,
-                Stone or Cobblestone or Stalagnate or Limestone or OakWood or Ironwood or SpiritWood or YggdrasilBranch => 2,
+                Stone or Cobblestone or Stalagnate or Limestone or
+                OakWood or Ironwood or SpiritWood or YggdrasilBranch or
+                BirchWood or PoplarWood or SpruceWood or PineWood or CedarWood or LarchWood or AshWood or
+                BeechWood or ChestnutWood or WalnutWood or PalmWood => 2,
                 PackedIce or Marble or Floatstone => 3,
                 Basalt or MagmaBlock or NaturalObsidian => 4,
                 _ => 2
@@ -532,7 +608,18 @@ namespace Stratocraft.Core.Constants
             DamascusSteel => "Şam Çeliği",
             OakWood => "Meşe Odunu",
             Ironwood => "Demir Ağacı",
-            SpiritWood => "Ruh Ağacı",
+            SpiritWood => "Söğüt / Ruh Ağacı",
+            BirchWood => "Huş Odunu",
+            PoplarWood => "Kavak Odunu",
+            SpruceWood => "Ladin Odunu",
+            PineWood => "Sarıçam Odunu",
+            CedarWood => "Sedir Odunu",
+            LarchWood => "Karaçam Odunu",
+            AshWood => "Dişbudak Odunu",
+            BeechWood => "Kayın Odunu",
+            ChestnutWood => "Kestane Odunu",
+            WalnutWood => "Ceviz Odunu",
+            PalmWood => "Kıyı Palmiyesi Odunu",
             YggdrasilBranch => "Yggdrasil Dalı",
             TacticalCloth => "Dokuma Kumaş",
             LeatherPadding => "Dolgulu Deri",
@@ -648,6 +735,17 @@ namespace Stratocraft.Core.Constants
             StrawChinkingBundle => 0xCCB268u,
             CrushedLimeAggregate => 0xC2BCB0u,
             FormworkTimberBoard => 0xB88E54u,
+            BirchWood => 0xD8C098u,
+            PoplarWood => 0xCAB080u,
+            SpruceWood => 0xD2AE7Au,
+            PineWood => 0xC49258u,
+            CedarWood => 0xB26844u,
+            LarchWood => 0xAE764Au,
+            AshWood => 0xC0A274u,
+            BeechWood => 0xBC8A62u,
+            ChestnutWood => 0x94623Cu,
+            WalnutWood => 0x6C4830u,
+            PalmWood => 0xA68456u,
             PlasterPaintWhite => 0xF2EEE6u,
             PlasterPaintTerracotta => 0xBC5C3Eu,
             PlasterPaintOchre => 0xD4A244u,

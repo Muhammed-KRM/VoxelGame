@@ -108,7 +108,19 @@ def _define_base_materials() -> dict[int, tuple[tuple[int, int, int], int, int, 
         150: ((204, 178, 104), 232, 0, 0, 3),    # StrawChinkingBundle
         151: ((194, 188, 176), 214, 0, 0, 7),    # CrushedLimeAggregate
         152: ((184, 142, 84), 190, 0, 2, 27),    # FormworkTimberBoard
+        # Faz U1: 11 Yeni Kanonik Dogal Agac Turu Odun Malzemesi (153..159, 161..164, ProcMode = 2, +0.0 MB VRAM)
+        153: ((216, 192, 152), 178, 0, 2, 26),   # BirchWood (Hus)
+        154: ((202, 176, 128), 192, 0, 2, 26),   # PoplarWood (Kavak)
+        155: ((210, 174, 122), 184, 0, 2, 24),   # SpruceWood (Ladin)
+        156: ((196, 146, 88), 182, 0, 2, 24),    # PineWood (Saricam)
+        157: ((178, 104, 68), 176, 0, 2, 25),    # CedarWood (Sedir)
+        158: ((174, 118, 74), 174, 0, 2, 25),    # LarchWood (Karacam)
+        159: ((192, 162, 116), 180, 0, 2, 24),   # AshWood (Disbudak)
         160: ((60, 175, 240), 55, 180, 3, 20),   # BatteryCore
+        161: ((188, 138, 98), 176, 0, 2, 24),    # BeechWood (Kayin)
+        162: ((148, 98, 60), 184, 0, 2, 25),     # ChestnutWood (Kestane)
+        163: ((108, 72, 48), 168, 0, 2, 25),     # WalnutWood (Ceviz)
+        164: ((166, 132, 86), 204, 0, 2, 27),    # PalmWood (Kiyi Palmiyesi)
         165: ((45, 215, 130), 195, 0, 3, 2),     # GlowingMoss
         166: ((225, 95, 25), 120, 0, 0, 14),     # CampfireBlock
         167: ((142, 112, 92), 185, 0, 0, 7),     # PrimitiveStoneKilnBlock

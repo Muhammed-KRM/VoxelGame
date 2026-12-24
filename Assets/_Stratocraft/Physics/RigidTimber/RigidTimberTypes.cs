@@ -2,6 +2,7 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using Stratocraft.Core.Constants;
 
 namespace Stratocraft.Physics.RigidTimber
 {
@@ -50,14 +51,64 @@ namespace Stratocraft.Physics.RigidTimber
         LadderRungFrame = 18
     }
 
-    /// <summary>Agac turleri — gercek yogunluk (kg/m^3), E (Pa) ve egilme dayanimi f_b (Pa) icin (DOK3 Bolum 5.2).</summary>
+    /// <summary>
+    /// Kanonik 13+1 Agac Turu Katalogu (Faz U1 / DOK1 §1.1 &amp; DOK3 §1):
+    /// EN 338 / USDA yogunluk (kuru/yas), elastisite E, egilme f_m, basinc f_c0, kesme f_v, EN 350 curume sinifi ve yanma hizi icin.
+    /// </summary>
     public enum TimberWoodSpecies : byte
     {
-        Cedar = 0,
-        Spruce = 1,
-        Pine = 2,
-        Oak = 3,
-        Ironwood = 4
+        Willow = 0,
+        Birch = 1,
+        Poplar = 2,
+        Spruce = 3,
+        Pine = 4,
+        Cedar = 5,
+        Larch = 6,
+        Ash = 7,
+        Beech = 8,
+        Oak = 9,
+        Chestnut = 10,
+        Walnut = 11,
+        Ironwood = 12,
+        Palm = 13
+    }
+
+    /// <summary>Kalin-ince-kalin yatay kutuk istifi ve lento guvenlik sinifi (Faz U1 / DOK1 §1.3 &amp; §1.5).</summary>
+    public enum StackedLogSafetyState : byte
+    {
+        GreenSafe = 0,
+        YellowWarning = 1,
+        CrushingOrBendingFailure = 2
+    }
+
+    /// <summary>Kalin-ince-kalin kutuk oturtma, derz hava sizintisi, kertik zayiflamasi ve ezilme/egilme degerlendirmesi (0 B GC).</summary>
+    public readonly struct StackedLogCourseEvaluation
+    {
+        public readonly float UpperCenterY;
+        public readonly float DiameterRatioUpperToMiddle;
+        public readonly float SeamAirLeakPenalty;
+        public readonly float StressRatio;
+        public readonly StackedLogSafetyState SafetyState;
+        public readonly bool HasNotchWeakeningWarning;
+        public readonly bool HasPostGrooveWeakeningWarning;
+
+        public StackedLogCourseEvaluation(
+            float upperCenterY,
+            float diameterRatioUpperToMiddle,
+            float seamAirLeakPenalty,
+            float stressRatio,
+            StackedLogSafetyState safetyState,
+            bool hasNotchWeakeningWarning,
+            bool hasPostGrooveWeakeningWarning)
+        {
+            UpperCenterY = upperCenterY;
+            DiameterRatioUpperToMiddle = diameterRatioUpperToMiddle;
+            SeamAirLeakPenalty = seamAirLeakPenalty;
+            StressRatio = stressRatio;
+            SafetyState = safetyState;
+            HasNotchWeakeningWarning = hasNotchWeakeningWarning;
+            HasPostGrooveWeakeningWarning = hasPostGrooveWeakeningWarning;
+        }
     }
 
     /// <summary>Iki tek-parca eleman arasindaki birlesim / kertik / baglanti turu (DOK4 Bolum 4 + Faz F2 + Faz 3.2).</summary>
@@ -240,7 +291,7 @@ namespace Stratocraft.Physics.RigidTimber
         GuardAnomaly = 9
     }
 
-    /// <summary>Agac turune ozgu fiziksel malzeme sabitleri (blittable).</summary>
+    /// <summary>Agac turune ozgu EN 338 / USDA / EN 350 fiziksel malzeme sabitleri (blittable, 0 B GC).</summary>
     public readonly struct WoodSpeciesSpec
     {
         public readonly float GreenDensityKgPerM3;
@@ -249,6 +300,9 @@ namespace Stratocraft.Physics.RigidTimber
         public readonly float BendingStrengthPa;
         public readonly float ShearStrengthPa;
         public readonly float CompressionStrengthPa;
+        public readonly byte DecayClassEn350;
+        public readonly float BurnRate;
+        public readonly float PerpToGrainCompressionStrengthPa;
 
         public WoodSpeciesSpec(
             float greenDensityKgPerM3,
@@ -256,7 +310,10 @@ namespace Stratocraft.Physics.RigidTimber
             float elasticModulusPa,
             float bendingStrengthPa,
             float shearStrengthPa,
-            float compressionStrengthPa)
+            float compressionStrengthPa,
+            byte decayClassEn350 = 4,
+            float burnRate = 1.0f,
+            float perpToGrainCompressionStrengthPa = 0f)
         {
             GreenDensityKgPerM3 = greenDensityKgPerM3;
             DryDensityKgPerM3 = dryDensityKgPerM3;
@@ -264,26 +321,55 @@ namespace Stratocraft.Physics.RigidTimber
             BendingStrengthPa = bendingStrengthPa;
             ShearStrengthPa = shearStrengthPa;
             CompressionStrengthPa = compressionStrengthPa;
+            DecayClassEn350 = Math.Clamp(decayClassEn350, (byte)1, (byte)5);
+            BurnRate = MathF.Max(0.05f, burnRate);
+            PerpToGrainCompressionStrengthPa = perpToGrainCompressionStrengthPa > 0f
+                ? perpToGrainCompressionStrengthPa
+                : compressionStrengthPa * 0.14f;
         }
     }
 
-    /// <summary>Agac turu fizik sabitleri ve silindir/kiris kesit formulleri (0 B GC).</summary>
+    /// <summary>14 kanonik agac turu EN 338/USDA/EN 350 fizik sabitleri, nem/curume carpanlari ve kesit formulleri (0 B GC).</summary>
     public static class WoodSpeciesPhysicsLut
     {
+        public const int CanonicalSpeciesCount = 14;
         public const float GravityMps2 = 9.81f;
+        public const float MinCanonicalLogDiameterM = 0.12f;
+        public const float MaxCanonicalLogDiameterM = 0.85f;
+        public const float WetStrengthFloorMultiplier = 0.82f;
+        public const float FullDecayStrengthFloorMultiplier = 0.40f;
 
+        // DOK3 §1: USDA Wood Handbook & Eurocode 5 / EN 338 + EN 350 Curume Sinifi (1..5) + Yanma Hizi + Liflere Dik Basinc f_c,90
         private static readonly WoodSpeciesSpec[] Specs =
         {
-            // Cedar: hafif, yumusak
-            new WoodSpeciesSpec(550f, 380f, 7.5e9f, 22e6f, 4.5e6f, 18e6f),
-            // Spruce: orta-hafif
-            new WoodSpeciesSpec(700f, 450f, 9.0e9f, 25e6f, 5.2e6f, 21e6f),
-            // Pine: standart yapi cami
-            new WoodSpeciesSpec(800f, 550f, 10.0e9f, 28e6f, 6.0e6f, 24e6f),
-            // Oak: agir sert mese
-            new WoodSpeciesSpec(1000f, 720f, 12.5e9f, 42e6f, 8.5e6f, 36e6f),
-            // Ironwood: cok agir, cok yuksek dayanim
-            new WoodSpeciesSpec(1200f, 950f, 16.0e9f, 65e6f, 12.0e6f, 52e6f)
+            // 0 = Willow (Sogut): C16-C24, EN 350 Sinif 5 (cok zayif), hizli yanar, dusuk f_c,90
+            new WoodSpeciesSpec(680f,  420f,  7.5e9f, 18e6f, 3.2e6f, 17e6f, decayClassEn350: 5, burnRate: 1.45f, perpToGrainCompressionStrengthPa: 1.85e6f),
+            // 1 = Birch (Hus): D35-D40, EN 350 Sinif 5 (cok zayif)
+            new WoodSpeciesSpec(940f,  660f, 12.0e9f, 36e6f, 4.5e6f, 30e6f, decayClassEn350: 5, burnRate: 1.15f, perpToGrainCompressionStrengthPa: 5.40e6f),
+            // 2 = Poplar (Kavak): C24/D30, EN 350 Sinif 5 (cok zayif)
+            new WoodSpeciesSpec(760f,  450f,  9.8e9f, 24e6f, 3.5e6f, 21e6f, decayClassEn350: 5, burnRate: 1.40f, perpToGrainCompressionStrengthPa: 2.30e6f),
+            // 3 = Spruce (Ladin): C16-C24, EN 350 Sinif 4 (zayif)
+            new WoodSpeciesSpec(690f,  420f, 10.5e9f, 24e6f, 3.8e6f, 21e6f, decayClassEn350: 4, burnRate: 1.28f, perpToGrainCompressionStrengthPa: 2.40e6f),
+            // 4 = Pine (Saricam): C16-C30, EN 350 Sinif 4 (orta-zayif), recineli hizli tutusur
+            new WoodSpeciesSpec(800f,  510f, 11.0e9f, 28e6f, 4.0e6f, 24e6f, decayClassEn350: 4, burnRate: 1.32f, perpToGrainCompressionStrengthPa: 2.80e6f),
+            // 5 = Cedar (Sedir): C14-C18, EN 350 Sinif 2 (dayanikli!)
+            new WoodSpeciesSpec(550f,  370f,  8.5e9f, 18e6f, 3.0e6f, 18e6f, decayClassEn350: 2, burnRate: 1.10f, perpToGrainCompressionStrengthPa: 2.20e6f),
+            // 6 = Larch (Karacam): C24-C35, EN 350 Sinif 3 (orta-iyi), sıkı lifli
+            new WoodSpeciesSpec(860f,  590f, 13.0e9f, 34e6f, 4.5e6f, 29e6f, decayClassEn350: 3, burnRate: 0.92f, perpToGrainCompressionStrengthPa: 4.80e6f),
+            // 7 = Ash (Disbudak): D40-D50, EN 350 Sinif 5 (zayif), sok emici sert yaprakli
+            new WoodSpeciesSpec(950f,  690f, 13.0e9f, 46e6f, 5.0e6f, 34e6f, decayClassEn350: 5, burnRate: 0.88f, perpToGrainCompressionStrengthPa: 7.40e6f),
+            // 8 = Beech (Kayin): D40-D60, EN 350 Sinif 5 (zayif), yuksek yogunluk
+            new WoodSpeciesSpec(1020f, 730f, 14.5e9f, 48e6f, 5.2e6f, 36e6f, decayClassEn350: 5, burnRate: 0.82f, perpToGrainCompressionStrengthPa: 8.20e6f),
+            // 9 = Oak (Mese): D30-D40, EN 350 Sinif 2 (dayanikli!), oz isinlariyla yuksek f_c,90
+            new WoodSpeciesSpec(1000f, 720f, 12.0e9f, 40e6f, 5.0e6f, 34e6f, decayClassEn350: 2, burnRate: 0.72f, perpToGrainCompressionStrengthPa: 7.80e6f),
+            // 10 = Chestnut (Kestane): D30-D35, EN 350 Sinif 2 (dayanikli!)
+            new WoodSpeciesSpec(840f,  580f, 10.0e9f, 34e6f, 4.4e6f, 28e6f, decayClassEn350: 2, burnRate: 0.85f, perpToGrainCompressionStrengthPa: 5.80e6f),
+            // 11 = Walnut (Ceviz): D30-D35, EN 350 Sinif 3 (orta)
+            new WoodSpeciesSpec(890f,  610f, 11.0e9f, 35e6f, 4.6e6f, 30e6f, decayClassEn350: 3, burnRate: 0.80f, perpToGrainCompressionStrengthPa: 6.40e6f),
+            // 12 = Ironwood (Demir Agaci): D70, EN 350 Sinif 1 (cok dayanikli), cok yavas yanar
+            new WoodSpeciesSpec(1200f, 950f, 16.0e9f, 65e6f, 7.5e6f, 52e6f, decayClassEn350: 1, burnRate: 0.38f, perpToGrainCompressionStrengthPa: 12.50e6f),
+            // 13 = Palm (Kiyi Palmiyesi): Lifli govde, EN 350 Sinif 4 (zayif)
+            new WoodSpeciesSpec(780f,  480f,  6.5e9f, 16e6f, 2.8e6f, 15e6f, decayClassEn350: 4, burnRate: 1.22f, perpToGrainCompressionStrengthPa: 1.75e6f)
         };
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -297,6 +383,182 @@ namespace Stratocraft.Physics.RigidTimber
             return Specs[idx];
         }
 
+        /// <summary>Kanonik TimberWoodSpecies -&gt; MaterialIdCatalog eslemesi (geri uyumlu SpiritWood/OakWood/Ironwood + 11 yeni ID).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static byte ToMaterialId(TimberWoodSpecies species) => species switch
+        {
+            TimberWoodSpecies.Willow => MaterialIdCatalog.SpiritWood,
+            TimberWoodSpecies.Birch => MaterialIdCatalog.BirchWood,
+            TimberWoodSpecies.Poplar => MaterialIdCatalog.PoplarWood,
+            TimberWoodSpecies.Spruce => MaterialIdCatalog.SpruceWood,
+            TimberWoodSpecies.Pine => MaterialIdCatalog.PineWood,
+            TimberWoodSpecies.Cedar => MaterialIdCatalog.CedarWood,
+            TimberWoodSpecies.Larch => MaterialIdCatalog.LarchWood,
+            TimberWoodSpecies.Ash => MaterialIdCatalog.AshWood,
+            TimberWoodSpecies.Beech => MaterialIdCatalog.BeechWood,
+            TimberWoodSpecies.Oak => MaterialIdCatalog.OakWood,
+            TimberWoodSpecies.Chestnut => MaterialIdCatalog.ChestnutWood,
+            TimberWoodSpecies.Walnut => MaterialIdCatalog.WalnutWood,
+            TimberWoodSpecies.Ironwood => MaterialIdCatalog.Ironwood,
+            TimberWoodSpecies.Palm => MaterialIdCatalog.PalmWood,
+            _ => MaterialIdCatalog.OakWood
+        };
+
+        /// <summary>Kanonik MaterialIdCatalog -&gt; TimberWoodSpecies ters eslemesi (1:1 kayipsiz).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryFromMaterialId(byte materialId, out TimberWoodSpecies species)
+        {
+            switch (materialId)
+            {
+                case MaterialIdCatalog.SpiritWood:
+                    species = TimberWoodSpecies.Willow;
+                    return true;
+                case MaterialIdCatalog.BirchWood:
+                    species = TimberWoodSpecies.Birch;
+                    return true;
+                case MaterialIdCatalog.PoplarWood:
+                    species = TimberWoodSpecies.Poplar;
+                    return true;
+                case MaterialIdCatalog.SpruceWood:
+                    species = TimberWoodSpecies.Spruce;
+                    return true;
+                case MaterialIdCatalog.PineWood:
+                    species = TimberWoodSpecies.Pine;
+                    return true;
+                case MaterialIdCatalog.CedarWood:
+                    species = TimberWoodSpecies.Cedar;
+                    return true;
+                case MaterialIdCatalog.LarchWood:
+                    species = TimberWoodSpecies.Larch;
+                    return true;
+                case MaterialIdCatalog.AshWood:
+                    species = TimberWoodSpecies.Ash;
+                    return true;
+                case MaterialIdCatalog.BeechWood:
+                    species = TimberWoodSpecies.Beech;
+                    return true;
+                case MaterialIdCatalog.OakWood:
+                    species = TimberWoodSpecies.Oak;
+                    return true;
+                case MaterialIdCatalog.ChestnutWood:
+                    species = TimberWoodSpecies.Chestnut;
+                    return true;
+                case MaterialIdCatalog.WalnutWood:
+                    species = TimberWoodSpecies.Walnut;
+                    return true;
+                case MaterialIdCatalog.Ironwood:
+                    species = TimberWoodSpecies.Ironwood;
+                    return true;
+                case MaterialIdCatalog.PalmWood:
+                    species = TimberWoodSpecies.Palm;
+                    return true;
+                default:
+                    species = TimberWoodSpecies.Oak;
+                    return false;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static TimberWoodSpecies FromMaterialIdOrDefault(byte materialId, TimberWoodSpecies fallback = TimberWoodSpecies.Oak)
+        {
+            return TryFromMaterialId(materialId, out TimberWoodSpecies resolved) ? resolved : fallback;
+        }
+
+        /// <summary>0-GC string literal olarak agac turunun Turkce adini doner.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static string GetTurkishName(TimberWoodSpecies species) => species switch
+        {
+            TimberWoodSpecies.Willow => "Söğüt",
+            TimberWoodSpecies.Birch => "Huş",
+            TimberWoodSpecies.Poplar => "Kavak",
+            TimberWoodSpecies.Spruce => "Ladin",
+            TimberWoodSpecies.Pine => "Sarıçam",
+            TimberWoodSpecies.Cedar => "Sedir",
+            TimberWoodSpecies.Larch => "Karaçam",
+            TimberWoodSpecies.Ash => "Dişbudak",
+            TimberWoodSpecies.Beech => "Kayın",
+            TimberWoodSpecies.Oak => "Meşe",
+            TimberWoodSpecies.Chestnut => "Kestane",
+            TimberWoodSpecies.Walnut => "Ceviz",
+            TimberWoodSpecies.Ironwood => "Demir Ağacı",
+            TimberWoodSpecies.Palm => "Kıyı Palmiyesi",
+            _ => "Meşe"
+        };
+
+        /// <summary>
+        /// USDA Wood Handbook nem-mukavemet carpani: lerp(0.82, 1.0, 1 - Moisture01).
+        /// Moisture01 = 1.0 (taze yas) -&gt; 0.82; Moisture01 = 0.0 (tam kuru) -&gt; 1.00.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float EvaluateMoistureStrengthMultiplier(float moisture01)
+        {
+            float dryFraction = 1.0f - Math.Clamp(moisture01, 0.0f, 1.0f);
+            return WetStrengthFloorMultiplier + (1.0f - WetStrengthFloorMultiplier) * dryFraction;
+        }
+
+        /// <summary>
+        /// EN 350 curume mukavemet carpani (DOK1 U1-5): Decay01 = 0 -&gt; 1.00; Decay01 = 1 -&gt; 0.40 (%40 kalan kapasite).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float EvaluateDecayStrengthMultiplier(float decay01)
+        {
+            float clamped = Math.Clamp(decay01, 0.0f, 1.0f);
+            return 1.0f - (1.0f - FullDecayStrengthFloorMultiplier) * clamped;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float EvaluateEffectiveStrengthMultiplier(float moisture01, float decay01 = 0.0f)
+        {
+            return EvaluateMoistureStrengthMultiplier(moisture01) * EvaluateDecayStrengthMultiplier(decay01);
+        }
+
+        /// <summary>
+        /// EN 350 Sinif 1..5 dogal dayaniklilik sinifina gore yagmur/bataklik/su temasinda curume (Decay01: 0..1) ilerlemesi (0 B GC).
+        /// Kuru/korunakli ortamlarda (wetness01 &lt;= 0.25) curume ilerlemez.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float StepWoodDecay01(
+            TimberWoodSpecies species,
+            float currentDecay01,
+            float wetness01,
+            float deltaTimeSeconds,
+            bool isGroundOrWaterContact = false)
+        {
+            float cur = Math.Clamp(currentDecay01, 0.0f, 1.0f);
+            if (deltaTimeSeconds <= 0.0f || cur >= 1.0f)
+            {
+                return cur;
+            }
+
+            float clampedWet = Math.Clamp(wetness01, 0.0f, 1.0f);
+            if (clampedWet <= 0.25f)
+            {
+                return cur;
+            }
+
+            byte decayClass = Get(species).DecayClassEn350;
+            float classRatePerSec = decayClass switch
+            {
+                1 => 0.000005f, // Ironwood: neredeyse bagisik
+                2 => 0.000060f, // Cedar, Oak, Chestnut: dogal cok dayanikli
+                3 => 0.000180f, // Larch, Walnut: orta-iyi dayanikli
+                4 => 0.000650f, // Spruce, Pine, Palm: zayif
+                _ => 0.001450f  // Sinif 5 (Willow, Birch, Poplar, Ash, Beech): cok dayaniksiz
+            };
+
+            float excessWetFactor = (clampedWet - 0.25f) / 0.75f;
+            float contactMult = isGroundOrWaterContact ? (decayClass >= 4 ? 1.85f : 1.25f) : 1.0f;
+            return Math.Clamp(cur + classRatePerSec * excessWetFactor * contactMult * deltaTimeSeconds, 0.0f, 1.0f);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float EvaluateDensityKgPerM3(TimberWoodSpecies species, float moisture01)
+        {
+            WoodSpeciesSpec spec = Get(species);
+            float m = Math.Clamp(moisture01, 0.0f, 1.0f);
+            return spec.DryDensityKgPerM3 + (spec.GreenDensityKgPerM3 - spec.DryDensityKgPerM3) * m;
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float ComputeCylinderMassKg(TimberWoodSpecies species, float lengthMeters, float diameterMeters, bool isDry = false)
         {
@@ -308,6 +570,31 @@ namespace Stratocraft.Physics.RigidTimber
             return volume * density;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeCylinderMassKg(TimberWoodSpecies species, float lengthMeters, float diameterMeters, float moisture01)
+        {
+            float l = MathF.Max(0.10f, lengthMeters);
+            float r = MathF.Max(0.03f, diameterMeters * 0.5f);
+            float volume = MathF.PI * r * r * l;
+            return volume * EvaluateDensityKgPerM3(species, moisture01);
+        }
+
+        /// <summary>Konik incelmeli (dip D_dip, tepe D_top) kesik koni tomruk kutlesi: V = (pi * L / 12) * (D_dip^2 + D_dip*D_top + D_top^2).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeTaperedFrustumMassKg(
+            TimberWoodSpecies species,
+            float lengthMeters,
+            float baseDiameterMeters,
+            float topDiameterMeters,
+            float moisture01 = 1.0f)
+        {
+            float l = MathF.Max(0.10f, lengthMeters);
+            float d0 = MathF.Max(0.06f, baseDiameterMeters);
+            float d1 = MathF.Max(0.06f, topDiameterMeters);
+            float volume = (MathF.PI * l / 12.0f) * (d0 * d0 + d0 * d1 + d1 * d1);
+            return volume * EvaluateDensityKgPerM3(species, moisture01);
+        }
+
         /// <summary>Dairesel kesit atalet momenti I = pi * b^4 / 64 (m^4).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float ComputeSecondMomentOfArea(float diameterMeters)
@@ -317,6 +604,24 @@ namespace Stratocraft.Physics.RigidTimber
             return (MathF.PI * b2 * b2) / 64.0f;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeEffectiveBendingStrengthPa(TimberWoodSpecies species, float moisture01, float decay01 = 0.0f)
+        {
+            return Get(species).BendingStrengthPa * EvaluateEffectiveStrengthMultiplier(moisture01, decay01);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeEffectiveCompressionStrengthPa(TimberWoodSpecies species, float moisture01, float decay01 = 0.0f)
+        {
+            return Get(species).CompressionStrengthPa * EvaluateEffectiveStrengthMultiplier(moisture01, decay01);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeEffectiveElasticModulusPa(TimberWoodSpecies species, float moisture01, float decay01 = 0.0f)
+        {
+            return Get(species).ElasticModulusPa * EvaluateEffectiveStrengthMultiplier(moisture01, decay01);
+        }
+
         /// <summary>Ahsap govde kirilma momenti M_y = f_b * pi * b^3 / 32 (N*m).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float ComputeYieldMomentNm(TimberWoodSpecies species, float diameterMeters)
@@ -324,6 +629,146 @@ namespace Stratocraft.Physics.RigidTimber
             float b = MathF.Max(0.06f, diameterMeters);
             WoodSpeciesSpec spec = Get(species);
             return spec.BendingStrengthPa * (MathF.PI * b * b * b) / 32.0f;
+        }
+
+        /// <summary>Nem ve EN 350 curume etkili ahsap govde kirilma momenti M_y (N*m).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeYieldMomentNm(TimberWoodSpecies species, float diameterMeters, float moisture01, float decay01 = 0.0f)
+        {
+            return ComputeYieldMomentNm(species, diameterMeters) * EvaluateEffectiveStrengthMultiplier(moisture01, decay01);
+        }
+
+        /// <summary>Eksenel sutun ezilme kapasitesi F_c0 = f_c0,eff * (pi * d^2 / 4) (N).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeAxialCompressionCapacityN(TimberWoodSpecies species, float diameterMeters, float moisture01 = 0.0f, float decay01 = 0.0f)
+        {
+            float d = MathF.Max(0.06f, diameterMeters);
+            float area = (MathF.PI * 0.25f) * d * d;
+            return ComputeEffectiveCompressionStrengthPa(species, moisture01, decay01) * area;
+        }
+
+        /// <summary>DOK1 §1.3 #5: Farkli capta ust uste oturan iki kutugun teget merkez yuksekligi: Y_ust = Y_alt + 0.48 * (D_alt + D_ust).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeStackedLogCenterY(float lowerCenterY, float lowerDiameterM, float upperDiameterM)
+        {
+            float dLow = Math.Clamp(lowerDiameterM, MinCanonicalLogDiameterM, MaxCanonicalLogDiameterM);
+            float dUp = Math.Clamp(upperDiameterM, MinCanonicalLogDiameterM, MaxCanonicalLogDiameterM);
+            return lowerCenterY + 0.48f * (dLow + dUp);
+        }
+
+        /// <summary>DOK1 §1.3 #5: Ardisik iki kutuk arasinda |D_alt - D_ust| &gt; 8 cm ise ekstra chinking yoksa +0.25 hava sizinti katsayisi.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeSeamAirLeakPenalty(float lowerDiameterM, float upperDiameterM, bool hasExtraChinking = false)
+        {
+            if (hasExtraChinking)
+            {
+                return 0.0f;
+            }
+            return MathF.Abs(lowerDiameterM - upperDiameterM) > 0.08f ? 0.25f : 0.0f;
+        }
+
+        /// <summary>
+        /// Kalin-ince-kalin yatay kutuk dizilimi, lento acikligi ve ince direk olugu icin Eurocode 5 liflere dik ezilme + egilme cozucusu (0 B GC).
+        /// (DOK1 §1.3 #5 ve §1.5 U1-1, U1-2, U1-3).
+        /// </summary>
+        public static StackedLogCourseEvaluation EvaluateStackedLogCourse(
+            TimberWoodSpecies middleSpecies,
+            float middleDiameterM,
+            float lowerDiameterM,
+            float upperDiameterM,
+            float lowerCenterY,
+            float wallOrSpanLengthM,
+            float overheadTotalLoadKg,
+            bool isGroovedPostSupported,
+            bool isUnsupportedLintelSpan = false,
+            float postDiameterM = 0.36f,
+            float moisture01 = 0.20f,
+            float decay01 = 0.0f,
+            bool hasExtraChinking = false)
+        {
+            float dMid = Math.Clamp(middleDiameterM, MinCanonicalLogDiameterM, MaxCanonicalLogDiameterM);
+            float dLow = Math.Clamp(lowerDiameterM, MinCanonicalLogDiameterM, MaxCanonicalLogDiameterM);
+            float dUp = Math.Clamp(upperDiameterM, MinCanonicalLogDiameterM, MaxCanonicalLogDiameterM);
+            float spanL = MathF.Max(0.50f, wallOrSpanLengthM);
+
+            float upperY = ComputeStackedLogCenterY(lowerCenterY, dMid, dUp);
+            float diamRatio = dUp / dMid;
+            float airLeak = MathF.Max(
+                ComputeSeamAirLeakPenalty(dLow, dMid, hasExtraChinking),
+                ComputeSeamAirLeakPenalty(dMid, dUp, hasExtraChinking));
+
+            bool notchWarn = !isGroovedPostSupported && diamRatio > 1.80f;
+            bool postGrooveWarn = isGroovedPostSupported && dMid > MathF.Max(0.10f, postDiameterM) * 1.80f;
+
+            WoodSpeciesSpec spec = Get(middleSpecies);
+            float effMult = EvaluateEffectiveStrengthMultiplier(moisture01, decay01);
+            float overheadForceN = MathF.Max(0.0f, overheadTotalLoadKg) * GravityMps2;
+            float selfMassKg = ComputeCylinderMassKg(middleSpecies, spanL, dMid, moisture01);
+            float selfForceN = selfMassKg * GravityMps2;
+
+            // Direksiz yigma (canti/eyer kertikli) duvarda kendisinden >1.8x kalin kutuk tasimak bogaz kesitini zayiflatir
+            float notchNeckFactor = 1.0f;
+            if (!isGroovedPostSupported && diamRatio > 1.40f)
+            {
+                notchNeckFactor = Math.Clamp(1.0f - 0.24f * (diamRatio - 1.40f), 0.28f, 1.0f);
+            }
+
+            // 1) Liflere dik teget ezilme (Eurocode 5 EN 1995-1-1 f_c,90 + cap uyumsuzlugu gerilme yigilmasi)
+            float contactStripWidthM = 0.12f * MathF.Min(dMid, dUp) * notchNeckFactor;
+            float bearingAreaM2 = MathF.Max(0.005f, contactStripWidthM * spanL);
+            float mismatchConcentration = MathF.Max(1.0f, MathF.Pow(diamRatio, 0.85f));
+            if (!isGroovedPostSupported && diamRatio > 2.50f)
+            {
+                mismatchConcentration *= 1.35f;
+            }
+            float fc90EffPa = spec.PerpToGrainCompressionStrengthPa * effMult;
+            float maxBearingForceN = MathF.Max(100.0f, (fc90EffPa * bearingAreaM2) / mismatchConcentration);
+            float crushRatio = (overheadForceN + selfForceN * 0.5f) / maxBearingForceN;
+
+            // 2) Kapi/pencere ustu acik lento egilmesi ve bel verme (I = pi*d^4/64, M_y = f_m * pi * d_eff^3 / 32)
+            float bendRatio = 0.0f;
+            if (isUnsupportedLintelSpan)
+            {
+                float effBendingDiam = dMid * (isGroovedPostSupported ? 0.80f : MathF.Min(0.76f, notchNeckFactor));
+                float yieldMomentNm = ComputeYieldMomentNm(middleSpecies, effBendingDiam, moisture01, decay01);
+                float appliedMomentNm = (overheadForceN * spanL) / 4.5f + (selfForceN * spanL) / 8.0f;
+                float momentRatio = appliedMomentNm / MathF.Max(50.0f, yieldMomentNm);
+
+                // Euler-Bernoulli I = pi * d^4 / 64 aciklik ortasi sehim (bel verme) orani
+                float secondMomentI = ComputeSecondMomentOfArea(effBendingDiam);
+                float effElasticPa = ComputeEffectiveElasticModulusPa(middleSpecies, moisture01, decay01);
+                float flexuralRigidityEI = MathF.Max(100.0f, effElasticPa * secondMomentI);
+                float midspanSagM = ((overheadForceN * spanL * spanL * spanL) / (48.0f * flexuralRigidityEI)) +
+                                    ((5.0f * selfForceN * spanL * spanL * spanL) / (384.0f * flexuralRigidityEI));
+                float maxAllowableSagM = MathF.Max(0.012f, spanL / 140.0f);
+                float sagFailureRatio = midspanSagM / maxAllowableSagM;
+
+                bendRatio = MathF.Max(momentRatio, sagFailureRatio);
+            }
+
+            float totalStressRatio = MathF.Max(crushRatio, bendRatio);
+            StackedLogSafetyState state;
+            if (totalStressRatio > 1.00f)
+            {
+                state = StackedLogSafetyState.CrushingOrBendingFailure;
+            }
+            else if (totalStressRatio >= 0.75f || notchWarn || postGrooveWarn)
+            {
+                state = StackedLogSafetyState.YellowWarning;
+            }
+            else
+            {
+                state = StackedLogSafetyState.GreenSafe;
+            }
+
+            return new StackedLogCourseEvaluation(
+                upperCenterY: upperY,
+                diameterRatioUpperToMiddle: diamRatio,
+                seamAirLeakPenalty: airLeak,
+                stressRatio: totalStressRatio,
+                safetyState: state,
+                hasNotchWeakeningWarning: notchWarn,
+                hasPostGrooveWeakeningWarning: postGrooveWarn);
         }
 
         /// <summary>Silindir ekseni yerel Y ekseni kabul edilerek diyagonal ters atalet tensoru (1/Ix, 1/Iy, 1/Iz).</summary>
