@@ -328,6 +328,13 @@ namespace Stratocraft.Inventory.Systems
             palletMax: 16);
 
         private static readonly ItemCarrySpec[] s_SpecsById = BuildCanonicalCarrySpecTable();
+        private static readonly string[] s_CachedTierBlockedBackpackReasons = BuildCachedTierBlockedReasons(isHotbar: false);
+        private static readonly string[] s_CachedTierBlockedHotbarReasons = BuildCachedTierBlockedReasons(isHotbar: true);
+        private static readonly string[] s_CachedRemovedKitReasons = BuildCachedRemovedKitReasons();
+        private static readonly string s_FullFluidBucketBackpackRejectReason =
+            FormatTierBlockedReason(in s_FullFluidBucketSpec, isHotbar: false);
+        private static readonly string s_FullFluidBucketHotbarRejectReason =
+            FormatTierBlockedReason(in s_FullFluidBucketSpec, isHotbar: true);
         private static readonly PhysicalItemArchetype[] s_DefaultArchetypeById = BuildCanonicalArchetypeLut();
 
         /// <summary>
@@ -557,7 +564,9 @@ namespace Stratocraft.Inventory.Systems
             string targetContainer = isHotbar ? "Hotbar" : "Backpack";
             if (!TryGetCarrySpec(itemKindId, subId, out ItemCarrySpec spec))
             {
-                rejectReason = $"Gecersiz esya kimligi (ID={itemKindId}).";
+                rejectReason = emitDiagnosticLog
+                    ? $"Gecersiz esya kimligi (ID={itemKindId})."
+                    : "Gecersiz esya kimligi.";
                 if (emitDiagnosticLog)
                 {
                     RevisionDiagnosticLogger.LogAnomaly(
@@ -570,7 +579,9 @@ namespace Stratocraft.Inventory.Systems
 
             if (addQty <= 0 || currentQty < 0)
             {
-                rejectReason = $"Gecersiz esya adedi (current={currentQty}, add={addQty}).";
+                rejectReason = emitDiagnosticLog
+                    ? $"Gecersiz esya adedi (current={currentQty}, add={addQty})."
+                    : "Gecersiz esya adedi.";
                 if (emitDiagnosticLog)
                 {
                     RevisionDiagnosticLogger.LogAnomaly(
@@ -587,7 +598,7 @@ namespace Stratocraft.Inventory.Systems
 
             if (spec.IsRemovedOnSiteOnly && !isCreativeMode)
             {
-                rejectReason = $"{spec.CanonicalName}: Sihirli cep kiti kaldirildi; santiyede yerinde insa edilmelidir.";
+                rejectReason = s_CachedRemovedKitReasons[itemKindId];
                 if (emitDiagnosticLog)
                 {
                     RevisionDiagnosticLogger.LogEvent(
@@ -613,8 +624,17 @@ namespace Stratocraft.Inventory.Systems
 
             if (!spec.AllowsPocketOrBackpack)
             {
-                string containerTr = isHotbar ? "kemer yuvasina (Hotbar)" : "sirt cantasina (Backpack)";
-                rejectReason = $"{spec.CanonicalName} ({spec.UnitMassKg:F1} kg, {spec.CarryTier}) {containerTr} sigmaz! El arabasi, omuz veya santiye paleti kullanin.";
+                if (subId != 0 && itemKindId == CanonicalInventoryItemIds.ToolFluidBucket)
+                {
+                    rejectReason = isHotbar ? s_FullFluidBucketHotbarRejectReason : s_FullFluidBucketBackpackRejectReason;
+                }
+                else
+                {
+                    rejectReason = isHotbar
+                        ? s_CachedTierBlockedHotbarReasons[itemKindId]
+                        : s_CachedTierBlockedBackpackReasons[itemKindId];
+                }
+
                 if (emitDiagnosticLog)
                 {
                     RevisionDiagnosticLogger.LogEvent(
@@ -628,7 +648,9 @@ namespace Stratocraft.Inventory.Systems
             int projectedSlotQty = currentQty + addQty;
             if (projectedSlotQty > spec.PocketMaxStack)
             {
-                rejectReason = $"{spec.CanonicalName} yuva istif siniri asildi ({projectedSlotQty}/{spec.PocketMaxStack}).";
+                rejectReason = emitDiagnosticLog
+                    ? $"{spec.CanonicalName} yuva istif siniri asildi ({projectedSlotQty}/{spec.PocketMaxStack})."
+                    : "Yuva istif siniri asildi.";
                 if (emitDiagnosticLog)
                 {
                     RevisionDiagnosticLogger.LogEvent(
@@ -642,7 +664,9 @@ namespace Stratocraft.Inventory.Systems
             if (projectedBagMassKg > BackpackMaxMassKg + 1e-4f)
             {
                 string containerCapLabel = isHotbar ? "Kemer/Sirt cantasi" : "Sirt cantasi";
-                rejectReason = $"{containerCapLabel} {BackpackMaxMassKg:F1} kg kutle tavanini asti ({projectedBagMassKg:F1}/{BackpackMaxMassKg:F1} kg)! El arabasi veya santiye paleti kullanin.";
+                rejectReason = emitDiagnosticLog
+                    ? $"{containerCapLabel} {BackpackMaxMassKg:F1} kg kutle tavanini asti ({projectedBagMassKg:F1}/{BackpackMaxMassKg:F1} kg)! El arabasi veya santiye paleti kullanin."
+                    : "Sirt cantasi 35.0 kg kutle tavanini asti! El arabasi veya santiye paleti kullanin.";
                 if (emitDiagnosticLog)
                 {
                     RevisionDiagnosticLogger.LogEvent(
@@ -655,6 +679,36 @@ namespace Stratocraft.Inventory.Systems
 
             rejectReason = string.Empty;
             return true;
+        }
+
+        private static string FormatTierBlockedReason(in ItemCarrySpec spec, bool isHotbar)
+        {
+            string containerTr = isHotbar ? "kemer yuvasina (Hotbar)" : "sirt cantasina (Backpack)";
+            return $"{spec.CanonicalName} ({spec.UnitMassKg:F1} kg, {spec.CarryTier}) {containerTr} (maks 35.0 kg cep/canta sistemi) sigmaz! El arabasi, omuz veya santiye paleti kullanin.";
+        }
+
+        private static string[] BuildCachedTierBlockedReasons(bool isHotbar)
+        {
+            var reasons = new string[MaxItemKindId + 1];
+            for (int id = 0; id <= MaxItemKindId; id++)
+            {
+                ItemCarrySpec spec = s_SpecsById[id];
+                reasons[id] = spec.IsValid ? FormatTierBlockedReason(in spec, isHotbar) : string.Empty;
+            }
+            return reasons;
+        }
+
+        private static string[] BuildCachedRemovedKitReasons()
+        {
+            var reasons = new string[MaxItemKindId + 1];
+            for (int id = 0; id <= MaxItemKindId; id++)
+            {
+                ItemCarrySpec spec = s_SpecsById[id];
+                reasons[id] = spec.IsValid
+                    ? $"{spec.CanonicalName}: Sihirli cep kiti kaldirildi; santiyede yerinde insa edilmelidir."
+                    : string.Empty;
+            }
+            return reasons;
         }
 
         private static ItemCarrySpec[] BuildCanonicalCarrySpecTable()
@@ -731,7 +785,7 @@ namespace Stratocraft.Inventory.Systems
             Reg(6,   "VoxelBlock",                      24.00f,  CarryTier.ExternalWorldOnly, 0,   1,  0,   6,  0,  16);
             Reg(7,   "OreChunk",                         2.50f,  CarryTier.PocketClothMat,    8,   4,  8,  40,  0,  64);
             Reg(8,   "MetalIngot",                       2.90f,  CarryTier.PocketClothMat,    8,   4,  8,  40,  0,  64);
-            Reg(9,   "RoughStoneChunk",                  6.50f,  CarryTier.PocketClothMat,    4,   2,  6,  24,  0,  64);
+            Reg(9,   "RoughStoneChunk",                  6.50f,  CarryTier.HandsAndArms,      0,   2,  6,  24,  0,  64);
             Reg(10,  "LooseDirtClod",                    1.50f,  CarryTier.PocketClothMat,   12,   6, 12,  48,  0, 128);
             Reg(26,  "FlintStone",                       0.45f,  CarryTier.PocketClothMat,   24,   6,  0,  64,  0,  64);
             Reg(27,  "PlantFiber",                       0.15f,  CarryTier.PocketClothMat,   32,  16,  0,  64,  0,  64);
@@ -750,7 +804,7 @@ namespace Stratocraft.Inventory.Systems
             Reg(48,  "SlagShard",                        0.55f,  CarryTier.PocketClothMat,   24,  10, 16,  64,  0,  96);
             Reg(50,  "ResonanceCrystal",                 0.85f,  CarryTier.PocketClothMat,   16,   4,  0,  32,  0,  48);
             Reg(54,  "CrushedFluxPowder",                1.00f,  CarryTier.PocketClothMat,   16,   6,  0,  48,  0,  64);
-            Reg(69,  "LimestoneChunk",                   6.50f,  CarryTier.PocketClothMat,    4,   2,  6,  24,  0,  64);
+            Reg(69,  "LimestoneChunk",                   6.50f,  CarryTier.HandsAndArms,      0,   2,  6,  24,  0,  64);
             Reg(124, "PozzolanaVolcanicAsh",             1.20f,  CarryTier.PocketClothMat,   12,   6,  0,  48,  0,  64);
             Reg(125, "CrushedGravelAggregate",           2.50f,  CarryTier.PocketClothMat,    8,   4, 12,  48,  0,  96);
 
@@ -759,7 +813,7 @@ namespace Stratocraft.Inventory.Systems
             Reg(12,  "Stick",                            0.35f,  CarryTier.PocketClothMat,   24,  12,  0,  64,  0,  96);
             Reg(51,  "WindmillSailPanel",                6.20f,  CarryTier.ExternalWorldOnly, 0,   1,  0,   4,  6,   8);
             Reg(63,  "LogDebarked",                     48.00f,  CarryTier.ExternalWorldOnly, 0,   1,  0,   0,  3,  16);
-            Reg(64,  "TimberPlank",                     11.50f,  CarryTier.HandsAndArms,      0,   2,  0,  12, 16,  48);
+            Reg(64,  "TimberPlank",                     11.50f,  CarryTier.HandsAndArms,      0,   3,  0,  12, 16,  48);
             Reg(65,  "TimberBeam",                      50.00f,  CarryTier.ExternalWorldOnly, 0,   1,  0,   0,  3,  16);
             Reg(66,  "WattlePanel",                     10.00f,  CarryTier.HandsAndArms,      0,   1,  0,   6,  8,  16);
             Reg(68,  "ChinkingMossClay",                 3.50f,  CarryTier.PocketClothMat,    6,   4, 12,  24,  0,  48);
@@ -772,13 +826,13 @@ namespace Stratocraft.Inventory.Systems
             // --- Kategori 5: Kagir, Seramik, Kirec, Cimento ve 4 Beton Karisimi ---
             Reg(43,  "ClayTuyerePipe",                   2.60f,  CarryTier.PocketClothMat,    4,   2,  0,  16,  0,  24, fragile: true);
             Reg(45,  "ClayCruciblePot",                  2.20f,  CarryTier.PocketClothMat,    4,   2,  0,  16,  0,  24, fragile: true);
-            Reg(67,  "AdobeBrick",                       5.00f,  CarryTier.PocketClothMat,    2,   4,  8,  28,  0,  64);
+            Reg(67,  "AdobeBrick",                       5.00f,  CarryTier.HandsAndArms,      0,   4,  8,  28,  0,  64);
             Reg(70,  "QuicklimePowder",                 25.00f,  CarryTier.ExternalWorldOnly, 0,   1,  1,   6,  0,  24, rain: true);
             Reg(71,  "SlakedLimePaste",                 14.00f,  CarryTier.ExternalWorldOnly, 0,   2,  2,   8,  0,  24);
             Reg(72,  "MortarBucket",                    20.00f,  CarryTier.ExternalWorldOnly, 0,   2,  2,   6,  0,  16);
             Reg(73,  "AshlarBlock",                     36.00f,  CarryTier.ExternalWorldOnly, 0,   1,  3,  12,  0,  48);
-            Reg(74,  "FiredBrick",                       3.20f,  CarryTier.PocketClothMat,    4,   6, 12,  40,  0,  64);
-            Reg(75,  "RoofTile",                         3.20f,  CarryTier.PocketClothMat,    4,   6, 10,  36,  0,  64, fragile: true);
+            Reg(74,  "FiredBrick",                       3.20f,  CarryTier.HandsAndArms,      0,   4, 12,  40,  0,  64);
+            Reg(75,  "RoofTile",                         3.20f,  CarryTier.HandsAndArms,      0,   4, 10,  36,  0,  64, fragile: true);
             Reg(77,  "GlassPane",                        6.00f,  CarryTier.HandsAndArms,      0,   1,  0,   8,  0,  16, fragile: true);
             Reg(99,  "CobMudBall",                       4.00f,  CarryTier.PocketClothMat,    4,   4,  8,  24,  0,  48);
             Reg(100, "RammedEarthMixBucket",            22.00f,  CarryTier.ExternalWorldOnly, 0,   2,  2,   6,  0,  16);

@@ -1,15 +1,16 @@
 #nullable enable
 using System;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using Stratocraft.Core.Modding;
 
 namespace Stratocraft.Physics.RigidTimber
 {
     /// <summary>
-    /// Gercekci 3 kademeli duz tahta / kalas uretim teknolojisi:
-    /// - Tier 0: Kama &amp; Keserle Yarma (0 Demir: 1 Odun + Kama/Dal -> 2 kalas + 1 yarma odun)
-    /// - Tier 1: Cerceve / El Testeresi (Metal: ToolHandSaw -> 4 kalas + 1 talas/lif)
-    /// - Tier 2: Yel Degirmenli Hizar (Mekanik: >=0.45 rad/s -> tek hamlede 6 kalas + 1 yarma odun)
+    /// Eski 3 kademeli kalas uretim tanimi (Geriye uyumlu kopru; Faz U3 4-kademe <see cref="TimberMillingTier"/> ile eslesir):
+    /// - Tier 0: Kama &amp; Keserle Yarma (Kerf 12 mm)
+    /// - Tier 1: Cerceve / El Testeresi (Kerf 5 mm)
+    /// - Tier 2: Yel Degirmenli / Su Carkli Mekanik Hizar (Kerf 3 mm, &gt;= 0.45 rad/s)
     /// </summary>
     public enum PlankMillingTier : byte
     {
@@ -19,7 +20,7 @@ namespace Stratocraft.Physics.RigidTimber
     }
 
     /// <summary>
-    /// Kutuk duvarlarin gercekci ic yalitim ve samanli kil siva asamaları.
+    /// Kutuk duvarlarin gercekci ic yalitim ve samanli kil siva asamalari.
     /// </summary>
     public enum WallPlasterStage : byte
     {
@@ -31,19 +32,187 @@ namespace Stratocraft.Physics.RigidTimber
     }
 
     /// <summary>
-    /// Saf (.NET 10 / 0 B GC) 3 kademeli kalas uretimi, samanli kil siva kuruma termal kutlesi
-    /// ve yasayan ev alt mekanikleri (odun kurutma, yagmur varili, et kurutma, yeralti kileri).
+    /// Saf (.NET 10 / 0 B GC) kesitli ve kerf-paketlemeli kalas uretimi (<see cref="TimberCrossSectionPlanner"/>),
+    /// samanli kil siva kuruma termal kutlesi ve yasayan ev alt mekanikleri.
     /// </summary>
     public static class TimberPlankAndCabinSystems
     {
         public const float MinWindmillSawmillOmegaRadSec = 0.45f;
 
+        // Kanonik wood_plank referans kesiti (24 x 4.5 cm x 2.20 m) ve kademeye uygun referans tomruk caplari
+        private const float LegacyCanonicalPlankWidthM = 0.24f;
+        private const float LegacyCanonicalPlankThicknessM = 0.045f;
+        private const float LegacyCanonicalPlankLengthM = 2.20f;
+        private const float LegacyRiveReferenceLogDiameterM = 0.31f;
+        private const float LegacyFrameSawReferenceLogDiameterM = 0.37f;
+        private const float LegacySawmillReferenceLogDiameterM = 0.44f;
+
         private static readonly ModContentId s_RivingRecipeId = ModContentId.Create("stratocraft", "recipe_wood_plank_riving");
         private static readonly ModContentId s_HandSawRecipeId = ModContentId.Create("stratocraft", "recipe_wood_plank_from_oak_log");
         private static readonly ModContentId s_WindmillRecipeId = ModContentId.Create("stratocraft", "recipe_wood_plank_windmill_sawmill");
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static TimberMillingTier MapToTimberMillingTier(PlankMillingTier legacyTier)
+        {
+            return legacyTier switch
+            {
+                PlankMillingTier.PrimitiveRivingAndAdze => TimberMillingTier.Rive,
+                PlankMillingTier.FrameHandSaw => TimberMillingTier.FrameSaw,
+                PlankMillingTier.WindmillMechanicalSawmill => TimberMillingTier.Sawmill,
+                _ => TimberMillingTier.FrameSaw
+            };
+        }
+
         /// <summary>
-        /// Kademe ve anlik ilerleme adimina gore sonraki adimi ve ModRegistry tarifinden okunan kalas/yan urun miktarini hesaplar.
+        /// Faz U3 (DOK1 IP-2 &amp; DOK4 §4): Gercek kutuk en dar capi (<paramref name="logMinDiameterM"/>), kutuk boyu
+        /// ve secilen <paramref name="boardSpec"/> kesiti uzerinden 2B kerf paketlemesiyle tahta, kapak (Flitch) ve yan odun uretir.
+        /// </summary>
+        public static void EvaluatePlankMillingStep(
+            in TimberBoardSpec boardSpec,
+            float logMinDiameterM,
+            float logLengthM,
+            int currentStep,
+            float windmillOmegaRadSec,
+            out int nextStep,
+            out int outBoards,
+            out int outOffcutFirewood,
+            out int outReusableFlitch,
+            out int outSawdustFiber,
+            out bool completed,
+            bool emitLog = false)
+        {
+            outBoards = 0;
+            outOffcutFirewood = 0;
+            outReusableFlitch = 0;
+            outSawdustFiber = 0;
+            completed = false;
+
+            TimberMillingPlanResult plan = TimberCrossSectionPlanner.PlanMilling(
+                in boardSpec,
+                logMinDiameterM,
+                logLengthM,
+                Span<Vector2>.Empty,
+                emitLog: false);
+
+            if (!plan.IsGeometricallyValid)
+            {
+                nextStep = 0;
+                if (emitLog)
+                {
+                    TimberCrossSectionPlanner.PlanMilling(in boardSpec, logMinDiameterM, logLengthM, Span<Vector2>.Empty, emitLog: true);
+                }
+                return;
+            }
+
+            TimberMillingTier tier = (TimberMillingTier)boardSpec.MillingTier;
+            if (tier == TimberMillingTier.Sawmill)
+            {
+                if (windmillOmegaRadSec < MinWindmillSawmillOmegaRadSec)
+                {
+                    nextStep = Math.Max(0, currentStep);
+                    return;
+                }
+
+                nextStep = 0;
+                outBoards = plan.TotalBoards;
+                outOffcutFirewood = plan.OffcutFirewoodCount;
+                outReusableFlitch = plan.ReusableFlitchCount;
+                outSawdustFiber = plan.SawdustUnits;
+                completed = true;
+                if (emitLog)
+                {
+                    TimberCrossSectionPlanner.PlanMilling(in boardSpec, logMinDiameterM, logLengthM, Span<Vector2>.Empty, emitLog: true);
+                }
+                return;
+            }
+
+            if (currentStep <= 0)
+            {
+                nextStep = 1;
+                return;
+            }
+
+            nextStep = 0;
+            completed = true;
+            outBoards = plan.TotalBoards;
+            outReusableFlitch = plan.ReusableFlitchCount;
+            if (tier == TimberMillingTier.FrameSaw)
+            {
+                outSawdustFiber = Math.Max(1, plan.SawdustUnits);
+                outOffcutFirewood = plan.OffcutFirewoodCount;
+            }
+            else
+            {
+                outOffcutFirewood = Math.Max(1, plan.OffcutFirewoodCount);
+                outSawdustFiber = plan.SawdustUnits;
+            }
+
+            if (emitLog)
+            {
+                TimberCrossSectionPlanner.PlanMilling(in boardSpec, logMinDiameterM, logLengthM, Span<Vector2>.Empty, emitLog: true);
+            }
+        }
+
+        /// <summary>
+        /// DOK1 §2.3 #6 &amp; §2.5 U2-2/U2-6/U2-9: Basili tutarak surekli kesim (<c>SawCutProgress01</c> kaliciligi),
+        /// agac sertligine ve kesim yuzey alanina gore hiz hesabi ve cikis paleti doluyken (<paramref name="isOutputPalletFull"/>) duraklama.
+        /// </summary>
+        public static bool StepContinuousPlankMilling(
+            in TimberBoardSpec boardSpec,
+            float logMinDiameterM,
+            float logLengthM,
+            float dt,
+            float windmillOmegaRadSec,
+            bool isOutputPalletFull,
+            bool isToolIntact,
+            ref float sawCutProgress01,
+            out TimberMillingPlanResult completedPlan,
+            out bool isOutputBlocked)
+        {
+            completedPlan = default;
+            isOutputBlocked = isOutputPalletFull;
+            sawCutProgress01 = Math.Clamp(sawCutProgress01, 0f, 1f);
+
+            if (dt <= 0f || isOutputPalletFull || !isToolIntact)
+                return false;
+
+            TimberMillingTier tier = (TimberMillingTier)boardSpec.MillingTier;
+            if (tier == TimberMillingTier.Sawmill && windmillOmegaRadSec < MinWindmillSawmillOmegaRadSec)
+                return false;
+
+            TimberMillingPlanResult plan = TimberCrossSectionPlanner.PlanMilling(
+                in boardSpec,
+                logMinDiameterM,
+                logLengthM,
+                Span<Vector2>.Empty,
+                emitLog: false);
+            if (!plan.IsGeometricallyValid)
+                return false;
+
+            WoodSpeciesSpec wood = WoodSpeciesPhysicsLut.Get(boardSpec.Species);
+            // Yumusak agac (~400 kg/m3) -> ~1.0x, sert Mese/Demir Agaci (~720..950 kg/m3) -> ~2.0..2.6x daha yavas kesim
+            float hardnessFactor = Math.Clamp(wood.DryDensityKgPerM3 / 380.0f, 0.85f, 2.65f);
+            float cutSurfaceAreaM2 = MathF.Max(0.10f, plan.TotalBoards * (boardSpec.WidthM + boardSpec.ThicknessM) * boardSpec.LengthM);
+            float speedScale = tier == TimberMillingTier.Sawmill
+                ? MathF.Max(1.0f, windmillOmegaRadSec / MinWindmillSawmillOmegaRadSec) * 1.40f
+                : 1.0f;
+
+            float requiredSeconds = MathF.Max(1.25f, cutSurfaceAreaM2 * 1.35f * hardnessFactor / speedScale);
+            sawCutProgress01 = Math.Clamp(sawCutProgress01 + dt / requiredSeconds, 0f, 1f);
+
+            if (sawCutProgress01 >= 1.0f - 1e-6f)
+            {
+                sawCutProgress01 = 0f;
+                completedPlan = plan;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Geriye uyumlu eski imza: Sabit 2/4/6 yerine ModRegistry override'i yoksa kanonik kesiti
+        /// dogrudan <see cref="TimberCrossSectionPlanner"/> uzerinden hesaplar.
         /// </summary>
         public static void EvaluatePlankMillingStep(
             PlankMillingTier tier,
@@ -56,52 +225,70 @@ namespace Stratocraft.Physics.RigidTimber
             out bool completed,
             ModRegistry? registry = null)
         {
-            outPlanks = 0;
-            outOffcutFirewood = 0;
-            outSawdustFiber = 0;
-            completed = false;
+            TimberMillingTier mappedTier = MapToTimberMillingTier(tier);
+            float refDiameterM = tier switch
+            {
+                PlankMillingTier.PrimitiveRivingAndAdze => LegacyRiveReferenceLogDiameterM,
+                PlankMillingTier.FrameHandSaw => LegacyFrameSawReferenceLogDiameterM,
+                _ => LegacySawmillReferenceLogDiameterM
+            };
+
+            var canonicalSpec = new TimberBoardSpec(
+                TimberWoodSpecies.Oak,
+                LegacyCanonicalPlankWidthM,
+                LegacyCanonicalPlankThicknessM,
+                LegacyCanonicalPlankLengthM,
+                moisture01: 0.20f,
+                millingTier: (byte)mappedTier);
+
+            EvaluatePlankMillingStep(
+                in canonicalSpec,
+                refDiameterM,
+                LegacyCanonicalPlankLengthM,
+                currentStep,
+                windmillOmegaRadSec,
+                out nextStep,
+                out int packedBoards,
+                out int packedOffcut,
+                out _,
+                out int packedSawdust,
+                out completed,
+                emitLog: false);
+
+            if (!completed)
+            {
+                outPlanks = 0;
+                outOffcutFirewood = 0;
+                outSawdustFiber = 0;
+                return;
+            }
 
             ModRegistry reg = registry ?? ModRegistry.Shared;
-
             if (tier == PlankMillingTier.WindmillMechanicalSawmill)
             {
-                if (windmillOmegaRadSec < MinWindmillSawmillOmegaRadSec)
-                {
-                    nextStep = Math.Max(0, currentStep);
-                    return;
-                }
-                nextStep = 0;
                 outPlanks = reg.TryGetRecipeByContentId(s_WindmillRecipeId, out CompiledRecipeRecord millRec) && millRec.OutputCount > 0
                     ? millRec.OutputCount
-                    : 6;
-                outOffcutFirewood = 1;
-                completed = true;
+                    : packedBoards;
+                outOffcutFirewood = packedOffcut > 0 ? 1 : 0;
+                outSawdustFiber = 0;
                 return;
             }
 
-            if (currentStep <= 0)
-            {
-                nextStep = 1;
-                return;
-            }
-
-            nextStep = 0;
-            completed = true;
             if (tier == PlankMillingTier.FrameHandSaw)
             {
                 outPlanks = reg.TryGetRecipeByContentId(s_HandSawRecipeId, out CompiledRecipeRecord sawRec) && sawRec.OutputCount > 0
                     ? sawRec.OutputCount
-                    : 4;
-                outSawdustFiber = 1;
+                    : packedBoards;
+                outOffcutFirewood = 0;
+                outSawdustFiber = packedSawdust > 0 ? 1 : 0;
+                return;
             }
-            else
-            {
-                // PrimitiveRivingAndAdze (0 Demir: Kama ile lif yonunde yarma + keserle duzeltme)
-                outPlanks = reg.TryGetRecipeByContentId(s_RivingRecipeId, out CompiledRecipeRecord riveRec) && riveRec.OutputCount > 0
-                    ? riveRec.OutputCount
-                    : 2;
-                outOffcutFirewood = 1;
-            }
+
+            outPlanks = reg.TryGetRecipeByContentId(s_RivingRecipeId, out CompiledRecipeRecord riveRec) && riveRec.OutputCount > 0
+                ? riveRec.OutputCount
+                : packedBoards;
+            outOffcutFirewood = packedOffcut > 0 ? 1 : 0;
+            outSawdustFiber = 0;
         }
 
         /// <summary>
