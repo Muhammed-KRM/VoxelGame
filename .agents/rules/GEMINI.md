@@ -20,3 +20,5 @@
      3. **Endustri, Benzer Projeler ve Literatur Arastirmasi (Baskalari Nasil Yapmis?):** Diger projelerde, acik kaynak sistemlerde ve sektorde bu problemin hangi algoritmalar, mimariler, matematiksel modeller ve teknolojilerle cozuldugunun karsilastirmali analizi.
      4. **Adim Adim Gelistirme Plani (Nasil Gelistirecegiz?):** 1., 2. ve 3. dokumanlara referans vererek; kullanilacak teknolojileri, degisecek dosyalari ve adim adim uygulama asamalari anlatan teknik gelistirme dokumani.
    - **Dikkat:** Kullanici ozel olarak farkli bir dokuman turu veya sadece belirli bir raporu isterse bu 4'lu kalibi zorlama; kullanicinin o anki istegine gore esnek davran.
+7. **Genel `[F2]` Test Menusu Guncelleme Zorunlulugu:**
+   - Oyuna yeni bir mekanik, istasyon, malzeme zinciri, yapi ekolu, silah/zirh, yaratik/boss, batarya, tuzak, afet veya sistem eklendiginde, kullanicinin bunu aninda canli sahnede test edebilmesi icin `[F2]` Genel Test Menusune (`Assets/_Stratocraft/Character/F2GeneralTestMenuCatalog.cs` + `Stage1InteractivePlayController.ExecuteGeneralTestScenario`) ilgili kategori altinda calisan bir hizli test senaryosu eklenmesi ZORUNLUDUR.

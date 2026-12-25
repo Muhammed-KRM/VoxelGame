@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Modding;
 using Stratocraft.Inventory.Systems;
+using Stratocraft.Physics.Materials;
 using Stratocraft.Physics.RigidTimber;
 
 #if UNITY_5_3_OR_NEWER
@@ -195,6 +196,10 @@ namespace Stratocraft.Character
         public Action<ArchitecturalStationType>? OnBuildArchitecturalStationAction;
         public Action<int>? OnCraftRevisionItemAction;
         public Action<SiteMaterialPileKind>? OnPlaceSitePalletAction;
+        public Action<bool>? OnPlaceAssemblyBenchAction; // false=Carpentry, true=Blacksmith
+        public Action<BrickMoldKind>? OnPlaceBrickMoldAction;
+        public Action? OnPlaceBrickDryingRackAction;
+        public Action? OnPlacePalletSledAction;
         public Action? OnOpenAdvanced9SchoolMenuAction;
 
         private static readonly GUIContent[] s_HubTabLabels =
@@ -1167,14 +1172,15 @@ namespace Stratocraft.Character
 
             // Sag Sayfa: 3 Fiziksel Montaj Yolu + Tugla/Kiremit Zinciri + Palet & Kizak Kurallari (+ [F4] Creative hizli yerlestirme)
             float rH = Mathf.Floor((rightBody.height - gap * 7f) / 8f);
-            void DrawGuideCard(int slot, string title, string desc, Action? creativeQuickAction = null, string? creativeBtnLbl = null)
+            void DrawGuideCard(int slot, string title, string desc, Action? quickAction = null, string? quickBtnLbl = null, bool creativeOnlyButton = true)
             {
                 Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
-                if (IsCreativeMode && creativeQuickAction != null && !string.IsNullOrEmpty(creativeBtnLbl))
+                bool showBtn = quickAction != null && !string.IsNullOrEmpty(quickBtnLbl) && (!creativeOnlyButton || IsCreativeMode);
+                if (showBtn)
                 {
-                    if (DrawHubCardButton(r, title, desc, creativeBtnLbl, null, out _))
+                    if (DrawHubCardButton(r, title, desc, quickBtnLbl!, null, out _))
                     {
-                        creativeQuickAction();
+                        quickAction!();
                         Close(restoreCursorLock: true);
                     }
                 }
@@ -1188,26 +1194,40 @@ namespace Stratocraft.Character
 
             DrawGuideCard(0,
                 "🪚 1. Marangozluk Montaj Tezgâhı (CarpentryAssemblyBench)",
-                "2.2×1.1m (+3.2m kızak) | Boş Palet, BrickMold1/4, CurvedTileMold, BrickDryingRack, BrickHod, PalletSled & Bileşik Kapı!");
+                "2.2×1.1m (+3.2m kızak) | Boş Palet, BrickMold1/4, CurvedTileMold, BrickDryingRack, BrickHod, PalletSled & Bileşik Kapı!",
+                () => OnPlaceAssemblyBenchAction?.Invoke(false),
+                "Kur",
+                creativeOnlyButton: false);
             DrawGuideCard(1,
                 "🔥 2. Demirci & Kaynak Tezgâhı (BlacksmithWeldingBench)",
-                ">900°C kızgın demir/çelik | IronHingeHardware, Donatı, H-Kiriş, SiteBrazier, IronScrewJackProp & HaulerCarryHook!");
+                ">900°C kızgın demir/çelik | IronHingeHardware, Donatı, H-Kiriş, SiteBrazier, IronScrewJackProp & HaulerCarryHook!",
+                () => OnPlaceAssemblyBenchAction?.Invoke(true),
+                "Kur",
+                creativeOnlyButton: false);
             DrawGuideCard(2,
                 "📐 3. Yerinde Şablon Montajı (On-Site Blueprint Assembly)",
-                "Büyük şantiye istasyonları: MasonryKiln, ClampKiln (16..64 kuru tuğla), Harç/Beton Teknesi, HandQuernStone & Su Çarkı!");
+                "Büyük şantiye istasyonları: MasonryKiln, ClampKiln (16..64 kuru tuğla), Harç/Beton Teknesi, HandQuernStone & Su Çarkı!",
+                () => OnPlaceBrickDryingRackAction?.Invoke(),
+                "Kurutma Rafı",
+                creativeOnlyButton: false);
             DrawGuideCard(3,
                 "🧱 Tuğla & Kiremit Zinciri (Kalıp -> Kurutma -> Fırın)",
-                "1) Kil Yoğur -> 2) Kalıbı Kumla+Bas+Sıyır+Çıkar (kalıp fırına girmez!) -> 3) Kurutma Rafı (%22->%5) -> 4) Clamp/MasonryKiln 950°C!");
+                "1) Kil Yoğur -> 2) Kalıbı Kumla+Bas+Sıyır+Çıkar (kalıp fırına girmez!) -> 3) Kurutma Rafı (%22->%5) -> 4) Clamp/MasonryKiln 950°C!",
+                () => OnPlaceBrickMoldAction?.Invoke(BrickMoldKind.BrickMold4),
+                "4'lü Kalıp",
+                creativeOnlyButton: false);
             DrawGuideCard(4,
                 "📦 Palet Lojistiği: [E] Dizme & Boş Palet (18 kg)",
                 "Kucaktan/BrickHod'dan [E] ile 64'lük çapraz istife diz | 0/64 boşalınca malzeme sıfırlanır | [F4] Shift+E tam 64/64!",
                 () => OnPlaceSitePalletAction?.Invoke(SiteMaterialPileKind.StoneBrickPallet),
-                "[F4] Tuğla Palet");
+                "[F4] Tuğla Palet",
+                creativeOnlyButton: true);
             DrawGuideCard(5,
                 "🛷 Dolu Palet (223 kg) Taşıma: [P] Işınlama YOK!",
                 "Survival'da dolu palet elle taşınamaz! El Arabası, BrickHod, Palet Kızağı (PalletSled) veya Makaralı Vinç (GinPoleHoist) kullan!",
-                () => OnPlaceSitePalletAction?.Invoke(SiteMaterialPileKind.TimberStack),
-                "[F4] Kereste İstif");
+                () => OnPlacePalletSledAction?.Invoke(),
+                "Palet Kızağı",
+                creativeOnlyButton: false);
             DrawGuideCard(6,
                 "🥣 İstasyonlar: El Değirmeni, Harç & Beton Teknesi",
                 "Kireç Söndürme (CaO+Su), 4 Beton Karışımı (Pot-Life) & Potaslı Cam (Odun Külü -> Potas -> 1250°C -> Yavaş Tavlama)!",

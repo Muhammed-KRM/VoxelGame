@@ -24,7 +24,8 @@ namespace Stratocraft.Character
         ChestWindow       = 1u << 10,
         BlueprintPlanner  = 1u << 11,
         CreativeCatalog   = 1u << 12,
-        MainMenuOrUiToolkit = 1u << 13
+        MainMenuOrUiToolkit = 1u << 13,
+        GeneralTestMenu   = 1u << 14
     }
 
     /// <summary>
@@ -45,7 +46,8 @@ namespace Stratocraft.Character
             ActiveModalFlags.DownedBleedOut |
             ActiveModalFlags.DeathScreen |
             ActiveModalFlags.ChestWindow |
-            ActiveModalFlags.MainMenuOrUiToolkit;
+            ActiveModalFlags.MainMenuOrUiToolkit |
+            ActiveModalFlags.GeneralTestMenu;
 
         private const ActiveModalFlags MovementBlockingMask =
             ActiveModalFlags.EscapeMenu |
@@ -59,7 +61,8 @@ namespace Stratocraft.Character
             ActiveModalFlags.DownedBleedOut |
             ActiveModalFlags.DeathScreen |
             ActiveModalFlags.ChestWindow |
-            ActiveModalFlags.MainMenuOrUiToolkit;
+            ActiveModalFlags.MainMenuOrUiToolkit |
+            ActiveModalFlags.GeneralTestMenu;
 
         private const ActiveModalFlags WorldHudBlockingMask =
             ActiveModalFlags.EscapeMenu |
@@ -73,7 +76,8 @@ namespace Stratocraft.Character
             ActiveModalFlags.DownedBleedOut |
             ActiveModalFlags.DeathScreen |
             ActiveModalFlags.ChestWindow |
-            ActiveModalFlags.MainMenuOrUiToolkit;
+            ActiveModalFlags.MainMenuOrUiToolkit |
+            ActiveModalFlags.GeneralTestMenu;
 
         private const ActiveModalFlags ConsumablesAndHotkeyBlockingMask =
             ActiveModalFlags.EscapeMenu |
@@ -87,7 +91,8 @@ namespace Stratocraft.Character
             ActiveModalFlags.DownedBleedOut |
             ActiveModalFlags.DeathScreen |
             ActiveModalFlags.ChestWindow |
-            ActiveModalFlags.MainMenuOrUiToolkit;
+            ActiveModalFlags.MainMenuOrUiToolkit |
+            ActiveModalFlags.GeneralTestMenu;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool NeedsUnlockedCursor(ActiveModalFlags flags)
@@ -120,7 +125,8 @@ namespace Stratocraft.Character
                          ActiveModalFlags.DownedBleedOut |
                          ActiveModalFlags.DeathScreen |
                          ActiveModalFlags.ChestWindow |
-                         ActiveModalFlags.MainMenuOrUiToolkit)) != 0;
+                         ActiveModalFlags.MainMenuOrUiToolkit |
+                         ActiveModalFlags.GeneralTestMenu)) != 0;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool ShouldRelockCursorOnLeftClick(ActiveModalFlags flags)

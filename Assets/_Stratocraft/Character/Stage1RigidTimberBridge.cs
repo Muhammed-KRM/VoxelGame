@@ -10053,6 +10053,41 @@ namespace Stratocraft.Character
             return idx;
         }
 
+        /// <summary>
+        /// [F2] Genel Test Menusu (U1): Kalin-Ince-Kalin (Mese O50 -> Sogut O18 -> Mese O50) 3 sirali kutuk duvar ornegi kurar.
+        /// </summary>
+        public int SpawnThickThinThickTestWall(Vector3 baseCenterPos, float yawDeg, Material? sharedVoxelMat)
+        {
+            int islandId = _nextIslandId++;
+            Quaternion qHoriz = Quaternion.Euler(0f, yawDeg, 0f) * Quaternion.Euler(0f, 0f, 90f);
+            SysQuat sRot = new SysQuat(qHoriz.x, qHoriz.y, qHoriz.z, qHoriz.w);
+
+            float[] diams = { 0.50f, 0.18f, 0.50f };
+            TimberWoodSpecies[] species = { TimberWoodSpecies.Oak, TimberWoodSpecies.Willow, TimberWoodSpecies.Oak };
+            byte[] mats = { MaterialIdCatalog.OakWood, MaterialIdCatalog.SpiritWood, MaterialIdCatalog.OakWood };
+
+            float curY = baseCenterPos.y;
+            for (int i = 0; i < 3; i++)
+            {
+                float d = diams[i];
+                float centerY = curY + d * 0.5f;
+                int idx = AddCylinderPieceInternal(
+                    RigidTimberPieceKind.Log,
+                    species[i],
+                    3.20f,
+                    d,
+                    new SysVec3(baseCenterPos.x, centerY, baseCenterPos.z),
+                    sRot,
+                    islandId,
+                    mats[i],
+                    sharedVoxelMat);
+                _pieces[idx].State = RigidTimberState.StaticAnchored;
+                _pieces[idx].InvMass = 0f;
+                curY += d;
+            }
+            return 3;
+        }
+
         private int AddBoxPieceInternal(
             RigidTimberPieceKind kind,
             TimberWoodSpecies species,

@@ -570,6 +570,20 @@ namespace Stratocraft.Character
             return true;
         }
 
+        public bool TrySetSitePileStockForTest(uint pileId, int targetCount, byte materialId = 0)
+        {
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                if (!_sitePiles[i].IsActive || _sitePiles[i].Id != pileId) continue;
+                int cap = _sitePiles[i].MaxCapacity;
+                _sitePiles[i].CurrentCount = Math.Clamp(targetCount, 0, cap);
+                if (materialId != 0) _sitePiles[i].MaterialId = materialId;
+                LastModifiedPileId = pileId;
+                return true;
+            }
+            return false;
+        }
+
         public bool TryRelocateSiteMaterialPile(uint pileId, SysVec3 newPosition, out SiteMaterialPileKind kind)
         {
             kind = SiteMaterialPileKind.StoneBrickPallet;
@@ -5301,6 +5315,22 @@ namespace Stratocraft.Character
 
             feedback = $"📦 Şantiye Malzeme Yığını ({pileKind}) kuruldu! (5.5m Site-Link / 8m-14m Otomatik Besleme)";
             return true;
+        }
+
+        public bool TryFillSiteMaterialPileVisualForTest(uint pileId, int targetCount, byte materialId = 0, Material? sharedVoxelMat = null)
+        {
+            if (!StationsAndPiles.TrySetSitePileStockForTest(pileId, targetCount, materialId))
+            {
+                return false;
+            }
+            ReadOnlySpan<SiteMaterialPileRecord> span = StationsAndPiles.SitePilesSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive || span[i].Id != pileId) continue;
+                RefreshSitePileVisualAtSlot(i, in span[i], sharedVoxelMat ?? _lastSharedVoxelMat);
+                return true;
+            }
+            return false;
         }
 
         public bool TryFindNearestSitePile(Vector3 worldPos, float maxRadius, out uint pileId, out SiteMaterialPileKind kind)

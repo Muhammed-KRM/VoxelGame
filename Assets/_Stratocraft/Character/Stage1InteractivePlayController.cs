@@ -350,6 +350,7 @@ namespace Stratocraft.Character
         {
             ActiveModalFlags flags = ActiveModalFlags.None;
             if (_mainMenuBridge != null && _mainMenuBridge.IsBlockingGameplay) flags |= ActiveModalFlags.MainMenuOrUiToolkit;
+            if (_generalTestMenuUi.IsOpen) flags |= ActiveModalFlags.GeneralTestMenu;
             if (_escapeMenuCtrl.IsMenuOpen) flags |= ActiveModalFlags.EscapeMenu;
             if (_recipeBookUi.IsOpen) flags |= ActiveModalFlags.RecipeBook;
             if (_holsterCtrl.IsBackpackOpen) flags |= ActiveModalFlags.BackpackOrCatalog;
@@ -1017,6 +1018,7 @@ namespace Stratocraft.Character
         private readonly Stage1CombatFeedbackAndArenaBridge _feedbackArenaBridge = new();
         private readonly Stage1EscapeMenuAndSettingsController _escapeMenuCtrl = new();
         private readonly Stage1SurvivalRecipeBookUi _recipeBookUi = new Stage1SurvivalRecipeBookUi();
+        private readonly Stage1GeneralTestMenuUi _generalTestMenuUi = new Stage1GeneralTestMenuUi();
         private readonly InGameModStudioController _modStudioCtrl = new InGameModStudioController();
         private readonly EnclosedOxygenFloodFillSystem _oxygenSystem = new();
         private readonly ThermalAndBiologySystem _thermalSystem = new();
@@ -7211,6 +7213,12 @@ namespace Stratocraft.Character
             // PT-03 & PT-04: Tekil [ESC] oncelik merdiveni (Acik modal pencereler ve aktif insa modu once kapanir; ESC menusune sizmaz!)
             if (Input.GetKeyDown(KeyCode.Escape))
             {
+                if (_generalTestMenuUi.IsOpen)
+                {
+                    _generalTestMenuUi.Close(restoreCursorLock: true);
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
+                    return;
+                }
                 if (_unifiedRadialWheel.IsOpen)
                 {
                     _unifiedRadialWheel.Close(restoreCursorLock: true);
@@ -7335,6 +7343,26 @@ namespace Stratocraft.Character
                 _looseBuildSystem.CancelActiveBuildPlacement(_holsterCtrl, _miningCtrl, emptyHotbarSelectionIfHammer: false);
                 Cursor.lockState = CursorLockMode.None;
                 Cursor.visible = true;
+            }
+
+            if (Input.GetKeyDown(KeyCode.F2) &&
+                !_escapeMenuCtrl.IsMenuOpen &&
+                !_isPlayerDeathScreenOpen &&
+                !(_mainMenuBridge != null && _mainMenuBridge.IsBlockingGameplay))
+            {
+                if (_unifiedRadialWheel.IsOpen) _unifiedRadialWheel.Close(restoreCursorLock: false);
+                if (_recipeBookUi.IsOpen) _recipeBookUi.Close(restoreCursorLock: false);
+                if (_holsterCtrl.IsBackpackOpen) ToggleBackpackMatCallback();
+                if (_holsterCtrl.InventoryUi.IsCreativeCatalogOpen) _holsterCtrl.InventoryUi.IsCreativeCatalogOpen = false;
+                _looseBuildSystem.CancelActiveBuildPlacement(_holsterCtrl, _miningCtrl, emptyHotbarSelectionIfHammer: false);
+                EnsureGeneralTestMenuWired();
+                _generalTestMenuUi.Toggle();
+                if (!_generalTestMenuUi.IsOpen && !Stage1ModalInputPolicy.NeedsUnlockedCursor(CollectActiveModalFlags()))
+                {
+                    Cursor.lockState = CursorLockMode.Locked;
+                    Cursor.visible = false;
+                }
+                return;
             }
 
             ActiveModalFlags hotkeyModalFlags = CollectActiveModalFlags();
@@ -13010,6 +13038,13 @@ namespace Stratocraft.Character
             _unifiedRadialWheel.DrawOnGui(Screen.width, Screen.height);
             _recipeBookUi.DrawOnGui(Screen.width, Screen.height);
             _modStudioCtrl.DrawOnGui(Screen.width, Screen.height);
+            _generalTestMenuUi.DrawOnGui(
+                Screen.width,
+                Screen.height,
+                _holsterCtrl.IsCreativeMode,
+                _timberPreviewCtrl.FreezePhysicsMode,
+                Stage1GameSettings.TimeScaleMultiplier,
+                _miningCtrl.LastFeedbackText);
             _escapeMenuCtrl.DrawEscapeMenuOnGui(_creatureBridge, _miningCtrl, _saveAllChunksCached, _loadAllChunksCached);
         }
 
@@ -13284,6 +13319,34 @@ namespace Stratocraft.Character
             _recipeBookUi.OnBuildArchitecturalStationAction = HandleBuildArchitecturalStation;
             _recipeBookUi.OnCraftRevisionItemAction = HandleCraftRevisionLogisticsItem;
             _recipeBookUi.OnPlaceSitePalletAction = HandlePlaceSitePallet;
+            _recipeBookUi.OnPlaceAssemblyBenchAction = isBlacksmith =>
+            {
+                Vector3 placePos = ComputeGroundPlacementPosInFront(2.6f);
+                float yawDeg = (PlayerCamera != null ? PlayerCamera.transform.eulerAngles.y : transform.eulerAngles.y) + 180f;
+                TryPlaceAssemblyBench(isBlacksmith, placePos, yawDeg, out string fb);
+                _miningCtrl.LastFeedbackText = fb;
+            };
+            _recipeBookUi.OnPlaceBrickMoldAction = moldKind =>
+            {
+                Vector3 placePos = ComputeGroundPlacementPosInFront(2.2f);
+                TryPlaceBrickMold(moldKind, placePos, out _, out string fb);
+                _miningCtrl.LastFeedbackText = fb;
+            };
+            _recipeBookUi.OnPlaceBrickDryingRackAction = () =>
+            {
+                Vector3 placePos = ComputeGroundPlacementPosInFront(2.6f);
+                float yawDeg = (PlayerCamera != null ? PlayerCamera.transform.eulerAngles.y : transform.eulerAngles.y) + 180f;
+                TryPlaceBrickDryingRack(placePos, yawDeg, isSheltered: true, out _, out string fb);
+                _miningCtrl.LastFeedbackText = fb;
+            };
+            _recipeBookUi.OnPlacePalletSledAction = () =>
+            {
+                Vector3 placePos = ComputeGroundPlacementPosInFront(2.6f);
+                float yawDeg = (PlayerCamera != null ? PlayerCamera.transform.eulerAngles.y : transform.eulerAngles.y);
+                TryCreatePalletSled(placePos, yawDeg, out _, out string fb);
+                _miningCtrl.LastFeedbackText = fb;
+            };
+            EnsureGeneralTestMenuWired();
             _holsterCtrl.InventoryUi.OnCreativeWeatherInstrumentRequested = GrantCreativeWeatherInstrumentForPlacement;
             _holsterCtrl.InventoryUi.RecipePreviewTextureProvider = id => _recipeBookPreviewRenderer.GetWeatherInstrumentPreview(id);
 
@@ -18502,6 +18565,369 @@ namespace Stratocraft.Character
             _miningCtrl.LastFeedbackText = $"🏗️ [F2 · {GetF2SchoolDisplayNameTr(school)} · {stageTitle}] {stageDesc}";
         }
 
+        private void EnsureGeneralTestMenuWired()
+        {
+            if (_generalTestMenuUi.OnRunTestScenarioAction != null) return;
+            _generalTestMenuUi.GetBuildingStageSummaryFunc = (schoolIdx, stage) =>
+            {
+                F2BuildingPresetSchool school = (F2BuildingPresetSchool)Mathf.Clamp(schoolIdx, 0, 4);
+                GetF2StageSliceMeta(school, stage, out string lbl, out string subLbl, out _);
+                return lbl + "\n" + subLbl;
+            };
+            _generalTestMenuUi.OnRunBuildingStageAction = (schoolIdx, stage, immediate) =>
+            {
+                F2BuildingPresetSchool school = (F2BuildingPresetSchool)Mathf.Clamp(schoolIdx, 0, 4);
+                if (immediate)
+                {
+                    _hasPendingF2StagePreview = false;
+                    _pendingF2RoofOverride = null;
+                    ExecuteHouseStagingPreset(school, stage);
+                }
+                else
+                {
+                    _pendingF2RoofOverride = null;
+                    BeginF2StageGhostPreview(school, stage);
+                }
+            };
+            _generalTestMenuUi.OnRunTestScenarioAction = id =>
+            {
+                ExecuteGeneralTestScenario(id, out string fb);
+                _miningCtrl.LastFeedbackText = fb;
+            };
+        }
+
+        private Vector3 SampleGroundForTestMenu(Vector3 xzPos)
+        {
+            Vector3 p = xzPos;
+            if (_worldSurfaceResolver.TrySampleHighestSupportBelow(
+                    new SysVec3(p.x, transform.position.y + 4.0f, p.z),
+                    transform.position.y + 4.5f,
+                    0.15f,
+                    out WorldSurfaceHit hit) && hit.HasHit)
+            {
+                p.y = hit.SurfaceY;
+            }
+            else
+            {
+                p.y = StratocraftFloatingIslandWorldGen.SampleIslandTopSurfaceY(p.x, p.z) + 0.50f;
+            }
+            return p;
+        }
+
+        /// <summary>
+        /// [F2] Genel Test Menusu merkezi calistiricisi.
+        /// Kural 7: Yeni bir mekanik eklendiginde buraya ilgili F2TestScenarioId dali eklenmelidir.
+        /// </summary>
+        public bool ExecuteGeneralTestScenario(F2TestScenarioId scenarioId, out string feedback)
+        {
+            Vector3 fwd = PlayerCamera != null
+                ? new Vector3(PlayerCamera.transform.forward.x, 0f, PlayerCamera.transform.forward.z)
+                : new Vector3(transform.forward.x, 0f, transform.forward.z);
+            if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
+            fwd.Normalize();
+            Vector3 right = Vector3.Cross(Vector3.up, fwd).normalized;
+            float faceYaw = Mathf.Atan2(fwd.x, fwd.z) * Mathf.Rad2Deg;
+            Vector3 origin = SampleGroundForTestMenu(transform.position + fwd * 4.0f);
+
+            switch (scenarioId)
+            {
+                case F2TestScenarioId.U1_ThickThinThickLogWallParkour:
+                {
+                    _rigidTimberBridge.SpawnThickThinThickTestWall(origin, faceYaw, SharedVoxelMaterial);
+                    float[] testDiams = { 0.50f, 0.24f, 0.38f, 0.18f };
+                    byte[] testMats = { MaterialIdCatalog.OakWood, MaterialIdCatalog.BirchWood, MaterialIdCatalog.PineWood, MaterialIdCatalog.SpiritWood };
+                    for (int i = 0; i < testDiams.Length; i++)
+                    {
+                        Vector3 lp = SampleGroundForTestMenu(origin + right * (2.6f + i * 1.15f));
+                        _collapseBridge.SpawnExactLengthFallenLog(lp + Vector3.up * (testDiams[i] * 0.52f), fwd, testMats[i], 3.20f, testDiams[i], SharedVoxelMaterial);
+                    }
+                    feedback = "🪵 [F2 · U1] Kalın–İnce–Kalın (Ø50→Ø18→Ø50 cm) duvar + 4 farklı çaplı devrik kütük kuruldu!";
+                    return true;
+                }
+                case F2TestScenarioId.U3_SawhorseAndMixedDiameterLogs:
+                {
+                    _timberInteriorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.SawhorseBench, origin, faceYaw + 180f, isCreativeMode: true, _holsterCtrl, SharedVoxelMaterial, out _);
+                    Vector3 birchPos = SampleGroundForTestMenu(origin + right * -1.8f);
+                    Vector3 oakPos = SampleGroundForTestMenu(origin + right * 1.8f);
+                    _collapseBridge.SpawnExactLengthFallenLog(birchPos + Vector3.up * 0.12f, fwd, MaterialIdCatalog.BirchWood, 2.60f, 0.18f, SharedVoxelMaterial);
+                    _collapseBridge.SpawnExactLengthFallenLog(oakPos + Vector3.up * 0.26f, fwd, MaterialIdCatalog.OakWood, 4.00f, 0.48f, SharedVoxelMaterial);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolHandSaw, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolAxe, 0, 1, _miningCtrl);
+                    feedback = "🪚 [F2 · U3] Bıçkı Sehpası + Ø18 cm Huş & Ø48 cm Meşe kütük + Testere hazır! [V] ile kesit seç.";
+                    return true;
+                }
+                case F2TestScenarioId.U1_MultiSpeciesLogShowcase:
+                {
+                    (byte mat, float diam, float len)[] row =
+                    {
+                        (MaterialIdCatalog.SpiritWood, 0.18f, 2.8f),
+                        (MaterialIdCatalog.BirchWood, 0.24f, 3.0f),
+                        (MaterialIdCatalog.SpruceWood, 0.30f, 3.4f),
+                        (MaterialIdCatalog.PineWood, 0.36f, 3.4f),
+                        (MaterialIdCatalog.CedarWood, 0.44f, 3.6f),
+                        (MaterialIdCatalog.OakWood, 0.52f, 3.6f),
+                        (MaterialIdCatalog.WalnutWood, 0.60f, 3.8f),
+                        (MaterialIdCatalog.PalmWood, 0.32f, 4.2f)
+                    };
+                    for (int i = 0; i < row.Length; i++)
+                    {
+                        float xOff = (i - 3.5f) * 1.25f;
+                        Vector3 lp = SampleGroundForTestMenu(origin + right * xOff);
+                        _collapseBridge.SpawnExactLengthFallenLog(lp + Vector3.up * (row[i].diam * 0.52f), fwd, row[i].mat, row[i].len, row[i].diam, SharedVoxelMaterial);
+                    }
+                    feedback = "🌳 [F2 · U1] 8 farklı ağaç türü gerçek çap (Ø18–60 cm) ve LUT renkleriyle dizildi!";
+                    return true;
+                }
+                case F2TestScenarioId.U4_FullBrickAndTileProductionLine:
+                {
+                    TryPlaceBrickMold(BrickMoldKind.BrickMold1, SampleGroundForTestMenu(origin + right * -3.6f), out _, out _);
+                    TryPlaceBrickMold(BrickMoldKind.BrickMold4, SampleGroundForTestMenu(origin + right * -2.1f), out _, out _);
+                    TryPlaceBrickMold(BrickMoldKind.CurvedTileMold, SampleGroundForTestMenu(origin + right * -0.6f), out _, out _);
+                    TryPlaceBrickDryingRack(SampleGroundForTestMenu(origin + right * 1.6f), faceYaw + 180f, isSheltered: true, out _, out _);
+                    TryPlaceBrickDryingRack(SampleGroundForTestMenu(origin + right * 4.0f), faceYaw + 180f, isSheltered: false, out _, out _);
+
+                    DryingBrickSlot[] drySlots = new DryingBrickSlot[16];
+                    DryingBrickSlot[] wetSlots = new DryingBrickSlot[16];
+                    for (int i = 0; i < 16; i++)
+                    {
+                        drySlots[i] = new DryingBrickSlot { Moisture01 = 0.04f, TempC = 20f };
+                        wetSlots[i] = new DryingBrickSlot { Moisture01 = 0.18f, TempC = 20f };
+                    }
+                    TryAssembleClampKiln(SampleGroundForTestMenu(origin + fwd * 3.0f + right * -1.4f), drySlots, 12, mudSealed: true, out _, out _);
+                    TryAssembleClampKiln(SampleGroundForTestMenu(origin + fwd * 3.0f + right * 2.2f), wetSlots, 12, mudSealed: true, out _, out _);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + fwd * -1.2f + right * -1.6f) + Vector3.up * 0.25f, InventoryItemKind.ClayLump, 0, 8, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + fwd * -1.2f + right * -0.4f) + Vector3.up * 0.25f, InventoryItemKind.SandPile, 0, 6, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + fwd * -1.2f + right * 0.8f) + Vector3.up * 0.25f, InventoryItemKind.CharcoalChunk, 0, 8, default, SharedVoxelMaterial);
+                    feedback = "🧱 [F2 · U4] Tam Tuğla/Kiremit Üretim Hattı kuruldu! (3 kalıp, 2 raf, kuru & ıslak ClampKiln + hammaddeler)";
+                    return true;
+                }
+                case F2TestScenarioId.U4_PlaceBrickMold1:
+                    return TryPlaceBrickMold(BrickMoldKind.BrickMold1, SampleGroundForTestMenu(transform.position + fwd * 2.4f), out _, out feedback);
+                case F2TestScenarioId.U4_PlaceBrickMold4:
+                    return TryPlaceBrickMold(BrickMoldKind.BrickMold4, SampleGroundForTestMenu(transform.position + fwd * 2.4f), out _, out feedback);
+                case F2TestScenarioId.U4_PlaceCurvedTileMold:
+                    return TryPlaceBrickMold(BrickMoldKind.CurvedTileMold, SampleGroundForTestMenu(transform.position + fwd * 2.4f), out _, out feedback);
+                case F2TestScenarioId.U4_PlaceBrickDryingRack:
+                    return TryPlaceBrickDryingRack(SampleGroundForTestMenu(transform.position + fwd * 2.8f), faceYaw + 180f, isSheltered: true, out _, out feedback);
+                case F2TestScenarioId.U4_PlaceClampKiln:
+                {
+                    DryingBrickSlot[] slots = new DryingBrickSlot[16];
+                    for (int i = 0; i < 16; i++) slots[i] = new DryingBrickSlot { Moisture01 = 0.04f, TempC = 20f };
+                    return TryAssembleClampKiln(SampleGroundForTestMenu(transform.position + fwd * 3.4f), slots, 12, mudSealed: true, out _, out feedback);
+                }
+                case F2TestScenarioId.U2_PhysicalCarryAndHodParkour:
+                {
+                    InventoryItemKind[] items =
+                    {
+                        InventoryItemKind.FiredBrick,
+                        InventoryItemKind.AdobeBrick,
+                        InventoryItemKind.RoofTile,
+                        InventoryItemKind.RoughStoneChunk,
+                        InventoryItemKind.BrickHod
+                    };
+                    for (int i = 0; i < items.Length; i++)
+                    {
+                        Vector3 ip = SampleGroundForTestMenu(origin + right * ((i - 2f) * 1.15f)) + Vector3.up * 0.25f;
+                        _miningCtrl.SpawnPhysicalWorldItem(ip, items[i], 0, 1, default, SharedVoxelMaterial);
+                    }
+                    _collapseBridge.SpawnExactLengthFallenPlank(
+                        SampleGroundForTestMenu(origin + fwd * 1.4f) + Vector3.up * 0.14f,
+                        right, MaterialIdCatalog.PineWood, 2.40f, SharedVoxelMaterial, widthM: 0.20f, thicknessM: 0.05f);
+                    feedback = "✋ [F2 · U2] Fiziksel taşıma parkuru kuruldu! Survival'da [E] al → iki eline gelir, [G] ile bırak.";
+                    return true;
+                }
+                case F2TestScenarioId.U2_PalletsEmptyFullAndPalletSled:
+                {
+                    Vector3 emptyPos = SampleGroundForTestMenu(origin + right * -2.6f);
+                    Vector3 fullPos = SampleGroundForTestMenu(origin + right * -0.4f);
+                    Vector3 ashlarPos = SampleGroundForTestMenu(origin + right * 1.8f);
+                    Vector3 sledPos = SampleGroundForTestMenu(origin + right * 4.0f);
+
+                    _timberSiteRigCtrl.TryPlaceSiteMaterialPile(SiteMaterialPileKind.StoneBrickPallet, 0, emptyPos, SharedVoxelMaterial, out _, out _);
+                    if (_timberSiteRigCtrl.TryPlaceSiteMaterialPile(SiteMaterialPileKind.StoneBrickPallet, MaterialIdCatalog.FiredClayBrick, fullPos, SharedVoxelMaterial, out uint fullBrickPile, out _))
+                    {
+                        _timberSiteRigCtrl.TryFillSiteMaterialPileVisualForTest(fullBrickPile, 64, MaterialIdCatalog.FiredClayBrick, SharedVoxelMaterial);
+                    }
+                    if (_timberSiteRigCtrl.TryPlaceSiteMaterialPile(SiteMaterialPileKind.StoneBrickPallet, MaterialIdCatalog.CutAshlarStone, ashlarPos, SharedVoxelMaterial, out uint ashlarPile, out _))
+                    {
+                        _timberSiteRigCtrl.TryFillSiteMaterialPileVisualForTest(ashlarPile, 48, MaterialIdCatalog.CutAshlarStone, SharedVoxelMaterial);
+                    }
+                    TryCreatePalletSled(sledPos, faceYaw, out _, out _);
+                    feedback = "📦 [F2 · U2] Boş (0/64), Kırmızı Tuğla (64/64), Kesme Taş Paleti & PalletSled kuruldu! ([P] taşıma testi)";
+                    return true;
+                }
+                case F2TestScenarioId.U5_CarpentryAndBlacksmithBenches:
+                {
+                    Vector3 carpPos = SampleGroundForTestMenu(origin + right * -1.7f);
+                    Vector3 smithPos = SampleGroundForTestMenu(origin + right * 1.7f);
+                    _timberInteriorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.CarpentryAssemblyBench, carpPos, faceYaw + 180f, isCreativeMode: true, _holsterCtrl, SharedVoxelMaterial, out _);
+                    _timberInteriorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.BlacksmithWeldingBench, smithPos, faceYaw + 180f, isCreativeMode: true, _holsterCtrl, SharedVoxelMaterial, out _);
+                    if (_timberInteriorCtrl.TryFindNearestAssemblyBenchFixtureId(carpPos, 2.0f, out uint carpId, out _))
+                    {
+                        var p0 = AssemblyPartSlot.CreateWoodBoard(TimberWoodSpecies.Oak, MaterialIdCatalog.OakWood, AssemblyStructuralRole.VerticalLeafPlank, new System.Numerics.Vector3(-0.22f, 0f, 0f), new System.Numerics.Vector3(0.42f, 1.80f, 0.05f), 2);
+                        var p1 = AssemblyPartSlot.CreateWoodBoard(TimberWoodSpecies.Oak, MaterialIdCatalog.OakWood, AssemblyStructuralRole.VerticalLeafPlank, new System.Numerics.Vector3(0.22f, 0f, 0f), new System.Numerics.Vector3(0.42f, 1.80f, 0.05f), 2);
+                        TryAddPartToAssemblyBench(carpId, in p0, out _, out _);
+                        TryAddPartToAssemblyBench(carpId, in p1, out _, out _);
+                    }
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolStoneHammer, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WroughtIronNail, 0, 32, _miningCtrl);
+                    feedback = "🛠️ [F2 · U5] Marangoz & Demirci Tezgâhları + hazır parçalar + Çekiç/32 Çivi kuruldu! ([E] çak / [K] sök)";
+                    return true;
+                }
+                case F2TestScenarioId.U6_CompositeDoorSturdyAndOverload:
+                {
+                    Vector3 sturdyPos = SampleGroundForTestMenu(origin + right * -1.8f);
+                    Vector3 heavyPos = SampleGroundForTestMenu(origin + right * 1.8f);
+
+                    var oakParts = new AssemblyPartSlot[]
+                    {
+                        AssemblyPartSlot.CreateWoodBoard(TimberWoodSpecies.Oak, MaterialIdCatalog.OakWood, AssemblyStructuralRole.VerticalLeafPlank, new System.Numerics.Vector3(-0.24f, 0f, 0f), new System.Numerics.Vector3(0.46f, 2.05f, 0.045f), 2),
+                        AssemblyPartSlot.CreateWoodBoard(TimberWoodSpecies.Oak, MaterialIdCatalog.OakWood, AssemblyStructuralRole.VerticalLeafPlank, new System.Numerics.Vector3(0.24f, 0f, 0f), new System.Numerics.Vector3(0.46f, 2.05f, 0.045f), 2),
+                        AssemblyPartSlot.CreateWoodBoard(TimberWoodSpecies.Oak, MaterialIdCatalog.OakWood, AssemblyStructuralRole.DiagonalZBrace, new System.Numerics.Vector3(0f, 0f, 0.03f), new System.Numerics.Vector3(0.14f, 1.95f, 0.035f), 2)
+                    };
+                    var oakObj = new FinalizedCompositeObject(
+                        assemblyId: 901u,
+                        partCount: oakParts.Length,
+                        totalMassKg: 38.0f,
+                        centerOfMassLocalM: new System.Numerics.Vector3(0.46f, 1.02f, 0f),
+                        horizontalLeverArmM: 0.46f,
+                        inertiaYKgM2: 10.5f,
+                        boundsMinLocalM: new System.Numerics.Vector3(-0.47f, -1.025f, -0.045f),
+                        boundsMaxLocalM: new System.Numerics.Vector3(0.47f, 1.025f, 0.045f),
+                        hasZBrace: true,
+                        hasGlassSubPart: false,
+                        glassMassKg: 0f,
+                        glassCenterLocalM: System.Numerics.Vector3.Zero,
+                        hasSteelParts: false,
+                        mixedWoodSpeciesMask: 1u << (int)TimberWoodSpecies.Oak,
+                        effectiveShearStrengthMultiplier: 1.0f);
+                    TryMountCompositeDoorAtWorld(in oakObj, oakParts, sturdyPos, faceYaw, HingeKind.IronHinge, 2, out _, out _, out _, explicitSupportPieceIdx: -1, explicitSupportMaxTorqueNm: 180f);
+
+                    var steelParts = new AssemblyPartSlot[]
+                    {
+                        AssemblyPartSlot.CreateSteelPart(MaterialIdCatalog.StructuralSteelHBeam, AssemblyStructuralRole.VerticalLeafPlank, new System.Numerics.Vector3(0f, 0f, 0f), new System.Numerics.Vector3(0.98f, 2.15f, 0.06f), 4, metalTempC: 25f, explicitMassKg: 140f)
+                    };
+                    var steelObj = new FinalizedCompositeObject(
+                        assemblyId: 902u,
+                        partCount: 1,
+                        totalMassKg: 140.0f,
+                        centerOfMassLocalM: new System.Numerics.Vector3(0.49f, 1.07f, 0f),
+                        horizontalLeverArmM: 0.49f,
+                        inertiaYKgM2: 44.8f,
+                        boundsMinLocalM: new System.Numerics.Vector3(-0.49f, -1.075f, -0.03f),
+                        boundsMaxLocalM: new System.Numerics.Vector3(0.49f, 1.075f, 0.03f),
+                        hasZBrace: true,
+                        hasGlassSubPart: false,
+                        glassMassKg: 0f,
+                        glassCenterLocalM: System.Numerics.Vector3.Zero,
+                        hasSteelParts: true,
+                        mixedWoodSpeciesMask: 0u,
+                        effectiveShearStrengthMultiplier: 1.2f);
+                    TryMountCompositeDoorAtWorld(in steelObj, steelParts, heavyPos, faceYaw, HingeKind.HeavyForgedHinge, 2, out _, out _, out _, explicitSupportPieceIdx: -1, explicitSupportMaxTorqueNm: 35f);
+                    feedback = "🚪 [F2 · U6] Sol: Sağlam Meşe Kapı ([E] aç/kapat) | Sağ: 140 kg Çelik Kapı -> ince söveyi kırıp devrilir!";
+                    return true;
+                }
+                case F2TestScenarioId.R6_FullSiteStationsParkour:
+                {
+                    ArchitecturalStationType[] sts =
+                    {
+                        ArchitecturalStationType.ConcreteMixingTrough,
+                        ArchitecturalStationType.MortarSlakingTrough,
+                        ArchitecturalStationType.HandQuernStone,
+                        ArchitecturalStationType.MasonryKiln,
+                        ArchitecturalStationType.GlassPotFurnace,
+                        ArchitecturalStationType.MasonsChiselTable,
+                        ArchitecturalStationType.SteelRebarBench
+                    };
+                    for (int i = 0; i < sts.Length; i++)
+                    {
+                        int col = i % 4;
+                        int row = i / 4;
+                        Vector3 sp = SampleGroundForTestMenu(origin + right * ((col - 1.5f) * 2.8f) + fwd * (row * 3.4f));
+                        _timberSiteRigCtrl.TryBuildArchitecturalStation(sts[i], sp, faceYaw + 180f, isCreativeMode: true, _holsterCtrl, _miningCtrl, SharedVoxelMaterial, out _);
+                    }
+                    _timberSiteRigCtrl.TryPlaceSiteBrazier(SampleGroundForTestMenu(origin + right * 2.8f + fwd * 3.4f), 6, startLit: true, SharedVoxelMaterial, out _, out _);
+                    _timberSiteRigCtrl.TryPlaceSiteTarpaulinShed(SampleGroundForTestMenu(origin + right * -4.2f + fwd * 3.4f), faceYaw, SharedVoxelMaterial, out _, out _);
+                    feedback = "🧰 [F2 · R6] 9 şantiye istasyonu (Tekneler, Değirmen, Mangal, Branda, Fırınlar, Tezgâhlar) kuruldu!";
+                    return true;
+                }
+                case F2TestScenarioId.R6_ConcreteMixingTrough:
+                    return _timberSiteRigCtrl.TryBuildArchitecturalStation(ArchitecturalStationType.ConcreteMixingTrough, SampleGroundForTestMenu(transform.position + fwd * 2.8f), faceYaw + 180f, true, _holsterCtrl, _miningCtrl, SharedVoxelMaterial, out feedback);
+                case F2TestScenarioId.R6_MortarSlakingTrough:
+                    return _timberSiteRigCtrl.TryBuildArchitecturalStation(ArchitecturalStationType.MortarSlakingTrough, SampleGroundForTestMenu(transform.position + fwd * 2.8f), faceYaw + 180f, true, _holsterCtrl, _miningCtrl, SharedVoxelMaterial, out feedback);
+                case F2TestScenarioId.R6_MasonryKiln:
+                    return _timberSiteRigCtrl.TryBuildArchitecturalStation(ArchitecturalStationType.MasonryKiln, SampleGroundForTestMenu(transform.position + fwd * 3.2f), faceYaw + 180f, true, _holsterCtrl, _miningCtrl, SharedVoxelMaterial, out feedback);
+                case F2TestScenarioId.R6_GlassPotFurnace:
+                    return _timberSiteRigCtrl.TryBuildArchitecturalStation(ArchitecturalStationType.GlassPotFurnace, SampleGroundForTestMenu(transform.position + fwd * 3.0f), faceYaw + 180f, true, _holsterCtrl, _miningCtrl, SharedVoxelMaterial, out feedback);
+                case F2TestScenarioId.R6_HandQuernStone:
+                    return _timberSiteRigCtrl.TryBuildArchitecturalStation(ArchitecturalStationType.HandQuernStone, SampleGroundForTestMenu(transform.position + fwd * 2.5f), faceYaw + 180f, true, _holsterCtrl, _miningCtrl, SharedVoxelMaterial, out feedback);
+                case F2TestScenarioId.R6_SiteBrazier:
+                    return _timberSiteRigCtrl.TryPlaceSiteBrazier(SampleGroundForTestMenu(transform.position + fwd * 2.2f), 6, startLit: true, SharedVoxelMaterial, out _, out feedback);
+                case F2TestScenarioId.R6_SiteTarpaulinShed:
+                    return _timberSiteRigCtrl.TryPlaceSiteTarpaulinShed(SampleGroundForTestMenu(transform.position + fwd * 3.6f), faceYaw, SharedVoxelMaterial, out _, out feedback);
+                case F2TestScenarioId.Tool_ToggleCreativeF4:
+                    _holsterCtrl.ToggleCreativeMode(_miningCtrl, transform, SharedVoxelMaterial);
+                    feedback = _miningCtrl.LastFeedbackText;
+                    return true;
+                case F2TestScenarioId.Tool_TogglePhysicsFreezeShiftF4:
+                    _timberPreviewCtrl.FreezePhysicsMode = !_timberPreviewCtrl.FreezePhysicsMode;
+                    feedback = _timberPreviewCtrl.FreezePhysicsMode
+                        ? "❄️ [F2] Fizik dondurma AÇIK (parçalar kaymaz/devrilmez)."
+                        : "🌍 [F2] Fizik dondurma KAPALI (gerçek yerçekimi aktif).";
+                    return true;
+                case F2TestScenarioId.Tool_GiveStarterToolsKit:
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolAxe, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolPickaxe, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolShovel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolStoneHammer, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolHandSaw, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolTrowel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WroughtIronNail, 0, 64, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WoodenDowelPeg, 0, 32, _miningCtrl);
+                    feedback = "🧰 [F2] Temel inşaat alet & çivi kiti verildi!";
+                    return true;
+                case F2TestScenarioId.Tool_CycleWeather:
+                    CycleTestWeatherOverrideMode();
+                    feedback = _miningCtrl.LastFeedbackText;
+                    return true;
+                case F2TestScenarioId.Tool_CycleThermalFreezing:
+                    CycleThermalAndFreezingTestMode();
+                    feedback = _miningCtrl.LastFeedbackText;
+                    return true;
+                case F2TestScenarioId.Tool_TimeScale1x:
+                    Stage1GameSettings.SetTimeScaleMultiplier(1f);
+                    Stage1GameSettings.SaveToPrefs();
+                    feedback = "⏱️ [F2] Zaman hızı: 1× (Normal)";
+                    return true;
+                case F2TestScenarioId.Tool_TimeScale10x:
+                    Stage1GameSettings.SetTimeScaleMultiplier(10f);
+                    Stage1GameSettings.SaveToPrefs();
+                    feedback = "⏱️ [F2] Zaman hızı: 10×";
+                    return true;
+                case F2TestScenarioId.Tool_TimeScale60x:
+                    Stage1GameSettings.SetTimeScaleMultiplier(60f);
+                    Stage1GameSettings.SaveToPrefs();
+                    feedback = "⏱️ [F2] Zaman hızı: 60× (Hızlı kurutma/fırınlama)";
+                    return true;
+                case F2TestScenarioId.Tool_TimeScale300x:
+                    Stage1GameSettings.SetTimeScaleMultiplier(300f);
+                    Stage1GameSettings.SaveToPrefs();
+                    feedback = "⏱️ [F2] Zaman hızı: 300× (Çok hızlı süreç testi)";
+                    return true;
+                case F2TestScenarioId.Tool_SaveV5F6:
+                    SaveAllChunksToRegionStore();
+                    feedback = _miningCtrl.LastFeedbackText;
+                    return true;
+                case F2TestScenarioId.Tool_LoadV5ShiftF9:
+                    LoadAllChunksFromRegionStore();
+                    feedback = _miningCtrl.LastFeedbackText;
+                    return true;
+                default:
+                    feedback = $"⚠️ Bilinmeyen test senaryosu: {scenarioId}";
+                    return false;
+            }
+        }
+
         private void EnsureUnifiedRadialWheelWired()
         {
             if (_unifiedRadialWheelWired) return;
@@ -18515,6 +18941,12 @@ namespace Stratocraft.Character
             EnsureUnifiedRadialWheelWired();
             if (menuOpen)
             {
+                if (_generalTestMenuUi.IsOpen)
+                {
+                    _generalTestMenuUi.Close(restoreCursorLock: true);
+                    _lastInGameEscapeConsumedFrame = Time.frameCount;
+                    return;
+                }
                 if (_unifiedRadialWheel.IsOpen) _unifiedRadialWheel.Close(restoreCursorLock: false);
                 return;
             }
@@ -18526,7 +18958,6 @@ namespace Stratocraft.Character
 
             if (Input.GetKeyDown(KeyCode.F2) && Time.frameCount != _unifiedRadialWheel.LastClosedFrame)
             {
-                OpenHouseStagingRadialWheelF2();
                 return;
             }
 

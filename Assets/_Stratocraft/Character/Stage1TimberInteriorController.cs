@@ -6046,6 +6046,28 @@ namespace Stratocraft.Character
             }
         }
 
+        public bool TryFindNearestAssemblyBenchFixtureId(Vector3 worldPos, float maxDist, out uint fixtureId, out bool isBlacksmith)
+        {
+            fixtureId = 0u;
+            isBlacksmith = false;
+            float bestSq = maxDist * maxDist;
+            for (int i = 0; i < _fixtures.Count; i++)
+            {
+                InteriorFixture fx = _fixtures[i];
+                if (fx.Kind != InteriorFixtureKind.CarpentryAssemblyBench &&
+                    fx.Kind != InteriorFixtureKind.BlacksmithWeldingBench)
+                    continue;
+                float dSq = (fx.Position - worldPos).sqrMagnitude;
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    fixtureId = fx.Id;
+                    isBlacksmith = fx.Kind == InteriorFixtureKind.BlacksmithWeldingBench;
+                }
+            }
+            return fixtureId != 0u;
+        }
+
         public bool TryAddPartToAssemblyBench(uint benchFixtureId, in AssemblyPartSlot part, out AddPartOutcome outcome, out string feedback)
         {
             outcome = default;
