@@ -18941,12 +18941,6 @@ namespace Stratocraft.Character
             EnsureUnifiedRadialWheelWired();
             if (menuOpen)
             {
-                if (_generalTestMenuUi.IsOpen)
-                {
-                    _generalTestMenuUi.Close(restoreCursorLock: true);
-                    _lastInGameEscapeConsumedFrame = Time.frameCount;
-                    return;
-                }
                 if (_unifiedRadialWheel.IsOpen) _unifiedRadialWheel.Close(restoreCursorLock: false);
                 return;
             }
