@@ -961,6 +961,10 @@ namespace Stratocraft.Character
         }
 
         private GameObject? _shoulderTimberLogProxyGo;
+        private CarryKind _lastBuiltPhysicalCarryKind;
+        private ushort _lastBuiltPhysicalCarryItemId;
+        private ushort _lastBuiltPhysicalCarryCount;
+        private ushort _lastBuiltPhysicalCarrySubId;
         private GameObject? _lastShoulderBodyRoot;
         private Material? _lastShoulderMat;
         private Mesh? _cachedShoulderBrickHodSourceMesh;
@@ -4371,6 +4375,36 @@ namespace Stratocraft.Character
             Material? sharedVoxelMat, byte selectedMat, bool crystalActive)
         {
             bool carryingAnyShoulder = CarryCore.IsCarryingAnyShoulderCargo;
+            bool carryingPhysicalTwoHand = CarryCore.PhysicalCarry.IsCarrying && !IsCarryingShoulderLog && !IsCarryingBrickHod;
+            if (carryingPhysicalTwoHand)
+            {
+                ushort pItemId = 0;
+                ushort pCount = 1;
+                ushort pSubId = 0;
+                if (CarryCore.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry se))
+                {
+                    pItemId = se.ItemKindId;
+                    pCount = se.Count;
+                    pSubId = se.SubId;
+                }
+                if (_shoulderTimberLogProxyGo == null ||
+                    CarryCore.PhysicalCarry.Kind != _lastBuiltPhysicalCarryKind ||
+                    pItemId != _lastBuiltPhysicalCarryItemId ||
+                    pCount != _lastBuiltPhysicalCarryCount ||
+                    pSubId != _lastBuiltPhysicalCarrySubId)
+                {
+                    byte carryMat = ResolvePhysicalCarryVisualMaterial(CarryCore.PhysicalCarry.Kind, pItemId);
+                    GameObject? rootRef = playerBodyRoot ?? _lastShoulderBodyRoot ?? (playerCamera != null ? playerCamera.gameObject : null);
+                    EnsureShoulderTimberLogProxyInitialized(rootRef, sharedVoxelMat ?? _lastShoulderMat, carryMat);
+                }
+            }
+            else if (!carryingAnyShoulder)
+            {
+                _lastBuiltPhysicalCarryKind = CarryKind.None;
+                _lastBuiltPhysicalCarryItemId = 0;
+                _lastBuiltPhysicalCarryCount = 0;
+                _lastBuiltPhysicalCarrySubId = 0;
+            }
             if (_shoulderTimberLogProxyGo != null)
             {
                 if (!carryingAnyShoulder && _shoulderTimberLogProxyGo.activeSelf)
@@ -4383,7 +4417,7 @@ namespace Stratocraft.Character
                 }
             }
 
-            if (IsCarryingShoulderLog)
+            if (IsCarryingShoulderLog || (carryingPhysicalTwoHand && !CarryCore.CanUseToolsOrWeapons))
             {
                 if (swordVisual != null) swordVisual.SetActive(false);
                 if (pickaxeVisual != null) pickaxeVisual.SetActive(false);
@@ -4699,17 +4733,27 @@ namespace Stratocraft.Character
                 }
             }
 
-            _shoulderTimberLogProxyGo.transform.localPosition = IsCarryingBrickHod
-                ? (spinePivot != null ? new Vector3(0.28f, 0.56f, -0.04f) : new Vector3(0.28f, 1.46f, -0.04f))
-                : (spinePivot != null ? new Vector3(0.32f, 0.54f, -0.15f) : new Vector3(0.32f, 1.44f, -0.15f));
-            _shoulderTimberLogProxyGo.transform.localRotation = IsCarryingBrickHod
-                ? Quaternion.Euler(14f, 8f, -10f)
-                : Quaternion.Euler(78f, 12f, -8f);
-            _shoulderTimberLogProxyGo.transform.localScale = IsCarryingBrickHod
+            bool isTwoHandPhysical = CarryCore.PhysicalCarry.IsCarrying && !IsCarryingShoulderLog && !IsCarryingBrickHod;
+            bool attachedToCamera = spinePivot == null && attachParent.GetComponent<UnityEngine.Camera>() != null;
+            _shoulderTimberLogProxyGo.transform.localPosition = isTwoHandPhysical
+                ? (attachedToCamera
+                    ? new Vector3(0.0f, -0.26f, 0.56f)
+                    : (spinePivot != null ? new Vector3(0.0f, 0.24f, 0.48f) : new Vector3(0.0f, 1.12f, 0.48f)))
+                : (IsCarryingBrickHod
+                    ? (spinePivot != null ? new Vector3(0.28f, 0.56f, -0.04f) : new Vector3(0.28f, 1.46f, -0.04f))
+                    : (spinePivot != null ? new Vector3(0.32f, 0.54f, -0.15f) : new Vector3(0.32f, 1.44f, -0.15f)));
+            _shoulderTimberLogProxyGo.transform.localRotation = isTwoHandPhysical
+                ? Quaternion.Euler(0f, 0f, 0f)
+                : (IsCarryingBrickHod
+                    ? Quaternion.Euler(14f, 8f, -10f)
+                    : Quaternion.Euler(78f, 12f, -8f));
+            _shoulderTimberLogProxyGo.transform.localScale = isTwoHandPhysical
                 ? Vector3.one
-                : (IsCarryingLongPlanks
-                    ? new Vector3(1.0f, 1.0f, 1.0f)
-                    : new Vector3(0.38f, 1.05f, 0.38f));
+                : (IsCarryingBrickHod
+                    ? Vector3.one
+                    : (IsCarryingLongPlanks
+                        ? new Vector3(1.0f, 1.0f, 1.0f)
+                        : new Vector3(0.38f, 1.05f, 0.38f)));
 
             MeshFilter mf = _shoulderTimberLogProxyGo.GetComponent<MeshFilter>();
             if (IsCarryingBrickHod)
@@ -4806,28 +4850,48 @@ namespace Stratocraft.Character
             }
             else if (CarryCore.PhysicalCarry.IsCarrying && !IsCarryingShoulderLog && !IsCarryingBrickHod)
             {
+                _lastBuiltPhysicalCarryKind = CarryCore.PhysicalCarry.Kind;
+                _lastBuiltPhysicalCarryItemId = 0;
+                _lastBuiltPhysicalCarryCount = 1;
+                _lastBuiltPhysicalCarrySubId = 0;
+                if (CarryCore.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry seMeta))
+                {
+                    _lastBuiltPhysicalCarryItemId = seMeta.ItemKindId;
+                    _lastBuiltPhysicalCarryCount = seMeta.Count;
+                    _lastBuiltPhysicalCarrySubId = seMeta.SubId;
+                }
+
                 if (CarryCore.PhysicalCarry.Kind == CarryKind.DualBuckets)
                 {
-                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.16f, -0.22f, -0.16f), new SysVec3(0.16f, 0.14f, 0.16f), MaterialIdCatalog.OakWood);
-                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.14f, 0.08f, -0.14f), new SysVec3(0.14f, 0.15f, 0.14f), MaterialIdCatalog.WetPortlandConcrete);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.30f, -0.22f, -0.15f), new SysVec3(-0.02f, 0.14f, 0.15f), MaterialIdCatalog.OakWood);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.27f, 0.08f, -0.12f), new SysVec3(-0.05f, 0.15f, 0.12f), MaterialIdCatalog.WetPortlandConcrete);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(0.02f, -0.22f, -0.15f), new SysVec3(0.30f, 0.14f, 0.15f), MaterialIdCatalog.OakWood);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(0.05f, 0.08f, -0.12f), new SysVec3(0.27f, 0.15f, 0.12f), MaterialIdCatalog.WetPortlandConcrete);
+                }
+                else if (CarryCore.PhysicalCarry.Kind == CarryKind.EmptyPallet)
+                {
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.46f, -0.06f, -0.32f), new SysVec3(0.46f, 0.04f, 0.32f), MaterialIdCatalog.OakWood);
+                }
+                else if (CarryCore.PhysicalCarry.Kind == CarryKind.CompositeDoor)
+                {
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.42f, -0.60f, -0.04f), new SysVec3(0.42f, 0.60f, 0.04f), MaterialIdCatalog.WoodPlank);
                 }
                 else
                 {
-                    int brickCount = 1;
-                    byte pMat = MaterialIdCatalog.FiredClayBrick;
-                    if (CarryCore.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry se))
+                    int brickCount = Mathf.Clamp(_lastBuiltPhysicalCarryCount, 1, 6);
+                    byte pMat = ResolvePhysicalCarryVisualMaterial(CarryCore.PhysicalCarry.Kind, _lastBuiltPhysicalCarryItemId);
+                    if (_lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.SteelHBeamColumn ||
+                        _lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.SteelXBraceAndDeck)
                     {
-                        brickCount = Mathf.Clamp(se.Count, 1, 4);
-                        pMat = se.ItemKindId == (ushort)InventoryItemKind.AdobeBrick ? MaterialIdCatalog.AdobeBrickBlock
-                             : se.ItemKindId == (ushort)InventoryItemKind.RoughStoneChunk || se.ItemKindId == (ushort)InventoryItemKind.LimestoneChunk ? MaterialIdCatalog.Stone
-                             : se.ItemKindId == (ushort)InventoryItemKind.AshlarBlock ? MaterialIdCatalog.CutAshlarStone
-                             : se.ItemKindId == (ushort)InventoryItemKind.SteelHBeamColumn || se.ItemKindId == (ushort)InventoryItemKind.SteelXBraceAndDeck ? MaterialIdCatalog.StructuralSteelHBeam
-                             : MaterialIdCatalog.FiredClayBrick;
+                        EmitBoxTris(_heldBlockTris, new SysVec3(-0.70f, -0.08f, -0.08f), new SysVec3(0.70f, 0.08f, 0.08f), MaterialIdCatalog.StructuralSteelHBeam);
                     }
-                    for (int b = 0; b < brickCount; b++)
+                    else
                     {
-                        float y0 = -0.12f + b * 0.09f;
-                        EmitBoxTris(_heldBlockTris, new SysVec3(-0.16f, y0, -0.11f), new SysVec3(0.16f, y0 + 0.08f, 0.11f), pMat);
+                        for (int b = 0; b < brickCount; b++)
+                        {
+                            float y0 = -0.10f + b * 0.092f;
+                            EmitBoxTris(_heldBlockTris, new SysVec3(-0.18f, y0, -0.11f), new SysVec3(0.18f, y0 + 0.082f, 0.11f), pMat);
+                        }
                     }
                 }
             }
@@ -4840,6 +4904,18 @@ namespace Stratocraft.Character
             }
             mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_heldBlockTris, "Mesh_ShoulderCarriedTimberLog");
             _shoulderTimberLogProxyGo.SetActive(true);
+        }
+
+        private static byte ResolvePhysicalCarryVisualMaterial(CarryKind kind, ushort itemKindId)
+        {
+            if (kind == CarryKind.DualBuckets) return MaterialIdCatalog.WetPortlandConcrete;
+            if (kind == CarryKind.EmptyPallet) return MaterialIdCatalog.OakWood;
+            if (itemKindId == (ushort)InventoryItemKind.AdobeBrick) return MaterialIdCatalog.AdobeBrickBlock;
+            if (itemKindId == (ushort)InventoryItemKind.RoofTile) return MaterialIdCatalog.FiredClayBrick;
+            if (itemKindId == (ushort)InventoryItemKind.RoughStoneChunk || itemKindId == (ushort)InventoryItemKind.LimestoneChunk) return MaterialIdCatalog.Stone;
+            if (itemKindId == (ushort)InventoryItemKind.AshlarBlock) return MaterialIdCatalog.CutAshlarStone;
+            if (itemKindId == (ushort)InventoryItemKind.SteelHBeamColumn || itemKindId == (ushort)InventoryItemKind.SteelXBraceAndDeck) return MaterialIdCatalog.StructuralSteelHBeam;
+            return MaterialIdCatalog.FiredClayBrick;
         }
 
         private static void EmitBoxTris(List<FacetedVoxelTriangle> dst, System.Numerics.Vector3 min, System.Numerics.Vector3 max, byte matId)

@@ -2693,7 +2693,9 @@ namespace Stratocraft.Character
                         fx.IsOpenOrLit = !currentlyOpen;
                         fx.DoorTargetAngleRad = fx.IsOpenOrLit ? 1.5708f : 0f; // Tek yon: 0° kapali <-> 90° acik
                         fx.DoorTargetActive = true;
-                        fx.DoorPushTimerSec = 1.6f;
+                        fx.DoorPushTimerSec = 2.6f;
+                        fx.DoorRecord.MinAngleRad = 0f;
+                        fx.DoorRecord.MaxAngleRad = 1.5708f;
                         fx.DoorRecord.IsSleeping = false;
                         MarkFixturesDirty();
                         RecomputeThermalState(rigidTimberBridge, playerPos);
@@ -5531,7 +5533,7 @@ namespace Stratocraft.Character
                 CurrentAngleRad = fx.IsOpenOrLit ? 1.5708f : 0f,
                 AngularVelRadSec = 0f,
                 MinAngleRad = 0f,
-                MaxAngleRad = 1.66f,
+                MaxAngleRad = 1.5708f,
                 HingeKind = hingeKind,
                 HingeCount = hingeCount,
                 SupportPieceIdx = supIdx >= 0 ? supIdx : 0,
@@ -5572,6 +5574,12 @@ namespace Stratocraft.Character
                     continue;
                 if (!fx.HasCompositeDoorRecord)
                     EnsureCompositeDoorRecordInitialized(fx, rigidTimberBridge);
+                if (fx.DoorRecord.MinAngleRad < 0f || fx.DoorRecord.MaxAngleRad > 1.58f)
+                {
+                    fx.DoorRecord.MinAngleRad = 0f;
+                    fx.DoorRecord.MaxAngleRad = 1.5708f;
+                    if (fx.DoorRecord.CurrentAngleRad < 0f) fx.DoorRecord.CurrentAngleRad = 0f;
+                }
                 if (fx.DoorRecord.IsBrokenFree)
                     continue;
 
@@ -5592,12 +5600,15 @@ namespace Stratocraft.Character
                     }
                     else
                     {
-                        float pdTorque = inertia * (30.0f * err - 8.5f * omega);
-                        pushNm = Mathf.Clamp(pdTorque, -420f, 420f);
+                        float pdTorque = inertia * (38.0f * err - 8.5f * omega);
+                        pushNm = Mathf.Clamp(pdTorque, -950f, 950f);
                         fx.DoorPushTorqueNm = pushNm;
                         fx.DoorPushTimerSec = Mathf.Max(0f, fx.DoorPushTimerSec - dt);
                         if (fx.DoorPushTimerSec <= 0f)
                         {
+                            fx.DoorRecord.CurrentAngleRad = fx.DoorTargetAngleRad;
+                            fx.DoorRecord.AngularVelRadSec = 0f;
+                            fx.DoorRecord.IsSleeping = true;
                             fx.DoorTargetActive = false;
                             fx.DoorPushTorqueNm = 0f;
                         }
@@ -5625,6 +5636,11 @@ namespace Stratocraft.Character
                         if (dSq < 0.25f || dSq > doorReachSq) continue;
                         if (TryBuildFixturePrimaryObb(other, includeOpenDoors: true, out OrientedBox3D otherObb, out _))
                         {
+                            float doorMinY = fx.Position.y + 0.14f;
+                            float doorMaxY = fx.Position.y + Mathf.Clamp(fx.PanelHeightM > 0.3f ? fx.PanelHeightM : 2.15f, 0.5f, 4.5f) - 0.10f;
+                            float oMinY = otherObb.Center.Y - otherObb.HalfExtents.Y;
+                            float oMaxY = otherObb.Center.Y + otherObb.HalfExtents.Y;
+                            if (oMaxY <= doorMinY || oMinY >= doorMaxY) continue;
                             _doorSweepObstaclesScratch[obsCount++] = otherObb;
                         }
                     }

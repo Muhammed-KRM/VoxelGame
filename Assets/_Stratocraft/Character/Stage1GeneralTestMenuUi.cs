@@ -244,11 +244,17 @@ namespace Stratocraft.Character
                 }
             }
 
+            string selSchoolName = s_BuildingSchoolNames[Mathf.Clamp(SelectedBuildingSchoolIndex, 0, s_BuildingSchoolNames.Length - 1)];
+            string selSchoolDesc = s_BuildingSchoolDescs[Mathf.Clamp(SelectedBuildingSchoolIndex, 0, s_BuildingSchoolDescs.Length - 1)];
             GUI.Label(
-                new Rect(pane.x + 4f, pane.y + tabH + 8f, pane.width - 196f, 22f),
-                $"{s_BuildingSchoolNames[SelectedBuildingSchoolIndex]} — {s_BuildingSchoolDescs[SelectedBuildingSchoolIndex]}",
+                new Rect(pane.x + 4f, pane.y + tabH + 6f, pane.width - 8f, 18f),
+                $"{selSchoolName} — {selSchoolDesc}",
                 _subStyle!);
-            if (GUI.Button(new Rect(pane.x + pane.width - 186f, pane.y + tabH + 5f, 184f, 26f), "🤖 Canlı İnşa Et (0→10)", _btnPrimaryStyle!))
+
+            float bannerY = pane.y + tabH + 26f;
+            float bannerH = 38f;
+            Rect bannerRect = new Rect(pane.x + 2f, bannerY, pane.width - 4f, bannerH);
+            if (GUI.Button(bannerRect, $"🤖 CANLI İNŞA ET (0→10 Parça Parça) — {selSchoolName}", _btnPrimaryStyle!))
             {
                 int school = SelectedBuildingSchoolIndex;
                 Close(restoreCursorLock: true);
@@ -256,7 +262,7 @@ namespace Stratocraft.Character
                 return;
             }
 
-            float listY = pane.y + tabH + 32f;
+            float listY = bannerY + bannerH + 10f;
             Rect viewOuter = new Rect(pane.x, listY, pane.width, Mathf.Max(100f, pane.height - (listY - pane.y)));
             const float rowH = 54f;
             const float rowGap = 6f;
@@ -279,13 +285,25 @@ namespace Stratocraft.Character
                 string sub = nl >= 0 ? summary.Substring(nl + 1) : "Hayalet önizleme veya doğrudan kurulum";
 
                 float textX = row.x + 82f;
-                float btnAreaW = 218f;
-                float textW = Mathf.Max(120f, row.width - 90f - btnAreaW);
+                float btnAreaW = stage == 10 ? 316f : 218f;
+                float textW = Mathf.Max(100f, row.width - 90f - btnAreaW);
                 GUI.Label(new Rect(textX, row.y + 6f, textW, 20f), title, _cardTitleStyle!);
                 GUI.Label(new Rect(textX, row.y + 27f, textW, 22f), sub, _cardBodyStyle!);
 
                 float btnX = row.x + row.width - btnAreaW;
-                if (GUI.Button(new Rect(btnX, row.y + 11f, 98f, 32f), "👁️ Önizle", _btnStyle!))
+                if (stage == 10)
+                {
+                    if (GUI.Button(new Rect(btnX, row.y + 11f, 96f, 32f), "🤖 Canlı 0→10", _btnPrimaryStyle!))
+                    {
+                        int school = SelectedBuildingSchoolIndex;
+                        Close(restoreCursorLock: true);
+                        OnStartLiveBuildDemoAction?.Invoke(school);
+                        GUI.EndScrollView();
+                        return;
+                    }
+                    btnX += 102f;
+                }
+                if (GUI.Button(new Rect(btnX, row.y + 11f, 96f, 32f), "👁️ Önizle", _btnStyle!))
                 {
                     int school = SelectedBuildingSchoolIndex;
                     int st = stage;
@@ -294,7 +312,7 @@ namespace Stratocraft.Character
                     GUI.EndScrollView();
                     return;
                 }
-                if (GUI.Button(new Rect(btnX + 106f, row.y + 11f, 104f, 32f), "⚡ Direkt Kur", _btnPrimaryStyle!))
+                if (GUI.Button(new Rect(btnX + 102f, row.y + 11f, 104f, 32f), "⚡ Direkt Kur", _btnPrimaryStyle!))
                 {
                     int school = SelectedBuildingSchoolIndex;
                     int st = stage;

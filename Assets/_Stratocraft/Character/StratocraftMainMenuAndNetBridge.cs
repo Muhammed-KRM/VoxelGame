@@ -113,6 +113,7 @@ namespace Stratocraft.Character
             Stage1GameSettings.HudScalePercent = Math.Clamp(hud.HudScalePercent, 75, 150);
             Stage1GameSettings.CrosshairOpacity = Math.Clamp(hud.CrosshairOpacity, 0.0f, 1.0f);
             Stage1GameSettings.ShowTelemetryFpsOverlay = hud.ShowTelemetryFpsOverlay;
+            Stage1GameSettings.ShowHudFeedbackToasts = hud.EnableFeedbackToasts;
 
 #if UNITY_5_3_OR_NEWER
             if (keybinds != null)

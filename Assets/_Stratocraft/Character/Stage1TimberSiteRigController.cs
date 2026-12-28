@@ -4838,7 +4838,7 @@ namespace Stratocraft.Character
             int bestKind = 0;
             uint bestId = 0u;
 
-            void TestCandidate(int kind, uint id, SysVec3 sp, float yOffset, float radiusBonus)
+            void TestCandidate(int kind, uint id, SysVec3 sp, float yOffset, float radiusBonus, bool isLowGround)
             {
                 Vector3 wp = new Vector3(sp.X, sp.Y + yOffset, sp.Z);
                 float dist = Vector3.Distance(playerPos, new Vector3(sp.X, playerPos.y, sp.Z));
@@ -4847,7 +4847,8 @@ namespace Stratocraft.Character
                 float camDist = to.magnitude;
                 if (camDist < 0.05f) return;
                 float dot = Vector3.Dot(camFwd, to / camDist);
-                if (dot < 0.78f && dist > 1.8f) return;
+                float minDot = (isLowGround && dist <= 2.4f) ? 0.40f : 0.62f;
+                if (dot < minDot && dist > 1.8f) return;
                 float score = camDist - dot * radiusBonus;
                 if (score < bestScore)
                 {
@@ -4859,19 +4860,19 @@ namespace Stratocraft.Character
 
             ReadOnlySpan<SiteStationAndPileRegistry.BrickMoldSiteRecord> molds = StationsAndPiles.BrickMoldsSpan;
             for (int i = 0; i < molds.Length; i++)
-                if (molds[i].IsActive) TestCandidate(1, molds[i].Id, molds[i].Position, 0.08f, 1.35f);
+                if (molds[i].IsActive) TestCandidate(1, molds[i].Id, molds[i].Position, 0.14f, 1.45f, isLowGround: true);
 
             ReadOnlySpan<SiteStationAndPileRegistry.BrickDryingRackSiteRecord> racks = StationsAndPiles.DryingRacksSpan;
             for (int i = 0; i < racks.Length; i++)
-                if (racks[i].IsActive) TestCandidate(2, racks[i].Id, racks[i].Position, 1.0f, 1.25f);
+                if (racks[i].IsActive) TestCandidate(2, racks[i].Id, racks[i].Position, 1.0f, 1.35f, isLowGround: false);
 
             ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
             for (int i = 0; i < kilns.Length; i++)
-                if (kilns[i].IsActive) TestCandidate(3, kilns[i].Id, kilns[i].Position, 0.72f, 1.25f);
+                if (kilns[i].IsActive) TestCandidate(3, kilns[i].Id, kilns[i].Position, 0.72f, 1.35f, isLowGround: false);
 
             ReadOnlySpan<SiteStationAndPileRegistry.PalletSledSiteRecord> sleds = StationsAndPiles.PalletSledsSpan;
             for (int i = 0; i < sleds.Length; i++)
-                if (sleds[i].IsActive) TestCandidate(4, sleds[i].Id, sleds[i].Position, 0.25f, 1.20f);
+                if (sleds[i].IsActive) TestCandidate(4, sleds[i].Id, sleds[i].Position, 0.25f, 1.25f, isLowGround: true);
 
             entityKind = bestKind;
             entityId = bestId;
@@ -4881,7 +4882,7 @@ namespace Stratocraft.Character
         public bool TryGetAimedU4SiteRigPrompt(Vector3 playerPos, UnityEngine.Camera? cam, out string promptText)
         {
             promptText = string.Empty;
-            if (!TryFindBestAimedU4Entity(playerPos, cam, 3.8f, out int kind, out uint id))
+            if (!TryFindBestAimedU4Entity(playerPos, cam, 4.2f, out int kind, out uint id))
                 return false;
 
             if (kind == 1)
@@ -4954,7 +4955,7 @@ namespace Stratocraft.Character
             out string feedback)
         {
             feedback = string.Empty;
-            if (!TryFindBestAimedU4Entity(playerPos, cam, 3.8f, out int kind, out uint id))
+            if (!TryFindBestAimedU4Entity(playerPos, cam, 4.2f, out int kind, out uint id))
                 return false;
 
             if (kind == 1)
@@ -6626,11 +6627,7 @@ namespace Stratocraft.Character
             {
                 return true;
             }
-            if (!eHeldContinuous &&
-                TryHandleInteractU4SiteRig(playerPos, UnityEngine.Camera.main, shiftHeld, holsterCtrl, miningCtrl, sharedVoxelMat, out feedback))
-            {
-                return true;
-            }
+            // Not: U4 etkilesimi Stage1InteractivePlayController'da PlayerCamera ile dogrudan cagrildigindan burada Camera.main kullanilmaz.
 
             int idx = FindNearestRig(playerPos, 3.8f);
             if (idx < 0)
@@ -7694,6 +7691,15 @@ namespace Stratocraft.Character
                     }
                 }
                 Vector3 dropPos = new Vector3(st.Position.X, st.Position.Y, st.Position.Z);
+                if (!isCreative &&
+                    outSlot.Kind == InventoryItemKind.FreshConcreteBucket &&
+                    holsterCtrl.CarryCore.TryPickupPhysicalFullBucket(
+                        (ushort)outSlot.Kind, outSlot.SubId, 18.0f, emitLog: false) &&
+                    StationsAndPiles.TryCommitStationOutputCollected(st.Id, 1))
+                {
+                    feedback = $"🪣 {SiteStationAndPileRegistry.GetStationTurkishName(st.StationType)}: 1× Taze Beton Kovası iki eline alındı! (Kalıba [RMB] ile dök, [G] ile bırak)";
+                    return true;
+                }
                 int deliveredCount = DeliverItemOrExternalFallback(
                     holsterCtrl, miningCtrl, outSlot.Kind, outSlot.SubId, readyCount, dropPos, outSlot.ShapeDna, out string channel);
                 if (deliveredCount > 0 && StationsAndPiles.TryCommitStationOutputCollected(st.Id, deliveredCount))

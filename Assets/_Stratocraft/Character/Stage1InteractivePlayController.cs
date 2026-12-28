@@ -1020,6 +1020,18 @@ namespace Stratocraft.Character
         private readonly Stage1SurvivalRecipeBookUi _recipeBookUi = new Stage1SurvivalRecipeBookUi();
         private readonly Stage1GeneralTestMenuUi _generalTestMenuUi = new Stage1GeneralTestMenuUi();
         private readonly Stage1LiveConstructionDemoRunner _liveBuildDemoRunner = new Stage1LiveConstructionDemoRunner();
+        private readonly List<PlanElementEmit> _liveBuildEmits = new List<PlanElementEmit>(512);
+        private bool[]? _liveBuildSpawnedFlags;
+        private int _liveBuildIslandId;
+        private BuildingSchoolPlanKind _liveBuildPlanSchool;
+        private bool _liveBuildIsSteelVariant;
+        private Vector3 _liveBuildPadCenter;
+        private float _liveBuildBaseGroundY;
+        private float _liveBuildYaw;
+        private Material? _liveBuildSharedMat;
+        private GameObject? _liveBuildCursorGo;
+        private int _liveBuildConsumeTick;
+        private int _liveBuildLastAppliedFixtureStage;
         private readonly InGameModStudioController _modStudioCtrl = new InGameModStudioController();
         private readonly EnclosedOxygenFloodFillSystem _oxygenSystem = new();
         private readonly ThermalAndBiologySystem _thermalSystem = new();
@@ -4981,6 +4993,7 @@ namespace Stratocraft.Character
             _timberInteriorCtrl.SyncFixtureObbCache(out OrientedBox3D[] fxObbs, out byte[] fxMats, out int fxObbCount);
             _timberSiteRigCtrl.AppendSiteRigSolidObbs(fxObbs, fxMats, ref fxObbCount);
             _worldSurfaceResolver.BindFixtureObbs(fxObbs, fxObbCount, fxMats);
+            _movementBridge.BindSolidFixtureObbs(fxObbs, fxObbCount);
             RecordMoveSubSpan(2, mt2, out long mt3);
 
             // [F2] Ev Asamasi Hayalet Onizleme -> [Enter] / [Sol Tik] Onay Gecidi ([ESC]/[Sag Tik] Iptal)
@@ -6386,6 +6399,18 @@ namespace Stratocraft.Character
 
             if (keyEJustPressed)
             {
+                if (!consumedEarlyInteract && _timberSiteRigCtrl.TryHandleInteractU4SiteRig(
+                             transform.position,
+                             PlayerCamera,
+                             shiftHeldNow,
+                             _holsterCtrl,
+                             _miningCtrl,
+                             SharedVoxelMaterial,
+                             out string u4InteractMsg))
+                {
+                    _miningCtrl.LastFeedbackText = u4InteractMsg;
+                    consumedEarlyInteract = true;
+                }
                 if (!consumedEarlyInteract && _timberSiteRigCtrl.TryInteractWithRig(
                              transform.position,
                              shiftHeldNow,
@@ -17457,6 +17482,51 @@ namespace Stratocraft.Character
             }
             RebuildAllDirtyChunks(forceImmediateAll: true);
 
+            // Dis sinir 6 blokluk halkada kademeli yamac teraslamasi (31m dikey toprak duvar ve heyelan molozunu onler!)
+            const int slopeMargin = 6;
+            for (int wx = minWx - slopeMargin; wx <= maxWx + slopeMargin; wx++)
+            {
+                for (int wz = minWz - slopeMargin; wz <= maxWz + slopeMargin; wz++)
+                {
+                    if (wx >= minWx && wx <= maxWx && wz >= minWz && wz <= maxWz) continue;
+                    int dx = wx < minWx ? (minWx - wx) : (wx > maxWx ? (wx - maxWx) : 0);
+                    int dz = wz < minWz ? (minWz - wz) : (wz > maxWz ? (wz - maxWz) : 0);
+                    int ringDist = Mathf.Max(dx, dz);
+                    int cx = wx >> 4;
+                    int cz = wz >> 4;
+                    if (!_worldChunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null) continue;
+                    int lx = wx - (cx << 4);
+                    int lz = wz - (cz << 4);
+                    int col = (lz << 4) | lx;
+                    int allowedMaxY = Mathf.Min(MaxEditableVoxelY - 1, padTopY + ringDist * 2);
+                    bool changed = false;
+                    for (int y = allowedMaxY + 1; y < MaxEditableVoxelY; y++)
+                    {
+                        int idx = (y << 8) | col;
+                        if (vox[idx] != 0u)
+                        {
+                            vox[idx] = 0u;
+                            changed = true;
+                        }
+                    }
+                    if (changed)
+                    {
+                        int topIdx = (allowedMaxY << 8) | col;
+                        if (vox[topIdx] != 0u)
+                        {
+                            vox[topIdx] = VoxelBitUtility.PackStandard(MaterialIdCatalog.Grass, VoxelBitUtility.FullDensity, 0, 0, default, 0);
+                        }
+                        MarkChunkDirtyFlag((cx, cz), ChunkDirtyFlags.Terrain);
+                        _dirtyChunks.Add((cx, cz));
+                        if (lx == 0) _dirtyChunks.Add((cx - 1, cz));
+                        if (lx == 15) _dirtyChunks.Add((cx + 1, cz));
+                        if (lz == 0) _dirtyChunks.Add((cx, cz - 1));
+                        if (lz == 15) _dirtyChunks.Add((cx, cz + 1));
+                    }
+                }
+            }
+            RebuildAllDirtyChunks(forceImmediateAll: true);
+
             if (transform.position.x >= minWx - 1.2f && transform.position.x <= maxWx + 1.2f &&
                 transform.position.z >= minWz - 1.2f && transform.position.z <= maxWz + 1.2f &&
                 transform.position.y < padTopY + 0.65f)
@@ -18627,13 +18697,128 @@ namespace Stratocraft.Character
                 _holsterCtrl.InventoryUi.SelectHotbarSlot(Mathf.Clamp(slotIdx, 0, 8));
                 _holsterCtrl.ApplySelectedInventoryHotbarSlot(_miningCtrl, _combatBridge);
             };
-            _liveBuildDemoRunner.OnExecuteStageStep = (schoolIdx, stage) =>
+            _liveBuildDemoRunner.OnPrepareSiteAndBlueprint = schoolIdx =>
             {
                 F2BuildingPresetSchool sc = (F2BuildingPresetSchool)Mathf.Clamp(schoolIdx, 0, 4);
-                int beforeCount = _rigidTimberBridge.ActivePieceCount;
-                ExecuteHouseStagingPreset(sc, stage);
-                int afterCount = _rigidTimberBridge.ActivePieceCount;
-                return Mathf.Max(1, afterCount - beforeCount + (stage >= 7 ? 1 : 0));
+                MapF2PresetSchool(sc, out BuildingSchoolPlanKind planSchool, out bool isSteelVariant);
+                PrepareConstructionSitePadAndKit(out Vector3 padCenter, out float flatY, out float yaw, out Material? sharedMat, clearExistingStructures: true, school: sc, stage: 1);
+                padCenter.y = flatY;
+
+                _blueprintPlannerCtrl.BuildStagedSchoolBlueprint(planSchool, isSteelVariant, padCenter, yaw, _worldChunks, _rigidTimberBridge, _pendingF2RoofOverride);
+
+                _liveBuildPlanSchool = planSchool;
+                _liveBuildIsSteelVariant = isSteelVariant;
+                _liveBuildPadCenter = padCenter;
+                _liveBuildBaseGroundY = Mathf.Max(flatY, _blueprintPlannerCtrl.LastStampedBaseY);
+                _liveBuildYaw = yaw;
+                _liveBuildSharedMat = sharedMat;
+                _liveBuildIslandId = _rigidTimberBridge.AllocateLiveBuildIslandId();
+                _liveBuildConsumeTick = 0;
+                _liveBuildLastAppliedFixtureStage = 0;
+                _liveBuildEmits.Clear();
+
+                IReadOnlyList<PlanElementEmit>? view = _blueprintPlannerCtrl.EmittedElementsView;
+                if (view != null)
+                {
+                    for (int i = 0; i < view.Count; i++) _liveBuildEmits.Add(view[i]);
+                }
+                _liveBuildSpawnedFlags = new bool[_liveBuildEmits.Count];
+                EnsureLiveBuildCursor(padCenter);
+                return _liveBuildEmits.Count;
+            };
+            _liveBuildDemoRunner.OnSpawnPieceBatch = (int schoolIdx, int stage, int batchSize, out bool hasMoreInStage) =>
+            {
+                hasMoreInStage = false;
+                if (_liveBuildSpawnedFlags == null || _liveBuildEmits.Count == 0) return 0;
+
+                int spawnedNow = 0;
+                Vector3 lastPos = _liveBuildPadCenter;
+                for (int i = 0; i < _liveBuildEmits.Count; i++)
+                {
+                    if (_liveBuildSpawnedFlags[i]) continue;
+                    PlanElementEmit el = _liveBuildEmits[i];
+                    bool allowed = SchoolStagingStageFilter.ShouldSpawnElementAtStage(_liveBuildPlanSchool, _liveBuildIsSteelVariant, stage, in el, _liveBuildBaseGroundY);
+                    if (allowed && stage == 3 && el.StoryIndex > 0 &&
+                        (el.Kind == PlanElementKind.RebarCage ||
+                         el.Kind == PlanElementKind.ConcreteColumn ||
+                         el.Kind == PlanElementKind.SteelHColumn ||
+                         el.Kind == PlanElementKind.FormworkPanel ||
+                         el.Kind == PlanElementKind.MasonryPier))
+                    {
+                        allowed = false;
+                    }
+                    if (!allowed) continue;
+
+                    if (spawnedNow >= batchSize)
+                    {
+                        hasMoreInStage = true;
+                        break;
+                    }
+
+                    if (_rigidTimberBridge.SpawnIncrementalSchoolEmitPiece(
+                            _liveBuildPlanSchool,
+                            _liveBuildIsSteelVariant,
+                            in el,
+                            _liveBuildBaseGroundY,
+                            _liveBuildIslandId,
+                            _worldChunks,
+                            _liveBuildSharedMat,
+                            out _,
+                            out Vector3 pPos))
+                    {
+                        _liveBuildSpawnedFlags[i] = true;
+                        spawnedNow++;
+                        lastPos = pPos;
+                        _liveBuildConsumeTick++;
+                        if ((_liveBuildConsumeTick % 3) == 0)
+                        {
+                            TryDecrementNearestLiveBuildPile(_liveBuildPadCenter);
+                        }
+                    }
+                    else
+                    {
+                        _liveBuildSpawnedFlags[i] = true;
+                    }
+                }
+
+                if (spawnedNow > 0)
+                {
+                    EnsureLiveBuildCursor(lastPos);
+                    _rigidTimberBridge.FlushIncrementalLiveBuild(_liveBuildIslandId, _liveBuildSharedMat, _worldChunks, reevaluateEquilibrium: !hasMoreInStage);
+                }
+                return spawnedNow;
+            };
+            _liveBuildDemoRunner.OnFinalizeStage = (schoolIdx, stage) =>
+            {
+                F2BuildingPresetSchool sc = (F2BuildingPresetSchool)Mathf.Clamp(schoolIdx, 0, 4);
+                _rigidTimberBridge.FlushIncrementalLiveBuild(_liveBuildIslandId, _liveBuildSharedMat, _worldChunks, reevaluateEquilibrium: true);
+                _blueprintPlannerCtrl.SyncBuiltNodesFromWorld(_rigidTimberBridge, _timberInteriorCtrl, _miningCtrl);
+
+                if (stage >= 7 && stage > _liveBuildLastAppliedFixtureStage)
+                {
+                    _liveBuildLastAppliedFixtureStage = stage;
+                    byte stagedPaintColor = stage >= 10
+                        ? (sc == F2BuildingPresetSchool.ReinforcedConcrete
+                            ? (byte)7
+                            : (sc == F2BuildingPresetSchool.SteelFrame ? (byte)1 : (byte)0))
+                        : (byte)0;
+                    _timberInteriorCtrl.SpawnStagedSchoolFixtures(
+                        stage,
+                        _liveBuildPadCenter,
+                        _liveBuildBaseGroundY,
+                        _liveBuildYaw,
+                        _blueprintPlannerCtrl.EmittedOpeningsView,
+                        _liveBuildSharedMat,
+                        _rigidTimberBridge,
+                        stagedPaintColor);
+                    _blueprintPlannerCtrl.SyncBuiltNodesFromWorld(_rigidTimberBridge, _timberInteriorCtrl, _miningCtrl);
+                }
+
+                if (stage >= 10)
+                {
+                    _blueprintPlannerCtrl.ClearAllNodes(keepUndoHistory: false);
+                    if (_liveBuildCursorGo != null) _liveBuildCursorGo.SetActive(false);
+                }
             };
             _generalTestMenuUi.OnStartLiveBuildDemoAction = schoolIdx =>
             {
@@ -18641,6 +18826,52 @@ namespace Stratocraft.Character
                 _pendingF2RoofOverride = null;
                 _liveBuildDemoRunner.StartDemo(schoolIdx);
             };
+        }
+
+        private void EnsureLiveBuildCursor(Vector3 worldPos)
+        {
+            if (_liveBuildCursorGo == null)
+            {
+                _liveBuildCursorGo = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                _liveBuildCursorGo.name = "LiveBuildCursorMarker";
+                Collider col = _liveBuildCursorGo.GetComponent<Collider>();
+                if (col != null) Destroy(col);
+                _liveBuildCursorGo.transform.localScale = new Vector3(0.45f, 0.45f, 0.45f);
+                Renderer r = _liveBuildCursorGo.GetComponent<Renderer>();
+                if (r != null)
+                {
+                    Shader? sh = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
+                    if (sh != null)
+                    {
+                        var mat = new Material(sh) { color = new Color(0.20f, 1.0f, 0.55f, 0.90f) };
+                        r.sharedMaterial = mat;
+                    }
+                }
+            }
+            _liveBuildCursorGo.SetActive(true);
+            _liveBuildCursorGo.transform.position = worldPos + Vector3.up * 0.25f;
+        }
+
+        private void TryDecrementNearestLiveBuildPile(Vector3 padCenter)
+        {
+            ReadOnlySpan<SiteMaterialPileRecord> piles = _timberSiteRigCtrl.StationsAndPiles.SitePilesSpan;
+            float bestSq = 28f * 28f;
+            uint bestId = 0u;
+            for (int i = 0; i < piles.Length; i++)
+            {
+                if (!piles[i].IsActive || piles[i].CurrentCount <= 0) continue;
+                Vector3 pp = new Vector3(piles[i].Position.X, piles[i].Position.Y, piles[i].Position.Z);
+                float dSq = (pp - padCenter).sqrMagnitude;
+                if (dSq < bestSq)
+                {
+                    bestSq = dSq;
+                    bestId = piles[i].Id;
+                }
+            }
+            if (bestId != 0u && _timberSiteRigCtrl.StationsAndPiles.TryConsumeFromSpecificSitePile(bestId, 1, out _))
+            {
+                _timberSiteRigCtrl.RefreshSitePileVisual(bestId, _liveBuildSharedMat);
+            }
         }
 
         private Vector3 SampleGroundForTestMenu(Vector3 xzPos)

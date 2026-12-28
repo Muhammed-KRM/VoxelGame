@@ -3154,6 +3154,162 @@ namespace Stratocraft.Character
             return batchCount;
         }
 
+        /// <summary>
+        /// Devir #126: [F2] Gercek parca parca canli insa (0->10) icin yeni bir yapi adasi acar (hicbir parcayi silmez!).
+        /// </summary>
+        public int AllocateLiveBuildIslandId() => _nextIslandId++;
+
+        /// <summary>
+        /// Devir #126: Tek bir PlanElementEmit elemanini sahneyi silmeden aktif adaya ekler ve mevcut parcalara baglar.
+        /// </summary>
+        public bool SpawnIncrementalSchoolEmitPiece(
+            BuildingSchoolPlanKind school,
+            bool isSteelFrameVariant,
+            in PlanElementEmit el,
+            float buildingBaseY,
+            int islandId,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Material? sharedVoxelMat,
+            out int spawnedPieceIdx,
+            out Vector3 pieceWorldPos)
+        {
+            spawnedPieceIdx = -1;
+            pieceWorldPos = Vector3.zero;
+            if (_livePieceCount >= MaxSchoolTotalLivePieces) return false;
+
+            static Vector3 ComputeWorldAabbHalf(Quaternion rot, Vector3 he)
+            {
+                Vector3 ax = rot * Vector3.right;
+                Vector3 ay = rot * Vector3.up;
+                Vector3 az = rot * Vector3.forward;
+                return new Vector3(
+                    Mathf.Abs(ax.x) * he.x + Mathf.Abs(ay.x) * he.y + Mathf.Abs(az.x) * he.z,
+                    Mathf.Abs(ax.y) * he.x + Mathf.Abs(ay.y) * he.y + Mathf.Abs(az.y) * he.z,
+                    Mathf.Abs(ax.z) * he.x + Mathf.Abs(ay.z) * he.y + Mathf.Abs(az.z) * he.z);
+            }
+
+            _soilSampler.WorldChunks = worldChunks;
+            ResolveSchoolEmitPieceSpec(
+                school,
+                isSteelFrameVariant,
+                in el,
+                out RigidTimberPieceKind kind,
+                out byte matId,
+                out StructuralElementRole role,
+                out MortarType mortar,
+                out float cureRatio01,
+                out TemporarySupportFlags tempFlags,
+                out bool isCylinder);
+
+            Vector3 safeHe = new Vector3(
+                Mathf.Max(0.025f, el.HalfExtents.X),
+                Mathf.Max(0.025f, el.HalfExtents.Y),
+                Mathf.Max(0.025f, el.HalfExtents.Z));
+            if (el.HalfExtents.LengthSquared() < 1e-6f)
+            {
+                float rad = Mathf.Max(0.06f, el.DiameterM * 0.5f);
+                safeHe = new Vector3(rad, Mathf.Max(0.10f, el.LengthM * 0.5f), rad);
+            }
+
+            float lenM = Mathf.Max(0.10f, el.LengthM > 0.05f ? el.LengthM : Mathf.Max(safeHe.x, Mathf.Max(safeHe.y, safeHe.z)) * 2f);
+            float diamM = Mathf.Max(0.08f, el.DiameterM > 0.04f ? el.DiameterM : Mathf.Min(safeHe.x, safeHe.z) * 2f);
+            if (isCylinder)
+            {
+                safeHe = new Vector3(diamM * 0.5f, lenM * 0.5f, diamM * 0.5f);
+            }
+
+            Vector3 worldPos = new Vector3(el.Position.X, el.Position.Y, el.Position.Z);
+            Quaternion worldRot = new Quaternion(el.Rotation.X, el.Rotation.Y, el.Rotation.Z, el.Rotation.W);
+            pieceWorldPos = worldPos;
+
+            int pIdx = isCylinder
+                ? AddCylinderPieceInternal(kind, TimberWoodSpecies.Oak, lenM, diamM, ToSysVec3(worldPos), ToSysQuat(worldRot), islandId, matId, sharedVoxelMat)
+                : AddBoxPieceInternal(kind, TimberWoodSpecies.Oak, safeHe * 2f, ToSysVec3(worldPos), ToSysQuat(worldRot), islandId, matId, sharedVoxelMat);
+
+            _pieces[pIdx].HalfExtents = ToSysVec3(safeHe);
+            _pieceHalfExtents[pIdx] = safeHe;
+
+            Vector3 wHalf = ComputeWorldAabbHalf(worldRot, safeHe);
+            float bottomY = worldPos.y - wHalf.y;
+            bool isAtGroundBase = el.StoryIndex == 0 && bottomY <= buildingBaseY + 0.25f;
+            bool grounded = el.Kind switch
+            {
+                PlanElementKind.Post => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
+                PlanElementKind.ConcreteColumn => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
+                PlanElementKind.SteelHColumn => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
+                PlanElementKind.ConcreteFoundationSlab => isAtGroundBase || (el.StoryIndex == 0 && el.IsGrounded),
+                PlanElementKind.MasonryPier => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
+                PlanElementKind.MasonryWallBlock => isAtGroundBase && el.IsGrounded && school == BuildingSchoolPlanKind.StoneMasonry,
+                PlanElementKind.WallLog => isAtGroundBase && el.IsGrounded && school == BuildingSchoolPlanKind.LogCabinNotched,
+                _ => false
+            };
+            if (grounded)
+            {
+                _pieces[pIdx].Flags |= 2;
+                if (kind == RigidTimberPieceKind.Post)
+                {
+                    _soilProfiles[pIdx] = SoilEmbedmentEvaluator.BuildUniformEmbeddedProfile(
+                        in _pieces[pIdx], 0.65f, matId, compactionFactor: 0.92f, hasStoneCollar: true);
+                }
+            }
+
+            SetPieceStructuralMetadata(pIdx, (byte)role, (byte)mortar, cureRatio01, (byte)tempFlags);
+
+            // Ayni adadaki en yakin komsu parcalarla gercek yapisal bag olustur
+            TimberJoineryKind defaultJoinery = school switch
+            {
+                BuildingSchoolPlanKind.ReinforcedConcrete when isSteelFrameVariant => TimberJoineryKind.SteelTorqueBolt,
+                BuildingSchoolPlanKind.ReinforcedConcrete => TimberJoineryKind.ConcreteMonolithicPour,
+                BuildingSchoolPlanKind.StoneMasonry => TimberJoineryKind.MortarBonded,
+                BuildingSchoolPlanKind.LogCabinNotched => TimberJoineryKind.SaddleNotch,
+                _ => TimberJoineryKind.IronNailed
+            };
+            TimberJoineryKind joinery = _pieces[pIdx].Kind switch
+            {
+                RigidTimberPieceKind.SteelHBeam or RigidTimberPieceKind.SteelDeck or RigidTimberPieceKind.ShoringProp => TimberJoineryKind.SteelTorqueBolt,
+                RigidTimberPieceKind.ConcreteElement => TimberJoineryKind.ConcreteMonolithicPour,
+                RigidTimberPieceKind.MasonryBlock or RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone => TimberJoineryKind.MortarBonded,
+                _ => defaultJoinery
+            };
+
+            const float touchPadM = 0.22f;
+            int addedBonds = 0;
+            for (int otherIdx = 0; otherIdx < _livePieceCount && addedBonds < 12; otherIdx++)
+            {
+                if (otherIdx == pIdx || _pieceRemoved[otherIdx] != 0 || _pieces[otherIdx].IslandId != islandId) continue;
+                Vector3 posB = ToUnityVec3(_pieces[otherIdx].Position);
+                Quaternion rotB = ToUnityQuat(_pieces[otherIdx].Rotation);
+                Vector3 wHalfB = ComputeWorldAabbHalf(rotB, _pieceHalfExtents[otherIdx]);
+                if (Mathf.Abs(worldPos.x - posB.x) > wHalf.x + wHalfB.x + touchPadM) continue;
+                if (Mathf.Abs(worldPos.y - posB.y) > wHalf.y + wHalfB.y + touchPadM) continue;
+                if (Mathf.Abs(worldPos.z - posB.z) > wHalf.z + wHalfB.z + touchPadM) continue;
+
+                float contactDiam = Mathf.Max(0.14f, Mathf.Min(safeHe.x, safeHe.z) * 2f);
+                Vector3 contact = (worldPos + posB) * 0.5f;
+                AddBondInternalWithRole(otherIdx, pIdx, joinery, contactDiam, ToSysVec3(contact), SysVec3.UnitY, StructuralBondLoadRole.LoadBearingVerticalOrSeat);
+                addedBonds++;
+            }
+
+            MarkIslandDirty(islandId);
+            MarkStructureDirty();
+            spawnedPieceIdx = pIdx;
+            return true;
+        }
+
+        /// <summary>
+        /// Devir #126: Canli insa adim/asama sonunda mesh ve merdiven senkronunu tazeler (yapiyi silmeden).
+        /// </summary>
+        public void FlushIncrementalLiveBuild(int islandId, Material? sharedVoxelMat, Dictionary<(int cx, int cz), uint[]>? worldChunks, bool reevaluateEquilibrium)
+        {
+            if (reevaluateEquilibrium)
+            {
+                MarkIslandDirty(islandId);
+                ReevaluateStaticEquilibrium(worldChunks);
+            }
+            FlushDirtyStaticTimberChunks(sharedVoxelMat, maxChunksBudget: 32);
+            SyncBuiltArchitectLaddersToSiteRigCtrl(SiteRigControllerRef);
+        }
+
         private static bool TryComputeObbTouchContact(
             Vector3 posA, Quaternion rotA, Vector3 heA,
             Vector3 posB, Quaternion rotB, Vector3 heB,

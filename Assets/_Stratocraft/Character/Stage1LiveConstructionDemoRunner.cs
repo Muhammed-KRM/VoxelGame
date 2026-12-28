@@ -6,9 +6,10 @@ using UnityEngine;
 namespace Stratocraft.Character
 {
     /// <summary>
-    /// [F2] Canli Adim Adim Insa Modu (0->10):
-    /// Tum 5 yapi ekolu icin gercek santiye duzleme + etrafa malzeme dizme + asama asama insa oynatici.
-    /// Kapaliyken 0 B/kare tahsisat; calisirken canli kontrol cubugu ve her asamada aktif alet/log uretir.
+    /// [F2] Gercek Parca Parca Canli Insa Oynatici (0->10):
+    /// Santiye ve 3B plani SADECE 1 KEZ kurar, ASLA evi silip bastan yaratmaz!
+    /// Asama 3..10 boyunca yapi elemanlarini tek tek (1-3 parca/tik) sirali olarak insa eder,
+    /// ilgili aleti kusandirir, yiginlardan malzeme duser ve parlayan insa imlecini tasir.
     /// </summary>
     public sealed class Stage1LiveConstructionDemoRunner
     {
@@ -39,17 +40,23 @@ namespace Stratocraft.Character
         public bool IsPaused { get; private set; }
         public int ActiveSchoolIndex { get; private set; }
         public int CurrentStage { get; private set; }
-        public float SpeedMultiplier { get; private set; } = 1.0f;
+        public float SpeedMultiplier { get; private set; } = 3.0f;
+        public int TotalPiecesPlaced { get; private set; }
+        public int TotalPiecesPlanned { get; private set; }
+        public int CurrentStagePiecesPlaced { get; private set; }
 
-        /// <summary>(schoolIdx, stage1To10) -> (success, spawnedOrInfo)</summary>
-        public Func<int, int, int>? OnExecuteStageStep;
-        /// <summary>(stage1To10) -> equip matching tool message</summary>
+        /// <summary>(schoolIdx) -> (plannedTotalPieceCount) — santiye + malzemeler + plan SADECE 1 kez kurulur!</summary>
+        public Func<int, int>? OnPrepareSiteAndBlueprint;
+        /// <summary>(schoolIdx, stage3To10, batchSize, out spawnedNow, out hasMoreInStage)</summary>
+        public delegate int SpawnPieceBatchDelegate(int schoolIdx, int stage, int batchSize, out bool hasMoreInStage);
+        public SpawnPieceBatchDelegate? OnSpawnPieceBatch;
+        /// <summary>(schoolIdx, stage) -> kapı/mobilya/siva/final bitis</summary>
+        public Action<int, int>? OnFinalizeStage;
+        /// <summary>(schoolIdx, stage) -> aleti kusandir</summary>
         public Action<int, int>? OnPrepareToolForStage;
         public Action<string>? OnStatusMessage;
 
-        private float _stageTimerSec;
-        private int _lastStageDeltaCount;
-        private int _totalStagesBuilt;
+        private float _stepTimerSec;
         private int _gapStageCount;
 
         private Texture2D? _barTex;
@@ -61,14 +68,20 @@ namespace Stratocraft.Character
         public void StartDemo(int schoolIndex)
         {
             ActiveSchoolIndex = Mathf.Clamp(schoolIndex, 0, 4);
-            CurrentStage = 0;
+            CurrentStage = 1;
             IsRunning = true;
             IsPaused = false;
-            _stageTimerSec = 0.25f;
-            _lastStageDeltaCount = 0;
-            _totalStagesBuilt = 0;
+            TotalPiecesPlaced = 0;
+            TotalPiecesPlanned = 0;
+            CurrentStagePiecesPlaced = 0;
             _gapStageCount = 0;
-            AdvanceToNextStage();
+            _stepTimerSec = 0.35f;
+
+            OnPrepareToolForStage?.Invoke(ActiveSchoolIndex, 1);
+            int planned = OnPrepareSiteAndBlueprint != null ? OnPrepareSiteAndBlueprint(ActiveSchoolIndex) : 0;
+            TotalPiecesPlanned = Mathf.Max(0, planned);
+            Debug.Log($"[F2-LIVE-BUILD][INIT] school={s_SchoolNames[ActiveSchoolIndex]} plannedPieces={TotalPiecesPlanned}");
+            OnStatusMessage?.Invoke($"🤖 Canlı İnşa başladı [{s_SchoolNames[ActiveSchoolIndex]}] — {TotalPiecesPlanned} parça tek tek inşa edilecek!");
         }
 
         public void Cancel()
@@ -76,53 +89,112 @@ namespace Stratocraft.Character
             if (!IsRunning) return;
             IsRunning = false;
             IsPaused = false;
-            OnStatusMessage?.Invoke("✕ Canlı inşa testi iptal edildi.");
+            OnStatusMessage?.Invoke("✕ Canlı inşa testi durduruldu.");
         }
 
         public void Step(float unscaledDt)
         {
-            if (!IsRunning || IsPaused) return;
-            if (unscaledDt <= 0f) return;
+            if (!IsRunning || IsPaused || unscaledDt <= 0f) return;
 
-            _stageTimerSec -= unscaledDt * SpeedMultiplier;
-            if (_stageTimerSec <= 0f)
+            _stepTimerSec -= unscaledDt * SpeedMultiplier;
+            if (_stepTimerSec > 0f) return;
+
+            if (CurrentStage < 3)
             {
+                CurrentStage++;
+                OnPrepareToolForStage?.Invoke(ActiveSchoolIndex, CurrentStage);
+                if (CurrentStage == 2)
+                {
+                    _stepTimerSec = 0.9f;
+                    OnStatusMessage?.Invoke($"🤖 Canlı İnşa [{s_SchoolNames[ActiveSchoolIndex]}] — Aşama {s_StageLabels[1]}");
+                    return;
+                }
+                CurrentStagePiecesPlaced = 0;
+                _stepTimerSec = 0.12f;
+                OnStatusMessage?.Invoke($"🤖 Canlı İnşa [{s_SchoolNames[ActiveSchoolIndex]}] — Aşama {s_StageLabels[2]}");
+                return;
+            }
+
+            if (CurrentStage <= 10)
+            {
+                int batchSize = SpeedMultiplier >= 9f ? 5 : (SpeedMultiplier >= 2.5f ? 2 : 1);
+                bool hasMore = false;
+                int spawned = OnSpawnPieceBatch != null
+                    ? OnSpawnPieceBatch(ActiveSchoolIndex, CurrentStage, batchSize, out hasMore)
+                    : 0;
+                TotalPiecesPlaced += spawned;
+                CurrentStagePiecesPlaced += spawned;
+
+                if (hasMore)
+                {
+                    _stepTimerSec = 0.14f;
+                    return;
+                }
+
+                // Bu asamanin tum yapi parcalari bitti -> mobilya/kapi/siva ekle ve sonraki asamaya gec
+                OnFinalizeStage?.Invoke(ActiveSchoolIndex, CurrentStage);
+                if (CurrentStage <= 6 && CurrentStagePiecesPlaced == 0)
+                {
+                    _gapStageCount++;
+                    Debug.LogWarning($"[F2-LIVE-BUILD][GAP] school={s_SchoolNames[ActiveSchoolIndex]} stage={CurrentStage} stagePieces=0");
+                }
+                else
+                {
+                    Debug.Log($"[F2-LIVE-BUILD][STAGE-DONE] school={s_SchoolNames[ActiveSchoolIndex]} stage={CurrentStage} stagePieces={CurrentStagePiecesPlaced} total={TotalPiecesPlaced}/{TotalPiecesPlanned}");
+                }
+
                 if (CurrentStage >= 10)
                 {
                     IsRunning = false;
                     string summary = _gapStageCount > 0
-                        ? $"⚠️ [F2-CANLI-İNŞA] {s_SchoolNames[ActiveSchoolIndex]} tamamlandı (10/10) — {_gapStageCount} aşamada boş/sıfır parça tespit edildi!"
-                        : $"✅ [F2-CANLI-İNŞA] {s_SchoolNames[ActiveSchoolIndex]} 1→10 tüm aşamalarla canlı inşa edildi!";
+                        ? $"⚠️ [F2-CANLI-İNŞA] {s_SchoolNames[ActiveSchoolIndex]} tamamlandı ({TotalPiecesPlaced} parça, {_gapStageCount} boş aşama)!"
+                        : $"✅ [F2-CANLI-İNŞA] {s_SchoolNames[ActiveSchoolIndex]} parça parça tamamlandı ({TotalPiecesPlaced} parça, 0→10)!";
                     Debug.Log(summary);
                     OnStatusMessage?.Invoke(summary);
                     return;
                 }
-                AdvanceToNextStage();
+
+                CurrentStage++;
+                CurrentStagePiecesPlaced = 0;
+                OnPrepareToolForStage?.Invoke(ActiveSchoolIndex, CurrentStage);
+                _stepTimerSec = 0.35f;
+                OnStatusMessage?.Invoke($"🤖 Canlı İnşa [{s_SchoolNames[ActiveSchoolIndex]}] — Aşama {s_StageLabels[CurrentStage - 1]}");
             }
         }
 
-        public void AdvanceToNextStage()
+        public void SkipCurrentStage()
         {
-            if (!IsRunning || CurrentStage >= 10) return;
+            if (!IsRunning) return;
+            if (CurrentStage < 3)
+            {
+                CurrentStage = 3;
+                CurrentStagePiecesPlaced = 0;
+                OnPrepareToolForStage?.Invoke(ActiveSchoolIndex, 3);
+                _stepTimerSec = 0.05f;
+                return;
+            }
+            if (OnSpawnPieceBatch != null)
+            {
+                int guard = 0;
+                bool hasMore = true;
+                while (hasMore && guard++ < 512)
+                {
+                    int n = OnSpawnPieceBatch(ActiveSchoolIndex, CurrentStage, 8, out hasMore);
+                    TotalPiecesPlaced += n;
+                    CurrentStagePiecesPlaced += n;
+                }
+            }
+            OnFinalizeStage?.Invoke(ActiveSchoolIndex, CurrentStage);
+            if (CurrentStage >= 10)
+            {
+                IsRunning = false;
+                OnStatusMessage?.Invoke($"✅ [F2-CANLI-İNŞA] {s_SchoolNames[ActiveSchoolIndex]} tamamlandı ({TotalPiecesPlaced} parça)!");
+                return;
+            }
             CurrentStage++;
-            _stageTimerSec = CurrentStage <= 2 ? 1.8f : 2.3f;
-
+            CurrentStagePiecesPlaced = 0;
             OnPrepareToolForStage?.Invoke(ActiveSchoolIndex, CurrentStage);
-            int delta = OnExecuteStageStep != null ? OnExecuteStageStep(ActiveSchoolIndex, CurrentStage) : 0;
-            _lastStageDeltaCount = delta;
-            _totalStagesBuilt++;
-
-            if (CurrentStage >= 3 && delta <= 0)
-            {
-                _gapStageCount++;
-                Debug.LogWarning($"[F2-LIVE-BUILD][GAP] school={s_SchoolNames[ActiveSchoolIndex]} stage={CurrentStage} result={delta}");
-            }
-            else
-            {
-                Debug.Log($"[F2-LIVE-BUILD][STAGE] school={s_SchoolNames[ActiveSchoolIndex]} stage={CurrentStage} info={delta}");
-            }
-
-            OnStatusMessage?.Invoke($"🤖 Canlı İnşa [{s_SchoolNames[ActiveSchoolIndex]}] — Aşama {s_StageLabels[CurrentStage - 1]}");
+            _stepTimerSec = 0.1f;
         }
 
         public void DrawOverlayOnGui(int screenW)
@@ -130,8 +202,8 @@ namespace Stratocraft.Character
             if (!IsRunning) return;
             EnsureStyles();
 
-            float w = Mathf.Min(780f, screenW - 36f);
-            float h = 68f;
+            float w = Mathf.Min(820f, screenW - 36f);
+            float h = 70f;
             float x = Mathf.Round((screenW - w) * 0.5f);
             float y = 12f;
 
@@ -141,32 +213,34 @@ namespace Stratocraft.Character
             GUI.DrawTexture(new Rect(x, y + h - 2f, w, 2f), Texture2D.whiteTexture);
             GUI.color = Color.white;
 
-            string lbl = $"🤖 CANLI İNŞA: {s_SchoolNames[ActiveSchoolIndex]} · Aşama {CurrentStage}/10 — {s_StageLabels[Mathf.Clamp(CurrentStage - 1, 0, 9)]}";
+            string pieceInfo = TotalPiecesPlanned > 0 ? $" · Parça {TotalPiecesPlaced}/{TotalPiecesPlanned}" : $" · Parça {TotalPiecesPlaced}";
+            string lbl = $"🤖 CANLI İNŞA: {s_SchoolNames[ActiveSchoolIndex]} · Aşama {CurrentStage}/10{pieceInfo} — {s_StageLabels[Mathf.Clamp(CurrentStage - 1, 0, 9)]}";
             if (_gapStageCount > 0) lbl += $"  [⚠️ {_gapStageCount} Boş]";
             GUI.Label(new Rect(x + 12f, y + 6f, w - 24f, 22f), lbl, _titleStyle!);
 
-            // Progress bar
-            float pct = Mathf.Clamp01(CurrentStage / 10f);
+            float pct = TotalPiecesPlanned > 0
+                ? Mathf.Clamp01((float)TotalPiecesPlaced / TotalPiecesPlanned)
+                : Mathf.Clamp01(CurrentStage / 10f);
             GUI.color = new Color(0.16f, 0.22f, 0.28f, 0.95f);
-            GUI.DrawTexture(new Rect(x + 12f, y + 34f, w - 344f, 18f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(x + 12f, y + 36f, w - 344f, 18f), Texture2D.whiteTexture);
             GUI.color = Color.white;
-            GUI.DrawTexture(new Rect(x + 12f, y + 34f, (w - 344f) * pct, 18f), _fillTex!);
+            GUI.DrawTexture(new Rect(x + 12f, y + 36f, (w - 344f) * pct, 18f), _fillTex!);
 
             float bx = x + w - 322f;
-            if (GUI.Button(new Rect(bx, y + 30f, 76f, 26f), IsPaused ? "▶ Devam" : "⏸ Dur", _btnStyle!))
+            if (GUI.Button(new Rect(bx, y + 31f, 76f, 26f), IsPaused ? "▶ Devam" : "⏸ Dur", _btnStyle!))
             {
                 IsPaused = !IsPaused;
             }
             string spdLbl = SpeedMultiplier >= 9f ? "⚡ 10×" : (SpeedMultiplier >= 2.5f ? "⚡ 3×" : "⚡ 1×");
-            if (GUI.Button(new Rect(bx + 80f, y + 30f, 64f, 26f), spdLbl, _btnStyle!))
+            if (GUI.Button(new Rect(bx + 80f, y + 31f, 64f, 26f), spdLbl, _btnStyle!))
             {
                 SpeedMultiplier = SpeedMultiplier < 2f ? 3f : (SpeedMultiplier < 8f ? 10f : 1f);
             }
-            if (GUI.Button(new Rect(bx + 148f, y + 30f, 88f, 26f), "⏭ İlerle", _btnStyle!))
+            if (GUI.Button(new Rect(bx + 148f, y + 31f, 88f, 26f), "⏭ Aşama", _btnStyle!))
             {
-                AdvanceToNextStage();
+                SkipCurrentStage();
             }
-            if (GUI.Button(new Rect(bx + 240f, y + 30f, 72f, 26f), "✕ Kapat", _btnStyle!))
+            if (GUI.Button(new Rect(bx + 240f, y + 31f, 72f, 26f), "✕ Kapat", _btnStyle!))
             {
                 Cancel();
             }

@@ -1423,6 +1423,125 @@ namespace Stratocraft.Character
         }
         /// <summary>Tekil yapisal fizik otoritesi (Stage1RigidTimberBridge) ve ic mekan/kapi kontrolcusu referanslari.</summary>
         public Stage1RigidTimberBridge? BoundRigidTimberBridge { get; set; }
+
+        private Stratocraft.Physics.RigidTimber.OrientedBox3D[]? _boundSolidFixtureObbs;
+        private int _boundSolidFixtureObbCount;
+
+        /// <summary>0-GC: Fırın/raf/istasyon ve mobilya katı OBB listesini yatay oyuncu kapsül çarpışmasına bağlar.</summary>
+        public void BindSolidFixtureObbs(Stratocraft.Physics.RigidTimber.OrientedBox3D[]? obbs, int count)
+        {
+            _boundSolidFixtureObbs = obbs;
+            _boundSolidFixtureObbCount = count > 0 ? count : 0;
+        }
+
+        private bool ResolveHorizontalFixtureObbDepenetration(
+            ref float hx, float feetY, ref float hz, float capRadius, float capHeight)
+        {
+            Stratocraft.Physics.RigidTimber.OrientedBox3D[]? obbs = _boundSolidFixtureObbs;
+            int count = _boundSolidFixtureObbCount;
+            if (obbs == null || count <= 0) return false;
+            if (count > obbs.Length) count = obbs.Length;
+
+            float capBot = feetY + 0.15f;
+            float capTop = feetY + capHeight - 0.05f;
+            bool movedAny = false;
+
+            for (int iter = 0; iter < 2; iter++)
+            {
+                bool movedIter = false;
+                for (int i = 0; i < count; i++)
+                {
+                    ref readonly Stratocraft.Physics.RigidTimber.OrientedBox3D box = ref obbs[i];
+                    float halfY = box.HalfExtents.Y;
+                    if (halfY < 0.175f) continue; // Alcak kaliplar / halilar / esikler uzerinden yurunebilir
+                    float minY = box.Center.Y - halfY;
+                    float maxY = box.Center.Y + halfY;
+                    if (maxY <= capBot || minY >= capTop) continue;
+
+                    float dx = hx - box.Center.X;
+                    float dz = hz - box.Center.Z;
+                    float axX = box.AxisX.X;
+                    float axZ = box.AxisX.Z;
+                    float azX = box.AxisZ.X;
+                    float azZ = box.AxisZ.Z;
+                    float lx = dx * axX + dz * axZ;
+                    float lz = dx * azX + dz * azZ;
+                    float ex = box.HalfExtents.X;
+                    float ez = box.HalfExtents.Z;
+
+                    float cx = Mathf.Clamp(lx, -ex, ex);
+                    float cz = Mathf.Clamp(lz, -ez, ez);
+                    float rx = lx - cx;
+                    float rz = lz - cz;
+                    float distSq = rx * rx + rz * rz;
+                    if (distSq >= capRadius * capRadius) continue;
+
+                    float pushLx, pushLz;
+                    if (distSq > 1e-8f)
+                    {
+                        float d = Mathf.Sqrt(distSq);
+                        float pen = capRadius - d;
+                        pushLx = (rx / d) * pen;
+                        pushLz = (rz / d) * pen;
+                    }
+                    else
+                    {
+                        float penX = (ex - Mathf.Abs(lx)) + capRadius;
+                        float penZ = (ez - Mathf.Abs(lz)) + capRadius;
+                        if (penX < penZ)
+                        {
+                            pushLx = lx >= 0f ? penX : -penX;
+                            pushLz = 0f;
+                        }
+                        else
+                        {
+                            pushLx = 0f;
+                            pushLz = lz >= 0f ? penZ : -penZ;
+                        }
+                    }
+
+                    hx += axX * pushLx + azX * pushLz;
+                    hz += axZ * pushLx + azZ * pushLz;
+                    movedAny = true;
+                    movedIter = true;
+                }
+                if (!movedIter) break;
+            }
+            return movedAny;
+        }
+
+        private bool IsHorizontalCapsuleBlockedByFixtureObbs(Vector3 pos, float capRadius, float capHeight)
+        {
+            Stratocraft.Physics.RigidTimber.OrientedBox3D[]? obbs = _boundSolidFixtureObbs;
+            int count = _boundSolidFixtureObbCount;
+            if (obbs == null || count <= 0) return false;
+            if (count > obbs.Length) count = obbs.Length;
+
+            float capBot = pos.y + 0.15f;
+            float capTop = pos.y + capHeight - 0.05f;
+            float rSq = (capRadius - 0.01f) * (capRadius - 0.01f);
+
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly Stratocraft.Physics.RigidTimber.OrientedBox3D box = ref obbs[i];
+                float halfY = box.HalfExtents.Y;
+                if (halfY < 0.175f) continue;
+                float minY = box.Center.Y - halfY;
+                float maxY = box.Center.Y + halfY;
+                if (maxY <= capBot || minY >= capTop) continue;
+
+                float dx = pos.x - box.Center.X;
+                float dz = pos.z - box.Center.Z;
+                float lx = dx * box.AxisX.X + dz * box.AxisX.Z;
+                float lz = dx * box.AxisZ.X + dz * box.AxisZ.Z;
+                float cx = Mathf.Clamp(lx, -box.HalfExtents.X, box.HalfExtents.X);
+                float cz = Mathf.Clamp(lz, -box.HalfExtents.Z, box.HalfExtents.Z);
+                float rx = lx - cx;
+                float rz = lz - cz;
+                if (rx * rx + rz * rz < rSq) return true;
+            }
+            return false;
+        }
         public Stage1TimberInteriorController? BoundInteriorController { get; set; }
 
         /// <summary>Bosluga dusme durumunda geri isinlanilacak guvenli ada koordinatini ayarlar.</summary>
@@ -1984,6 +2103,10 @@ namespace Stratocraft.Character
             bool depenMoved = ResolveHorizontalSolidCapsuleDepenetrationPure(worldChunks, ref hx, pos.y, ref hz, capHeight, capRadius);
             if (BoundRigidTimberBridge != null && BoundRigidTimberBridge.ActivePieceCount > 0 &&
                 BoundRigidTimberBridge.ResolveHorizontalWallDepenetration(ref hx, pos.y, ref hz, capRadius, capHeight))
+            {
+                depenMoved = true;
+            }
+            if (ResolveHorizontalFixtureObbDepenetration(ref hx, pos.y, ref hz, capRadius, capHeight))
             {
                 depenMoved = true;
             }
@@ -2682,6 +2805,11 @@ namespace Stratocraft.Character
             {
                 movedHoriz = true;
             }
+            if (ResolveHorizontalFixtureObbDepenetration(
+                    ref hx, pos.y, ref hz, _movementState.CapsuleRadiusMeters, _movementState.CapsuleHeightMeters))
+            {
+                movedHoriz = true;
+            }
             if (movedHoriz)
             {
                 pos.x = hx;
@@ -3132,6 +3260,12 @@ namespace Stratocraft.Character
                 {
                     return true;
                 }
+            }
+
+            if (_boundSolidFixtureObbCount > 0 &&
+                IsHorizontalCapsuleBlockedByFixtureObbs(next, capsuleRadiusMeters, capsuleHeightMeters))
+            {
+                return true;
             }
 
             if (BoundInteriorController != null)
