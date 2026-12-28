@@ -1156,7 +1156,7 @@ namespace Stratocraft.Character
 
         private void HandleMenuScreenChanged(MenuScreenState screen)
         {
-            if (_menuHost == null)
+            if (_menuHost == null || _menuHost.Navigation == null)
             {
                 return;
             }
@@ -1782,7 +1782,7 @@ namespace Stratocraft.Character
 
         private void SyncClientStateTransitions(ClientConnectionState prevState, NetworkClientSession client)
         {
-            if (_menuHost == null)
+            if (_menuHost == null || _menuHost.Navigation == null)
             {
                 return;
             }
@@ -1892,7 +1892,7 @@ namespace Stratocraft.Character
 
         private void StepDiscoveryAndBrowserPolling(float unscaledDt)
         {
-            if (_menuHost == null)
+            if (_menuHost == null || _menuHost.Navigation == null)
             {
                 return;
             }
@@ -1940,7 +1940,7 @@ namespace Stratocraft.Character
 
         private void UpsertDiscoveredLanRoom(in LanBeaconInfo beacon)
         {
-            if (_menuHost == null)
+            if (_menuHost == null || _menuHost.Navigation == null)
             {
                 return;
             }
@@ -1987,7 +1987,7 @@ namespace Stratocraft.Character
 
         private void UpsertBrowserPongEntry(in ServerBrowserPongInfo pong)
         {
-            if (_menuHost == null)
+            if (_menuHost == null || _menuHost.Navigation == null)
             {
                 return;
             }
@@ -2157,7 +2157,7 @@ namespace Stratocraft.Character
         public void NavigateMenuScreenForTest(MenuScreenState screen)
         {
             InitializeBridgeIfNeeded();
-            if (_menuHost == null)
+            if (_menuHost == null || _menuHost.Navigation == null)
             {
                 return;
             }
@@ -2186,7 +2186,7 @@ namespace Stratocraft.Character
         public void StartSingleplayerForTest(WorldRulesConfig? customRules = null)
         {
             InitializeBridgeIfNeeded();
-            if (_menuHost == null)
+            if (_menuHost == null || _menuHost.Navigation == null)
             {
                 return;
             }

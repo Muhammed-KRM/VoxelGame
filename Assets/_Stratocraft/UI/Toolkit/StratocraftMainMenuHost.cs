@@ -120,7 +120,7 @@ namespace Stratocraft.UI.Toolkit
 
         public void RefreshFriendsAndBrowserViews()
         {
-            if (!_initialized)
+            if (!_initialized || Navigation == null)
             {
                 return;
             }
@@ -346,7 +346,7 @@ namespace Stratocraft.UI.Toolkit
 
         private void Update()
         {
-            if (!_initialized)
+            if (!_initialized || Navigation == null)
             {
                 return;
             }

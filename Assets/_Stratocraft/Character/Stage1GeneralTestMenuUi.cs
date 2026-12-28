@@ -130,7 +130,7 @@ namespace Stratocraft.Character
             GUI.DrawTexture(new Rect(winX, winY + headerH - 1f, winW, 1f), Texture2D.whiteTexture);
             GUI.color = Color.white;
 
-            GUI.Label(new Rect(winX + 18f, winY + 8f, 400f, 26f), "🧪 [F2] STRATOCRAFT GENEL TEST MENÜSÜ", _titleStyle!);
+            GUI.Label(new Rect(winX + 18f, winY + 8f, 470f, 26f), "🧪 [F2] STRATOCRAFT GENEL TEST MENÜSÜ", _titleStyle!);
             GUI.Label(new Rect(winX + 18f, winY + 34f, 420f, 18f), "Tüm mekanik, istasyon ve yapı ekolleri için tek merkezli test paneli", _subStyle!);
 
             // Status pills
@@ -167,15 +167,15 @@ namespace Stratocraft.Character
 
             // Body dimensions
             const float footerH = 38f;
-            const float sidebarW = 248f;
+            const float sidebarW = 266f;
             float bodyY = winY + headerH + 8f;
             float bodyH = winH - headerH - footerH - 16f;
 
             // Left sidebar: Categories
             ReadOnlySpan<F2TestCategoryInfo> cats = F2GeneralTestMenuCatalog.Categories;
             float catY = bodyY + 4f;
-            const float catH = 58f;
-            const float catGap = 7f;
+            const float catH = 64f;
+            const float catGap = 6f;
             for (int i = 0; i < cats.Length; i++)
             {
                 ref readonly F2TestCategoryInfo c = ref cats[i];
@@ -399,7 +399,7 @@ namespace Stratocraft.Character
 
             _titleStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 18,
+                fontSize = 17,
                 fontStyle = FontStyle.Bold,
                 normal = { textColor = new Color(0.95f, 0.97f, 1.0f, 1f) }
             };
