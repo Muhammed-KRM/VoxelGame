@@ -1019,6 +1019,7 @@ namespace Stratocraft.Character
         private readonly Stage1EscapeMenuAndSettingsController _escapeMenuCtrl = new();
         private readonly Stage1SurvivalRecipeBookUi _recipeBookUi = new Stage1SurvivalRecipeBookUi();
         private readonly Stage1GeneralTestMenuUi _generalTestMenuUi = new Stage1GeneralTestMenuUi();
+        private readonly Stage1LiveConstructionDemoRunner _liveBuildDemoRunner = new Stage1LiveConstructionDemoRunner();
         private readonly InGameModStudioController _modStudioCtrl = new InGameModStudioController();
         private readonly EnclosedOxygenFloodFillSystem _oxygenSystem = new();
         private readonly ThermalAndBiologySystem _thermalSystem = new();
@@ -2860,6 +2861,7 @@ namespace Stratocraft.Character
 
             StepAtmosphereSolarCloudsAndHydrology(dt);
             StepActiveLightningVisuals(dt);
+            _liveBuildDemoRunner.Step(Time.unscaledDeltaTime);
             long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
             RecordProfSpan(1, (t2 - t1) * ProfTicksToMs);
 
@@ -4977,6 +4979,7 @@ namespace Stratocraft.Character
                 _rigidTimberBridge.ActivePieceCount,
                 _rigidTimberBridge.RawPieceRemovedFlags);
             _timberInteriorCtrl.SyncFixtureObbCache(out OrientedBox3D[] fxObbs, out byte[] fxMats, out int fxObbCount);
+            _timberSiteRigCtrl.AppendSiteRigSolidObbs(fxObbs, fxMats, ref fxObbCount);
             _worldSurfaceResolver.BindFixtureObbs(fxObbs, fxObbCount, fxMats);
             RecordMoveSubSpan(2, mt2, out long mt3);
 
@@ -12759,6 +12762,7 @@ namespace Stratocraft.Character
             _windmillCtrl.DrawGui(
                 _showAllHud && !hudInteractionBlocked, PlayerCamera, transform);
             DrawWeatherInstrumentCrosshairPromptGui(_showAllHud, hudInteractionBlocked);
+            if (_showAllHud && !hudInteractionBlocked) SubmitU4SiteRigCrosshairPrompt();
             if (_showAllHud && !hudInteractionBlocked &&
                 _timberSiteRigCtrl.TryGetNearestTorqueHudSummary(transform.position, 4.2f, out string torqueHudSummary))
             {
@@ -13038,6 +13042,7 @@ namespace Stratocraft.Character
             _unifiedRadialWheel.DrawOnGui(Screen.width, Screen.height);
             _recipeBookUi.DrawOnGui(Screen.width, Screen.height);
             _modStudioCtrl.DrawOnGui(Screen.width, Screen.height);
+            _liveBuildDemoRunner.DrawOverlayOnGui(Screen.width);
             _generalTestMenuUi.DrawOnGui(
                 Screen.width,
                 Screen.height,
@@ -16937,8 +16942,21 @@ namespace Stratocraft.Character
                 52f);
         }
 
+        private void SubmitU4SiteRigCrosshairPrompt()
+        {
+            if (_timberSiteRigCtrl.TryGetAimedU4SiteRigPrompt(transform.position, PlayerCamera, out string u4Prompt))
+            {
+                _crosshairPromptArbiter.Submit(
+                    Stage1CrosshairPromptArbiter.PriorityWeatherInstrument + 10,
+                    u4Prompt,
+                    680f,
+                    50f);
+            }
+        }
+
         private void DrawHudNotificationToastStack(float screenW, float screenH)
         {
+            if (!Stage1GameSettings.ShowHudFeedbackToasts) return;
             int visibleCount = _hudNotificationStack.CopyTopVisibleNonAlloc(_hudToastScratch);
             if (visibleCount <= 0) return;
 
@@ -17327,10 +17345,10 @@ namespace Stratocraft.Character
             int chosenTopY = (foundPadTerrain && (transform.position.y - sampledPadTerrainY > 2.2f || terrainTopY > playerFootTopY))
                 ? terrainTopY
                 : playerFootTopY;
-            int minWx = Mathf.FloorToInt(padCenter.x) - 15;
-            int maxWx = Mathf.FloorToInt(padCenter.x) + 15;
-            int minWz = Mathf.FloorToInt(padCenter.z) - 15;
-            int maxWz = Mathf.FloorToInt(padCenter.z) + 15;
+            int minWx = Mathf.FloorToInt(padCenter.x) - 16;
+            int maxWx = Mathf.FloorToInt(padCenter.x) + 16;
+            int minWz = Mathf.FloorToInt(padCenter.z) - 16;
+            int maxWz = Mathf.FloorToInt(padCenter.z) + 16;
 
             // Suyun altina ev/santiye kurulumunu onle: _worldChunks VE _fluidChunks (16-bit sonlu akiskan) icinde su/lav varsa kotu maxWaterY+2 yap
             int maxWaterY = -1;
@@ -17396,7 +17414,7 @@ namespace Stratocraft.Character
                     int lz = wz - (cz << 4);
                     if (!_worldChunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null) continue;
 
-                    int clearTop = Mathf.Min(MaxEditableVoxelY - 1, padTopY + 16);
+                    int clearTop = MaxEditableVoxelY - 1;
                     int fillMinY = Mathf.Max(2, padTopY - 8);
                     for (int y = fillMinY; y < padTopY; y++)
                     {
@@ -18594,6 +18612,35 @@ namespace Stratocraft.Character
                 ExecuteGeneralTestScenario(id, out string fb);
                 _miningCtrl.LastFeedbackText = fb;
             };
+            _liveBuildDemoRunner.OnStatusMessage = msg => _miningCtrl.LastFeedbackText = msg;
+            _liveBuildDemoRunner.OnPrepareToolForStage = (_, stage) =>
+            {
+                int slotIdx = stage switch
+                {
+                    1 or 3 => 0,
+                    2 => 4,
+                    4 => 1,
+                    5 or 6 => 2,
+                    7 or 8 => 3,
+                    _ => 5
+                };
+                _holsterCtrl.InventoryUi.SelectHotbarSlot(Mathf.Clamp(slotIdx, 0, 8));
+                _holsterCtrl.ApplySelectedInventoryHotbarSlot(_miningCtrl, _combatBridge);
+            };
+            _liveBuildDemoRunner.OnExecuteStageStep = (schoolIdx, stage) =>
+            {
+                F2BuildingPresetSchool sc = (F2BuildingPresetSchool)Mathf.Clamp(schoolIdx, 0, 4);
+                int beforeCount = _rigidTimberBridge.ActivePieceCount;
+                ExecuteHouseStagingPreset(sc, stage);
+                int afterCount = _rigidTimberBridge.ActivePieceCount;
+                return Mathf.Max(1, afterCount - beforeCount + (stage >= 7 ? 1 : 0));
+            };
+            _generalTestMenuUi.OnStartLiveBuildDemoAction = schoolIdx =>
+            {
+                _hasPendingF2StagePreview = false;
+                _pendingF2RoofOverride = null;
+                _liveBuildDemoRunner.StartDemo(schoolIdx);
+            };
         }
 
         private Vector3 SampleGroundForTestMenu(Vector3 xzPos)
@@ -18913,6 +18960,13 @@ namespace Stratocraft.Character
                     Stage1GameSettings.SetTimeScaleMultiplier(300f);
                     Stage1GameSettings.SaveToPrefs();
                     feedback = "⏱️ [F2] Zaman hızı: 300× (Çok hızlı süreç testi)";
+                    return true;
+                case F2TestScenarioId.Tool_ToggleHudToasts:
+                    Stage1GameSettings.ShowHudFeedbackToasts = !Stage1GameSettings.ShowHudFeedbackToasts;
+                    Stage1GameSettings.SaveToPrefs();
+                    feedback = Stage1GameSettings.ShowHudFeedbackToasts
+                        ? "🔔 [F2] Ekran bildirim yazıları (Toast) AÇILDI."
+                        : "🔕 [F2] Ekran bildirim yazıları (Toast) KAPATILDI.";
                     return true;
                 case F2TestScenarioId.Tool_SaveV5F6:
                     SaveAllChunksToRegionStore();

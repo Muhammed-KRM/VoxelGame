@@ -32,6 +32,7 @@ namespace Stratocraft.Character
 
         // 2) Çevre Etkileri (Üşüme / Sıcaklama / Boğulma / Lav-Asit Hasarı) ve Paket 4A Zaman Akış Hızı (1x - 600x)
         public static bool EnableEnvironmentalEffects = true;
+        public static bool ShowHudFeedbackToasts = true;
         public static float TimeScaleMultiplier = 1.0f;
         public static NetworkTopologyMode ActiveNetworkTopology = NetworkTopologyMode.Singleplayer;
         public static bool IsLocalServerOrHostAuthority = true;
@@ -168,6 +169,7 @@ namespace Stratocraft.Character
             AmbientVolume = Mathf.Clamp01(PlayerPrefs.GetFloat("SC_AmbientVol", 0.75f));
 
             EnableEnvironmentalEffects = PlayerPrefs.GetInt("SC_EnvEffects", 1) != 0;
+            ShowHudFeedbackToasts = PlayerPrefs.GetInt("SC_ShowHudToasts", 1) != 0;
             TimeScaleMultiplier = SolarCalendarAndTimeScaleSystem.ClampTimeScale(
                 PlayerPrefs.GetFloat("SC_TimeScaleMult", 1.00f),
                 isServerOrHostAuthority: true);
@@ -223,6 +225,7 @@ namespace Stratocraft.Character
             PlayerPrefs.SetFloat("SC_AmbientVol", AmbientVolume);
 
             PlayerPrefs.SetInt("SC_EnvEffects", EnableEnvironmentalEffects ? 1 : 0);
+            PlayerPrefs.SetInt("SC_ShowHudToasts", ShowHudFeedbackToasts ? 1 : 0);
             PlayerPrefs.SetFloat("SC_TimeScaleMult", TimeScaleMultiplier);
             PlayerPrefs.SetInt("SC_DiffPreset", DifficultyPreset);
             PlayerPrefs.SetFloat("SC_MobAggro", CreatureAggressionMultiplier);
@@ -632,7 +635,17 @@ namespace Stratocraft.Character
                     ? "Çevre Etkileri (Üşüme / Sıcaklama / Oksijen) AÇILDI."
                     : "Çevre Etkileri (Üşüme / Sıcaklama / Oksijen) KAPATILDI (Sabit 37.0°C & %100 Oksijen).";
             }
-            curY += 48f;
+            curY += 44f;
+
+            string toastQuickLabel = Stage1GameSettings.ShowHudFeedbackToasts
+                ? "🔔 Ekran Bildirim Yazıları (Toast): AÇIK  (Kapatmak İçin Tıkla)"
+                : "🔕 Ekran Bildirim Yazıları (Toast): KAPALI  (Açmak İçin Tıkla)";
+            if (GUI.Button(new Rect(btnX, curY, btnW, 34f), toastQuickLabel, _buttonStyle!))
+            {
+                Stage1GameSettings.ShowHudFeedbackToasts = !Stage1GameSettings.ShowHudFeedbackToasts;
+                Stage1GameSettings.SaveToPrefs();
+            }
+            curY += 42f;
 
             float halfW = (btnW - 12f) * 0.5f;
             if (GUI.Button(new Rect(btnX, curY, halfW, 38f), "💾 Dünyayı Kaydet [F6]", _buttonStyle!))
@@ -858,7 +871,18 @@ namespace Stratocraft.Character
                     ? "Çevre Etkileri AÇILDI."
                     : "Çevre Etkileri KAPATILDI (Üşüme ve sıcaklama devre dışı).";
             }
-            cy += 52f;
+            cy += 46f;
+
+            string toastTabText = Stage1GameSettings.ShowHudFeedbackToasts
+                ? "🔔 EKRAN BİLDİRİM YAZILARI (TOAST): AÇIK (Kapatmak için tıkla)"
+                : "🔕 EKRAN BİLDİRİM YAZILARI (TOAST): KAPALI (Açmak için tıkla)";
+            if (GUI.Button(new Rect(area.x, cy, area.width, 34f), toastTabText,
+                    Stage1GameSettings.ShowHudFeedbackToasts ? _buttonStyle! : _activeTabButtonStyle!))
+            {
+                Stage1GameSettings.ShowHudFeedbackToasts = !Stage1GameSettings.ShowHudFeedbackToasts;
+                Stage1GameSettings.SaveToPrefs();
+            }
+            cy += 44f;
 
             GUI.Label(new Rect(area.x, cy, area.width, 24f),
                 "⚔️ OYUN ZORLUK SEVİYESİ (Zorluk Arttıkça Canlıların Agresifliği, Canları ve Hasarları Artar)", _subHeaderStyle!);

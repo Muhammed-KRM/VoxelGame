@@ -2409,11 +2409,72 @@ namespace Stratocraft.Character
             if (holsterCtrl != null)
             {
                 ResolveDroppedItemKindAndSubId(item.ExplicitKind, item.MaterialId, item.CustomLabel, out InventoryItemKind kind, out byte subId);
+                bool isPhysicalCarryOnly =
+                    kind == InventoryItemKind.FiredBrick ||
+                    kind == InventoryItemKind.AdobeBrick ||
+                    kind == InventoryItemKind.RoofTile ||
+                    kind == InventoryItemKind.RoughStoneChunk ||
+                    kind == InventoryItemKind.LimestoneChunk ||
+                    kind == InventoryItemKind.AshlarBlock ||
+                    kind == InventoryItemKind.TimberPlank ||
+                    kind == InventoryItemKind.FreshConcreteBucket ||
+                    kind == InventoryItemKind.GrobetonLevelingBucket ||
+                    kind == InventoryItemKind.RomanPozzolanaConcreteBucket ||
+                    kind == InventoryItemKind.HydraulicResonanceConcreteBucket ||
+                    kind == InventoryItemKind.MortarBucket ||
+                    kind == InventoryItemKind.SteelHBeamColumn ||
+                    kind == InventoryItemKind.SteelXBraceAndDeck;
+
+                if (isPhysicalCarryOnly && !holsterCtrl.IsCreativeMode)
+                {
+                    float unitKg = InventoryWeightAndEncumbranceSystem.GetUnitMassKg((int)kind);
+                    if (unitKg <= 0.1f) unitKg = 3.2f;
+                    bool isBucket =
+                        kind == InventoryItemKind.FreshConcreteBucket ||
+                        kind == InventoryItemKind.GrobetonLevelingBucket ||
+                        kind == InventoryItemKind.RomanPozzolanaConcreteBucket ||
+                        kind == InventoryItemKind.HydraulicResonanceConcreteBucket ||
+                        kind == InventoryItemKind.MortarBucket;
+
+                    bool picked = isBucket
+                        ? holsterCtrl.CarryCore.TryPickupPhysicalFullBucket((ushort)kind, subId, unitKg, emitLog: true)
+                        : holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(
+                            kind == InventoryItemKind.TimberPlank
+                                ? CarryKind.TimberBoardStack
+                                : (kind == InventoryItemKind.RoofTile
+                                    ? CarryKind.RoofTileStack
+                                    : (kind == InventoryItemKind.AshlarBlock || kind == InventoryItemKind.SteelHBeamColumn || kind == InventoryItemKind.SteelXBraceAndDeck
+                                        ? CarryKind.AshlarBlock
+                                        : CarryKind.BrickStack)),
+                            (ushort)kind,
+                            (ushort)Math.Clamp(item.Count, 1, ushort.MaxValue),
+                            unitKg,
+                            subId,
+                            moisture01: 0f,
+                            compositeOrEntityId: 0u,
+                            hasTwoPersonHaulerHook: false,
+                            isCreativeMode: false,
+                            emitLog: true);
+
+                    if (picked)
+                    {
+                        holsterCtrl.RecalculateTotalCarriedMassKg(0f);
+                        var dispSlot = new VisualInventorySlot { Kind = kind, SubId = subId, Count = item.Count, ShapeDna = item.ShapeDna };
+                        string itemName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in dispSlot);
+                        feedbackNote = $"✋ İKİ ELLE TAŞINIYOR: {item.Count}× {itemName} ([E] Palete Diz | [G] Yere Bırak)";
+                        return true;
+                    }
+                    feedbackNote = "⛔ İki elin dolu veya taşıma sınırı aşıldı! Önce [G] ile elindekini yere bırak veya palete diz.";
+                    return false;
+                }
+
                 if (holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(kind, subId, item.Count, this, item.ShapeDna))
                 {
                     var dispSlot = new VisualInventorySlot { Kind = kind, SubId = subId, Count = item.Count, ShapeDna = item.ShapeDna };
                     string itemName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in dispSlot);
-                    feedbackNote = $"+{item.Count} {itemName}";
+                    feedbackNote = (isPhysicalCarryOnly && holsterCtrl.IsCreativeMode)
+                        ? $"+{item.Count} {itemName} ([F4] Yaratıcı: Çantaya alındı — iki-el taşıma testi için [F4] kapat!)"
+                        : $"+{item.Count} {itemName}";
                     return true;
                 }
                 return false;

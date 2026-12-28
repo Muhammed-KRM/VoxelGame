@@ -96,6 +96,8 @@ namespace Stratocraft.Character
             public int DoorCompositePartCount;
             public float DoorPushTorqueNm;
             public float DoorPushTimerSec;
+            public float DoorTargetAngleRad;
+            public bool DoorTargetActive;
             public float DrynessOrFill01;
             public float WaterLiters;
             public bool HasOiledHidePane;
@@ -2685,18 +2687,19 @@ namespace Stratocraft.Character
                             feedback = "💥 Bu bileşik kapı menteşesinden kopmuş ve yerde yatıyor ([K] ile kaldırıp sağlam söveye takabilirsiniz).";
                             return true;
                         }
-                        bool currentlyOpen = Mathf.Abs(fx.DoorRecord.CurrentAngleRad) > 0.35f;
+                        bool currentlyOpen = fx.DoorTargetActive
+                            ? fx.DoorTargetAngleRad > 0.35f
+                            : Mathf.Abs(fx.DoorRecord.CurrentAngleRad) > 0.35f;
                         fx.IsOpenOrLit = !currentlyOpen;
-                        // Sabit -90° ışınlanma YOK! Kapı kütlesi ve ataletine uygun yumuşak itme torku uygula
-                        float basePushNm = 32f + fx.DoorRecord.MassKg * 0.42f;
-                        fx.DoorPushTorqueNm = fx.IsOpenOrLit ? -basePushNm : basePushNm;
-                        fx.DoorPushTimerSec = Mathf.Clamp(0.45f + fx.DoorRecord.MassKg * 0.0085f, 0.45f, 1.85f);
+                        fx.DoorTargetAngleRad = fx.IsOpenOrLit ? 1.5708f : 0f; // Tek yon: 0° kapali <-> 90° acik
+                        fx.DoorTargetActive = true;
+                        fx.DoorPushTimerSec = 1.6f;
                         fx.DoorRecord.IsSleeping = false;
                         MarkFixturesDirty();
                         RecomputeThermalState(rigidTimberBridge, playerPos);
                         feedback = fx.IsOpenOrLit
-                            ? $"🚪 Bileşik Kapı ({fx.DoorRecord.MassKg:F0} kg) yumuşak açılıyor... (Yalıtım: %{_lastThermalState.SealFactor01 * 100f:0} | Sök: [K])."
-                            : $"🚪 Bileşik Kapı ({fx.DoorRecord.MassKg:F0} kg) kapatılıyor... (Yalıtım: %{_lastThermalState.SealFactor01 * 100f:0} | Sök: [K]).";
+                            ? $"🚪 Bileşik Kapı ({fx.DoorRecord.MassKg:F0} kg) açılıyor (0°→90°) | [K] Sök"
+                            : $"🚪 Bileşik Kapı ({fx.DoorRecord.MassKg:F0} kg) kapatılıyor (90°→0°) | [K] Sök";
                         return true;
                     }
                     fx.IsOpenOrLit = !fx.IsOpenOrLit;
@@ -5525,10 +5528,10 @@ namespace Stratocraft.Character
                 MassKg = massKg,
                 ComOffsetM = new SysVec3(leverX, h * 0.5f, 0f),
                 InertiaY = Mathf.Max(0.25f, iy),
-                CurrentAngleRad = fx.IsOpenOrLit ? -1.55f : 0f,
+                CurrentAngleRad = fx.IsOpenOrLit ? 1.5708f : 0f,
                 AngularVelRadSec = 0f,
-                MinAngleRad = -1.92f,
-                MaxAngleRad = 1.92f,
+                MinAngleRad = 0f,
+                MaxAngleRad = 1.66f,
                 HingeKind = hingeKind,
                 HingeCount = hingeCount,
                 SupportPieceIdx = supIdx >= 0 ? supIdx : 0,
@@ -5573,14 +5576,41 @@ namespace Stratocraft.Character
                     continue;
 
                 float pushNm = 0f;
-                if (fx.DoorPushTimerSec > 0f)
+                if (fx.DoorTargetActive)
+                {
+                    float err = fx.DoorTargetAngleRad - fx.DoorRecord.CurrentAngleRad;
+                    float omega = fx.DoorRecord.AngularVelRadSec;
+                    float inertia = Mathf.Max(0.8f, fx.DoorRecord.InertiaY);
+                    if (Mathf.Abs(err) < 0.025f && Mathf.Abs(omega) < 0.25f)
+                    {
+                        fx.DoorRecord.CurrentAngleRad = fx.DoorTargetAngleRad;
+                        fx.DoorRecord.AngularVelRadSec = 0f;
+                        fx.DoorRecord.IsSleeping = true;
+                        fx.DoorTargetActive = false;
+                        fx.DoorPushTimerSec = 0f;
+                        fx.DoorPushTorqueNm = 0f;
+                    }
+                    else
+                    {
+                        float pdTorque = inertia * (30.0f * err - 8.5f * omega);
+                        pushNm = Mathf.Clamp(pdTorque, -420f, 420f);
+                        fx.DoorPushTorqueNm = pushNm;
+                        fx.DoorPushTimerSec = Mathf.Max(0f, fx.DoorPushTimerSec - dt);
+                        if (fx.DoorPushTimerSec <= 0f)
+                        {
+                            fx.DoorTargetActive = false;
+                            fx.DoorPushTorqueNm = 0f;
+                        }
+                    }
+                }
+                else if (fx.DoorPushTimerSec > 0f)
                 {
                     pushNm = fx.DoorPushTorqueNm;
                     fx.DoorPushTimerSec = Mathf.Max(0f, fx.DoorPushTimerSec - dt);
                     if (fx.DoorPushTimerSec <= 0f) fx.DoorPushTorqueNm = 0f;
                 }
 
-                // Hızlı 0-GC komşu OBB süpürme engel listesi (yalnızca hareketli veya itilen kapılar için doldur)
+                // Hızlı 0-GC komşu OBB süpürme engel listesi (kendi sövesi/eşiği ve 0.40m menteşe komşusu hariç!)
                 int obsCount = 0;
                 if (!fx.DoorRecord.IsSleeping || Mathf.Abs(pushNm) > 0.01f || windSpeed > 2.0f)
                 {
@@ -5590,7 +5620,9 @@ namespace Stratocraft.Character
                         if (j == i) continue;
                         InteriorFixture other = _fixtures[j];
                         if (other.Kind == InteriorFixtureKind.WovenRugAndHideMat) continue;
-                        if ((other.Position - fx.Position).sqrMagnitude > doorReachSq) continue;
+                        if (other.Kind == InteriorFixtureKind.HingedDoor) continue;
+                        float dSq = (other.Position - fx.Position).sqrMagnitude;
+                        if (dSq < 0.25f || dSq > doorReachSq) continue;
                         if (TryBuildFixturePrimaryObb(other, includeOpenDoors: true, out OrientedBox3D otherObb, out _))
                         {
                             _doorSweepObstaclesScratch[obsCount++] = otherObb;
@@ -5608,7 +5640,7 @@ namespace Stratocraft.Character
                     _doorSweepObstaclesScratch.AsSpan(0, obsCount),
                     ExtraDoorSweepObstaclePredicate,
                     isWetWeather: isRaining,
-                    emitLog: true);
+                    emitLog: false);
 
                 fx.IsOpenOrLit = Mathf.Abs(fx.DoorRecord.CurrentAngleRad) > 0.35f;
                 fx.IsBoltedLocked = fx.DoorRecord.IsBolted;
@@ -5747,6 +5779,11 @@ namespace Stratocraft.Character
                 supportMaxTorqueNm: supportMaxTorqueNm,
                 hingeOriginWorld: new SysVec3(hingeWorldPos.x, hingeWorldPos.y, hingeWorldPos.z),
                 hingeBaseRotation: new SysQuat(baseQ.x, baseQ.y, baseQ.z, baseQ.w));
+            fx.DoorRecord.MinAngleRad = 0f;
+            fx.DoorRecord.MaxAngleRad = 1.66f;
+            fx.DoorRecord.CurrentAngleRad = 0f;
+            fx.DoorTargetActive = false;
+            fx.DoorTargetAngleRad = 0f;
             fx.HasCompositeDoorRecord = true;
 
             HingedCompositeDoorSystem.TryMountDoorOnSupport(

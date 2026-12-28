@@ -4758,6 +4758,357 @@ namespace Stratocraft.Character
             return true;
         }
 
+        // =====================================================================
+        // WP-3: U4 KALIP / KURUTMA RAFI / CLAMP KILN / PALET KIZAGI — KATI OBB + [E] ETKILESIM + HUD
+        // =====================================================================
+
+        public void AppendSiteRigSolidObbs(OrientedBox3D[] destObbs, byte[] destMats, ref int count)
+        {
+            if (destObbs == null || destMats == null || count >= destObbs.Length) return;
+
+            ReadOnlySpan<SiteStationAndPileRegistry.BrickDryingRackSiteRecord> racks = StationsAndPiles.DryingRacksSpan;
+            for (int i = 0; i < racks.Length && count < destObbs.Length; i++)
+            {
+                if (!racks[i].IsActive) continue;
+                var p = racks[i].Position;
+                Quaternion q = Quaternion.Euler(0f, racks[i].YawDegrees, 0f);
+                destObbs[count] = OrientedBox3D.FromPositionRotationSize(
+                    new SysVec3(p.X, p.Y + 1.05f, p.Z),
+                    new System.Numerics.Quaternion(q.x, q.y, q.z, q.w),
+                    new SysVec3(2.12f, 2.10f, 1.08f));
+                destMats[count] = MaterialIdCatalog.OakWood;
+                count++;
+            }
+
+            ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
+            for (int i = 0; i < kilns.Length && count < destObbs.Length; i++)
+            {
+                if (!kilns[i].IsActive) continue;
+                var p = kilns[i].Position;
+                destObbs[count] = OrientedBox3D.FromPositionRotationSize(
+                    new SysVec3(p.X, p.Y + 0.72f, p.Z),
+                    System.Numerics.Quaternion.Identity,
+                    new SysVec3(1.90f, 1.44f, 1.90f));
+                destMats[count] = MaterialIdCatalog.FiredClayBrick;
+                count++;
+            }
+
+            ReadOnlySpan<SiteStationAndPileRegistry.PalletSledSiteRecord> sleds = StationsAndPiles.PalletSledsSpan;
+            for (int i = 0; i < sleds.Length && count < destObbs.Length; i++)
+            {
+                if (!sleds[i].IsActive) continue;
+                var p = sleds[i].Position;
+                Quaternion q = Quaternion.Euler(0f, sleds[i].YawDegrees, 0f);
+                destObbs[count] = OrientedBox3D.FromPositionRotationSize(
+                    new SysVec3(p.X, p.Y + 0.16f, p.Z),
+                    new System.Numerics.Quaternion(q.x, q.y, q.z, q.w),
+                    new SysVec3(1.32f, 0.32f, 1.90f));
+                destMats[count] = MaterialIdCatalog.OakWood;
+                count++;
+            }
+
+            ReadOnlySpan<ArchitecturalStationRecord> stations = StationsAndPiles.StationsSpan;
+            for (int i = 0; i < stations.Length && count < destObbs.Length; i++)
+            {
+                if (!stations[i].IsActive) continue;
+                var p = stations[i].Position;
+                Quaternion q = Quaternion.Euler(0f, stations[i].YawDegrees, 0f);
+                destObbs[count] = OrientedBox3D.FromPositionRotationSize(
+                    new SysVec3(p.X, p.Y + 0.45f, p.Z),
+                    new System.Numerics.Quaternion(q.x, q.y, q.z, q.w),
+                    new SysVec3(1.68f, 0.90f, 1.12f));
+                destMats[count] = MaterialIdCatalog.Stone;
+                count++;
+            }
+        }
+
+        private bool TryFindBestAimedU4Entity(
+            Vector3 playerPos,
+            UnityEngine.Camera? cam,
+            float maxDist,
+            out int entityKind, // 1=Mold, 2=DryingRack, 3=ClampKiln, 4=PalletSled
+            out uint entityId)
+        {
+            entityKind = 0;
+            entityId = 0u;
+            float bestScore = float.MaxValue;
+            Vector3 camOrig = cam != null ? cam.transform.position : (playerPos + Vector3.up * 1.55f);
+            Vector3 camFwd = cam != null ? cam.transform.forward : Vector3.forward;
+
+            int bestKind = 0;
+            uint bestId = 0u;
+
+            void TestCandidate(int kind, uint id, SysVec3 sp, float yOffset, float radiusBonus)
+            {
+                Vector3 wp = new Vector3(sp.X, sp.Y + yOffset, sp.Z);
+                float dist = Vector3.Distance(playerPos, new Vector3(sp.X, playerPos.y, sp.Z));
+                if (dist > maxDist) return;
+                Vector3 to = (wp - camOrig);
+                float camDist = to.magnitude;
+                if (camDist < 0.05f) return;
+                float dot = Vector3.Dot(camFwd, to / camDist);
+                if (dot < 0.78f && dist > 1.8f) return;
+                float score = camDist - dot * radiusBonus;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    bestKind = kind;
+                    bestId = id;
+                }
+            }
+
+            ReadOnlySpan<SiteStationAndPileRegistry.BrickMoldSiteRecord> molds = StationsAndPiles.BrickMoldsSpan;
+            for (int i = 0; i < molds.Length; i++)
+                if (molds[i].IsActive) TestCandidate(1, molds[i].Id, molds[i].Position, 0.08f, 1.35f);
+
+            ReadOnlySpan<SiteStationAndPileRegistry.BrickDryingRackSiteRecord> racks = StationsAndPiles.DryingRacksSpan;
+            for (int i = 0; i < racks.Length; i++)
+                if (racks[i].IsActive) TestCandidate(2, racks[i].Id, racks[i].Position, 1.0f, 1.25f);
+
+            ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
+            for (int i = 0; i < kilns.Length; i++)
+                if (kilns[i].IsActive) TestCandidate(3, kilns[i].Id, kilns[i].Position, 0.72f, 1.25f);
+
+            ReadOnlySpan<SiteStationAndPileRegistry.PalletSledSiteRecord> sleds = StationsAndPiles.PalletSledsSpan;
+            for (int i = 0; i < sleds.Length; i++)
+                if (sleds[i].IsActive) TestCandidate(4, sleds[i].Id, sleds[i].Position, 0.25f, 1.20f);
+
+            entityKind = bestKind;
+            entityId = bestId;
+            return bestKind != 0;
+        }
+
+        public bool TryGetAimedU4SiteRigPrompt(Vector3 playerPos, UnityEngine.Camera? cam, out string promptText)
+        {
+            promptText = string.Empty;
+            if (!TryFindBestAimedU4Entity(playerPos, cam, 3.8f, out int kind, out uint id))
+                return false;
+
+            if (kind == 1)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.BrickMoldSiteRecord> molds = StationsAndPiles.BrickMoldsSpan;
+                for (int i = 0; i < molds.Length; i++)
+                {
+                    if (!molds[i].IsActive || molds[i].Id != id) continue;
+                    string step = molds[i].Mold.State switch
+                    {
+                        BrickMoldState.Sanded => "[E] Yoğrulmuş Kil Bas",
+                        BrickMoldState.ClayFilled => "[E] Üstü Düz Sıyır",
+                        BrickMoldState.StruckFlat => "[E] Kalıptan Çıkar (Yaş Tuğla)",
+                        _ => "[E] Kumla (Kalıbı Hazırla)"
+                    };
+                    promptText = $"🧱 Ahşap Kalıp ({molds[i].Mold.MoldKind} #{id}) — {step}";
+                    return true;
+                }
+            }
+            else if (kind == 2)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.BrickDryingRackSiteRecord> racks = StationsAndPiles.DryingRacksSpan;
+                for (int i = 0; i < racks.Length; i++)
+                {
+                    if (!racks[i].IsActive || racks[i].Id != id) continue;
+                    string sh = racks[i].IsSheltered ? "Korumalı" : "Açık Hava";
+                    promptText = $"🪵 Tuğla Kurutma Rafı (#{id} · {sh} · {racks[i].OccupiedSlotCount}/24)\n[E] Yaş Tuğla Yükle / Kuru Tuğla Al";
+                    return true;
+                }
+            }
+            else if (kind == 3)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
+                for (int i = 0; i < kilns.Length; i++)
+                {
+                    if (!kilns[i].IsActive || kilns[i].Id != id) continue;
+                    ref readonly ClampKilnRecord k = ref kilns[i].Kiln;
+                    string st = k.IsFiringComplete
+                        ? $"PİŞTİ ({k.GoodFiredCount} sağlam · {k.CurrentTempC:0}°C) — [E] Tuğlaları Al"
+                        : (k.IsLit
+                            ? $"YANIYOR ({k.CurrentTempC:0}°C · %{k.FiringProgress01 * 100f:0})"
+                            : $"HAZIR ({k.TotalLoadedBricks} tuğla · {k.FuelUnitsLoaded} yakıt) — [E] Ateşle");
+                    promptText = $"🔥 Sahra Tuğla Ocağı (ClampKiln #{id})\n{st}";
+                    return true;
+                }
+            }
+            else if (kind == 4)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.PalletSledSiteRecord> sleds = StationsAndPiles.PalletSledsSpan;
+                for (int i = 0; i < sleds.Length; i++)
+                {
+                    if (!sleds[i].IsActive || sleds[i].Id != id) continue;
+                    string load = sleds[i].LoadedPileId != 0u
+                        ? $"Yüklü Palet #{sleds[i].LoadedPileId} — [E] İndir"
+                        : "Boş — [E] Yakındaki Paleti Yükle";
+                    promptText = $"🛷 Palet Kızağı (#{id}) — {load}";
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public bool TryHandleInteractU4SiteRig(
+            Vector3 playerPos,
+            UnityEngine.Camera? cam,
+            bool shiftHeld,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            Material? sharedMat,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if (!TryFindBestAimedU4Entity(playerPos, cam, 3.8f, out int kind, out uint id))
+                return false;
+
+            if (kind == 1)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.BrickMoldSiteRecord> molds = StationsAndPiles.BrickMoldsSpan;
+                for (int i = 0; i < molds.Length; i++)
+                {
+                    if (!molds[i].IsActive || molds[i].Id != id) continue;
+                    BrickMoldState st = molds[i].Mold.State;
+                    Vector3 moldPos = new Vector3(molds[i].Position.X, molds[i].Position.Y, molds[i].Position.Z);
+                    bool isTile = molds[i].Mold.MoldKind == BrickMoldKind.CurvedTileMold;
+                    if (st == BrickMoldState.Placed || st == BrickMoldState.Demolded || st == BrickMoldState.None)
+                    {
+                        if (!holsterCtrl.IsCreativeMode && !holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.SandPile, 0, 1, miningCtrl, ignoreSubId: true))
+                        {
+                            feedback = "⚠️ Kalıbı kumlamak için 1× Kum (SandPile) gerekir!";
+                            return true;
+                        }
+                        return TryStepBrickMoldVisual(id, sandStep: true, fillClayStep: false, strikeStep: false, demoldStep: false, isAdobeMix: false, 1f, Span<DryingBrickSlot>.Empty, out _, out feedback);
+                    }
+                    if (st == BrickMoldState.Sanded)
+                    {
+                        if (!holsterCtrl.IsCreativeMode && !holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 0, 1, miningCtrl, ignoreSubId: true))
+                        {
+                            feedback = "⚠️ Kalıba basmak için 1× Kil (ClayLump) gerekir!";
+                            return true;
+                        }
+                        return TryStepBrickMoldVisual(id, sandStep: false, fillClayStep: true, strikeStep: false, demoldStep: false, isAdobeMix: false, 1f, Span<DryingBrickSlot>.Empty, out _, out feedback);
+                    }
+                    if (st == BrickMoldState.ClayFilled)
+                    {
+                        return TryStepBrickMoldVisual(id, sandStep: false, fillClayStep: false, strikeStep: true, demoldStep: false, isAdobeMix: false, 1f, Span<DryingBrickSlot>.Empty, out _, out feedback);
+                    }
+                    if (st == BrickMoldState.StruckFlat)
+                    {
+                        Span<DryingBrickSlot> outSlots = stackalloc DryingBrickSlot[6];
+                        bool ok = TryStepBrickMoldVisual(id, sandStep: false, fillClayStep: false, strikeStep: false, demoldStep: true, isAdobeMix: false, 1f, outSlots, out DemoldResult res, out feedback);
+                        if (ok && res.IntactGreenCount > 0)
+                        {
+                            // Yakindaki kurutma rafina otomatik yukle; yoksa yere/iki-el tasimaya birak
+                            int loadedToRack = 0;
+                            ReadOnlySpan<SiteStationAndPileRegistry.BrickDryingRackSiteRecord> racks = StationsAndPiles.DryingRacksSpan;
+                            for (int r = 0; r < racks.Length && loadedToRack < res.IntactGreenCount; r++)
+                            {
+                                if (!racks[r].IsActive) continue;
+                                if (Vector3.Distance(moldPos, new Vector3(racks[r].Position.X, racks[r].Position.Y, racks[r].Position.Z)) > 6.0f) continue;
+                                while (loadedToRack < res.IntactGreenCount && TryLoadGreenBrickIntoDryingRackVisual(racks[r].Id, in outSlots[loadedToRack], out _))
+                                    loadedToRack++;
+                            }
+                            int left = res.IntactGreenCount - loadedToRack;
+                            if (left > 0)
+                            {
+                                InventoryItemKind dropK = isTile ? InventoryItemKind.RoofTile : InventoryItemKind.AdobeBrick;
+                                miningCtrl.SpawnPhysicalWorldItem(moldPos + Vector3.up * 0.25f, dropK, 0, left, default, sharedMat);
+                            }
+                            if (loadedToRack > 0) feedback += $" ({loadedToRack} adet yakındaki kurutma rafına dizildi!)";
+                        }
+                        return true;
+                    }
+                }
+            }
+            else if (kind == 2)
+            {
+                Span<DryingBrickSlot> dried = stackalloc DryingBrickSlot[4];
+                int taken = StationsAndPiles.TryWithdrawDriedSlotsFromRack(id, dried, requireFullyDry: true);
+                if (taken > 0)
+                {
+                    InventoryItemKind k = dried[0].IsTile ? InventoryItemKind.RoofTile : InventoryItemKind.FiredBrick;
+                    if (!holsterCtrl.IsCreativeMode && holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(CarryKind.BrickStack, (ushort)k, (ushort)Math.Clamp(taken, 1, ushort.MaxValue), 3.2f, emitLog: false))
+                    {
+                        feedback = $"✅ Kurutma Rafından {taken}× kuru tuğla/kiremit iki eline alındı! ([E] ClampKiln'e / palete diz, [G] bırak)";
+                    }
+                    else
+                    {
+                        DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, k, 0, taken, playerPos + Vector3.up * 0.25f, default, out string ch);
+                        feedback = $"✅ Kurutma Rafından {taken}× kuru tuğla/kiremit alındı ({ch})!";
+                    }
+                    return true;
+                }
+                if (holsterCtrl.IsCreativeMode || holsterCtrl.InventoryUi.TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 0, 1, miningCtrl, ignoreSubId: true))
+                {
+                    DryingBrickSlot green = DryingBrickSlot.CreateGreen(isAdobe: false, isTile: false, isSheltered: false, initialTempC: 20f);
+                    if (TryLoadGreenBrickIntoDryingRackVisual(id, in green, out int slotIdx))
+                    {
+                        feedback = $"🪵 Kurutma Rafına yaş tuğla (#{slotIdx + 1}) dizildi (%22→%5 nem, yağmura dikkat)!";
+                        return true;
+                    }
+                }
+                feedback = "🪵 Kurutma Rafı boş veya tuğlalar henüz kurumadı (zamanı [60×] hızlandırabilirsiniz)!";
+                return true;
+            }
+            else if (kind == 3)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
+                for (int i = 0; i < kilns.Length; i++)
+                {
+                    if (!kilns[i].IsActive || kilns[i].Id != id) continue;
+                    ref readonly ClampKilnRecord k = ref kilns[i].Kiln;
+                    if (!k.IsLit && !k.IsFiringComplete)
+                    {
+                        bool lit = TryIgniteClampKilnVisual(id);
+                        feedback = lit
+                            ? $"🔥 Sahra Tuğla Ocağı (#{id}) ateşlendi! (950°C hedefi — zamanı [60×/300×] hızlandırıp pişirebilirsiniz)"
+                            : "⚠️ Ocak ateşlenemedi (yakıt veya kuru tuğla kontrol edin)!";
+                        return true;
+                    }
+                    if (k.IsFiringComplete)
+                    {
+                        TryUnloadClampKilnVisual(id, 4, usingIronTongs: holsterCtrl.IsCreativeMode || shiftHeld, out KilnUnloadAttemptResult res, out int ash, out feedback);
+                        if (res.UnloadedCount > 0)
+                        {
+                            if (!holsterCtrl.IsCreativeMode && holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(CarryKind.BrickStack, (ushort)InventoryItemKind.FiredBrick, (ushort)Math.Clamp(res.UnloadedCount, 1, ushort.MaxValue), 3.2f, emitLog: false))
+                            {
+                                feedback += " → İki eline alındı ([E] palete diz / [G] bırak)!";
+                            }
+                            else
+                            {
+                                DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.FiredBrick, 0, res.UnloadedCount, playerPos + Vector3.up * 0.25f, default, out _);
+                            }
+                        }
+                        if (ash > 0) miningCtrl.SpawnPhysicalWorldItem(playerPos + Vector3.up * 0.2f, InventoryItemKind.CharcoalChunk, 0, ash, default, sharedMat);
+                        return true;
+                    }
+                    feedback = $"🔥 Ocak hâlâ yanıyor ({k.CurrentTempC:0}°C, %{k.FiringProgress01 * 100f:0}) — soğumasını bekleyin!";
+                    return true;
+                }
+            }
+            else if (kind == 4)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.PalletSledSiteRecord> sleds = StationsAndPiles.PalletSledsSpan;
+                for (int i = 0; i < sleds.Length; i++)
+                {
+                    if (!sleds[i].IsActive || sleds[i].Id != id) continue;
+                    if (sleds[i].LoadedPileId != 0u)
+                    {
+                        Vector3 dropPos = playerPos + (cam != null ? cam.transform.forward : Vector3.forward) * 1.8f;
+                        dropPos.y = sleds[i].Position.Y;
+                        if (TryUnloadPalletFromSledVisual(id, dropPos, out uint unloadedId))
+                        {
+                            feedback = $"🛷 Palet #{unloadedId} kızaktan yere indirildi!";
+                            return true;
+                        }
+                    }
+                    else if (TryFindNearestSitePile(new Vector3(sleds[i].Position.X, sleds[i].Position.Y, sleds[i].Position.Z), 3.6f, out uint nearPileId, out _))
+                    {
+                        return TryLoadPalletOntoSledVisual(id, nearPileId, out feedback);
+                    }
+                    feedback = "🛷 Kızak boş — yüklemek için 3.6 m içinde bir şantiye paleti olmalı!";
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public bool TryLoadPalletOntoSledVisual(uint sledId, uint pileId, out string feedback)
         {
             if (!StationsAndPiles.TryLoadPalletOntoSled(sledId, pileId, out feedback))
@@ -6272,6 +6623,11 @@ namespace Stratocraft.Character
             if (!eHeldContinuous &&
                 (holsterCtrl.PhysicalCarry.IsCarrying || (holsterCtrl.IsCreativeMode && shiftHeld)) &&
                 TryDepositFromHolsterCarryIntoNearestPallet(playerPos, holsterCtrl, shiftHeld, sharedVoxelMat, out feedback))
+            {
+                return true;
+            }
+            if (!eHeldContinuous &&
+                TryHandleInteractU4SiteRig(playerPos, UnityEngine.Camera.main, shiftHeld, holsterCtrl, miningCtrl, sharedVoxelMat, out feedback))
             {
                 return true;
             }

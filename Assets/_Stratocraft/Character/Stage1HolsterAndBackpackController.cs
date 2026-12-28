@@ -4804,6 +4804,33 @@ namespace Stratocraft.Character
                         MaterialIdCatalog.WoodPlank);
                 }
             }
+            else if (CarryCore.PhysicalCarry.IsCarrying && !IsCarryingShoulderLog && !IsCarryingBrickHod)
+            {
+                if (CarryCore.PhysicalCarry.Kind == CarryKind.DualBuckets)
+                {
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.16f, -0.22f, -0.16f), new SysVec3(0.16f, 0.14f, 0.16f), MaterialIdCatalog.OakWood);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.14f, 0.08f, -0.14f), new SysVec3(0.14f, 0.15f, 0.14f), MaterialIdCatalog.WetPortlandConcrete);
+                }
+                else
+                {
+                    int brickCount = 1;
+                    byte pMat = MaterialIdCatalog.FiredClayBrick;
+                    if (CarryCore.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry se))
+                    {
+                        brickCount = Mathf.Clamp(se.Count, 1, 4);
+                        pMat = se.ItemKindId == (ushort)InventoryItemKind.AdobeBrick ? MaterialIdCatalog.AdobeBrickBlock
+                             : se.ItemKindId == (ushort)InventoryItemKind.RoughStoneChunk || se.ItemKindId == (ushort)InventoryItemKind.LimestoneChunk ? MaterialIdCatalog.Stone
+                             : se.ItemKindId == (ushort)InventoryItemKind.AshlarBlock ? MaterialIdCatalog.CutAshlarStone
+                             : se.ItemKindId == (ushort)InventoryItemKind.SteelHBeamColumn || se.ItemKindId == (ushort)InventoryItemKind.SteelXBraceAndDeck ? MaterialIdCatalog.StructuralSteelHBeam
+                             : MaterialIdCatalog.FiredClayBrick;
+                    }
+                    for (int b = 0; b < brickCount; b++)
+                    {
+                        float y0 = -0.12f + b * 0.09f;
+                        EmitBoxTris(_heldBlockTris, new SysVec3(-0.16f, y0, -0.11f), new SysVec3(0.16f, y0 + 0.08f, 0.11f), pMat);
+                    }
+                }
+            }
             else
             {
                 HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(

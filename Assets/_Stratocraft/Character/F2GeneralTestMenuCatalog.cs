@@ -60,7 +60,8 @@ namespace Stratocraft.Character
         Tool_TimeScale300x = 508,
         Tool_SaveV5F6 = 509,
         Tool_LoadV5ShiftF9 = 510,
-        Tool_GiveStarterToolsKit = 511
+        Tool_GiveStarterToolsKit = 511,
+        Tool_ToggleHudToasts = 512
     }
 
     public readonly struct F2TestCategoryInfo
@@ -334,6 +335,13 @@ namespace Stratocraft.Character
                 "Zaman Hızı: 300×",
                 "Çok hızlı süreç testi",
                 "Tam pişirim ve uzun beton kürlenmesi testleri için kullan.",
+                closesMenuOnRun: false),
+            new(F2TestScenarioId.Tool_ToggleHudToasts,
+                F2TestCategoryId.WorldToolsAndModes,
+                "HUD",
+                "Ekran Bildirim Yazıları (Toast) Aç / Kapat",
+                "Üstte beliren kısa bilgi/çarpma bildirimlerini açıp kapatır (Ayarlara kaydedilir)",
+                "Ekranın önünü kapatan bildirimleri gizlemek için kapat; [ESC] ayarlarından da değişir.",
                 closesMenuOnRun: false),
             new(F2TestScenarioId.Tool_SaveV5F6,
                 F2TestCategoryId.WorldToolsAndModes,

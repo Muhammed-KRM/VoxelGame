@@ -35,6 +35,7 @@ namespace Stratocraft.Character
 
         /// <summary>(schoolIdx 0..4, stage 1..10, immediateNoPreview)</summary>
         public Action<int, int, bool>? OnRunBuildingStageAction;
+        public Action<int>? OnStartLiveBuildDemoAction;
         public Action<F2TestScenarioId>? OnRunTestScenarioAction;
         /// <summary>(schoolIdx 0..4, stage 1..10) -> ozet metin</summary>
         public Func<int, int, string>? GetBuildingStageSummaryFunc;
@@ -244,9 +245,16 @@ namespace Stratocraft.Character
             }
 
             GUI.Label(
-                new Rect(pane.x + 4f, pane.y + tabH + 8f, pane.width - 8f, 20f),
+                new Rect(pane.x + 4f, pane.y + tabH + 8f, pane.width - 196f, 22f),
                 $"{s_BuildingSchoolNames[SelectedBuildingSchoolIndex]} — {s_BuildingSchoolDescs[SelectedBuildingSchoolIndex]}",
                 _subStyle!);
+            if (GUI.Button(new Rect(pane.x + pane.width - 186f, pane.y + tabH + 5f, 184f, 26f), "🤖 Canlı İnşa Et (0→10)", _btnPrimaryStyle!))
+            {
+                int school = SelectedBuildingSchoolIndex;
+                Close(restoreCursorLock: true);
+                OnStartLiveBuildDemoAction?.Invoke(school);
+                return;
+            }
 
             float listY = pane.y + tabH + 32f;
             Rect viewOuter = new Rect(pane.x, listY, pane.width, Mathf.Max(100f, pane.height - (listY - pane.y)));
