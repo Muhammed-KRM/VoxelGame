@@ -1662,11 +1662,14 @@ namespace Stratocraft.Character
 
                 Vector3 toItem = itemPos - rayOrigin;
                 float along = Vector3.Dot(toItem, rayDir);
-                if (along < -0.15f || along > maxReach + 0.55f) continue;
+                if (along < 0.10f || along > maxReach + 0.35f) continue;
 
-                Vector3 closestOnRay = rayOrigin + rayDir * Mathf.Max(0f, along);
+                float dot = distToCam > 0.01f ? (along / distToCam) : 0f;
+                if (dot < 0.88f) continue;
+
+                Vector3 closestOnRay = rayOrigin + rayDir * along;
                 float perpDist = Vector3.Distance(closestOnRay, itemPos);
-                float allowedRadius = distToPlayer <= 1.45f ? 0.75f : 0.60f;
+                float allowedRadius = distToPlayer <= 1.45f ? 0.36f : 0.30f;
                 if (perpDist > allowedRadius) continue;
 
                 float score = perpDist * 2.4f + along * 0.35f;

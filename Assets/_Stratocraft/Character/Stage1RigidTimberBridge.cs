@@ -4524,6 +4524,10 @@ namespace Stratocraft.Character
         /// [K] ile oyuncunun yanlis diktigi veya yerdeki herhangi bir kutuk/diregi GERCEK KUTUK olarak geri almasini saglar!
         /// Uzerine yapi/kiris/duvar baglanmis tasiyici parcalari guvenlik geregi geri aldirmaz (once usttekini sok veya [V] Kip 4 ile kes).
         /// </summary>
+        /// <summary>Devir #127: [K] ile sokulen son parcanin gercek turu ve malzeme kimligi (tugla/tas/beton/celik/odun ayrimi!).</summary>
+        public RigidTimberPieceKind LastRetrievedPieceKind { get; private set; }
+        public byte LastRetrievedMaterialId { get; private set; }
+
         public bool TryRetrieveAimedTimberPiece(
             Vector3 rayOrigin, Vector3 rayDir, float maxRange,
             out float retrievedLengthM, out float retrievedDiamM, out byte retrievedWoodMat, out string feedback,
@@ -4532,6 +4536,8 @@ namespace Stratocraft.Character
             retrievedLengthM = 0f;
             retrievedDiamM = 0.42f;
             retrievedWoodMat = MaterialIdCatalog.OakWood;
+            LastRetrievedPieceKind = default;
+            LastRetrievedMaterialId = 0;
             feedback = string.Empty;
 
             if (!TryRaycastAnyPiece(rayOrigin, rayDir, maxRange, out int bestIdx, out _, out _, out _))
@@ -4546,7 +4552,9 @@ namespace Stratocraft.Character
 
             retrievedLengthM = p.LengthM;
             retrievedDiamM = p.DiameterM;
-            retrievedWoodMat = WoodSpeciesPhysicsLut.ToMaterialId(p.Species);
+            LastRetrievedPieceKind = p.Kind;
+            LastRetrievedMaterialId = _pieceMaterialIds[bestIdx];
+            retrievedWoodMat = _pieceMaterialIds[bestIdx] != 0 ? _pieceMaterialIds[bestIdx] : WoodSpeciesPhysicsLut.ToMaterialId(p.Species);
 
             uint pid = p.PieceId;
             RigidTimberPieceKind retrievedKind = p.Kind;
@@ -4561,8 +4569,62 @@ namespace Stratocraft.Character
             RevisionDiagnosticLogger.LogEvent(
                 "[R4.5-COLLAPSE]",
                 nameof(TryRetrieveAimedTimberPiece),
-                $"pieceId={pid} islandId={removedIsland} kind={retrievedKind} wokenCount={wokenCount}");
-            feedback = $"♻️ {retrievedKind} ({retrievedLengthM:F2}m) sökülüp bütün kütük olarak geri alındı!";
+                $"Retrieved id={pid} kind={retrievedKind} mat={LastRetrievedMaterialId} woken={wokenCount}");
+            feedback = retrievedKind switch
+            {
+                RigidTimberPieceKind.MasonryBlock or RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone
+                    => "🧱 Tuğla / Taş blok söküldü!",
+                RigidTimberPieceKind.ConcreteElement
+                    => "🪨 Beton eleman kırılarak söküldü (moloz/agrega iadesi)!",
+                RigidTimberPieceKind.SteelHBeam or RigidTimberPieceKind.SteelDeck
+                    => "🏗️ Çelik yapı elemanı söküldü!",
+                _ => $"🪵 {retrievedLengthM:F2}m ahşap parça söküldü!"
+            };
+            return true;
+        }
+
+        /// <summary>
+        /// Devir #127: Oyuncu baktigi yerdeki harcsiz/serbest duran tugla, kerpic veya kesme tas parcayi [E] ile geri alir.
+        /// </summary>
+        public bool TryPickupLooseAimedMasonryPiece(
+            Vector3 rayOrigin,
+            Vector3 rayDir,
+            float maxRange,
+            out byte materialId,
+            out RigidTimberPieceKind pieceKind,
+            out string feedback)
+        {
+            materialId = 0;
+            pieceKind = default;
+            feedback = string.Empty;
+            if (!TryRaycastAnyPiece(rayOrigin, rayDir, maxRange, out int bestIdx, out _, out _, out _))
+                return false;
+
+            ref RigidStructurePiece p = ref _pieces[bestIdx];
+            if (p.Kind != RigidTimberPieceKind.MasonryBlock &&
+                p.Kind != RigidTimberPieceKind.ArchVoussoir &&
+                p.Kind != RigidTimberPieceKind.ArchKeystone)
+                return false;
+
+            // Harcla guclu baglanmis/yuk tasiyan bloklar [E] ile degil [K] veya keski ile sokulur
+            if (HasDependentLoadedPieces(bestIdx, out _, out _))
+                return false;
+
+            materialId = _pieceMaterialIds[bestIdx];
+            pieceKind = p.Kind;
+            uint pid = p.PieceId;
+            int removedIsland = p.IslandId;
+            TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), pid);
+            MarkPieceRemovedAndCleanupVisual(bestIdx);
+            MarkIslandPlayerModified(removedIsland);
+            MarkStructureDirty();
+            MarkIslandDirty(removedIsland);
+            ReevaluateStaticEquilibrium(_soilSampler.WorldChunks);
+            feedback = materialId == MaterialIdCatalog.AdobeBrickBlock
+                ? "🧱 Kerpiç tuğla [E] ile iki eline geri alındı!"
+                : (materialId == MaterialIdCatalog.CutAshlarStone || materialId == MaterialIdCatalog.Stone
+                    ? "🪨 Taş blok [E] ile iki eline geri alındı!"
+                    : "🧱 Pişmiş tuğla [E] ile iki eline geri alındı!");
             return true;
         }
 

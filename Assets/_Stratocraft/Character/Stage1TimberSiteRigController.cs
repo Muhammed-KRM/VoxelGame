@@ -2747,6 +2747,65 @@ namespace Stratocraft.Character
             return false;
         }
 
+        public bool TryRemoveBrickMold(uint moldId, out BrickMoldKind removedKind)
+        {
+            removedKind = BrickMoldKind.BrickMold1;
+            for (int i = 0; i < _brickMolds.Length; i++)
+            {
+                if (!_brickMolds[i].IsActive || _brickMolds[i].Id != moldId) continue;
+                removedKind = _brickMolds[i].Mold.MoldKind;
+                _brickMolds[i] = default;
+                if (ActiveBrickMoldCount > 0) ActiveBrickMoldCount--;
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryRemoveBrickDryingRack(uint rackId)
+        {
+            for (int i = 0; i < _dryingRacks.Length; i++)
+            {
+                if (!_dryingRacks[i].IsActive || _dryingRacks[i].Id != rackId) continue;
+                _dryingRacks[i] = default;
+                int baseSlot = i * MaxSlotsPerDryingRack;
+                for (int s = 0; s < MaxSlotsPerDryingRack; s++)
+                {
+                    _dryingRackSlotOccupied[baseSlot + s] = 0;
+                    _dryingRackSlots[baseSlot + s] = default;
+                }
+                if (ActiveDryingRackCount > 0) ActiveDryingRackCount--;
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryPeekDryingRackSlot(uint rackId, int localSlotIdx, out DryingBrickSlot slot)
+        {
+            slot = default;
+            if ((uint)localSlotIdx >= MaxSlotsPerDryingRack) return false;
+            for (int i = 0; i < _dryingRacks.Length; i++)
+            {
+                if (!_dryingRacks[i].IsActive || _dryingRacks[i].Id != rackId) continue;
+                int idx = i * MaxSlotsPerDryingRack + localSlotIdx;
+                if (_dryingRackSlotOccupied[idx] == 0) return false;
+                slot = _dryingRackSlots[idx];
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryRemoveClampKiln(uint kilnId)
+        {
+            for (int i = 0; i < _clampKilns.Length; i++)
+            {
+                if (!_clampKilns[i].IsActive || _clampKilns[i].Id != kilnId) continue;
+                _clampKilns[i] = default;
+                if (ActiveClampKilnCount > 0) ActiveClampKilnCount--;
+                return true;
+            }
+            return false;
+        }
+
         public bool TryStepBrickMoldOperation(
             uint moldId,
             bool sandStep,
@@ -4673,24 +4732,107 @@ namespace Stratocraft.Character
 
                 GameObject go = new GameObject($"ClampKiln_{kilnId}");
                 go.transform.position = worldPos;
-                _meshScratch.Clear();
-                byte outerMat = mudSealed ? MaterialIdCatalog.AdobeBrickBlock : MaterialIdCatalog.FiredClayBrick;
-                EmitBox(_meshScratch, new Vector3(-0.95f, 0.0f, -0.95f), new Vector3(0.95f, 0.55f, 0.95f), outerMat);
-                EmitBox(_meshScratch, new Vector3(-0.78f, 0.55f, -0.78f), new Vector3(0.78f, 1.05f, 0.78f), MaterialIdCatalog.FiredClayBrick);
-                EmitBox(_meshScratch, new Vector3(-0.55f, 1.05f, -0.55f), new Vector3(0.55f, 1.42f, 0.55f), outerMat);
-                EmitBox(_meshScratch, new Vector3(-0.22f, 0.0f, -0.98f), new Vector3(0.22f, 0.34f, -0.78f), MaterialIdCatalog.Coal);
-                Mesh m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_ClampKiln_{kilnId}");
-                go.AddComponent<MeshFilter>().sharedMesh = m;
-                MeshRenderer mr = go.AddComponent<MeshRenderer>();
-                Material? mat = sharedVoxelMat ?? _lastSharedVoxelMat;
-                if (mat != null) mr.sharedMaterial = mat;
+                BuildClampKilnProceduralMesh(go, mudSealed, isLit: false, isComplete: false, sharedVoxelMat ?? _lastSharedVoxelMat, kilnId);
                 BoxCollider bc = go.AddComponent<BoxCollider>();
                 bc.center = new Vector3(0f, 0.72f, 0f);
-                bc.size = new Vector3(1.92f, 1.44f, 1.92f);
+                bc.size = new Vector3(1.92f, 1.56f, 1.92f);
                 _clampKilnVisuals[i] = go;
                 break;
             }
             return true;
+        }
+
+        private void BuildClampKilnProceduralMesh(GameObject go, bool mudSealed, bool isLit, bool isComplete, Material? mat, uint kilnId)
+        {
+            _meshScratch.Clear();
+            byte outerMat = mudSealed ? MaterialIdCatalog.AdobeBrickBlock : MaterialIdCatalog.FiredClayBrick;
+            // Alt yan ayak + arka duvar (onde ACIK ates agzi!)
+            EmitBox(_meshScratch, new Vector3(-0.95f, 0.0f, -0.95f), new Vector3(-0.34f, 0.60f, 0.95f), outerMat);
+            EmitBox(_meshScratch, new Vector3( 0.34f, 0.0f, -0.95f), new Vector3( 0.95f, 0.60f, 0.95f), outerMat);
+            EmitBox(_meshScratch, new Vector3(-0.34f, 0.0f,  0.10f), new Vector3( 0.34f, 0.60f, 0.95f), outerMat);
+            // Ates agzi kemeri / lento (ust kapatma)
+            EmitBox(_meshScratch, new Vector3(-0.42f, 0.50f, -0.98f), new Vector3( 0.42f, 0.68f, 0.12f), MaterialIdCatalog.FiredClayBrick);
+            // Ic ates haznesi tabani ve kor / alev (yanarken turuncu-sari magma, sonukken komur)
+            byte chamberMat = isLit ? MaterialIdCatalog.MagmaBlock : (isComplete ? MaterialIdCatalog.FiredClayBrick : MaterialIdCatalog.Coal);
+            EmitBox(_meshScratch, new Vector3(-0.30f, 0.02f, -0.82f), new Vector3( 0.30f, isLit ? 0.36f : 0.18f, 0.08f), chamberMat);
+            // Orta tugla istifi govdesi + ust baca
+            EmitBox(_meshScratch, new Vector3(-0.80f, 0.60f, -0.80f), new Vector3( 0.80f, 1.08f, 0.80f), MaterialIdCatalog.FiredClayBrick);
+            EmitBox(_meshScratch, new Vector3(-0.56f, 1.08f, -0.56f), new Vector3( 0.56f, 1.42f, 0.56f), outerMat);
+            // Acik baca cercevesi (4 kenar, ortasi delik)
+            EmitBox(_meshScratch, new Vector3(-0.32f, 1.42f, -0.32f), new Vector3( 0.32f, 1.62f, -0.20f), MaterialIdCatalog.FiredClayBrick);
+            EmitBox(_meshScratch, new Vector3(-0.32f, 1.42f,  0.20f), new Vector3( 0.32f, 1.62f,  0.32f), MaterialIdCatalog.FiredClayBrick);
+            EmitBox(_meshScratch, new Vector3(-0.32f, 1.42f, -0.20f), new Vector3(-0.20f, 1.62f,  0.20f), MaterialIdCatalog.FiredClayBrick);
+            EmitBox(_meshScratch, new Vector3( 0.20f, 1.42f, -0.20f), new Vector3( 0.32f, 1.62f,  0.20f), MaterialIdCatalog.FiredClayBrick);
+            if (isLit)
+            {
+                EmitBox(_meshScratch, new Vector3(-0.18f, 1.42f, -0.18f), new Vector3(0.18f, 1.56f, 0.18f), MaterialIdCatalog.MagmaBlock);
+            }
+            MeshFilter mf = go.GetComponent<MeshFilter>();
+            if (mf == null) mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_ClampKiln_{kilnId}", mf.sharedMesh);
+            MeshRenderer mr = go.GetComponent<MeshRenderer>();
+            if (mr == null) mr = go.AddComponent<MeshRenderer>();
+            if (mat != null) mr.sharedMaterial = mat;
+        }
+
+        public bool TryDismantleAimedU4SiteRigKeyK(
+            Vector3 playerPos,
+            UnityEngine.Camera? cam,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if (!TryFindBestAimedU4Entity(playerPos, cam, 4.2f, out int kind, out uint id))
+                return false;
+
+            if (kind == 1)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.BrickMoldSiteRecord> molds = StationsAndPiles.BrickMoldsSpan;
+                for (int i = 0; i < molds.Length; i++)
+                {
+                    if (!molds[i].IsActive || molds[i].Id != id) continue;
+                    BrickMoldKind mk = molds[i].Mold.MoldKind;
+                    Vector3 mp = new Vector3(molds[i].Position.X, molds[i].Position.Y, molds[i].Position.Z);
+                    if (_brickMoldVisuals[i] != null) { UnityEngine.Object.Destroy(_brickMoldVisuals[i]); _brickMoldVisuals[i] = null; }
+                    if (StationsAndPiles.TryRemoveBrickMold(id, out _))
+                    {
+                        DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.TimberPlank, 0, 1, mp + Vector3.up * 0.25f, default, out _);
+                        feedback = $"♻️ Ahşap Kalıp ({mk} #{id}) sökülüp geri alındı — istediğin yere tekrar kurabilirsin!";
+                        return true;
+                    }
+                }
+            }
+            else if (kind == 2)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.BrickDryingRackSiteRecord> racks = StationsAndPiles.DryingRacksSpan;
+                for (int i = 0; i < racks.Length; i++)
+                {
+                    if (!racks[i].IsActive || racks[i].Id != id) continue;
+                    Vector3 rp = new Vector3(racks[i].Position.X, racks[i].Position.Y, racks[i].Position.Z);
+                    if (_dryingRackVisuals[i] != null) { UnityEngine.Object.Destroy(_dryingRackVisuals[i]); _dryingRackVisuals[i] = null; }
+                    if (StationsAndPiles.TryRemoveBrickDryingRack(id))
+                    {
+                        feedback = $"♻️ Tuğla Kurutma Rafı (#{id}) söküldü!";
+                        return true;
+                    }
+                }
+            }
+            else if (kind == 3)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
+                for (int i = 0; i < kilns.Length; i++)
+                {
+                    if (!kilns[i].IsActive || kilns[i].Id != id) continue;
+                    if (_clampKilnVisuals[i] != null) { UnityEngine.Object.Destroy(_clampKilnVisuals[i]); _clampKilnVisuals[i] = null; }
+                    if (StationsAndPiles.TryRemoveClampKiln(id))
+                    {
+                        feedback = $"♻️ Sahra Tuğla Ocağı (#{id}) söküldü!";
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         public bool TryIgniteClampKilnVisual(uint kilnId)
@@ -4845,10 +4987,10 @@ namespace Stratocraft.Character
                 if (dist > maxDist) return;
                 Vector3 to = (wp - camOrig);
                 float camDist = to.magnitude;
-                if (camDist < 0.05f) return;
+                if (camDist < 0.05f || camDist > maxDist + 0.5f) return;
                 float dot = Vector3.Dot(camFwd, to / camDist);
-                float minDot = (isLowGround && dist <= 2.4f) ? 0.40f : 0.62f;
-                if (dot < minDot && dist > 1.8f) return;
+                float minDot = isLowGround ? 0.82f : 0.86f;
+                if (dot < minDot) return;
                 float score = camDist - dot * radiusBonus;
                 if (score < bestScore)
                 {
@@ -4909,7 +5051,20 @@ namespace Stratocraft.Character
                 {
                     if (!racks[i].IsActive || racks[i].Id != id) continue;
                     string sh = racks[i].IsSheltered ? "Korumalı" : "Açık Hava";
-                    promptText = $"🪵 Tuğla Kurutma Rafı (#{id} · {sh} · {racks[i].OccupiedSlotCount}/24)\n[E] Yaş Tuğla Yükle / Kuru Tuğla Al";
+                    int dryCnt = 0, wetCnt = 0;
+                    float avgMoist = 0f;
+                    int total = racks[i].OccupiedSlotCount;
+                    if (total > 0)
+                    {
+                        for (int s = 0; s < 24; s++)
+                        {
+                            if (!StationsAndPiles.TryPeekDryingRackSlot(id, s, out DryingBrickSlot slot)) continue;
+                            avgMoist += slot.Moisture01;
+                            if (slot.Moisture01 <= 0.08f) dryCnt++; else wetCnt++;
+                        }
+                        avgMoist /= Math.Max(1, dryCnt + wetCnt);
+                    }
+                    promptText = $"🪵 Kurutma Rafı (#{id} · {sh} · {total}/24 | Kuru:{dryCnt} Islak:{wetCnt} Ort.Nem:%{avgMoist * 100f:0})\n[E] Yaş Tuğla Diz / Kuru Tuğla Al | [K] Sök";
                     return true;
                 }
             }
@@ -4995,23 +5150,18 @@ namespace Stratocraft.Character
                         bool ok = TryStepBrickMoldVisual(id, sandStep: false, fillClayStep: false, strikeStep: false, demoldStep: true, isAdobeMix: false, 1f, outSlots, out DemoldResult res, out feedback);
                         if (ok && res.IntactGreenCount > 0)
                         {
-                            // Yakindaki kurutma rafina otomatik yukle; yoksa yere/iki-el tasimaya birak
-                            int loadedToRack = 0;
-                            ReadOnlySpan<SiteStationAndPileRegistry.BrickDryingRackSiteRecord> racks = StationsAndPiles.DryingRacksSpan;
-                            for (int r = 0; r < racks.Length && loadedToRack < res.IntactGreenCount; r++)
+                            // Devir #127: 6m otedeki rafa isinlama YOK! Yas tugla dogrudan oyuncunun IKI ELINE verilir (eller doluysa kalip yanina duser).
+                            InventoryItemKind greenKind = isTile ? InventoryItemKind.RoofTile : InventoryItemKind.AdobeBrick;
+                            CarryKind greenCarry = isTile ? CarryKind.RoofTileStack : CarryKind.GreenBrickStack;
+                            if (holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(greenCarry, (ushort)greenKind, (ushort)Math.Clamp(res.IntactGreenCount, 1, ushort.MaxValue), isTile ? 3.2f : 5.0f, emitLog: false))
                             {
-                                if (!racks[r].IsActive) continue;
-                                if (Vector3.Distance(moldPos, new Vector3(racks[r].Position.X, racks[r].Position.Y, racks[r].Position.Z)) > 6.0f) continue;
-                                while (loadedToRack < res.IntactGreenCount && TryLoadGreenBrickIntoDryingRackVisual(racks[r].Id, in outSlots[loadedToRack], out _))
-                                    loadedToRack++;
+                                feedback += $" → {res.IntactGreenCount}× yaş tuğla iki eline alındı! Kurutma Rafına bakıp [E] ile diz.";
                             }
-                            int left = res.IntactGreenCount - loadedToRack;
-                            if (left > 0)
+                            else
                             {
-                                InventoryItemKind dropK = isTile ? InventoryItemKind.RoofTile : InventoryItemKind.AdobeBrick;
-                                miningCtrl.SpawnPhysicalWorldItem(moldPos + Vector3.up * 0.25f, dropK, 0, left, default, sharedMat);
+                                miningCtrl.SpawnPhysicalWorldItem(moldPos + Vector3.up * 0.25f, greenKind, 0, res.IntactGreenCount, default, sharedMat);
+                                feedback += $" → İki elin dolu; {res.IntactGreenCount}× yaş tuğla kalıbın yanına bırakıldı.";
                             }
-                            if (loadedToRack > 0) feedback += $" ({loadedToRack} adet yakındaki kurutma rafına dizildi!)";
                         }
                         return true;
                     }
@@ -5057,8 +5207,12 @@ namespace Stratocraft.Character
                     if (!k.IsLit && !k.IsFiringComplete)
                     {
                         bool lit = TryIgniteClampKilnVisual(id);
+                        if (lit && _clampKilnVisuals[i] != null)
+                        {
+                            BuildClampKilnProceduralMesh(_clampKilnVisuals[i]!, mudSealed: true, isLit: true, isComplete: false, sharedMat ?? _lastSharedVoxelMat, id);
+                        }
                         feedback = lit
-                            ? $"🔥 Sahra Tuğla Ocağı (#{id}) ateşlendi! (950°C hedefi — zamanı [60×/300×] hızlandırıp pişirebilirsiniz)"
+                            ? $"🔥 Sahra Tuğla Ocağı (#{id}) ateş ağzından yakıldı! (950°C hedefi — zamanı [60×/300×] hızlandırın)"
                             : "⚠️ Ocak ateşlenemedi (yakıt veya kuru tuğla kontrol edin)!";
                         return true;
                     }
@@ -6466,13 +6620,14 @@ namespace Stratocraft.Character
             Vector3 playerPos,
             Stage1HolsterAndBackpackController holsterCtrl,
             Stage1MatterCrystalAndMiningController miningCtrl,
-            out string feedback)
+            out string feedback,
+            UnityEngine.Camera? playerCam = null)
         {
             feedback = string.Empty;
-            int idx = FindNearestRig(playerPos, 3.8f);
+            int idx = playerCam != null ? FindAimedRig(playerPos, playerCam, 3.8f) : FindNearestRig(playerPos, 3.8f);
             if (idx < 0)
             {
-                return TryDismantleNearestStationKeyK(playerPos, holsterCtrl, miningCtrl, out feedback);
+                return TryDismantleNearestStationKeyK(playerPos, holsterCtrl, miningCtrl, out feedback, playerCam);
             }
             SiteRigInstance rig = _rigs[idx];
             if (!holsterCtrl.IsCreativeMode &&
@@ -6511,10 +6666,13 @@ namespace Stratocraft.Character
             Vector3 playerPos,
             Stage1HolsterAndBackpackController holsterCtrl,
             Stage1MatterCrystalAndMiningController miningCtrl,
-            out string feedback)
+            out string feedback,
+            UnityEngine.Camera? playerCam = null)
         {
             feedback = string.Empty;
-            int stIdx = FindNearestStationIndex(playerPos, 3.4f);
+            int stIdx = playerCam != null
+                ? FindAimedStationIndex(playerPos, playerCam, 3.6f)
+                : FindNearestStationIndex(playerPos, 3.4f);
             if (stIdx < 0)
             {
                 // Dalga Q2.4 (QA-AK-12): SiteTarpaulinShed ve SiteBrazier [K] sokumu + guvenli iade!
@@ -6618,7 +6776,8 @@ namespace Stratocraft.Character
             Stage1StructuralCollapseBridge? collapseBridge,
             Stage1RigidTimberBridge? rigidTimberBridge,
             Dictionary<(int cx, int cz), uint[]>? worldChunks,
-            out string feedback)
+            out string feedback,
+            UnityEngine.Camera? playerCam = null)
         {
             feedback = string.Empty;
             if (!eHeldContinuous &&
@@ -6629,11 +6788,11 @@ namespace Stratocraft.Character
             }
             // Not: U4 etkilesimi Stage1InteractivePlayController'da PlayerCamera ile dogrudan cagrildigindan burada Camera.main kullanilmaz.
 
-            int idx = FindNearestRig(playerPos, 3.8f);
+            int idx = playerCam != null ? FindAimedRig(playerPos, playerCam, 3.8f) : FindNearestRig(playerPos, 3.8f);
             if (idx < 0)
             {
                 if (!eHeldContinuous &&
-                    TryInteractWithNearestStation(playerPos, shiftHeld, holsterCtrl, miningCtrl, out feedback))
+                    TryInteractWithNearestStation(playerPos, shiftHeld, holsterCtrl, miningCtrl, out feedback, playerCam))
                 {
                     return true;
                 }
@@ -6644,7 +6803,7 @@ namespace Stratocraft.Character
             if (rig.Kind == TimberSiteRigKind.WoodScaffolding || rig.Kind == TimberSiteRigKind.SimpleWoodenLadder)
             {
                 if (!eHeldContinuous &&
-                    TryInteractWithNearestStation(playerPos, shiftHeld, holsterCtrl, miningCtrl, out feedback))
+                    TryInteractWithNearestStation(playerPos, shiftHeld, holsterCtrl, miningCtrl, out feedback, playerCam))
                 {
                     return true;
                 }
@@ -7039,6 +7198,51 @@ namespace Stratocraft.Character
                 isGroundedFlag = 1;
                 playerTransform.position = pPos;
             }
+        }
+
+        private int FindAimedRig(Vector3 playerPos, UnityEngine.Camera cam, float maxDist)
+        {
+            Vector3 camOrig = cam.transform.position;
+            Vector3 camFwd = cam.transform.forward;
+            int best = -1;
+            float bestScore = float.MaxValue;
+            for (int i = 0; i < _rigs.Count; i++)
+            {
+                Vector3 rp = _rigs[i].Position + Vector3.up * 0.9f;
+                if ((playerPos - _rigs[i].Position).sqrMagnitude > maxDist * maxDist) continue;
+                Vector3 to = rp - camOrig;
+                float d = to.magnitude;
+                if (d < 0.05f || d > maxDist + 0.6f) continue;
+                float dot = Vector3.Dot(camFwd, to / d);
+                if (dot < 0.84f) continue;
+                float score = d - dot * 1.1f;
+                if (score < bestScore) { bestScore = score; best = i; }
+            }
+            return best;
+        }
+
+        private int FindAimedStationIndex(Vector3 playerPos, UnityEngine.Camera cam, float maxDist)
+        {
+            Vector3 camOrig = cam.transform.position;
+            Vector3 camFwd = cam.transform.forward;
+            ReadOnlySpan<ArchitecturalStationRecord> span = StationsAndPiles.StationsSpan;
+            int best = -1;
+            float bestScore = float.MaxValue;
+            for (int i = 0; i < span.Length; i++)
+            {
+                ref readonly ArchitecturalStationRecord st = ref span[i];
+                if (!st.IsActive) continue;
+                Vector3 sp = new Vector3(st.Position.X, st.Position.Y + 0.55f, st.Position.Z);
+                if ((playerPos - new Vector3(st.Position.X, playerPos.y, st.Position.Z)).sqrMagnitude > maxDist * maxDist) continue;
+                Vector3 to = sp - camOrig;
+                float d = to.magnitude;
+                if (d < 0.05f || d > maxDist + 0.6f) continue;
+                float dot = Vector3.Dot(camFwd, to / d);
+                if (dot < 0.84f) continue;
+                float score = d - dot * 1.1f;
+                if (score < bestScore) { bestScore = score; best = i; }
+            }
+            return best;
         }
 
         private int FindNearestRig(Vector3 pos, float maxDist)
@@ -7617,10 +7821,13 @@ namespace Stratocraft.Character
             bool shiftHeld,
             Stage1HolsterAndBackpackController holsterCtrl,
             Stage1MatterCrystalAndMiningController miningCtrl,
-            out string feedback)
+            out string feedback,
+            UnityEngine.Camera? playerCam = null)
         {
             feedback = string.Empty;
-            int stIdx = FindNearestStationIndex(playerPos, 3.4f);
+            int stIdx = playerCam != null
+                ? FindAimedStationIndex(playerPos, playerCam, 3.6f)
+                : FindNearestStationIndex(playerPos, 3.4f);
             if (stIdx < 0)
             {
                 // Dalga Q2.4 & Q3.2: SiteBrazier [E] yakit besleme / yakma ve Tork dugumu [E] mil baglama!

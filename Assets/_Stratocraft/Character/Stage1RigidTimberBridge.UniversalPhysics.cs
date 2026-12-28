@@ -3272,9 +3272,9 @@ namespace Stratocraft.Character
                 _ => defaultJoinery
             };
 
-            const float touchPadM = 0.22f;
+            const float touchPadM = 0.30f;
             int addedBonds = 0;
-            for (int otherIdx = 0; otherIdx < _livePieceCount && addedBonds < 12; otherIdx++)
+            for (int otherIdx = 0; otherIdx < _livePieceCount && addedBonds < 24; otherIdx++)
             {
                 if (otherIdx == pIdx || _pieceRemoved[otherIdx] != 0 || _pieces[otherIdx].IslandId != islandId) continue;
                 Vector3 posB = ToUnityVec3(_pieces[otherIdx].Position);
@@ -3290,6 +3290,9 @@ namespace Stratocraft.Character
                 addedBonds++;
             }
 
+            // Canli insa sirasinda yarim kalmis yapinin etrafa sacilmamasi icin yeni yerlestirilen parca statik sabit tutulur;
+            // tum kat/bina baglandiktan sonra ReevaluateStaticEquilibrium gercek dengeyi degerlendirir!
+            _pieces[pIdx].State = RigidTimberState.StaticAnchored;
             MarkIslandDirty(islandId);
             MarkStructureDirty();
             spawnedPieceIdx = pIdx;

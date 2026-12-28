@@ -440,7 +440,7 @@ namespace Stratocraft.Character
                 if (d <= reach && d > 0.08f)
                 {
                     float dot = Vector3.Dot(toFx / d, fwd);
-                    if (dot >= 0.85f)
+                    if (dot >= 0.88f)
                     {
                         float s = d * (1.25f - dot);
                         if (_fixtures[i].Kind == InteriorFixtureKind.WovenRugAndHideMat)
@@ -455,7 +455,8 @@ namespace Stratocraft.Character
                     }
                 }
             }
-            return chosen >= 0 ? chosen : FindNearestFixture(playerPos, maxDist);
+            // Strict Look-At: bakilmayan hicbir kapi/mobilya/istasyon sirf yakin diye secilmez!
+            return chosen;
         }
 
         private static string GetMortarTroughModeName(int modeIdx) => modeIdx switch
@@ -1045,10 +1046,14 @@ namespace Stratocraft.Character
             Stage1MatterCrystalAndMiningController miningCtrl,
             Stage1RigidTimberBridge? rigidTimberBridge,
             out string feedback,
-            Stage1StructuralCollapseBridge? collapseBridge = null)
+            Stage1StructuralCollapseBridge? collapseBridge = null,
+            Vector3? aimOrigin = null,
+            Vector3? aimForward = null)
         {
             feedback = string.Empty;
-            int idx = FindNearestFixture(playerPos, 3.0f);
+            int idx = (aimOrigin.HasValue && aimForward.HasValue)
+                ? FindTargetedOrNearestFixture(playerPos, aimOrigin.Value, aimForward.Value, 3.2f)
+                : FindNearestFixture(playerPos, 3.0f);
             if (idx < 0) return false;
 
             InteriorFixture fx = _fixtures[idx];
