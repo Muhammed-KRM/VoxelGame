@@ -1578,14 +1578,69 @@ namespace Stratocraft.Core.Structures
         /// <summary>Soguk biyom don hasari sicaklik esigi (&lt;= -10 °C).</summary>
         public const float FrostThresholdTempCelsius = -10.0f;
 
+        /// <summary>Alan 3 (COMPLETE_SPEC): Normal karisimlar icin Nurse-Saul datum sicakligi (0.0 °C).</summary>
+        public const float NormalDatumTempCelsius = 0.0f;
+
+        /// <summary>Alan 3 (COMPLETE_SPEC): HydraulicResonanceC40 icin Nurse-Saul datum sicakligi (-10.0 °C).</summary>
+        public const float C40DatumTempCelsius = -10.0f;
+
+        /// <summary>Alan 3 (COMPLETE_SPEC): SiteBrazier aktifken beton parca-merkezli efektif sicaklik tabani (+15.0 °C).</summary>
+        public const float SiteBrazierLocalTempCelsius = 15.0f;
+
+        /// <summary>Alan 3 (COMPLETE_SPEC): SiteBrazier sondukten sonra termal atalet koruma suresi (30 sn).</summary>
+        public const float BrazierThermalInertiaSeconds = 30.0f;
+
+        /// <summary>ASTM C1074 tam priz olgunluk esigi (8000 °C*sn).</summary>
+        public const float FullMaturityDegSec = 8000.0f;
+
+        /// <summary>Yan kalip guvenli sokum kur esigi (0.225 = 20°C'de 90 sn).</summary>
+        public const float SideFormworkStripCureThreshold = MortarConstants.ConcreteSideFormStripCureThreshold;
+
+        /// <summary>Doseme dikmesi guvenli sokum kur esigi (0.75 = 20°C'de 300 sn).</summary>
+        public const float SlabShoringStripCureThreshold = MortarConstants.ConcreteSlabShoringCureThreshold;
+
+        /// <summary>Surekli hava boslugu mukavemet egrisi ust sinir boslugu (0.14 -&gt; 0.55x).</summary>
+        public const float AirVoidCurveMaxVoid01 = 0.14f;
+
+        /// <summary>Surekli hava boslugu mukavemet egrisi tam dayanim boslugu (0.02 -&gt; 1.00x).</summary>
+        public const float AirVoidCurveMinVoid01 = 0.02f;
+
+        /// <summary>Sikistirilmamis (AirVoid &gt;= 0.14) betonun surekli egri taban mukavemeti (0.55x).</summary>
+        public const float AirVoidCurveFloorStrength = 0.55f;
+
+        /// <summary>Alan 3 (COMPLETE_SPEC #5): StoneCrusher moloz geri donusum orani (4 ConcreteRubble -&gt; 3 CoarseAggregate, %75).</summary>
+        public const int CrusherRubbleInputCount = 4;
+        public const int CrusherAggregateOutputCount = 3;
+
         /// <summary>Korumasiz normal yas betonun &lt;= -10 °C altinda kaybettiği basinc mukavemeti orani (%40 kayip).</summary>
         public const float NormalFrostStrengthPenalty = 0.40f;
 
-        /// <summary>Soguk biyomda SiteBrazier olmadan yavaslayan priz hiz carpani (0.40x).</summary>
+        /// <summary>Soguk biyomda SiteBrazier olmadan yavaslayan priz hiz carpani (0.40x — geriye uyumlu sabit; Alan 3 datum kilidinde T &lt;= T0 -> 0.00x).</summary>
         public const float ColdCureRateMultiplier = 0.40f;
 
         /// <summary>SiteBrazier (4.5 m) isitma alaninda hizlanan priz hiz carpani (1.15x).</summary>
         public const float BrazierWarmCureRateMultiplier = 1.15f;
+
+        /// <summary>Alan 3: Karisima gore kanonik Nurse-Saul datum sicakligi (Normal 0°C, C40 -10°C).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetNurseSaulDatumTempC(ConcreteMixKind mixKind) =>
+            FreezeResistantBelowMinus10C(mixKind) ? C40DatumTempCelsius : NormalDatumTempCelsius;
+
+        /// <summary>Alan 3: Parca-merkezli efektif beton sicakligi (SiteBrazier aktifse max(ambient, +15°C)).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeEffectiveConcreteTempC(float ambientTempC, bool nearBrazier) =>
+            nearBrazier ? MathF.Max(ambientTempC, SiteBrazierLocalTempCelsius) : ambientTempC;
+
+        /// <summary>
+        /// Alan 3 (COMPLETE_SPEC #1): Ikili IsVibratedConcrete ucurumunun yerini alan surekli lineer hava boslugu mukavemet egrisi.
+        /// AirVoid 0.14 -&gt; 0.55x, AirVoid 0.02 -&gt; 1.00x.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeContinuousAirVoidStrengthCap(float airVoid01)
+        {
+            float t = System.Math.Clamp((AirVoidCurveMaxVoid01 - airVoid01) / (AirVoidCurveMaxVoid01 - AirVoidCurveMinVoid01), 0.0f, 1.0f);
+            return AirVoidCurveFloorStrength + (0.45f * t);
+        }
 
         /// <summary>SiteBrazier don-kur koruma yaricapi (4.5 m).</summary>
         public const float SiteBrazierProtectionRadiusM = 4.5f;

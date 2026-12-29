@@ -30,9 +30,11 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(Stage1RigidTimberBridge.BinaryFormatMagic, Is.EqualTo(0x52544232u));
             Assert.That(Stage1RigidTimberBridge.LegacyV3BinaryFormatVersion, Is.EqualTo(3));
             Assert.That(Stage1RigidTimberBridge.LegacyV4BinaryFormatVersion, Is.EqualTo(4));
-            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(5));
+            Assert.That(Stage1RigidTimberBridge.LegacyV5BinaryFormatVersion, Is.EqualTo(5));
+            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(6));
             Assert.That(Stage1RigidTimberBridge.RevisionV4TailMagic, Is.EqualTo(0x52563453u));
             Assert.That(Stage1RigidTimberBridge.RevisionV5TailMagic, Is.EqualTo(0x52563553u));
+            Assert.That(Stage1RigidTimberBridge.RevisionV6TailMagic, Is.EqualTo(0x52563653u));
         }
 
         [Test]

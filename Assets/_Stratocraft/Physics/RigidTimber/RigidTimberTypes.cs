@@ -339,6 +339,21 @@ namespace Stratocraft.Physics.RigidTimber
         public const float WetStrengthFloorMultiplier = 0.82f;
         public const float FullDecayStrengthFloorMultiplier = 0.40f;
 
+        /// <summary>Alan 2 (COMPLETE_SPEC): Baz yanma/komurlesme hizi (1/sn). Willow ≈ 81 sn, Chestnut ≈ 138 sn, Oak ≈ 163 sn, Ironwood ≈ 309 sn.</summary>
+        public const float BaseCharRatePerSec = 0.0085f;
+        /// <summary>Alan 2 (COMPLETE_SPEC): Acik havada yagmursuz kuruma hizi (Moisture01/sn).</summary>
+        public const float MoistureDryRatePerSec = 0.002f;
+        /// <summary>Alan 2 (COMPLETE_SPEC): Yagmur altinda acik kerestenin minimum nem esigi.</summary>
+        public const float ExposedRainMinMoisture01 = 0.55f;
+        /// <summary>Alan 2 (COMPLETE_SPEC): Curume sari uyari esigi (0.75).</summary>
+        public const float DecayWarningThreshold01 = 0.75f;
+        /// <summary>Alan 2 (COMPLETE_SPEC): Curume kirilma esigi (0.90).</summary>
+        public const float DecayFailureThreshold01 = 0.90f;
+        /// <summary>Alan 2 (COMPLETE_SPEC): Don altinda islak (Moisture01 &gt; 0.50) ahsabin kirilganlik carpani.</summary>
+        public const float WetFreezeFragilityMultiplier = 0.90f;
+        /// <summary>Alan 2 (COMPLETE_SPEC): Yangin sonme oksijen alt siniri.</summary>
+        public const float FireExtinctionOxygenFloor = 0.12f;
+
         // DOK3 §1: USDA Wood Handbook & Eurocode 5 / EN 338 + EN 350 Curume Sinifi (1..5) + Yanma Hizi + Liflere Dik Basinc f_c,90
         private static readonly WoodSpeciesSpec[] Specs =
         {
@@ -513,7 +528,89 @@ namespace Stratocraft.Physics.RigidTimber
         }
 
         /// <summary>
+        /// Alan 2: EN 350 curumeye tabi tum ahsap yapi elemani turleri (RoofSheathing ve LadderRungFrame dahil, 0 B GC).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsDecayableWoodPieceKind(RigidTimberPieceKind kind) => kind is
+            RigidTimberPieceKind.Log or
+            RigidTimberPieceKind.Post or
+            RigidTimberPieceKind.Beam or
+            RigidTimberPieceKind.Plank or
+            RigidTimberPieceKind.Rafter or
+            RigidTimberPieceKind.Brace or
+            RigidTimberPieceKind.TieBeam or
+            RigidTimberPieceKind.RidgeBeam or
+            RigidTimberPieceKind.RoofSheathing or
+            RigidTimberPieceKind.LadderRungFrame;
+
+        /// <summary>
+        /// Alan 2 (COMPLETE_SPEC #9): Dis yuzey siva/chinking katmanina gore yangin koruma carpani (0 B GC).
+        /// Ciplak = 1.00x, Chinked (Stage 1-2) = 0.65x, Plastered (Stage 3-4) = 0.25x.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float EvaluateFireShieldMultiplier(byte wallPlasterStage)
+        {
+            if (wallPlasterStage >= 3) return 0.25f;
+            if (wallPlasterStage >= 1) return 0.65f;
+            return 1.00f;
+        }
+
+        /// <summary>
+        /// Alan 2 (COMPLETE_SPEC #9): Komurlesme derinligine (CharDepth01: 0..1) bagli kalici dayanim carpani (1.0 -&gt; 0.50).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float EvaluateCharStrengthMultiplier(float charDepth01)
+        {
+            return 1.0f - (0.50f * Math.Clamp(charDepth01, 0.0f, 1.0f));
+        }
+
+        /// <summary>
+        /// Alan 2 (COMPLETE_SPEC #9): CharDepth01 += 0.0085f * species.BurnRate * shieldMult * dt (0 B GC).
+        /// Yagmur/su veya O2 &lt; 0.12 durumunda yangin ilerlemez (soner).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float StepWoodCharDepth01(
+            TimberWoodSpecies species,
+            float currentCharDepth01,
+            byte wallPlasterStage,
+            float dtSeconds,
+            bool isOnFire,
+            float oxygen01 = 0.21f,
+            bool isRainingOrWet = false)
+        {
+            float cur = Math.Clamp(currentCharDepth01, 0.0f, 1.0f);
+            if (!isOnFire || dtSeconds <= 0.0f || cur >= 1.0f || isRainingOrWet || oxygen01 < FireExtinctionOxygenFloor)
+            {
+                return cur;
+            }
+
+            float burnRate = Get(species).BurnRate;
+            float shieldMult = EvaluateFireShieldMultiplier(wallPlasterStage);
+            return Math.Clamp(cur + (BaseCharRatePerSec * burnRate * shieldMult * dtSeconds), 0.0f, 1.0f);
+        }
+
+        /// <summary>
+        /// Alan 2 (COMPLETE_SPEC #12-#13): Yagmurda Moisture01 = max(cur, 0.55), kuru havada 0.002/sn kuruma (0 B GC).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float StepWoodMoisture01(float currentMoisture01, bool isRainingExposed, float dtSeconds)
+        {
+            float cur = Math.Clamp(currentMoisture01, 0.0f, 1.0f);
+            if (isRainingExposed)
+            {
+                return MathF.Max(cur, ExposedRainMinMoisture01);
+            }
+            if (dtSeconds <= 0.0f)
+            {
+                return cur;
+            }
+            return Math.Clamp(cur - (MoistureDryRatePerSec * dtSeconds), 0.0f, 1.0f);
+        }
+
+        /// <summary>
         /// EN 350 Sinif 1..5 dogal dayaniklilik sinifina gore yagmur/bataklik/su temasinda curume (Decay01: 0..1) ilerlemesi (0 B GC).
+        /// Alan 2 COMPLETE_SPEC #12 dengesi (1 oyun gunu = 3600 sn):
+        /// Sinif 5 tam islak havada ~2.3-2.5 oyun gunu, zemin/su temasinda (1.85x) ~1.25-1.34 oyun gunu.
         /// Kuru/korunakli ortamlarda (wetness01 &lt;= 0.25) curume ilerlemez.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -524,8 +621,29 @@ namespace Stratocraft.Physics.RigidTimber
             float deltaTimeSeconds,
             bool isGroundOrWaterContact = false)
         {
+            return StepWoodDecay01(
+                species,
+                currentDecay01,
+                wetness01,
+                deltaTimeSeconds,
+                isGroundOrWaterContact,
+                ambientTempCelsius: 20.0f);
+        }
+
+        /// <summary>
+        /// Alan 2 COMPLETE_SPEC #12 &amp; #14: Don kilidi (T &lt;= 0 C -&gt; 0.0x) destekli EN 350 curume ilerleticisi (0 B GC).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float StepWoodDecay01(
+            TimberWoodSpecies species,
+            float currentDecay01,
+            float wetness01,
+            float deltaTimeSeconds,
+            bool isGroundOrWaterContact,
+            float ambientTempCelsius)
+        {
             float cur = Math.Clamp(currentDecay01, 0.0f, 1.0f);
-            if (deltaTimeSeconds <= 0.0f || cur >= 1.0f)
+            if (deltaTimeSeconds <= 0.0f || cur >= 1.0f || ambientTempCelsius <= 0.0f)
             {
                 return cur;
             }
@@ -539,11 +657,11 @@ namespace Stratocraft.Physics.RigidTimber
             byte decayClass = Get(species).DecayClassEn350;
             float classRatePerSec = decayClass switch
             {
-                1 => 0.000005f, // Ironwood: neredeyse bagisik
-                2 => 0.000060f, // Cedar, Oak, Chestnut: dogal cok dayanikli
-                3 => 0.000180f, // Larch, Walnut: orta-iyi dayanikli
-                4 => 0.000650f, // Spruce, Pine, Palm: zayif
-                _ => 0.001450f  // Sinif 5 (Willow, Birch, Poplar, Ash, Beech): cok dayaniksiz
+                1 => 0.0000005f, // Ironwood: neredeyse bagisik (>500 oyun gunu)
+                2 => 0.0000050f, // Cedar, Oak, Chestnut: dogal cok dayanikli (~55 oyun gunu)
+                3 => 0.0000150f, // Larch, Walnut: orta-iyi dayanikli (~18 oyun gunu)
+                4 => 0.0000540f, // Spruce, Pine, Palm: zayif (~5.1 oyun gunu)
+                _ => 0.0001200f  // Sinif 5 (Willow, Birch, Poplar, Ash, Beech): ~2.3-2.5 oyun gunu (havada) / ~1.25 oyun gunu (zemin/su)
             };
 
             float excessWetFactor = (clampedWet - 0.25f) / 0.75f;

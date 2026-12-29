@@ -25,10 +25,16 @@ namespace Stratocraft.Core.Construction
         public const int MaxLinks = 64;
 
         // Envanter kimlikleri (CanonicalInventoryItemIds ile birebir; Core upstream referans almaz).
+        public const int ItemIdRoughStoneChunk = 9;
         public const int ItemIdLimestoneChunk = 69;
         public const int ItemIdPortlandCementBag = 106;
         public const int ItemIdCrushedGravelAggregate = 125;
         public const int ItemIdCementClinkerNodule = 126;
+        public const int ItemIdBrickRubble = 145;
+
+        /// <summary>Alan 3 (COMPLETE_SPEC #5): StoneCrusher moloz geri donusum orani: 4 Moloz -&gt; 3 Kaba Agrega (%75).</summary>
+        public const int CrusherRubbleBatchInputCount = 4;
+        public const int CrusherAggregateBatchOutputCount = 3;
 
         // Kaynak modeli.
         public const float WindCutInMps = 2.0f;
@@ -83,6 +89,7 @@ namespace Stratocraft.Core.Construction
         private readonly float[] _ratio01 = new float[MaxNodes];
         private readonly bool[] _running = new bool[MaxNodes];
         private readonly float[] _crushProgressSec = new float[MaxNodes];
+        private readonly int[] _crusherRubbleResidue = new int[MaxNodes];
         private readonly int[] _component = new int[MaxNodes];
         private readonly int[] _queue = new int[MaxNodes];
         private readonly float[] _compSupply = new float[MaxNodes];
@@ -155,6 +162,92 @@ namespace Stratocraft.Core.Construction
             return false;
         }
 
+        /// <summary>
+        /// Alan 3 (COMPLETE_SPEC #5): Kirici batch tarifi (4 Rubble/Moloz -&gt; 3 CrushedGravelAggregate, %75).
+        /// </summary>
+        public static bool TryGetCrusherBatchRecipe(
+            int inputItemKindId,
+            out int inputPerBatch,
+            out int outputItemKindId,
+            out int outputPerBatch)
+        {
+            if (inputItemKindId == ItemIdBrickRubble || inputItemKindId == ItemIdRoughStoneChunk)
+            {
+                inputPerBatch = CrusherRubbleBatchInputCount;
+                outputItemKindId = ItemIdCrushedGravelAggregate;
+                outputPerBatch = CrusherAggregateBatchOutputCount;
+                return true;
+            }
+
+            if (TryGetCrusherRecipe(inputItemKindId, out outputItemKindId))
+            {
+                inputPerBatch = 1;
+                outputPerBatch = 1;
+                return true;
+            }
+
+            inputPerBatch = 0;
+            outputPerBatch = 0;
+            outputItemKindId = 0;
+            return false;
+        }
+
+        /// <summary>Alan 3: Bir dugumdeki birikmis moloz kirintisi (0..3) miktarini doner.</summary>
+        public int GetCrusherRubbleResidue(int crusherNodeId) =>
+            (uint)crusherNodeId < MaxNodes ? _crusherRubbleResidue[crusherNodeId] : 0;
+
+        /// <summary>
+        /// Alan 3 (COMPLETE_SPEC #5): 4 ConcreteRubble/BrickRubble -&gt; 3 CrushedGravelAggregate (%75) deterministik
+        /// artik akümülatorlu kirici adimi (0 B GC).
+        /// </summary>
+        public bool StepRubbleCrusherBatch(
+            int crusherNodeId,
+            float deltaSeconds,
+            int inputItemKindId,
+            int inputAvailableCount,
+            out int consumedInputCount,
+            out int outputItemKindId,
+            out int producedOutputCount)
+        {
+            consumedInputCount = 0;
+            producedOutputCount = 0;
+            outputItemKindId = 0;
+            if ((uint)crusherNodeId >= MaxNodes || _kind[crusherNodeId] != NodeKind.StoneCrusher)
+                return false;
+            if (inputItemKindId != ItemIdBrickRubble && inputItemKindId != ItemIdRoughStoneChunk)
+                return false;
+            if (!_running[crusherNodeId] || !float.IsFinite(deltaSeconds) || deltaSeconds <= 0.0f)
+                return false;
+
+            outputItemKindId = ItemIdCrushedGravelAggregate;
+            int totalBuffered = _crusherRubbleResidue[crusherNodeId] + Math.Max(0, inputAvailableCount);
+            if (totalBuffered <= 0)
+            {
+                _crushProgressSec[crusherNodeId] = 0.0f;
+                return false;
+            }
+
+            _crushProgressSec[crusherNodeId] += deltaSeconds * _ratio01[crusherNodeId];
+            int readyItems = (int)(_crushProgressSec[crusherNodeId] / CrusherSecondsPerItemAtFullTorque);
+            if (readyItems <= 0)
+                return false;
+
+            int consumeFromNew = Math.Min(readyItems, Math.Max(0, inputAvailableCount));
+            if (consumeFromNew <= 0)
+                return false;
+
+            _crushProgressSec[crusherNodeId] -= consumeFromNew * CrusherSecondsPerItemAtFullTorque;
+            if (consumeFromNew >= inputAvailableCount)
+                _crushProgressSec[crusherNodeId] = 0.0f;
+
+            consumedInputCount = consumeFromNew;
+            int newResidue = _crusherRubbleResidue[crusherNodeId] + consumeFromNew;
+            int batches = newResidue / CrusherRubbleBatchInputCount;
+            _crusherRubbleResidue[crusherNodeId] = newResidue % CrusherRubbleBatchInputCount;
+            producedOutputCount = batches * CrusherAggregateBatchOutputCount;
+            return true;
+        }
+
         public void Clear()
         {
             Array.Clear(_kind, 0, MaxNodes);
@@ -165,6 +258,7 @@ namespace Stratocraft.Core.Construction
             Array.Clear(_ratio01, 0, MaxNodes);
             Array.Clear(_running, 0, MaxNodes);
             Array.Clear(_crushProgressSec, 0, MaxNodes);
+            Array.Clear(_crusherRubbleResidue, 0, MaxNodes);
             _linkCount = 0;
             _activeNodeCount = 0;
         }

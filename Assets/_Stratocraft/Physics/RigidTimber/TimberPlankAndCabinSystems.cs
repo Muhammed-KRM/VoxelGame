@@ -32,12 +32,164 @@ namespace Stratocraft.Physics.RigidTimber
     }
 
     /// <summary>
+    /// Alan 2 (COMPLETE_SPEC #16): Hizar kaynak turu. Flitch ikinci kez kesildiginde yeni Flitch uretmez.
+    /// </summary>
+    public enum SawmillSourceKind : byte
+    {
+        RoundLog = 0,
+        Flitch = 1,
+        SawnPlank = 2
+    }
+
+    /// <summary>
+    /// Alan 2 (COMPLETE_SPEC #10): Bicilmis tahtalarin sessiz silinmeden (eski 12 tahta siniri yok)
+    /// yigin + fiziksel TimberStackBundle paketlerine dagilim plani (0 B GC).
+    /// </summary>
+    public readonly struct TimberStackBundlePlan
+    {
+        public readonly int TotalBoards;
+        public readonly int DepositedToPile;
+        public readonly int GroundOverflowBoards;
+        public readonly int FullBundleCount;
+        public readonly int RemainderLooseBoards;
+        public readonly int RequiredNewBundleObjects;
+        public readonly int SilentlyDroppedBoards;
+
+        public TimberStackBundlePlan(
+            int totalBoards,
+            int depositedToPile,
+            int groundOverflowBoards,
+            int fullBundleCount,
+            int remainderLooseBoards,
+            int requiredNewBundleObjects)
+        {
+            TotalBoards = totalBoards;
+            DepositedToPile = depositedToPile;
+            GroundOverflowBoards = groundOverflowBoards;
+            FullBundleCount = fullBundleCount;
+            RemainderLooseBoards = remainderLooseBoards;
+            RequiredNewBundleObjects = requiredNewBundleObjects;
+            SilentlyDroppedBoards = 0;
+        }
+    }
+
+    /// <summary>
     /// Saf (.NET 10 / 0 B GC) kesitli ve kerf-paketlemeli kalas uretimi (<see cref="TimberCrossSectionPlanner"/>),
     /// samanli kil siva kuruma termal kutlesi ve yasayan ev alt mekanikleri.
     /// </summary>
     public static class TimberPlankAndCabinSystems
     {
         public const float MinWindmillSawmillOmegaRadSec = 0.45f;
+        /// <summary>Alan 2 (COMPLETE_SPEC #10): Tek fiziksel TimberStackBundle icindeki maks tahta sayisi.</summary>
+        public const int MaxBoardsPerBundle = 20;
+        /// <summary>Alan 2 (COMPLETE_SPEC #10): Tek dogum hucresinde izin verilen maks paket sayisi.</summary>
+        public const int MaxBundlesPerSpawnCell = 4;
+        /// <summary>Alan 2 (COMPLETE_SPEC #10): Dolu hucrede komsu spiral arama yaricapi (r = 1..2 -> maks 24 komsu).</summary>
+        public const int OverflowSpiralSearchRadius = 2;
+        /// <summary>Merkez dahil (2*2+1)^2 = 25 hucrelik arama ust siniri.</summary>
+        public const int MaxSpiralSearchCells = (2 * OverflowSpiralSearchRadius + 1) * (2 * OverflowSpiralSearchRadius + 1);
+
+        /// <summary>
+        /// Alan 2 (COMPLETE_SPEC #10): 13.+ tahtayi asla sessizce silmeden yigin + fiziksel TimberStackBundle
+        /// ve tekil kalan tahta sayisina ayiran saf 0-GC planlayici.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static TimberStackBundlePlan PlanMilledBoardDeposit(
+            int totalBoards,
+            int existingPileCapacityRemaining)
+        {
+            int safeTotal = Math.Max(0, totalBoards);
+            if (safeTotal == 0)
+            {
+                return new TimberStackBundlePlan(0, 0, 0, 0, 0, 0);
+            }
+
+            int safePileCap = Math.Max(0, existingPileCapacityRemaining);
+            int toPile = Math.Min(safeTotal, safePileCap);
+            int overflow = safeTotal - toPile;
+            int fullBundles = overflow / MaxBoardsPerBundle;
+            int remainder = overflow % MaxBoardsPerBundle;
+            int bundleObjects = fullBundles + (remainder > 0 ? 1 : 0);
+            return new TimberStackBundlePlan(safeTotal, toPile, overflow, fullBundles, remainder, bundleObjects);
+        }
+
+        /// <summary>
+        /// Alan 2 (COMPLETE_SPEC #10): r = 0..2 spiral arama ofseti uretir (0 = merkez, 1..8 = r=1, 9..24 = r=2; 0 B GC).
+        /// </summary>
+        public static bool TryGetSpiralSearchOffset(int searchIndex, out int dx, out int dz)
+        {
+            dx = 0;
+            dz = 0;
+            if ((uint)searchIndex >= MaxSpiralSearchCells)
+                return false;
+            if (searchIndex == 0)
+                return true;
+
+            int cursor = 1;
+            for (int r = 1; r <= OverflowSpiralSearchRadius; r++)
+            {
+                for (int x = -r; x <= r; x++)
+                {
+                    if (cursor++ == searchIndex) { dx = x; dz = -r; return true; }
+                }
+                for (int z = -r + 1; z <= r; z++)
+                {
+                    if (cursor++ == searchIndex) { dx = r; dz = z; return true; }
+                }
+                for (int x = r - 1; x >= -r; x--)
+                {
+                    if (cursor++ == searchIndex) { dx = x; dz = r; return true; }
+                }
+                for (int z = r - 1; z >= -r + 1; z--)
+                {
+                    if (cursor++ == searchIndex) { dx = -r; dz = z; return true; }
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Alan 2 (COMPLETE_SPEC #10): 5x5 hucre paket sayilari icinde (indeks = (dz+2)*5 + (dx+2))
+        /// yeni paketlere yer olan ilk spiral komsu hucreyi bulur. Tumu doluysa false doner (kesim reddedilir, 0 silinme!).
+        /// </summary>
+        public static bool TryFindAvailableBundleCell(
+            int centerCellX,
+            int centerCellZ,
+            ReadOnlySpan<int> cellBundleCounts5x5,
+            int requiredNewBundles,
+            out int targetCellX,
+            out int targetCellZ,
+            out int targetOffsetIndex)
+        {
+            targetCellX = centerCellX;
+            targetCellZ = centerCellZ;
+            targetOffsetIndex = -1;
+            if (requiredNewBundles <= 0)
+            {
+                targetOffsetIndex = 0;
+                return true;
+            }
+            if (cellBundleCounts5x5.Length < MaxSpiralSearchCells)
+            {
+                return false;
+            }
+
+            const int gridW = 2 * OverflowSpiralSearchRadius + 1;
+            for (int i = 0; i < MaxSpiralSearchCells; i++)
+            {
+                if (!TryGetSpiralSearchOffset(i, out int dx, out int dz))
+                    break;
+                int flat = (dz + OverflowSpiralSearchRadius) * gridW + (dx + OverflowSpiralSearchRadius);
+                if (cellBundleCounts5x5[flat] + requiredNewBundles <= MaxBundlesPerSpawnCell)
+                {
+                    targetCellX = centerCellX + dx;
+                    targetCellZ = centerCellZ + dz;
+                    targetOffsetIndex = i;
+                    return true;
+                }
+            }
+            return false;
+        }
 
         // Kanonik wood_plank referans kesiti (24 x 4.5 cm x 2.20 m) ve kademeye uygun referans tomruk caplari
         private const float LegacyCanonicalPlankWidthM = 0.24f;

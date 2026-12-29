@@ -786,7 +786,8 @@ namespace Stratocraft.StandaloneCoreTests
         [Test]
         public void U7_SaveLoadV5_RoundTripsSpeciesDimensionsBenchDoorsAndCarry_AndReadsLegacyV4()
         {
-            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(5));
+            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(6));
+            Assert.That(Stage1RigidTimberBridge.LegacyV5BinaryFormatVersion, Is.EqualTo(5));
             Assert.That(Stage1RigidTimberBridge.LegacyV4BinaryFormatVersion, Is.EqualTo(4));
 
             // 1) Yarim montaj tezgahi hazirla
@@ -891,7 +892,7 @@ namespace Stratocraft.StandaloneCoreTests
             {
                 bool ok = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot loaded, out BinarySaveReadStatus status);
                 Assert.That(ok, Is.True, $"v5 okuma basarili olmali: {status}");
-                Assert.That(loaded.FormatVersion, Is.EqualTo(5));
+                Assert.That(loaded.FormatVersion, Is.EqualTo(Stage1RigidTimberBridge.BinaryFormatVersion));
                 Assert.That(loaded.Pieces, Has.Length.EqualTo(1));
                 Assert.That(loaded.Pieces![0].WoodSpeciesId, Is.EqualTo((byte)TimberWoodSpecies.Cedar));
                 Assert.That(loaded.Pieces[0].Piece.DiameterM, Is.EqualTo(0.62f).Within(1e-4f));

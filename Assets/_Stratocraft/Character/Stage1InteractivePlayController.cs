@@ -1163,6 +1163,31 @@ namespace Stratocraft.Character
         private int _lastCalcRightHudFontSz = -1;
         private float _cachedLeftHudHeight = 148f;
         private float _cachedRightHudHeight = 104f;
+
+        // Dalga 3 — Alan 1 & Alan 6: ToolSledgehammer (3.0s 2-tik + 35ms hit-stop), DemolitionChargeTNT (3.0s fitil / 2.5s imha / 0.35x LOS), IronTongs (143) (>60°C yanik korumasi)
+        public const float HotItemHandBurnThresholdC = 60.0f;
+        private const int MaxArmedTntCharges = 8;
+        private struct ArmedTntChargeRecord
+        {
+            public bool Active;
+            public uint ChargeId;
+            public Vector3 Position;
+            public float FuseRemainingSec;
+            public float DefuseHoldSec;
+            public bool PlacedByCreative;
+            public GameObject? VisualGo;
+            public GameObject? GlowGo;
+        }
+        private readonly ArmedTntChargeRecord[] _armedTntCharges = new ArmedTntChargeRecord[MaxArmedTntCharges];
+        private uint _nextArmedTntChargeId = 1u;
+        private int _armedTntCount;
+        private Material? _sharedTntBodyMat;
+        private Material? _sharedTntGlowMat;
+        private int _sledgeConfirmPieceIdx = -1;
+        private float _sledgeConfirmRemainingSec;
+        private float _hitStopRemainingSec;
+        public bool IsHitStopActive => _hitStopRemainingSec > 0f;
+        public int ArmedTntChargeCount => _armedTntCount;
         private float _cachedF3RightPanelBottomY;
 
         private const string CreativeBannerFlyingText =
@@ -2547,6 +2572,22 @@ namespace Stratocraft.Character
             _concreteSlurrySystem.ClearAll();
             _instancedGhostCourseRenderer.Dispose();
             DisposeChalkLineVisuals();
+            for (int t = 0; t < MaxArmedTntCharges; t++)
+            {
+                DestroyArmedTntSlot(t);
+            }
+            if (_sharedTntBodyMat != null)
+            {
+                if (Application.isPlaying) UnityEngine.Object.Destroy(_sharedTntBodyMat);
+                else UnityEngine.Object.DestroyImmediate(_sharedTntBodyMat);
+                _sharedTntBodyMat = null;
+            }
+            if (_sharedTntGlowMat != null)
+            {
+                if (Application.isPlaying) UnityEngine.Object.Destroy(_sharedTntGlowMat);
+                else UnityEngine.Object.DestroyImmediate(_sharedTntGlowMat);
+                _sharedTntGlowMat = null;
+            }
             if (_soilVoxelGhostGo != null)
             {
                 Destroy(_soilVoxelGhostGo);
@@ -6548,6 +6589,9 @@ namespace Stratocraft.Character
             _timberSiteRigCtrl.StationsAndPiles.StepAllDryingRacks(dt, envTempC, rainingNow, rainIntensity01, out _, out _);
             _timberSiteRigCtrl.StationsAndPiles.StepAllClampKilns(dt, BrickAndCeramicProcessCore.StandardKilnTargetTempC, envTempC);
 
+            // Dalga 3: Balyoz 2-tik onay penceresi, 35ms hit-stop ve kurulu TNT fitil/imha adimi (0-GC)
+            StepDemolitionTimersAndTntCharges(dt, eKeyHeld && !shiftHeldNow, ref consumedEarlyInteract);
+
             if (keyEJustPressed)
             {
                 if (!consumedEarlyInteract && _timberSiteRigCtrl.TryHandleInteractU4SiteRig(
@@ -8262,14 +8306,10 @@ namespace Stratocraft.Character
 
         public bool SaveTimberWorldStateSidecar()
         {
-            try
-            {
-                string path = GetTimberSidecarPath();
-                string? dir = System.IO.Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
-                string tmp = path + ".tmp";
-                using (var fs = new System.IO.FileStream(tmp, System.IO.FileMode.Create, System.IO.FileAccess.Write, System.IO.FileShare.None))
-                using (var bw = new System.IO.BinaryWriter(fs))
+            string path = GetTimberSidecarPath();
+            AtomicSaveWriteStatus writeStatus = AtomicSaveFileHelper.WriteStreamAtomic(
+                path,
+                bw =>
                 {
                     bw.Write(0x53435442u); // 'SCTB'
                     bw.Write(1);           // Version
@@ -8287,19 +8327,18 @@ namespace Stratocraft.Character
                     _rigidTimberBridge.WriteBinaryState(bw);
                     _timberInteriorCtrl.WriteBinaryState(bw);
                     _blueprintPlannerCtrl.WriteBinaryState(bw);
-                }
-                if (System.IO.File.Exists(path))
-                {
-                    System.IO.File.Delete(path);
-                }
-                System.IO.File.Move(tmp, path);
-                return true;
-            }
-            catch (Exception ex)
+                },
+                out string writeError,
+                versionTag: (uint)Stage1RigidTimberBridge.BinaryFormatVersion,
+                createBackup: true,
+                verifyTempBeforeCommit: true);
+
+            if (writeStatus != AtomicSaveWriteStatus.Success)
             {
-                Debug.LogWarning($"[Stratocraft] Timber sidecar kaydedilemedi: {ex.Message}");
+                Debug.LogWarning($"[Stratocraft] Timber sidecar atomik kaydedilemedi ({writeStatus}): {writeError}");
                 return false;
             }
+            return true;
         }
 
         public bool TryLoadTimberWorldStateSidecar()
@@ -8307,9 +8346,29 @@ namespace Stratocraft.Character
             try
             {
                 string path = GetTimberSidecarPath();
-                if (!System.IO.File.Exists(path)) return false;
-                using var fs = new System.IO.FileStream(path, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.Read);
-                using var br = new System.IO.BinaryReader(fs);
+                if (!AtomicSaveFileHelper.TryReadVerifiedWithLegacyFallback(
+                        path,
+                        out byte[] payload,
+                        out _,
+                        out AtomicSaveReadStatus readStatus,
+                        out bool isLegacyUnwrapped,
+                        allowBackupFallback: true,
+                        allowLegacyUnwrapped: true))
+                {
+                    if (readStatus != AtomicSaveReadStatus.NotFound)
+                    {
+                        Debug.LogWarning($"[Stratocraft] Timber sidecar CRC32 doğrulaması başarısız: {readStatus}");
+                    }
+                    return false;
+                }
+
+                if (isLegacyUnwrapped)
+                {
+                    Debug.Log("[Stratocraft] Eski zarfsız (legacy) timber sidecar yüklendi; bir sonraki kayıtta CRC32 zarfına yükseltilecek.");
+                }
+
+                using var ms = new System.IO.MemoryStream(payload, writable: false);
+                using var br = new System.IO.BinaryReader(ms);
                 uint magic = br.ReadUInt32();
                 int version = br.ReadInt32();
                 int savedSeed = br.ReadInt32();
@@ -8326,8 +8385,10 @@ namespace Stratocraft.Character
                 else if (bedFixId != 0) _bedSpawnService.SetInteriorWoodBedSpawnPoint(bedFixId, bedWPos);
                 else _bedSpawnService.SetBedSpawnPoint(bx, by, bz);
 
-                _rigidTimberBridge.ReadBinaryState(br, SharedVoxelMaterial);
+                _rigidTimberBridge.ReadBinaryState(br, SharedVoxelMaterial, skipInteriorV5Restore: true);
                 _timberInteriorCtrl.ReadBinaryState(br, SharedVoxelMaterial, _bedSpawnService, _rigidTimberBridge);
+                // Dalga 3 (#570): ReadBinaryState icinde skipInteriorV5Restore:true ile ertelenen RestoreFromSaveV5 burada TEK kez cagrilir
+                // (Interior.ReadBinaryState once DisposeAll() calistirdigi icin dogru sira budur).
                 if (_rigidTimberBridge.LastLoadedBinaryFormatVersion >= 5)
                 {
                     _timberInteriorCtrl.RestoreFromSaveV5(in _rigidTimberBridge.CurrentRevisionV5Payload, SharedVoxelMaterial);
@@ -19843,6 +19904,374 @@ namespace Stratocraft.Character
                     LoadAllChunksFromRegionStore();
                     feedback = _miningCtrl.LastFeedbackText;
                     return true;
+
+                // ---- Dalga 3: Alan 2 (Wood/Timber/Roof — 6 yeni senaryo) ----
+                case F2TestScenarioId.U3_SawhorsePartialKerfUnload:
+                {
+                    _timberInteriorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.SawhorseBench, origin, faceYaw + 180f, isCreativeMode: true, _holsterCtrl, SharedVoxelMaterial, out _);
+                    Vector3 logPos = SampleGroundForTestMenu(origin + right * -1.8f);
+                    _collapseBridge.SpawnExactLengthFallenLog(logPos + Vector3.up * 0.24f, fwd, MaterialIdCatalog.OakWood, 3.20f, 0.42f, SharedVoxelMaterial);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolHandSaw, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolAxe, 0, 1, _miningCtrl);
+                    feedback = "🪚 [F2 · U3] Bıçkı Sehpası + Ø42 cm Meşe (3.2m) hazır! Biçmeye başlayıp [Shift+R] ile %60 kerf indirmeyi test et.";
+                    return true;
+                }
+                case F2TestScenarioId.U3_SawmillOmegaJamAndBundleOverflow:
+                {
+                    _timberSiteRigCtrl.RegisterTorqueNode(MechanicalTorqueNetworkSystem.NodeKind.Waterwheel, SampleGroundForTestMenu(origin + right * -2.8f), faceYaw, SharedVoxelMaterial, 0u, autoLinkWithinRange: true);
+                    _timberInteriorCtrl.TryPlaceInteriorFixture(InteriorFixtureKind.SawhorseBench, SampleGroundForTestMenu(origin + right * 0.4f), faceYaw + 180f, isCreativeMode: true, _holsterCtrl, SharedVoxelMaterial, out _);
+                    if (_timberSiteRigCtrl.TryPlaceSiteMaterialPile(SiteMaterialPileKind.TimberStack, MaterialIdCatalog.WoodPlank, SampleGroundForTestMenu(origin + right * 3.0f), SharedVoxelMaterial, out uint plankPile, out _))
+                    {
+                        _timberSiteRigCtrl.TryFillSiteMaterialPileVisualForTest(plankPile, 24, MaterialIdCatalog.WoodPlank, SharedVoxelMaterial);
+                    }
+                    _collapseBridge.SpawnExactLengthFallenLog(SampleGroundForTestMenu(origin + fwd * -1.6f) + Vector3.up * 0.25f, fwd, MaterialIdCatalog.OakWood, 3.80f, 0.46f, SharedVoxelMaterial);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolHandSaw, 0, 1, _miningCtrl);
+                    feedback = "⚙️ [F2 · U3] Değirmen/Su Çarkı + Bıçkı + 24'lü kalas istifi + Ø46 cm Meşe kuruldu! (<0.45 rad/s sıkışma & paket taşma testi)";
+                    return true;
+                }
+                case F2TestScenarioId.U3_PendingFastening2of4Cancel:
+                {
+                    Vector3 pLeft = SampleGroundForTestMenu(origin + right * -1.1f);
+                    Vector3 pRight = SampleGroundForTestMenu(origin + right * 1.1f);
+                    _rigidTimberBridge.PlaceVerticalTimberPost(pLeft, 2.80f, 0.28f, TimberWoodSpecies.Oak, SharedVoxelMaterial, _worldChunks, out _);
+                    _rigidTimberBridge.PlaceVerticalTimberPost(pRight, 2.80f, 0.28f, TimberWoodSpecies.Oak, SharedVoxelMaterial, _worldChunks, out _);
+                    _collapseBridge.SpawnExactLengthFallenPlank(SampleGroundForTestMenu(origin + fwd * -1.4f) + Vector3.up * 0.14f, right, MaterialIdCatalog.OakWood, 2.40f, SharedVoxelMaterial, widthM: 0.20f, thicknessM: 0.08f);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolStoneHammer, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WroughtIronNail, 0, 16, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WoodenDowelPeg, 0, 8, _miningCtrl);
+                    feedback = "🔨 [F2 · U3] 2 Meşe dikme + 2.4m kiriş + Çekiç/16 Çivi/8 Kavela hazır! Çakım ortasında [ESC]/[Q] iptalini test et.";
+                    return true;
+                }
+                case F2TestScenarioId.U1_DecayWillowVsIronwoodRainPit:
+                {
+                    _testWeatherOverrideMode = 1; // Yagmur (14 mm/sa)
+                    ApplyTestWeatherOverrideIfActive();
+                    _rigidTimberBridge.PlaceVerticalTimberPost(SampleGroundForTestMenu(origin + right * -1.6f), 2.80f, 0.26f, TimberWoodSpecies.Willow, SharedVoxelMaterial, _worldChunks, out _);
+                    _rigidTimberBridge.PlaceVerticalTimberPost(SampleGroundForTestMenu(origin + right * 1.6f), 2.80f, 0.26f, TimberWoodSpecies.Ironwood, SharedVoxelMaterial, _worldChunks, out _);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolShovel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolAxe, 0, 1, _miningCtrl);
+                    feedback = "🌧️ [F2 · U1] Yağmur açıldı! Sol: Söğüt (Sınıf 5) | Sağ: Demir Ağaç (Sınıf 1). Zamanı [60x/300x] hızlandırıp çürümeyi karşılaştır.";
+                    return true;
+                }
+                case F2TestScenarioId.U1_FireBurnRateAndPlasterShield:
+                {
+                    _rigidTimberBridge.PlaceVerticalTimberPost(SampleGroundForTestMenu(origin + right * -2.2f), 2.60f, 0.28f, TimberWoodSpecies.Willow, SharedVoxelMaterial, _worldChunks, out _);
+                    _rigidTimberBridge.PlaceVerticalTimberPost(SampleGroundForTestMenu(origin + right * 0.0f), 2.60f, 0.28f, TimberWoodSpecies.Oak, SharedVoxelMaterial, _worldChunks, out _);
+                    _rigidTimberBridge.PlaceVerticalTimberPost(SampleGroundForTestMenu(origin + right * 2.2f), 2.60f, 0.28f, TimberWoodSpecies.Ironwood, SharedVoxelMaterial, _worldChunks, out _);
+                    _timberSiteRigCtrl.TryPlaceSiteBrazier(SampleGroundForTestMenu(origin + fwd * -1.3f), 8, startLit: true, SharedVoxelMaterial, out _, out _);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolTrowel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.CobMudBall, 0, 12, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SlakedLimePaste, 0, 8, _miningCtrl);
+                    feedback = "🔥 [F2 · U1] Söğüt / Meşe / Demir Ağaç + Yanan Mangal + Sıva/Kil hazır! BurnRate ve sıva kalkanı (0.25x) testini yap.";
+                    return true;
+                }
+                case F2TestScenarioId.U3_HingedDoorAndShoringDoubleConfirm:
+                {
+                    _rigidTimberBridge.PlaceVerticalTimberPost(SampleGroundForTestMenu(origin + right * -1.8f), 2.95f, 0.28f, TimberWoodSpecies.Oak, SharedVoxelMaterial, _worldChunks, out _);
+                    _rigidTimberBridge.PlaceVerticalTimberPost(SampleGroundForTestMenu(origin + right * 1.8f), 2.95f, 0.28f, TimberWoodSpecies.Oak, SharedVoxelMaterial, _worldChunks, out _);
+                    var dParts = new AssemblyPartSlot[]
+                    {
+                        AssemblyPartSlot.CreateWoodBoard(TimberWoodSpecies.Oak, MaterialIdCatalog.OakWood, AssemblyStructuralRole.VerticalLeafPlank, new System.Numerics.Vector3(-0.22f, 0f, 0f), new System.Numerics.Vector3(0.42f, 2.00f, 0.045f), 2),
+                        AssemblyPartSlot.CreateWoodBoard(TimberWoodSpecies.Oak, MaterialIdCatalog.OakWood, AssemblyStructuralRole.VerticalLeafPlank, new System.Numerics.Vector3(0.22f, 0f, 0f), new System.Numerics.Vector3(0.42f, 2.00f, 0.045f), 2)
+                    };
+                    var dObj = new FinalizedCompositeObject(951u, 2, 34f, new System.Numerics.Vector3(0.42f, 1.0f, 0f), 0.42f, 9.5f, new System.Numerics.Vector3(-0.43f, -1.0f, -0.03f), new System.Numerics.Vector3(0.43f, 1.0f, 0.03f), true, false, 0f, System.Numerics.Vector3.Zero, false, 1u << (int)TimberWoodSpecies.Oak, 1.0f);
+                    TryMountCompositeDoorAtWorld(in dObj, dParts, origin, faceYaw, HingeKind.IronHinge, 2, out _, out _, out _, explicitSupportPieceIdx: -1, explicitSupportMaxTorqueNm: 160f);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolAxe, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.TimberWedgeShoringProp, 0, 2, _miningCtrl);
+                    feedback = "🚪 [F2 · U3] Menteşeli Meşe kapı + payanda direkleri + Balta kuruldu! [K] fiziksel söküm ve 3.0s çift-tık onayını test et.";
+                    return true;
+                }
+
+                // ---- Dalga 3: Alan 1 (Masonry & Demolition — 4 yeni senaryo) ----
+                case F2TestScenarioId.Masonry_FreshUndoVsExpired:
+                {
+                    if (_timberSiteRigCtrl.TryPlaceSiteMaterialPile(SiteMaterialPileKind.StoneBrickPallet, MaterialIdCatalog.FiredClayBrick, SampleGroundForTestMenu(origin + right * -1.8f), SharedVoxelMaterial, out uint pId, out _))
+                    {
+                        _timberSiteRigCtrl.TryFillSiteMaterialPileVisualForTest(pId, 64, MaterialIdCatalog.FiredClayBrick, SharedVoxelMaterial);
+                    }
+                    _timberSiteRigCtrl.TryBuildArchitecturalStation(ArchitecturalStationType.MortarSlakingTrough, SampleGroundForTestMenu(origin + right * 1.8f), faceYaw + 180f, true, _holsterCtrl, _miningCtrl, SharedVoxelMaterial, out _);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolTrowel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolMasonChisel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.MortarBucket, 0, 2, _miningCtrl);
+                    feedback = "🧱 [F2 · A1] 64'lü Tuğla Paleti + Harç Teknesi + Mala + Taşçı Keskisi hazır! Yeni konan tuğlayı (0.02f) ve prizli bloğu karşılaştır.";
+                    return true;
+                }
+                case F2TestScenarioId.Masonry_LoadLockAndPlasterStack:
+                {
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.StoneMasonry, 6);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolMasonChisel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolTrowel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.CobMudBall, 0, 12, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SlakedLimePaste, 0, 12, _miningCtrl);
+                    feedback = "🧱 [F2 · A1] Taş Kâgir Ev (Aşama 6) + Keski + Mala/Sıva/Kireç hazır! Katman soyma (boya→badana→sıva→blok) ve üst yük kilidini test et.";
+                    return true;
+                }
+                case F2TestScenarioId.Masonry_SledgeAndTntCollapse:
+                {
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.StoneMasonry, 5);
+                    Vector3 tntPos = SampleGroundForTestMenu(transform.position + fwd * 3.8f) + Vector3.up * 0.25f;
+                    TryPlaceArmedTntCharge(tntPos, out _, out string tntMsg);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolMasonChisel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolStoneHammer, 0, 1, _miningCtrl);
+                    feedback = $"💣 [F2 · A1] Taş Kâgir Ev + {tntMsg} ([E] 2.5s basılı tutarak imha edebilir veya patlama/LOS 0.35x izleyebilirsin)";
+                    return true;
+                }
+                case F2TestScenarioId.Masonry_CreativeVsSurvivalIntegrity:
+                {
+                    if (_timberSiteRigCtrl.TryPlaceSiteMaterialPile(SiteMaterialPileKind.StoneBrickPallet, MaterialIdCatalog.AdobeBrickBlock, SampleGroundForTestMenu(origin + right * -1.4f), SharedVoxelMaterial, out uint pId, out _))
+                    {
+                        _timberSiteRigCtrl.TryFillSiteMaterialPileVisualForTest(pId, 32, MaterialIdCatalog.AdobeBrickBlock, SharedVoxelMaterial);
+                    }
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 0.8f) + Vector3.up * 0.16f, InventoryItemKind.FiredBrick, 0, 1, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 1.4f) + Vector3.up * 0.16f, InventoryItemKind.AdobeBrick, 0, 1, default, SharedVoxelMaterial);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolMasonChisel, 0, 1, _miningCtrl);
+                    feedback = "🧪 [F2 · A1] Creative/Survival izolasyon seti hazır! [F4] aç-kapa sonrası Survival tuğlaların taşlaşmadığını doğrula.";
+                    return true;
+                }
+
+                // ---- Dalga 3: Alan 6 (Logistics & Stations — 4 yeni senaryo) ----
+                case F2TestScenarioId.U2_Dec02AndBagCapRegression:
+                {
+                    InventoryItemKind[] heavyItems =
+                    {
+                        InventoryItemKind.FiredBrick,
+                        InventoryItemKind.AdobeBrick,
+                        InventoryItemKind.AshlarBlock,
+                        InventoryItemKind.RoofTile,
+                        InventoryItemKind.PortlandCementBag,
+                        InventoryItemKind.BrickHod
+                    };
+                    for (int i = 0; i < heavyItems.Length; i++)
+                    {
+                        _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * ((i - 2.5f) * 0.95f)) + Vector3.up * 0.20f, heavyItems[i], 0, 1, default, SharedVoxelMaterial);
+                    }
+                    _collapseBridge.SpawnExactLengthFallenPlank(SampleGroundForTestMenu(origin + fwd * 1.6f) + Vector3.up * 0.14f, right, MaterialIdCatalog.PineWood, 2.40f, SharedVoxelMaterial);
+                    feedback = "📦 [F2 · A6] DEC-02 fiziksel taşıma & 35 kg tavan parkuru kuruldu! Survival ve [F4]'te ağır parçaların cebe girmediğini test et.";
+                    return true;
+                }
+                case F2TestScenarioId.R5_WheelbarrowPotLifeAndMaterialIdQuickDump:
+                {
+                    Vector3 wbPos = SampleGroundForTestMenu(origin + fwd * -0.8f);
+                    var wbRes = new MindValidationResult { IsValid = true, Blueprint = MindStructureBlueprintId.WoodenWheelbarrow, ClusterCenter = new SysVec3(wbPos.x, wbPos.y, wbPos.z), ClusterBaseY = wbPos.y, FeedbackMessage = "Test El Arabası" };
+                    _wheelbarrowCtrl.RegisterWheelbarrowStation(_nextValidatedStationId++, in wbRes, _looseBuildSystem, SharedVoxelMaterial);
+                    _timberSiteRigCtrl.TryPlaceSiteMaterialPile(SiteMaterialPileKind.StoneBrickPallet, MaterialIdCatalog.FiredClayBrick, SampleGroundForTestMenu(origin + right * -2.2f + fwd * 1.8f), SharedVoxelMaterial, out _, out _);
+                    _timberSiteRigCtrl.TryPlaceSiteMaterialPile(SiteMaterialPileKind.StoneBrickPallet, MaterialIdCatalog.CutAshlarStone, SampleGroundForTestMenu(origin + right * 2.2f + fwd * 1.8f), SharedVoxelMaterial, out _, out _);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * -1.0f) + Vector3.up * 0.20f, InventoryItemKind.FreshConcreteBucket, 0, 1, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 0.2f) + Vector3.up * 0.20f, InventoryItemKind.FiredBrick, 0, 1, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 1.0f) + Vector3.up * 0.20f, InventoryItemKind.AshlarBlock, 0, 1, default, SharedVoxelMaterial);
+                    feedback = "🛒 [F2 · A6] El arabası + taze beton kovası + 2 farklı malzeme paleti (Tuğla / Kesme Taş) kuruldu! Pot-Life & MaterialId Quick-Dump testi hazır.";
+                    return true;
+                }
+                case F2TestScenarioId.U4_ClampKilnMudToggleRainAndPartialHod:
+                {
+                    TryPlaceEmptyClampKiln(SampleGroundForTestMenu(origin + fwd * 1.2f), out _, out _);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * -2.2f) + Vector3.up * 0.20f, InventoryItemKind.BrickHod, 0, 1, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * -0.8f) + Vector3.up * 0.20f, InventoryItemKind.AdobeBrick, 0, 1, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 0.4f) + Vector3.up * 0.20f, InventoryItemKind.ClayLump, 0, 8, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 1.6f) + Vector3.up * 0.20f, InventoryItemKind.SplitFirewood, 0, 12, default, SharedVoxelMaterial);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.IronTongs, 0, 1, _miningCtrl);
+                    feedback = "🔥 [F2 · A6] Boş ClampKiln + BrickHod + Kerpiç + Kil + Odun + Demirci Maşası (143) hazır! Çamur aç/kapa ve yağmur sönmesini test et.";
+                    return true;
+                }
+                case F2TestScenarioId.U2_CreativeExitPurgeAndPalletBundleCap:
+                {
+                    _timberSiteRigCtrl.TryPlaceSiteMaterialPile(SiteMaterialPileKind.StoneBrickPallet, 0, SampleGroundForTestMenu(origin + right * -2.4f), SharedVoxelMaterial, out _, out _);
+                    if (_timberSiteRigCtrl.TryPlaceSiteMaterialPile(SiteMaterialPileKind.StoneBrickPallet, MaterialIdCatalog.FiredClayBrick, SampleGroundForTestMenu(origin + right * 0.0f), SharedVoxelMaterial, out uint fullP, out _))
+                    {
+                        _timberSiteRigCtrl.TryFillSiteMaterialPileVisualForTest(fullP, 64, MaterialIdCatalog.FiredClayBrick, SharedVoxelMaterial);
+                    }
+                    TryCreatePalletSled(SampleGroundForTestMenu(origin + right * 2.6f), faceYaw, out _, out _);
+                    feedback = "🧹 [F2 · A6] Boş (0/64) & Dolu (64/64) Palet + PalletSled hazır! Creative/Survival karışım engeli & [F4] çıkış temizliğini doğrula.";
+                    return true;
+                }
+
+                // ---- Dalga 3: Alan 3 (Concrete / Slurry / Cure — 6 yeni senaryo) ----
+                case F2TestScenarioId.R3_BlowoutPreWarning:
+                {
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.ReinforcedConcrete, 4);
+                    _timberSiteRigCtrl.TryBuildArchitecturalStation(ArchitecturalStationType.ConcreteMixingTrough, SampleGroundForTestMenu(transform.position + fwd * 3.0f), faceYaw + 180f, true, _holsterCtrl, _miningCtrl, SharedVoxelMaterial, out _);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(transform.position + fwd * 2.2f + right * -1.2f) + Vector3.up * 0.20f, InventoryItemKind.FreshConcreteBucket, 0, 1, default, SharedVoxelMaterial);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.IronTampingRod, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WoodenFormworkMallet, 0, 1, _miningCtrl);
+                    feedback = "💥 [F2 · A3] Betonarme Aşama 4 + Beton Teknesi + Taze Kova + Şişleme Çubuğu hazır! Payandasız kalıba dökerek Blowout uyarısını gör.";
+                    return true;
+                }
+                case F2TestScenarioId.R3_SolidifiedBucketChisel:
+                {
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * -0.8f) + Vector3.up * 0.20f, InventoryItemKind.FreshConcreteBucket, ConcreteBucketSolidifiedSubId, 1, default, SharedVoxelMaterial);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.FreshConcreteBucket, ConcreteBucketSolidifiedSubId, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolMasonChisel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolStoneHammer, 0, 1, _miningCtrl);
+                    feedback = "🪨 [F2 · A3] Taşlaşmış beton kovası + Taşçı Keskisi + Taş Çekiç hazır! Sağ tık keski/çekiç ile kovayı kurtar (+1 moloz + boş kova).";
+                    return true;
+                }
+                case F2TestScenarioId.R3_BrazierExtinguishFrost:
+                {
+                    _thermalTestMode = 1; // -28C don testi
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.ReinforcedConcrete, 4);
+                    _timberSiteRigCtrl.TryPlaceSiteBrazier(SampleGroundForTestMenu(transform.position + fwd * 2.8f), 6, startLit: true, SharedVoxelMaterial, out _, out _);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(transform.position + fwd * 2.0f + right * 1.4f) + Vector3.up * 0.20f, InventoryItemKind.HydraulicResonanceConcreteBucket, 0, 1, default, SharedVoxelMaterial);
+                    feedback = "🥶 [F2 · A3] -28°C Don testi + Yanan SiteBrazier + C40 Antifriz kova hazır! Mangal yakınında kürlenme ve sönme sonrası don hasarını gör.";
+                    return true;
+                }
+                case F2TestScenarioId.R3_VolumeWeightedAirVoid:
+                {
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.ReinforcedConcrete, 4);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.IronTampingRod, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WoodenFormworkMallet, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ResonanceCompactionStaff, 0, 1, _miningCtrl);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(transform.position + fwd * 2.4f) + Vector3.up * 0.20f, InventoryItemKind.FreshConcreteBucket, 0, 1, default, SharedVoxelMaterial);
+                    feedback = "📊 [F2 · A3] Betonarme kalıp + 3 sıkıştırma aracı (Şiş/Tokmak/Rezonans Asası) hazır! Sürekli AirVoid eğrisini (0.55x–1.00x) doğrula.";
+                    return true;
+                }
+                case F2TestScenarioId.R3_WheelbarrowBucketPotLife:
+                {
+                    Vector3 wbPos = SampleGroundForTestMenu(origin + right * -1.4f);
+                    var wbRes = new MindValidationResult { IsValid = true, Blueprint = MindStructureBlueprintId.WoodenWheelbarrow, ClusterCenter = new SysVec3(wbPos.x, wbPos.y, wbPos.z), ClusterBaseY = wbPos.y, FeedbackMessage = "Pot-Life El Arabası" };
+                    _wheelbarrowCtrl.RegisterWheelbarrowStation(_nextValidatedStationId++, in wbRes, _looseBuildSystem, SharedVoxelMaterial);
+                    _timberSiteRigCtrl.RegisterTorqueNode(MechanicalTorqueNetworkSystem.NodeKind.PaddleMixer, SampleGroundForTestMenu(origin + right * 2.0f), faceYaw, SharedVoxelMaterial, 0u, autoLinkWithinRange: true);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + fwd * -1.2f) + Vector3.up * 0.20f, InventoryItemKind.FreshConcreteBucket, 0, 1, default, SharedVoxelMaterial);
+                    feedback = "⏱️ [F2 · A3] El arabası + ContinuousPaddleMixer + Taze C25 kovası hazır! Kovayı arabaya yükleyip [60x]'te Pot-Life ilerleyişini izle.";
+                    return true;
+                }
+                case F2TestScenarioId.R3_CreativeVsSurvivalBucketIsolation:
+                {
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * -1.2f) + Vector3.up * 0.20f, InventoryItemKind.FreshConcreteBucket, 0, 1, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 0.0f) + Vector3.up * 0.20f, InventoryItemKind.RomanPozzolanaConcreteBucket, 0, 1, default, SharedVoxelMaterial);
+                    _timberSiteRigCtrl.TryBuildArchitecturalStation(ArchitecturalStationType.ConcreteMixingTrough, SampleGroundForTestMenu(origin + right * 2.4f), faceYaw + 180f, true, _holsterCtrl, _miningCtrl, SharedVoxelMaterial, out _);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.IronTongs, 0, 1, _miningCtrl);
+                    feedback = "🧪 [F2 · A3] C25 + Roma Puzolan kovaları + Beton Teknesi + IronTongs (143) hazır! [F4] geçişinde Survival Pot-Life izolasyonunu test et.";
+                    return true;
+                }
+
+                // ---- Dalga 3: Alan 4 (Steel / Quarry / Arch — 4 yeni senaryo) ----
+                case F2TestScenarioId.Steel_BoltProgressionAndThermal:
+                {
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.SteelFrame, 4);
+                    _timberSiteRigCtrl.TryPlaceSiteBrazier(SampleGroundForTestMenu(transform.position + fwd * 3.0f), 8, startLit: true, SharedVoxelMaterial, out _, out _);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SteelAnchorBoltSet, 0, 8, _miningCtrl);
+                    feedback = "🔩 [F2 · A4] Çelik İskelet (Aşama 4) + Lokma Anahtar + Yanan Mangal hazır! Unbolted→Snug→FullTorque ve >650°C ısı etkisini test et.";
+                    return true;
+                }
+                case F2TestScenarioId.Steel_CorrosionAndDismantle:
+                {
+                    _testWeatherOverrideMode = 1; // Yagmur
+                    ApplyTestWeatherOverrideIfActive();
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.SteelFrame, 4);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SteelXBraceAndDeck, 0, 2, _miningCtrl);
+                    feedback = "🌧️ [F2 · A4] Yağmurlu Çelik İskelet + X-Çapraz/Deck + Lokma Anahtar hazır! Paslanmayı ([300x]) ve [K] sökümünü test et.";
+                    return true;
+                }
+                case F2TestScenarioId.Quarry_FeatherWedgeAndChiselTable:
+                {
+                    _timberSiteRigCtrl.TryCreateOrStepQuarryWedgeSiteVisual(origin + right * -1.8f, drillHoleStep: true, insertWedgesStep: false, hammerStrikeStep: false, fillWaterStep: false, _ambientTempCelsius, SharedVoxelMaterial, out _, out _, out _, out _, out _, playerCam: null, wedgesConsumed: 0);
+                    _timberSiteRigCtrl.TryBuildArchitecturalStation(ArchitecturalStationType.MasonsChiselTable, SampleGroundForTestMenu(origin + right * 1.8f), faceYaw + 180f, true, _holsterCtrl, _miningCtrl, SharedVoxelMaterial, out _);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.QuarryFeatherAndWedges, 0, 4, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolPickaxe, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolMasonChisel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolStoneHammer, 0, 1, _miningCtrl);
+                    feedback = "⛏️ [F2 · A4] QuarryWedgeSite + MasonsChiselTable + 4× Kama + Kazma/Keski/Çekiç hazır! Del→Kama→Çekiç ve [E] iade anti-dupe testi.";
+                    return true;
+                }
+                case F2TestScenarioId.Arch_CenteringStripAndKeystone:
+                {
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.StoneMasonry, 5);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(transform.position + fwd * 2.4f + right * -1.2f) + Vector3.up * 0.25f, InventoryItemKind.WoodenArchCentering, 0, 1, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(transform.position + fwd * 2.4f + right * 0.6f) + Vector3.up * 0.20f, InventoryItemKind.AshlarBlock, 0, 1, default, SharedVoxelMaterial);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolMasonChisel, 0, 1, _miningCtrl);
+                    feedback = "🏛️ [F2 · A4] Taş Kemer kurulum seti (Kâgir ev + WoodenArchCentering + Kesme Taş + Keski) hazır! Keystone & erken kalıp sökümünü test et.";
+                    return true;
+                }
+
+                // ---- Dalga 3: Alan 5 (Plan / Scaffold / Door / Interior — 4 yeni senaryo) ----
+                case F2TestScenarioId.Plan_MultiStoryShrinkAndCompleteDag:
+                {
+                    _blueprintPlannerCtrl.BuildStagedTwoStoryBlueprint(origin, faceYaw, _worldChunks);
+                    feedback = "📐 [F2 · A5] 2 Katlı Plan DAG kuruldu! [N] ile planlayıcıyı aç; 4 kat (2.95m), merdiven engeli, 3→1 küçültme & çıkışı test et.";
+                    return true;
+                }
+                case F2TestScenarioId.Scaffold_ThreePointCascadeAndFall:
+                {
+                    _timberSiteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.WoodScaffolding, origin, faceYaw, true, _holsterCtrl, SharedVoxelMaterial, out _);
+                    _timberSiteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.WoodScaffolding, origin + Vector3.up * 2.04f, faceYaw, true, _holsterCtrl, SharedVoxelMaterial, out _);
+                    _timberSiteRigCtrl.TryBuildSiteRig(TimberSiteRigKind.SimpleWoodenLadder, origin + fwd * -1.35f, faceYaw, true, _holsterCtrl, SharedVoxelMaterial, out _);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * -1.8f) + Vector3.up * 0.20f, InventoryItemKind.FiredBrick, 0, 1, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 1.8f) + Vector3.up * 0.20f, InventoryItemKind.MortarBucket, 0, 1, default, SharedVoxelMaterial);
+                    feedback = "🪜 [F2 · A5] 2 Katlı WoodScaffolding + El Merdiveni + Tuğla/Harç kuruldu! Korkuluksuz düşüş, mini-palet DEC-01 & zincirleme çökmeyi dene.";
+                    return true;
+                }
+                case F2TestScenarioId.Door_BoltInsideBreakJambLintelGlass:
+                {
+                    _rigidTimberBridge.PlaceVerticalTimberPost(SampleGroundForTestMenu(origin + right * -0.52f), 2.60f, 0.22f, TimberWoodSpecies.Oak, SharedVoxelMaterial, _worldChunks, out _);
+                    _rigidTimberBridge.PlaceVerticalTimberPost(SampleGroundForTestMenu(origin + right * 0.52f), 2.60f, 0.22f, TimberWoodSpecies.Oak, SharedVoxelMaterial, _worldChunks, out _);
+                    var gParts = new AssemblyPartSlot[]
+                    {
+                        AssemblyPartSlot.CreateWoodBoard(TimberWoodSpecies.Oak, MaterialIdCatalog.OakWood, AssemblyStructuralRole.VerticalLeafPlank, new System.Numerics.Vector3(-0.24f, 0f, 0f), new System.Numerics.Vector3(0.44f, 2.05f, 0.045f), 2),
+                        AssemblyPartSlot.CreateWoodBoard(TimberWoodSpecies.Oak, MaterialIdCatalog.OakWood, AssemblyStructuralRole.VerticalLeafPlank, new System.Numerics.Vector3(0.24f, 0f, 0f), new System.Numerics.Vector3(0.44f, 2.05f, 0.045f), 2)
+                    };
+                    var gObj = new FinalizedCompositeObject(955u, 2, 39f, new System.Numerics.Vector3(0.44f, 1.02f, 0f), 0.44f, 10.2f, new System.Numerics.Vector3(-0.46f, -1.025f, -0.04f), new System.Numerics.Vector3(0.46f, 1.025f, 0.04f), true, true, 4.5f, new System.Numerics.Vector3(0f, 1.45f, 0f), false, 1u << (int)TimberWoodSpecies.Oak, 1.0f);
+                    TryMountCompositeDoorAtWorld(in gObj, gParts, origin, faceYaw, HingeKind.IronHinge, 2, out _, out _, out _, explicitSupportPieceIdx: -1, explicitSupportMaxTorqueNm: 180f);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolAxe, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.GlassPane, 0, 2, _miningCtrl);
+                    feedback = "🚪 [F2 · A5] Camlı Bileşik Kapı + Söve Direkleri + Balta + 2× GlassPane hazır! [Shift+E] iç sürgü, dışarıdan kırma ve cam onarımı testi.";
+                    return true;
+                }
+                case F2TestScenarioId.Interior_LargeRoomChimneyAndOxygen:
+                {
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.LogCabinNotched, 10);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SplitFirewood, 0, 16, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.FlintStone, 0, 2, _miningCtrl);
+                    feedback = "🔥 [F2 · A5] Tamamlanmış 2 katlı kütük ev + Şömine + Odun/Çakmaktaşı hazır! Kapıyı kapatıp O₂ tüketimi ve sönmeyi doğrula.";
+                    return true;
+                }
+
+                // ---- Dalga 3: Alan 7 (Excavation / Soil / Crystal / Collapse / Atomic Save — 5 yeni senaryo) ----
+                case F2TestScenarioId.Excavation_RealYieldAndNoSnap:
+                {
+                    _blueprintPlannerCtrl.BuildStagedTwoStoryBlueprint(origin, faceYaw, _worldChunks);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolShovel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolPickaxe, 0, 1, _miningCtrl);
+                    feedback = "⛏️ [F2 · A7] Plan direkleri + Kürek + Kazma hazır! 0.65m gizli snap olmadan gerçek density/127 Q24.8 verimini test et.";
+                    return true;
+                }
+                case F2TestScenarioId.Soil_FourModesUndoAndWater:
+                {
+                    _soilPlacementMode = SoilPlacementMode.FlushLevelWithGround;
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolShovel, 0, 1, _miningCtrl);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * -1.4f) + Vector3.up * 0.20f, InventoryItemKind.LooseDirtClod, 0, 8, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 0.0f) + Vector3.up * 0.20f, InventoryItemKind.SandPile, 0, 6, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 1.4f) + Vector3.up * 0.20f, InventoryItemKind.ClayLump, 0, 6, default, SharedVoxelMaterial);
+                    feedback = "🌍 [F2 · A7] 4 toprak modu (FlushLevel aktif) + Toprak/Kum/Kil topakları + Kürek hazır! [V] ile mod değiştir & 15s Ctrl+Z test et.";
+                    return true;
+                }
+                case F2TestScenarioId.Crystal_ExactQ24_8AndCreativeMask:
+                {
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * -1.2f) + Vector3.up * 0.20f, InventoryItemKind.ClayLump, 0, 4, default, SharedVoxelMaterial);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(origin + right * 0.2f) + Vector3.up * 0.20f, InventoryItemKind.LooseDirtClod, 0, 4, default, SharedVoxelMaterial);
+                    _miningCtrl.IsCrystalActive = true;
+                    feedback = "💎 [F2 · A7] Madde Kristali [C] aktif + Kil/Toprak topakları hazır! Q24.8 tam kütle muhasebesini ve Creative maskeyi doğrula.";
+                    return true;
+                }
+                case F2TestScenarioId.Collapse_FiveSchoolsHysteresisAndDec04:
+                {
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.StoneMasonry, 5);
+                    _rigidTimberBridge.PlaceVerticalTimberPost(SampleGroundForTestMenu(origin + right * -4.2f), 3.0f, 0.30f, TimberWoodSpecies.Oak, SharedVoxelMaterial, _worldChunks, out _);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolShovel, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolPickaxe, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolMasonChisel, 0, 1, _miningCtrl);
+                    feedback = "🏚️ [F2 · A7] Çoklu ekol (Taş Kâgir + Ahşap Direk) + Kürek/Kazma/Keski hazır! Altını kazıp Warning1500ms ve DEC-04 enkaz ayrımını gör.";
+                    return true;
+                }
+                case F2TestScenarioId.Village_ProxyAndAtomicSaveV5:
+                {
+                    ExecuteHouseStagingPreset(F2BuildingPresetSchool.LogPostAndFill, 10);
+                    _miningCtrl.SpawnPhysicalWorldItem(SampleGroundForTestMenu(transform.position + fwd * 2.0f) + Vector3.up * 0.20f, InventoryItemKind.FiredBrick, 0, 1, default, SharedVoxelMaterial);
+                    SaveAllChunksToRegionStore();
+                    feedback = "💾 [F2 · A7] 2 Katlı ev + istasyon + yerdeki tuğla oluşturuldu ve Save v5/v6 diske yazıldı! [Shift+F9] ile Frame 0 çökmesiz yüklemeyi test et.";
+                    return true;
+                }
                 default:
                     feedback = $"⚠️ Bilinmeyen test senaryosu: {scenarioId}";
                     return false;
@@ -19885,6 +20314,334 @@ namespace Stratocraft.Character
             {
                 OpenContextWheelForKeyV();
             }
+        }
+
+        // =====================================================================
+        // DALGA 3 — TOOL SLEDGEHAMMER (3.0s 2-TIK / 35ms HIT-STOP), TNT (3.0s FITIL / 2.5s IMHA / 0.35x LOS) & IRON TONGS (143)
+        // =====================================================================
+
+        /// <summary>
+        /// Alan 1: Balyoz 2-tik onay penceresi, 35ms hit-stop ve kurulu TNT fitil/imha dongusunu (0-GC) ilerletir.
+        /// </summary>
+        private void StepDemolitionTimersAndTntCharges(float dt, bool eHeldForDefuse, ref bool consumedEarlyInteract)
+        {
+            if (_hitStopRemainingSec > 0f)
+            {
+                _hitStopRemainingSec = Mathf.Max(0f, _hitStopRemainingSec - Time.unscaledDeltaTime);
+            }
+
+            if (_sledgeConfirmRemainingSec > 0f)
+            {
+                _sledgeConfirmRemainingSec -= dt;
+                if (_sledgeConfirmRemainingSec <= 0f)
+                {
+                    _sledgeConfirmRemainingSec = 0f;
+                    _sledgeConfirmPieceIdx = -1;
+                }
+            }
+
+            if (_armedTntCount <= 0) return;
+
+            if (eHeldForDefuse && !consumedEarlyInteract && StepDefuseAimedTntCharge(dt, eHeld: true, out string defuseFb))
+            {
+                if (!string.IsNullOrEmpty(defuseFb)) _miningCtrl.LastFeedbackText = defuseFb;
+                consumedEarlyInteract = true;
+            }
+
+            for (int i = 0; i < MaxArmedTntCharges; i++)
+            {
+                if (!_armedTntCharges[i].Active) continue;
+                _armedTntCharges[i].FuseRemainingSec -= dt;
+                if (_armedTntCharges[i].GlowGo != null)
+                {
+                    float t = Mathf.Clamp01(1f - (_armedTntCharges[i].FuseRemainingSec / DemolitionToolCatalog.TntFuseSeconds));
+                    float pulse = 0.08f + 0.06f * Mathf.Abs(Mathf.Sin(Time.unscaledTime * (6f + t * 24f)));
+                    _armedTntCharges[i].GlowGo!.transform.localScale = new Vector3(pulse, pulse, pulse);
+                }
+                if (_armedTntCharges[i].FuseRemainingSec <= 0f)
+                {
+                    DetonateTntCharge(i);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Alan 1: ToolSledgehammer (5.80 kg) canli kanca — tasiyici / prizli yapi bloklarinda 3.0s 2-tik onay,
+        /// 35ms hit-stop ve DEC-04 (%0 saglam / %60 moloz) iade orani.
+        /// Not: InventoryItemKind.ToolSledgehammer enum'u Stage1VisualHotbarAndInventoryUi.cs'de eklendiginde hotbar dispatch bu metodu cagirir.
+        /// </summary>
+        public bool TryExecuteSledgehammerStrikeOnAimedPiece(out string feedback)
+        {
+            feedback = string.Empty;
+            Ray camRay = GetCentralCrosshairRay();
+            if (!_rigidTimberBridge.TryRaycastAimedPiece(camRay, 6.2f, out int pIdx, out Vector3 hitPt))
+            {
+                feedback = "⚠️ Nişangâhınız (+) kırılabilir bir yapı parçasına bakmıyor.";
+                return false;
+            }
+
+            bool isSameConfirmed = _sledgeConfirmPieceIdx == pIdx && _sledgeConfirmRemainingSec > 0f;
+            if (!isSameConfirmed)
+            {
+                _sledgeConfirmPieceIdx = pIdx;
+                _sledgeConfirmRemainingSec = DemolitionToolCatalog.SledgehammerConfirmWindowSec;
+                feedback = $"⚠️ [Balyoz] Yıkım onayı gerekli! Aynı parçaya {DemolitionToolCatalog.SledgehammerConfirmWindowSec:0.0} sn içinde tekrar vurun (%0 sağlam / %60 moloz).";
+                return true;
+            }
+
+            _sledgeConfirmPieceIdx = -1;
+            _sledgeConfirmRemainingSec = 0f;
+            _hitStopRemainingSec = DemolitionToolCatalog.SledgehammerHitStopMs / 1000.0f;
+
+            byte rawSrc = _rigidTimberBridge.GetPieceMaterialId(pIdx);
+            if (_rigidTimberBridge.TryForceSmashPieceWithSledgehammer(pIdx, out byte smashedMat, _worldChunks))
+            {
+                // DEC-04 Balyoz orani: %0 saglam / %60 moloz (Creative -> smashedMat == 0)
+                if (!_holsterCtrl.IsCreativeMode && smashedMat != 0)
+                {
+                    uint roll = MortarConstants.SplitMix32((uint)(pIdx + 1) ^ 0xB417029Eu) % 100u;
+                    bool dropsRubble = roll < (uint)(DemolitionToolCatalog.SledgehammerRubbleReturnPct * 100.0f);
+                    if (dropsRubble)
+                    {
+                        DeliverDec04SalvagedMaterial(MaterialIdCatalog.LooseRubble, 1, hitPt + Vector3.up * 0.16f, rawSrc);
+                        feedback = "🔨 [Balyoz] Blok parçalandı! (35 ms darbe | +1 Moloz, %60 iade)";
+                    }
+                    else
+                    {
+                        feedback = "🔨 [Balyoz] Blok toz oldu! (35 ms darbe | %0 sağlam / %40 kayıp)";
+                    }
+                }
+                else
+                {
+                    feedback = "🔨 [F4 · Balyoz] Blok parçalandı (Creative malzeme iadesi yok).";
+                }
+                return true;
+            }
+
+            feedback = "⚠️ Hedef parça balyozla parçalanamadı.";
+            return false;
+        }
+
+        /// <summary>
+        /// Alan 1: 3.0s fitilli canli DemolitionChargeTNT yerlestirir (maks 8 eszamanli, 0-GC sabit dizi).
+        /// </summary>
+        public bool TryPlaceArmedTntCharge(Vector3 worldPos, out uint chargeId, out string feedback)
+        {
+            chargeId = 0u;
+            int freeSlot = -1;
+            for (int i = 0; i < MaxArmedTntCharges; i++)
+            {
+                if (!_armedTntCharges[i].Active) { freeSlot = i; break; }
+            }
+            if (freeSlot < 0)
+            {
+                feedback = "⚠️ Aynı anda en fazla 8 aktif yıkım barutu (TNT) kurulabilir!";
+                return false;
+            }
+
+            chargeId = _nextArmedTntChargeId++;
+            GameObject root = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            root.name = $"ArmedTNT_{chargeId}";
+            root.transform.position = worldPos;
+            root.transform.localScale = new Vector3(0.32f, 0.22f, 0.22f);
+            var col = root.GetComponent<Collider>();
+            if (col != null) UnityEngine.Object.Destroy(col);
+            var mr = root.GetComponent<MeshRenderer>();
+            if (mr != null)
+            {
+                if (_sharedTntBodyMat == null)
+                {
+                    Shader? baseShader = SharedVoxelMaterial != null ? SharedVoxelMaterial.shader : Shader.Find("Standard");
+                    _sharedTntBodyMat = SharedVoxelMaterial != null
+                        ? new Material(SharedVoxelMaterial)
+                        : new Material(baseShader != null ? baseShader : Shader.Find("Sprites/Default"));
+                    _sharedTntBodyMat.name = "Mat_ArmedTNT_Body_Shared";
+                    _sharedTntBodyMat.color = new Color(0.82f, 0.14f, 0.12f, 1.0f);
+                }
+                mr.sharedMaterial = _sharedTntBodyMat;
+            }
+
+            GameObject glow = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            glow.name = $"ArmedTNT_Fuse_{chargeId}";
+            glow.transform.SetParent(root.transform, false);
+            glow.transform.localPosition = new Vector3(0f, 0.72f, 0f);
+            glow.transform.localScale = new Vector3(0.18f, 0.18f, 0.18f);
+            var glowCol = glow.GetComponent<Collider>();
+            if (glowCol != null) UnityEngine.Object.Destroy(glowCol);
+            var glowMr = glow.GetComponent<MeshRenderer>();
+            if (glowMr != null)
+            {
+                if (_sharedTntGlowMat == null)
+                {
+                    Shader? glowShader = Shader.Find("Sprites/Default") ?? (SharedVoxelMaterial != null ? SharedVoxelMaterial.shader : null);
+                    _sharedTntGlowMat = glowShader != null ? new Material(glowShader) : new Material(mr != null ? mr.sharedMaterial : SharedVoxelMaterial!);
+                    _sharedTntGlowMat.name = "Mat_ArmedTNT_Glow_Shared";
+                    _sharedTntGlowMat.color = new Color(1.0f, 0.68f, 0.10f, 1.0f);
+                }
+                glowMr.sharedMaterial = _sharedTntGlowMat;
+            }
+
+            _armedTntCharges[freeSlot] = new ArmedTntChargeRecord
+            {
+                Active = true,
+                ChargeId = chargeId,
+                Position = worldPos,
+                FuseRemainingSec = DemolitionToolCatalog.TntFuseSeconds,
+                DefuseHoldSec = 0f,
+                PlacedByCreative = _holsterCtrl.IsCreativeMode,
+                VisualGo = root,
+                GlowGo = glow
+            };
+            _armedTntCount++;
+            feedback = $"TNT #{chargeId} kuruldu! ({DemolitionToolCatalog.TntFuseSeconds:0.0} sn fitil | [E] {DemolitionToolCatalog.TntDefuseWindowSeconds:0.0} sn basılı tut = imha)";
+            return true;
+        }
+
+        /// <summary>
+        /// Alan 1 &amp; DEC-01: Yalnizca nisangah (+) ile hedeflenen aktif TNT sarjini [E] basili tutarak 2.5s'de imha eder.
+        /// </summary>
+        public bool StepDefuseAimedTntCharge(float dt, bool eHeld, out string feedback)
+        {
+            feedback = string.Empty;
+            if (!eHeld || _armedTntCount <= 0) return false;
+
+            Ray ray = GetCentralCrosshairRay();
+            int hitIdx = -1;
+            float bestDist = 3.8f;
+            for (int i = 0; i < MaxArmedTntCharges; i++)
+            {
+                if (!_armedTntCharges[i].Active) continue;
+                Vector3 toCharge = _armedTntCharges[i].Position - ray.origin;
+                float proj = Vector3.Dot(toCharge, ray.direction);
+                if (proj < 0.05f || proj > bestDist) continue;
+                Vector3 closest = ray.origin + ray.direction * proj;
+                if ((closest - _armedTntCharges[i].Position).sqrMagnitude <= 0.42f * 0.42f)
+                {
+                    bestDist = proj;
+                    hitIdx = i;
+                }
+            }
+
+            if (hitIdx < 0) return false;
+
+            _armedTntCharges[hitIdx].DefuseHoldSec += dt;
+            if (_armedTntCharges[hitIdx].DefuseHoldSec >= DemolitionToolCatalog.TntDefuseWindowSeconds)
+            {
+                uint id = _armedTntCharges[hitIdx].ChargeId;
+                DestroyArmedTntSlot(hitIdx);
+                feedback = $"✅ TNT #{id} başarıyla etkisiz hale getirildi!";
+                return true;
+            }
+
+            feedback = $"🧯 TNT #{_armedTntCharges[hitIdx].ChargeId} imha ediliyor: {_armedTntCharges[hitIdx].DefuseHoldSec:0.0}/{DemolitionToolCatalog.TntDefuseWindowSeconds:0.0} sn";
+            return true;
+        }
+
+        private void DetonateTntCharge(int idx)
+        {
+            ArmedTntChargeRecord ch = _armedTntCharges[idx];
+            DestroyArmedTntSlot(idx);
+
+            Vector3 center = ch.Position;
+            float coreR = DemolitionToolCatalog.TntCoreBlastRadiusM;
+            float shockR = DemolitionToolCatalog.TntShockwaveRadiusM;
+            float losMult = DemolitionToolCatalog.TntLosWallBackMultiplier;
+
+            // Oyuncu hasari & 0.35x duvar arkasi LOS zayiflamasi
+            Vector3 playerChest = transform.position + Vector3.up * 1.0f;
+            float pDist = Vector3.Distance(center, playerChest);
+            if (!_holsterCtrl.IsCreativeMode && pDist <= shockR)
+            {
+                bool blockedByWall = UnityEngine.Physics.Linecast(center, playerChest);
+                float falloff = pDist <= coreR
+                    ? Mathf.Lerp(1.0f, 0.55f, pDist / coreR)
+                    : Mathf.Lerp(0.45f, 0.05f, (pDist - coreR) / Mathf.Max(0.1f, shockR - coreR));
+                float dmg = 65.0f * falloff * (blockedByWall ? losMult : 1.0f);
+                _movementBridge.Vitals.CurrentHp = Mathf.Max(0f, _movementBridge.Vitals.CurrentHp - dmg);
+                _holsterCtrl.NotifyPlayerDamaged(_miningCtrl);
+            }
+
+            // Radyal blok yikimi (DEC-04: %0 saglam / %35 moloz, maks 12 birlestirilmis yigin; tasiyici dahil TryForceDemolishPieceForBlast!)
+            int demolished = 0;
+            int rubbleDropped = 0;
+            int maxRubble = DemolitionToolCatalog.TntMaxMergedRubblePiles;
+            for (int rIdx = 0; rIdx < 16 && demolished < maxRubble; rIdx++)
+            {
+                float angle = (rIdx / 16.0f) * Mathf.PI * 2.0f;
+                Vector3 dir = new Vector3(Mathf.Cos(angle), (rIdx % 3 - 1) * 0.25f, Mathf.Sin(angle)).normalized;
+                if (!_rigidTimberBridge.TryRaycastAimedPiece(new Ray(center, dir), coreR, out int pIdx, out Vector3 hitPt))
+                    continue;
+                byte rawSrc = _rigidTimberBridge.GetPieceMaterialId(pIdx);
+                if (_rigidTimberBridge.TryForceDemolishPieceForBlast(pIdx, out byte blastedMat, _worldChunks))
+                {
+                    demolished++;
+                    uint roll = MortarConstants.SplitMix32((uint)(pIdx + 1) ^ (ch.ChargeId * 0x9E3779B9u)) % 100u;
+                    if (!ch.PlacedByCreative && blastedMat != 0 && rubbleDropped < maxRubble && roll < (uint)(DemolitionToolCatalog.TntRubbleReturnPct * 100.0f))
+                    {
+                        DeliverDec04SalvagedMaterial(MaterialIdCatalog.LooseRubble, 1, hitPt + Vector3.up * 0.16f, rawSrc);
+                        rubbleDropped++;
+                    }
+                }
+            }
+
+            _concreteSlurryVisualCtrl.TriggerBlowoutSplash(center, ConcreteMixKind.StructuralC25, 28, SharedVoxelMaterial);
+            _miningCtrl.LastFeedbackText = $"💥 TNT #{ch.ChargeId} patladı! (Çekirdek {coreR:0.0}m / Şok {shockR:0.0}m | {demolished} blok yıkıldı, +{rubbleDropped} moloz)";
+        }
+
+        private void DestroyArmedTntSlot(int idx)
+        {
+            if (!_armedTntCharges[idx].Active) return;
+            if (_armedTntCharges[idx].VisualGo != null)
+            {
+                if (Application.isPlaying) UnityEngine.Object.Destroy(_armedTntCharges[idx].VisualGo);
+                else UnityEngine.Object.DestroyImmediate(_armedTntCharges[idx].VisualGo);
+            }
+            _armedTntCharges[idx] = default;
+            _armedTntCount = Mathf.Max(0, _armedTntCount - 1);
+        }
+
+        /// <summary>
+        /// Alan 6: Oyuncunun elinde veya hotbar'inda Demirci Masasi (IronTongs = 143) olup olmadigini denetler.
+        /// </summary>
+        public bool HasIronTongsReady()
+        {
+            Stage1VisualHotbarAndInventoryUi inv = _holsterCtrl.InventoryUi;
+            if (inv.GetActiveHotbarSlot().Kind == InventoryItemKind.IronTongs) return true;
+            for (int i = 0; i < Stage1VisualHotbarAndInventoryUi.HotbarSlotCount; i++)
+            {
+                if (inv.HotbarSlots[i].Kind == InventoryItemKind.IronTongs && inv.HotbarSlots[i].Count > 0)
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Alan 6: >60°C sicak kulce / tugla tutma veya bosaltma sirasinda el yanik hasarini hesaplar.
+        /// IronTongs (143) varsa hasar 0'a duser ve koruma mesaji doner.
+        /// </summary>
+        public bool TryEvaluateHotObjectGripDamage(
+            float itemTempC,
+            float dt,
+            out float damageDealt,
+            out string warningFeedback)
+        {
+            damageDealt = 0f;
+            warningFeedback = string.Empty;
+            if (itemTempC <= HotItemHandBurnThresholdC || _holsterCtrl.IsCreativeMode)
+                return false;
+
+            if (HasIronTongsReady())
+            {
+                warningFeedback = $"🧤 Demirci Maşası (IronTongs) sizi {itemTempC:0}°C sıcaklıktan koruyor.";
+                return true;
+            }
+
+            float burnDps = Mathf.Clamp((itemTempC - HotItemHandBurnThresholdC) * 0.04f, 1.5f, 12.0f);
+            damageDealt = burnDps * Mathf.Max(0.05f, dt);
+            _movementBridge.Vitals.CurrentHp = Mathf.Max(0f, _movementBridge.Vitals.CurrentHp - damageDealt);
+            _holsterCtrl.NotifyPlayerDamaged(_miningCtrl);
+            warningFeedback = $"🔥 ÇIPLAK ELLE {itemTempC:0}°C SICAK MALZEME! (-{damageDealt:0.0} HP) Demirci Maşası (IronTongs) kullanın!";
+            return true;
         }
 
         private void OpenHouseStagingRadialWheelF2()

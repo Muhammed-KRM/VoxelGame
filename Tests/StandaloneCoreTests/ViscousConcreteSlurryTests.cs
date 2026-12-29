@@ -313,7 +313,8 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(ConcreteMixChemistryEvaluator.IsNearSiteBrazier(Vector3.Zero, new Vector3(4.49f, 0f, 0f)), Is.True);
             Assert.That(ConcreteMixChemistryEvaluator.IsNearSiteBrazier(Vector3.Zero, new Vector3(4.55f, 0f, 0f)), Is.False);
 
-            // (a) HydraulicResonanceC40 <= -10 °C altinda cezasiz kurlenir
+            // (a) HydraulicResonanceC40: T0 = -10 °C (Alan 3 COMPLETE_SPEC).
+            //     -5 °C'de don hasari olmadan priz alir; <= -10 °C'de kesin don kilidi (0.00x, don hasari yok).
             ConcreteMixChemistryEvaluator.EvaluateColdWeatherAndBrazier(
                 ConcreteMixKind.HydraulicResonanceC40,
                 ambientTempC: -18.0f,
@@ -324,22 +325,33 @@ namespace Stratocraft.StandaloneCoreTests
 
             Assert.That(c40Frost, Is.False);
             Assert.That(c40FrostMult, Is.EqualTo(1.0f).Within(1e-5f));
-            Assert.That(c40CureRate, Is.EqualTo(1.0f).Within(1e-5f));
+            Assert.That(c40CureRate, Is.EqualTo(0.0f).Within(1e-5f), "C40 must freeze-lock at 0.00x when T <= -10C datum.");
+
+            ConcreteCureEvaluationResult c40SubZeroCuring = ConcreteMixChemistryEvaluator.StepConcreteCuring(
+                ConcreteMixKind.HydraulicResonanceC40,
+                currentCure01: 0f,
+                currentAirVoid01: 0.010f,
+                dt: 1000f,
+                ambientTempC: -5.0f,
+                nearBrazier: false);
+            Assert.That(c40SubZeroCuring.HasFrostDamage, Is.False);
+            Assert.That(c40SubZeroCuring.CureRateMultiplier, Is.EqualTo(0.50f).Within(1e-5f));
+            Assert.That(c40SubZeroCuring.NextCure01, Is.EqualTo(1.0f).Within(1e-5f));
 
             ConcreteCureEvaluationResult c40ColdRes = ConcreteMixChemistryEvaluator.StepConcreteCuring(
                 ConcreteMixKind.HydraulicResonanceC40,
-                currentCure01: 0f,
+                currentCure01: 0.25f,
                 currentAirVoid01: 0.010f,
                 dt: 500f,
                 ambientTempC: -15.0f,
                 nearBrazier: false);
             Assert.That(c40ColdRes.HasFrostDamage, Is.False);
             Assert.That(c40ColdRes.FrostStrengthMultiplier, Is.EqualTo(1.0f).Within(1e-5f));
-            Assert.That(c40ColdRes.NextCure01, Is.EqualTo(1.0f).Within(1e-5f));
+            Assert.That(c40ColdRes.NextCure01, Is.EqualTo(0.25f).Within(1e-5f));
             Assert.That(c40ColdRes.EffectiveStrengthMultiplier,
                 Is.EqualTo(ConcreteMixConstants.GetStrengthMultiplier(ConcreteMixKind.HydraulicResonanceC40)).Within(1e-5f));
 
-            // (b) Korumasiz StructuralC25 <= -10 °C altinda %40 mukavemet kaybeder (0.60x) ve kur hizi 0.40x'e duser
+            // (b) Korumasiz StructuralC25 <= -10 °C altinda %40 mukavemet kaybeder (0.60x) ve kesin don kilidine girer (0.00x)
             _capturedLogs.Clear();
             ConcreteMixChemistryEvaluator.EvaluateColdWeatherAndBrazier(
                 ConcreteMixKind.StructuralC25,
@@ -352,7 +364,7 @@ namespace Stratocraft.StandaloneCoreTests
 
             Assert.That(c25Frost, Is.True);
             Assert.That(c25FrostMult, Is.EqualTo(0.60f).Within(1e-5f), "Unprotected StructuralC25 must suffer exact 40% frost penalty.");
-            Assert.That(c25ColdCureRate, Is.EqualTo(0.40f).Within(1e-5f));
+            Assert.That(c25ColdCureRate, Is.EqualTo(0.0f).Within(1e-5f), "Alan 3 COMPLETE_SPEC: Normal mix T <= 0C must freeze-lock at 0.00x.");
             Assert.That(_capturedLogs, Has.Some.Contains("[R3-CHEM]").And.Contains("ColdFrostPenalty"));
 
             ConcreteCureEvaluationResult c25ColdStep = ConcreteMixChemistryEvaluator.StepConcreteCuring(
@@ -366,10 +378,11 @@ namespace Stratocraft.StandaloneCoreTests
 
             Assert.That(c25ColdStep.HasFrostDamage, Is.True);
             Assert.That(c25ColdStep.FrostStrengthMultiplier, Is.EqualTo(0.60f).Within(1e-5f));
-            Assert.That(c25ColdStep.CureRateMultiplier, Is.EqualTo(0.40f).Within(1e-5f));
+            Assert.That(c25ColdStep.CureRateMultiplier, Is.EqualTo(0.0f).Within(1e-5f));
             Assert.That(c25ColdStep.EffectiveStrengthMultiplier, Is.EqualTo(0.60f).Within(1e-5f));
+            Assert.That(c25ColdStep.NextCure01, Is.EqualTo(0.10f).Within(1e-5f));
 
-            // (c) SiteBrazier (nearBrazier = true) <= -10 °C altinda don hasarini onler VE kur hizini 0.40x -> 1.15x'e cikarir
+            // (c) SiteBrazier (nearBrazier = true): T_local = max(ambient, +15°C) ile don kilidini kırar ve 1.15x priz alir
             ConcreteMixChemistryEvaluator.EvaluateColdWeatherAndBrazier(
                 ConcreteMixKind.StructuralC25,
                 ambientTempC: -20.0f,
@@ -397,8 +410,9 @@ namespace Stratocraft.StandaloneCoreTests
 
             float coldGain = c25ColdStep.NextCure01 - 0.10f;
             float brazierGain = c25BrazierStep.NextCure01 - 0.10f;
-            Assert.That(brazierGain / coldGain, Is.EqualTo(1.15f / 0.40f).Within(1e-4f),
-                "SiteBrazier must accelerate cold curing from 0.40x to 1.15x (2.875x ratio).");
+            Assert.That(coldGain, Is.EqualTo(0.0f).Within(1e-5f));
+            Assert.That(brazierGain, Is.GreaterThan(0.0f),
+                "SiteBrazier must break the 0.00x freeze lock by raising T_local to max(ambient, +15C).");
 
             // (d) Slurry cozucusunde -15 °C don hasari vs SiteBrazier korumasi
             var coldSlurry = new ViscousConcreteSlurrySystem();

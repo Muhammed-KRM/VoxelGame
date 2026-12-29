@@ -577,20 +577,27 @@ namespace Stratocraft.StandaloneCoreTests
                 TimberWoodSpecies.Willow, currentDecay01: 0.0f, wetness01: 0.15f, deltaTimeSeconds: 3600f, isGroundOrWaterContact: false);
             Assert.That(dryWillowDecay, Is.EqualTo(0.0f));
 
-            // 2) U1-5: Bataklik/su temasinda (wetness01 = 0.95, ground contact) Sogut & Kayin (EN 350 Sinif 5) hizla curur,
+            // 2) Alan 2 COMPLETE_SPEC #12 dengesi (1 oyun gunu = 3600 sn):
+            //    Sinif 5 (Sogut/Kayin) yagmurda (havada) ~2.3-2.5 oyun gunu (~8333..8928 sn), zemin/su temasinda ~1.25-1.34 oyun gunu (~4505..4826 sn);
             //    Sedir/Mese/Kestane (Sinif 2), Karacam (Sinif 3) ve Demir Agaci (Sinif 1) dogal dayaniklidir!
+            const float oneGameDayWetAir = 2.5f * 3600f;
+            float willowWetAir = WoodSpeciesPhysicsLut.StepWoodDecay01(
+                TimberWoodSpecies.Willow, 0f, wetness01: 0.95f, deltaTimeSeconds: oneGameDayWetAir, isGroundOrWaterContact: false);
+            Assert.That(willowWetAir, Is.EqualTo(1.0f).Within(1e-4f), "Class 5 wet air must fully decay in ~2.5 game days.");
+
+            const float soilContactDuration = 1.35f * 3600f;
             float willowWetDecay = WoodSpeciesPhysicsLut.StepWoodDecay01(
-                TimberWoodSpecies.Willow, 0f, wetness01: 0.95f, deltaTimeSeconds: 450f, isGroundOrWaterContact: true);
+                TimberWoodSpecies.Willow, 0f, wetness01: 0.95f, deltaTimeSeconds: soilContactDuration, isGroundOrWaterContact: true);
             float beechWetDecay = WoodSpeciesPhysicsLut.StepWoodDecay01(
-                TimberWoodSpecies.Beech, 0f, wetness01: 0.95f, deltaTimeSeconds: 450f, isGroundOrWaterContact: true);
+                TimberWoodSpecies.Beech, 0f, wetness01: 0.95f, deltaTimeSeconds: soilContactDuration, isGroundOrWaterContact: true);
             float larchWetDecay = WoodSpeciesPhysicsLut.StepWoodDecay01(
-                TimberWoodSpecies.Larch, 0f, wetness01: 0.95f, deltaTimeSeconds: 450f, isGroundOrWaterContact: true);
+                TimberWoodSpecies.Larch, 0f, wetness01: 0.95f, deltaTimeSeconds: soilContactDuration, isGroundOrWaterContact: true);
             float cedarWetDecay = WoodSpeciesPhysicsLut.StepWoodDecay01(
-                TimberWoodSpecies.Cedar, 0f, wetness01: 0.95f, deltaTimeSeconds: 450f, isGroundOrWaterContact: true);
+                TimberWoodSpecies.Cedar, 0f, wetness01: 0.95f, deltaTimeSeconds: soilContactDuration, isGroundOrWaterContact: true);
             float oakWetDecay = WoodSpeciesPhysicsLut.StepWoodDecay01(
-                TimberWoodSpecies.Oak, 0f, wetness01: 0.95f, deltaTimeSeconds: 450f, isGroundOrWaterContact: true);
+                TimberWoodSpecies.Oak, 0f, wetness01: 0.95f, deltaTimeSeconds: soilContactDuration, isGroundOrWaterContact: true);
             float ironwoodWetDecay = WoodSpeciesPhysicsLut.StepWoodDecay01(
-                TimberWoodSpecies.Ironwood, 0f, wetness01: 0.95f, deltaTimeSeconds: 450f, isGroundOrWaterContact: true);
+                TimberWoodSpecies.Ironwood, 0f, wetness01: 0.95f, deltaTimeSeconds: soilContactDuration, isGroundOrWaterContact: true);
 
             Assert.That(willowWetDecay, Is.EqualTo(1.0f).Within(1e-4f));
             Assert.That(beechWetDecay, Is.EqualTo(1.0f).Within(1e-4f));

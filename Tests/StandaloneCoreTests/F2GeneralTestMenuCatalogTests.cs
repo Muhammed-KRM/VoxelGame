@@ -26,7 +26,7 @@ namespace Stratocraft.StandaloneCoreTests
             }
 
             ReadOnlySpan<F2TestScenarioEntry> all = F2GeneralTestMenuCatalog.AllScenarios;
-            Assert.That(all.Length, Is.GreaterThanOrEqualTo(30));
+            Assert.That(all.Length, Is.GreaterThanOrEqualTo(63));
 
             var seenIds = new HashSet<F2TestScenarioId>();
             for (int i = 0; i < all.Length; i++)
@@ -49,7 +49,7 @@ namespace Stratocraft.StandaloneCoreTests
             F2TestScenarioEntry[] buf = new F2TestScenarioEntry[F2GeneralTestMenuCatalog.MaxSearchResults];
 
             int u4Count = F2GeneralTestMenuCatalog.CopyScenariosForCategory(F2TestCategoryId.BrickAndKilnU4, buf);
-            Assert.That(u4Count, Is.EqualTo(6));
+            Assert.That(u4Count, Is.EqualTo(10));
             for (int i = 0; i < u4Count; i++)
             {
                 Assert.That(buf[i].Category, Is.EqualTo(F2TestCategoryId.BrickAndKilnU4));

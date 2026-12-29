@@ -153,8 +153,54 @@ namespace Stratocraft.Physics.Concrete
         }
 
         /// <summary>
-        /// (b) Soguk biyom (&lt;= -10 °C) don hasari (-%40 mukavemet) ve SiteBrazier (4.5 m) don onleme + kur hizlandirma (0.40x -&gt; 1.15x) hesabi.
-        /// HydraulicResonanceC40 dogal olarak &lt;= -10 °C don cezasindan muaftir.
+        /// Alan 3 (COMPLETE_SPEC #2): Tek kaynakli Nurse-Saul efektif sicaklik, datum ve priz hizi hesabi (0 B GC).
+        /// - Normal karisimlar: T0 = 0.0 °C (T_local &lt;= 0.0 °C -&gt; 0.00x kesin don kilidi).
+        /// - HydraulicResonanceC40: T0 = -10.0 °C (T_local &lt;= -10.0 °C -&gt; 0.00x kesin don kilidi, don hasari yok).
+        /// - SiteBrazier (&lt;= 4.50 m): T_local = max(ambientTempC, +15.0 °C), hiz carpani 1.15x.
+        /// - Korumasiz normal karisim T_local &lt;= -10.0 °C: kalici HasFrostDamage (0.60x).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void EvaluateNurseSaulEffectiveTempAndRate(
+            ConcreteMixKind mixKind,
+            float ambientTempC,
+            bool nearBrazier,
+            out float effectiveLocalTempC,
+            out float datumT0C,
+            out float degSecPerSec,
+            out bool suffersFrostPenalty,
+            out float frostStrengthMult)
+        {
+            if (mixKind == ConcreteMixKind.None)
+            {
+                effectiveLocalTempC = ambientTempC;
+                datumT0C = ConcreteMixConstants.NormalDatumTempCelsius;
+                degSecPerSec = 0f;
+                suffersFrostPenalty = false;
+                frostStrengthMult = 0f;
+                return;
+            }
+
+            datumT0C = ConcreteMixConstants.GetNurseSaulDatumTempC(mixKind);
+            effectiveLocalTempC = ConcreteMixConstants.ComputeEffectiveConcreteTempC(ambientTempC, nearBrazier);
+            float brazierBoost = nearBrazier ? ConcreteMixConstants.BrazierWarmCureRateMultiplier : 1.0f;
+            degSecPerSec = MathF.Max(0.0f, effectiveLocalTempC - datumT0C) * brazierBoost;
+
+            bool freezeImmune = ConcreteMixConstants.FreezeResistantBelowMinus10C(mixKind);
+            if (!nearBrazier && !freezeImmune && effectiveLocalTempC <= ConcreteMixConstants.FrostThresholdTempCelsius)
+            {
+                suffersFrostPenalty = true;
+                frostStrengthMult = 1.0f - ConcreteMixConstants.NormalFrostStrengthPenalty; // 0.60f (-40%)
+            }
+            else
+            {
+                suffersFrostPenalty = false;
+                frostStrengthMult = 1.0f;
+            }
+        }
+
+        /// <summary>
+        /// (b) Alan 3 (COMPLETE_SPEC #2): Soguk biyom don hasari (-%40 mukavemet), tek kaynakli Nurse-Saul datum kilidi
+        /// (Normal T0 = 0 °C -&gt; 0.00x; C40 T0 = -10 °C -&gt; 0.00x) ve SiteBrazier (T_local = max(ambient, +15 °C), 1.15x).
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void EvaluateColdWeatherAndBrazier(
@@ -174,46 +220,46 @@ namespace Stratocraft.Physics.Concrete
                 return;
             }
 
+            EvaluateNurseSaulEffectiveTempAndRate(
+                mixKind,
+                ambientTempC,
+                nearBrazier,
+                out float effectiveLocalTempC,
+                out float datumT0C,
+                out _,
+                out suffersFrostPenalty,
+                out frostStrengthMultiplier);
+
             if (nearBrazier)
             {
-                suffersFrostPenalty = false;
-                frostStrengthMultiplier = 1.0f;
-                cureRateMultiplier = ConcreteMixConstants.BrazierWarmCureRateMultiplier; // 1.15x
+                cureRateMultiplier = ConcreteMixConstants.BrazierWarmCureRateMultiplier; // 1.15x (T_local >= +15 C)
+                return;
+            }
+
+            if (effectiveLocalTempC <= datumT0C)
+            {
+                // Kesin don kilidi: Normal T <= 0 C -> 0.00x; C40 T <= -10 C -> 0.00x
+                cureRateMultiplier = 0.0f;
+                if (suffersFrostPenalty && emitLogOnFrost && RevisionDiagnosticLogger.Enabled)
+                {
+                    RevisionDiagnosticLogger.LogEvent(
+                        LogTagChem,
+                        nameof(EvaluateColdWeatherAndBrazier),
+                        $"event=ColdFrostPenalty mix={mixKind} tempC={ambientTempC:F1} datumT0={datumT0C:F1} strengthMult={frostStrengthMultiplier:F2} cureRate=0.00");
+                }
                 return;
             }
 
             bool freezeImmune = ConcreteMixConstants.FreezeResistantBelowMinus10C(mixKind);
-            if (ambientTempC <= ConcreteMixConstants.FrostThresholdTempCelsius)
+            if (!freezeImmune && effectiveLocalTempC < 10.0f)
             {
-                if (freezeImmune)
-                {
-                    suffersFrostPenalty = false;
-                    frostStrengthMultiplier = 1.0f;
-                    cureRateMultiplier = 1.0f;
-                }
-                else
-                {
-                    suffersFrostPenalty = true;
-                    frostStrengthMultiplier = 1.0f - ConcreteMixConstants.NormalFrostStrengthPenalty; // 0.60f (-40%)
-                    cureRateMultiplier = ConcreteMixConstants.ColdCureRateMultiplier; // 0.40x
-                    if (emitLogOnFrost && RevisionDiagnosticLogger.Enabled)
-                    {
-                        RevisionDiagnosticLogger.LogEvent(
-                            LogTagChem,
-                            nameof(EvaluateColdWeatherAndBrazier),
-                            $"event=ColdFrostPenalty mix={mixKind} tempC={ambientTempC:F1} strengthMult={frostStrengthMultiplier:F2} cureRate={cureRateMultiplier:F2}");
-                    }
-                }
-                return;
+                // Normal karisimlarda 0 °C .. +10 °C arasi orantili yavaslama (0 °C'de 0.00x)
+                cureRateMultiplier = Math.Clamp(effectiveLocalTempC / 10.0f, 0.0f, 1.0f);
             }
-
-            suffersFrostPenalty = false;
-            frostStrengthMultiplier = 1.0f;
-            if (ambientTempC <= 0.0f && !freezeImmune)
+            else if (freezeImmune && effectiveLocalTempC <= 0.0f)
             {
-                // 0 °C .. -10 °C gecis bolgesinde don hasari yoktur ancak priz 1.0x -> 0.40x arasinda yavaslar
-                float t01 = Math.Clamp(-ambientTempC / 10.0f, 0f, 1f);
-                cureRateMultiplier = 1.0f - t01 * (1.0f - ConcreteMixConstants.ColdCureRateMultiplier);
+                // C40 -10 °C .. 0 °C arasi donmadan priz almaya devam eder (1.00x -> 0.00x)
+                cureRateMultiplier = Math.Clamp((effectiveLocalTempC - datumT0C) / 10.0f, 0.0f, 1.0f);
             }
             else
             {
@@ -526,13 +572,14 @@ namespace Stratocraft.Physics.Concrete
         };
 
         /// <summary>
-        /// Hapsolmus hava boslugu (AirVoid01) azaldikca artan basinc mukavemeti carpani (AirVoid &lt;= %1.5 -&gt; 1.00x).
+        /// Alan 3 (COMPLETE_SPEC #1): Surekli lineer hava boslugu mukavemet egrisi.
+        /// t = clamp((0.14 - AirVoid01) / 0.12, 0, 1); cap = 0.55 + 0.45 * t.
+        /// (0.14 -&gt; 0.55x, 0.02 -&gt; 1.00x).
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float ComputeAirVoidStrengthMultiplier(float airVoid01)
         {
-            float excessVoid = MathF.Max(0f, Math.Clamp(airVoid01, 0f, 0.50f) - 0.015f);
-            return Math.Clamp(1.0f - (excessVoid * 2.56f), 0.50f, 1.0f);
+            return ConcreteMixConstants.ComputeContinuousAirVoidStrengthCap(airVoid01);
         }
 
         /// <summary>

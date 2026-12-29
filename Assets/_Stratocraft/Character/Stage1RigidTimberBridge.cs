@@ -331,16 +331,35 @@ namespace Stratocraft.Character
         }
 
         // =========================================================================
-        // Faz U7: BinaryFormatVersion = 5 Save/Load Codec (v1/v2/v3/v4 Backward-Compatible)
+        // Faz U7 / Dalga 3: BinaryFormatVersion = 6 Save/Load Codec (v1..v5 Backward-Compatible)
         // =========================================================================
 
         public const uint BinaryFormatMagic = 0x52544232u; // 'RTB2'
         public const int LegacyV2BinaryFormatVersion = 2;
         public const int LegacyV3BinaryFormatVersion = 3;
         public const int LegacyV4BinaryFormatVersion = 4;
-        public const int BinaryFormatVersion = 5;
+        public const int LegacyV5BinaryFormatVersion = 5;
+        public const int BinaryFormatVersion = 6;
         public const uint RevisionV4TailMagic = 0x52563453u; // 'RV4S'
         public const uint RevisionV5TailMagic = 0x52563553u; // 'RV5S'
+        public const uint RevisionV6TailMagic = 0x52563653u; // 'RV6S'
+
+        /// <summary>
+        /// 5N1K Alan 7: Load sonrasi chunk zemini tam oturmadan yanlis Ground Watchdog / OnTerrainVoxelChanged
+        /// cokme kaskadini onlemek icin kilitlenen kare sayisi.
+        /// </summary>
+        public const int DefaultPostLoadWatchdogSuspendFrames = 3;
+
+        /// <summary>
+        /// Saf yardimci: Kalan yukleme-sonrasi kilit karesi varsa 1 dusurur ve true (kilitli) doner.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool ShouldSuspendWatchdogForLoad(ref int remainingFrames)
+        {
+            if (remainingFrames <= 0) return false;
+            remainingFrames--;
+            return true;
+        }
 
         public const float MaxSerializedAirVoid01 = 0.35f;
         public const int MaxSerializedPiecesCap = 32768;
@@ -452,7 +471,7 @@ namespace Stratocraft.Character
                     return false;
                 }
 
-                long minBytesPerPiece = ver >= 5 ? 330L : (ver >= 4 ? 309L : (ver >= 3 ? 302L : 287L));
+                long minBytesPerPiece = ver >= 6 ? 335L : (ver >= 5 ? 330L : (ver >= 4 ? 309L : (ver >= 3 ? 302L : 287L)));
                 if (!HasRemainingStreamBytes(br, ((long)rawCount * minBytesPerPiece) + 4L))
                 {
                     status = BinarySaveReadStatus.TruncatedPayload;
@@ -596,6 +615,12 @@ namespace Stratocraft.Character
                 bw.Write(Math.Clamp(rec.Moisture01, 0f, 1f));
                 bw.Write(Math.Clamp(rec.Decay01, 0f, 1f));
                 bw.Write(Math.Clamp(rec.SawCutProgress01, 0f, 1f));
+            }
+
+            if (formatVersion >= 6)
+            {
+                bw.Write(rec.EnvDamageFlags);
+                bw.Write(float.IsFinite(rec.PlacedAtGameSec) && rec.PlacedAtGameSec >= 0f ? rec.PlacedAtGameSec : 0f);
             }
 
             FacetedVoxelTriangle[]? customTris = rec.CustomLocalTris;
@@ -765,6 +790,9 @@ namespace Stratocraft.Character
                 rec.Moisture01 = (rec.Piece.Flags & 1) != 0 ? 0.12f : 0.35f;
                 rec.Decay01 = 0f;
                 rec.SawCutProgress01 = 0f;
+                // v5 ve oncesi kayitlarda parca LegacySaveMigrated bayragiyla guvenle isaretlenir.
+                rec.EnvDamageFlags = (byte)PieceEnvDamageFlags.LegacySaveMigrated;
+                rec.PlacedAtGameSec = 0f;
 
                 if (formatVersion >= 3)
                 {
@@ -819,6 +847,13 @@ namespace Stratocraft.Character
                     rec.Moisture01 = float.IsFinite(rm) ? Math.Clamp(rm, 0f, 1f) : 0.25f;
                     rec.Decay01 = float.IsFinite(rd) ? Math.Clamp(rd, 0f, 1f) : 0f;
                     rec.SawCutProgress01 = float.IsFinite(rs) ? Math.Clamp(rs, 0f, 1f) : 0f;
+                }
+
+                if (formatVersion >= 6)
+                {
+                    rec.EnvDamageFlags = br.ReadByte();
+                    float rp = br.ReadSingle();
+                    rec.PlacedAtGameSec = float.IsFinite(rp) && rp >= 0f ? rp : 0f;
                 }
 
                 byte hasCustomMesh = br.ReadByte();
@@ -1073,6 +1108,11 @@ namespace Stratocraft.Character
             {
                 snapshot.RevisionV5.WriteTo(bw);
             }
+
+            if (formatVersion >= 6)
+            {
+                snapshot.RevisionV6.WriteTo(bw);
+            }
         }
 
         public static bool TryReadBinarySnapshot(
@@ -1083,6 +1123,7 @@ namespace Stratocraft.Character
             snapshot = default;
             snapshot.RevisionV4 = RevisionV4SavePayload.CreateDefault();
             snapshot.RevisionV5 = RevisionV5SavePayload.CreateDefault();
+            snapshot.RevisionV6 = RevisionV6SavePayload.CreateDefault();
 
             if (!TryReadAndValidateStreamHeader(
                     br,
@@ -1191,6 +1232,16 @@ namespace Stratocraft.Character
                 }
             }
 
+            RevisionV6SavePayload rev6Payload = RevisionV6SavePayload.CreateDefault();
+            if (formatVersion >= 6)
+            {
+                if (!RevisionV6SavePayload.TryReadFrom(reader, out rev6Payload, out status))
+                {
+                    snapshot = default;
+                    return false;
+                }
+            }
+
             snapshot = new BridgeBinarySaveSnapshot
             {
                 FormatVersion = formatVersion,
@@ -1200,7 +1251,8 @@ namespace Stratocraft.Character
                 Pieces = pieces,
                 Bonds = bonds,
                 RevisionV4 = revPayload,
-                RevisionV5 = rev5Payload
+                RevisionV5 = rev5Payload,
+                RevisionV6 = rev6Payload
             };
             status = BinarySaveReadStatus.Success;
             return true;
@@ -1287,6 +1339,9 @@ namespace Stratocraft.Character
         public float Moisture01;
         public float Decay01;
         public float SawCutProgress01;
+        // v6+ (5N1K Alan 1/3/7: EnvDamageFlags + PlacedAtGameSec kaliciligi)
+        public byte EnvDamageFlags;
+        public float PlacedAtGameSec;
         // Custom local mesh triangles
         public FacetedVoxelTriangle[]? CustomLocalTris;
     }
@@ -1559,6 +1614,74 @@ namespace Stratocraft.Character
         }
     }
 
+    /// <summary>
+    /// Dalga 3 / 5N1K Alan 7: BinaryFormatVersion = 6 ek kayit yuku (BridgeElapsedTimeSec ve genisletilebilir bayraklar).
+    /// </summary>
+    public struct RevisionV6SavePayload
+    {
+        public const int SerializedByteLength = 12; // magic(4) + elapsedSec(4) + flags(4)
+
+        public float BridgeElapsedTimeSec;
+        public uint Flags;
+
+        public static RevisionV6SavePayload CreateDefault() => default;
+
+        public readonly void WriteTo(BinaryWriter bw)
+        {
+            if (bw == null) throw new ArgumentNullException(nameof(bw));
+            bw.Write(Stage1RigidTimberBridge.RevisionV6TailMagic);
+            bw.Write(float.IsFinite(BridgeElapsedTimeSec) && BridgeElapsedTimeSec >= 0f ? BridgeElapsedTimeSec : 0f);
+            bw.Write(Flags);
+        }
+
+        public static bool TryReadFrom(
+            BinaryReader? br,
+            out RevisionV6SavePayload payload,
+            out BinarySaveReadStatus status)
+        {
+            payload = CreateDefault();
+            if (br == null)
+            {
+                status = BinarySaveReadStatus.NullReader;
+                return false;
+            }
+            if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, SerializedByteLength))
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                return false;
+            }
+
+            try
+            {
+                uint magic = br.ReadUInt32();
+                if (magic != Stage1RigidTimberBridge.RevisionV6TailMagic)
+                {
+                    status = BinarySaveReadStatus.InvalidRevisionTailMagic;
+                    return false;
+                }
+
+                float elapsed = br.ReadSingle();
+                uint flags = br.ReadUInt32();
+                payload.BridgeElapsedTimeSec = float.IsFinite(elapsed) && elapsed >= 0f ? elapsed : 0f;
+                payload.Flags = flags;
+                status = BinarySaveReadStatus.Success;
+                return true;
+            }
+            catch (EndOfStreamException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                payload = CreateDefault();
+                return false;
+            }
+            catch (IOException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                payload = CreateDefault();
+                return false;
+            }
+        }
+    }
+
     public struct BridgeBinarySaveSnapshot
     {
         public int FormatVersion;
@@ -1569,6 +1692,7 @@ namespace Stratocraft.Character
         public CornerBond4Interface[]? Bonds;
         public RevisionV4SavePayload RevisionV4;
         public RevisionV5SavePayload RevisionV5;
+        public RevisionV6SavePayload RevisionV6;
     }
 
     /// <summary>
@@ -2911,12 +3035,21 @@ namespace Stratocraft.Character
         public Action<PhysicalCarryState>? RestorePlayerCarryStateCallback;
         private RevisionV4SavePayload _revisionV4Payload = RevisionV4SavePayload.CreateDefault();
         private RevisionV5SavePayload _revisionV5Payload = RevisionV5SavePayload.CreateDefault();
+        private RevisionV6SavePayload _revisionV6Payload = RevisionV6SavePayload.CreateDefault();
+        private int _watchdogSuspendedFramesAfterLoad;
         public BinarySaveReadStatus LastBinaryReadStatus { get; private set; } = BinarySaveReadStatus.Success;
         public int LastLoadedBinaryFormatVersion { get; private set; } = BinaryFormatVersion;
+        public int WatchdogSuspendedFramesAfterLoad => _watchdogSuspendedFramesAfterLoad;
         public ref readonly RevisionV4SavePayload CurrentRevisionV4Payload => ref _revisionV4Payload;
         public ref readonly RevisionV5SavePayload CurrentRevisionV5Payload => ref _revisionV5Payload;
+        public ref readonly RevisionV6SavePayload CurrentRevisionV6Payload => ref _revisionV6Payload;
         public void SetPendingRevisionV4Payload(in RevisionV4SavePayload payload) => _revisionV4Payload = payload;
         public void SetPendingRevisionV5Payload(in RevisionV5SavePayload payload) => _revisionV5Payload = payload;
+        public void SuspendWatchdogAfterLoad(int frames = DefaultPostLoadWatchdogSuspendFrames)
+        {
+            _watchdogSuspendedFramesAfterLoad = Math.Max(0, frames);
+            _groundWatchdogTimer = 0f;
+        }
         private float[] _prevVerticalVel = new float[128];
         private byte[] _pieceRemoved = new byte[128];
         private byte[] _pieceAnchoredNotified = new byte[128];
@@ -3192,27 +3325,41 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// Faz U1 (EN 350): Yağmur/su temasında maruz kalan ahşap parçaların çürüme (Decay01) değerini ilerletir (0 B GC).
+        /// Faz U1 / Dalga 3 (EN 350): Yağmur/nem ve zemin temasında maruz kalan tüm ahşap parçaların
+        /// (RoofSheathing ve LadderRungFrame dahil) nem/çürüme değerlerini canlı sıcaklıkla ilerletir (0 B GC).
         /// </summary>
         public int StepWoodSpeciesDecay(float dtSeconds, bool isRaining)
         {
-            if (dtSeconds <= 0f || !isRaining || _pieceCount == 0)
+            if (dtSeconds <= 0f || _pieceCount == 0)
                 return 0;
 
+            float ambientTempC = WeatherAmbientTempC;
             int updated = 0;
             for (int i = 0; i < _pieceCount; i++)
             {
                 if (_pieceRemoved[i] != 0) continue;
                 RigidTimberPieceKind k = _pieces[i].Kind;
-                if (k is not (RigidTimberPieceKind.Log or RigidTimberPieceKind.Post or RigidTimberPieceKind.Beam
-                    or RigidTimberPieceKind.Plank or RigidTimberPieceKind.Rafter or RigidTimberPieceKind.Brace
-                    or RigidTimberPieceKind.TieBeam or RigidTimberPieceKind.RidgeBeam))
+                if (!WoodSpeciesPhysicsLut.IsDecayableWoodPieceKind(k))
                     continue;
-                if (_wallPlasterStage[i] >= 3) continue; // Sivali/badanali duvar yagmurdan korunur
+
+                bool shelteredByPlaster = _wallPlasterStage[i] >= 3; // Sivali/badanali duvar yagmurdan korunur
+                bool rainExposed = isRaining && !shelteredByPlaster;
+                float prevMoist = _pieceMoisture01[i];
+                float nextMoist = WoodSpeciesPhysicsLut.StepWoodMoisture01(prevMoist, rainExposed, dtSeconds);
+                _pieceMoisture01[i] = nextMoist;
+
+                if (shelteredByPlaster) continue;
 
                 bool groundContact = _soilProfiles[i].EmbedDepthM > 0.05f || (_pieces[i].Flags & 2) != 0;
+                float wetness01 = groundContact ? MathF.Max(nextMoist, 0.85f) : nextMoist;
                 float prev = _pieceDecay01[i];
-                float next = WoodSpeciesPhysicsLut.StepWoodDecay01(_pieces[i].Species, prev, 0.85f, dtSeconds, groundContact);
+                float next = WoodSpeciesPhysicsLut.StepWoodDecay01(
+                    _pieces[i].Species,
+                    prev,
+                    wetness01,
+                    dtSeconds,
+                    groundContact,
+                    ambientTempC);
                 if (next > prev + 1e-7f)
                 {
                     _pieceDecay01[i] = next;
@@ -3575,6 +3722,8 @@ namespace Stratocraft.Character
             Array.Clear(_piecePaintColorId, 0, _piecePaintColorId.Length);
             Array.Clear(_pieceEnvDamageFlags, 0, _pieceEnvDamageFlags.Length);
             Array.Clear(_piecePlacedAtGameSec, 0, _piecePlacedAtGameSec.Length);
+            _watchdogSuspendedFramesAfterLoad = 0;
+            _groundWatchdogTimer = 0f;
             _freePieceSlots.Clear();
             _unloadedPieceIdsScratch.Clear();
             _unloadIslandIdsScratch.Clear();
@@ -9651,6 +9800,8 @@ namespace Stratocraft.Character
 
         public void OnTerrainVoxelChanged(int wx, int wy, int wz, Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
+            // 5N1K Alan 7: Load sonrasi ilk birkac karede chunk yukleme tamamlanmadan sahte temel cokusu tetiklenmez.
+            if (_watchdogSuspendedFramesAfterLoad > 0) return;
             if (_pieceCount == 0) return;
             _soilSampler.WorldChunks = worldChunks;
             bool anyAffected = false;
@@ -9720,6 +9871,11 @@ namespace Stratocraft.Character
         public void Tick(float dt, Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
             _bridgeElapsedTimeSec += Mathf.Clamp(dt, 0f, 0.10f);
+            bool watchdogSuspendedThisTick = ShouldSuspendWatchdogForLoad(ref _watchdogSuspendedFramesAfterLoad);
+            if (watchdogSuspendedThisTick)
+            {
+                _groundWatchdogTimer = 0f;
+            }
             PollPendingTimberColliderBakes();
 
             if (_horizonLodEntries.Count > 0 && PlayerTransformRef != null)
@@ -9864,8 +10020,11 @@ namespace Stratocraft.Character
 
             // 4 Hz Hafif Zemin Bekcisi (Ground Watchdog): Domino cokusu, patlama veya baska bir sistem
             // bir sutunun altindaki topragi yok ettiginde en gec 0.25 sn icinde algilayip evi yikar (ASLA havada kalmaz!)
-            _groundWatchdogTimer += dt;
-            if (_groundWatchdogTimer >= 0.25f && worldChunks != null && worldChunks.Count > 0)
+            if (!watchdogSuspendedThisTick)
+            {
+                _groundWatchdogTimer += dt;
+            }
+            if (!watchdogSuspendedThisTick && _groundWatchdogTimer >= 0.25f && worldChunks != null && worldChunks.Count > 0)
             {
                 _groundWatchdogTimer = 0f;
                 _soilSampler.WorldChunks = worldChunks;
@@ -11052,7 +11211,17 @@ namespace Stratocraft.Character
                         isCreativeMode: false,
                         emitTransitionLogs: true);
                     _pieceCureRatio01[idx] = cureRes.NextCure01;
-                    _pieceMaturityDegSec[idx] += Math.Max(0f, ambientTempC + 10.0f) * scaledDt * cureRes.CureRateMultiplier;
+                    // Alan 3 (COMPLETE_SPEC #2): Tek kaynakli Nurse-Saul maturite (Normal T0=0°C, C40 T0=-10°C, SiteBrazier max(ambient,+15°C) * 1.15x).
+                    ConcreteMixChemistryEvaluator.EvaluateNurseSaulEffectiveTempAndRate(
+                        mixKind,
+                        ambientTempC,
+                        nearBrazier,
+                        out _,
+                        out _,
+                        out float degSecPerSec,
+                        out _,
+                        out _);
+                    _pieceMaturityDegSec[idx] += degSecPerSec * scaledDt;
                     if (_pieceCureRatio01[idx] >= 0.85f && _pieceMaterialIds[idx] == MaterialIdCatalog.WetPortlandConcrete)
                     {
                         _pieceMaterialIds[idx] = MaterialIdCatalog.CuredReinforcedConcrete;
@@ -11943,9 +12112,16 @@ namespace Stratocraft.Character
                 return false;
             }
 
+            string archWarnSuffix = string.Empty;
             if (kind == RigidTimberPieceKind.ArchKeystone)
             {
                 int neighborVoussoirs = 0;
+                int leftAbutmentIsland = _pieces[pieceIdx].IslandId;
+                int rightAbutmentIsland = _pieces[pieceIdx].IslandId;
+                float minX = _pieces[pieceIdx].Position.X;
+                float maxX = minX;
+                float minY = _pieces[pieceIdx].Position.Y;
+                float maxY = minY;
                 Vector3 kp = ToUnityVec3(_pieces[pieceIdx].Position);
                 for (int i = 0; i < _pieceCount; i++)
                 {
@@ -11954,6 +12130,16 @@ namespace Stratocraft.Character
                     if ((ToUnityVec3(_pieces[i].Position) - kp).sqrMagnitude <= 1.85f * 1.85f)
                     {
                         neighborVoussoirs++;
+                        if (neighborVoussoirs == 1) leftAbutmentIsland = _pieces[i].IslandId;
+                        else if (rightAbutmentIsland == _pieces[pieceIdx].IslandId && _pieces[i].IslandId != leftAbutmentIsland)
+                            rightAbutmentIsland = _pieces[i].IslandId;
+
+                        float vx = _pieces[i].Position.X;
+                        float vy = _pieces[i].Position.Y;
+                        if (vx < minX) minX = vx;
+                        if (vx > maxX) maxX = vx;
+                        if (vy < minY) minY = vy;
+                        if (vy > maxY) maxY = vy;
                     }
                 }
                 if (neighborVoussoirs < 2)
@@ -11962,6 +12148,31 @@ namespace Stratocraft.Character
                     return false;
                 }
                 _pieces[pieceIdx].NotchFlags = TimberJoineryKind.KeystoneLock;
+
+                float spanM = MathF.Max(1.0f, maxX - minX);
+                float riseM = MathF.Max(0.35f, maxY - minY);
+                float abutmentCapN = 25000.0f;
+                ArchStabilityReport report = TimberStaticEquilibriumSolver.EvaluateArchKeystoneMergeAndHeyman(
+                    _pieces.AsSpan(0, _pieceCount),
+                    _pieceMortarType.AsSpan(0, _pieceCount),
+                    _pieceCureRatio01.AsSpan(0, _pieceCount),
+                    pieceIdx,
+                    leftAbutmentIsland,
+                    rightAbutmentIsland,
+                    spanM,
+                    riseM,
+                    abutmentCapN,
+                    hasKeystoneLocked: true);
+                if (report.HasUncuredMortarStone)
+                {
+                    archWarnSuffix += " [UYARI: Kemerde harç kürü <45% taş var!]";
+                    Debug.LogWarning($"[Stratocraft] ArchKeystone #{_pieces[pieceIdx].PieceId}: karma harc kürü < 0.45f taş bulundu.");
+                }
+                if (!report.IsSelfSupporting)
+                {
+                    archWarnSuffix += $" [UYARI: Heyman itkisi yüksek ({report.ComputedThrustN:0}N > {report.AvailableCapacityN:0}N)!]";
+                    Debug.LogWarning($"[Stratocraft] ArchKeystone #{_pieces[pieceIdx].PieceId}: Heyman H={report.ComputedThrustN:0}N > cap={report.AvailableCapacityN:0}N (stones={report.ArchStoneCount}).");
+                }
             }
 
             if (mat is MaterialIdCatalog.Stone or MaterialIdCatalog.Cobblestone || mat == 0)
@@ -11973,9 +12184,9 @@ namespace Stratocraft.Character
             BakeCustomArchOrAshlarMesh(pieceIdx);
             FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
 
-            feedback = kind is RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone
+            feedback = (kind is RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone
                 ? "Kemer taşı keskiyle gönyelendi ve yuvaya oturtuldu!"
-                : "Taş blok keskiyle düzeltildi (Kesme Taş pahı işlendi).";
+                : "Taş blok keskiyle düzeltildi (Kesme Taş pahı işlendi).") + archWarnSuffix;
             return true;
         }
 
@@ -12096,6 +12307,58 @@ namespace Stratocraft.Character
             feedback = intactReturned
                 ? $"⛏️ Keskiyle priz almış {intactLabel} sağlam söküldü! (+1 {intactLabel}, %75 sağlam)"
                 : $"⛏️ {intactLabel} keskiyle sökülürken çatladı! (+1 Moloz, %25 fire)";
+            return true;
+        }
+
+        /// <summary>
+        /// Dalga 3: Balyoz (ToolSledgehammer) darbesiyle tasiyici dahil herhangi bir yapi parcasini zorla kirar,
+        /// baglari koparip yapisal dengeyi/cokmeyi yeniden hesaplar (DEC-04 gercek materialId; Creative -> 0).
+        /// </summary>
+        public bool TryForceSmashPieceWithSledgehammer(
+            int pieceIdx,
+            out byte materialId,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks = null)
+        {
+            return TryForceRemovePieceInternal(pieceIdx, out materialId, worldChunks);
+        }
+
+        /// <summary>
+        /// Dalga 3: TNT patlamasi (DemolitionChargeTNT) ile tasiyici dahil herhangi bir yapi parcasini zorla yikar,
+        /// baglari koparip yapisal dengeyi/cokmeyi yeniden hesaplar (DEC-04 gercek materialId; Creative -> 0).
+        /// </summary>
+        public bool TryForceDemolishPieceForBlast(
+            int pieceIdx,
+            out byte materialId,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks = null)
+        {
+            return TryForceRemovePieceInternal(pieceIdx, out materialId, worldChunks);
+        }
+
+        private bool TryForceRemovePieceInternal(
+            int pieceIdx,
+            out byte materialId,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks)
+        {
+            materialId = 0;
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                return false;
+            }
+
+            RigidStructurePiece p = _pieces[pieceIdx];
+            uint pid = p.PieceId;
+            int islandId = p.IslandId;
+            byte rawMat = ResolveSalvageMaterialIdDec04(pieceIdx, in p, out _);
+            bool isCreative = (_pieceEnvDamageFlags[pieceIdx] & (byte)PieceEnvDamageFlags.IsCreativePlaced) != 0;
+
+            MarkPieceRemovedAndCleanupVisual(pieceIdx);
+            _pieces[pieceIdx].State = RigidTimberState.StaticLooseEntity;
+            TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), pid);
+            MarkIslandPlayerModified(islandId);
+            MarkIslandDirty(islandId);
+            ReevaluateStaticEquilibrium(worldChunks);
+
+            materialId = isCreative ? (byte)0 : rawMat;
             return true;
         }
 
@@ -17201,6 +17464,8 @@ namespace Stratocraft.Character
                     Moisture01 = _pieceMoisture01[i],
                     Decay01 = _pieceDecay01[i],
                     SawCutProgress01 = _pieceSawCutProgress01[i],
+                    EnvDamageFlags = _pieceEnvDamageFlags[i],
+                    PlacedAtGameSec = _piecePlacedAtGameSec[i],
                     CustomLocalTris = customTris
                 };
                 WritePieceBinaryRecord(bw, in rec, BinaryFormatVersion);
@@ -17222,6 +17487,14 @@ namespace Stratocraft.Character
 
             RevisionV5SavePayload v5ToWrite = CaptureLiveRevisionV5Payload();
             v5ToWrite.WriteTo(bw);
+
+            RevisionV6SavePayload v6ToWrite = new RevisionV6SavePayload
+            {
+                BridgeElapsedTimeSec = _bridgeElapsedTimeSec,
+                Flags = _revisionV6Payload.Flags
+            };
+            _revisionV6Payload = v6ToWrite;
+            v6ToWrite.WriteTo(bw);
         }
 
         private RevisionV5SavePayload CaptureLiveRevisionV5Payload()
@@ -17244,15 +17517,19 @@ namespace Stratocraft.Character
             return payload;
         }
 
-        public void ReadBinaryState(System.IO.BinaryReader br, Material? sharedVoxelMat)
+        public void ReadBinaryState(
+            System.IO.BinaryReader br,
+            Material? sharedVoxelMat,
+            bool skipInteriorV5Restore = false)
         {
-            TryReadBinaryState(br, sharedVoxelMat, out _);
+            TryReadBinaryState(br, sharedVoxelMat, out _, skipInteriorV5Restore);
         }
 
         public bool TryReadBinaryState(
             System.IO.BinaryReader? br,
             Material? sharedVoxelMat,
-            out BinarySaveReadStatus status)
+            out BinarySaveReadStatus status,
+            bool skipInteriorV5Restore = false)
         {
             if (!TryReadAndValidateStreamHeader(
                     br,
@@ -17341,6 +17618,9 @@ namespace Stratocraft.Character
                 _pieceMoisture01[i] = rec.Moisture01;
                 _pieceDecay01[i] = rec.Decay01;
                 _pieceSawCutProgress01[i] = rec.SawCutProgress01;
+                // v6 (ve v1..v5 LegacySaveMigrated varsayilani)
+                _pieceEnvDamageFlags[i] = rec.EnvDamageFlags;
+                _piecePlacedAtGameSec[i] = rec.PlacedAtGameSec;
                 if (_pieceRemoved[i] == 0) _livePieceCount++;
 
                 if (p.State == RigidTimberState.StaticLooseEntity)
@@ -17500,7 +17780,10 @@ namespace Stratocraft.Character
                     LastBinaryReadStatus = status;
                     return false;
                 }
-                InteriorControllerRef?.RestoreFromSaveV5(in _revisionV5Payload, useMat);
+                if (!skipInteriorV5Restore)
+                {
+                    InteriorControllerRef?.RestoreFromSaveV5(in _revisionV5Payload, useMat);
+                }
                 if (_revisionV5Payload.HasPlayerCarryState)
                 {
                     RestorePlayerCarryStateCallback?.Invoke(_revisionV5Payload.PlayerCarryState);
@@ -17511,11 +17794,29 @@ namespace Stratocraft.Character
                 _revisionV5Payload = RevisionV5SavePayload.CreateDefault();
             }
 
+            if (formatVersion >= 6)
+            {
+                if (!RevisionV6SavePayload.TryReadFrom(reader, out _revisionV6Payload, out status))
+                {
+                    DisposeAll();
+                    LastBinaryReadStatus = status;
+                    return false;
+                }
+                _bridgeElapsedTimeSec = MathF.Max(0f, _revisionV6Payload.BridgeElapsedTimeSec);
+            }
+            else
+            {
+                _revisionV6Payload = RevisionV6SavePayload.CreateDefault();
+                _bridgeElapsedTimeSec = 0f;
+            }
+
             MarkStructureDirty();
             _needsStaticReeval = false;
             _dirtyIslandIds.Clear();
             _reevalAllIslands = false;
             FlushDirtyStaticTimberChunks(useMat);
+            // 5N1K Alan 7: Frame 0 sahte cokme kaskadini onle (3 kare Watchdog/OnTerrainVoxelChanged kilidi).
+            SuspendWatchdogAfterLoad(DefaultPostLoadWatchdogSuspendFrames);
             status = BinarySaveReadStatus.Success;
             LastBinaryReadStatus = BinarySaveReadStatus.Success;
             return true;

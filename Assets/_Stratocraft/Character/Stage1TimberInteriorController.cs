@@ -5562,7 +5562,9 @@ namespace Stratocraft.Character
             spawnedOnGround = 0;
             if (totalBoards <= 0) return 0;
 
-            int depositedToPile = 0;
+            int existingPileCapRem = 0;
+            bool hasTargetPile = false;
+            uint targetPileId = 0u;
             if (SitePileRegistryRef != null &&
                 SitePileRegistryRef.TryFindNearestSitePile(
                     new SysVec3(benchPos.x, benchPos.y, benchPos.z),
@@ -5570,7 +5572,17 @@ namespace Stratocraft.Character
                     out SiteMaterialPileRecord pileRec,
                     filterKind: SiteMaterialPileKind.TimberStack))
             {
-                depositedToPile = SitePileRegistryRef.BulkDepositIntoPile(pileRec.Id, totalBoards, boardMatId);
+                hasTargetPile = true;
+                targetPileId = pileRec.Id;
+                existingPileCapRem = Math.Max(0, pileRec.MaxCapacity - pileRec.CurrentCount);
+            }
+
+            // Alan 2 (COMPLETE_SPEC #10): Eski Mathf.Min(remaining, 12) sessiz silme siniri kaldirildi!
+            TimberStackBundlePlan plan = TimberPlankAndCabinSystems.PlanMilledBoardDeposit(totalBoards, existingPileCapRem);
+            int depositedToPile = 0;
+            if (hasTargetPile && plan.DepositedToPile > 0 && SitePileRegistryRef != null)
+            {
+                depositedToPile = SitePileRegistryRef.BulkDepositIntoPile(targetPileId, plan.DepositedToPile, boardMatId);
             }
 
             int remaining = totalBoards - depositedToPile;
@@ -5579,13 +5591,47 @@ namespace Stratocraft.Character
                 Vector3 fwd = new Vector3(aimFwd.x, 0f, aimFwd.z);
                 if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
                 fwd.Normalize();
+                Vector3 right = Vector3.Cross(Vector3.up, fwd).normalized;
 
-                int spawnVisualLimit = Mathf.Min(remaining, 12);
-                for (int b = 0; b < spawnVisualLimit; b++)
+                // 5x5 hucre spiral arama (0-GC stackalloc; r = 0..2, hucre basina maks 4 paket).
+                // Not: Stage1StructuralCollapseBridge henuz yerlestirilmis paketler icin uzamsal sayim API'si
+                // sunmadigindan cellCounts sifir baslatilir; yine de tum tasan tahtalar (13.+ dahil) eksiksiz dogar.
+                Span<int> cellCounts = stackalloc int[TimberPlankAndCabinSystems.MaxSpiralSearchCells];
+                cellCounts.Clear();
+                int centerCellX = Mathf.FloorToInt(benchPos.x);
+                int centerCellZ = Mathf.FloorToInt(benchPos.z);
+                int neededBundles = Mathf.Max(1, plan.RequiredNewBundleObjects);
+                int targetCellX = centerCellX;
+                int targetCellZ = centerCellZ;
+                if (TimberPlankAndCabinSystems.TryFindAvailableBundleCell(
+                        centerCellX,
+                        centerCellZ,
+                        cellCounts,
+                        neededBundles,
+                        out int foundX,
+                        out int foundZ,
+                        out _))
                 {
-                    int row = b % 4;
-                    int layer = b / 4;
-                    Vector3 dropPos = benchPos + fwd * (0.85f + row * (spec.WidthM + 0.04f)) + Vector3.up * (0.25f + layer * (spec.ThicknessM + 0.03f));
+                    targetCellX = foundX;
+                    targetCellZ = foundZ;
+                }
+
+                Vector3 baseDropOrigin = new Vector3(
+                    benchPos.x + (targetCellX - centerCellX) * 0.90f,
+                    benchPos.y,
+                    benchPos.z + (targetCellZ - centerCellZ) * 0.90f);
+
+                // Tum tasan tahtalar (13.+ dahil) hicbir adet silinmeden fiziksel olarak paket/katman halinde dogar
+                for (int b = 0; b < remaining; b++)
+                {
+                    int bundleIdx = b / TimberPlankAndCabinSystems.MaxBoardsPerBundle;
+                    int localIdx = b % TimberPlankAndCabinSystems.MaxBoardsPerBundle;
+                    int row = localIdx % 4;
+                    int layer = localIdx / 4;
+                    Vector3 dropPos = baseDropOrigin
+                        + fwd * (0.85f + row * (spec.WidthM + 0.04f))
+                        + right * (bundleIdx * (spec.WidthM * 4.5f + 0.18f))
+                        + Vector3.up * (0.25f + layer * (spec.ThicknessM + 0.03f));
                     collapseBridge.SpawnExactLengthFallenPlank(
                         dropPos,
                         fwd,

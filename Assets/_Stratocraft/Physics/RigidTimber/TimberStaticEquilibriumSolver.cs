@@ -33,6 +33,45 @@ namespace Stratocraft.Physics.RigidTimber
         ArchLateralThrust = 6
     }
     /// <summary>
+    /// Alan 4 (COMPLETE_SPEC §1.5): ArchKeystone yerlestirme sonrasi ada birlestirme, karma harc &lt;0.45 uyarisi
+    /// ve Heyman itki kontrolu ozet raporu (0 B GC blittable).
+    /// </summary>
+    public readonly struct ArchStabilityReport
+    {
+        public readonly int MergedIslandId;
+        public readonly int MergedPieceCount;
+        public readonly int ArchStoneCount;
+        public readonly bool IsSelfSupporting;
+        public readonly bool HasKeystoneLocked;
+        public readonly bool HasUncuredMortarStone;
+        public readonly bool RequiresWarning1500ms;
+        public readonly float ComputedThrustN;
+        public readonly float AvailableCapacityN;
+
+        public ArchStabilityReport(
+            int mergedIslandId,
+            int mergedPieceCount,
+            int archStoneCount,
+            bool isSelfSupporting,
+            bool hasKeystoneLocked,
+            bool hasUncuredMortarStone,
+            bool requiresWarning1500ms,
+            float computedThrustN,
+            float availableCapacityN)
+        {
+            MergedIslandId = mergedIslandId;
+            MergedPieceCount = mergedPieceCount;
+            ArchStoneCount = archStoneCount;
+            IsSelfSupporting = isSelfSupporting;
+            HasKeystoneLocked = hasKeystoneLocked;
+            HasUncuredMortarStone = hasUncuredMortarStone;
+            RequiresWarning1500ms = requiresWarning1500ms;
+            ComputedThrustN = computedThrustN;
+            AvailableCapacityN = availableCapacityN;
+        }
+    }
+
+    /// <summary>
     /// KM-5 / DOK4 Bolum 2, 3 &amp; 4: Olay-Tabanli Statik Denge, Kiris Sehimi ve Cati Disa Itmesi Cozucusu (0 B GC).
     /// - Uyuyan yapi: 0.00 ms/kare.
     /// - Degisimde: Ground-Anchor BFS -> double yuk/moment/sehim + Cati Outward Thrust -> Broms/Winkler sutun testi -> Secici XPBD uyanisi.
@@ -246,6 +285,117 @@ namespace Stratocraft.Physics.RigidTimber
         }
 
         /// <summary>
+        /// Alan 4 (COMPLETE_SPEC §1.5): Iki ayrik yapi adasini (or. kemer sol &amp; sag ayak adalari)
+        /// kucuk olan kanonik IslandId altinda 0-GC olarak birlestirir.
+        /// </summary>
+        public static int MergeIslands(
+            Span<RigidStructurePiece> pieces,
+            int islandIdA,
+            int islandIdB,
+            out int mergedPieceCount)
+        {
+            mergedPieceCount = 0;
+            if (islandIdA <= 0 && islandIdB <= 0)
+            {
+                return 0;
+            }
+            if (islandIdA <= 0)
+            {
+                return islandIdB;
+            }
+            if (islandIdB <= 0 || islandIdA == islandIdB)
+            {
+                return islandIdA;
+            }
+
+            int keepId = Math.Min(islandIdA, islandIdB);
+            int dropId = Math.Max(islandIdA, islandIdB);
+            for (int i = 0; i < pieces.Length; i++)
+            {
+                if (pieces[i].IslandId == dropId)
+                {
+                    pieces[i].IslandId = keepId;
+                    mergedPieceCount++;
+                }
+            }
+            return keepId;
+        }
+
+        /// <summary>
+        /// Alan 4 (COMPLETE_SPEC §1.5): ArchKeystone yerlestirildiginde iki ayak adasini MergeIslands ile birlestirir,
+        /// karma harc (Lime + Horasan vb.) icinde &lt;0.45 kurlu tek bir tas bile varsa uyari verir ve Heyman itkisini denetler (0 B GC).
+        /// </summary>
+        public static ArchStabilityReport EvaluateArchKeystoneMergeAndHeyman(
+            Span<RigidStructurePiece> pieces,
+            ReadOnlySpan<byte> pieceMortarTypes,
+            ReadOnlySpan<float> pieceCureRatios01,
+            int keystoneIndex,
+            int leftAbutmentIslandId,
+            int rightAbutmentIslandId,
+            float archSpanMeters,
+            float archRiseMeters,
+            float availableAbutmentOrTieCapacityN,
+            bool hasKeystoneLocked = true)
+        {
+            int mergedIslandId = MergeIslands(pieces, leftAbutmentIslandId, rightAbutmentIslandId, out int mergedCount);
+            if ((uint)keystoneIndex < (uint)pieces.Length && mergedIslandId > 0)
+            {
+                if (pieces[keystoneIndex].IslandId != mergedIslandId)
+                {
+                    pieces[keystoneIndex].IslandId = mergedIslandId;
+                    mergedCount++;
+                }
+            }
+
+            int archStoneCount = 0;
+            double totalArchWeightN = 0.0;
+            bool hasUncuredMortar = false;
+            for (int i = 0; i < pieces.Length; i++)
+            {
+                ref readonly RigidStructurePiece p = ref pieces[i];
+                if (mergedIslandId > 0 && p.IslandId != mergedIslandId)
+                    continue;
+                if (p.Kind is not (RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone))
+                    continue;
+
+                archStoneCount++;
+                totalArchWeightN += Math.Max(0.0, p.MassKg) * WoodSpeciesPhysicsLut.GravityMps2;
+
+                MortarType mortar = (uint)i < (uint)pieceMortarTypes.Length
+                    ? (MortarType)pieceMortarTypes[i]
+                    : MortarType.None;
+                if (mortar != MortarType.None && mortar != MortarType.RammedEarthCompact)
+                {
+                    float cure = (uint)i < (uint)pieceCureRatios01.Length ? pieceCureRatios01[i] : 1.0f;
+                    if (cure < 0.45f)
+                    {
+                        hasUncuredMortar = true;
+                    }
+                }
+            }
+
+            bool thrustOk = EvaluateHeymanArchThrustRule(
+                (float)totalArchWeightN,
+                archSpanMeters,
+                archRiseMeters,
+                availableAbutmentOrTieCapacityN,
+                out float computedThrustN);
+
+            bool selfSupporting = hasKeystoneLocked && thrustOk && !hasUncuredMortar;
+            bool warn = !hasKeystoneLocked || !thrustOk || hasUncuredMortar;
+            return new ArchStabilityReport(
+                mergedIslandId,
+                mergedCount,
+                archStoneCount,
+                selfSupporting,
+                hasKeystoneLocked,
+                hasUncuredMortar,
+                warn,
+                computedThrustN,
+                MathF.Max(0f, availableAbutmentOrTieCapacityN));
+        }
+
+        /// <summary>
         /// Tekil yigma / kagir / kemer / harcli parca icin 3'lu fizik kuralini dogrular (0 B GC):
         /// (1) Basinc ezilmesi (CompressionCrush),
         /// (2) Yigma aciklik / islak harc (Cob &gt;= 2, Kil &gt;= 6, Kirec/Horasan/Portland &gt;= 13 sira) / kemer kalibi &amp; kilit tasi kurali,
@@ -360,11 +510,8 @@ namespace Stratocraft.Physics.RigidTimber
         }
 
         /// <summary>
-        /// ASTM C1074 Nurse-Saul Beton Olgunluk Fonksiyonu: M(t) = sum((T - T0) * dt), Datum T0 = 0 C.
-        /// - Yaratici modda aninda 1.0f.
-        /// - T <= 0 C iken hidratasyon don kilidine girer (ilerlemez).
-        /// - FullMaturityDegSec = 8000 C*sn (20 C x 90s -> 0.225 yan kalip; 20 C x 300s -> 0.75 doseme dikmesi; 20 C x 400s -> 1.00 tam priz).
-        /// - Vibrasyon uygulanmamissa (IsVibratedConcrete == 0) ic segregasyon nedeniyle tavan dayanim 0.55f'te kalir.
+        /// ASTM C1074 Nurse-Saul Beton Olgunluk Fonksiyonu (geriye uyumlu 6-arg kopru):
+        /// Tek kaynakli datum (Normal T0 = 0 C) ve surekli AirVoid mukavemet egrisini kullanir.
         /// </summary>
         public static void StepNurseSaulConcreteMaturity(
             ref float maturityDegSec,
@@ -372,6 +519,38 @@ namespace Stratocraft.Physics.RigidTimber
             ref byte tempFlags,
             float ambientTempCelsius,
             float gameDeltaSeconds,
+            bool isCreative)
+        {
+            bool isVibrated = (tempFlags & (byte)TemporarySupportFlags.IsVibratedConcrete) != 0;
+            float syntheticAirVoid = isVibrated
+                ? ConcreteMixConstants.AirVoidCurveMinVoid01
+                : ConcreteMixConstants.AirVoidCurveMaxVoid01;
+            StepNurseSaulConcreteMaturity(
+                ref maturityDegSec,
+                ref cureRatio01,
+                ConcreteMixKind.StructuralC25,
+                syntheticAirVoid,
+                ambientTempCelsius,
+                gameDeltaSeconds,
+                nearBrazier: false,
+                isCreative: isCreative);
+        }
+
+        /// <summary>
+        /// Alan 3 (COMPLETE_SPEC #1-#2): Tek kaynakli Nurse-Saul olgunluk fonksiyonu (0 B GC).
+        /// - Normal karisimlar T0 = 0.0 C (T_local &lt;= 0 C -&gt; 0.00x kesin don kilidi).
+        /// - HydraulicResonanceC40 T0 = -10.0 C (T_local &lt;= -10 C -&gt; 0.00x kesin don kilidi).
+        /// - SiteBrazier aktifken T_local = max(ambient, +15.0 C) ve 1.15x priz hizi.
+        /// - AirVoid01 surekli lineer egri: t = clamp((0.14 - AirVoid01) / 0.12, 0, 1); cap = 0.55 + 0.45 * t.
+        /// </summary>
+        public static void StepNurseSaulConcreteMaturity(
+            ref float maturityDegSec,
+            ref float cureRatio01,
+            ConcreteMixKind mixKind,
+            float airVoid01,
+            float ambientTempCelsius,
+            float gameDeltaSeconds,
+            bool nearBrazier,
             bool isCreative)
         {
             if (isCreative)
@@ -385,29 +564,32 @@ namespace Stratocraft.Physics.RigidTimber
                 return;
             }
 
-            // ASTM C1074 Datum Sicakligi T0 = 0 C -> Sifir ve altinda hidratasyon DURUR (don kilidi).
-            float deltaT = MathF.Max(0.0f, ambientTempCelsius);
+            float datumT0 = ConcreteMixConstants.GetNurseSaulDatumTempC(mixKind);
+            float effectiveTempC = ConcreteMixConstants.ComputeEffectiveConcreteTempC(ambientTempCelsius, nearBrazier);
+            float deltaT = MathF.Max(0.0f, effectiveTempC - datumT0);
             if (deltaT <= 0.0f)
             {
                 return;
             }
 
-            const float FullMaturityDegSec = 8000.0f;
-            maturityDegSec = MathF.Min(FullMaturityDegSec, MathF.Max(0f, maturityDegSec) + (deltaT * gameDeltaSeconds));
-            float rawProgress = maturityDegSec / FullMaturityDegSec;
+            float brazierMult = nearBrazier ? ConcreteMixConstants.BrazierWarmCureRateMultiplier : 1.0f;
+            float fullMaturity = ConcreteMixConstants.FullMaturityDegSec;
+            maturityDegSec = MathF.Min(fullMaturity, MathF.Max(0f, maturityDegSec) + (deltaT * gameDeltaSeconds * brazierMult));
+            float rawProgress = maturityDegSec / fullMaturity;
 
-            bool isVibrated = (tempFlags & (byte)TemporarySupportFlags.IsVibratedConcrete) != 0;
-            float qualityCap = isVibrated ? 1.00f : 0.55f;
+            float qualityCap = ConcreteMixConstants.ComputeContinuousAirVoidStrengthCap(airVoid01);
             cureRatio01 = Math.Clamp(rawProgress * qualityCap, 0f, qualityCap);
         }
 
         /// <summary>
-        /// Betonarme yan kalip (>= 0.22) veya doseme alti teleskopik dikme (>= 0.75) guvenli sokum esigini denetler.
+        /// Betonarme yan kalip (&gt;= 0.225) veya doseme alti teleskopik dikme (&gt;= 0.75) guvenli sokum esigini denetler.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool CanStripConcreteFormworkOrShoring(bool isSlabShoringProp, float cureRatio01)
         {
-            return isSlabShoringProp ? cureRatio01 >= 0.75f : cureRatio01 >= 0.22f;
+            return isSlabShoringProp
+                ? cureRatio01 >= MortarConstants.ConcreteSlabShoringCureThreshold
+                : cureRatio01 >= MortarConstants.ConcreteSideFormStripCureThreshold;
         }
 
         /// <summary>
