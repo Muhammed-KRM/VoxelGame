@@ -6527,29 +6527,37 @@ namespace Stratocraft.Character
                     consumedEarlyInteract = true;
                 }
                 Ray centralRayE = GetCentralCrosshairRay();
-                if (!consumedEarlyInteract && PlayerCamera != null &&
-                    _rigidTimberBridge.TryPickupLooseAimedMasonryPiece(
+                string pendingMasonryLockMsg = string.Empty;
+                if (!consumedEarlyInteract && PlayerCamera != null)
+                {
+                    bool pickedMasonry = _rigidTimberBridge.TryPickupLooseAimedMasonryPiece(
                         centralRayE.origin,
                         centralRayE.direction,
                         4.2f,
                         out byte looseMatId,
                         out _,
-                        out string loosePickMsg))
-                {
-                    InventoryItemKind mKind = looseMatId == MaterialIdCatalog.AdobeBrickBlock
-                        ? InventoryItemKind.AdobeBrick
-                        : (looseMatId == MaterialIdCatalog.CutAshlarStone || looseMatId == MaterialIdCatalog.Stone
-                            ? InventoryItemKind.AshlarBlock
-                            : InventoryItemKind.FiredBrick);
-                    CarryKind cKind = mKind == InventoryItemKind.AshlarBlock ? CarryKind.AshlarBlock
-                        : (mKind == InventoryItemKind.AdobeBrick ? CarryKind.GreenBrickStack : CarryKind.BrickStack);
-                    float uMass = mKind == InventoryItemKind.AshlarBlock ? 36.0f : (mKind == InventoryItemKind.AdobeBrick ? 5.0f : 3.2f);
-                    if (!_holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(cKind, (ushort)mKind, 1, uMass, emitLog: false))
+                        out string loosePickMsg);
+                    if (pickedMasonry)
                     {
-                        _miningCtrl.SpawnPhysicalWorldItem(transform.position + centralRayE.direction * 1.1f + Vector3.up * 0.3f, mKind, 0, 1, default, SharedVoxelMaterial);
+                        InventoryItemKind mKind = looseMatId == MaterialIdCatalog.AdobeBrickBlock
+                            ? InventoryItemKind.AdobeBrick
+                            : (looseMatId == MaterialIdCatalog.CutAshlarStone || looseMatId == MaterialIdCatalog.Stone
+                                ? InventoryItemKind.AshlarBlock
+                                : InventoryItemKind.FiredBrick);
+                        CarryKind cKind = mKind == InventoryItemKind.AshlarBlock ? CarryKind.AshlarBlock
+                            : (mKind == InventoryItemKind.AdobeBrick ? CarryKind.GreenBrickStack : CarryKind.BrickStack);
+                        float uMass = mKind == InventoryItemKind.AshlarBlock ? 36.0f : (mKind == InventoryItemKind.AdobeBrick ? 5.0f : 3.2f);
+                        if (!_holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(cKind, (ushort)mKind, 1, uMass, emitLog: false))
+                        {
+                            _miningCtrl.SpawnPhysicalWorldItem(transform.position + centralRayE.direction * 1.1f + Vector3.up * 0.3f, mKind, 0, 1, default, SharedVoxelMaterial);
+                        }
+                        _miningCtrl.LastFeedbackText = loosePickMsg;
+                        consumedEarlyInteract = true;
                     }
-                    _miningCtrl.LastFeedbackText = loosePickMsg;
-                    consumedEarlyInteract = true;
+                    else if (!string.IsNullOrEmpty(loosePickMsg))
+                    {
+                        pendingMasonryLockMsg = loosePickMsg;
+                    }
                 }
                 if (!consumedEarlyInteract && _timberInteriorCtrl.TryInteract(
                              transform.position,
@@ -6592,6 +6600,10 @@ namespace Stratocraft.Character
                 {
                     consumedEarlyInteract = true;
                     _blueprintPlannerCtrl?.RefreshSiteBomNow(transform.position);
+                }
+                if (!consumedEarlyInteract && !string.IsNullOrEmpty(pendingMasonryLockMsg))
+                {
+                    _miningCtrl.LastFeedbackText = pendingMasonryLockMsg;
                 }
                 if (!consumedEarlyInteract && _bloomeryCtrl.TryHandleInteractKeyE(PlayerCamera, transform.position, AnvilTransform, _miningCtrl, _holsterCtrl, _combatBridge, _looseBuildSystem, SharedVoxelMaterial))
                 {

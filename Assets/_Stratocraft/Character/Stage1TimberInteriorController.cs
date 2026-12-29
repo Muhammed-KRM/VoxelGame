@@ -233,6 +233,8 @@ namespace Stratocraft.Character
         private readonly SmokePuffSlot[] _smokePool = new SmokePuffSlot[MaxSmokePuffs];
         private readonly System.Numerics.Vector2[] _sawhorsePackCentersScratch = new System.Numerics.Vector2[64];
         private readonly OrientedBox3D[] _doorSweepObstaclesScratch = new OrientedBox3D[64];
+        private DoorSweepAngleObstaclePredicate? _hingeSafeDoorSweepPredicate;
+        private float _activeSweepDoorStartAngleRad;
         private readonly AssemblyPartSlot[] _benchRecoveryScratch = new AssemblyPartSlot[CompositeAssemblyBenchCore.MaxPartsPerBench];
         private OrientedBox3D[] _cachedFixtureObbs = new OrientedBox3D[64];
         private byte[] _cachedFixtureMatIds = new byte[64];
@@ -340,7 +342,7 @@ namespace Stratocraft.Character
                     continue;
                 }
 
-                if ((fx.Kind == InteriorFixtureKind.HingedDoor || fx.Kind == InteriorFixtureKind.WindowShutter) && fx.IsOpenOrLit)
+                if (((fx.Kind == InteriorFixtureKind.HingedDoor && !fx.HasCompositeDoorRecord) || fx.Kind == InteriorFixtureKind.WindowShutter) && fx.IsOpenOrLit)
                 {
                     float openYaw = fx.BaseYawDeg - 90f;
                     Quaternion openRot = Quaternion.Euler(0f, openYaw, 0f);
@@ -397,7 +399,7 @@ namespace Stratocraft.Character
                 return false;
             }
 
-            if ((fx.Kind == InteriorFixtureKind.HingedDoor || fx.Kind == InteriorFixtureKind.WindowShutter) && fx.IsOpenOrLit)
+            if (((fx.Kind == InteriorFixtureKind.HingedDoor && !fx.HasCompositeDoorRecord) || fx.Kind == InteriorFixtureKind.WindowShutter) && fx.IsOpenOrLit)
             {
                 float openYaw = fx.BaseYawDeg - 90f;
                 Quaternion openRot = Quaternion.Euler(0f, openYaw, 0f);
@@ -557,6 +559,33 @@ namespace Stratocraft.Character
                 if (d.x * d.x + d.y * d.y * 0.35f + d.z * d.z <= maxSq) return true;
             }
             return false;
+        }
+
+        private InteriorFixture? FindFixtureNearExact(
+            InteriorFixtureKind kind,
+            Vector3 worldPos,
+            float radiusM = 0.55f,
+            float maxVerticalDistM = 1.0f)
+        {
+            float maxHorizSq = radiusM * radiusM;
+            for (int i = 0; i < _fixtures.Count; i++)
+            {
+                InteriorFixture fx = _fixtures[i];
+                if (fx.Kind != kind || fx.RootGo == null) continue;
+                if (fx.IsDetachedFalling) continue;
+                if (fx.Kind == InteriorFixtureKind.HingedDoor && fx.HasCompositeDoorRecord && fx.DoorRecord.IsBrokenFree) continue;
+                float dx = fx.Position.x - worldPos.x;
+                float dz = fx.Position.z - worldPos.z;
+                if (dx * dx + dz * dz > maxHorizSq) continue;
+                if (Mathf.Abs(fx.Position.y - worldPos.y) > maxVerticalDistM) continue;
+                return fx;
+            }
+            return null;
+        }
+
+        public bool HasFixtureNearExact(InteriorFixtureKind kind, Vector3 worldPos, float radiusM = 0.55f)
+        {
+            return FindFixtureNearExact(kind, worldPos, radiusM, maxVerticalDistM: 1.0f) != null;
         }
 
         public int GetSawhorseSelectedRecipeNear(Vector3 playerPos, float maxDist = 4.2f)
@@ -1803,6 +1832,12 @@ namespace Stratocraft.Character
                 float chimneyTop = 7.05f,
                 float roofExit = -1f)
             {
+                InteriorFixture? existing = FindFixtureNearExact(kind, worldPos, 0.55f);
+                if (existing != null)
+                {
+                    return existing;
+                }
+
                 InteriorFixture fx = SpawnFixtureInternal(
                     kind, worldPos, fyaw, sharedMat,
                     hasChimney: hasChimney,
@@ -1841,35 +1876,62 @@ namespace Stratocraft.Character
                     if (!op.IsWindow)
                     {
                         float dw = Mathf.Clamp(op.SpanM > 0.3f ? op.SpanM : 1.48f, 1.00f, 1.75f);
-                        Vector3 hingePos = opCenter - wallDir * (dw * 0.5f);
+                        float clearW = Mathf.Max(0.88f, dw - 0.04f);
+                        const float clearDoorHeightM = 2.10f;
+                        Vector3 hingePos = opCenter - wallDir * (clearW * 0.5f);
                         if (op.StoryIndex == 0) hingePos.y = Mathf.Max(hingePos.y, groundY + 0.02f);
-                        InteriorFixture doorFx = SpawnFixtureInternal(InteriorFixtureKind.HingedDoor, hingePos, opYaw, sharedMat, hasChimney: false, doorWidthM: dw, doorHeightM: 2.16f);
-                        doorFx.IsDetachedFalling = false;
-                        doorFx.ToppleTiltDeg = 0f;
                         spawnedDoorFromOpenings = true;
+                        if (!HasFixtureNearExact(InteriorFixtureKind.HingedDoor, hingePos, 0.55f))
+                        {
+                            InteriorFixture doorFx = SpawnFixtureInternal(
+                                InteriorFixtureKind.HingedDoor,
+                                hingePos,
+                                opYaw,
+                                sharedMat,
+                                hasChimney: false,
+                                doorWidthM: clearW,
+                                doorHeightM: clearDoorHeightM);
+                            doorFx.IsDetachedFalling = false;
+                            doorFx.ToppleTiltDeg = 0f;
+                        }
                     }
                     else
                     {
                         float ww = Mathf.Clamp(op.SpanM > 0.3f ? op.SpanM : 1.24f, 0.85f, 1.70f);
                         Vector3 hingePos = opCenter - wallDir * (ww * 0.5f);
-                        InteriorFixture winFx = SpawnFixtureInternal(InteriorFixtureKind.WindowShutter, hingePos, opYaw, sharedMat, hasChimney: false, doorWidthM: ww, doorHeightM: 0.90f, sourceSubId: 1);
-                        winFx.IsDetachedFalling = false;
-                        winFx.ToppleTiltDeg = 0f;
+                        if (!HasFixtureNearExact(InteriorFixtureKind.WindowShutter, hingePos, 0.55f))
+                        {
+                            InteriorFixture winFx = SpawnFixtureInternal(
+                                InteriorFixtureKind.WindowShutter,
+                                hingePos,
+                                opYaw,
+                                sharedMat,
+                                hasChimney: false,
+                                doorWidthM: ww,
+                                doorHeightM: 0.90f,
+                                sourceSubId: 1);
+                            winFx.IsDetachedFalling = false;
+                            winFx.ToppleTiltDeg = 0f;
+                        }
                     }
                 }
             }
 
             if (!spawnedDoorFromOpenings)
             {
-                InteriorFixture fbDoor = SpawnFixtureInternal(
-                    InteriorFixtureKind.HingedDoor,
-                    ToW(new Vector3(-2.35f, 0.04f, -3.20f)),
-                    yawDeg,
-                    sharedMat,
-                    hasChimney: false,
-                    doorWidthM: 1.48f,
-                    doorHeightM: 2.16f);
-                fbDoor.IsDetachedFalling = false;
+                Vector3 fbDoorPos = ToW(new Vector3(-2.35f, 0.04f, -3.20f));
+                if (!HasFixtureNearExact(InteriorFixtureKind.HingedDoor, fbDoorPos, 0.55f))
+                {
+                    InteriorFixture fbDoor = SpawnFixtureInternal(
+                        InteriorFixtureKind.HingedDoor,
+                        fbDoorPos,
+                        yawDeg,
+                        sharedMat,
+                        hasChimney: false,
+                        doorWidthM: 1.44f,
+                        doorHeightM: 2.10f);
+                    fbDoor.IsDetachedFalling = false;
+                }
             }
 
             if (stage >= 8)
@@ -5639,6 +5701,14 @@ namespace Stratocraft.Character
                 }
 
                 float prevAngle = fx.DoorRecord.CurrentAngleRad;
+                DoorSweepAngleObstaclePredicate? sweepPredicate = null;
+                if (ExtraDoorSweepObstaclePredicate != null)
+                {
+                    _hingeSafeDoorSweepPredicate ??= EvaluateHingeSafeDoorSweepObstacle;
+                    _activeSweepDoorStartAngleRad = prevAngle;
+                    sweepPredicate = _hingeSafeDoorSweepPredicate;
+                }
+
                 DoorDynamicsStepResult stepRes = HingedCompositeDoorSystem.StepDoorAngularDynamics(
                     ref fx.DoorRecord,
                     dt,
@@ -5646,7 +5716,7 @@ namespace Stratocraft.Character
                     windSpeed,
                     windDir,
                     _doorSweepObstaclesScratch.AsSpan(0, obsCount),
-                    ExtraDoorSweepObstaclePredicate,
+                    sweepPredicate,
                     isWetWeather: isRaining,
                     emitLog: false);
 
@@ -5687,6 +5757,42 @@ namespace Stratocraft.Character
                     hazardAlert ??= $"💥 Menteşe taşıyıcısı kırıldı! Bileşik kapı ({fx.DoorRecord.MassKg:F0} kg) tek parça devrildi!";
                 }
             }
+        }
+
+        private bool EvaluateHingeSafeDoorSweepObstacle(float candidateAngleRad, in OrientedBox3D sweptLeafObb)
+        {
+            DoorSweepAngleObstaclePredicate? inner = ExtraDoorSweepObstaclePredicate;
+            if (inner == null)
+                return false;
+
+            // Menteşe dibi (~0.12m) ve eşik/lento (~0.06m) sıyırma payı: kapı 0°'den açılırken kendi sövesine/direğine
+            // takılıp kalmaz; salınım yolundaki gerçek mobilya/duvar/araç engelleri ise kanadın ana gövdesiyle engellenir.
+            float fullW = sweptLeafObb.HalfExtents.X * 2.0f;
+            float fullH = sweptLeafObb.HalfExtents.Y * 2.0f;
+            const float hingeInsetM = 0.12f;
+            bool leavingClosedFrame = Mathf.Abs(_activeSweepDoorStartAngleRad) < 0.14f && Mathf.Abs(candidateAngleRad) < 0.24f;
+            float latchInsetM = leavingClosedFrame ? 0.06f : 0.0f;
+
+            float maxTotalXInset = Mathf.Max(0f, fullW - 0.35f);
+            float totalXInset = Mathf.Min(hingeInsetM + latchInsetM, maxTotalXInset);
+            float actualHingeInset = Mathf.Min(hingeInsetM, totalXInset);
+            float actualLatchInset = totalXInset - actualHingeInset;
+            float vertInsetM = Mathf.Min(0.06f, Mathf.Max(0f, (fullH - 0.35f) * 0.5f));
+
+            SysVec3 trimmedCenter = sweptLeafObb.Center + sweptLeafObb.AxisX * ((actualHingeInset - actualLatchInset) * 0.5f);
+            SysVec3 trimmedHalfExt = new SysVec3(
+                Mathf.Max(0.05f, sweptLeafObb.HalfExtents.X - totalXInset * 0.5f),
+                Mathf.Max(0.05f, sweptLeafObb.HalfExtents.Y - vertInsetM),
+                Mathf.Max(0.015f, sweptLeafObb.HalfExtents.Z - 0.008f));
+
+            OrientedBox3D trimmedObb = new OrientedBox3D(
+                trimmedCenter,
+                sweptLeafObb.AxisX,
+                sweptLeafObb.AxisY,
+                sweptLeafObb.AxisZ,
+                trimmedHalfExt);
+
+            return inner(candidateAngleRad, in trimmedObb);
         }
 
         private void DetachCompositeDoorAsSingleFallingBody(InteriorFixture fx)

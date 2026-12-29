@@ -1600,9 +1600,21 @@ namespace Stratocraft.Character
             float bottomClearance = Mathf.Max(0.055f, (localB.extents.y - localB.center.y) * worldScale.y + 0.025f);
 
             float angle = ((dna.EffectiveSeed & 0xFFu) / 255f) * Mathf.PI * 2f;
+            bool isHeavyMasonryDrop =
+                kind == InventoryItemKind.FiredBrick ||
+                kind == InventoryItemKind.AdobeBrick ||
+                kind == InventoryItemKind.RoofTile ||
+                kind == InventoryItemKind.AshlarBlock ||
+                kind == InventoryItemKind.FreshConcreteBucket ||
+                kind == InventoryItemKind.GrobetonLevelingBucket ||
+                kind == InventoryItemKind.RomanPozzolanaConcreteBucket ||
+                kind == InventoryItemKind.HydraulicResonanceConcreteBucket ||
+                kind == InventoryItemKind.MortarBucket;
+            float popHoriz = isHeavyMasonryDrop ? 0.42f : 0.85f;
+            float popUp = isHeavyMasonryDrop ? 0.85f : 1.95f;
             Vector3 popVel = isNaturalRestingSpawn
                 ? new Vector3(0f, -0.25f, 0f)
-                : new Vector3(Mathf.Cos(angle) * 1.15f, 2.25f, Mathf.Sin(angle) * 1.15f);
+                : new Vector3(Mathf.Cos(angle) * popHoriz, popUp, Mathf.Sin(angle) * popHoriz);
 
             _droppedWorldItems.Add(new DroppedWorldItem
             {
@@ -2293,23 +2305,33 @@ namespace Stratocraft.Character
                 }
                 SkipSettledCheck:
 
-                if (!item.IsSettled)
+                if (item.IsSettled)
+                {
+                    item.Velocity = Vector3.zero;
+                }
+                else
                 {
                     item.Velocity.y -= 9.81f * dt;
                     Vector3 curPos = item.Position;
                     Vector3 nextPos = curPos + item.Velocity * dt;
                     Vector3 surfNormal = Vector3.up;
                     bool hitFloor = false;
+                    bool nearSupportSurface = false;
 
                     if (activeQuery != null)
                     {
-                        SysVec3 sPrev = new SysVec3(curPos.x, curPos.y, curPos.z);
-                        SysVec3 sNext = new SysVec3(nextPos.x, nextPos.y, nextPos.z);
-                        SysVec3 sVel = new SysVec3(item.Velocity.x, item.Velocity.y, item.Velocity.z);
-                        if (activeQuery.TryResolveHorizontalItemCollision(sPrev, ref sNext, ref sVel, itemRadius))
+                        float wallProbeOffsetY = Mathf.Max(0.025f, itemRadius - clearance + 0.025f);
+                        float probeY = curPos.y + wallProbeOffsetY;
+                        SysVec3 sPrev = new SysVec3(curPos.x, probeY, curPos.z);
+                        SysVec3 sNext = new SysVec3(nextPos.x, probeY, nextPos.z);
+                        SysVec3 sVel = new SysVec3(item.Velocity.x, 0f, item.Velocity.z);
+                        if (activeQuery.TryResolveHorizontalItemCollision(sPrev, ref sNext, ref sVel, itemRadius) &&
+                            Mathf.Abs(sNext.Y - probeY) < 0.0045f)
                         {
-                            nextPos = new Vector3(sNext.X, sNext.Y, sNext.Z);
-                            item.Velocity = new Vector3(sVel.X, sVel.Y, sVel.Z);
+                            nextPos.x = sNext.X;
+                            nextPos.z = sNext.Z;
+                            item.Velocity.x = sVel.X;
+                            item.Velocity.z = sVel.Z;
                         }
 
                         float searchCeilY = Mathf.Max(curPos.y, nextPos.y) - clearance + 0.35f;
@@ -2326,6 +2348,10 @@ namespace Stratocraft.Character
                                 surfNormal = new Vector3(hit.Normal.X, hit.Normal.Y, hit.Normal.Z);
                                 hitFloor = true;
                             }
+                            else if (nextPos.y - floorY <= 0.06f)
+                            {
+                                nearSupportSurface = true;
+                            }
                         }
                     }
                     else if (VoxelSurfaceNetsGroundSampler.TrySampleSurfaceHeightAndNormal(
@@ -2338,6 +2364,10 @@ namespace Stratocraft.Character
                             surfNormal = exactNormal;
                             hitFloor = true;
                         }
+                        else if (nextPos.y - floorY <= 0.06f)
+                        {
+                            nearSupportSurface = true;
+                        }
                     }
                     else if (TryReadNonAirVoxel(nextPos + new Vector3(0f, -0.18f, 0f), worldChunks, out Vector3Int groundVc, out _))
                     {
@@ -2346,6 +2376,22 @@ namespace Stratocraft.Character
                         {
                             nextPos.y = floorY;
                             hitFloor = true;
+                        }
+                        else if (nextPos.y - floorY <= 0.06f)
+                        {
+                            nearSupportSurface = true;
+                        }
+                    }
+
+                    if (hitFloor || nearSupportSurface)
+                    {
+                        float horizDamp = Mathf.Exp(-16f * dt);
+                        item.Velocity.x *= horizDamp;
+                        item.Velocity.z *= horizDamp;
+                        if (item.Velocity.x * item.Velocity.x + item.Velocity.z * item.Velocity.z < 0.0064f)
+                        {
+                            item.Velocity.x = 0f;
+                            item.Velocity.z = 0f;
                         }
                     }
 
@@ -2356,6 +2402,11 @@ namespace Stratocraft.Character
                             item.Velocity.y = -item.Velocity.y * 0.22f;
                             item.Velocity.x *= 0.65f;
                             item.Velocity.z *= 0.65f;
+                            if (item.Velocity.x * item.Velocity.x + item.Velocity.z * item.Velocity.z < 0.0064f)
+                            {
+                                item.Velocity.x = 0f;
+                                item.Velocity.z = 0f;
+                            }
                         }
                         else
                         {

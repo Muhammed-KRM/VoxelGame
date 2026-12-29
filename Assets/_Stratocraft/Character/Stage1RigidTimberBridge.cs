@@ -4583,8 +4583,22 @@ namespace Stratocraft.Character
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool HasAnyActiveBondForPiece(uint pid)
+        {
+            if (pid == 0) return false;
+            for (int b = 0; b < _bondCount; b++)
+            {
+                if (_bonds[b].IsActive != 0 && (_bonds[b].PieceA == pid || _bonds[b].PieceB == pid))
+                    return true;
+            }
+            return false;
+        }
+
         /// <summary>
-        /// Devir #127: Oyuncu baktigi yerdeki harcsiz/serbest duran tugla, kerpic veya kesme tas parcayi [E] ile geri alir.
+        /// Devir #127 / #129: Oyuncu baktigi yerdeki harcsiz/serbest duran veya henuz yas harcli (cure &lt; 0.15)
+        /// tekil tugla, kerpic veya kesme tas parcayi [E] ile geri alir. Cok-tuglali duvar seritleri ve
+        /// kurlesmis/bagli yapi bloklari [E] ile cekilemez; [K] veya keski ile sokulmelidir.
         /// </summary>
         public bool TryPickupLooseAimedMasonryPiece(
             Vector3 rayOrigin,
@@ -4606,13 +4620,30 @@ namespace Stratocraft.Character
                 p.Kind != RigidTimberPieceKind.ArchKeystone)
                 return false;
 
+            float maxSpanM = Mathf.Max(p.HalfExtents.X, Mathf.Max(p.HalfExtents.Y, p.HalfExtents.Z)) * 2f;
+            if (maxSpanM > 0.65f)
+            {
+                feedback = "🔒 Örülmüş duvar şeridi [E] ile tek parça çekilemez! Sökmek için [K] veya keski kullanın.";
+                return false;
+            }
+
             // Harcla guclu baglanmis/yuk tasiyan bloklar [E] ile degil [K] veya keski ile sokulur
             if (HasDependentLoadedPieces(bestIdx, out _, out _))
+            {
+                feedback = "🔒 Üzerinde yük taşıyan blok [E] ile çekilemez! Sökmek için [K] veya keski kullanın.";
                 return false;
+            }
+
+            TryGetPieceStructuralMetadata(bestIdx, out _, out byte mortarByte, out float cure01, out _, out _);
+            uint pid = p.PieceId;
+            if ((mortarByte != 0 && cure01 >= 0.15f) || (cure01 >= 0.15f && HasAnyActiveBondForPiece(pid)))
+            {
+                feedback = "🔒 Harçla priz almış / yapıya bağlı blok [E] ile elle çekilemez! Sökmek için [K] veya keski kullanın.";
+                return false;
+            }
 
             materialId = _pieceMaterialIds[bestIdx];
             pieceKind = p.Kind;
-            uint pid = p.PieceId;
             int removedIsland = p.IslandId;
             TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), pid);
             MarkPieceRemovedAndCleanupVisual(bestIdx);

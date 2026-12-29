@@ -346,6 +346,11 @@ namespace Stratocraft.Character
                         hitPoint,
                         hitNormalWorld,
                         false);
+                    if (candidate.Kind == CrosshairTargetKind.InteriorFixtureOrDoor)
+                    {
+                        CurrentOcclusionDistanceM = Mathf.Min(CurrentOcclusionDistanceM, tEnter);
+                        LatestOcclusionDistanceM = Mathf.Min(LatestOcclusionDistanceM, tEnter);
+                    }
                 }
             }
         }

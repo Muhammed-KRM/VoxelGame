@@ -17,7 +17,7 @@ namespace Stratocraft.Character
     /// <summary>
     /// Faz 2.4: Zihin Insa Menusuyle muhurlenen fiziksel Ahsap El Arabasi denetleyicisi.
     /// 36 yuvali fiziksel kasa (<see cref="WheelbarrowCargoBuffer"/>), on tekerlek donusu,
-    /// arazi egimine uyum ve sifir-Collider isin-koni etkilesimi saglar.
+    /// arazi egimine uyum ve DEC-01 merkezi '+' isin-AABB etkilesimi saglar.
     /// </summary>
     public sealed class Stage1WheelbarrowController
     {
@@ -39,8 +39,15 @@ namespace Stratocraft.Character
         private const float WheelRadiusMeters = 0.24f;
         private const float WheelAxleLocalZ = 0.58f;
         private const float RearLegLocalZ = -0.36f;
-        private const float HandleThresholdLocalZ = -0.18f;
         private const byte DefaultAo = 0xE2;
+
+        // DEC-01: Render edilen gercek mesh sinirlarina siki iki yerel AABB (sifir sisirilmis pay).
+        // Tutacaklar: x [-0.30, +0.30], y [0.14, 0.48], z [-0.80, -0.44] (kollar + demiragac kavrama kiliflari).
+        // Kasa/Sase/On Tekerlek: x [-0.315, +0.315], y [0.00, 0.48], z [-0.44, +0.82].
+        private static readonly Vector3 HandlesLocalCenter = new Vector3(0f, 0.31f, -0.62f);
+        private static readonly Vector3 HandlesLocalHalfExtents = new Vector3(0.30f, 0.17f, 0.18f);
+        private static readonly Vector3 TubLocalCenter = new Vector3(0f, 0.24f, 0.19f);
+        private static readonly Vector3 TubLocalHalfExtents = new Vector3(0.315f, 0.24f, 0.63f);
 
         public const float CartTareMassKg = 18.0f;
         public const float QuickDumpAutoSortRadiusM = 3.5f;
@@ -190,8 +197,8 @@ namespace Stratocraft.Character
                 bodyMr.sharedMaterial = sharedVoxelMat;
             }
             BoxCollider bodyCol = bodyGo.AddComponent<BoxCollider>();
-            bodyCol.center = new Vector3(0f, 0.42f, -0.05f);
-            bodyCol.size = new Vector3(0.78f, 0.72f, 1.48f);
+            bodyCol.center = TubLocalCenter;
+            bodyCol.size = TubLocalHalfExtents * 2f;
 
             // On Tekerlek Pivoti (X ekseninde puruzsuz doner)
             GameObject wheelPivotGo = new GameObject("FrontWheelPivot");
@@ -260,15 +267,13 @@ namespace Stratocraft.Character
         {
             index = -1;
             aimingHandles = false;
-            if (_wheelbarrows.Count == 0) return false;
+            // DEC-01: Sifir duzlem/koni/silindir (0.82m) tahmini!
+            // Yalnizca merkezi '+' isini ile iki siki yerel AABB (Tutacaklar + Kasa/Sase) kesisimi ve duvar/kapi okluzyon kilidi.
+            if (_wheelbarrows.Count == 0 || cam == null) return false;
 
-            Vector3 rayOrigin = cam != null ? cam.transform.position : playerPos + new Vector3(0f, 1.52f, 0f);
-            Vector3 rayDir = cam != null ? cam.transform.forward : Vector3.forward;
-            if (rayDir.sqrMagnitude < 0.0001f) rayDir = Vector3.forward;
-            rayDir.Normalize();
-
-            Vector3 playerRef = playerPos + new Vector3(0f, 0.85f, 0f);
-            float bestScore = float.MaxValue;
+            Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(cam);
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(MaxInteractReachMeters, 0.02f);
+            float broadSq = (MaxInteractReachMeters + 1.2f) * (MaxInteractReachMeters + 1.2f);
 
             for (int i = 0; i < _wheelbarrows.Count; i++)
             {
@@ -276,84 +281,35 @@ namespace Stratocraft.Character
                 if (e.RootGo == null) continue;
 
                 Transform tr = e.RootGo.transform;
-                Vector3 localOrigin = tr.InverseTransformPoint(rayOrigin);
-                Vector3 localDir = tr.InverseTransformDirection(rayDir);
-                if (localDir.sqrMagnitude < 0.0001f) continue;
-                localDir.Normalize();
+                if ((tr.position - ray.origin).sqrMagnitude > broadSq) continue;
 
-                Vector3 hitLocal;
-                float hitAlong;
-                float perpDist;
+                bool hitHandles = SingleCrosshairRaycaster.TryIntersectRayLocalAabb(
+                    ray,
+                    tr,
+                    HandlesLocalCenter,
+                    HandlesLocalHalfExtents,
+                    bestDist,
+                    out float handlesT,
+                    out _);
 
-                // Once tekerlekli arabanin ust duzlemine (y = 0.28m) isin kesimi dene
-                bool planeHitOk = false;
-                if (Mathf.Abs(localDir.y) > 0.06f)
+                bool hitTub = SingleCrosshairRaycaster.TryIntersectRayLocalAabb(
+                    ray,
+                    tr,
+                    TubLocalCenter,
+                    TubLocalHalfExtents,
+                    bestDist,
+                    out float tubT,
+                    out _);
+
+                if (!hitHandles && !hitTub) continue;
+
+                bool handlesWins = hitHandles && (!hitTub || handlesT <= tubT);
+                float hitDist = handlesWins ? handlesT : tubT;
+                if (index < 0 || hitDist < bestDist)
                 {
-                    float tPlane = (0.28f - localOrigin.y) / localDir.y;
-                    if (tPlane > 0f && tPlane <= MaxInteractReachMeters + 0.85f)
-                    {
-                        Vector3 candidate = localOrigin + localDir * tPlane;
-                        if (Mathf.Abs(candidate.x) <= 0.56f &&
-                            candidate.z >= -0.88f &&
-                            candidate.z <= 0.82f)
-                        {
-                            hitLocal = candidate;
-                            hitAlong = tPlane;
-                            perpDist = Mathf.Abs(candidate.x) * 0.45f;
-                            planeHitOk = true;
-                        }
-                        else
-                        {
-                            hitLocal = Vector3.zero;
-                            hitAlong = 0f;
-                            perpDist = float.MaxValue;
-                        }
-                    }
-                    else
-                    {
-                        hitLocal = Vector3.zero;
-                        hitAlong = 0f;
-                        perpDist = float.MaxValue;
-                    }
-                }
-                else
-                {
-                    hitLocal = Vector3.zero;
-                    hitAlong = 0f;
-                    perpDist = float.MaxValue;
-                }
-
-                // Yatay veya yandan bakislar icin govde merkezi koni kontrolu
-                if (!planeHitOk)
-                {
-                    Vector3 centerWorld = tr.TransformPoint(new Vector3(0f, 0.28f, -0.04f));
-                    Vector3 toCenter = centerWorld - rayOrigin;
-                    float along = Vector3.Dot(toCenter, rayDir);
-                    if (along < -0.15f || along > MaxInteractReachMeters + 0.75f) continue;
-
-                    Vector3 closestWorld = rayOrigin + rayDir * Mathf.Max(0f, along);
-                    float perp = Vector3.Distance(closestWorld, centerWorld);
-                    if (perp > 0.82f) continue;
-
-                    hitLocal = tr.InverseTransformPoint(closestWorld);
-                    hitAlong = Mathf.Max(0f, along);
-                    perpDist = perp;
-                }
-
-                Vector3 hitWorld = tr.TransformPoint(hitLocal);
-                float distPlayer = Vector3.Distance(playerRef, hitWorld);
-                float distCam = Vector3.Distance(rayOrigin, hitWorld);
-                if (distPlayer > MaxInteractReachMeters && distCam > MaxInteractReachMeters + 0.45f)
-                {
-                    continue;
-                }
-
-                float score = perpDist * 2.0f + hitAlong * 0.25f;
-                if (score < bestScore)
-                {
-                    bestScore = score;
+                    bestDist = hitDist;
                     index = i;
-                    aimingHandles = hitLocal.z < HandleThresholdLocalZ;
+                    aimingHandles = handlesWins;
                 }
             }
 
@@ -369,24 +325,20 @@ namespace Stratocraft.Character
             Stage1TimberSiteRigController? siteRigCtrl = null,
             bool shiftHeld = false)
         {
-            if (shiftHeld && siteRigCtrl != null)
+            if (_activePushedIndex >= 0)
             {
-                bool hasTargetCart = _activePushedIndex >= 0 || HasAimedWheelbarrow(cam, playerTransform.position, out _, out _);
-                if (TryQuickDumpAutoSortToNearbyPiles(siteRigCtrl, playerTransform.position, cam, miningCtrl, out int dumped) &&
-                    dumped > 0)
+                if (shiftHeld && siteRigCtrl != null)
                 {
-                    return true;
-                }
-                if (hasTargetCart)
-                {
+                    if (TryQuickDumpAutoSortToNearbyPiles(siteRigCtrl, playerTransform.position, cam, miningCtrl, out int dumped) &&
+                        dumped > 0)
+                    {
+                        return true;
+                    }
                     miningCtrl.LastFeedbackText =
                         "⚠️ [Shift+E] Boşaltma başarısız: 3.5 m içinde uygun ve boş şantiye paleti/teknesi bulunamadı (El arabası bırakılmadı).";
                     return true;
                 }
-            }
 
-            if (_activePushedIndex >= 0)
-            {
                 ReleaseActivePush(miningCtrl);
                 return true;
             }
@@ -394,6 +346,18 @@ namespace Stratocraft.Character
             if (!HasAimedWheelbarrow(cam, playerTransform.position, out int idx, out bool aimingHandles))
             {
                 return false;
+            }
+
+            if (shiftHeld && siteRigCtrl != null)
+            {
+                if (TryQuickDumpAutoSortToNearbyPiles(siteRigCtrl, playerTransform.position, cam, miningCtrl, out int dumped) &&
+                    dumped > 0)
+                {
+                    return true;
+                }
+                miningCtrl.LastFeedbackText =
+                    "⚠️ [Shift+E] Boşaltma başarısız: 3.5 m içinde uygun ve boş şantiye paleti/teknesi bulunamadı (El arabası bırakılmadı).";
+                return true;
             }
 
             WheelbarrowRuntimeEntry entry = _wheelbarrows[idx];

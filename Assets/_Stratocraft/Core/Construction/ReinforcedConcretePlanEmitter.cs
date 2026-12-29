@@ -49,6 +49,7 @@ namespace Stratocraft.Core.Construction
         private const int VertEdgesPerStory = VertexDim * GridDim;
         private const int VerticesPerStory = VertexDim * VertexDim;
         private const int StairStepCount = 13;
+        private const int MaxMergedSlabShortAxisCells = 5;
 
         public BuildingSchoolPlanKind School => BuildingSchoolPlanKind.ReinforcedConcrete;
 
@@ -84,6 +85,9 @@ namespace Stratocraft.Core.Construction
         private readonly int[] _vertPostDag = new int[VerticesPerStory];
         private readonly int[] _shoringGridDag = new int[VerticesPerStory];
         private readonly int[] _foundationCellDag = new int[CellsPerStory];
+        private readonly byte[] _slabMergeVisited = new byte[CellsPerStory];
+        private readonly int[] _slabBeamParentsScratch = new int[128];
+        private readonly int[] _slabPropParentsScratch = new int[128];
 
         private readonly float[] _prevWallSegT0 = new float[24];
         private readonly float[] _prevWallSegT1 = new float[24];
@@ -397,14 +401,20 @@ namespace Stratocraft.Core.Construction
             float deckThick = steel ? SteelDeckThicknessM : ConcreteSlabThicknessM;
 
             // 1A) Betonarme (!steel) & Celik Iskelet (steel): Kazilmis Radye/Ankraj Temel betonu (ConcreteFoundationSlab, IsGrounded = true)
-            if (hasOccupiedRoom)
+            if (hasOccupiedRoom && !steel)
+            {
+                EmitMonolithicRaftFoundationSlabs(
+                    graph, cellM, colHalfW, qYaw,
+                    outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            }
+            else if (hasOccupiedRoom)
             {
                 float slabHalfH = FoundationSlabThicknessM * 0.5f;
                 float slabCenterY = graph.BaseGroundY - slabHalfH;
                 Vector3 rightW = Vector3.Transform(Vector3.UnitX, qYaw);
                 Vector3 fwdW = Vector3.Transform(Vector3.UnitZ, qYaw);
                 Quaternion rotEdgeX = CreateBasisRotation(fwdW, rightW, Vector3.UnitY);
-                Quaternion rotEdgeZ = CreateBasisRotation(rightW, fwdW, Vector3.UnitY);
+                Quaternion rotEdgeZ = CreateBasisRotation(-rightW, fwdW, Vector3.UnitY);
                 Quaternion rebarRotX = CreateFromToUp(rightW);
                 Quaternion rebarRotZ = CreateFromToUp(fwdW);
                 float extOut = steel ? 0f : colHalfW;
@@ -2126,16 +2136,33 @@ namespace Stratocraft.Core.Construction
                 HalfExtents = new Vector3(spanX * 0.48f, 0.25f, spanZ * 0.48f)
             });
 
-            // Doseme plaklari (Betonarme tabliye / Oluklu celik deck panelleri — 1.60m moduler paneller)
+            // Doseme plaklari (Betonarme: derzsiz monolitik dikdortgen plaklar; Celik/Pah: 1.60m oluklu celik paneller)
             float deckThick = steel ? SteelDeckThicknessM : ConcreteSlabThicknessM;
             float slabY = deckY + beamDiam * 0.5f + deckThick * 0.5f;
             const float panelGap = 0.01f;
             Vector3 rightW = Vector3.Transform(Vector3.UnitX, qYaw);
             Vector3 fwdW = Vector3.Transform(Vector3.UnitZ, qYaw);
             Quaternion rotEdgeX = CreateBasisRotation(fwdW, rightW, Vector3.UnitY);
-            Quaternion rotEdgeZ = CreateBasisRotation(rightW, fwdW, Vector3.UnitY);
+            Quaternion rotEdgeZ = CreateBasisRotation(-rightW, fwdW, Vector3.UnitY);
             Quaternion rebarRotX = CreateFromToUp(rightW);
             Quaternion rebarRotZ = CreateFromToUp(fwdW);
+
+            Array.Clear(_slabMergeVisited, 0, CellsPerStory);
+            if (!steel)
+            {
+                EmitMonolithicElevatedConcreteSlabs(
+                    graph,
+                    supportStory,
+                    slabStoryIndex: deckStory,
+                    slabStage: PlanBuildStage.Stage3_BeamsAndFloor,
+                    rebarLayer: DagLayer.L3_FloorDeckOrStair,
+                    slabLayer: DagLayer.L3_FloorDeckOrStair,
+                    slabTool: DagRequiredTool.ConcretePourBucket,
+                    useTopStoryChamferLookup: false,
+                    minGx, maxGx, minGz, maxGz,
+                    cellM, slabY, deckThick, qYaw,
+                    outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            }
 
             for (int gz = minGz; gz <= maxGz; gz++)
             {
@@ -2143,6 +2170,7 @@ namespace Stratocraft.Core.Construction
                 {
                     int cIdx = gz * GridDim + gx;
                     if (_floorCellMask[cIdx] == 0 || _stairCutMask[cIdx] != 0) continue;
+                    if (!steel && _slabMergeVisited[cIdx] != 0) continue;
 
                     CornerChamferMask ch = _floorCellChamfer[cIdx];
                     float z0 = (gz + graph.GridOriginZ) * cellM + panelGap * 0.5f;
@@ -3155,14 +3183,31 @@ namespace Stratocraft.Core.Construction
                 HalfExtents = new Vector3(spanX * 0.48f, 0.25f, spanZ * 0.48f)
             });
 
-            // Monolitik teras plağı (ConcreteSlabDeck — 0 ahsap besik mertek)
+            // Monolitik teras plağı (ConcreteSlabDeck — derzsiz monolitik dikdortgen dokum, 0 ahsap besik mertek)
             const float panelGap = 0.01f;
             Vector3 rightW = Vector3.Transform(Vector3.UnitX, qYaw);
             Vector3 fwdW = Vector3.Transform(Vector3.UnitZ, qYaw);
             Quaternion rotEdgeX = CreateBasisRotation(fwdW, rightW, Vector3.UnitY);
-            Quaternion rotEdgeZ = CreateBasisRotation(rightW, fwdW, Vector3.UnitY);
+            Quaternion rotEdgeZ = CreateBasisRotation(-rightW, fwdW, Vector3.UnitY);
             Quaternion rebarRotX = CreateFromToUp(rightW);
             Quaternion rebarRotZ = CreateFromToUp(fwdW);
+
+            Array.Clear(_slabMergeVisited, 0, CellsPerStory);
+            if (!steel)
+            {
+                EmitMonolithicElevatedConcreteSlabs(
+                    graph,
+                    supportStory: topStory,
+                    slabStoryIndex: graph.StoryCount,
+                    slabStage: PlanBuildStage.Stage4_RaftersAndRoof,
+                    rebarLayer: DagLayer.L4a_RidgeAndRafter,
+                    slabLayer: DagLayer.L4b_RoofPlank,
+                    slabTool: roofTool,
+                    useTopStoryChamferLookup: true,
+                    minGx, maxGx, minGz, maxGz,
+                    cellM, roofSlabY, deckThick, qYaw,
+                    outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            }
 
             for (int gz = minGz; gz <= maxGz; gz++)
             {
@@ -3170,6 +3215,7 @@ namespace Stratocraft.Core.Construction
                 {
                     int cIdx = gz * GridDim + gx;
                     if (_floorCellMask[cIdx] == 0 || _stairCutMask[cIdx] != 0) continue;
+                    if (!steel && _slabMergeVisited[cIdx] != 0) continue;
 
                     CornerChamferMask ch = graph.GetCellChamferLocalIndex(topStory, gx, gz);
                     float z0 = (gz + graph.GridOriginZ) * cellM + panelGap * 0.5f;
@@ -6706,6 +6752,933 @@ namespace Stratocraft.Core.Construction
                 NeedsPostGrooveOrMortise = needsPostGrooveOrMortise
             });
             return nodeId;
+        }
+
+        private static void AddUniqueDagId(int[] buf, ref int count, int dagId)
+        {
+            if (dagId < 0 || count >= buf.Length) return;
+            for (int i = 0; i < count; i++)
+            {
+                if (buf[i] == dagId) return;
+            }
+            buf[count++] = dagId;
+        }
+
+        private void EmitMonolithicRaftFoundationSlabs(
+            ModularBuildingPlanGraph graph,
+            float cellM,
+            float colHalfW,
+            Quaternion qYaw,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            Array.Clear(_slabMergeVisited, 0, CellsPerStory);
+            float slabHalfH = FoundationSlabThicknessM * 0.5f;
+            float slabCenterY = graph.BaseGroundY - slabHalfH;
+            Vector3 rightW = Vector3.Transform(Vector3.UnitX, qYaw);
+            Vector3 fwdW = Vector3.Transform(Vector3.UnitZ, qYaw);
+            Quaternion rotEdgeX = CreateBasisRotation(fwdW, rightW, Vector3.UnitY);
+            Quaternion rotEdgeZ = CreateBasisRotation(-rightW, fwdW, Vector3.UnitY);
+            Quaternion rebarRotX = CreateFromToUp(rightW);
+            Quaternion rebarRotZ = CreateFromToUp(fwdW);
+
+            bool IsRaftCell(int tx, int tz)
+                => (uint)tx < GridDim && (uint)tz < GridDim &&
+                   _slabMergeVisited[tz * GridDim + tx] == 0 &&
+                   graph.IsCellOccupiedLocalIndex(0, tx, tz);
+            bool SouthExt(int tx, int tz) => tz == 0 || !graph.IsCellOccupiedLocalIndex(0, tx, tz - 1);
+            bool NorthExt(int tx, int tz) => tz + 1 >= GridDim || !graph.IsCellOccupiedLocalIndex(0, tx, tz + 1);
+            bool WestExt(int tx, int tz) => tx == 0 || !graph.IsCellOccupiedLocalIndex(0, tx - 1, tz);
+            bool EastExt(int tx, int tz) => tx + 1 >= GridDim || !graph.IsCellOccupiedLocalIndex(0, tx + 1, tz);
+
+            for (int gz = 0; gz < GridDim; gz++)
+            {
+                for (int gx = 0; gx < GridDim; gx++)
+                {
+                    if (!IsRaftCell(gx, gz)) continue;
+
+                    bool southExt = SouthExt(gx, gz);
+                    bool westExt = WestExt(gx, gz);
+                    int gx1 = gx;
+                    while (gx1 + 1 < GridDim &&
+                           IsRaftCell(gx1 + 1, gz) &&
+                           SouthExt(gx1 + 1, gz) == southExt)
+                    {
+                        gx1++;
+                    }
+
+                    bool eastExt = EastExt(gx1, gz);
+                    int bestGz1 = -1;
+                    bool row0NorthExt = NorthExt(gx, gz);
+                    bool row0UniformNorth = true;
+                    for (int tx = gx + 1; tx <= gx1; tx++)
+                    {
+                        if (NorthExt(tx, gz) != row0NorthExt) { row0UniformNorth = false; break; }
+                    }
+                    if (row0UniformNorth) bestGz1 = gz;
+
+                    int scanGz = gz;
+                    while (scanGz + 1 < GridDim)
+                    {
+                        int nextGz = scanGz + 1;
+                        if (WestExt(gx, nextGz) != westExt || EastExt(gx1, nextGz) != eastExt) break;
+                        bool rowOk = true;
+                        for (int tx = gx; tx <= gx1; tx++)
+                        {
+                            if (!IsRaftCell(tx, nextGz)) { rowOk = false; break; }
+                        }
+                        if (!rowOk) break;
+
+                        scanGz = nextGz;
+                        bool n0 = NorthExt(gx, scanGz);
+                        bool uniformN = true;
+                        for (int tx = gx + 1; tx <= gx1; tx++)
+                        {
+                            if (NorthExt(tx, scanGz) != n0) { uniformN = false; break; }
+                        }
+                        if (uniformN) bestGz1 = scanGz;
+                    }
+
+                    if (bestGz1 < 0)
+                    {
+                        while (gx1 > gx && NorthExt(gx1, gz) != row0NorthExt)
+                            gx1--;
+                        eastExt = EastExt(gx1, gz);
+                        bestGz1 = gz;
+                        scanGz = gz;
+                        while (scanGz + 1 < GridDim)
+                        {
+                            int nextGz = scanGz + 1;
+                            if (WestExt(gx, nextGz) != westExt || EastExt(gx1, nextGz) != eastExt) break;
+                            bool rowOk = true;
+                            for (int tx = gx; tx <= gx1; tx++)
+                            {
+                                if (!IsRaftCell(tx, nextGz)) { rowOk = false; break; }
+                            }
+                            if (!rowOk) break;
+
+                            scanGz = nextGz;
+                            bool n0 = NorthExt(gx, scanGz);
+                            bool uniformN = true;
+                            for (int tx = gx + 1; tx <= gx1; tx++)
+                            {
+                                if (NorthExt(tx, scanGz) != n0) { uniformN = false; break; }
+                            }
+                            if (uniformN) bestGz1 = scanGz;
+                        }
+                    }
+
+                    int gz1 = bestGz1;
+                    bool northExt = NorthExt(gx, gz1);
+                    for (int tz = gz; tz <= gz1; tz++)
+                    {
+                        for (int tx = gx; tx <= gx1; tx++)
+                        {
+                            _slabMergeVisited[tz * GridDim + tx] = 1;
+                        }
+                    }
+
+                    float x0 = (gx + graph.GridOriginX) * cellM - (westExt ? colHalfW : 0f);
+                    float x1 = (gx1 + 1 + graph.GridOriginX) * cellM + (eastExt ? colHalfW : 0f);
+                    float z0 = (gz + graph.GridOriginZ) * cellM - (southExt ? colHalfW : 0f);
+                    float z1 = (gz1 + 1 + graph.GridOriginZ) * cellM + (northExt ? colHalfW : 0f);
+                    float cx = (x0 + x1) * 0.5f;
+                    float cz = (z0 + z1) * 0.5f;
+                    float slabW = x1 - x0;
+                    float slabD = z1 - z0;
+
+                    Vector3 slabPos = graph.LocalToWorld3D(new Vector3(cx, slabCenterY, cz));
+                    Vector3 slabHe = new Vector3(slabW * 0.5f, slabHalfH, slabD * 0.5f);
+
+                    int raftPitDag = AppendVirtualDagNode(
+                        outDagEmits,
+                        DagLayer.L0_FoundationPit,
+                        PlanElementKind.ConcreteFoundationSlab,
+                        DagRequiredTool.Shovel,
+                        storyIndex: 0,
+                        wallBayId: 0,
+                        courseIndex: 0,
+                        worldPosition: new Vector3(slabPos.X, graph.BaseGroundY, slabPos.Z),
+                        targetLengthM: MathF.Max(slabW, slabD),
+                        plannedEmbedDepthM: FoundationPitDepthM,
+                        needsPostGrooveOrMortise: false);
+
+                    int lastEdgeFormDag = -1;
+                    for (int side = 0; side < 2; side++)
+                    {
+                        int nz = side == 0 ? gz - 1 : gz1 + 1;
+                        int tx = gx;
+                        while (tx <= gx1)
+                        {
+                            bool open = (uint)nz >= GridDim || !graph.IsCellOccupiedLocalIndex(0, tx, nz);
+                            if (!open) { tx++; continue; }
+                            int runA = tx;
+                            while (tx + 1 <= gx1 && ((uint)nz >= GridDim || !graph.IsCellOccupiedLocalIndex(0, tx + 1, nz)))
+                                tx++;
+                            int runB = tx;
+                            tx++;
+
+                            float rx0 = runA == gx ? x0 : (runA + graph.GridOriginX) * cellM;
+                            float rx1 = runB == gx1 ? x1 : (runB + 1 + graph.GridOriginX) * cellM;
+                            float totalEdgeLen = rx1 - rx0;
+                            int fSegs = totalEdgeLen > MaxConcreteSpanSegM
+                                ? System.Math.Max(2, (int)MathF.Ceiling(totalEdgeLen / MaxConcreteSpanSegM))
+                                : 1;
+                            float edgeLen = totalEdgeLen / fSegs;
+                            float edgeZ = side == 0 ? (z0 - FormworkThicknessM * 0.5f) : (z1 + FormworkThicknessM * 0.5f);
+                            Vector3 edgeHe = new Vector3(FormworkThicknessM * 0.5f, edgeLen * 0.5f, FoundationSlabThicknessM * 0.5f);
+
+                            for (int fs = 0; fs < fSegs; fs++)
+                            {
+                                float edgeMidX = rx0 + (fs + 0.5f) * edgeLen;
+                                Vector3 edgePos = graph.LocalToWorld3D(new Vector3(edgeMidX, slabCenterY, edgeZ));
+
+                                int edgeFormDag = AppendPhysicalElementAndDag(
+                                    outElements,
+                                    outDagEmits,
+                                    new PlanElementEmit
+                                    {
+                                        Kind = PlanElementKind.FormworkPanel,
+                                        Stage = PlanBuildStage.Stage1_Posts,
+                                        StoryIndex = 0,
+                                        WallBayId = 0,
+                                        Position = edgePos,
+                                        Rotation = rotEdgeX,
+                                        LengthM = edgeLen,
+                                        DiameterM = FoundationSlabThicknessM,
+                                        HalfExtents = edgeHe,
+                                        IsGrounded = false,
+                                        IsBuiltLocked = false
+                                    },
+                                    DagLayer.L1_Post,
+                                    DagRequiredTool.FormworkAndProps,
+                                    courseIndex: side,
+                                    plannedEmbedDepthM: 0f,
+                                    needsPostGrooveOrMortise: false);
+
+                                outMacroVolumes.Add(new PlannerMacroVolume
+                                {
+                                    Position = edgePos,
+                                    Rotation = rotEdgeX,
+                                    HalfExtents = edgeHe,
+                                    Kind = PlanElementKind.FormworkPanel,
+                                    Stage = PlanBuildStage.Stage1_Posts,
+                                    StoryIndex = 0,
+                                    IsCylinder = false
+                                });
+
+                                AddDagEdge(outDagEdges, raftPitDag, edgeFormDag);
+                                lastEdgeFormDag = edgeFormDag;
+                                LastEmittedFormworkCount++;
+                            }
+                        }
+                    }
+
+                    for (int side = 2; side < 4; side++)
+                    {
+                        int nx = side == 2 ? gx - 1 : gx1 + 1;
+                        int tz = gz;
+                        while (tz <= gz1)
+                        {
+                            bool open = (uint)nx >= GridDim || !graph.IsCellOccupiedLocalIndex(0, nx, tz);
+                            if (!open) { tz++; continue; }
+                            int runA = tz;
+                            while (tz + 1 <= gz1 && ((uint)nx >= GridDim || !graph.IsCellOccupiedLocalIndex(0, nx, tz + 1)))
+                                tz++;
+                            int runB = tz;
+                            tz++;
+
+                            float rz0 = runA == gz ? z0 : (runA + graph.GridOriginZ) * cellM;
+                            float rz1 = runB == gz1 ? z1 : (runB + 1 + graph.GridOriginZ) * cellM;
+                            float totalEdgeLen = rz1 - rz0;
+                            int fSegs = totalEdgeLen > MaxConcreteSpanSegM
+                                ? System.Math.Max(2, (int)MathF.Ceiling(totalEdgeLen / MaxConcreteSpanSegM))
+                                : 1;
+                            float edgeLen = totalEdgeLen / fSegs;
+                            float edgeX = side == 2 ? (x0 - FormworkThicknessM * 0.5f) : (x1 + FormworkThicknessM * 0.5f);
+                            Vector3 edgeHe = new Vector3(FormworkThicknessM * 0.5f, edgeLen * 0.5f, FoundationSlabThicknessM * 0.5f);
+
+                            for (int fs = 0; fs < fSegs; fs++)
+                            {
+                                float edgeMidZ = rz0 + (fs + 0.5f) * edgeLen;
+                                Vector3 edgePos = graph.LocalToWorld3D(new Vector3(edgeX, slabCenterY, edgeMidZ));
+
+                                int edgeFormDag = AppendPhysicalElementAndDag(
+                                    outElements,
+                                    outDagEmits,
+                                    new PlanElementEmit
+                                    {
+                                        Kind = PlanElementKind.FormworkPanel,
+                                        Stage = PlanBuildStage.Stage1_Posts,
+                                        StoryIndex = 0,
+                                        WallBayId = 0,
+                                        Position = edgePos,
+                                        Rotation = rotEdgeZ,
+                                        LengthM = edgeLen,
+                                        DiameterM = FoundationSlabThicknessM,
+                                        HalfExtents = edgeHe,
+                                        IsGrounded = false,
+                                        IsBuiltLocked = false
+                                    },
+                                    DagLayer.L1_Post,
+                                    DagRequiredTool.FormworkAndProps,
+                                    courseIndex: side,
+                                    plannedEmbedDepthM: 0f,
+                                    needsPostGrooveOrMortise: false);
+
+                                outMacroVolumes.Add(new PlannerMacroVolume
+                                {
+                                    Position = edgePos,
+                                    Rotation = rotEdgeZ,
+                                    HalfExtents = edgeHe,
+                                    Kind = PlanElementKind.FormworkPanel,
+                                    Stage = PlanBuildStage.Stage1_Posts,
+                                    StoryIndex = 0,
+                                    IsCylinder = false
+                                });
+
+                                AddDagEdge(outDagEdges, raftPitDag, edgeFormDag);
+                                lastEdgeFormDag = edgeFormDag;
+                                LastEmittedFormworkCount++;
+                            }
+                        }
+                    }
+
+                    float totalRebarLenX = MathF.Max(0.24f, slabW - 0.12f);
+                    float totalRebarLenZ = MathF.Max(0.24f, slabD - 0.12f);
+                    int rxSegs = totalRebarLenX > MaxConcreteSpanSegM
+                        ? System.Math.Max(2, (int)MathF.Ceiling(totalRebarLenX / MaxConcreteSpanSegM))
+                        : 1;
+                    int rzSegs = totalRebarLenZ > MaxConcreteSpanSegM
+                        ? System.Math.Max(2, (int)MathF.Ceiling(totalRebarLenZ / MaxConcreteSpanSegM))
+                        : 1;
+                    float rebarLenX = totalRebarLenX / rxSegs;
+                    float rebarLenZ = totalRebarLenZ / rzSegs;
+                    Vector3 rebarHeX = new Vector3(0.04f, rebarLenX * 0.5f, 0.04f);
+                    Vector3 rebarHeZ = new Vector3(0.04f, rebarLenZ * 0.5f, 0.04f);
+
+                    int lastRebarX = -1;
+                    for (int rs = 0; rs < rxSegs; rs++)
+                    {
+                        float offX = -0.5f * totalRebarLenX + (rs + 0.5f) * rebarLenX;
+                        Vector3 rPosX = slabPos + rightW * offX + Vector3.UnitY * 0.02f;
+                        int rebarX = AppendPhysicalElementAndDag(
+                            outElements,
+                            outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.RebarCage,
+                                Stage = PlanBuildStage.Stage1_Posts,
+                                StoryIndex = 0,
+                                WallBayId = 0,
+                                Position = rPosX,
+                                Rotation = rebarRotX,
+                                LengthM = rebarLenX,
+                                DiameterM = 0.08f,
+                                HalfExtents = rebarHeX,
+                                IsGrounded = true,
+                                IsBuiltLocked = false
+                            },
+                            DagLayer.L1_Post,
+                            DagRequiredTool.RebarBundle,
+                            courseIndex: 0,
+                            plannedEmbedDepthM: 0f,
+                            needsPostGrooveOrMortise: false);
+
+                        outMacroVolumes.Add(new PlannerMacroVolume
+                        {
+                            Position = rPosX,
+                            Rotation = rebarRotX,
+                            HalfExtents = rebarHeX,
+                            Kind = PlanElementKind.RebarCage,
+                            Stage = PlanBuildStage.Stage1_Posts,
+                            StoryIndex = 0,
+                            IsCylinder = true
+                        });
+
+                        AddDagEdge(outDagEdges, raftPitDag, rebarX);
+                        if (lastEdgeFormDag >= 0) AddDagEdge(outDagEdges, lastEdgeFormDag, rebarX);
+                        lastRebarX = rebarX;
+                    }
+
+                    int lastRebarZ = -1;
+                    for (int rs = 0; rs < rzSegs; rs++)
+                    {
+                        float offZ = -0.5f * totalRebarLenZ + (rs + 0.5f) * rebarLenZ;
+                        Vector3 rPosZ = slabPos + fwdW * offZ - Vector3.UnitY * 0.02f;
+                        int rebarZ = AppendPhysicalElementAndDag(
+                            outElements,
+                            outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.RebarCage,
+                                Stage = PlanBuildStage.Stage1_Posts,
+                                StoryIndex = 0,
+                                WallBayId = 0,
+                                Position = rPosZ,
+                                Rotation = rebarRotZ,
+                                LengthM = rebarLenZ,
+                                DiameterM = 0.08f,
+                                HalfExtents = rebarHeZ,
+                                IsGrounded = true,
+                                IsBuiltLocked = false
+                            },
+                            DagLayer.L1_Post,
+                            DagRequiredTool.RebarBundle,
+                            courseIndex: 1,
+                            plannedEmbedDepthM: 0f,
+                            needsPostGrooveOrMortise: false);
+
+                        outMacroVolumes.Add(new PlannerMacroVolume
+                        {
+                            Position = rPosZ,
+                            Rotation = rebarRotZ,
+                            HalfExtents = rebarHeZ,
+                            Kind = PlanElementKind.RebarCage,
+                            Stage = PlanBuildStage.Stage1_Posts,
+                            StoryIndex = 0,
+                            IsCylinder = true
+                        });
+
+                        AddDagEdge(outDagEdges, raftPitDag, rebarZ);
+                        if (lastEdgeFormDag >= 0) AddDagEdge(outDagEdges, lastEdgeFormDag, rebarZ);
+                        lastRebarZ = rebarZ;
+                    }
+
+                    int raftSlabDag = AppendPhysicalElementAndDag(
+                        outElements,
+                        outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.ConcreteFoundationSlab,
+                            Stage = PlanBuildStage.Stage1_Posts,
+                            StoryIndex = 0,
+                            WallBayId = 0,
+                            Position = slabPos,
+                            Rotation = qYaw,
+                            LengthM = slabW,
+                            DiameterM = slabD,
+                            HalfExtents = slabHe,
+                            IsGrounded = true,
+                            IsBuiltLocked = false
+                        },
+                        DagLayer.L1_Post,
+                        DagRequiredTool.ConcretePourBucket,
+                        courseIndex: 0,
+                        plannedEmbedDepthM: FoundationPitDepthM,
+                        needsPostGrooveOrMortise: false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = slabPos,
+                        Rotation = qYaw,
+                        HalfExtents = slabHe,
+                        Kind = PlanElementKind.ConcreteFoundationSlab,
+                        Stage = PlanBuildStage.Stage1_Posts,
+                        StoryIndex = 0,
+                        IsCylinder = false
+                    });
+
+                    AddDagEdge(outDagEdges, raftPitDag, raftSlabDag);
+                    if (lastRebarX >= 0) AddDagEdge(outDagEdges, lastRebarX, raftSlabDag);
+                    if (lastRebarZ >= 0) AddDagEdge(outDagEdges, lastRebarZ, raftSlabDag);
+                    for (int tz = gz; tz <= gz1; tz++)
+                    {
+                        for (int tx = gx; tx <= gx1; tx++)
+                        {
+                            _foundationCellDag[tz * GridDim + tx] = raftSlabDag;
+                        }
+                    }
+                }
+            }
+        }
+
+        private void EmitMonolithicElevatedConcreteSlabs(
+            ModularBuildingPlanGraph graph,
+            int supportStory,
+            int slabStoryIndex,
+            PlanBuildStage slabStage,
+            DagLayer rebarLayer,
+            DagLayer slabLayer,
+            DagRequiredTool slabTool,
+            bool useTopStoryChamferLookup,
+            int minGx,
+            int maxGx,
+            int minGz,
+            int maxGz,
+            float cellM,
+            float slabY,
+            float deckThick,
+            Quaternion qYaw,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            Vector3 rightW = Vector3.Transform(Vector3.UnitX, qYaw);
+            Vector3 fwdW = Vector3.Transform(Vector3.UnitZ, qYaw);
+            Quaternion rotEdgeX = CreateBasisRotation(fwdW, rightW, Vector3.UnitY);
+            Quaternion rotEdgeZ = CreateBasisRotation(-rightW, fwdW, Vector3.UnitY);
+            Quaternion rebarRotX = CreateFromToUp(rightW);
+            Quaternion rebarRotZ = CreateFromToUp(fwdW);
+
+            bool IsMergeableCell(int tx, int tz)
+            {
+                if (tx < minGx || tx > maxGx || tz < minGz || tz > maxGz) return false;
+                int idx = tz * GridDim + tx;
+                if (_slabMergeVisited[idx] != 0 || _floorCellMask[idx] == 0 || _stairCutMask[idx] != 0)
+                    return false;
+                CornerChamferMask ch = useTopStoryChamferLookup
+                    ? graph.GetCellChamferLocalIndex(supportStory, tx, tz)
+                    : _floorCellChamfer[idx];
+                return ch == CornerChamferMask.None;
+            }
+
+            bool SouthExt(int tx, int tz) => tz == 0 || _floorCellMask[(tz - 1) * GridDim + tx] == 0;
+            bool NorthExt(int tx, int tz) => tz + 1 >= GridDim || _floorCellMask[(tz + 1) * GridDim + tx] == 0;
+            bool WestExt(int tx, int tz) => tx == 0 || _floorCellMask[tz * GridDim + (tx - 1)] == 0;
+            bool EastExt(int tx, int tz) => tx + 1 >= GridDim || _floorCellMask[tz * GridDim + (tx + 1)] == 0;
+            bool IsOpenCell(int nx, int nz)
+                => (uint)nx >= GridDim || (uint)nz >= GridDim ||
+                   _floorCellMask[nz * GridDim + nx] == 0 ||
+                   _stairCutMask[nz * GridDim + nx] != 0;
+
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    if (!IsMergeableCell(gx, gz)) continue;
+
+                    bool southExt = SouthExt(gx, gz);
+                    bool westExt = WestExt(gx, gz);
+                    int gx1 = gx;
+                    while (gx1 + 1 <= maxGx &&
+                           IsMergeableCell(gx1 + 1, gz) &&
+                           SouthExt(gx1 + 1, gz) == southExt)
+                    {
+                        gx1++;
+                    }
+
+                    bool eastExt = EastExt(gx1, gz);
+                    int bestGz1 = -1;
+                    bool row0NorthExt = NorthExt(gx, gz);
+                    bool row0UniformNorth = true;
+                    for (int tx = gx + 1; tx <= gx1; tx++)
+                    {
+                        if (NorthExt(tx, gz) != row0NorthExt) { row0UniformNorth = false; break; }
+                    }
+                    if (row0UniformNorth) bestGz1 = gz;
+
+                    int scanGz = gz;
+                    while (scanGz + 1 <= maxGz)
+                    {
+                        int nextGz = scanGz + 1;
+                        if ((gx1 - gx + 1) > MaxMergedSlabShortAxisCells &&
+                            (nextGz - gz + 1) > MaxMergedSlabShortAxisCells)
+                            break;
+                        if (WestExt(gx, nextGz) != westExt || EastExt(gx1, nextGz) != eastExt)
+                            break;
+                        bool rowOk = true;
+                        for (int tx = gx; tx <= gx1; tx++)
+                        {
+                            if (!IsMergeableCell(tx, nextGz)) { rowOk = false; break; }
+                        }
+                        if (!rowOk) break;
+
+                        scanGz = nextGz;
+                        bool n0 = NorthExt(gx, scanGz);
+                        bool uniformN = true;
+                        for (int tx = gx + 1; tx <= gx1; tx++)
+                        {
+                            if (NorthExt(tx, scanGz) != n0) { uniformN = false; break; }
+                        }
+                        if (uniformN) bestGz1 = scanGz;
+                    }
+
+                    if (bestGz1 < 0)
+                    {
+                        while (gx1 > gx && NorthExt(gx1, gz) != row0NorthExt)
+                            gx1--;
+                        eastExt = EastExt(gx1, gz);
+                        bestGz1 = gz;
+                        scanGz = gz;
+                        while (scanGz + 1 <= maxGz)
+                        {
+                            int nextGz = scanGz + 1;
+                            if ((gx1 - gx + 1) > MaxMergedSlabShortAxisCells &&
+                                (nextGz - gz + 1) > MaxMergedSlabShortAxisCells)
+                                break;
+                            if (WestExt(gx, nextGz) != westExt || EastExt(gx1, nextGz) != eastExt)
+                                break;
+                            bool rowOk = true;
+                            for (int tx = gx; tx <= gx1; tx++)
+                            {
+                                if (!IsMergeableCell(tx, nextGz)) { rowOk = false; break; }
+                            }
+                            if (!rowOk) break;
+
+                            scanGz = nextGz;
+                            bool n0 = NorthExt(gx, scanGz);
+                            bool uniformN = true;
+                            for (int tx = gx + 1; tx <= gx1; tx++)
+                            {
+                                if (NorthExt(tx, scanGz) != n0) { uniformN = false; break; }
+                            }
+                            if (uniformN) bestGz1 = scanGz;
+                        }
+                    }
+
+                    int gz1 = bestGz1;
+                    bool northExt = NorthExt(gx, gz1);
+                    for (int tz = gz; tz <= gz1; tz++)
+                    {
+                        for (int tx = gx; tx <= gx1; tx++)
+                        {
+                            _slabMergeVisited[tz * GridDim + tx] = 1;
+                        }
+                    }
+
+                    // Ic konstruksiyon derzlerinde 0.000m sifir bosluk; dis cevrede kolon dis yuzune (+ColumnHalfWidthM) sifir oturus!
+                    float x0 = (gx + graph.GridOriginX) * cellM - (westExt ? ColumnHalfWidthM : 0f);
+                    float x1 = (gx1 + 1 + graph.GridOriginX) * cellM + (eastExt ? ColumnHalfWidthM : 0f);
+                    float z0 = (gz + graph.GridOriginZ) * cellM - (southExt ? ColumnHalfWidthM : 0f);
+                    float z1 = (gz1 + 1 + graph.GridOriginZ) * cellM + (northExt ? ColumnHalfWidthM : 0f);
+                    float panelW = x1 - x0;
+                    float panelDepth = z1 - z0;
+                    if (panelW < 0.20f || panelDepth < 0.20f) continue;
+
+                    float centerX = (x0 + x1) * 0.5f;
+                    float zMid = (z0 + z1) * 0.5f;
+                    Vector3 worldPos = graph.LocalToWorld3D(new Vector3(centerX, slabY, zMid));
+                    Vector3 halfExt = new Vector3(panelW * 0.5f, deckThick * 0.5f, panelDepth * 0.5f);
+
+                    int beamParentCount = 0;
+                    for (int tz = gz; tz <= gz1; tz++)
+                    {
+                        for (int vx = gx; vx <= gx1 + 1; vx++)
+                        {
+                            if ((uint)vx < VertexDim)
+                                AddUniqueDagId(_slabBeamParentsScratch, ref beamParentCount, _vertBeamDag[tz * VertexDim + vx]);
+                        }
+                    }
+                    for (int vz = gz; vz <= gz1 + 1; vz++)
+                    {
+                        if ((uint)vz >= VertexDim) continue;
+                        for (int tx = gx; tx <= gx1; tx++)
+                        {
+                            AddUniqueDagId(_slabBeamParentsScratch, ref beamParentCount, _horizBeamDag[vz * GridDim + tx]);
+                        }
+                    }
+                    if (beamParentCount == 0)
+                    {
+                        AddUniqueDagId(_slabBeamParentsScratch, ref beamParentCount, FindSupportingStoryBeamDag(supportStory, new Vector2(x0, zMid), 0.75f));
+                        AddUniqueDagId(_slabBeamParentsScratch, ref beamParentCount, FindSupportingStoryBeamDag(supportStory, new Vector2(x1, zMid), 0.75f));
+                    }
+                    if (beamParentCount == 0)
+                    {
+                        AddUniqueDagId(_slabBeamParentsScratch, ref beamParentCount, FindAnyNearestStoryBeamDag(supportStory, new Vector2(centerX, zMid)));
+                    }
+
+                    int propParentCount = 0;
+                    for (int vz = gz; vz <= gz1 + 1; vz++)
+                    {
+                        if ((uint)vz >= VertexDim) continue;
+                        for (int vx = gx; vx <= gx1 + 1; vx++)
+                        {
+                            if ((uint)vx < VertexDim)
+                                AddUniqueDagId(_slabPropParentsScratch, ref propParentCount, _shoringGridDag[vz * VertexDim + vx]);
+                        }
+                    }
+
+                    int lastEdgeFormDag = -1;
+                    for (int side = 0; side < 2; side++)
+                    {
+                        int nz = side == 0 ? gz - 1 : gz1 + 1;
+                        int tx = gx;
+                        while (tx <= gx1)
+                        {
+                            if (!IsOpenCell(tx, nz)) { tx++; continue; }
+                            int runA = tx;
+                            while (tx + 1 <= gx1 && IsOpenCell(tx + 1, nz))
+                                tx++;
+                            int runB = tx;
+                            tx++;
+
+                            float rx0 = runA == gx ? x0 : (runA + graph.GridOriginX) * cellM;
+                            float rx1 = runB == gx1 ? x1 : (runB + 1 + graph.GridOriginX) * cellM;
+                            float totalEdgeSpan = rx1 - rx0;
+                            int fSegs = totalEdgeSpan > MaxConcreteSpanSegM
+                                ? System.Math.Max(2, (int)MathF.Ceiling(totalEdgeSpan / MaxConcreteSpanSegM))
+                                : 1;
+                            float edgeSpan = totalEdgeSpan / fSegs;
+                            float edgeZ = side == 0 ? (z0 - FormworkThicknessM * 0.5f) : (z1 + FormworkThicknessM * 0.5f);
+                            Vector3 edgeHe = new Vector3(FormworkThicknessM * 0.5f, edgeSpan * 0.5f, deckThick * 0.5f);
+
+                            for (int fs = 0; fs < fSegs; fs++)
+                            {
+                                float edgeMidX = rx0 + (fs + 0.5f) * edgeSpan;
+                                Vector3 edgePos = graph.LocalToWorld3D(new Vector3(edgeMidX, slabY, edgeZ));
+
+                                int edgeFormDag = AppendPhysicalElementAndDag(
+                                    outElements, outDagEmits,
+                                    new PlanElementEmit
+                                    {
+                                        Kind = PlanElementKind.FormworkPanel,
+                                        Stage = slabStage,
+                                        StoryIndex = slabStoryIndex,
+                                        WallBayId = 0,
+                                        Position = edgePos,
+                                        Rotation = rotEdgeX,
+                                        LengthM = edgeSpan,
+                                        DiameterM = deckThick,
+                                        HalfExtents = edgeHe,
+                                        IsGrounded = false,
+                                        IsBuiltLocked = false
+                                    },
+                                    DagLayer.L2b_FloorBeamOrPlate,
+                                    DagRequiredTool.FormworkAndProps,
+                                    courseIndex: side,
+                                    plannedEmbedDepthM: 0f,
+                                    needsPostGrooveOrMortise: false);
+
+                                outMacroVolumes.Add(new PlannerMacroVolume
+                                {
+                                    Position = edgePos,
+                                    Rotation = rotEdgeX,
+                                    HalfExtents = edgeHe,
+                                    Kind = PlanElementKind.FormworkPanel,
+                                    Stage = slabStage,
+                                    StoryIndex = slabStoryIndex,
+                                    IsCylinder = false
+                                });
+
+                                for (int b = 0; b < beamParentCount; b++)
+                                    AddDagEdge(outDagEdges, _slabBeamParentsScratch[b], edgeFormDag);
+                                for (int p = 0; p < propParentCount; p++)
+                                    AddDagEdge(outDagEdges, _slabPropParentsScratch[p], edgeFormDag);
+                                lastEdgeFormDag = edgeFormDag;
+                                LastEmittedFormworkCount++;
+                            }
+                        }
+                    }
+
+                    for (int side = 2; side < 4; side++)
+                    {
+                        int nx = side == 2 ? gx - 1 : gx1 + 1;
+                        int tz = gz;
+                        while (tz <= gz1)
+                        {
+                            if (!IsOpenCell(nx, tz)) { tz++; continue; }
+                            int runA = tz;
+                            while (tz + 1 <= gz1 && IsOpenCell(nx, tz + 1))
+                                tz++;
+                            int runB = tz;
+                            tz++;
+
+                            float rz0 = runA == gz ? z0 : (runA + graph.GridOriginZ) * cellM;
+                            float rz1 = runB == gz1 ? z1 : (runB + 1 + graph.GridOriginZ) * cellM;
+                            float totalEdgeSpan = rz1 - rz0;
+                            int fSegs = totalEdgeSpan > MaxConcreteSpanSegM
+                                ? System.Math.Max(2, (int)MathF.Ceiling(totalEdgeSpan / MaxConcreteSpanSegM))
+                                : 1;
+                            float edgeSpan = totalEdgeSpan / fSegs;
+                            float edgeX = side == 2 ? (x0 - FormworkThicknessM * 0.5f) : (x1 + FormworkThicknessM * 0.5f);
+                            Vector3 edgeHe = new Vector3(FormworkThicknessM * 0.5f, edgeSpan * 0.5f, deckThick * 0.5f);
+
+                            for (int fs = 0; fs < fSegs; fs++)
+                            {
+                                float edgeMidZ = rz0 + (fs + 0.5f) * edgeSpan;
+                                Vector3 edgePos = graph.LocalToWorld3D(new Vector3(edgeX, slabY, edgeMidZ));
+
+                                int edgeFormDag = AppendPhysicalElementAndDag(
+                                    outElements, outDagEmits,
+                                    new PlanElementEmit
+                                    {
+                                        Kind = PlanElementKind.FormworkPanel,
+                                        Stage = slabStage,
+                                        StoryIndex = slabStoryIndex,
+                                        WallBayId = 0,
+                                        Position = edgePos,
+                                        Rotation = rotEdgeZ,
+                                        LengthM = edgeSpan,
+                                        DiameterM = deckThick,
+                                        HalfExtents = edgeHe,
+                                        IsGrounded = false,
+                                        IsBuiltLocked = false
+                                    },
+                                    DagLayer.L2b_FloorBeamOrPlate,
+                                    DagRequiredTool.FormworkAndProps,
+                                    courseIndex: side,
+                                    plannedEmbedDepthM: 0f,
+                                    needsPostGrooveOrMortise: false);
+
+                                outMacroVolumes.Add(new PlannerMacroVolume
+                                {
+                                    Position = edgePos,
+                                    Rotation = rotEdgeZ,
+                                    HalfExtents = edgeHe,
+                                    Kind = PlanElementKind.FormworkPanel,
+                                    Stage = slabStage,
+                                    StoryIndex = slabStoryIndex,
+                                    IsCylinder = false
+                                });
+
+                                for (int b = 0; b < beamParentCount; b++)
+                                    AddDagEdge(outDagEdges, _slabBeamParentsScratch[b], edgeFormDag);
+                                for (int p = 0; p < propParentCount; p++)
+                                    AddDagEdge(outDagEdges, _slabPropParentsScratch[p], edgeFormDag);
+                                lastEdgeFormDag = edgeFormDag;
+                                LastEmittedFormworkCount++;
+                            }
+                        }
+                    }
+
+                    float totalLenX = MathF.Max(0.20f, panelW - 0.12f);
+                    float totalLenZ = MathF.Max(0.20f, panelDepth - 0.12f);
+                    int rxSegs = totalLenX > MaxConcreteSpanSegM
+                        ? System.Math.Max(2, (int)MathF.Ceiling(totalLenX / MaxConcreteSpanSegM))
+                        : 1;
+                    int rzSegs = totalLenZ > MaxConcreteSpanSegM
+                        ? System.Math.Max(2, (int)MathF.Ceiling(totalLenZ / MaxConcreteSpanSegM))
+                        : 1;
+                    float lenX = totalLenX / rxSegs;
+                    float lenZ = totalLenZ / rzSegs;
+                    Vector3 rHeX = new Vector3(0.04f, lenX * 0.5f, 0.04f);
+                    Vector3 rHeZ = new Vector3(0.04f, lenZ * 0.5f, 0.04f);
+
+                    int lastRebarX = -1;
+                    for (int rs = 0; rs < rxSegs; rs++)
+                    {
+                        float offX = -0.5f * totalLenX + (rs + 0.5f) * lenX;
+                        Vector3 rPosX = worldPos + rightW * offX + Vector3.UnitY * 0.02f;
+                        int rebarX = AppendPhysicalElementAndDag(
+                            outElements, outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.RebarCage,
+                                Stage = slabStage,
+                                StoryIndex = slabStoryIndex,
+                                WallBayId = 0,
+                                Position = rPosX,
+                                Rotation = rebarRotX,
+                                LengthM = lenX,
+                                DiameterM = 0.08f,
+                                HalfExtents = rHeX,
+                                IsGrounded = false,
+                                IsBuiltLocked = false
+                            },
+                            rebarLayer,
+                            DagRequiredTool.RebarBundle,
+                            courseIndex: gz - minGz,
+                            plannedEmbedDepthM: 0f,
+                            needsPostGrooveOrMortise: false);
+
+                        outMacroVolumes.Add(new PlannerMacroVolume
+                        {
+                            Position = rPosX,
+                            Rotation = rebarRotX,
+                            HalfExtents = rHeX,
+                            Kind = PlanElementKind.RebarCage,
+                            Stage = slabStage,
+                            StoryIndex = slabStoryIndex,
+                            IsCylinder = true
+                        });
+
+                        for (int b = 0; b < beamParentCount; b++)
+                            AddDagEdge(outDagEdges, _slabBeamParentsScratch[b], rebarX);
+                        if (lastEdgeFormDag >= 0)
+                            AddDagEdge(outDagEdges, lastEdgeFormDag, rebarX);
+                        lastRebarX = rebarX;
+                    }
+
+                    int lastRebarZ = -1;
+                    for (int rs = 0; rs < rzSegs; rs++)
+                    {
+                        float offZ = -0.5f * totalLenZ + (rs + 0.5f) * lenZ;
+                        Vector3 rPosZ = worldPos + fwdW * offZ - Vector3.UnitY * 0.02f;
+                        int rebarZ = AppendPhysicalElementAndDag(
+                            outElements, outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.RebarCage,
+                                Stage = slabStage,
+                                StoryIndex = slabStoryIndex,
+                                WallBayId = 0,
+                                Position = rPosZ,
+                                Rotation = rebarRotZ,
+                                LengthM = lenZ,
+                                DiameterM = 0.08f,
+                                HalfExtents = rHeZ,
+                                IsGrounded = false,
+                                IsBuiltLocked = false
+                            },
+                            rebarLayer,
+                            DagRequiredTool.RebarBundle,
+                            courseIndex: gz - minGz,
+                            plannedEmbedDepthM: 0f,
+                            needsPostGrooveOrMortise: false);
+
+                        outMacroVolumes.Add(new PlannerMacroVolume
+                        {
+                            Position = rPosZ,
+                            Rotation = rebarRotZ,
+                            HalfExtents = rHeZ,
+                            Kind = PlanElementKind.RebarCage,
+                            Stage = slabStage,
+                            StoryIndex = slabStoryIndex,
+                            IsCylinder = true
+                        });
+
+                        for (int b = 0; b < beamParentCount; b++)
+                            AddDagEdge(outDagEdges, _slabBeamParentsScratch[b], rebarZ);
+                        if (lastEdgeFormDag >= 0)
+                            AddDagEdge(outDagEdges, lastEdgeFormDag, rebarZ);
+                        lastRebarZ = rebarZ;
+                    }
+
+                    int slabDag = AppendPhysicalElementAndDag(
+                        outElements, outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.ConcreteSlabDeck,
+                            Stage = slabStage,
+                            StoryIndex = slabStoryIndex,
+                            WallBayId = 0,
+                            Position = worldPos,
+                            Rotation = qYaw,
+                            LengthM = panelW,
+                            DiameterM = panelDepth,
+                            HalfExtents = halfExt,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        },
+                        slabLayer,
+                        slabTool,
+                        courseIndex: gz - minGz,
+                        plannedEmbedDepthM: 0f,
+                        needsPostGrooveOrMortise: false);
+
+                    outMacroVolumes.Add(new PlannerMacroVolume
+                    {
+                        Position = worldPos,
+                        Rotation = qYaw,
+                        HalfExtents = halfExt,
+                        Kind = PlanElementKind.ConcreteSlabDeck,
+                        Stage = slabStage,
+                        StoryIndex = slabStoryIndex,
+                        IsCylinder = false
+                    });
+
+                    for (int b = 0; b < beamParentCount; b++)
+                        AddDagEdge(outDagEdges, _slabBeamParentsScratch[b], slabDag);
+                    if (lastRebarX >= 0) AddDagEdge(outDagEdges, lastRebarX, slabDag);
+                    if (lastRebarZ >= 0) AddDagEdge(outDagEdges, lastRebarZ, slabDag);
+                    for (int p = 0; p < propParentCount; p++)
+                        AddDagEdge(outDagEdges, _slabPropParentsScratch[p], slabDag);
+                }
+            }
         }
 
         private static void AddDagEdge(List<DagEdgePair> edges, int parentNodeId, int childNodeId)

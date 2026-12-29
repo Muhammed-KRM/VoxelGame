@@ -2163,17 +2163,11 @@ namespace Stratocraft.Inventory.Rendering
         private static void EmitFiredBrickModel(byte brickMat, byte temp, List<FacetedVoxelTriangle> outTris)
         {
             // Fırınlanmış kırmızı kil tuğla: kanonik 0.225 x 0.075 x 0.110 m (hx=0.1125, hy=0.0375, hz=0.0550)
-            // Pahlı alt taban + fırınlanmış kenar gölgesi + üstte harç oyuğu (frog) çerçevesi
-            byte rimShadeMat = brickMat == MaterialIdCatalog.FiredClayBrick
-                ? MaterialIdCatalog.EnglishBondBrickMasonry
-                : brickMat;
-            EmitOrientedBox(new SysVec3(0f, -0.0030f, 0f), new SysVec3(0.1125f, 0.0325f, 0.0550f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, brickMat, temp, outTris);
-            EmitOrientedBox(new SysVec3(0f, -0.0365f, 0f), new SysVec3(0.1080f, 0.0010f, 0.0510f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, rimShadeMat, temp, outTris);
-            EmitOrientedBox(new SysVec3(0f, 0.0335f, -0.0445f), new SysVec3(0.1105f, 0.0040f, 0.0105f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, brickMat, temp, outTris);
-            EmitOrientedBox(new SysVec3(0f, 0.0335f, 0.0445f), new SysVec3(0.1105f, 0.0040f, 0.0105f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, brickMat, temp, outTris);
-            EmitOrientedBox(new SysVec3(-0.1000f, 0.0335f, 0f), new SysVec3(0.0105f, 0.0040f, 0.0340f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, brickMat, temp, outTris);
-            EmitOrientedBox(new SysVec3(0.1000f, 0.0335f, 0f), new SysVec3(0.0105f, 0.0040f, 0.0340f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, brickMat, temp, outTris);
-            EmitOrientedBox(new SysVec3(0f, 0.0305f, 0f), new SysVec3(0.0860f, 0.0015f, 0.0310f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, rimShadeMat, temp, outTris);
+            // Tek parça kapalı (watertight) pahlı prizma — z-fighting yapan eşdüzlemli alt kutular ve EnglishBondBrickMasonry harç çizgisi karışımı sıfırlandı.
+            byte safeMat = (brickMat != 0 && brickMat != MaterialIdCatalog.EnglishBondBrickMasonry)
+                ? brickMat
+                : MaterialIdCatalog.FiredClayBrick;
+            EmitChamferedBrickPrism(0.1125f, 0.0375f, 0.0550f, 0.0040f, safeMat, temp, outTris);
         }
 
         private static void EmitAdobeOrGreenBrickModel(
@@ -2183,6 +2177,7 @@ namespace Stratocraft.Inventory.Rendering
             List<FacetedVoxelTriangle> outTris)
         {
             // Kanonik 0.225 x 0.075 x 0.110 m kerpiç / yaş tuğla prizması (hx=0.1125, hy=0.0375, hz=0.0550)
+            // Tek parça kapalı (watertight) pahlı prizma — eşdüzlemli 0.8-1.5 mm ince alt kutu z-fighting kalıntıları temizlendi.
             byte temp = dna.ThermalTempByte;
             bool isWet = forceWetGreen ||
                          primaryMat == MaterialIdCatalog.Clay ||
@@ -2193,34 +2188,64 @@ namespace Stratocraft.Inventory.Rendering
             byte bodyMat = isWet
                 ? MaterialIdCatalog.Clay
                 : (primaryMat != 0 ? primaryMat : MaterialIdCatalog.AdobeBrickBlock);
-            byte bevelMat = isWet
-                ? MaterialIdCatalog.CobMudBrick
-                : MaterialIdCatalog.DriedRammedEarth;
 
-            // Ana gövde + kalıptan çıkmış hafif pahlı üst/alt kenarlar
-            EmitOrientedBox(new SysVec3(0f, 0f, 0f), new SysVec3(0.1125f, 0.0345f, 0.0550f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bodyMat, temp, outTris);
-            EmitOrientedBox(new SysVec3(0f, 0.0360f, 0f), new SysVec3(0.1070f, 0.0015f, 0.0505f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bevelMat, temp, outTris);
+            EmitChamferedBrickPrism(0.1125f, 0.0375f, 0.0550f, isWet ? 0.0050f : 0.0040f, bodyMat, temp, outTris);
+        }
 
-            if (isWet)
-            {
-                // Yaş tuğla: kumlanmış kalıp tabanı izi + üstte ıslak sıyırma çıtası izleri
-                EmitOrientedBox(new SysVec3(0f, -0.0360f, 0f), new SysVec3(0.1080f, 0.0015f, 0.0510f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Sand, temp, outTris);
-                EmitOrientedBox(new SysVec3(-0.035f, 0.0378f, 0.010f), new SysVec3(0.048f, 0.0008f, 0.012f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Clay, temp, outTris);
-                EmitOrientedBox(new SysVec3(0.038f, 0.0378f, -0.012f), new SysVec3(0.042f, 0.0008f, 0.010f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.CobMudBrick, temp, outTris);
-            }
-            else
-            {
-                // Kuru kerpiç tuğla: açık toprak gövde + gömülü sarı saman kırpıkları
-                EmitOrientedBox(new SysVec3(0f, -0.0360f, 0f), new SysVec3(0.1075f, 0.0015f, 0.0505f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, bevelMat, temp, outTris);
-                SysVec3 s1X = SysVec3.Normalize(new SysVec3(0.92f, 0f, 0.39f));
-                SysVec3 s1Z = SysVec3.Normalize(new SysVec3(-0.39f, 0f, 0.92f));
-                SysVec3 s2X = SysVec3.Normalize(new SysVec3(0.84f, 0f, -0.54f));
-                SysVec3 s2Z = SysVec3.Normalize(new SysVec3(0.54f, 0f, 0.84f));
-                EmitOrientedBox(new SysVec3(-0.042f, 0.0376f, -0.014f), new SysVec3(0.026f, 0.0010f, 0.0035f), s1X, SysVec3.UnitY, s1Z, MaterialIdCatalog.StrawChinkingBundle, temp, outTris);
-                EmitOrientedBox(new SysVec3(0.046f, 0.0376f, 0.016f), new SysVec3(0.024f, 0.0010f, 0.0035f), s2X, SysVec3.UnitY, s2Z, MaterialIdCatalog.ThatchTile, temp, outTris);
-                EmitOrientedBox(new SysVec3(0.012f, 0.006f, 0.0555f), new SysVec3(0.022f, 0.0030f, 0.0010f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.StrawChinkingBundle, temp, outTris);
-                EmitOrientedBox(new SysVec3(-0.036f, -0.008f, -0.0555f), new SysVec3(0.020f, 0.0030f, 0.0010f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.ThatchTile, temp, outTris);
-            }
+        private static void EmitChamferedBrickPrism(
+            float hx,
+            float hy,
+            float hz,
+            float bevel,
+            byte matId,
+            byte temp,
+            List<FacetedVoxelTriangle> outTris)
+        {
+            float ihx = MathF.Max(0.005f, hx - bevel);
+            float ihy = MathF.Max(0.005f, hy - bevel);
+            float ihz = MathF.Max(0.005f, hz - bevel);
+
+            SysVec3 d0 = new SysVec3(-ihx, -hy, -ihz);
+            SysVec3 d1 = new SysVec3(ihx, -hy, -ihz);
+            SysVec3 d2 = new SysVec3(ihx, -hy, ihz);
+            SysVec3 d3 = new SysVec3(-ihx, -hy, ihz);
+
+            SysVec3 b0 = new SysVec3(-hx, -ihy, -hz);
+            SysVec3 b1 = new SysVec3(hx, -ihy, -hz);
+            SysVec3 b2 = new SysVec3(hx, -ihy, hz);
+            SysVec3 b3 = new SysVec3(-hx, -ihy, hz);
+
+            SysVec3 t0 = new SysVec3(-hx, ihy, -hz);
+            SysVec3 t1 = new SysVec3(hx, ihy, -hz);
+            SysVec3 t2 = new SysVec3(hx, ihy, hz);
+            SysVec3 t3 = new SysVec3(-hx, ihy, hz);
+
+            SysVec3 u0 = new SysVec3(-ihx, hy, -ihz);
+            SysVec3 u1 = new SysVec3(ihx, hy, -ihz);
+            SysVec3 u2 = new SysVec3(ihx, hy, ihz);
+            SysVec3 u3 = new SysVec3(-ihx, hy, ihz);
+
+            // Üst ve alt kapaklar
+            AddQuad(u0, u3, u2, u1, matId, temp, 226, outTris);
+            AddQuad(d0, d1, d2, d3, matId, temp, 135, outTris);
+
+            // Üst pah halkası
+            AddQuad(t0, u0, u1, t1, matId, temp, 208, outTris);
+            AddQuad(t1, u1, u2, t2, matId, temp, 202, outTris);
+            AddQuad(t2, u2, u3, t3, matId, temp, 198, outTris);
+            AddQuad(t3, u3, u0, t0, matId, temp, 205, outTris);
+
+            // Dikey yan yüzeyler
+            AddQuad(b0, t0, t1, b1, matId, temp, 188, outTris);
+            AddQuad(b1, t1, t2, b2, matId, temp, 180, outTris);
+            AddQuad(b2, t2, t3, b3, matId, temp, 175, outTris);
+            AddQuad(b3, t3, t0, b0, matId, temp, 185, outTris);
+
+            // Alt pah halkası
+            AddQuad(d0, b0, b1, d1, matId, temp, 156, outTris);
+            AddQuad(d1, b1, b2, d2, matId, temp, 150, outTris);
+            AddQuad(d2, b2, b3, d3, matId, temp, 146, outTris);
+            AddQuad(d3, b3, b0, d0, matId, temp, 153, outTris);
         }
 
         private static void EmitRoofTileModel(byte tileMat, byte temp, List<FacetedVoxelTriangle> outTris)
