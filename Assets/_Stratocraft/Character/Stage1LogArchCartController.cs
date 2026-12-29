@@ -405,23 +405,83 @@ namespace Stratocraft.Character
             }
         }
 
-        public bool TryDismantleNearestIdleCart(Vector3 playerPos, out string feedback)
+        private static void ResolveIdleCartObb(LogArchCartRuntime cart, out Vector3 centerWorld, out Quaternion rotWorld, out Vector3 halfExtents)
+        {
+            rotWorld = Quaternion.Euler(0f, cart.YawDeg, 0f);
+            centerWorld = cart.Position + rotWorld * new Vector3(0f, 0.56f, 0f);
+            halfExtents = new Vector3(0.79f, 0.52f, 1.10f);
+        }
+
+        public void SubmitIdleCartObbCandidates(SingleCrosshairRaycaster raycaster, float maxReachM = 3.8f)
+        {
+            if (raycaster == null) return;
+            for (int i = 0; i < _carts.Count; i++)
+            {
+                if (i == _activePullingCartIndex) continue;
+                LogArchCartRuntime cart = _carts[i];
+                if (cart.State.BoundLogCount != 0 || cart.State.HasBoundLog != 0) continue;
+                ResolveIdleCartObb(cart, out Vector3 center, out Quaternion rot, out Vector3 halfExtents);
+                raycaster.SubmitObbCandidate(new CrosshairObbCandidate(
+                    CrosshairTargetKind.IdleLogArchCart,
+                    (int)cart.State.CartId,
+                    i,
+                    center,
+                    rot,
+                    halfExtents,
+                    maxReachM));
+            }
+        }
+
+        public bool TryDismantleIdleCartById(int cartId, out string feedback)
         {
             feedback = string.Empty;
             for (int i = 0; i < _carts.Count; i++)
             {
                 if (i == _activePullingCartIndex) continue;
-                float dXZ = Vector2.Distance(new Vector2(_carts[i].Position.x, _carts[i].Position.z), new Vector2(playerPos.x, playerPos.z));
-                if (dXZ <= 3.5f && _carts[i].State.BoundLogCount == 0 && _carts[i].State.HasBoundLog == 0)
-                {
-                    if (_carts[i].RootGo != null) UnityEngine.Object.Destroy(_carts[i].RootGo);
-                    _carts.RemoveAt(i);
-                    if (_activePullingCartIndex > i) _activePullingCartIndex--;
-                    feedback = "♻️ Boş Kütük El Arabası sökülüp kaldırıldı!";
-                    return true;
-                }
+                LogArchCartRuntime cart = _carts[i];
+                if ((int)cart.State.CartId != cartId) continue;
+                if (cart.State.BoundLogCount != 0 || cart.State.HasBoundLog != 0) return false;
+
+                if (cart.RootGo != null) UnityEngine.Object.Destroy(cart.RootGo);
+                _carts.RemoveAt(i);
+                if (_activePullingCartIndex > i) _activePullingCartIndex--;
+                feedback = "♻️ Boş Kütük El Arabası sökülüp kaldırıldı!";
+                return true;
             }
             return false;
+        }
+
+        public bool TryDismantleNearestIdleCart(Vector3 playerPos, out string feedback, UnityEngine.Camera? playerCam = null)
+        {
+            feedback = string.Empty;
+            // DEC-01: Saf XZ yakinlik ile bakmadan sokme KESIN YASAK! Merkezi '+' raycast sart.
+            if (playerCam == null || _carts.Count == 0) return false;
+
+            Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(playerCam);
+            int bestIdx = -1;
+            float bestDist = 3.8f;
+
+            for (int i = 0; i < _carts.Count; i++)
+            {
+                if (i == _activePullingCartIndex) continue;
+                LogArchCartRuntime cart = _carts[i];
+                if (cart.State.BoundLogCount != 0 || cart.State.HasBoundLog != 0) continue;
+
+                ResolveIdleCartObb(cart, out Vector3 center, out Quaternion rot, out Vector3 halfExtents);
+                if (SingleCrosshairRaycaster.TryIntersectRayObb(ray, center, rot, halfExtents, bestDist, out float tEnter, out _))
+                {
+                    bestDist = tEnter;
+                    bestIdx = i;
+                }
+            }
+
+            if (bestIdx < 0) return false;
+
+            if (_carts[bestIdx].RootGo != null) UnityEngine.Object.Destroy(_carts[bestIdx].RootGo);
+            _carts.RemoveAt(bestIdx);
+            if (_activePullingCartIndex > bestIdx) _activePullingCartIndex--;
+            feedback = "♻️ Boş Kütük El Arabası sökülüp kaldırıldı!";
+            return true;
         }
 
         public void DisposeAll()
@@ -724,75 +784,55 @@ namespace Stratocraft.Character
         {
             aimingAtCargo = false;
             int bestIdx = -1;
-            float bestScore = float.MaxValue;
+            // DEC-01: Sifir koni (dot >= 0.85f) veya silindir tahmini! Yalnizca merkezi isin-OBB slab kesisimi + okluzyon.
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(4.2f);
+            Ray aimRay = new Ray(aimOrigin, aimDirNorm);
             Vector3 playerRef = playerPos + Vector3.up * 1.0f;
 
             for (int i = 0; i < _carts.Count; i++)
             {
                 if (i == _activePullingCartIndex) continue;
                 LogArchCartRuntime cart = _carts[i];
-                float rad = cart.YawDeg * Mathf.Deg2Rad;
-                Vector3 fwd = new Vector3(Mathf.Sin(rad), 0f, Mathf.Cos(rad));
+                Quaternion rot = Quaternion.Euler(0f, cart.YawDeg, 0f);
+                Vector3 fwd = rot * Vector3.forward;
 
                 Vector3 chassisPt = cart.Position + Vector3.up * 0.85f;
                 Vector3 handlePt = cart.Position + fwd * 1.85f + Vector3.up * 1.15f;
 
                 float dPlayerChassis = Vector3.Distance(playerRef, chassisPt);
                 float dPlayerHandle = Vector3.Distance(playerRef, handlePt);
-                if (Mathf.Min(dPlayerChassis, dPlayerHandle) > 3.5f) continue;
+                if (Mathf.Min(dPlayerChassis, dPlayerHandle) > 3.8f) continue;
 
-                float chassisPerp = ComputeRayPointPerpDist(aimOrigin, aimDirNorm, chassisPt, out float chassisDot, out float chassisCamDist);
-                float handlePerp = ComputeRayPointPerpDist(aimOrigin, aimDirNorm, handlePt, out float handleDot, out float handleCamDist);
-
-                bool hitChassis = chassisCamDist <= 4.0f && chassisPerp <= 0.65f && chassisDot >= 0.85f;
-                bool hitHandle = handleCamDist <= 4.0f && handlePerp <= 0.55f && handleDot >= 0.85f;
+                bool hitChassis = SingleCrosshairRaycaster.TryIntersectRayObb(
+                    aimRay, chassisPt, rot, new Vector3(0.75f, 0.72f, 1.05f), bestDist, out float chassisT, out _);
+                bool hitHandle = SingleCrosshairRaycaster.TryIntersectRayObb(
+                    aimRay, handlePt, rot, new Vector3(0.45f, 0.25f, 0.85f), bestDist, out float handleT, out _);
 
                 bool hitCargo = false;
-                float cargoPerp = float.MaxValue;
+                float cargoT = float.MaxValue;
                 if (cart.State.BoundLogCount > 0)
                 {
+                    float cargoLen = Mathf.Max(0.8f, cart.BoundExactLengthM * 0.5f);
                     Vector3 cargoPt = cart.Position + fwd * ComputeBoundLogLocalZOffset(Mathf.Max(1, Mathf.RoundToInt(cart.BoundExactLengthM))) + Vector3.up * 0.78f;
-                    cargoPerp = ComputeRayPointPerpDist(aimOrigin, aimDirNorm, cargoPt, out float cargoDot, out float cargoCamDist);
-                    if (cargoCamDist <= 4.2f && cargoPerp <= 0.65f && cargoDot >= 0.85f &&
-                        Vector3.Distance(playerRef, cargoPt) <= 3.6f)
-                    {
-                        hitCargo = true;
-                    }
+                    hitCargo = SingleCrosshairRaycaster.TryIntersectRayObb(
+                        aimRay, cargoPt, rot, new Vector3(0.55f, 0.45f, cargoLen), bestDist, out cargoT, out _) &&
+                        Vector3.Distance(playerRef, cargoPt) <= 3.8f;
                 }
 
                 if (!hitChassis && !hitHandle && !hitCargo) continue;
 
-                float minPerp = Mathf.Min(chassisPerp, Mathf.Min(handlePerp, cargoPerp));
-                if (minPerp < bestScore)
+                float minT = Mathf.Min(hitChassis ? chassisT : float.MaxValue,
+                             Mathf.Min(hitHandle ? handleT : float.MaxValue,
+                                       hitCargo ? cargoT : float.MaxValue));
+                if (minT < bestDist)
                 {
-                    bestScore = minPerp;
+                    bestDist = minT;
                     bestIdx = i;
-                    aimingAtCargo = hitCargo && (!hitHandle || cargoPerp < handlePerp * 0.90f);
+                    aimingAtCargo = hitCargo && (!hitHandle || cargoT <= handleT);
                 }
             }
 
             return bestIdx;
-        }
-
-        private static float ComputeRayPointPerpDist(
-            Vector3 rayOrigin,
-            Vector3 rayDirNorm,
-            Vector3 point,
-            out float dot,
-            out float camDist)
-        {
-            Vector3 toPt = point - rayOrigin;
-            camDist = toPt.magnitude;
-            if (camDist < 1e-4f)
-            {
-                dot = 1f;
-                return 0f;
-            }
-            dot = Vector3.Dot(rayDirNorm, toPt / camDist);
-            float proj = Vector3.Dot(toPt, rayDirNorm);
-            if (proj <= 0.05f) return float.MaxValue;
-            Vector3 closest = rayOrigin + rayDirNorm * proj;
-            return Vector3.Distance(closest, point);
         }
 
         private bool TryPeekAimedGroundTarget(

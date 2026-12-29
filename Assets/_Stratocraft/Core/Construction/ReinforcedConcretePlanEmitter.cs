@@ -32,10 +32,15 @@ namespace Stratocraft.Core.Construction
         public const float MaxConcreteSpanSegM = 6.40f;
         public const float ConcreteBeamDiameterM = 0.28f;
         public const float SteelBeamDiameterM = 0.24f;
-        public const float ConcreteSlabThicknessM = 0.18f;
+        public const float ConcreteSlabThicknessM = 0.16f;
         public const float SteelDeckThicknessM = 0.07f;
         public const float DefaultTieBeamDiameterM = CanonicalCarpentrySpec.TieBeamDiameterM;
         public const float DefaultRafterDiameterM = CanonicalCarpentrySpec.RafterDiameterM;
+        public const float CanonicalRcHouseWidthM = 7.20f;
+        public const float CanonicalRcHouseDepthM = 5.40f;
+        public const float CanonicalRcBaySpanXM = 3.60f;
+        public const float CanonicalRcBaySpanZM = 2.70f;
+        public const float MinDoorClearHeightM = 2.30f;
 
         private const int GridDim = ModularBuildingPlanGraph.GridDim;
         private const int VertexDim = ModularBuildingPlanGraph.VertexDim;
@@ -95,6 +100,42 @@ namespace Stratocraft.Core.Construction
         private RafterSegmentRecord[] _rafterSegs = new RafterSegmentRecord[1024];
         private int _rafterSegCount;
 
+        private SynthesizedColumnSpec[] _synthCols = new SynthesizedColumnSpec[128];
+        private int _synthColCount;
+        private int[] _colFirstFormDag = new int[512];
+        private readonly int[] _vertexToSynthCol = new int[VerticesPerStory];
+        private readonly byte[] _storyVertexHasCol = new byte[ModularBuildingPlanGraph.MaxStories * VerticesPerStory];
+        private readonly byte[] _rcColAxisX = new byte[VertexDim];
+        private readonly byte[] _rcColAxisZ = new byte[VertexDim];
+        private readonly byte[] _storyNodeMask = new byte[ModularBuildingPlanGraph.MaxStories * VerticesPerStory];
+        private readonly byte[] _needGirderVx = new byte[VertexDim];
+        private readonly byte[] _needGirderVz = new byte[VertexDim];
+        private readonly float[] _baySplitT = new float[16];
+        private readonly int[] _baySplitCol = new int[16];
+
+        private struct SynthesizedColumnSpec
+        {
+            public short Vx;
+            public short Vz;
+            public Vector2 LocalXZ;
+            public Vector2 WorldXZ;
+            public float GroundY;
+            public float BaseY;
+            public float TopY;
+            public float PlannedEmbedDepthM;
+            public byte MinStory;
+            public byte MaxStory;
+            public bool IsGrounded;
+            public bool IsBuiltLocked;
+        }
+
+        private struct SubBaySlice
+        {
+            public ModularWallBay Bay;
+            public int ColIdxA;
+            public int ColIdxB;
+        }
+
         private struct BeamRecord
         {
             public int StoryIndex;
@@ -133,6 +174,22 @@ namespace Stratocraft.Core.Construction
         // GERIYE DONUK UYUMLU HOUSEPLANGRAPH YAYIMI (BETONARME / CELIK ISKELET)
         // =========================================================================
 
+        /// <summary>
+        /// Geriye donuk HousePlanGraph icin ferah 7.20m x 5.40m (2x2 bay: 3.60m x 2.70m) 2 katli kanonik Betonarme ev plani kurar.
+        /// </summary>
+        public static void ConfigureCanonicalTwoStoryHousePlan(
+            HousePlanGraph graph,
+            Vector2 centerXZ,
+            float baseGroundY = 0f)
+        {
+            if (graph == null) return;
+            Vector2 half = new Vector2(CanonicalRcHouseWidthM * 0.5f, CanonicalRcHouseDepthM * 0.5f);
+            graph.School = BuildingSchoolPlanKind.ReinforcedConcrete;
+            graph.CreateFromTwoCorners(centerXZ - half, centerXZ + half, FootprintPreset.Rectangle4, baseGroundY);
+            graph.SetStoryCount(2);
+            graph.SetRoofStyle(RoofStylePreset.FlatTerrace);
+        }
+
         public void Emit(
             HousePlanGraph graph,
             List<PlanElementEmit> outElements,
@@ -151,91 +208,106 @@ namespace Stratocraft.Core.Construction
             bool steel = IsSteelFrameVariant;
             float colHalfW = steel ? SteelColumnHalfWidthM : ColumnHalfWidthM;
             float beamDiam = steel ? SteelBeamDiameterM : ConcreteBeamDiameterM;
-
-            for (int i = 0; i < graph.Columns.Count; i++)
-            {
-                PlanColumnSpec col = graph.Columns[i];
-                bool isGroundedCol = col.BaseY <= graph.BaseGroundY + 0.25f;
-                int colStory = isGroundedCol
-                    ? 0
-                    : System.Math.Max(1, (int)MathF.Round((col.BaseY - graph.BaseGroundY) / MathF.Max(0.5f, graph.StoryHeightM)));
-                PlanBuildStage colStage = colStory == 0
-                    ? PlanBuildStage.Stage1_Posts
-                    : PlanBuildStage.Stage3_BeamsAndFloor;
-                float embed = isGroundedCol ? FoundationPitDepthM : 0f;
-                float h = MathF.Max(0.50f, (col.TopY - col.BaseY) + embed);
-                float cy = (col.BaseY - embed) + h * 0.5f;
-                outElements.Add(new PlanElementEmit
-                {
-                    Kind = PlanElementKind.Post,
-                    Stage = colStage,
-                    StoryIndex = colStory,
-                    WallBayId = 0,
-                    Position = new Vector3(col.PositionXZ.X, cy, col.PositionXZ.Y),
-                    Rotation = Quaternion.Identity,
-                    LengthM = h,
-                    DiameterM = colHalfW * 2f,
-                    HalfExtents = new Vector3(colHalfW, h * 0.5f, colHalfW),
-                    IsGrounded = isGroundedCol,
-                    IsBuiltLocked = false
-                });
-            }
-
-            int bayId = 1;
+            float beamHalfH = beamDiam * 0.5f;
+            float beamHalfW = steel ? beamHalfH : colHalfW;
+            float deckThick = steel ? SteelDeckThicknessM : ConcreteSlabThicknessM;
+            float storyH = MathF.Max(2.85f, graph.StoryHeightM);
+            int storyCount = System.Math.Max(1, graph.StoryCount);
+            Quaternion qYaw = Quaternion.CreateFromAxisAngle(Vector3.UnitY, graph.PrimaryYawRad);
             Vector2 fAxis = new Vector2(MathF.Sin(graph.PrimaryYawRad), MathF.Cos(graph.PrimaryYawRad));
             Vector2 rAxis = new Vector2(fAxis.Y, -fAxis.X);
 
-            for (int s = 0; s < graph.StoryCount; s++)
+            if (steel)
             {
-                float storyBaseY = graph.BaseGroundY + s * graph.StoryHeightM;
-                for (int e = 0; e < graph.ExteriorEdges.Count; e++)
+                for (int i = 0; i < graph.Columns.Count; i++)
                 {
-                    PlanWallEdge edge = graph.ExteriorEdges[e];
-                    if (edge.VertexA < 0 || edge.VertexA >= graph.Vertices.Count ||
-                        edge.VertexB < 0 || edge.VertexB >= graph.Vertices.Count) continue;
+                    PlanColumnSpec col = graph.Columns[i];
+                    bool isGroundedCol = col.BaseY <= graph.BaseGroundY + 0.25f;
+                    int colStory = isGroundedCol
+                        ? 0
+                        : System.Math.Max(1, (int)MathF.Round((col.BaseY - graph.BaseGroundY) / MathF.Max(0.5f, storyH)));
+                    PlanBuildStage colStage = colStory == 0
+                        ? PlanBuildStage.Stage1_Posts
+                        : PlanBuildStage.Stage3_BeamsAndFloor;
+                    float embed = isGroundedCol ? FoundationPitDepthM : 0f;
+                    float h = MathF.Max(0.50f, (col.TopY - col.BaseY) + embed);
+                    float cy = (col.BaseY - embed) + h * 0.5f;
+                    outElements.Add(new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.SteelHColumn,
+                        Stage = colStage,
+                        StoryIndex = colStory,
+                        WallBayId = 0,
+                        Position = new Vector3(col.PositionXZ.X, cy, col.PositionXZ.Y),
+                        Rotation = qYaw,
+                        LengthM = h,
+                        DiameterM = colHalfW * 2f,
+                        HalfExtents = new Vector3(colHalfW, h * 0.5f, colHalfW),
+                        IsGrounded = isGroundedCol,
+                        IsBuiltLocked = false
+                    });
+                }
 
-                    Vector2 pA = graph.Vertices[edge.VertexA].Position;
-                    Vector2 pB = graph.Vertices[edge.VertexB].Position;
-                    bool hasDoorOnStory = (s == 0) && edge.HasDoor;
+                int legacyBayId = 1;
+                for (int s = 0; s < storyCount; s++)
+                {
+                    float storyBaseY = graph.BaseGroundY + s * storyH;
+                    for (int e = 0; e < graph.ExteriorEdges.Count; e++)
+                    {
+                        PlanWallEdge edge = graph.ExteriorEdges[e];
+                        if (edge.VertexA < 0 || edge.VertexA >= graph.Vertices.Count ||
+                            edge.VertexB < 0 || edge.VertexB >= graph.Vertices.Count) continue;
+
+                        Vector2 pA = graph.Vertices[edge.VertexA].Position;
+                        Vector2 pB = graph.Vertices[edge.VertexB].Position;
+                        bool hasDoorOnStory = (s == 0) && edge.HasDoor;
+                        EmitLegacyWallWithOpenings(
+                            pA, pB,
+                            storyBaseY, storyH, s,
+                            hasDoorOnStory, edge.DoorWidthM, edge.WindowCount,
+                            edge.IsBuiltLocked, colHalfW, beamHalfH, deckThick, steel: true,
+                            ref legacyBayId, outElements, outOpenings);
+                    }
+
+                    float topBeamY = storyBaseY + storyH;
+                    for (int e = 0; e < graph.ExteriorEdges.Count; e++)
+                    {
+                        PlanWallEdge edge = graph.ExteriorEdges[e];
+                        if (edge.VertexA < 0 || edge.VertexA >= graph.Vertices.Count ||
+                            edge.VertexB < 0 || edge.VertexB >= graph.Vertices.Count) continue;
+
+                        EmitSegmentedGirderBeam(
+                            graph.Vertices[edge.VertexA].Position,
+                            graph.Vertices[edge.VertexB].Position,
+                            topBeamY, s, edge.IsBuiltLocked, beamDiam, beamHalfW, outElements);
+                    }
+                }
+
+                for (int iw = 0; iw < graph.InteriorWalls.Count; iw++)
+                {
+                    PlanInteriorWall wall = graph.InteriorWalls[iw];
+                    if (wall.StoryIndex >= storyCount) continue;
+                    float baseY = graph.BaseGroundY + wall.StoryIndex * storyH;
                     EmitLegacyWallWithOpenings(
-                        pA, pB,
-                        storyBaseY, graph.StoryHeightM, s,
-                        hasDoorOnStory, edge.DoorWidthM, edge.WindowCount,
-                        edge.IsBuiltLocked, ref bayId, outElements, outOpenings);
+                        wall.Start, wall.End,
+                        baseY, storyH, wall.StoryIndex,
+                        wall.HasDoor, wall.DoorWidthM, windowCount: 0,
+                        isLocked: false, colHalfW, beamHalfH, deckThick, steel: true,
+                        ref legacyBayId, outElements, outOpenings);
                 }
 
-                float topBeamY = storyBaseY + graph.StoryHeightM;
-                for (int e = 0; e < graph.ExteriorEdges.Count; e++)
+                if (graph.IsPolygonClosed && graph.Vertices.Count >= 3)
                 {
-                    PlanWallEdge edge = graph.ExteriorEdges[e];
-                    if (edge.VertexA < 0 || edge.VertexA >= graph.Vertices.Count ||
-                        edge.VertexB < 0 || edge.VertexB >= graph.Vertices.Count) continue;
-
-                    EmitSegmentedGirderBeam(
-                        graph.Vertices[edge.VertexA].Position,
-                        graph.Vertices[edge.VertexB].Position,
-                        topBeamY, s, edge.IsBuiltLocked, beamDiam, outElements);
+                    EmitLegacyInteriorFloorAndRoof(graph, fAxis, rAxis, beamDiam, steel: true, outElements, outCoverageZones);
                 }
-            }
-
-            for (int iw = 0; iw < graph.InteriorWalls.Count; iw++)
-            {
-                PlanInteriorWall wall = graph.InteriorWalls[iw];
-                if (wall.StoryIndex >= graph.StoryCount) continue;
-                float baseY = graph.BaseGroundY + wall.StoryIndex * graph.StoryHeightM;
-                EmitLegacyWallWithOpenings(
-                    wall.Start, wall.End,
-                    baseY, graph.StoryHeightM, wall.StoryIndex,
-                    wall.HasDoor, wall.DoorWidthM, windowCount: 0,
-                    isLocked: false, ref bayId, outElements, outOpenings);
-            }
-
-            if (!graph.IsPolygonClosed || graph.Vertices.Count < 3)
-            {
                 return;
             }
 
-            EmitLegacyInteriorFloorAndRoof(graph, fAxis, rAxis, beamDiam, steel, outElements, outCoverageZones);
+            // BETONARME (!steel): Tam olcekli radye temel, her katta kose + cevre + ic aks ConcreteColumn (+ RebarCage + 4x FormworkPanel),
+            // kesintisiz cevre/ic aks FloorBeam hatillari, ConcreteSlabDeck kat/teras plaklari ve kolonlar arasi temiz MasonryWallBlock dolgu.
+            EmitCompleteReinforcedConcreteHousePlanGraph(
+                graph, qYaw, fAxis, rAxis, storyCount, storyH, colHalfW, beamDiam, beamHalfH, beamHalfW, deckThick,
+                outElements, outCoverageZones, outOpenings);
         }
 
         // =========================================================================
@@ -294,14 +366,17 @@ namespace Stratocraft.Core.Construction
             _ridgeSegCount = 0;
             _rafterSegCount = 0;
 
-            int postCount = graph.Posts.Count;
+            SynthesizeColumnsForModularZeroGc(graph, steel);
+            int postCount = _synthColCount;
             int postStorySlots = ModularBuildingPlanGraph.MaxStories * System.Math.Max(1, postCount);
             EnsureIntCapacity(ref _postDagIds, postCount);
             EnsureIntCapacity(ref _postPitDagIds, postCount);
             EnsureIntCapacity(ref _postStoryDagIds, postStorySlots);
+            EnsureIntCapacity(ref _colFirstFormDag, postStorySlots);
             Array.Fill(_postDagIds, -1, 0, postCount);
             Array.Fill(_postPitDagIds, -1, 0, postCount);
             Array.Fill(_postStoryDagIds, -1, 0, postStorySlots);
+            Array.Fill(_colFirstFormDag, -1, 0, postStorySlots);
             Array.Fill(_vertPostDag, -1, 0, VerticesPerStory);
             Array.Fill(_foundationCellDag, -1, 0, CellsPerStory);
 
@@ -318,6 +393,8 @@ namespace Stratocraft.Core.Construction
             Array.Fill(_gableLastCourseDagRightByBay, -1, 0, maxBayId + 1);
 
             float cellM = ModularBuildingPlanGraph.HalfModuleM;
+            float beamHalfH = beamDiam * 0.5f;
+            float deckThick = steel ? SteelDeckThicknessM : ConcreteSlabThicknessM;
 
             // 1A) Betonarme (!steel) & Celik Iskelet (steel): Kazilmis Radye/Ankraj Temel betonu (ConcreteFoundationSlab, IsGrounded = true)
             if (hasOccupiedRoom)
@@ -330,16 +407,30 @@ namespace Stratocraft.Core.Construction
                 Quaternion rotEdgeZ = CreateBasisRotation(rightW, fwdW, Vector3.UnitY);
                 Quaternion rebarRotX = CreateFromToUp(rightW);
                 Quaternion rebarRotZ = CreateFromToUp(fwdW);
+                float extOut = steel ? 0f : colHalfW;
+                const float raftSeam = 0.006f;
 
                 for (int gz = 0; gz < GridDim; gz++)
                 {
                     for (int gx = 0; gx < GridDim; gx++)
                     {
                         if (!graph.IsCellOccupiedLocalIndex(0, gx, gz)) continue;
-                        float cx = (gx + graph.GridOriginX + 0.5f) * cellM;
-                        float cz = (gz + graph.GridOriginZ + 0.5f) * cellM;
+                        bool southOcc = gz > 0 && graph.IsCellOccupiedLocalIndex(0, gx, gz - 1);
+                        bool northOcc = gz + 1 < GridDim && graph.IsCellOccupiedLocalIndex(0, gx, gz + 1);
+                        bool westOcc = gx > 0 && graph.IsCellOccupiedLocalIndex(0, gx - 1, gz);
+                        bool eastOcc = gx + 1 < GridDim && graph.IsCellOccupiedLocalIndex(0, gx + 1, gz);
+
+                        float x0 = (gx + graph.GridOriginX) * cellM - (westOcc ? -raftSeam * 0.5f : extOut);
+                        float x1 = (gx + 1 + graph.GridOriginX) * cellM + (eastOcc ? -raftSeam * 0.5f : extOut);
+                        float z0 = (gz + graph.GridOriginZ) * cellM - (southOcc ? -raftSeam * 0.5f : extOut);
+                        float z1 = (gz + 1 + graph.GridOriginZ) * cellM + (northOcc ? -raftSeam * 0.5f : extOut);
+                        float cx = (x0 + x1) * 0.5f;
+                        float cz = (z0 + z1) * 0.5f;
+                        float slabW = x1 - x0;
+                        float slabD = z1 - z0;
+
                         Vector3 slabPos = graph.LocalToWorld3D(new Vector3(cx, slabCenterY, cz));
-                        Vector3 slabHe = new Vector3(cellM * 0.5f, slabHalfH, cellM * 0.5f);
+                        Vector3 slabHe = new Vector3(slabW * 0.5f, slabHalfH, slabD * 0.5f);
 
                         int raftPitDag = AppendVirtualDagNode(
                             outDagEmits,
@@ -350,7 +441,7 @@ namespace Stratocraft.Core.Construction
                             wallBayId: 0,
                             courseIndex: 0,
                             worldPosition: new Vector3(slabPos.X, graph.BaseGroundY, slabPos.Z),
-                            targetLengthM: cellM,
+                            targetLengthM: MathF.Max(slabW, slabD),
                             plannedEmbedDepthM: FoundationPitDepthM,
                             needsPostGrooveOrMortise: false);
 
@@ -363,22 +454,26 @@ namespace Stratocraft.Core.Construction
                             // Radye temel cevre kenar kalibi (FormworkPanel)
                             for (int side = 0; side < 4; side++)
                             {
-                                int nx = gx + (side == 2 ? -1 : side == 3 ? 1 : 0);
-                                int nz = gz + (side == 0 ? -1 : side == 1 ? 1 : 0);
-                                bool neighborOcc = (uint)nx < GridDim && (uint)nz < GridDim && graph.IsCellOccupiedLocalIndex(0, nx, nz);
+                                bool neighborOcc = side switch
+                                {
+                                    0 => southOcc,
+                                    1 => northOcc,
+                                    2 => westOcc,
+                                    _ => eastOcc
+                                };
                                 if (neighborOcc) continue;
 
-                                float off = cellM * 0.5f + FormworkThicknessM * 0.5f;
-                                Vector3 localOff = side switch
+                                float edgeLen = side < 2 ? slabW : slabD;
+                                Vector3 localEdgePos = side switch
                                 {
-                                    0 => new Vector3(0f, 0f, -off),
-                                    1 => new Vector3(0f, 0f, off),
-                                    2 => new Vector3(-off, 0f, 0f),
-                                    _ => new Vector3(off, 0f, 0f)
+                                    0 => new Vector3(cx, slabCenterY, z0 - FormworkThicknessM * 0.5f),
+                                    1 => new Vector3(cx, slabCenterY, z1 + FormworkThicknessM * 0.5f),
+                                    2 => new Vector3(x0 - FormworkThicknessM * 0.5f, slabCenterY, cz),
+                                    _ => new Vector3(x1 + FormworkThicknessM * 0.5f, slabCenterY, cz)
                                 };
                                 Quaternion edgeRot = side < 2 ? rotEdgeX : rotEdgeZ;
-                                Vector3 edgePos = graph.LocalToWorld3D(new Vector3(cx + localOff.X, slabCenterY, cz + localOff.Z));
-                                Vector3 edgeHe = new Vector3(FormworkThicknessM * 0.5f, cellM * 0.5f, FoundationSlabThicknessM * 0.5f);
+                                Vector3 edgePos = graph.LocalToWorld3D(localEdgePos);
+                                Vector3 edgeHe = new Vector3(FormworkThicknessM * 0.5f, edgeLen * 0.5f, FoundationSlabThicknessM * 0.5f);
 
                                 int edgeFormDag = AppendPhysicalElementAndDag(
                                     outElements,
@@ -391,7 +486,7 @@ namespace Stratocraft.Core.Construction
                                         WallBayId = 0,
                                         Position = edgePos,
                                         Rotation = edgeRot,
-                                        LengthM = cellM,
+                                        LengthM = edgeLen,
                                         DiameterM = FoundationSlabThicknessM,
                                         HalfExtents = edgeHe,
                                         IsGrounded = false,
@@ -420,8 +515,10 @@ namespace Stratocraft.Core.Construction
                             }
 
                             // Radye temel alt/ust celik donati hasir izgarasi (RebarCage)
-                            float rebarLen = cellM - 0.12f;
-                            Vector3 rebarHe = new Vector3(0.04f, rebarLen * 0.5f, 0.04f);
+                            float rebarLenX = MathF.Max(0.24f, slabW - 0.12f);
+                            float rebarLenZ = MathF.Max(0.24f, slabD - 0.12f);
+                            Vector3 rebarHeX = new Vector3(0.04f, rebarLenX * 0.5f, 0.04f);
+                            Vector3 rebarHeZ = new Vector3(0.04f, rebarLenZ * 0.5f, 0.04f);
                             Vector3 rPosX = slabPos + Vector3.UnitY * 0.02f;
                             Vector3 rPosZ = slabPos - Vector3.UnitY * 0.02f;
 
@@ -436,9 +533,9 @@ namespace Stratocraft.Core.Construction
                                     WallBayId = 0,
                                     Position = rPosX,
                                     Rotation = rebarRotX,
-                                    LengthM = rebarLen,
+                                    LengthM = rebarLenX,
                                     DiameterM = 0.08f,
-                                    HalfExtents = rebarHe,
+                                    HalfExtents = rebarHeX,
                                     IsGrounded = true,
                                     IsBuiltLocked = false
                                 },
@@ -459,9 +556,9 @@ namespace Stratocraft.Core.Construction
                                     WallBayId = 0,
                                     Position = rPosZ,
                                     Rotation = rebarRotZ,
-                                    LengthM = rebarLen,
+                                    LengthM = rebarLenZ,
                                     DiameterM = 0.08f,
-                                    HalfExtents = rebarHe,
+                                    HalfExtents = rebarHeZ,
                                     IsGrounded = true,
                                     IsBuiltLocked = false
                                 },
@@ -475,7 +572,7 @@ namespace Stratocraft.Core.Construction
                             {
                                 Position = rPosX,
                                 Rotation = rebarRotX,
-                                HalfExtents = rebarHe,
+                                HalfExtents = rebarHeX,
                                 Kind = PlanElementKind.RebarCage,
                                 Stage = PlanBuildStage.Stage1_Posts,
                                 StoryIndex = 0,
@@ -485,7 +582,7 @@ namespace Stratocraft.Core.Construction
                             {
                                 Position = rPosZ,
                                 Rotation = rebarRotZ,
-                                HalfExtents = rebarHe,
+                                HalfExtents = rebarHeZ,
                                 Kind = PlanElementKind.RebarCage,
                                 Stage = PlanBuildStage.Stage1_Posts,
                                 StoryIndex = 0,
@@ -512,8 +609,8 @@ namespace Stratocraft.Core.Construction
                                 WallBayId = 0,
                                 Position = slabPos,
                                 Rotation = qYaw,
-                                LengthM = cellM,
-                                DiameterM = cellM,
+                                LengthM = slabW,
+                                DiameterM = slabD,
                                 HalfExtents = slabHe,
                                 IsGrounded = true,
                                 IsBuiltLocked = false
@@ -543,12 +640,13 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
-            // 1B) Seyrek Tasiyici Kolonlar (kat kademeli lift yayimi — StoryIndex 0 zemin, 1+ ust katlar):
-            //     Betonarme: L0_FoundationPit -> Kalip (FormworkPanel) -> Donati (RebarCage) -> Beton Kolon (ConcreteColumn)
-            //     Celik Iskelet: L0_FoundationPit -> SteelHColumn (kalipsiz)
+            // 1B) Tasiyici Kolonlar (kat kademeli lift yayimi — StoryIndex 0 zemin, 1+ ust katlar):
+            //     Betonarme (!steel): Her katta kose + cevre + ic aks kolonlari, radye/doseme ustunden hatil kiris altina (beam soffit) kadar kesintisiz,
+            //     her biri eslesmis RebarCage + 4 sokulebilir FormworkPanel ahsap kalip yuzu ile!
+            //     Celik Iskelet (steel): L0_FoundationPit -> SteelHColumn (kalipsiz)
             for (int i = 0; i < postCount; i++)
             {
-                ModularPostSpec post = graph.Posts[i];
+                SynthesizedColumnSpec post = _synthCols[i];
                 int minStory = System.Math.Clamp((int)post.MinStory, 0, ModularBuildingPlanGraph.MaxStories - 1);
                 int maxStory = System.Math.Clamp(System.Math.Max(minStory, (int)post.MaxStory), 0, ModularBuildingPlanGraph.MaxStories - 1);
                 bool hasGroundLift = post.IsGrounded && minStory == 0;
@@ -558,6 +656,7 @@ namespace Stratocraft.Core.Construction
 
                 PlanElementKind colKind = steel ? PlanElementKind.SteelHColumn : PlanElementKind.ConcreteColumn;
                 DagRequiredTool colTool = steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket;
+                float anchorGroundY = MathF.Min(graph.BaseGroundY, post.GroundY);
 
                 int pitDagId = -1;
                 if (hasGroundLift)
@@ -570,14 +669,15 @@ namespace Stratocraft.Core.Construction
                         storyIndex: 0,
                         wallBayId: 0,
                         courseIndex: 0,
-                        worldPosition: new Vector3(post.WorldXZ.X, post.GroundY, post.WorldXZ.Y),
+                        worldPosition: new Vector3(post.WorldXZ.X, anchorGroundY, post.WorldXZ.Y),
                         targetLengthM: embedDepth,
                         plannedEmbedDepthM: embedDepth,
                         needsPostGrooveOrMortise: false);
                 }
 
                 _postPitDagIds[i] = pitDagId;
-                int prevLiftColDag = pitDagId >= 0 ? pitDagId : FindNearestFoundationSlabDag(graph, post.LocalXZ);
+                int raftParentDag = FindNearestFoundationSlabDag(graph, post.LocalXZ);
+                int prevLiftColDag = pitDagId >= 0 ? pitDagId : raftParentDag;
                 Vector3 rightW = Vector3.Transform(Vector3.UnitX, qYaw);
                 Vector3 fwdW = Vector3.Transform(Vector3.UnitZ, qYaw);
 
@@ -590,12 +690,28 @@ namespace Stratocraft.Core.Construction
 
                     float storyFloorY = graph.BaseGroundY + sLift * graph.StoryHeightM;
                     float storyCeilY = graph.BaseGroundY + (sLift + 1) * graph.StoryHeightM;
-                    float baseY = isGroundLift
-                        ? (post.GroundY - embedDepth)
-                        : (sLift == minStory ? MathF.Max(post.BaseY, storyFloorY) : storyFloorY);
-                    float topY = sLift == maxStory
-                        ? MathF.Max(baseY + 0.50f, post.TopY)
-                        : MathF.Max(baseY + 0.50f, MathF.Min(post.TopY, storyCeilY));
+
+                    float baseY;
+                    float topY;
+                    if (!steel)
+                    {
+                        // Betonarme: Zemin kolon pabuclari kazili temelden hatil kiris altina (beam soffit),
+                        // Ust kat (Story >= 1) kolonlari ise kat tabliyesi (ConcreteSlabDeck) ustunden o katin hatil kiris altina kadar kesintisiz cikar!
+                        baseY = isGroundLift
+                            ? (anchorGroundY - embedDepth)
+                            : (storyFloorY + beamHalfH + deckThick);
+                        topY = MathF.Max(baseY + 0.50f, storyCeilY - beamHalfH);
+                    }
+                    else
+                    {
+                        baseY = isGroundLift
+                            ? (post.GroundY - embedDepth)
+                            : (sLift == minStory ? MathF.Max(post.BaseY, storyFloorY) : storyFloorY);
+                        topY = sLift == maxStory
+                            ? MathF.Max(baseY + 0.50f, post.TopY)
+                            : MathF.Max(baseY + 0.50f, MathF.Min(post.TopY, storyCeilY));
+                    }
+
                     float len = MathF.Max(0.50f, topY - baseY);
                     float midY = baseY + len * 0.5f;
                     Vector3 colPos = new Vector3(post.WorldXZ.X, midY, post.WorldXZ.Y);
@@ -604,8 +720,8 @@ namespace Stratocraft.Core.Construction
                     int prereqDag = prevLiftColDag;
                     if (!steel)
                     {
-                        float formBaseY = isGroundLift ? post.GroundY : baseY;
-                        float formH = MathF.Min(graph.StoryHeightM * 0.90f, MathF.Max(0.45f, topY - formBaseY));
+                        float formBaseY = isGroundLift ? anchorGroundY : baseY;
+                        float formH = MathF.Max(0.45f, topY - formBaseY);
                         float formMidY = formBaseY + formH * 0.5f;
                         Vector3 colCenter = new Vector3(post.WorldXZ.X, formMidY, post.WorldXZ.Y);
 
@@ -659,6 +775,10 @@ namespace Stratocraft.Core.Construction
                             });
 
                             if (prevLiftColDag >= 0) AddDagEdge(outDagEdges, prevLiftColDag, formDagId);
+                            if (isGroundLift && raftParentDag >= 0 && raftParentDag != prevLiftColDag)
+                            {
+                                AddDagEdge(outDagEdges, raftParentDag, formDagId);
+                            }
                             if (side == 0) colForm0 = formDagId;
                             else if (side == 1) colForm1 = formDagId;
                             else if (side == 2) colForm2 = formDagId;
@@ -666,7 +786,13 @@ namespace Stratocraft.Core.Construction
                             LastEmittedFormworkCount++;
                         }
 
-                        Vector3 rebarHe = new Vector3(colHalfW * 0.65f, len * 0.48f, colHalfW * 0.65f);
+                        _colFirstFormDag[sLift * postCount + i] = colForm0;
+
+                        float rebarBotY = isGroundLift ? (baseY + 0.04f) : (baseY + 0.02f);
+                        float rebarTopY = topY - 0.02f;
+                        float rebarLen = MathF.Max(0.42f, rebarTopY - rebarBotY);
+                        Vector3 rebarPos = new Vector3(post.WorldXZ.X, (rebarBotY + rebarTopY) * 0.5f, post.WorldXZ.Y);
+                        Vector3 rebarHe = new Vector3(colHalfW * 0.65f, rebarLen * 0.5f, colHalfW * 0.65f);
                         int rebarDagId = AppendPhysicalElementAndDag(
                             outElements,
                             outDagEmits,
@@ -676,9 +802,9 @@ namespace Stratocraft.Core.Construction
                                 Stage = liftStage,
                                 StoryIndex = sLift,
                                 WallBayId = 0,
-                                Position = colPos,
+                                Position = rebarPos,
                                 Rotation = qYaw,
-                                LengthM = len * 0.96f,
+                                LengthM = rebarLen,
                                 DiameterM = colHalfW * 1.30f,
                                 HalfExtents = rebarHe,
                                 IsGrounded = isGroundLift,
@@ -692,7 +818,7 @@ namespace Stratocraft.Core.Construction
 
                         outMacroVolumes.Add(new PlannerMacroVolume
                         {
-                            Position = colPos,
+                            Position = rebarPos,
                             Rotation = qYaw,
                             HalfExtents = rebarHe,
                             Kind = PlanElementKind.RebarCage,
@@ -774,117 +900,127 @@ namespace Stratocraft.Core.Construction
 
             DagRequiredTool frameBeamTool = steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket;
             float maxBaySpanSeg = steel ? 8.00f : MaxConcreteSpanSegM;
+            Span<SubBaySlice> subBayScratch = stackalloc SubBaySlice[16];
+            Array.Clear(_storyNodeMask, 0, _storyNodeMask.Length);
 
             for (int story = 0; story < maxStoryLoop; story++)
             {
                 PopulateVertPostDagForStory(graph, story, postCount);
-                for (int i = 0; i < graph.WallBays.Count; i++)
+
+                if (!steel)
                 {
-                    ModularWallBay bay = graph.WallBays[i];
-                    if (bay.StoryIndex != story || bay.SpanM < 0.30f) continue;
-
-                    Vector2 deltaW = bay.WorldB - bay.WorldA;
-                    float lenW = deltaW.Length();
-                    if (lenW < 0.25f) continue;
-
-                    Vector2 dirW2 = deltaW / lenW;
-                    Vector3 dirW3 = new Vector3(dirW2.X, 0f, dirW2.Y);
-                    Vector3 wallNormal = Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY));
-                    Quaternion blockRot = CreateBasisRotation(wallNormal, dirW3, Vector3.UnitY);
-
-                    float storyBaseY = graph.BaseGroundY + bay.StoryIndex * graph.StoryHeightM;
-                    float topBeamY = storyBaseY + graph.StoryHeightM;
-                    float bayBaseY = storyBaseY;
-                    if (bay.StoryIndex == 0 &&
-                        (uint)bay.PostIndexA < (uint)graph.Posts.Count &&
-                        (uint)bay.PostIndexB < (uint)graph.Posts.Count)
+                    EmitRcStoryPerimeterAndPartitionRingBeams(
+                        graph, story, postCount, colHalfW, beamDiam, beamHalfH, frameBeamTool, subBayScratch,
+                        outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                }
+                else
+                {
+                    for (int i = 0; i < graph.WallBays.Count; i++)
                     {
-                        float localGroundY = MathF.Max(graph.Posts[bay.PostIndexA].GroundY, graph.Posts[bay.PostIndexB].GroundY);
-                        bayBaseY = HousePlanGraph.Clamp(localGroundY, graph.BaseGroundY - 1.60f, graph.BaseGroundY + 0.20f);
-                    }
+                        ModularWallBay bay = graph.WallBays[i];
+                        if (bay.StoryIndex != story || bay.SpanM < 0.30f) continue;
 
-                    int postDagA = GetPostDagForStory(bay.PostIndexA, story, postCount);
-                    int postDagB = GetPostDagForStory(bay.PostIndexB, story, postCount);
-                    int fallbackSupportDag = story == 0
-                        ? FindNearestFoundationSlabDag(graph, (bay.LocalA + bay.LocalB) * 0.5f)
-                        : FindAnyNearestStoryBeamDag(story - 1, (bay.LocalA + bay.LocalB) * 0.5f);
-                    if (fallbackSupportDag < 0) fallbackSupportDag = FindAnyNearestGroundPostDag(graph, (bay.LocalA + bay.LocalB) * 0.5f);
+                        Vector2 deltaW = bay.WorldB - bay.WorldA;
+                        float lenW = deltaW.Length();
+                        if (lenW < 0.25f) continue;
 
-                    float clearSpan = MathF.Max(0.30f, lenW - (colHalfW * 2f));
-                    int plateSegs = lenW > maxBaySpanSeg ? System.Math.Max(2, (int)MathF.Ceiling(lenW / maxBaySpanSeg)) : 1;
-                    float segLen = lenW / plateSegs;
-                    int firstPlateDag = -1;
+                        Vector2 dirW2 = deltaW / lenW;
+                        Vector3 dirW3 = new Vector3(dirW2.X, 0f, dirW2.Y);
+                        Vector3 wallNormal = Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY));
+                        Quaternion blockRot = CreateBasisRotation(wallNormal, dirW3, Vector3.UnitY);
 
-                    for (int ps = 0; ps < plateSegs; ps++)
-                    {
-                        Vector2 segA = Vector2.Lerp(bay.WorldA, bay.WorldB, (float)ps / plateSegs);
-                        Vector2 segB = Vector2.Lerp(bay.WorldA, bay.WorldB, (float)(ps + 1) / plateSegs);
-                        Vector2 segMid = (segA + segB) * 0.5f;
-                        Vector3 platePos = new Vector3(segMid.X, topBeamY, segMid.Y);
-                        Vector3 plateHe = new Vector3(beamDiam * 0.5f, segLen * 0.5f, beamDiam * 0.5f);
+                        float storyBaseY = graph.BaseGroundY + bay.StoryIndex * graph.StoryHeightM;
+                        float topBeamY = storyBaseY + graph.StoryHeightM;
+                        float bayBaseY = storyBaseY;
+                        if (bay.StoryIndex == 0 &&
+                            (uint)bay.PostIndexA < (uint)postCount &&
+                            (uint)bay.PostIndexB < (uint)postCount)
+                        {
+                            float localGroundY = MathF.Max(_synthCols[bay.PostIndexA].GroundY, _synthCols[bay.PostIndexB].GroundY);
+                            bayBaseY = HousePlanGraph.Clamp(localGroundY, graph.BaseGroundY - 1.60f, graph.BaseGroundY + 0.20f);
+                        }
 
-                        int plateDagId = AppendPhysicalElementAndDag(
-                            outElements,
-                            outDagEmits,
-                            new PlanElementEmit
+                        int postDagA = GetPostDagForStory(bay.PostIndexA, story, postCount);
+                        int postDagB = GetPostDagForStory(bay.PostIndexB, story, postCount);
+                        int fallbackSupportDag = story == 0
+                            ? FindNearestFoundationSlabDag(graph, (bay.LocalA + bay.LocalB) * 0.5f)
+                            : FindAnyNearestStoryBeamDag(story - 1, (bay.LocalA + bay.LocalB) * 0.5f);
+                        if (fallbackSupportDag < 0) fallbackSupportDag = FindAnyNearestGroundPostDag(graph, (bay.LocalA + bay.LocalB) * 0.5f);
+
+                        float clearSpan = MathF.Max(0.30f, lenW - (colHalfW * 2f));
+                        int plateSegs = lenW > maxBaySpanSeg ? System.Math.Max(2, (int)MathF.Ceiling(lenW / maxBaySpanSeg)) : 1;
+                        float segLen = lenW / plateSegs;
+                        int firstPlateDag = -1;
+
+                        for (int ps = 0; ps < plateSegs; ps++)
+                        {
+                            Vector2 segA = Vector2.Lerp(bay.WorldA, bay.WorldB, (float)ps / plateSegs);
+                            Vector2 segB = Vector2.Lerp(bay.WorldA, bay.WorldB, (float)(ps + 1) / plateSegs);
+                            Vector2 segMid = (segA + segB) * 0.5f;
+                            Vector3 platePos = new Vector3(segMid.X, topBeamY, segMid.Y);
+                            Vector3 plateHe = new Vector3(beamDiam * 0.5f, segLen * 0.5f, beamDiam * 0.5f);
+
+                            int plateDagId = AppendPhysicalElementAndDag(
+                                outElements,
+                                outDagEmits,
+                                new PlanElementEmit
+                                {
+                                    Kind = PlanElementKind.FloorBeam,
+                                    Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                                    StoryIndex = bay.StoryIndex,
+                                    WallBayId = bay.BayId,
+                                    Position = platePos,
+                                    Rotation = blockRot,
+                                    LengthM = clearSpan > 0.30f ? segLen : 0.30f,
+                                    DiameterM = beamDiam,
+                                    HalfExtents = plateHe,
+                                    IsGrounded = false,
+                                    IsBuiltLocked = bay.IsBuiltLocked
+                                },
+                                DagLayer.L2b_FloorBeamOrPlate,
+                                frameBeamTool,
+                                courseIndex: ps,
+                                plannedEmbedDepthM: 0f,
+                                needsPostGrooveOrMortise: false);
+
+                            outMacroVolumes.Add(new PlannerMacroVolume
                             {
+                                Position = platePos,
+                                Rotation = blockRot,
+                                HalfExtents = plateHe,
                                 Kind = PlanElementKind.FloorBeam,
                                 Stage = PlanBuildStage.Stage3_BeamsAndFloor,
                                 StoryIndex = bay.StoryIndex,
-                                WallBayId = bay.BayId,
-                                Position = platePos,
-                                Rotation = blockRot,
-                                LengthM = clearSpan > 0.30f ? segLen : 0.30f,
-                                DiameterM = beamDiam,
-                                HalfExtents = plateHe,
-                                IsGrounded = false,
-                                IsBuiltLocked = bay.IsBuiltLocked
-                            },
-                            DagLayer.L2b_FloorBeamOrPlate,
-                            frameBeamTool,
-                            courseIndex: ps,
-                            plannedEmbedDepthM: 0f,
-                            needsPostGrooveOrMortise: false);
+                                IsCylinder = false
+                            });
 
-                        outMacroVolumes.Add(new PlannerMacroVolume
-                        {
-                            Position = platePos,
-                            Rotation = blockRot,
-                            HalfExtents = plateHe,
-                            Kind = PlanElementKind.FloorBeam,
-                            Stage = PlanBuildStage.Stage3_BeamsAndFloor,
-                            StoryIndex = bay.StoryIndex,
-                            IsCylinder = false
-                        });
+                            if (postDagA >= 0) AddDagEdge(outDagEdges, postDagA, plateDagId);
+                            if (postDagB >= 0) AddDagEdge(outDagEdges, postDagB, plateDagId);
+                            if (postDagA < 0 && postDagB < 0 && fallbackSupportDag >= 0)
+                            {
+                                AddDagEdge(outDagEdges, fallbackSupportDag, plateDagId);
+                            }
 
-                        if (postDagA >= 0) AddDagEdge(outDagEdges, postDagA, plateDagId);
-                        if (postDagB >= 0) AddDagEdge(outDagEdges, postDagB, plateDagId);
-                        if (postDagA < 0 && postDagB < 0 && fallbackSupportDag >= 0)
-                        {
-                            AddDagEdge(outDagEdges, fallbackSupportDag, plateDagId);
+                            if (firstPlateDag < 0) firstPlateDag = plateDagId;
+                            Vector2 locSegA = Vector2.Lerp(bay.LocalA, bay.LocalB, (float)ps / plateSegs);
+                            Vector2 locSegB = Vector2.Lerp(bay.LocalA, bay.LocalB, (float)(ps + 1) / plateSegs);
+                            RecordStoryBeam(bay.StoryIndex, bay.BayId, plateDagId, locSegA, locSegB, topBeamY);
                         }
 
-                        if (firstPlateDag < 0) firstPlateDag = plateDagId;
-                        Vector2 locSegA = Vector2.Lerp(bay.LocalA, bay.LocalB, (float)ps / plateSegs);
-                        Vector2 locSegB = Vector2.Lerp(bay.LocalA, bay.LocalB, (float)(ps + 1) / plateSegs);
-                        RecordStoryBeam(bay.StoryIndex, bay.BayId, plateDagId, locSegA, locSegB, topBeamY);
-                    }
+                        if ((uint)bay.BayId < (uint)_bayPlateDagIds.Length && firstPlateDag >= 0)
+                        {
+                            _bayPlateDagIds[bay.BayId] = firstPlateDag;
+                        }
 
-                    if ((uint)bay.BayId < (uint)_bayPlateDagIds.Length && firstPlateDag >= 0)
-                    {
-                        _bayPlateDagIds[bay.BayId] = firstPlateDag;
-                    }
-
-                    // Celik Iskelet Modu: Dolu dis cerceve akslarinda X-capraz ruzgar gergisi (2 diyagonal SteelXBrace)
-                    if (steel &&
-                        bay.Opening == WallOpeningKind.Solid &&
-                        bay.EdgeKind != ModularEdgeKind.InteriorPartition &&
-                        lenW >= 1.20f)
-                    {
-                        EmitSteelBayXBraces(
-                            in bay, bayBaseY, storyBaseY + graph.StoryHeightM,
-                            postDagA, postDagB, firstPlateDag, fallbackSupportDag,
-                            outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                        if (bay.Opening == WallOpeningKind.Solid &&
+                            bay.EdgeKind != ModularEdgeKind.InteriorPartition &&
+                            lenW >= 1.20f)
+                        {
+                            EmitSteelBayXBraces(
+                                in bay, bayBaseY, storyBaseY + graph.StoryHeightM,
+                                postDagA, postDagB, firstPlateDag, fallbackSupportDag,
+                                outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                        }
                     }
                 }
 
@@ -893,6 +1029,11 @@ namespace Stratocraft.Core.Construction
                     EmitModularStoryFloorDeckAndStairs(
                         graph, story + 1, qYaw, steel, beamDiam,
                         outElements, outCoverageZones, outMacroVolumes, outDagEmits, outDagEdges);
+
+                    if (!steel)
+                    {
+                        LinkUpperStoryColumnsToSupportingBeamsDag(story + 1, postCount, outDagEdges);
+                    }
                 }
             }
 
@@ -924,59 +1065,82 @@ namespace Stratocraft.Core.Construction
                 PopulateVertPostDagForStory(graph, story, postCount);
                 for (int i = 0; i < graph.WallBays.Count; i++)
                 {
-                    ModularWallBay bay = graph.WallBays[i];
-                    if (bay.StoryIndex != story || bay.SpanM < 0.30f) continue;
+                    ModularWallBay rawBay = graph.WallBays[i];
+                    if (rawBay.StoryIndex != story || rawBay.SpanM < 0.30f) continue;
 
-                    Vector2 deltaW = bay.WorldB - bay.WorldA;
-                    float lenW = deltaW.Length();
-                    if (lenW < 0.25f) continue;
-
-                    Vector2 dirW2 = deltaW / lenW;
-                    Vector3 dirW3 = new Vector3(dirW2.X, 0f, dirW2.Y);
-                    Vector3 wallNormal = Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY));
-                    Quaternion blockRot = CreateBasisRotation(wallNormal, dirW3, Vector3.UnitY);
-
-                    float storyBaseY = graph.BaseGroundY + bay.StoryIndex * graph.StoryHeightM;
-                    float bayBaseY = storyBaseY;
-                    if (bay.StoryIndex == 0 &&
-                        (uint)bay.PostIndexA < (uint)graph.Posts.Count &&
-                        (uint)bay.PostIndexB < (uint)graph.Posts.Count)
+                    int sliceCount = !steel
+                        ? SplitWallBayAtColumnsZeroGc(graph, in rawBay, story, subBayScratch)
+                        : 1;
+                    if (steel)
                     {
-                        float localGroundY = MathF.Max(graph.Posts[bay.PostIndexA].GroundY, graph.Posts[bay.PostIndexB].GroundY);
-                        bayBaseY = HousePlanGraph.Clamp(localGroundY, graph.BaseGroundY - 1.60f, graph.BaseGroundY + 0.20f);
+                        subBayScratch[0] = new SubBaySlice
+                        {
+                            Bay = rawBay,
+                            ColIdxA = rawBay.PostIndexA,
+                            ColIdxB = rawBay.PostIndexB
+                        };
                     }
 
-                    int postDagA = GetPostDagForStory(bay.PostIndexA, story, postCount);
-                    int postDagB = GetPostDagForStory(bay.PostIndexB, story, postCount);
-                    int frameBeamDag = GetBayPlateDagId(bay.BayId);
-
-                    Vector2 midLocal = (bay.LocalA + bay.LocalB) * 0.5f;
-                    int lowerSupportDag = bay.StoryIndex == 0
-                        ? FindNearestFoundationSlabDag(graph, midLocal)
-                        : FindSupportingStoryBeamDag(bay.StoryIndex - 1, midLocal, 0.75f);
-                    if (lowerSupportDag < 0)
+                    for (int sl = 0; sl < sliceCount; sl++)
                     {
-                        lowerSupportDag = postDagA >= 0 ? postDagA : (postDagB >= 0 ? postDagB : FindAnyNearestGroundPostDag(graph, midLocal));
-                    }
+                        ModularWallBay bay = subBayScratch[sl].Bay;
+                        int colIdxA = subBayScratch[sl].ColIdxA;
+                        int colIdxB = subBayScratch[sl].ColIdxB;
 
-                    EmitWallBayCoursesAndBracing(
-                        in bay,
-                        storyBaseY,
-                        graph.StoryHeightM,
-                        bayBaseY,
-                        lowerSupportDag,
-                        frameBeamDag,
-                        postDagA,
-                        postDagB,
-                        colHalfW,
-                        steel,
-                        dirW3,
-                        blockRot,
-                        outElements,
-                        outOpenings,
-                        outMacroVolumes,
-                        outDagEmits,
-                        outDagEdges);
+                        Vector2 deltaW = bay.WorldB - bay.WorldA;
+                        float lenW = deltaW.Length();
+                        if (lenW < 0.25f) continue;
+
+                        Vector2 dirW2 = deltaW / lenW;
+                        Vector3 dirW3 = new Vector3(dirW2.X, 0f, dirW2.Y);
+                        Vector3 wallNormal = Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY));
+                        Quaternion blockRot = CreateBasisRotation(wallNormal, dirW3, Vector3.UnitY);
+
+                        float storyBaseY = graph.BaseGroundY + bay.StoryIndex * graph.StoryHeightM;
+                        float bayBaseY = storyBaseY;
+                        if (bay.StoryIndex == 0 &&
+                            (uint)colIdxA < (uint)postCount &&
+                            (uint)colIdxB < (uint)postCount)
+                        {
+                            float localGroundY = MathF.Max(_synthCols[colIdxA].GroundY, _synthCols[colIdxB].GroundY);
+                            bayBaseY = HousePlanGraph.Clamp(localGroundY, graph.BaseGroundY - 1.60f, graph.BaseGroundY + 0.20f);
+                        }
+
+                        int postDagA = GetPostDagForStory(colIdxA, story, postCount);
+                        int postDagB = GetPostDagForStory(colIdxB, story, postCount);
+                        Vector2 midLocal = (bay.LocalA + bay.LocalB) * 0.5f;
+                        int frameBeamDag = FindSupportingStoryBeamDag(story, midLocal, 0.55f);
+                        if (frameBeamDag < 0) frameBeamDag = GetBayPlateDagId(bay.BayId);
+
+                        int lowerSupportDag = bay.StoryIndex == 0
+                            ? FindNearestFoundationSlabDag(graph, midLocal)
+                            : FindSupportingStoryBeamDag(bay.StoryIndex - 1, midLocal, 0.75f);
+                        if (lowerSupportDag < 0)
+                        {
+                            lowerSupportDag = postDagA >= 0 ? postDagA : (postDagB >= 0 ? postDagB : FindAnyNearestGroundPostDag(graph, midLocal));
+                        }
+
+                        EmitWallBayCoursesAndBracing(
+                            in bay,
+                            storyBaseY,
+                            graph.StoryHeightM,
+                            bayBaseY,
+                            lowerSupportDag,
+                            frameBeamDag,
+                            postDagA,
+                            postDagB,
+                            hasColAtA: postDagA >= 0 || (!steel && (uint)colIdxA < (uint)postCount),
+                            hasColAtB: postDagB >= 0 || (!steel && (uint)colIdxB < (uint)postCount),
+                            colHalfW,
+                            steel,
+                            dirW3,
+                            blockRot,
+                            outElements,
+                            outOpenings,
+                            outMacroVolumes,
+                            outDagEmits,
+                            outDagEdges);
+                    }
                 }
             }
         }
@@ -1090,6 +1254,8 @@ namespace Stratocraft.Core.Construction
             int frameBeamDagId,
             int postDagA,
             int postDagB,
+            bool hasColAtA,
+            bool hasColAtB,
             float colHalfW,
             bool steel,
             Vector3 dirW3,
@@ -1102,8 +1268,29 @@ namespace Stratocraft.Core.Construction
         {
             float spanM = bay.SpanM;
             float storyTopY = storyBaseY + storyHeightM;
-            float bayWallH = MathF.Max(0.68f, storyTopY - bayBaseY);
             float beamHalfH = (steel ? SteelBeamDiameterM : ConcreteBeamDiameterM) * 0.5f;
+            float ceilingBottomY = storyTopY - beamHalfH;
+            float groundDeckTopOffset = bay.StoryIndex == 0
+                ? 0.0f
+                : (beamHalfH + (steel ? SteelDeckThicknessM : ConcreteSlabThicknessM));
+            float wallStartY = bay.StoryIndex == 0
+                ? bayBaseY
+                : MathF.Max(bayBaseY, storyBaseY + groundDeckTopOffset);
+
+            if (ceilingBottomY - wallStartY < 0.20f) return 0;
+
+            float colClearanceM = bay.EdgeKind == ModularEdgeKind.ChamferExterior45
+                ? (colHalfW * 1.425f + 0.004f)
+                : (colHalfW + 0.004f);
+            float wallTMin = hasColAtA
+                ? MathF.Min(0.36f, colClearanceM / MathF.Max(0.25f, spanM))
+                : (spanM > 0.85f ? (colHalfW / spanM) : 0.04f);
+            float wallTMax = 1f - (hasColAtB
+                ? MathF.Min(0.36f, colClearanceM / MathF.Max(0.25f, spanM))
+                : (spanM > 0.85f ? (colHalfW / spanM) : 0.04f));
+            if (wallTMax - wallTMin < 0.06f) return 0;
+
+            float clearWallSpanM = (wallTMax - wallTMin) * spanM;
 
             WallOpeningKind opening = bay.Opening;
             if (bay.EdgeKind == ModularEdgeKind.OpenPortal)
@@ -1113,9 +1300,9 @@ namespace Stratocraft.Core.Construction
 
             bool hasOpening = opening != WallOpeningKind.Solid;
             bool hasSplitOpening = false;
-            float openT0 = 0f;
-            float openT1 = 1f;
-            float openSpanM = MathF.Max(0.60f, spanM - 2f * colHalfW);
+            float openT0 = wallTMin;
+            float openT1 = wallTMax;
+            float openSpanM = MathF.Max(0.60f, clearWallSpanM);
 
             if (opening == WallOpeningKind.Door ||
                 opening == WallOpeningKind.SingleWindow ||
@@ -1127,42 +1314,32 @@ namespace Stratocraft.Core.Construction
                     WallOpeningKind.Door => 0.74f,
                     _ => 0.62f
                 };
-                if (spanM >= 2.20f && (spanM * 0.5f - halfW > colHalfW + 0.12f))
+                float midT = 0.5f * (wallTMin + wallTMax);
+                if (spanM >= 2.20f && (clearWallSpanM * 0.5f - halfW > 0.12f))
                 {
                     hasSplitOpening = true;
-                    openT0 = 0.5f - halfW / spanM;
-                    openT1 = 0.5f + halfW / spanM;
+                    openT0 = midT - halfW / spanM;
+                    openT1 = midT + halfW / spanM;
                     openSpanM = halfW * 2f;
                 }
                 else
                 {
-                    float inset = MathF.Min(colHalfW + 0.04f, spanM * 0.14f);
-                    openT0 = inset / spanM;
-                    openT1 = 1f - openT0;
-                    openSpanM = MathF.Max(0.60f, spanM - 2f * inset);
+                    openT0 = wallTMin;
+                    openT1 = wallTMax;
+                    openSpanM = MathF.Max(0.60f, clearWallSpanM);
                 }
-            }
-            else if (opening == WallOpeningKind.WideArchPortal)
-            {
-                float inset = MathF.Min(colHalfW + 0.04f, spanM * 0.14f);
-                openT0 = inset / spanM;
-                openT1 = 1f - openT0;
-                openSpanM = MathF.Max(0.60f, spanM - 2f * inset);
             }
 
             bool isWinOpening = opening == WallOpeningKind.SingleWindow || opening == WallOpeningKind.DoubleWindow;
-            float groundDeckTopOffset = bay.StoryIndex == 0
-                ? 0.0f
-                : (beamHalfH + (steel ? SteelDeckThicknessM : ConcreteSlabThicknessM));
-            float doorFloorTopY = MathF.Max(bayBaseY, storyBaseY + groundDeckTopOffset);
-            float doorTopWorldY = doorFloorTopY + 2.30f;
+            float doorFloorTopY = MathF.Max(wallStartY, storyBaseY + groundDeckTopOffset);
+            float maxAllowableDoorTopY = MathF.Max(doorFloorTopY + 2.22f, ceilingBottomY - 0.18f);
+            float doorTopWorldY = MathF.Min(doorFloorTopY + MinDoorClearHeightM, maxAllowableDoorTopY);
             float winBottomY = doorFloorTopY + 0.85f;
-            float winTopWorldY = doorFloorTopY + 1.85f;
-            float ceilingBottomY = storyTopY - beamHalfH;
+            float winTopWorldY = MathF.Min(ceilingBottomY - 0.22f, doorFloorTopY + 1.85f);
 
             if (hasOpening)
             {
-                Vector2 midW = (bay.WorldA + bay.WorldB) * 0.5f;
+                Vector2 midW = Vector2.Lerp(bay.WorldA, bay.WorldB, 0.5f * (openT0 + openT1));
                 float openingBaseY = isWinOpening ? winBottomY : doorFloorTopY;
                 outOpenings.Add(new PlanOpeningEmit
                 {
@@ -1175,13 +1352,6 @@ namespace Stratocraft.Core.Construction
                 });
             }
 
-            EmitModularMacroWallPanels(
-                in bay, bayBaseY, storyTopY, doorFloorTopY, doorTopWorldY, winBottomY, winTopWorldY, dirW3,
-                opening, hasSplitOpening, openT0, openT1, outMacroVolumes);
-
-            float endInsetT = spanM > 0.85f ? (colHalfW / spanM) : 0.04f;
-            float wallTMin = endInsetT;
-            float wallTMax = 1f - endInsetT;
             if (hasSplitOpening)
             {
                 openT0 = MathF.Max(wallTMin + 0.04f, openT0);
@@ -1193,6 +1363,11 @@ namespace Stratocraft.Core.Construction
                 openT1 = MathF.Min(wallTMax, openT1);
             }
 
+            EmitModularMacroWallPanels(
+                in bay, wallTMin, wallTMax, wallStartY, ceilingBottomY,
+                doorFloorTopY, doorTopWorldY, winBottomY, winTopWorldY, dirW3,
+                opening, hasSplitOpening, openT0, openT1, outMacroVolumes);
+
             float openingBotY = isWinOpening ? winBottomY : doorFloorTopY;
             float openingTopY = isWinOpening ? winTopWorldY : doorTopWorldY;
             const float lintelBearingExt = 0.24f;
@@ -1200,7 +1375,11 @@ namespace Stratocraft.Core.Construction
             float lintelMaxT = hasOpening ? MathF.Min(wallTMax, openT1 + lintelBearingExt / MathF.Max(0.25f, spanM)) : openT1;
             float lintelLen = MathF.Max(0.40f, (lintelMaxT - lintelMinT) * spanM);
             float lintelBottomY = openingTopY;
-            float lintelTopY = MathF.Min(ceilingBottomY, lintelBottomY + CourseHeightM * 0.88f);
+            float lintelTopY = MathF.Min(ceilingBottomY, lintelBottomY + CourseHeightM * 0.80f);
+            if (ceilingBottomY - lintelTopY > 0.0f && ceilingBottomY - lintelTopY < 0.06f)
+            {
+                lintelTopY = ceilingBottomY;
+            }
             float lintelCenterY = 0.5f * (lintelBottomY + lintelTopY);
             float lintelHalfH = MathF.Max(0.08f, (lintelTopY - lintelBottomY) * 0.5f);
 
@@ -1211,7 +1390,7 @@ namespace Stratocraft.Core.Construction
             int lastLeftJambDag = baySupportDagId;
             int lastRightJambDag = baySupportDagId;
 
-            float courseBotY = bayBaseY;
+            float courseBotY = wallStartY;
             while (courseBotY < ceilingBottomY - 0.008f)
             {
                 float rawTopY = courseBotY + CourseHeightM;
@@ -1524,8 +1703,10 @@ namespace Stratocraft.Core.Construction
 
         private static void EmitModularMacroWallPanels(
             in ModularWallBay bay,
-            float bayBaseY,
-            float storyTopY,
+            float wallTMin,
+            float wallTMax,
+            float wallStartY,
+            float ceilingBottomY,
             float doorFloorTopY,
             float doorTopWorldY,
             float winBottomY,
@@ -1542,31 +1723,31 @@ namespace Stratocraft.Core.Construction
 
             if (opening == WallOpeningKind.Solid)
             {
-                AddMacroWallBox(in bay, 0f, 1f, bayBaseY, storyTopY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, wallTMin, wallTMax, wallStartY, ceilingBottomY, panelRot, halfThick, outMacroVolumes);
                 return;
             }
             if (opening == WallOpeningKind.WideArchPortal)
             {
-                if (doorFloorTopY > bayBaseY + 0.05f)
-                    AddMacroWallBox(in bay, 0f, 1f, bayBaseY, doorFloorTopY, panelRot, halfThick, outMacroVolumes);
-                AddMacroWallBox(in bay, 0f, 1f, doorTopWorldY, storyTopY, panelRot, halfThick, outMacroVolumes);
+                if (doorFloorTopY > wallStartY + 0.05f)
+                    AddMacroWallBox(in bay, wallTMin, wallTMax, wallStartY, doorFloorTopY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, wallTMin, wallTMax, doorTopWorldY, ceilingBottomY, panelRot, halfThick, outMacroVolumes);
                 return;
             }
             if (hasSplitOpening)
             {
-                AddMacroWallBox(in bay, 0f, openT0, bayBaseY, storyTopY, panelRot, halfThick, outMacroVolumes);
-                AddMacroWallBox(in bay, openT1, 1f, bayBaseY, storyTopY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, wallTMin, openT0, wallStartY, ceilingBottomY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT1, wallTMax, wallStartY, ceilingBottomY, panelRot, halfThick, outMacroVolumes);
             }
             if (opening == WallOpeningKind.Door)
             {
-                if (doorFloorTopY > bayBaseY + 0.05f)
-                    AddMacroWallBox(in bay, openT0, openT1, bayBaseY, doorFloorTopY, panelRot, halfThick, outMacroVolumes);
-                AddMacroWallBox(in bay, openT0, openT1, doorTopWorldY, storyTopY, panelRot, halfThick, outMacroVolumes);
+                if (doorFloorTopY > wallStartY + 0.05f)
+                    AddMacroWallBox(in bay, openT0, openT1, wallStartY, doorFloorTopY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT0, openT1, doorTopWorldY, ceilingBottomY, panelRot, halfThick, outMacroVolumes);
             }
             else
             {
-                AddMacroWallBox(in bay, openT0, openT1, bayBaseY, winBottomY, panelRot, halfThick, outMacroVolumes);
-                AddMacroWallBox(in bay, openT0, openT1, winTopWorldY, storyTopY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT0, openT1, wallStartY, winBottomY, panelRot, halfThick, outMacroVolumes);
+                AddMacroWallBox(in bay, openT0, openT1, winTopWorldY, ceilingBottomY, panelRot, halfThick, outMacroVolumes);
             }
         }
 
@@ -1681,31 +1862,38 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
-            for (int i = 0; i < graph.WallBays.Count; i++)
+            if (!steel)
             {
-                ModularWallBay bay = graph.WallBays[i];
-                if (bay.StoryIndex != supportStory || bay.EdgeKind == ModularEdgeKind.ChamferExterior45) continue;
-                int plateDag = (uint)bay.BayId < (uint)_bayPlateDagIds.Length ? _bayPlateDagIds[bay.BayId] : -1;
-                if (plateDag < 0) continue;
-
-                int vxA = (int)MathF.Round(bay.LocalA.X / cellM - graph.GridOriginX);
-                int vzA = (int)MathF.Round(bay.LocalA.Y / cellM - graph.GridOriginZ);
-                int vxB = (int)MathF.Round(bay.LocalB.X / cellM - graph.GridOriginX);
-                int vzB = (int)MathF.Round(bay.LocalB.Y / cellM - graph.GridOriginZ);
-
-                if (vzA == vzB && (uint)vzA < VertexDim)
+                PopulateBeamGridFromStoryBeams(graph, supportStory);
+            }
+            else
+            {
+                for (int i = 0; i < graph.WallBays.Count; i++)
                 {
-                    int x0 = vxA < vxB ? vxA : vxB;
-                    int x1 = vxA < vxB ? vxB : vxA;
-                    for (int gx = x0; gx < x1; gx++)
-                        if ((uint)gx < GridDim) _horizBeamDag[vzA * GridDim + gx] = plateDag;
-                }
-                else if (vxA == vxB && (uint)vxA < VertexDim)
-                {
-                    int z0 = vzA < vzB ? vzA : vzB;
-                    int z1 = vzA < vzB ? vzB : vzA;
-                    for (int gz = z0; gz < z1; gz++)
-                        if ((uint)gz < GridDim) _vertBeamDag[gz * VertexDim + vxA] = plateDag;
+                    ModularWallBay bay = graph.WallBays[i];
+                    if (bay.StoryIndex != supportStory || bay.EdgeKind == ModularEdgeKind.ChamferExterior45) continue;
+                    int plateDag = (uint)bay.BayId < (uint)_bayPlateDagIds.Length ? _bayPlateDagIds[bay.BayId] : -1;
+                    if (plateDag < 0) continue;
+
+                    int vxA = (int)MathF.Round(bay.LocalA.X / cellM - graph.GridOriginX);
+                    int vzA = (int)MathF.Round(bay.LocalA.Y / cellM - graph.GridOriginZ);
+                    int vxB = (int)MathF.Round(bay.LocalB.X / cellM - graph.GridOriginX);
+                    int vzB = (int)MathF.Round(bay.LocalB.Y / cellM - graph.GridOriginZ);
+
+                    if (vzA == vzB && (uint)vzA < VertexDim)
+                    {
+                        int x0 = vxA < vxB ? vxA : vxB;
+                        int x1 = vxA < vxB ? vxB : vxA;
+                        for (int gx = x0; gx < x1; gx++)
+                            if ((uint)gx < GridDim) _horizBeamDag[vzA * GridDim + gx] = plateDag;
+                    }
+                    else if (vxA == vxB && (uint)vxA < VertexDim)
+                    {
+                        int z0 = vzA < vzB ? vzA : vzB;
+                        int z1 = vzA < vzB ? vzB : vzA;
+                        for (int gz = z0; gz < z1; gz++)
+                            if ((uint)gz < GridDim) _vertBeamDag[gz * VertexDim + vxA] = plateDag;
+                    }
                 }
             }
 
@@ -1713,8 +1901,13 @@ namespace Stratocraft.Core.Construction
             // Celik Iskelet Modunda (steel): Dikmesiz (0 TelescopicShoringProp).
             if (!steel)
             {
-                float propLen = MathF.Max(0.80f, deckY - lowerFloorY);
-                float propMidY = lowerFloorY + propLen * 0.5f;
+                float beamHalfH = beamDiam * 0.5f;
+                float finishedLowerFloorY = supportStory == 0
+                    ? lowerFloorY
+                    : (lowerFloorY + beamHalfH + ConcreteSlabThicknessM);
+                float slabSoffitY = deckY + beamHalfH;
+                float propLen = MathF.Max(0.80f, slabSoffitY - finishedLowerFloorY);
+                float propMidY = finishedLowerFloorY + propLen * 0.5f;
                 Vector3 propHe = new Vector3(ShoringPropDiameterM * 0.5f, propLen * 0.5f, ShoringPropDiameterM * 0.5f);
 
                 for (int vz = minGz + 1; vz <= maxGz; vz += 2)
@@ -1729,15 +1922,16 @@ namespace Stratocraft.Core.Construction
                         if (!anyAdjOcc) continue;
 
                         bool inStairCut =
-                            _stairCutMask[(vz - 1) * GridDim + (vx - 1)] != 0 &&
-                            _stairCutMask[vz * GridDim + vx] != 0;
+                            (_stairCutMask[(vz - 1) * GridDim + (vx - 1)] != 0 && _stairCutMask[vz * GridDim + vx] != 0) ||
+                            (_stairCutMask[(vz - 1) * GridDim + vx] != 0 && _stairCutMask[vz * GridDim + (vx - 1)] != 0);
                         if (inStairCut) continue;
 
                         Vector2 locXZ = new Vector2((vx + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
                         Vector3 worldPos = graph.LocalToWorld3D(new Vector3(locXZ.X, propMidY, locXZ.Y));
                         int lowerSupportDag = supportStory > 0
                             ? FindAnyNearestStoryBeamDag(supportStory - 1, locXZ)
-                            : FindAnyNearestGroundPostDag(graph, locXZ);
+                            : FindNearestFoundationSlabDag(graph, locXZ);
+                        if (lowerSupportDag < 0) lowerSupportDag = FindAnyNearestGroundPostDag(graph, locXZ);
 
                         int propDag = AppendPhysicalElementAndDag(
                             outElements, outDagEmits,
@@ -1779,154 +1973,141 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
-            // Betonarme (6.40m / 4 hucre) ve Celik (8.00m / 5 hucre) ana kat kirisleri
-            int maxBeamCells = steel ? 5 : 4;
-            for (int vz = minGz; vz <= maxGz + 1; vz++)
+            if (!steel)
             {
-                bool isRegularGirderLine = ((vz - minGz) & 1) == 0 || vz == maxGz + 1;
-                int gx = minGx;
-                while (gx <= maxGx)
+                EmitRcFloorOrRoofGirders(
+                    graph, supportStory, deckStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam,
+                    outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            }
+            else
+            {
+                // Celik (8.00m / 5 hucre) ana kat kirisleri
+                const int maxBeamCells = 5;
+                for (int vz = minGz; vz <= maxGz + 1; vz++)
                 {
-                    bool southOcc = vz > 0 && _floorCellMask[(vz - 1) * GridDim + gx] != 0;
-                    bool northOcc = vz < GridDim && _floorCellMask[vz * GridDim + gx] != 0;
-                    bool isBoundary = southOcc != northOcc;
-                    bool isStairEdge = (vz > 0 && _stairCutMask[(vz - 1) * GridDim + gx] != 0) ||
-                                       (vz < GridDim && _stairCutMask[vz * GridDim + gx] != 0);
-                    bool cutByChamfer =
-                        (southOcc && !northOcc && IsChamferCuttingNorth(_floorCellChamfer[(vz - 1) * GridDim + gx])) ||
-                        (northOcc && !southOcc && IsChamferCuttingSouth(_floorCellChamfer[vz * GridDim + gx]));
-
-                    bool needHoriz = (southOcc || northOcc) &&
-                                     !cutByChamfer &&
-                                     _horizBeamDag[vz * GridDim + gx] < 0 &&
-                                     _horizBeamBlockedByStair[vz * GridDim + gx] == 0 &&
-                                     (isBoundary || isRegularGirderLine || isStairEdge);
-
-                    if (!needHoriz) { gx++; continue; }
-
-                    int runStart = gx;
-                    gx++;
+                    bool isRegularGirderLine = ((vz - minGz) & 1) == 0 || vz == maxGz + 1;
+                    int gx = minGx;
                     while (gx <= maxGx)
                     {
-                        bool sO = vz > 0 && _floorCellMask[(vz - 1) * GridDim + gx] != 0;
-                        bool nO = vz < GridDim && _floorCellMask[vz * GridDim + gx] != 0;
-                        bool bnd = sO != nO;
-                        bool stE = (vz > 0 && _stairCutMask[(vz - 1) * GridDim + gx] != 0) ||
-                                   (vz < GridDim && _stairCutMask[vz * GridDim + gx] != 0);
-                        bool chCut =
-                            (sO && !nO && IsChamferCuttingNorth(_floorCellChamfer[(vz - 1) * GridDim + gx])) ||
-                            (nO && !sO && IsChamferCuttingSouth(_floorCellChamfer[vz * GridDim + gx]));
+                        bool southOcc = vz > 0 && _floorCellMask[(vz - 1) * GridDim + gx] != 0;
+                        bool northOcc = vz < GridDim && _floorCellMask[vz * GridDim + gx] != 0;
+                        bool isBoundary = southOcc != northOcc;
+                        bool isStairEdge = (vz > 0 && _stairCutMask[(vz - 1) * GridDim + gx] != 0) ||
+                                           (vz < GridDim && _stairCutMask[vz * GridDim + gx] != 0);
+                        bool cutByChamfer =
+                            (southOcc && !northOcc && IsChamferCuttingNorth(_floorCellChamfer[(vz - 1) * GridDim + gx])) ||
+                            (northOcc && !southOcc && IsChamferCuttingSouth(_floorCellChamfer[vz * GridDim + gx]));
 
-                        bool needNext = (sO || nO) && !chCut &&
-                                        _horizBeamDag[vz * GridDim + gx] < 0 &&
-                                        _horizBeamBlockedByStair[vz * GridDim + gx] == 0 &&
-                                        (bnd || isRegularGirderLine || stE);
-                        if (!needNext) break;
+                        bool needHoriz = (southOcc || northOcc) &&
+                                         !cutByChamfer &&
+                                         _horizBeamDag[vz * GridDim + gx] < 0 &&
+                                         _horizBeamBlockedByStair[vz * GridDim + gx] == 0 &&
+                                         (isBoundary || isRegularGirderLine || isStairEdge);
+
+                        if (!needHoriz) { gx++; continue; }
+
+                        int runStart = gx;
                         gx++;
-                    }
-                    int runEnd = gx;
-
-                    int segA = runStart;
-                    while (segA < runEnd)
-                    {
-                        int segB = segA + 1;
-                        while (segB < runEnd && (segB - segA) < maxBeamCells) segB++;
-
-                        Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
-                        Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
-
-                        int parentA = ResolveGridVertexFloorBeamParent(supportStory, segA, vz, locA, allowHoriz: false);
-                        int parentB = ResolveGridVertexFloorBeamParent(supportStory, segB, vz, locB, allowHoriz: false);
-
-                        int girderDag = EmitModularFloorBeamSegment(
-                            graph, supportStory, deckY, locA, locB,
-                            parentA, parentB, beamDiam, steel,
-                            outElements, outMacroVolumes, outDagEmits, outDagEdges);
-
-                        if (!steel)
+                        while (gx <= maxGx)
                         {
-                            for (int vxShor = segA; vxShor <= segB; vxShor++)
-                            {
-                                if ((uint)vxShor < VertexDim && _shoringGridDag[vz * VertexDim + vxShor] >= 0)
-                                {
-                                    AddDagEdge(outDagEdges, _shoringGridDag[vz * VertexDim + vxShor], girderDag);
-                                }
-                            }
-                        }
+                            bool sO = vz > 0 && _floorCellMask[(vz - 1) * GridDim + gx] != 0;
+                            bool nO = vz < GridDim && _floorCellMask[vz * GridDim + gx] != 0;
+                            bool bnd = sO != nO;
+                            bool stE = (vz > 0 && _stairCutMask[(vz - 1) * GridDim + gx] != 0) ||
+                                       (vz < GridDim && _stairCutMask[vz * GridDim + gx] != 0);
+                            bool chCut =
+                                (sO && !nO && IsChamferCuttingNorth(_floorCellChamfer[(vz - 1) * GridDim + gx])) ||
+                                (nO && !sO && IsChamferCuttingSouth(_floorCellChamfer[vz * GridDim + gx]));
 
-                        for (int k = segA; k < segB; k++) _horizBeamDag[vz * GridDim + k] = girderDag;
-                        segA = segB;
+                            bool needNext = (sO || nO) && !chCut &&
+                                            _horizBeamDag[vz * GridDim + gx] < 0 &&
+                                            _horizBeamBlockedByStair[vz * GridDim + gx] == 0 &&
+                                            (bnd || isRegularGirderLine || stE);
+                            if (!needNext) break;
+                            gx++;
+                        }
+                        int runEnd = gx;
+
+                        int segA = runStart;
+                        while (segA < runEnd)
+                        {
+                            int segB = segA + 1;
+                            while (segB < runEnd && (segB - segA) < maxBeamCells) segB++;
+
+                            Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                            Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+
+                            int parentA = ResolveGridVertexFloorBeamParent(supportStory, segA, vz, locA, allowHoriz: false);
+                            int parentB = ResolveGridVertexFloorBeamParent(supportStory, segB, vz, locB, allowHoriz: false);
+
+                            int girderDag = EmitModularFloorBeamSegment(
+                                graph, supportStory, deckY, locA, locB,
+                                parentA, parentB, beamDiam, steel: true,
+                                outElements, outMacroVolumes, outDagEmits, outDagEdges);
+
+                            for (int k = segA; k < segB; k++) _horizBeamDag[vz * GridDim + k] = girderDag;
+                            segA = segB;
+                        }
                     }
                 }
-            }
 
-            for (int vx = minGx; vx <= maxGx + 1; vx++)
-            {
-                int gz = minGz;
-                while (gz <= maxGz)
+                for (int vx = minGx; vx <= maxGx + 1; vx++)
                 {
-                    bool westOcc = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
-                    bool eastOcc = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
-                    bool cutByChamfer =
-                        (westOcc && !eastOcc && IsChamferCuttingEast(_floorCellChamfer[gz * GridDim + (vx - 1)])) ||
-                        (eastOcc && !westOcc && IsChamferCuttingWest(_floorCellChamfer[gz * GridDim + vx]));
-
-                    bool needVert = (westOcc || eastOcc) &&
-                                    !cutByChamfer &&
-                                    _vertBeamDag[gz * VertexDim + vx] < 0 &&
-                                    _vertBeamBlockedByStair[gz * VertexDim + vx] == 0;
-                    if (!needVert) { gz++; continue; }
-
-                    int runStart = gz;
-                    gz++;
+                    int gz = minGz;
                     while (gz <= maxGz)
                     {
-                        bool wO = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
-                        bool eO = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
-                        bool chCut =
-                            (wO && !eO && IsChamferCuttingEast(_floorCellChamfer[gz * GridDim + (vx - 1)])) ||
-                            (eO && !wO && IsChamferCuttingWest(_floorCellChamfer[gz * GridDim + vx]));
-                        if (!(wO || eO) || chCut ||
-                            _vertBeamDag[gz * VertexDim + vx] >= 0 ||
-                            _vertBeamBlockedByStair[gz * VertexDim + vx] != 0) break;
+                        bool westOcc = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                        bool eastOcc = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                        bool cutByChamfer =
+                            (westOcc && !eastOcc && IsChamferCuttingEast(_floorCellChamfer[gz * GridDim + (vx - 1)])) ||
+                            (eastOcc && !westOcc && IsChamferCuttingWest(_floorCellChamfer[gz * GridDim + vx]));
+
+                        bool needVert = (westOcc || eastOcc) &&
+                                        !cutByChamfer &&
+                                        _vertBeamDag[gz * VertexDim + vx] < 0 &&
+                                        _vertBeamBlockedByStair[gz * VertexDim + vx] == 0;
+                        if (!needVert) { gz++; continue; }
+
+                        int runStart = gz;
                         gz++;
-                    }
-                    int runEnd = gz;
-
-                    int segA = runStart;
-                    while (segA < runEnd)
-                    {
-                        int segB = segA + 1;
-                        while (segB < runEnd && (segB - segA) < maxBeamCells)
+                        while (gz <= maxGz)
                         {
-                            if (HasHorizBeamTouchingVertex(vx, segB)) break;
-                            segB++;
+                            bool wO = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                            bool eO = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                            bool chCut =
+                                (wO && !eO && IsChamferCuttingEast(_floorCellChamfer[gz * GridDim + (vx - 1)])) ||
+                                (eO && !wO && IsChamferCuttingWest(_floorCellChamfer[gz * GridDim + vx]));
+                            if (!(wO || eO) || chCut ||
+                                _vertBeamDag[gz * VertexDim + vx] >= 0 ||
+                                _vertBeamBlockedByStair[gz * VertexDim + vx] != 0) break;
+                            gz++;
                         }
+                        int runEnd = gz;
 
-                        Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
-                        Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
-
-                        int parentA = ResolveGridVertexFloorBeamParent(supportStory, vx, segA, locA, allowHoriz: true);
-                        int parentB = ResolveGridVertexFloorBeamParent(supportStory, vx, segB, locB, allowHoriz: true);
-
-                        int joistDag = EmitModularFloorBeamSegment(
-                            graph, supportStory, deckY, locA, locB,
-                            parentA, parentB, beamDiam, steel,
-                            outElements, outMacroVolumes, outDagEmits, outDagEdges);
-
-                        if (!steel)
+                        int segA = runStart;
+                        while (segA < runEnd)
                         {
-                            for (int vzShor = segA; vzShor <= segB; vzShor++)
+                            int segB = segA + 1;
+                            while (segB < runEnd && (segB - segA) < maxBeamCells)
                             {
-                                if ((uint)vzShor < VertexDim && _shoringGridDag[vzShor * VertexDim + vx] >= 0)
-                                {
-                                    AddDagEdge(outDagEdges, _shoringGridDag[vzShor * VertexDim + vx], joistDag);
-                                }
+                                if (HasHorizBeamTouchingVertex(vx, segB)) break;
+                                segB++;
                             }
-                        }
 
-                        for (int k = segA; k < segB; k++) _vertBeamDag[k * VertexDim + vx] = joistDag;
-                        segA = segB;
+                            Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
+                            Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
+
+                            int parentA = ResolveGridVertexFloorBeamParent(supportStory, vx, segA, locA, allowHoriz: true);
+                            int parentB = ResolveGridVertexFloorBeamParent(supportStory, vx, segB, locB, allowHoriz: true);
+
+                            int joistDag = EmitModularFloorBeamSegment(
+                                graph, supportStory, deckY, locA, locB,
+                                parentA, parentB, beamDiam, steel: true,
+                                outElements, outMacroVolumes, outDagEmits, outDagEdges);
+
+                            for (int k = segA; k < segB; k++) _vertBeamDag[k * VertexDim + vx] = joistDag;
+                            segA = segB;
+                        }
                     }
                 }
             }
@@ -1958,21 +2139,42 @@ namespace Stratocraft.Core.Construction
 
             for (int gz = minGz; gz <= maxGz; gz++)
             {
-                float z0 = (gz + graph.GridOriginZ) * cellM + panelGap * 0.5f;
-                float z1 = z0 + cellM - panelGap;
-                float zMid = (z0 + z1) * 0.5f;
-                float panelDepth = z1 - z0;
-
                 for (int gx = minGx; gx <= maxGx; gx++)
                 {
                     int cIdx = gz * GridDim + gx;
                     if (_floorCellMask[cIdx] == 0 || _stairCutMask[cIdx] != 0) continue;
 
+                    CornerChamferMask ch = _floorCellChamfer[cIdx];
+                    float z0 = (gz + graph.GridOriginZ) * cellM + panelGap * 0.5f;
+                    float z1 = z0 + cellM - panelGap;
                     float bayLeftX = (gx + graph.GridOriginX) * cellM;
                     float bayRightX = bayLeftX + cellM;
-                    ClipFloorCellForChamfer(_floorCellChamfer[cIdx], gz, graph.GridOriginZ, cellM, z0, z1, ref bayLeftX, ref bayRightX);
-                    float panelW = (bayRightX - bayLeftX) - panelGap;
+                    float panelW;
+
+                    if (!steel && ch == CornerChamferMask.None)
+                    {
+                        bool southExt = gz == 0 || _floorCellMask[(gz - 1) * GridDim + gx] == 0;
+                        bool northExt = gz + 1 >= GridDim || _floorCellMask[(gz + 1) * GridDim + gx] == 0;
+                        bool westExt = gx == 0 || _floorCellMask[gz * GridDim + (gx - 1)] == 0;
+                        bool eastExt = gx + 1 >= GridDim || _floorCellMask[gz * GridDim + (gx + 1)] == 0;
+
+                        z0 = (gz + graph.GridOriginZ) * cellM - (southExt ? ColumnHalfWidthM : -panelGap * 0.5f);
+                        z1 = (gz + 1 + graph.GridOriginZ) * cellM + (northExt ? ColumnHalfWidthM : -panelGap * 0.5f);
+                        float x0 = bayLeftX - (westExt ? ColumnHalfWidthM : -panelGap * 0.5f);
+                        float x1 = bayRightX + (eastExt ? ColumnHalfWidthM : -panelGap * 0.5f);
+                        bayLeftX = x0;
+                        bayRightX = x1;
+                        panelW = x1 - x0;
+                    }
+                    else
+                    {
+                        ClipFloorCellForChamfer(ch, gz, graph.GridOriginZ, cellM, z0, z1, ref bayLeftX, ref bayRightX);
+                        panelW = (bayRightX - bayLeftX) - panelGap;
+                    }
+
                     if (panelW < 0.20f) continue;
+                    float zMid = (z0 + z1) * 0.5f;
+                    float panelDepth = z1 - z0;
 
                     float centerX = (bayLeftX + bayRightX) * 0.5f;
                     int leftBeamDag = _vertBeamDag[gz * VertexDim + gx];
@@ -2225,19 +2427,39 @@ namespace Stratocraft.Core.Construction
             List<PlanElementEmit> outElements,
             List<PlannerMacroVolume> outMacroVolumes,
             List<StructuredPlanEmit> outDagEmits,
-            List<DagEdgePair> outDagEdges)
+            List<DagEdgePair> outDagEdges,
+            float trimStartM = 0f,
+            float trimEndM = 0f)
         {
-            Vector2 worldA = graph.LocalToWorldXZ(localA);
-            Vector2 worldB = graph.LocalToWorldXZ(localB);
-            Vector2 deltaW = worldB - worldA;
-            float len = deltaW.Length();
-            Vector3 dirW3 = len > 1e-4f ? new Vector3(deltaW.X / len, 0f, deltaW.Y / len) : Vector3.UnitX;
-            Quaternion rot = CreateFromToUp(dirW3);
+            Vector2 rawDeltaL = localB - localA;
+            float rawLenL = rawDeltaL.Length();
+            Vector2 effLocalA = localA;
+            Vector2 effLocalB = localB;
+            if (rawLenL > 0.45f && (MathF.Abs(trimStartM) > 1e-4f || MathF.Abs(trimEndM) > 1e-4f))
+            {
+                Vector2 dirL = rawDeltaL / rawLenL;
+                float maxTrim = (rawLenL - 0.30f) * 0.48f;
+                float ts = MathF.Min(trimStartM, maxTrim);
+                float te = MathF.Min(trimEndM, maxTrim);
+                effLocalA = localA + dirL * ts;
+                effLocalB = localB - dirL * te;
+            }
 
-            float rad = beamDiam * 0.5f;
+            Vector2 worldA = graph.LocalToWorldXZ(effLocalA);
+            Vector2 worldB = graph.LocalToWorldXZ(effLocalB);
+            Vector2 deltaW = worldB - worldA;
+            float len = MathF.Max(0.24f, deltaW.Length());
+            Vector3 dirW3 = deltaW.LengthSquared() > 1e-6f ? Vector3.Normalize(new Vector3(deltaW.X, 0f, deltaW.Y)) : Vector3.UnitX;
+            Vector3 beamNormal = Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY));
+            Quaternion rot = steel ? CreateFromToUp(dirW3) : CreateBasisRotation(beamNormal, dirW3, Vector3.UnitY);
+
+            float beamHalfH = beamDiam * 0.5f;
+            float beamHalfW = steel ? beamHalfH : ColumnHalfWidthM;
             Vector2 midW = (worldA + worldB) * 0.5f;
             Vector3 worldPos = new Vector3(midW.X, deckY, midW.Y);
-            Vector3 he = new Vector3(rad, len * 0.5f, rad);
+            Vector3 he = steel
+                ? new Vector3(beamHalfH, len * 0.5f, beamHalfH)
+                : new Vector3(beamHalfW, len * 0.5f, beamHalfH);
 
             int beamDag = AppendPhysicalElementAndDag(
                 outElements, outDagEmits,
@@ -2697,38 +2919,77 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
-            for (int i = 0; i < graph.WallBays.Count; i++)
+            Array.Clear(_horizBeamBlockedByStair, 0, HorizEdgesPerStory);
+            Array.Clear(_vertBeamBlockedByStair, 0, VertEdgesPerStory);
+            if (hasExplicitTopStair)
             {
-                ModularWallBay bay = graph.WallBays[i];
-                if (bay.StoryIndex != topStory || bay.EdgeKind == ModularEdgeKind.ChamferExterior45) continue;
-                int plateDag = GetBayPlateDagId(bay.BayId);
-                if (plateDag < 0) continue;
-
-                int vxA = (int)MathF.Round(bay.LocalA.X / cellM - graph.GridOriginX);
-                int vzA = (int)MathF.Round(bay.LocalA.Y / cellM - graph.GridOriginZ);
-                int vxB = (int)MathF.Round(bay.LocalB.X / cellM - graph.GridOriginX);
-                int vzB = (int)MathF.Round(bay.LocalB.Y / cellM - graph.GridOriginZ);
-
-                if (vzA == vzB && (uint)vzA < VertexDim)
+                for (int i = 0; i < graph.Stairwells.Count; i++)
                 {
-                    int x0 = vxA < vxB ? vxA : vxB;
-                    int x1 = vxA < vxB ? vxB : vxA;
-                    for (int gx = x0; gx < x1; gx++)
-                        if ((uint)gx < GridDim) _horizBeamDag[vzA * GridDim + gx] = plateDag;
-                }
-                else if (vxA == vxB && (uint)vxA < VertexDim)
-                {
-                    int z0 = vzA < vzB ? vzA : vzB;
-                    int z1 = vzA < vzB ? vzB : vzA;
-                    for (int gz = z0; gz < z1; gz++)
-                        if ((uint)gz < GridDim) _vertBeamDag[gz * VertexDim + vxA] = plateDag;
+                    ModularStairwellSpec st = graph.Stairwells[i];
+                    if (!st.IsValid || st.FromStory != topStory || st.StairKind != ModularStairKind.Staircase13Step) continue;
+                    CellCoord c0 = st.OriginCell;
+                    CellCoord c1 = ModularBuildingPlanGraph.StepCellDir4(c0, st.Direction4);
+                    int gx0 = c0.X - graph.GridOriginX, gz0 = c0.Z - graph.GridOriginZ;
+                    int gx1 = c1.X - graph.GridOriginX, gz1 = c1.Z - graph.GridOriginZ;
+                    if (gx0 == gx1)
+                    {
+                        int sharedVz = gz0 > gz1 ? gz0 : gz1;
+                        if ((uint)gx0 < GridDim && (uint)sharedVz < VertexDim)
+                            _horizBeamBlockedByStair[sharedVz * GridDim + gx0] = 1;
+                    }
+                    else if (gz0 == gz1)
+                    {
+                        int sharedVx = gx0 > gx1 ? gx0 : gx1;
+                        if ((uint)sharedVx < VertexDim && (uint)gz0 < GridDim)
+                            _vertBeamBlockedByStair[gz0 * VertexDim + sharedVx] = 1;
+                    }
                 }
             }
 
             if (!steel)
             {
-                float propLen = MathF.Max(0.80f, terraceY - lowerFloorY);
-                float propMidY = lowerFloorY + propLen * 0.5f;
+                PopulateBeamGridFromStoryBeams(graph, topStory);
+            }
+            else
+            {
+                for (int i = 0; i < graph.WallBays.Count; i++)
+                {
+                    ModularWallBay bay = graph.WallBays[i];
+                    if (bay.StoryIndex != topStory || bay.EdgeKind == ModularEdgeKind.ChamferExterior45) continue;
+                    int plateDag = GetBayPlateDagId(bay.BayId);
+                    if (plateDag < 0) continue;
+
+                    int vxA = (int)MathF.Round(bay.LocalA.X / cellM - graph.GridOriginX);
+                    int vzA = (int)MathF.Round(bay.LocalA.Y / cellM - graph.GridOriginZ);
+                    int vxB = (int)MathF.Round(bay.LocalB.X / cellM - graph.GridOriginX);
+                    int vzB = (int)MathF.Round(bay.LocalB.Y / cellM - graph.GridOriginZ);
+
+                    if (vzA == vzB && (uint)vzA < VertexDim)
+                    {
+                        int x0 = vxA < vxB ? vxA : vxB;
+                        int x1 = vxA < vxB ? vxB : vxA;
+                        for (int gx = x0; gx < x1; gx++)
+                            if ((uint)gx < GridDim) _horizBeamDag[vzA * GridDim + gx] = plateDag;
+                    }
+                    else if (vxA == vxB && (uint)vxA < VertexDim)
+                    {
+                        int z0 = vzA < vzB ? vzA : vzB;
+                        int z1 = vzA < vzB ? vzB : vzA;
+                        for (int gz = z0; gz < z1; gz++)
+                            if ((uint)gz < GridDim) _vertBeamDag[gz * VertexDim + vxA] = plateDag;
+                    }
+                }
+            }
+
+            if (!steel)
+            {
+                float beamHalfH = beamDiam * 0.5f;
+                float finishedLowerFloorY = topStory == 0
+                    ? lowerFloorY
+                    : (lowerFloorY + beamHalfH + ConcreteSlabThicknessM);
+                float slabSoffitY = terraceY + beamHalfH;
+                float propLen = MathF.Max(0.80f, slabSoffitY - finishedLowerFloorY);
+                float propMidY = finishedLowerFloorY + propLen * 0.5f;
                 Vector3 propHe = new Vector3(ShoringPropDiameterM * 0.5f, propLen * 0.5f, ShoringPropDiameterM * 0.5f);
 
                 for (int vz = minGz + 1; vz <= maxGz; vz += 2)
@@ -2746,8 +3007,8 @@ namespace Stratocraft.Core.Construction
                         Vector3 propWorld = graph.LocalToWorld3D(new Vector3(locXZ.X, propMidY, locXZ.Y));
                         int lowerSupportDag = topStory > 0
                             ? FindAnyNearestStoryBeamDag(topStory - 1, locXZ)
-                            : FindAnyNearestGroundPostDag(graph, locXZ);
-                        if (lowerSupportDag < 0) lowerSupportDag = FindNearestFoundationSlabDag(graph, locXZ);
+                            : FindNearestFoundationSlabDag(graph, locXZ);
+                        if (lowerSupportDag < 0) lowerSupportDag = FindAnyNearestGroundPostDag(graph, locXZ);
 
                         PlanBuildStage terracePropStage = topStory == 0
                             ? PlanBuildStage.Stage3_BeamsAndFloor
@@ -2792,81 +3053,88 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
-            // Ic teras tavan ana kirisleri (seyrek 4/5 hucre adimli)
-            int maxBeamCells = steel ? 5 : 4;
             DagRequiredTool roofTool = steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket;
-            for (int vz = minGz + 1; vz <= maxGz; vz++)
+            if (!steel)
             {
-                if (((vz - minGz) % maxBeamCells) != 0) continue;
-                int gx = minGx;
-                while (gx <= maxGx)
+                EmitRcFloorOrRoofGirders(
+                    graph, topStory, upperStory: -1, terraceY, minGx, maxGx, minGz, maxGz, beamDiam,
+                    outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            }
+            else
+            {
+                const int maxBeamCells = 5;
+                for (int vz = minGz + 1; vz <= maxGz; vz++)
                 {
-                    bool interior = _floorCellMask[(vz - 1) * GridDim + gx] != 0 && _floorCellMask[vz * GridDim + gx] != 0;
-                    if (!interior || _horizBeamDag[vz * GridDim + gx] >= 0) { gx++; continue; }
-
-                    int runStart = gx;
-                    while (gx <= maxGx &&
-                           _floorCellMask[(vz - 1) * GridDim + gx] != 0 &&
-                           _floorCellMask[vz * GridDim + gx] != 0 &&
-                           _horizBeamDag[vz * GridDim + gx] < 0)
+                    if (((vz - minGz) % maxBeamCells) != 0) continue;
+                    int gx = minGx;
+                    while (gx <= maxGx)
                     {
-                        gx++;
-                    }
-                    int runEnd = gx;
+                        bool interior = _floorCellMask[(vz - 1) * GridDim + gx] != 0 && _floorCellMask[vz * GridDim + gx] != 0;
+                        if (!interior || _horizBeamDag[vz * GridDim + gx] >= 0) { gx++; continue; }
 
-                    int segA = runStart;
-                    while (segA < runEnd)
-                    {
-                        int segB = System.Math.Min(runEnd, segA + maxBeamCells);
-                        Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
-                        Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
-                        int parentA = ResolveGridVertexFloorBeamParent(topStory, segA, vz, locA, allowHoriz: false);
-                        int parentB = ResolveGridVertexFloorBeamParent(topStory, segB, vz, locB, allowHoriz: false);
-                        int gDag = EmitModularFloorBeamSegment(
-                            graph, topStory, terraceY, locA, locB,
-                            parentA, parentB, beamDiam, steel,
-                            outElements, outMacroVolumes, outDagEmits, outDagEdges);
-                        for (int k = segA; k < segB; k++) _horizBeamDag[vz * GridDim + k] = gDag;
-                        segA = segB;
+                        int runStart = gx;
+                        while (gx <= maxGx &&
+                               _floorCellMask[(vz - 1) * GridDim + gx] != 0 &&
+                               _floorCellMask[vz * GridDim + gx] != 0 &&
+                               _horizBeamDag[vz * GridDim + gx] < 0)
+                        {
+                            gx++;
+                        }
+                        int runEnd = gx;
+
+                        int segA = runStart;
+                        while (segA < runEnd)
+                        {
+                            int segB = System.Math.Min(runEnd, segA + maxBeamCells);
+                            Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                            Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                            int parentA = ResolveGridVertexFloorBeamParent(topStory, segA, vz, locA, allowHoriz: false);
+                            int parentB = ResolveGridVertexFloorBeamParent(topStory, segB, vz, locB, allowHoriz: false);
+                            int gDag = EmitModularFloorBeamSegment(
+                                graph, topStory, terraceY, locA, locB,
+                                parentA, parentB, beamDiam, steel: true,
+                                outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                            for (int k = segA; k < segB; k++) _horizBeamDag[vz * GridDim + k] = gDag;
+                            segA = segB;
+                        }
                     }
                 }
-            }
 
-            // Enine teras cati tali kirisleri (3.20m / her cift vx hattinda -> tum 1.60m tabliyeler en az 1 kirise temas eder!)
-            for (int vx = minGx; vx <= maxGx + 1; vx++)
-            {
-                if (((vx - minGx) & 1) != 0 && vx != maxGx + 1) continue;
-                int gz = minGz;
-                while (gz <= maxGz)
+                for (int vx = minGx; vx <= maxGx + 1; vx++)
                 {
-                    bool westOcc = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
-                    bool eastOcc = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
-                    if (!(westOcc || eastOcc) || _vertBeamDag[gz * VertexDim + vx] >= 0) { gz++; continue; }
-
-                    int runStart = gz;
+                    if (((vx - minGx) & 1) != 0 && vx != maxGx + 1) continue;
+                    int gz = minGz;
                     while (gz <= maxGz)
                     {
-                        bool wO = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
-                        bool eO = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
-                        if (!(wO || eO) || _vertBeamDag[gz * VertexDim + vx] >= 0) break;
-                        gz++;
-                    }
-                    int runEnd = gz;
+                        bool westOcc = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                        bool eastOcc = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                        if (!(westOcc || eastOcc) || _vertBeamDag[gz * VertexDim + vx] >= 0) { gz++; continue; }
 
-                    int segA = runStart;
-                    while (segA < runEnd)
-                    {
-                        int segB = System.Math.Min(runEnd, segA + maxBeamCells);
-                        Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
-                        Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
-                        int parentA = ResolveGridVertexFloorBeamParent(topStory, vx, segA, locA, allowHoriz: true);
-                        int parentB = ResolveGridVertexFloorBeamParent(topStory, vx, segB, locB, allowHoriz: true);
-                        int vDag = EmitModularFloorBeamSegment(
-                            graph, topStory, terraceY, locA, locB,
-                            parentA, parentB, beamDiam, steel,
-                            outElements, outMacroVolumes, outDagEmits, outDagEdges);
-                        for (int k = segA; k < segB; k++) _vertBeamDag[k * VertexDim + vx] = vDag;
-                        segA = segB;
+                        int runStart = gz;
+                        while (gz <= maxGz)
+                        {
+                            bool wO = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                            bool eO = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                            if (!(wO || eO) || _vertBeamDag[gz * VertexDim + vx] >= 0) break;
+                            gz++;
+                        }
+                        int runEnd = gz;
+
+                        int segA = runStart;
+                        while (segA < runEnd)
+                        {
+                            int segB = System.Math.Min(runEnd, segA + maxBeamCells);
+                            Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
+                            Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
+                            int parentA = ResolveGridVertexFloorBeamParent(topStory, vx, segA, locA, allowHoriz: true);
+                            int parentB = ResolveGridVertexFloorBeamParent(topStory, vx, segB, locB, allowHoriz: true);
+                            int vDag = EmitModularFloorBeamSegment(
+                                graph, topStory, terraceY, locA, locB,
+                                parentA, parentB, beamDiam, steel: true,
+                                outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                            for (int k = segA; k < segB; k++) _vertBeamDag[k * VertexDim + vx] = vDag;
+                            segA = segB;
+                        }
                     }
                 }
             }
@@ -2898,17 +3166,32 @@ namespace Stratocraft.Core.Construction
 
             for (int gz = minGz; gz <= maxGz; gz++)
             {
-                float z0 = (gz + graph.GridOriginZ) * cellM + panelGap * 0.5f;
-                float z1 = z0 + cellM - panelGap;
-                float zMid = (z0 + z1) * 0.5f;
-                float panelDepth = z1 - z0;
-
                 for (int gx = minGx; gx <= maxGx; gx++)
                 {
                     int cIdx = gz * GridDim + gx;
                     if (_floorCellMask[cIdx] == 0 || _stairCutMask[cIdx] != 0) continue;
+
+                    CornerChamferMask ch = graph.GetCellChamferLocalIndex(topStory, gx, gz);
+                    float z0 = (gz + graph.GridOriginZ) * cellM + panelGap * 0.5f;
+                    float z1 = z0 + cellM - panelGap;
                     float x0 = (gx + graph.GridOriginX) * cellM + panelGap * 0.5f;
                     float x1 = x0 + cellM - panelGap;
+
+                    if (!steel && ch == CornerChamferMask.None)
+                    {
+                        bool southExt = gz == 0 || _floorCellMask[(gz - 1) * GridDim + gx] == 0;
+                        bool northExt = gz + 1 >= GridDim || _floorCellMask[(gz + 1) * GridDim + gx] == 0;
+                        bool westExt = gx == 0 || _floorCellMask[gz * GridDim + (gx - 1)] == 0;
+                        bool eastExt = gx + 1 >= GridDim || _floorCellMask[gz * GridDim + (gx + 1)] == 0;
+
+                        z0 = (gz + graph.GridOriginZ) * cellM - (southExt ? ColumnHalfWidthM : -panelGap * 0.5f);
+                        z1 = (gz + 1 + graph.GridOriginZ) * cellM + (northExt ? ColumnHalfWidthM : -panelGap * 0.5f);
+                        x0 = (gx + graph.GridOriginX) * cellM - (westExt ? ColumnHalfWidthM : -panelGap * 0.5f);
+                        x1 = (gx + 1 + graph.GridOriginX) * cellM + (eastExt ? ColumnHalfWidthM : -panelGap * 0.5f);
+                    }
+
+                    float zMid = (z0 + z1) * 0.5f;
+                    float panelDepth = z1 - z0;
                     float xMid = (x0 + x1) * 0.5f;
                     float panelW = x1 - x0;
 
@@ -3760,7 +4043,7 @@ namespace Stratocraft.Core.Construction
             List<DagEdgePair> outDagEdges)
         {
             float cellM = ModularBuildingPlanGraph.HalfModuleM;
-            float tieDiam = steel ? beamDiam : DefaultTieBeamDiameterM;
+            float tieDiam = beamDiam;
             float tieRad = tieDiam * 0.5f;
 
             Array.Clear(_floorCellMask, 0, CellsPerStory);
@@ -3782,37 +4065,44 @@ namespace Stratocraft.Core.Construction
             }
             if (maxGx < minGx) return;
 
-            for (int i = 0; i < graph.WallBays.Count; i++)
+            if (!steel)
             {
-                ModularWallBay bay = graph.WallBays[i];
-                if (bay.StoryIndex != topStory || bay.EdgeKind == ModularEdgeKind.ChamferExterior45) continue;
-                int plateDag = GetBayPlateDagId(bay.BayId);
-                if (plateDag < 0) continue;
-
-                int vxA = (int)MathF.Round(bay.LocalA.X / cellM - graph.GridOriginX);
-                int vzA = (int)MathF.Round(bay.LocalA.Y / cellM - graph.GridOriginZ);
-                int vxB = (int)MathF.Round(bay.LocalB.X / cellM - graph.GridOriginX);
-                int vzB = (int)MathF.Round(bay.LocalB.Y / cellM - graph.GridOriginZ);
-
-                if (vzA == vzB && (uint)vzA < VertexDim)
+                PopulateBeamGridFromStoryBeams(graph, topStory);
+            }
+            else
+            {
+                for (int i = 0; i < graph.WallBays.Count; i++)
                 {
-                    int x0 = vxA < vxB ? vxA : vxB;
-                    int x1 = vxA < vxB ? vxB : vxA;
-                    for (int gx = x0; gx < x1; gx++)
-                        if ((uint)gx < GridDim) _horizBeamDag[vzA * GridDim + gx] = plateDag;
-                }
-                else if (vxA == vxB && (uint)vxA < VertexDim)
-                {
-                    int z0 = vzA < vzB ? vzA : vzB;
-                    int z1 = vzA < vzB ? vzB : vzA;
-                    for (int gz = z0; gz < z1; gz++)
-                        if ((uint)gz < GridDim) _vertBeamDag[gz * VertexDim + vxA] = plateDag;
+                    ModularWallBay bay = graph.WallBays[i];
+                    if (bay.StoryIndex != topStory || bay.EdgeKind == ModularEdgeKind.ChamferExterior45) continue;
+                    int plateDag = GetBayPlateDagId(bay.BayId);
+                    if (plateDag < 0) continue;
+
+                    int vxA = (int)MathF.Round(bay.LocalA.X / cellM - graph.GridOriginX);
+                    int vzA = (int)MathF.Round(bay.LocalA.Y / cellM - graph.GridOriginZ);
+                    int vxB = (int)MathF.Round(bay.LocalB.X / cellM - graph.GridOriginX);
+                    int vzB = (int)MathF.Round(bay.LocalB.Y / cellM - graph.GridOriginZ);
+
+                    if (vzA == vzB && (uint)vzA < VertexDim)
+                    {
+                        int x0 = vxA < vxB ? vxA : vxB;
+                        int x1 = vxA < vxB ? vxB : vxA;
+                        for (int gx = x0; gx < x1; gx++)
+                            if ((uint)gx < GridDim) _horizBeamDag[vzA * GridDim + gx] = plateDag;
+                    }
+                    else if (vxA == vxB && (uint)vxA < VertexDim)
+                    {
+                        int z0 = vzA < vzB ? vzA : vzB;
+                        int z1 = vzA < vzB ? vzB : vzA;
+                        for (int gz = z0; gz < z1; gz++)
+                            if ((uint)gz < GridDim) _vertBeamDag[gz * VertexDim + vxA] = plateDag;
+                    }
                 }
             }
 
             const int maxTieCells = 2;
-            EmitAtticTieBeamAxisPass(graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad, alongZ: false, maxSegCells: maxTieCells, outElements, outMacroVolumes, outDagEmits, outDagEdges);
-            EmitAtticTieBeamAxisPass(graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad, alongZ: true, maxSegCells: maxTieCells, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            EmitAtticTieBeamAxisPass(graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad, steel, alongZ: false, maxSegCells: maxTieCells, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            EmitAtticTieBeamAxisPass(graph, topStory, eaveY, minGx, maxGx, minGz, maxGz, tieDiam, tieRad, steel, alongZ: true, maxSegCells: maxTieCells, outElements, outMacroVolumes, outDagEmits, outDagEdges);
         }
 
         private void EmitAtticTieBeamAxisPass(
@@ -3825,6 +4115,7 @@ namespace Stratocraft.Core.Construction
             int maxGz,
             float tieDiam,
             float tieRad,
+            bool steel,
             bool alongZ,
             int maxSegCells,
             List<PlanElementEmit> outElements,
@@ -3833,6 +4124,8 @@ namespace Stratocraft.Core.Construction
             List<DagEdgePair> outDagEdges)
         {
             float cellM = ModularBuildingPlanGraph.HalfModuleM;
+            DagRequiredTool tieTool = steel ? DagRequiredTool.SteelBeamAndWrench : DagRequiredTool.ConcretePourBucket;
+            float tieHalfW = steel ? tieRad : ColumnHalfWidthM;
 
             if (!alongZ)
             {
@@ -3876,9 +4169,12 @@ namespace Stratocraft.Core.Construction
                             float len = dW.Length();
                             if (len >= 0.30f)
                             {
-                                Quaternion rot = CreateFromToUp(new Vector3(dW.X / len, 0f, dW.Y / len));
+                                Vector3 dirW3 = new Vector3(dW.X / len, 0f, dW.Y / len);
+                                Quaternion rot = steel
+                                    ? CreateFromToUp(dirW3)
+                                    : CreateBasisRotation(Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY)), dirW3, Vector3.UnitY);
                                 Vector3 pos = new Vector3((wA.X + wB.X) * 0.5f, eaveY, (wA.Y + wB.Y) * 0.5f);
-                                Vector3 he = new Vector3(tieRad, len * 0.5f, tieRad);
+                                Vector3 he = new Vector3(tieHalfW, len * 0.5f, tieRad);
 
                                 int tieDag = AppendPhysicalElementAndDag(
                                     outElements, outDagEmits,
@@ -3896,7 +4192,7 @@ namespace Stratocraft.Core.Construction
                                         IsGrounded = false,
                                         IsBuiltLocked = false
                                     },
-                                    DagLayer.L2b_FloorBeamOrPlate, DagRequiredTool.TimberLog, 0, 0f, false);
+                                    DagLayer.L2b_FloorBeamOrPlate, tieTool, 0, 0f, false);
 
                                 outMacroVolumes.Add(new PlannerMacroVolume
                                 {
@@ -3961,9 +4257,12 @@ namespace Stratocraft.Core.Construction
                             float len = dW.Length();
                             if (len >= 0.30f)
                             {
-                                Quaternion rot = CreateFromToUp(new Vector3(dW.X / len, 0f, dW.Y / len));
+                                Vector3 dirW3 = new Vector3(dW.X / len, 0f, dW.Y / len);
+                                Quaternion rot = steel
+                                    ? CreateFromToUp(dirW3)
+                                    : CreateBasisRotation(Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY)), dirW3, Vector3.UnitY);
                                 Vector3 pos = new Vector3((wA.X + wB.X) * 0.5f, eaveY, (wA.Y + wB.Y) * 0.5f);
-                                Vector3 he = new Vector3(tieRad, len * 0.5f, tieRad);
+                                Vector3 he = new Vector3(tieHalfW, len * 0.5f, tieRad);
 
                                 int tieDag = AppendPhysicalElementAndDag(
                                     outElements, outDagEmits,
@@ -3981,7 +4280,7 @@ namespace Stratocraft.Core.Construction
                                         IsGrounded = false,
                                         IsBuiltLocked = false
                                     },
-                                    DagLayer.L2b_FloorBeamOrPlate, DagRequiredTool.TimberLog, 0, 0f, false);
+                                    DagLayer.L2b_FloorBeamOrPlate, tieTool, 0, 0f, false);
 
                                 outMacroVolumes.Add(new PlannerMacroVolume
                                 {
@@ -4006,7 +4305,1948 @@ namespace Stratocraft.Core.Construction
             }
         }
 
+        // ==================== BETONARME KANONIK COK-KATLI KOLON & HATIL MOTORU (0-GC) ====================
+
+        private static int ChooseBalancedRcBayStepCells(int remainCells, int totalRunCells)
+        {
+            if (remainCells <= 3 || totalRunCells <= 3) return remainCells;
+            if (totalRunCells <= 6)
+            {
+                if (remainCells == 4) return 2;
+                if (remainCells == 5) return 3;
+                if (remainCells == 6) return 2;
+                return remainCells;
+            }
+
+            if (remainCells <= 4) return remainCells;
+            if (remainCells == 5) return 3;
+            if (remainCells == 6) return 3;
+            if (remainCells == 7) return 4;
+            return 3;
+        }
+
+        private static bool IsVertexCutOffBySingleCellChamfer(ModularBuildingPlanGraph graph, int story, int vx, int vz)
+        {
+            bool sw = vx > 0 && vz > 0 && graph.IsCellOccupiedLocalIndex(story, vx - 1, vz - 1);
+            bool se = vx < GridDim && vz > 0 && graph.IsCellOccupiedLocalIndex(story, vx, vz - 1);
+            bool nw = vx > 0 && vz < GridDim && graph.IsCellOccupiedLocalIndex(story, vx - 1, vz);
+            bool ne = vx < GridDim && vz < GridDim && graph.IsCellOccupiedLocalIndex(story, vx, vz);
+
+            int cnt = (sw ? 1 : 0) + (se ? 1 : 0) + (nw ? 1 : 0) + (ne ? 1 : 0);
+            if (cnt != 1) return false;
+
+            if (sw) return graph.GetCellChamferLocalIndex(story, vx - 1, vz - 1) == CornerChamferMask.CutNorthEast;
+            if (se) return graph.GetCellChamferLocalIndex(story, vx, vz - 1) == CornerChamferMask.CutNorthWest;
+            if (nw) return graph.GetCellChamferLocalIndex(story, vx - 1, vz) == CornerChamferMask.CutSouthEast;
+            return graph.GetCellChamferLocalIndex(story, vx, vz) == CornerChamferMask.CutSouthWest;
+        }
+
+        private static void GetChamferEndpointVertices(int gx, int gz, CornerChamferMask ch, out int ax, out int az, out int bx, out int bz)
+        {
+            switch (ch)
+            {
+                case CornerChamferMask.CutNorthEast:
+                    ax = gx; az = gz + 1; bx = gx + 1; bz = gz; return;
+                case CornerChamferMask.CutNorthWest:
+                    ax = gx; az = gz; bx = gx + 1; bz = gz + 1; return;
+                case CornerChamferMask.CutSouthEast:
+                    ax = gx; az = gz; bx = gx + 1; bz = gz + 1; return;
+                default:
+                    ax = gx; az = gz + 1; bx = gx + 1; bz = gz; return;
+            }
+        }
+
+        private static int CountOccupiedCellsTouchingVertex(ModularBuildingPlanGraph graph, int story, int vx, int vz)
+        {
+            int cnt = 0;
+            if (vx > 0 && vz > 0 && graph.IsCellOccupiedLocalIndex(story, vx - 1, vz - 1)) cnt++;
+            if (vx < GridDim && vz > 0 && graph.IsCellOccupiedLocalIndex(story, vx, vz - 1)) cnt++;
+            if (vx > 0 && vz < GridDim && graph.IsCellOccupiedLocalIndex(story, vx - 1, vz)) cnt++;
+            if (vx < GridDim && vz < GridDim && graph.IsCellOccupiedLocalIndex(story, vx, vz)) cnt++;
+            return cnt;
+        }
+
+        private static bool IsInteriorVertexAtLeastTwoCellsFromExterior(ModularBuildingPlanGraph graph, int story, int vx, int vz)
+        {
+            if (vx < 2 || vx > GridDim - 2 || vz < 2 || vz > GridDim - 2) return false;
+            for (int dz = -2; dz <= 1; dz++)
+            {
+                for (int dx = -2; dx <= 1; dx++)
+                {
+                    if ((dx == -2 || dx == 1) && (dz == -2 || dz == 1)) continue;
+                    if (!graph.IsCellOccupiedLocalIndex(story, vx + dx, vz + dz)) return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool IsVertexOnStairwellInteriorSharedEdge(ModularBuildingPlanGraph graph, int fromStory, int vx, int vz)
+        {
+            for (int i = 0; i < graph.Stairwells.Count; i++)
+            {
+                ModularStairwellSpec st = graph.Stairwells[i];
+                if (!st.IsValid || st.FromStory != fromStory || st.StairKind != ModularStairKind.Staircase13Step) continue;
+                CellCoord c0 = st.OriginCell;
+                CellCoord c1 = ModularBuildingPlanGraph.StepCellDir4(c0, st.Direction4);
+                int gx0 = c0.X - graph.GridOriginX, gz0 = c0.Z - graph.GridOriginZ;
+                int gx1 = c1.X - graph.GridOriginX, gz1 = c1.Z - graph.GridOriginZ;
+                if (gx0 == gx1)
+                {
+                    int sharedVz = gz0 > gz1 ? gz0 : gz1;
+                    if (vz == sharedVz && (vx == gx0 || vx == gx0 + 1)) return true;
+                }
+                else if (gz0 == gz1)
+                {
+                    int sharedVx = gx0 > gx1 ? gx0 : gx1;
+                    if (vx == sharedVx && (vz == gz0 || vz == gz0 + 1)) return true;
+                }
+            }
+            return false;
+        }
+
+        private void EnsureSynthColCapacity(int needed)
+        {
+            if (_synthCols.Length < needed)
+            {
+                int cap = _synthCols.Length;
+                while (cap < needed) cap *= 2;
+                Array.Resize(ref _synthCols, cap);
+            }
+        }
+
+        private static float EstimateGroundYNearLocal(ModularBuildingPlanGraph graph, Vector2 localXZ)
+        {
+            if (graph.Posts.Count == 0) return graph.BaseGroundY;
+            float bestSq = float.MaxValue;
+            float bestY = graph.BaseGroundY;
+            for (int i = 0; i < graph.Posts.Count; i++)
+            {
+                float dSq = Vector2.DistanceSquared(localXZ, graph.Posts[i].LocalXZ);
+                if (dSq < bestSq)
+                {
+                    bestSq = dSq;
+                    bestY = graph.Posts[i].GroundY;
+                }
+            }
+            return bestY;
+        }
+
+        private void SynthesizeColumnsForModularZeroGc(ModularBuildingPlanGraph graph, bool steel)
+        {
+            _synthColCount = 0;
+            Array.Fill(_vertexToSynthCol, -1, 0, VerticesPerStory);
+            Array.Clear(_storyVertexHasCol, 0, _storyVertexHasCol.Length);
+
+            float cellM = ModularBuildingPlanGraph.HalfModuleM;
+            int rawCount = graph.Posts.Count;
+            EnsureSynthColCapacity(System.Math.Max(64, rawCount + 64));
+
+            if (steel)
+            {
+                for (int i = 0; i < rawCount; i++)
+                {
+                    ModularPostSpec p = graph.Posts[i];
+                    int vx = (int)MathF.Round(p.LocalXZ.X / cellM - graph.GridOriginX);
+                    int vz = (int)MathF.Round(p.LocalXZ.Y / cellM - graph.GridOriginZ);
+                    bool snapped = (uint)vx < VertexDim && (uint)vz < VertexDim &&
+                                   MathF.Abs((vx + graph.GridOriginX) * cellM - p.LocalXZ.X) <= 0.12f &&
+                                   MathF.Abs((vz + graph.GridOriginZ) * cellM - p.LocalXZ.Y) <= 0.12f;
+
+                    _synthCols[_synthColCount] = new SynthesizedColumnSpec
+                    {
+                        Vx = snapped ? (short)vx : (short)-1,
+                        Vz = snapped ? (short)vz : (short)-1,
+                        LocalXZ = p.LocalXZ,
+                        WorldXZ = p.WorldXZ,
+                        GroundY = p.GroundY,
+                        BaseY = p.BaseY,
+                        TopY = p.TopY,
+                        PlannedEmbedDepthM = p.PlannedEmbedDepthM,
+                        MinStory = p.MinStory,
+                        MaxStory = p.MaxStory,
+                        IsGrounded = p.IsGrounded,
+                        IsBuiltLocked = p.IsBuiltLocked
+                    };
+                    if (snapped)
+                    {
+                        _vertexToSynthCol[vz * VertexDim + vx] = _synthColCount;
+                        int minS = System.Math.Clamp((int)p.MinStory, 0, ModularBuildingPlanGraph.MaxStories - 1);
+                        int maxS = System.Math.Clamp((int)p.MaxStory, minS, ModularBuildingPlanGraph.MaxStories - 1);
+                        for (int s = minS; s <= maxS; s++)
+                        {
+                            _storyVertexHasCol[s * VerticesPerStory + vz * VertexDim + vx] = 1;
+                        }
+                    }
+                    _synthColCount++;
+                }
+                return;
+            }
+
+            // BETONARME (!steel):
+            // 1) Mevcut graph.Posts kayitlarini iceri al
+            for (int i = 0; i < rawCount; i++)
+            {
+                ModularPostSpec p = graph.Posts[i];
+                int vx = (int)MathF.Round(p.LocalXZ.X / cellM - graph.GridOriginX);
+                int vz = (int)MathF.Round(p.LocalXZ.Y / cellM - graph.GridOriginZ);
+                bool snapped = (uint)vx < VertexDim && (uint)vz < VertexDim &&
+                               MathF.Abs((vx + graph.GridOriginX) * cellM - p.LocalXZ.X) <= 0.12f &&
+                               MathF.Abs((vz + graph.GridOriginZ) * cellM - p.LocalXZ.Y) <= 0.12f;
+
+                int minS = System.Math.Clamp((int)p.MinStory, 0, ModularBuildingPlanGraph.MaxStories - 1);
+                int maxS = System.Math.Clamp((int)p.MaxStory, minS, ModularBuildingPlanGraph.MaxStories - 1);
+
+                if (snapped)
+                {
+                    int vFlat = vz * VertexDim + vx;
+                    for (int s = minS; s <= maxS; s++)
+                    {
+                        _storyVertexHasCol[s * VerticesPerStory + vFlat] = 1;
+                    }
+                    int existing = _vertexToSynthCol[vFlat];
+                    if (existing >= 0)
+                    {
+                        ref SynthesizedColumnSpec ex = ref _synthCols[existing];
+                        if (minS < ex.MinStory) ex.MinStory = (byte)minS;
+                        if (maxS > ex.MaxStory) ex.MaxStory = (byte)maxS;
+                        ex.IsGrounded |= p.IsGrounded || ex.MinStory == 0;
+                        ex.IsBuiltLocked |= p.IsBuiltLocked;
+                        continue;
+                    }
+                    _vertexToSynthCol[vFlat] = _synthColCount;
+                }
+
+                EnsureSynthColCapacity(_synthColCount + 1);
+                _synthCols[_synthColCount++] = new SynthesizedColumnSpec
+                {
+                    Vx = snapped ? (short)vx : (short)-1,
+                    Vz = snapped ? (short)vz : (short)-1,
+                    LocalXZ = p.LocalXZ,
+                    WorldXZ = p.WorldXZ,
+                    GroundY = p.GroundY,
+                    BaseY = p.BaseY,
+                    TopY = p.TopY,
+                    PlannedEmbedDepthM = MathF.Max(FoundationPitDepthM, p.PlannedEmbedDepthM),
+                    MinStory = (byte)minS,
+                    MaxStory = (byte)maxS,
+                    IsGrounded = p.IsGrounded || minS == 0,
+                    IsBuiltLocked = p.IsBuiltLocked
+                };
+            }
+
+            int storyCap = System.Math.Clamp(graph.StoryCount, 1, ModularBuildingPlanGraph.MaxStories);
+            bool hasOccupiedCells = graph.OccupiedCells.Count > 0;
+
+            if (hasOccupiedCells)
+            {
+                // 2) Her katta dis koseler, 45° pah uclari ve dengeli cevre bay bolumleri (3.20m..4.80m, 0 adet 1.60m dar kutu!)
+                for (int s = 0; s < storyCap; s++)
+                {
+                    if (graph.GetOccupiedCellCount(s) == 0) continue;
+                    int sOff = s * VerticesPerStory;
+
+                    // 2A) Pah uclari ve dis koseler
+                    for (int gz = 0; gz < GridDim; gz++)
+                    {
+                        for (int gx = 0; gx < GridDim; gx++)
+                        {
+                            if (!graph.IsCellOccupiedLocalIndex(s, gx, gz)) continue;
+                            CornerChamferMask ch = graph.GetCellChamferLocalIndex(s, gx, gz);
+                            if (ch != CornerChamferMask.None)
+                            {
+                                GetChamferEndpointVertices(gx, gz, ch, out int ax, out int az, out int bx, out int bz);
+                                _storyVertexHasCol[sOff + az * VertexDim + ax] = 1;
+                                _storyVertexHasCol[sOff + bz * VertexDim + bx] = 1;
+                            }
+                        }
+                    }
+
+                    for (int vz = 0; vz < VertexDim; vz++)
+                    {
+                        for (int vx = 0; vx < VertexDim; vx++)
+                        {
+                            bool sw = vx > 0 && vz > 0 && graph.IsCellOccupiedLocalIndex(s, vx - 1, vz - 1);
+                            bool se = vx < GridDim && vz > 0 && graph.IsCellOccupiedLocalIndex(s, vx, vz - 1);
+                            bool nw = vx > 0 && vz < GridDim && graph.IsCellOccupiedLocalIndex(s, vx - 1, vz);
+                            bool ne = vx < GridDim && vz < GridDim && graph.IsCellOccupiedLocalIndex(s, vx, vz);
+                            int cnt = (sw ? 1 : 0) + (se ? 1 : 0) + (nw ? 1 : 0) + (ne ? 1 : 0);
+                            bool isDiagSaddle = cnt == 2 && ((sw && ne) || (se && nw));
+                            if (cnt == 1 || cnt == 3 || isDiagSaddle)
+                            {
+                                if (!IsVertexCutOffBySingleCellChamfer(graph, s, vx, vz))
+                                {
+                                    _storyVertexHasCol[sOff + vz * VertexDim + vx] = 1;
+                                }
+                            }
+                        }
+                    }
+
+                    // 2B) Yatay dis cephe kenar run'larini dengeli bay adimlariyla bol
+                    for (int vz = 0; vz < VertexDim; vz++)
+                    {
+                        int gx = 0;
+                        while (gx < GridDim)
+                        {
+                            bool sOcc = vz > 0 && graph.IsCellOccupiedLocalIndex(s, gx, vz - 1);
+                            bool nOcc = vz < GridDim && graph.IsCellOccupiedLocalIndex(s, gx, vz);
+                            bool cut = (sOcc && !nOcc && IsChamferCuttingNorth(graph.GetCellChamferLocalIndex(s, gx, vz - 1))) ||
+                                       (nOcc && !sOcc && IsChamferCuttingSouth(graph.GetCellChamferLocalIndex(s, gx, vz)));
+                            if (sOcc == nOcc || cut) { gx++; continue; }
+
+                            bool signSouth = sOcc;
+                            int runStart = gx;
+                            gx++;
+                            while (gx < GridDim)
+                            {
+                                bool sO = vz > 0 && graph.IsCellOccupiedLocalIndex(s, gx, vz - 1);
+                                bool nO = vz < GridDim && graph.IsCellOccupiedLocalIndex(s, gx, vz);
+                                bool chC = (sO && !nO && IsChamferCuttingNorth(graph.GetCellChamferLocalIndex(s, gx, vz - 1))) ||
+                                           (nO && !sO && IsChamferCuttingSouth(graph.GetCellChamferLocalIndex(s, gx, vz)));
+                                if (sO == nO || chC || sO != signSouth) break;
+                                gx++;
+                            }
+                            int runEnd = gx;
+                            int totalCells = runEnd - runStart;
+                            _storyVertexHasCol[sOff + vz * VertexDim + runStart] = 1;
+                            _storyVertexHasCol[sOff + vz * VertexDim + runEnd] = 1;
+
+                            int cur = runStart;
+                            while (cur < runEnd)
+                            {
+                                int step = ChooseBalancedRcBayStepCells(runEnd - cur, totalCells);
+                                cur += step;
+                                _storyVertexHasCol[sOff + vz * VertexDim + cur] = 1;
+                            }
+                        }
+                    }
+
+                    // 2C) Dikey dis cephe kenar run'larini dengeli bay adimlariyla bol
+                    for (int vx = 0; vx < VertexDim; vx++)
+                    {
+                        int gz = 0;
+                        while (gz < GridDim)
+                        {
+                            bool wOcc = vx > 0 && graph.IsCellOccupiedLocalIndex(s, vx - 1, gz);
+                            bool eOcc = vx < GridDim && graph.IsCellOccupiedLocalIndex(s, vx, gz);
+                            bool cut = (wOcc && !eOcc && IsChamferCuttingEast(graph.GetCellChamferLocalIndex(s, vx - 1, gz))) ||
+                                       (eOcc && !wOcc && IsChamferCuttingWest(graph.GetCellChamferLocalIndex(s, vx, gz)));
+                            if (wOcc == eOcc || cut) { gz++; continue; }
+
+                            bool signWest = wOcc;
+                            int runStart = gz;
+                            gz++;
+                            while (gz < GridDim)
+                            {
+                                bool wO = vx > 0 && graph.IsCellOccupiedLocalIndex(s, vx - 1, gz);
+                                bool eO = vx < GridDim && graph.IsCellOccupiedLocalIndex(s, vx, gz);
+                                bool chC = (wO && !eO && IsChamferCuttingEast(graph.GetCellChamferLocalIndex(s, vx - 1, gz))) ||
+                                           (eO && !wO && IsChamferCuttingWest(graph.GetCellChamferLocalIndex(s, vx, gz)));
+                                if (wO == eO || chC || wO != signWest) break;
+                                gz++;
+                            }
+                            int runEnd = gz;
+                            int totalCells = runEnd - runStart;
+                            _storyVertexHasCol[sOff + runStart * VertexDim + vx] = 1;
+                            _storyVertexHasCol[sOff + runEnd * VertexDim + vx] = 1;
+
+                            int cur = runStart;
+                            while (cur < runEnd)
+                            {
+                                int step = ChooseBalancedRcBayStepCells(runEnd - cur, totalCells);
+                                cur += step;
+                                _storyVertexHasCol[sOff + cur * VertexDim + vx] = 1;
+                            }
+                        }
+                    }
+                }
+
+                // 3) Yukari yonlu kat surekliligi (Story 0'daki cevre/merkez kolonlar ust kat doluysa kesilmez!)
+                for (int s = 1; s < storyCap; s++)
+                {
+                    if (graph.GetOccupiedCellCount(s) == 0) continue;
+                    int prevOff = (s - 1) * VerticesPerStory;
+                    int curOff = s * VerticesPerStory;
+                    for (int vz = 0; vz < VertexDim; vz++)
+                    {
+                        for (int vx = 0; vx < VertexDim; vx++)
+                        {
+                            int vFlat = vz * VertexDim + vx;
+                            if (_storyVertexHasCol[prevOff + vFlat] == 0) continue;
+
+                            int occ = CountOccupiedCellsTouchingVertex(graph, s, vx, vz);
+                            if (occ >= 1 && occ <= 3 && !IsVertexCutOffBySingleCellChamfer(graph, s, vx, vz))
+                            {
+                                _storyVertexHasCol[curOff + vFlat] = 1;
+                            }
+                            else if (occ == 4 &&
+                                     IsInteriorVertexAtLeastTwoCellsFromExterior(graph, s, vx, vz) &&
+                                     !IsVertexOnStairwellInteriorSharedEdge(graph, s - 1, vx, vz) &&
+                                     !IsVertexOnStairwellInteriorSharedEdge(graph, s, vx, vz))
+                            {
+                                _storyVertexHasCol[curOff + vFlat] = 1;
+                            }
+                        }
+                    }
+                }
+
+                // 4) Genis aciklik (> 4.00m X ve Z) ic merkez aks kolon kesisimleri
+                for (int s = 0; s < storyCap; s++)
+                {
+                    if (graph.GetOccupiedCellCount(s) == 0) continue;
+                    int sOff = s * VerticesPerStory;
+                    Array.Clear(_rcColAxisX, 0, VertexDim);
+                    Array.Clear(_rcColAxisZ, 0, VertexDim);
+
+                    for (int vz = 0; vz < VertexDim; vz++)
+                    {
+                        for (int vx = 0; vx < VertexDim; vx++)
+                        {
+                            if (_storyVertexHasCol[sOff + vz * VertexDim + vx] == 0) continue;
+                            int occ = CountOccupiedCellsTouchingVertex(graph, s, vx, vz);
+                            if (occ >= 1 && occ <= 3)
+                            {
+                                _rcColAxisX[vx] = 1;
+                                _rcColAxisZ[vz] = 1;
+                            }
+                        }
+                    }
+
+                    for (int vz = 2; vz <= GridDim - 2; vz++)
+                    {
+                        if (_rcColAxisZ[vz] == 0) continue;
+                        for (int vx = 2; vx <= GridDim - 2; vx++)
+                        {
+                            if (_rcColAxisX[vx] == 0) continue;
+                            if (CountOccupiedCellsTouchingVertex(graph, s, vx, vz) != 4) continue;
+                            if (!IsInteriorVertexAtLeastTwoCellsFromExterior(graph, s, vx, vz)) continue;
+                            if (IsVertexOnStairwellInteriorSharedEdge(graph, s, vx, vz)) continue;
+                            if (s > 0 && IsVertexOnStairwellInteriorSharedEdge(graph, s - 1, vx, vz)) continue;
+                            _storyVertexHasCol[sOff + vz * VertexDim + vx] = 1;
+                        }
+                    }
+                }
+
+                // 5) Asagi -> Yukari dusey yuk yolu hizalamasi
+                for (int s = storyCap - 1; s >= 1; s--)
+                {
+                    int upOff = s * VerticesPerStory;
+                    int dnOff = (s - 1) * VerticesPerStory;
+                    for (int vz = 0; vz < VertexDim; vz++)
+                    {
+                        for (int vx = 0; vx < VertexDim; vx++)
+                        {
+                            int vFlat = vz * VertexDim + vx;
+                            if (_storyVertexHasCol[upOff + vFlat] == 0) continue;
+                            int occBelow = CountOccupiedCellsTouchingVertex(graph, s - 1, vx, vz);
+                            if (occBelow >= 1 && occBelow <= 3 && !IsVertexCutOffBySingleCellChamfer(graph, s - 1, vx, vz))
+                            {
+                                _storyVertexHasCol[dnOff + vFlat] = 1;
+                            }
+                            else if (occBelow == 4 &&
+                                     IsInteriorVertexAtLeastTwoCellsFromExterior(graph, s - 1, vx, vz) &&
+                                     !IsVertexOnStairwellInteriorSharedEdge(graph, s - 1, vx, vz))
+                            {
+                                _storyVertexHasCol[dnOff + vFlat] = 1;
+                            }
+                        }
+                    }
+                }
+
+                for (int s = 1; s < storyCap; s++)
+                {
+                    if (graph.GetOccupiedCellCount(s) == 0) continue;
+                    int prevOff = (s - 1) * VerticesPerStory;
+                    int curOff = s * VerticesPerStory;
+                    for (int vz = 0; vz < VertexDim; vz++)
+                    {
+                        for (int vx = 0; vx < VertexDim; vx++)
+                        {
+                            int vFlat = vz * VertexDim + vx;
+                            if (_storyVertexHasCol[prevOff + vFlat] == 0) continue;
+                            int occ = CountOccupiedCellsTouchingVertex(graph, s, vx, vz);
+                            if ((occ >= 1 && occ <= 3 && !IsVertexCutOffBySingleCellChamfer(graph, s, vx, vz)) ||
+                                (occ == 4 && IsInteriorVertexAtLeastTwoCellsFromExterior(graph, s, vx, vz) &&
+                                 !IsVertexOnStairwellInteriorSharedEdge(graph, s - 1, vx, vz) &&
+                                 !IsVertexOnStairwellInteriorSharedEdge(graph, s, vx, vz)))
+                            {
+                                _storyVertexHasCol[curOff + vFlat] = 1;
+                            }
+                        }
+                    }
+                }
+
+                // 6) Tum aktif (vx, vz) kolonlarini _synthCols icine materyalize et / guncelle
+                for (int vz = 0; vz < VertexDim; vz++)
+                {
+                    for (int vx = 0; vx < VertexDim; vx++)
+                    {
+                        int vFlat = vz * VertexDim + vx;
+                        int minS = -1;
+                        int maxS = -1;
+                        for (int s = 0; s < storyCap; s++)
+                        {
+                            if (_storyVertexHasCol[s * VerticesPerStory + vFlat] != 0)
+                            {
+                                if (minS < 0) minS = s;
+                                maxS = s;
+                            }
+                        }
+                        if (minS < 0) continue;
+
+                        int colIdx = _vertexToSynthCol[vFlat];
+                        if (colIdx >= 0)
+                        {
+                            ref SynthesizedColumnSpec sc = ref _synthCols[colIdx];
+                            sc.MinStory = (byte)minS;
+                            sc.MaxStory = (byte)maxS;
+                            sc.IsGrounded = minS == 0;
+                            sc.PlannedEmbedDepthM = sc.IsGrounded ? MathF.Max(FoundationPitDepthM, sc.PlannedEmbedDepthM) : 0f;
+                            sc.TopY = graph.BaseGroundY + (maxS + 1) * graph.StoryHeightM;
+                            for (int s = minS; s <= maxS; s++)
+                            {
+                                _storyVertexHasCol[s * VerticesPerStory + vFlat] = 1;
+                            }
+                        }
+                        else
+                        {
+                            Vector2 locXZ = new Vector2((vx + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                            Vector2 worldXZ = graph.LocalToWorldXZ(locXZ);
+                            float groundY = EstimateGroundYNearLocal(graph, locXZ);
+                            bool grounded = minS == 0;
+                            float anchorY = MathF.Min(graph.BaseGroundY, groundY);
+
+                            EnsureSynthColCapacity(_synthColCount + 1);
+                            int newIdx = _synthColCount++;
+                            _vertexToSynthCol[vFlat] = newIdx;
+                            _synthCols[newIdx] = new SynthesizedColumnSpec
+                            {
+                                Vx = (short)vx,
+                                Vz = (short)vz,
+                                LocalXZ = locXZ,
+                                WorldXZ = worldXZ,
+                                GroundY = groundY,
+                                BaseY = grounded ? (anchorY - FoundationPitDepthM) : (graph.BaseGroundY + minS * graph.StoryHeightM),
+                                TopY = graph.BaseGroundY + (maxS + 1) * graph.StoryHeightM,
+                                PlannedEmbedDepthM = grounded ? FoundationPitDepthM : 0f,
+                                MinStory = (byte)minS,
+                                MaxStory = (byte)maxS,
+                                IsGrounded = grounded,
+                                IsBuiltLocked = false
+                            };
+                            for (int s = minS; s <= maxS; s++)
+                            {
+                                _storyVertexHasCol[s * VerticesPerStory + vFlat] = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private bool HasSynthColumnAtGridVertexOnStory(int vx, int vz, int story)
+        {
+            if ((uint)vx >= VertexDim || (uint)vz >= VertexDim || (uint)story >= ModularBuildingPlanGraph.MaxStories)
+                return false;
+            int colIdx = _vertexToSynthCol[vz * VertexDim + vx];
+            if (colIdx < 0) return false;
+            ref readonly SynthesizedColumnSpec sc = ref _synthCols[colIdx];
+            return story >= sc.MinStory && story <= sc.MaxStory;
+        }
+
+        private int FindSynthColumnOnStoryNearLocal(Vector2 localXZ, int story, float tolM = 0.14f)
+        {
+            float bestSq = tolM * tolM;
+            int best = -1;
+            for (int i = 0; i < _synthColCount; i++)
+            {
+                ref readonly SynthesizedColumnSpec sc = ref _synthCols[i];
+                if (story < sc.MinStory || story > sc.MaxStory) continue;
+                float dSq = Vector2.DistanceSquared(localXZ, sc.LocalXZ);
+                if (dSq <= bestSq)
+                {
+                    bestSq = dSq;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        private int SplitWallBayAtColumnsZeroGc(
+            ModularBuildingPlanGraph graph,
+            in ModularWallBay bay,
+            int story,
+            Span<SubBaySlice> outSlices)
+        {
+            Vector2 ab = bay.LocalB - bay.LocalA;
+            float lenSq = ab.LengthSquared();
+            if (lenSq < 0.09f || outSlices.Length == 0)
+            {
+                if (outSlices.Length > 0)
+                {
+                    outSlices[0] = new SubBaySlice
+                    {
+                        Bay = bay,
+                        ColIdxA = FindSynthColumnOnStoryNearLocal(bay.LocalA, story),
+                        ColIdxB = FindSynthColumnOnStoryNearLocal(bay.LocalB, story)
+                    };
+                    return 1;
+                }
+                return 0;
+            }
+
+            float len = MathF.Sqrt(lenSq);
+            Vector2 dir = ab / len;
+            int hitCount = 0;
+
+            _baySplitT[0] = 0f;
+            _baySplitCol[0] = FindSynthColumnOnStoryNearLocal(bay.LocalA, story);
+            hitCount = 1;
+
+            for (int i = 0; i < _synthColCount && hitCount < _baySplitT.Length - 1; i++)
+            {
+                ref readonly SynthesizedColumnSpec sc = ref _synthCols[i];
+                if (story < sc.MinStory || story > sc.MaxStory) continue;
+                Vector2 ap = sc.LocalXZ - bay.LocalA;
+                float proj = Vector2.Dot(ap, dir);
+                if (proj <= 0.25f || proj >= len - 0.25f) continue;
+                Vector2 perp = ap - dir * proj;
+                if (perp.LengthSquared() > 0.08f * 0.08f) continue;
+
+                float t = proj / len;
+                bool dup = false;
+                for (int k = 0; k < hitCount; k++)
+                {
+                    if (MathF.Abs(_baySplitT[k] - t) * len <= 0.20f) { dup = true; break; }
+                }
+                if (dup) continue;
+
+                int ins = hitCount;
+                while (ins > 1 && _baySplitT[ins - 1] > t)
+                {
+                    _baySplitT[ins] = _baySplitT[ins - 1];
+                    _baySplitCol[ins] = _baySplitCol[ins - 1];
+                    ins--;
+                }
+                _baySplitT[ins] = t;
+                _baySplitCol[ins] = i;
+                hitCount++;
+            }
+
+            _baySplitT[hitCount] = 1f;
+            _baySplitCol[hitCount] = FindSynthColumnOnStoryNearLocal(bay.LocalB, story);
+            hitCount++;
+
+            int segCount = System.Math.Min(hitCount - 1, outSlices.Length);
+            bool assignedDoor = false;
+            int bestDoorSlice = 0;
+            if (segCount > 1 && bay.Opening == WallOpeningKind.Door)
+            {
+                float widest = -1f;
+                for (int s = 0; s < segCount; s++)
+                {
+                    float slLen = (_baySplitT[s + 1] - _baySplitT[s]) * len;
+                    if (slLen > widest) { widest = slLen; bestDoorSlice = s; }
+                }
+            }
+
+            for (int s = 0; s < segCount; s++)
+            {
+                float t0 = _baySplitT[s];
+                float t1 = _baySplitT[s + 1];
+                Vector2 locA = Vector2.Lerp(bay.LocalA, bay.LocalB, t0);
+                Vector2 locB = Vector2.Lerp(bay.LocalA, bay.LocalB, t1);
+                float slSpan = Vector2.Distance(locA, locB);
+
+                WallOpeningKind subOpening = bay.Opening;
+                if (segCount > 1 && subOpening != WallOpeningKind.Solid)
+                {
+                    if (subOpening == WallOpeningKind.Door)
+                    {
+                        if (!assignedDoor && s == bestDoorSlice)
+                        {
+                            subOpening = WallOpeningKind.Door;
+                            assignedDoor = true;
+                        }
+                        else
+                        {
+                            subOpening = WallOpeningKind.Solid;
+                        }
+                    }
+                    else if (subOpening == WallOpeningKind.SingleWindow || subOpening == WallOpeningKind.DoubleWindow)
+                    {
+                        subOpening = slSpan >= 2.15f ? WallOpeningKind.SingleWindow : WallOpeningKind.Solid;
+                    }
+                }
+
+                ModularWallBay sub = bay;
+                sub.LocalA = locA;
+                sub.LocalB = locB;
+                sub.WorldA = graph.LocalToWorldXZ(locA);
+                sub.WorldB = graph.LocalToWorldXZ(locB);
+                sub.SpanM = slSpan;
+                sub.Opening = subOpening;
+                sub.PostIndexA = _baySplitCol[s];
+                sub.PostIndexB = _baySplitCol[s + 1];
+
+                outSlices[s] = new SubBaySlice
+                {
+                    Bay = sub,
+                    ColIdxA = _baySplitCol[s],
+                    ColIdxB = _baySplitCol[s + 1]
+                };
+            }
+
+            return segCount;
+        }
+
+        private static bool HasCollinearWallBayBeyondEndpoint(
+            ModularBuildingPlanGraph graph,
+            int story,
+            Vector2 endpointLocal,
+            bool horizontalAxis,
+            int signDir)
+        {
+            for (int i = 0; i < graph.WallBays.Count; i++)
+            {
+                ModularWallBay b = graph.WallBays[i];
+                if (b.StoryIndex != story || b.EdgeKind == ModularEdgeKind.ChamferExterior45) continue;
+                Vector2 d = b.LocalB - b.LocalA;
+                bool isHoriz = MathF.Abs(d.Y) <= 0.05f && MathF.Abs(d.X) > 0.20f;
+                bool isVert = MathF.Abs(d.X) <= 0.05f && MathF.Abs(d.Y) > 0.20f;
+                if (horizontalAxis && isHoriz && MathF.Abs(b.LocalA.Y - endpointLocal.Y) <= 0.06f)
+                {
+                    float minX = MathF.Min(b.LocalA.X, b.LocalB.X);
+                    float maxX = MathF.Max(b.LocalA.X, b.LocalB.X);
+                    if (signDir < 0 && minX < endpointLocal.X - 0.15f && maxX >= endpointLocal.X - 0.06f) return true;
+                    if (signDir > 0 && maxX > endpointLocal.X + 0.15f && minX <= endpointLocal.X + 0.06f) return true;
+                }
+                else if (!horizontalAxis && isVert && MathF.Abs(b.LocalA.X - endpointLocal.X) <= 0.06f)
+                {
+                    float minZ = MathF.Min(b.LocalA.Y, b.LocalB.Y);
+                    float maxZ = MathF.Max(b.LocalA.Y, b.LocalB.Y);
+                    if (signDir < 0 && minZ < endpointLocal.Y - 0.15f && maxZ >= endpointLocal.Y - 0.06f) return true;
+                    if (signDir > 0 && maxZ > endpointLocal.Y + 0.15f && minZ <= endpointLocal.Y + 0.06f) return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsHorizGridEdgeBlockedByStairOnStory(ModularBuildingPlanGraph graph, int story, int gx, int vz)
+        {
+            for (int i = 0; i < graph.Stairwells.Count; i++)
+            {
+                ModularStairwellSpec st = graph.Stairwells[i];
+                if (!st.IsValid || st.FromStory != story || st.StairKind != ModularStairKind.Staircase13Step) continue;
+                CellCoord c0 = st.OriginCell;
+                CellCoord c1 = ModularBuildingPlanGraph.StepCellDir4(c0, st.Direction4);
+                int gx0 = c0.X - graph.GridOriginX, gz0 = c0.Z - graph.GridOriginZ;
+                int gx1 = c1.X - graph.GridOriginX, gz1 = c1.Z - graph.GridOriginZ;
+                if (gx0 == gx1 && gx0 == gx && (gz0 > gz1 ? gz0 : gz1) == vz) return true;
+            }
+            return false;
+        }
+
+        private static bool IsVertGridEdgeBlockedByStairOnStory(ModularBuildingPlanGraph graph, int story, int vx, int gz)
+        {
+            for (int i = 0; i < graph.Stairwells.Count; i++)
+            {
+                ModularStairwellSpec st = graph.Stairwells[i];
+                if (!st.IsValid || st.FromStory != story || st.StairKind != ModularStairKind.Staircase13Step) continue;
+                CellCoord c0 = st.OriginCell;
+                CellCoord c1 = ModularBuildingPlanGraph.StepCellDir4(c0, st.Direction4);
+                int gx0 = c0.X - graph.GridOriginX, gz0 = c0.Z - graph.GridOriginZ;
+                int gx1 = c1.X - graph.GridOriginX, gz1 = c1.Z - graph.GridOriginZ;
+                if (gz0 == gz1 && gz0 == gz && (gx0 > gx1 ? gx0 : gx1) == vx) return true;
+            }
+            return false;
+        }
+
+        private static bool HasStoryHorizContinuationAtVertex(
+            ModularBuildingPlanGraph graph,
+            int story,
+            int upperStory,
+            bool hasFloorOrFlatRoofGirders,
+            Vector2 endpointLocal,
+            int vx,
+            int vz,
+            int signDir)
+        {
+            if (HasCollinearWallBayBeyondEndpoint(graph, story, endpointLocal, horizontalAxis: true, signDir))
+                return true;
+            if (!hasFloorOrFlatRoofGirders || (uint)vz >= VertexDim) return false;
+
+            int gx = signDir < 0 ? (vx - 1) : vx;
+            if ((uint)gx >= GridDim) return false;
+            if (IsHorizGridEdgeBlockedByStairOnStory(graph, story, gx, vz)) return false;
+
+            bool southOcc = vz > 0 && (graph.IsCellOccupiedLocalIndex(story, gx, vz - 1) ||
+                                       (upperStory >= 0 && graph.IsCellOccupiedLocalIndex(upperStory, gx, vz - 1)));
+            bool northOcc = vz < GridDim && (graph.IsCellOccupiedLocalIndex(story, gx, vz) ||
+                                             (upperStory >= 0 && graph.IsCellOccupiedLocalIndex(upperStory, gx, vz)));
+            if (!southOcc && !northOcc) return false;
+
+            if (southOcc && !northOcc && IsChamferCuttingNorth(graph.GetCellChamferLocalIndex(story, gx, vz - 1))) return false;
+            if (northOcc && !southOcc && IsChamferCuttingSouth(graph.GetCellChamferLocalIndex(story, gx, vz))) return false;
+            return true;
+        }
+
+        private static bool HasStoryVertContinuationAtVertex(
+            ModularBuildingPlanGraph graph,
+            int story,
+            int upperStory,
+            bool hasFloorOrFlatRoofGirders,
+            Vector2 endpointLocal,
+            int vx,
+            int vz,
+            int signDir)
+        {
+            if (HasCollinearWallBayBeyondEndpoint(graph, story, endpointLocal, horizontalAxis: false, signDir))
+                return true;
+            if (!hasFloorOrFlatRoofGirders || (uint)vx >= VertexDim) return false;
+
+            int gz = signDir < 0 ? (vz - 1) : vz;
+            if ((uint)gz >= GridDim) return false;
+            if (IsVertGridEdgeBlockedByStairOnStory(graph, story, vx, gz)) return false;
+
+            bool westOcc = vx > 0 && (graph.IsCellOccupiedLocalIndex(story, vx - 1, gz) ||
+                                      (upperStory >= 0 && graph.IsCellOccupiedLocalIndex(upperStory, vx - 1, gz)));
+            bool eastOcc = vx < GridDim && (graph.IsCellOccupiedLocalIndex(story, vx, gz) ||
+                                            (upperStory >= 0 && graph.IsCellOccupiedLocalIndex(upperStory, vx, gz)));
+            if (!westOcc && !eastOcc) return false;
+
+            if (westOcc && !eastOcc && IsChamferCuttingEast(graph.GetCellChamferLocalIndex(story, vx - 1, gz))) return false;
+            if (eastOcc && !westOcc && IsChamferCuttingWest(graph.GetCellChamferLocalIndex(story, vx, gz))) return false;
+            return true;
+        }
+
+        private void EmitRcStoryPerimeterAndPartitionRingBeams(
+            ModularBuildingPlanGraph graph,
+            int story,
+            int postCount,
+            float colHalfW,
+            float beamDiam,
+            float beamHalfH,
+            DagRequiredTool frameBeamTool,
+            Span<SubBaySlice> subBayScratch,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            const byte NodeMaskNegX = 1;
+            const byte NodeMaskPosX = 2;
+            const byte NodeMaskHoriz = 3;
+            const byte NodeMaskNegZ = 4;
+            const byte NodeMaskPosZ = 8;
+            const byte NodeMaskVert = 12;
+
+            float cellM = ModularBuildingPlanGraph.HalfModuleM;
+            float storyBaseY = graph.BaseGroundY + story * graph.StoryHeightM;
+            float topBeamY = storyBaseY + graph.StoryHeightM;
+            int maskBase = story * VerticesPerStory;
+            int topOccStory = FindTopOccupiedStoryIndex(graph);
+            int upperStory = (story + 1 < graph.StoryCount && graph.GetOccupiedCellCount(story + 1) > 0) ? (story + 1) : -1;
+            bool hasFloorOrFlatRoofGirders = upperStory >= 0 || (story == topOccStory && graph.RoofStyle == RoofStylePreset.FlatTerrace);
+
+            // Pass 0: X-ekseni ve diyagonal cevre/bolme kirisleri (dis uc dugumleri +colHalfW uzar; es-dogrultulu kirisler kolon merkezinde sifir cakismayla bulusur)
+            // Pass 1: Z-ekseni kirisleri (X-kirisi sahipli dugumlerde +colHalfW iceriden alinip sifir Z-fighting 90° alin birlesimi yapar)
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int i = 0; i < graph.WallBays.Count; i++)
+                {
+                    ModularWallBay rawBay = graph.WallBays[i];
+                    if (rawBay.StoryIndex != story || rawBay.SpanM < 0.30f) continue;
+
+                    Vector2 rawDirL = rawBay.LocalB - rawBay.LocalA;
+                    bool isVertAxis = rawBay.EdgeKind != ModularEdgeKind.ChamferExterior45 &&
+                                      MathF.Abs(rawDirL.X) <= 0.05f && MathF.Abs(rawDirL.Y) > 0.20f;
+                    bool isHorizAxis = rawBay.EdgeKind != ModularEdgeKind.ChamferExterior45 &&
+                                       MathF.Abs(rawDirL.Y) <= 0.05f && MathF.Abs(rawDirL.X) > 0.20f;
+
+                    if ((pass == 0 && isVertAxis) || (pass == 1 && !isVertAxis)) continue;
+
+                    int sliceCount = SplitWallBayAtColumnsZeroGc(graph, in rawBay, story, subBayScratch);
+                    int firstPlateDag = -1;
+
+                    for (int sl = 0; sl < sliceCount; sl++)
+                    {
+                        ModularWallBay sub = subBayScratch[sl].Bay;
+                        int colA = subBayScratch[sl].ColIdxA;
+                        int colB = subBayScratch[sl].ColIdxB;
+
+                        Vector2 geomLocA = sub.LocalA;
+                        Vector2 geomLocB = sub.LocalB;
+
+                        if (isHorizAxis)
+                        {
+                            bool aIsMin = geomLocA.X <= geomLocB.X;
+                            Vector2 minPt = aIsMin ? geomLocA : geomLocB;
+                            Vector2 maxPt = aIsMin ? geomLocB : geomLocA;
+                            int vz = (int)MathF.Round(sub.LocalA.Y / cellM - graph.GridOriginZ);
+                            int vx0 = (int)MathF.Round(minPt.X / cellM - graph.GridOriginX);
+                            int vx1 = (int)MathF.Round(maxPt.X / cellM - graph.GridOriginX);
+
+                            if ((uint)vz < VertexDim && (uint)vx0 < VertexDim && (uint)vx1 < VertexDim)
+                            {
+                                byte m0 = _storyNodeMask[maskBase + vz * VertexDim + vx0];
+                                if ((m0 & NodeMaskVert) != 0 || (m0 & NodeMaskPosX) != 0)
+                                {
+                                    minPt.X += colHalfW;
+                                }
+                                else
+                                {
+                                    m0 |= NodeMaskPosX;
+                                    bool isOuterMinSlice = sl == (aIsMin ? 0 : sliceCount - 1);
+                                    if (isOuterMinSlice && (m0 & NodeMaskNegX) == 0 &&
+                                        !HasStoryHorizContinuationAtVertex(graph, story, upperStory, hasFloorOrFlatRoofGirders, minPt, vx0, vz, signDir: -1))
+                                    {
+                                        minPt.X -= colHalfW;
+                                        m0 |= NodeMaskNegX;
+                                    }
+                                    _storyNodeMask[maskBase + vz * VertexDim + vx0] = m0;
+                                }
+
+                                for (int vxMid = vx0 + 1; vxMid < vx1; vxMid++)
+                                {
+                                    _storyNodeMask[maskBase + vz * VertexDim + vxMid] |= NodeMaskHoriz;
+                                }
+
+                                byte m1 = _storyNodeMask[maskBase + vz * VertexDim + vx1];
+                                if ((m1 & NodeMaskVert) != 0 || (m1 & NodeMaskNegX) != 0)
+                                {
+                                    maxPt.X -= colHalfW;
+                                }
+                                else
+                                {
+                                    m1 |= NodeMaskNegX;
+                                    bool isOuterMaxSlice = sl == (aIsMin ? sliceCount - 1 : 0);
+                                    if (isOuterMaxSlice && (m1 & NodeMaskPosX) == 0 &&
+                                        !HasStoryHorizContinuationAtVertex(graph, story, upperStory, hasFloorOrFlatRoofGirders, maxPt, vx1, vz, signDir: +1))
+                                    {
+                                        maxPt.X += colHalfW;
+                                        m1 |= NodeMaskPosX;
+                                    }
+                                    _storyNodeMask[maskBase + vz * VertexDim + vx1] = m1;
+                                }
+                            }
+
+                            if (maxPt.X - minPt.X >= 0.24f)
+                            {
+                                geomLocA = aIsMin ? minPt : maxPt;
+                                geomLocB = aIsMin ? maxPt : minPt;
+                            }
+                        }
+                        else if (isVertAxis)
+                        {
+                            bool aIsMin = geomLocA.Y <= geomLocB.Y;
+                            Vector2 minPt = aIsMin ? geomLocA : geomLocB;
+                            Vector2 maxPt = aIsMin ? geomLocB : geomLocA;
+                            int vx = (int)MathF.Round(sub.LocalA.X / cellM - graph.GridOriginX);
+                            int vz0 = (int)MathF.Round(minPt.Y / cellM - graph.GridOriginZ);
+                            int vz1 = (int)MathF.Round(maxPt.Y / cellM - graph.GridOriginZ);
+
+                            if ((uint)vx < VertexDim && (uint)vz0 < VertexDim && (uint)vz1 < VertexDim)
+                            {
+                                byte m0 = _storyNodeMask[maskBase + vz0 * VertexDim + vx];
+                                if ((m0 & NodeMaskHoriz) != 0 || (m0 & NodeMaskPosZ) != 0)
+                                {
+                                    minPt.Y += colHalfW;
+                                }
+                                else
+                                {
+                                    m0 |= NodeMaskPosZ;
+                                    bool isOuterMinSlice = sl == (aIsMin ? 0 : sliceCount - 1);
+                                    if (isOuterMinSlice && (m0 & NodeMaskNegZ) == 0 &&
+                                        !HasStoryVertContinuationAtVertex(graph, story, upperStory, hasFloorOrFlatRoofGirders, minPt, vx, vz0, signDir: -1))
+                                    {
+                                        minPt.Y -= colHalfW;
+                                        m0 |= NodeMaskNegZ;
+                                    }
+                                    _storyNodeMask[maskBase + vz0 * VertexDim + vx] = m0;
+                                }
+
+                                for (int vzMid = vz0 + 1; vzMid < vz1; vzMid++)
+                                {
+                                    _storyNodeMask[maskBase + vzMid * VertexDim + vx] |= NodeMaskVert;
+                                }
+
+                                byte m1 = _storyNodeMask[maskBase + vz1 * VertexDim + vx];
+                                if ((m1 & NodeMaskHoriz) != 0 || (m1 & NodeMaskNegZ) != 0)
+                                {
+                                    maxPt.Y -= colHalfW;
+                                }
+                                else
+                                {
+                                    m1 |= NodeMaskNegZ;
+                                    bool isOuterMaxSlice = sl == (aIsMin ? sliceCount - 1 : 0);
+                                    if (isOuterMaxSlice && (m1 & NodeMaskPosZ) == 0 &&
+                                        !HasStoryVertContinuationAtVertex(graph, story, upperStory, hasFloorOrFlatRoofGirders, maxPt, vx, vz1, signDir: +1))
+                                    {
+                                        maxPt.Y += colHalfW;
+                                        m1 |= NodeMaskPosZ;
+                                    }
+                                    _storyNodeMask[maskBase + vz1 * VertexDim + vx] = m1;
+                                }
+                            }
+
+                            if (maxPt.Y - minPt.Y >= 0.24f)
+                            {
+                                geomLocA = aIsMin ? minPt : maxPt;
+                                geomLocB = aIsMin ? maxPt : minPt;
+                            }
+                        }
+
+                        Vector2 wA = graph.LocalToWorldXZ(geomLocA);
+                        Vector2 wB = graph.LocalToWorldXZ(geomLocB);
+                        Vector2 deltaW = wB - wA;
+                        float segLen = deltaW.Length();
+                        if (segLen < 0.24f) continue;
+
+                        Vector3 dirW3 = new Vector3(deltaW.X / segLen, 0f, deltaW.Y / segLen);
+                        Vector3 wallNormal = Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY));
+                        Quaternion blockRot = CreateBasisRotation(wallNormal, dirW3, Vector3.UnitY);
+
+                        Vector2 segMid = (wA + wB) * 0.5f;
+                        Vector3 platePos = new Vector3(segMid.X, topBeamY, segMid.Y);
+                        Vector3 plateHe = new Vector3(colHalfW, segLen * 0.5f, beamHalfH);
+
+                        int postDagA = GetPostDagForStory(colA, story, postCount);
+                        int postDagB = GetPostDagForStory(colB, story, postCount);
+                        Vector2 midLoc = (sub.LocalA + sub.LocalB) * 0.5f;
+                        int fallbackSupportDag = story == 0
+                            ? FindNearestFoundationSlabDag(graph, midLoc)
+                            : FindAnyNearestStoryBeamDag(story - 1, midLoc);
+                        if (fallbackSupportDag < 0) fallbackSupportDag = FindAnyNearestGroundPostDag(graph, midLoc);
+
+                        int plateDagId = AppendPhysicalElementAndDag(
+                            outElements,
+                            outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.FloorBeam,
+                                Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                                StoryIndex = rawBay.StoryIndex,
+                                WallBayId = rawBay.BayId,
+                                Position = platePos,
+                                Rotation = blockRot,
+                                LengthM = segLen,
+                                DiameterM = beamDiam,
+                                HalfExtents = plateHe,
+                                IsGrounded = false,
+                                IsBuiltLocked = rawBay.IsBuiltLocked
+                            },
+                            DagLayer.L2b_FloorBeamOrPlate,
+                            frameBeamTool,
+                            courseIndex: sl,
+                            plannedEmbedDepthM: 0f,
+                            needsPostGrooveOrMortise: false);
+
+                        outMacroVolumes.Add(new PlannerMacroVolume
+                        {
+                            Position = platePos,
+                            Rotation = blockRot,
+                            HalfExtents = plateHe,
+                            Kind = PlanElementKind.FloorBeam,
+                            Stage = PlanBuildStage.Stage3_BeamsAndFloor,
+                            StoryIndex = rawBay.StoryIndex,
+                            IsCylinder = false
+                        });
+
+                        if (postDagA >= 0) AddDagEdge(outDagEdges, postDagA, plateDagId);
+                        if (postDagB >= 0) AddDagEdge(outDagEdges, postDagB, plateDagId);
+                        if (postDagA < 0 && postDagB < 0 && fallbackSupportDag >= 0)
+                        {
+                            AddDagEdge(outDagEdges, fallbackSupportDag, plateDagId);
+                        }
+
+                        if (firstPlateDag < 0) firstPlateDag = plateDagId;
+                        RecordStoryBeam(rawBay.StoryIndex, rawBay.BayId, plateDagId, sub.LocalA, sub.LocalB, topBeamY);
+                    }
+
+                    if ((uint)rawBay.BayId < (uint)_bayPlateDagIds.Length && firstPlateDag >= 0)
+                    {
+                        _bayPlateDagIds[rawBay.BayId] = firstPlateDag;
+                    }
+                }
+            }
+        }
+
+        private void LinkUpperStoryColumnsToSupportingBeamsDag(
+            int upperStory,
+            int postCount,
+            List<DagEdgePair> outDagEdges)
+        {
+            if (upperStory <= 0 || upperStory >= ModularBuildingPlanGraph.MaxStories) return;
+            int supportStory = upperStory - 1;
+            for (int i = 0; i < postCount; i++)
+            {
+                int formSlot = upperStory * postCount + i;
+                if ((uint)formSlot >= (uint)_colFirstFormDag.Length) continue;
+                int formDag = _colFirstFormDag[formSlot];
+                if (formDag < 0) continue;
+
+                int beamDag = FindSupportingStoryBeamDag(supportStory, _synthCols[i].LocalXZ, 0.75f);
+                if (beamDag >= 0)
+                {
+                    AddDagEdge(outDagEdges, beamDag, formDag);
+                }
+            }
+        }
+
+        private void PopulateBeamGridFromStoryBeams(ModularBuildingPlanGraph graph, int storyIndex)
+        {
+            float cellM = ModularBuildingPlanGraph.HalfModuleM;
+            for (int i = 0; i < _storyBeamCount; i++)
+            {
+                ref readonly BeamRecord rec = ref _storyBeams[i];
+                if (rec.StoryIndex != storyIndex || rec.DagId < 0) continue;
+
+                float fxA = rec.LocalA.X / cellM - graph.GridOriginX;
+                float fzA = rec.LocalA.Y / cellM - graph.GridOriginZ;
+                float fxB = rec.LocalB.X / cellM - graph.GridOriginX;
+                float fzB = rec.LocalB.Y / cellM - graph.GridOriginZ;
+                int vxA = (int)MathF.Round(fxA);
+                int vzA = (int)MathF.Round(fzA);
+                int vxB = (int)MathF.Round(fxB);
+                int vzB = (int)MathF.Round(fzB);
+
+                if (MathF.Abs(fzA - vzA) <= 0.08f && MathF.Abs(fzB - vzB) <= 0.08f && vzA == vzB && (uint)vzA < VertexDim)
+                {
+                    int x0 = vxA < vxB ? vxA : vxB;
+                    int x1 = vxA < vxB ? vxB : vxA;
+                    for (int gx = x0; gx < x1; gx++)
+                    {
+                        if ((uint)gx < GridDim) _horizBeamDag[vzA * GridDim + gx] = rec.DagId;
+                    }
+                }
+                else if (MathF.Abs(fxA - vxA) <= 0.08f && MathF.Abs(fxB - vxB) <= 0.08f && vxA == vxB && (uint)vxA < VertexDim)
+                {
+                    int z0 = vzA < vzB ? vzA : vzB;
+                    int z1 = vzA < vzB ? vzB : vzA;
+                    for (int gz = z0; gz < z1; gz++)
+                    {
+                        if ((uint)gz < GridDim) _vertBeamDag[gz * VertexDim + vxA] = rec.DagId;
+                    }
+                }
+            }
+        }
+
+        private void EmitRcFloorOrRoofGirders(
+            ModularBuildingPlanGraph graph,
+            int supportStory,
+            int upperStory,
+            float deckY,
+            int minGx,
+            int maxGx,
+            int minGz,
+            int maxGz,
+            float beamDiam,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            const int maxBeamCells = 4;
+            float cellM = ModularBuildingPlanGraph.HalfModuleM;
+            Array.Clear(_needGirderVx, 0, VertexDim);
+            Array.Clear(_needGirderVz, 0, VertexDim);
+
+            // Kolon akslari, ust kat geri-cekme kolon akslari, dis sinirlar ve merdiven/kapak kenarlari kiris hattidir!
+            for (int vz = minGz; vz <= maxGz + 1; vz++)
+            {
+                for (int vx = minGx; vx <= maxGx + 1; vx++)
+                {
+                    if (_vertPostDag[vz * VertexDim + vx] >= 0 ||
+                        (upperStory >= 0 && HasSynthColumnAtGridVertexOnStory(vx, vz, upperStory)))
+                    {
+                        _needGirderVx[vx] = 1;
+                        _needGirderVz[vz] = 1;
+                    }
+                }
+            }
+
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    if (_stairCutMask[gz * GridDim + gx] != 0)
+                    {
+                        _needGirderVx[gx] = 1;
+                        _needGirderVx[gx + 1] = 1;
+                        _needGirderVz[gz] = 1;
+                        _needGirderVz[gz + 1] = 1;
+                    }
+                }
+            }
+
+            // Span > 4.00m (>= 3 hucre = 4.80m) fakat ara kolonsuz aciklik varsa merkez aks kirisi ekle
+            if (maxGx - minGx + 1 >= 3)
+            {
+                bool anyInteriorVx = false;
+                for (int vx = minGx + 1; vx <= maxGx; vx++) if (_needGirderVx[vx] != 0) { anyInteriorVx = true; break; }
+                if (!anyInteriorVx) _needGirderVx[minGx + (maxGx - minGx + 1) / 2] = 1;
+            }
+            if (maxGz - minGz + 1 >= 3)
+            {
+                bool anyInteriorVz = false;
+                for (int vz = minGz + 1; vz <= maxGz; vz++) if (_needGirderVz[vz] != 0) { anyInteriorVz = true; break; }
+                if (!anyInteriorVz) _needGirderVz[minGz + (maxGz - minGz + 1) / 2] = 1;
+            }
+
+            // Gecis A: Merdiven tarafindan kesilmeyen kesintisiz Z-kirisleri (merdiven yanal trimmer kirisleri dahil!)
+            EmitRcVerticalGirderLines(
+                graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM,
+                onlyUnblockedLines: true, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+
+            // Gecis B: X-ekseni ana & merdiven baslik kirisleri (Gecis A'daki trimmer kirislerine T-birlesimle tam oturur, havada kalmaz!)
+            EmitRcHorizontalGirderLines(
+                graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM,
+                forceAllNeededLines: false, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+
+            // Gecis C: Yatay merdiven tarafindan bolunen kalan Z-kirisleri (Gecis B'deki yatay trimmer'a tam oturur!)
+            EmitRcVerticalGirderLines(
+                graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM,
+                onlyUnblockedLines: false, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+
+            // Gecis D: Genis aciklik (>= 3x3 hucre) icinde hicbir kenarinda kiris olmayan tabliye hucresi kaldiysa tali dis kirisi ekle
+            bool addedSecondaryRib = false;
+            for (int gz = minGz; gz <= maxGz; gz++)
+            {
+                for (int gx = minGx; gx <= maxGx; gx++)
+                {
+                    int cIdx = gz * GridDim + gx;
+                    if (_floorCellMask[cIdx] == 0 || _stairCutMask[cIdx] != 0) continue;
+                    if (_horizBeamDag[gz * GridDim + gx] < 0 &&
+                        _horizBeamDag[(gz + 1) * GridDim + gx] < 0 &&
+                        _vertBeamDag[gz * VertexDim + gx] < 0 &&
+                        _vertBeamDag[gz * VertexDim + (gx + 1)] < 0)
+                    {
+                        _needGirderVz[gz + 1] = 1;
+                        addedSecondaryRib = true;
+                    }
+                }
+            }
+            if (addedSecondaryRib)
+            {
+                EmitRcHorizontalGirderLines(
+                    graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM,
+                    forceAllNeededLines: true, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            }
+        }
+
+        private void EmitRcVerticalGirderLines(
+            ModularBuildingPlanGraph graph,
+            int supportStory,
+            float deckY,
+            int minGx,
+            int maxGx,
+            int minGz,
+            int maxGz,
+            float beamDiam,
+            int maxBeamCells,
+            float cellM,
+            bool onlyUnblockedLines,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            for (int vx = minGx; vx <= maxGx + 1; vx++)
+            {
+                if (onlyUnblockedLines)
+                {
+                    bool anyBlocked = false;
+                    for (int gzChk = minGz; gzChk <= maxGz; gzChk++)
+                    {
+                        if (_vertBeamBlockedByStair[gzChk * VertexDim + vx] != 0) { anyBlocked = true; break; }
+                    }
+                    if (anyBlocked) continue;
+                }
+
+                int gz = minGz;
+                while (gz <= maxGz)
+                {
+                    bool westOcc = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                    bool eastOcc = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                    bool isBoundary = westOcc != eastOcc;
+                    bool isStairEdge = (vx > 0 && _stairCutMask[gz * GridDim + (vx - 1)] != 0) ||
+                                       (vx < GridDim && _stairCutMask[gz * GridDim + vx] != 0);
+                    bool cutByChamfer =
+                        (westOcc && !eastOcc && IsChamferCuttingEast(_floorCellChamfer[gz * GridDim + (vx - 1)])) ||
+                        (eastOcc && !westOcc && IsChamferCuttingWest(_floorCellChamfer[gz * GridDim + vx]));
+
+                    bool needVert = (westOcc || eastOcc) &&
+                                    !cutByChamfer &&
+                                    _vertBeamDag[gz * VertexDim + vx] < 0 &&
+                                    _vertBeamBlockedByStair[gz * VertexDim + vx] == 0 &&
+                                    (isBoundary || isStairEdge || _needGirderVx[vx] != 0);
+                    if (!needVert) { gz++; continue; }
+
+                    int runStart = gz;
+                    gz++;
+                    while (gz <= maxGz)
+                    {
+                        bool wO = vx > 0 && _floorCellMask[gz * GridDim + (vx - 1)] != 0;
+                        bool eO = vx < GridDim && _floorCellMask[gz * GridDim + vx] != 0;
+                        bool bnd = wO != eO;
+                        bool stE = (vx > 0 && _stairCutMask[gz * GridDim + (vx - 1)] != 0) ||
+                                   (vx < GridDim && _stairCutMask[gz * GridDim + vx] != 0);
+                        bool chCut =
+                            (wO && !eO && IsChamferCuttingEast(_floorCellChamfer[gz * GridDim + (vx - 1)])) ||
+                            (eO && !wO && IsChamferCuttingWest(_floorCellChamfer[gz * GridDim + vx]));
+                        if (!(wO || eO) || chCut ||
+                            _vertBeamDag[gz * VertexDim + vx] >= 0 ||
+                            _vertBeamBlockedByStair[gz * VertexDim + vx] != 0 ||
+                            !(bnd || stE || _needGirderVx[vx] != 0))
+                        {
+                            break;
+                        }
+                        gz++;
+                    }
+                    int runEnd = gz;
+
+                    int segA = runStart;
+                    int maskBase = supportStory * VerticesPerStory;
+                    while (segA < runEnd)
+                    {
+                        int segB = segA + 1;
+                        while (segB < runEnd && (segB - segA) < maxBeamCells)
+                        {
+                            byte mMid = _storyNodeMask[maskBase + segB * VertexDim + vx];
+                            if (_vertPostDag[segB * VertexDim + vx] >= 0 ||
+                                (mMid & 3) != 0 ||
+                                HasHorizBeamTouchingVertex(vx, segB))
+                                break;
+                            segB++;
+                        }
+
+                        Vector2 locA = new Vector2((vx + graph.GridOriginX) * cellM, (segA + graph.GridOriginZ) * cellM);
+                        Vector2 locB = new Vector2((vx + graph.GridOriginX) * cellM, (segB + graph.GridOriginZ) * cellM);
+
+                        float trimA;
+                        byte mA = _storyNodeMask[maskBase + segA * VertexDim + vx];
+                        if ((mA & 3) != 0 || (mA & 8) != 0 || HasHorizBeamTouchingVertex(vx, segA))
+                        {
+                            trimA = ColumnHalfWidthM;
+                        }
+                        else
+                        {
+                            mA |= 8;
+                            bool hasSouthCont = segA > 0 && (_vertBeamDag[(segA - 1) * VertexDim + vx] >= 0 || (mA & 4) != 0);
+                            if (!hasSouthCont)
+                            {
+                                mA |= 4;
+                                trimA = -ColumnHalfWidthM;
+                            }
+                            else
+                            {
+                                trimA = 0f;
+                            }
+                            _storyNodeMask[maskBase + segA * VertexDim + vx] = mA;
+                        }
+
+                        for (int vzMid = segA + 1; vzMid < segB; vzMid++)
+                        {
+                            _storyNodeMask[maskBase + vzMid * VertexDim + vx] |= 12;
+                        }
+
+                        float trimB;
+                        byte mB = _storyNodeMask[maskBase + segB * VertexDim + vx];
+                        if ((mB & 3) != 0 || (mB & 4) != 0 || HasHorizBeamTouchingVertex(vx, segB))
+                        {
+                            trimB = ColumnHalfWidthM;
+                        }
+                        else
+                        {
+                            mB |= 4;
+                            bool hasNorthCont = (segB < runEnd) ||
+                                                (segB < GridDim && (_vertBeamDag[segB * VertexDim + vx] >= 0 || (mB & 8) != 0));
+                            if (!hasNorthCont)
+                            {
+                                mB |= 8;
+                                trimB = -ColumnHalfWidthM;
+                            }
+                            else
+                            {
+                                trimB = 0f;
+                            }
+                            _storyNodeMask[maskBase + segB * VertexDim + vx] = mB;
+                        }
+
+                        int parentA = ResolveGridVertexFloorBeamParent(supportStory, vx, segA, locA, allowHoriz: true);
+                        int parentB = ResolveGridVertexFloorBeamParent(supportStory, vx, segB, locB, allowHoriz: true);
+
+                        int joistDag = EmitModularFloorBeamSegment(
+                            graph, supportStory, deckY, locA, locB,
+                            parentA, parentB, beamDiam, steel: false,
+                            outElements, outMacroVolumes, outDagEmits, outDagEdges,
+                            trimStartM: trimA, trimEndM: trimB);
+
+                        for (int vzShor = segA; vzShor <= segB; vzShor++)
+                        {
+                            if ((uint)vzShor < VertexDim && _shoringGridDag[vzShor * VertexDim + vx] >= 0)
+                            {
+                                AddDagEdge(outDagEdges, _shoringGridDag[vzShor * VertexDim + vx], joistDag);
+                            }
+                        }
+
+                        for (int k = segA; k < segB; k++) _vertBeamDag[k * VertexDim + vx] = joistDag;
+                        segA = segB;
+                    }
+                }
+            }
+        }
+
+        private void EmitRcHorizontalGirderLines(
+            ModularBuildingPlanGraph graph,
+            int supportStory,
+            float deckY,
+            int minGx,
+            int maxGx,
+            int minGz,
+            int maxGz,
+            float beamDiam,
+            int maxBeamCells,
+            float cellM,
+            bool forceAllNeededLines,
+            List<PlanElementEmit> outElements,
+            List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits,
+            List<DagEdgePair> outDagEdges)
+        {
+            for (int vz = minGz; vz <= maxGz + 1; vz++)
+            {
+                int gx = minGx;
+                while (gx <= maxGx)
+                {
+                    bool southOcc = vz > 0 && _floorCellMask[(vz - 1) * GridDim + gx] != 0;
+                    bool northOcc = vz < GridDim && _floorCellMask[vz * GridDim + gx] != 0;
+                    bool isBoundary = southOcc != northOcc;
+                    bool isStairEdge = (vz > 0 && _stairCutMask[(vz - 1) * GridDim + gx] != 0) ||
+                                       (vz < GridDim && _stairCutMask[vz * GridDim + gx] != 0);
+                    bool cutByChamfer =
+                        (southOcc && !northOcc && IsChamferCuttingNorth(_floorCellChamfer[(vz - 1) * GridDim + gx])) ||
+                        (northOcc && !southOcc && IsChamferCuttingSouth(_floorCellChamfer[vz * GridDim + gx]));
+
+                    bool needHoriz = (southOcc || northOcc) &&
+                                     !cutByChamfer &&
+                                     _horizBeamDag[vz * GridDim + gx] < 0 &&
+                                     _horizBeamBlockedByStair[vz * GridDim + gx] == 0 &&
+                                     (isBoundary || isStairEdge || _needGirderVz[vz] != 0 || forceAllNeededLines && _needGirderVz[vz] != 0);
+                    if (!needHoriz) { gx++; continue; }
+
+                    int runStart = gx;
+                    gx++;
+                    while (gx <= maxGx)
+                    {
+                        bool sO = vz > 0 && _floorCellMask[(vz - 1) * GridDim + gx] != 0;
+                        bool nO = vz < GridDim && _floorCellMask[vz * GridDim + gx] != 0;
+                        bool bnd = sO != nO;
+                        bool stE = (vz > 0 && _stairCutMask[(vz - 1) * GridDim + gx] != 0) ||
+                                   (vz < GridDim && _stairCutMask[vz * GridDim + gx] != 0);
+                        bool chCut =
+                            (sO && !nO && IsChamferCuttingNorth(_floorCellChamfer[(vz - 1) * GridDim + gx])) ||
+                            (nO && !sO && IsChamferCuttingSouth(_floorCellChamfer[vz * GridDim + gx]));
+                        if (!(sO || nO) || chCut ||
+                            _horizBeamDag[vz * GridDim + gx] >= 0 ||
+                            _horizBeamBlockedByStair[vz * GridDim + gx] != 0 ||
+                            !(bnd || stE || _needGirderVz[vz] != 0))
+                        {
+                            break;
+                        }
+                        gx++;
+                    }
+                    int runEnd = gx;
+
+                    int segA = runStart;
+                    int maskBase = supportStory * VerticesPerStory;
+                    while (segA < runEnd)
+                    {
+                        int segB = segA + 1;
+                        while (segB < runEnd && (segB - segA) < maxBeamCells)
+                        {
+                            byte mMid = _storyNodeMask[maskBase + vz * VertexDim + segB];
+                            if (_vertPostDag[vz * VertexDim + segB] >= 0 ||
+                                (mMid & 12) != 0 ||
+                                HasVertBeamTouchingVertex(segB, vz))
+                                break;
+                            segB++;
+                        }
+
+                        Vector2 locA = new Vector2((segA + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+                        Vector2 locB = new Vector2((segB + graph.GridOriginX) * cellM, (vz + graph.GridOriginZ) * cellM);
+
+                        float trimA;
+                        byte mA = _storyNodeMask[maskBase + vz * VertexDim + segA];
+                        if ((mA & 12) != 0 || (mA & 2) != 0 || HasVertBeamTouchingVertex(segA, vz))
+                        {
+                            trimA = ColumnHalfWidthM;
+                        }
+                        else
+                        {
+                            mA |= 2;
+                            bool hasWestCont = segA > 0 && (_horizBeamDag[vz * GridDim + (segA - 1)] >= 0 || (mA & 1) != 0);
+                            if (!hasWestCont)
+                            {
+                                mA |= 1;
+                                trimA = -ColumnHalfWidthM;
+                            }
+                            else
+                            {
+                                trimA = 0f;
+                            }
+                            _storyNodeMask[maskBase + vz * VertexDim + segA] = mA;
+                        }
+
+                        for (int vxMid = segA + 1; vxMid < segB; vxMid++)
+                        {
+                            _storyNodeMask[maskBase + vz * VertexDim + vxMid] |= 3;
+                        }
+
+                        float trimB;
+                        byte mB = _storyNodeMask[maskBase + vz * VertexDim + segB];
+                        if ((mB & 12) != 0 || (mB & 1) != 0 || HasVertBeamTouchingVertex(segB, vz))
+                        {
+                            trimB = ColumnHalfWidthM;
+                        }
+                        else
+                        {
+                            mB |= 1;
+                            bool hasEastCont = (segB < runEnd) ||
+                                               (segB < GridDim && (_horizBeamDag[vz * GridDim + segB] >= 0 || (mB & 2) != 0));
+                            if (!hasEastCont)
+                            {
+                                mB |= 2;
+                                trimB = -ColumnHalfWidthM;
+                            }
+                            else
+                            {
+                                trimB = 0f;
+                            }
+                            _storyNodeMask[maskBase + vz * VertexDim + segB] = mB;
+                        }
+
+                        int parentA = ResolveGridVertexFloorBeamParent(supportStory, segA, vz, locA, allowHoriz: false);
+                        int parentB = ResolveGridVertexFloorBeamParent(supportStory, segB, vz, locB, allowHoriz: false);
+
+                        int girderDag = EmitModularFloorBeamSegment(
+                            graph, supportStory, deckY, locA, locB,
+                            parentA, parentB, beamDiam, steel: false,
+                            outElements, outMacroVolumes, outDagEmits, outDagEdges,
+                            trimStartM: trimA, trimEndM: trimB);
+
+                        for (int vxShor = segA; vxShor <= segB; vxShor++)
+                        {
+                            if ((uint)vxShor < VertexDim && _shoringGridDag[vz * VertexDim + vxShor] >= 0)
+                            {
+                                AddDagEdge(outDagEdges, _shoringGridDag[vz * VertexDim + vxShor], girderDag);
+                            }
+                        }
+
+                        for (int k = segA; k < segB; k++) _horizBeamDag[vz * GridDim + k] = girderDag;
+                        segA = segB;
+                    }
+                }
+            }
+        }
+
         // ==================== GERIYE DONUK LEGACY EMIT YARDIMCILARI ====================
+
+        private void EmitCompleteReinforcedConcreteHousePlanGraph(
+            HousePlanGraph graph,
+            Quaternion qYaw,
+            Vector2 fAxis,
+            Vector2 rAxis,
+            int storyCount,
+            float storyH,
+            float colHalfW,
+            float beamDiam,
+            float beamHalfH,
+            float beamHalfW,
+            float deckThick,
+            List<PlanElementEmit> outElements,
+            List<PlanCoverageZoneSpec> outCoverageZones,
+            List<PlanOpeningEmit> outOpenings)
+        {
+            Vector3 rightW = Vector3.Transform(Vector3.UnitX, qYaw);
+            Vector3 fwdW = Vector3.Transform(Vector3.UnitZ, qYaw);
+
+            // 1) Poligon ayak izi eksen sinirlari & radye temel (ConcreteFoundationSlab)
+            float minF = float.MaxValue, maxF = float.MinValue;
+            float minR = float.MaxValue, maxR = float.MinValue;
+            for (int i = 0; i < graph.Vertices.Count; i++)
+            {
+                Vector2 dv = graph.Vertices[i].Position - graph.CentroidXZ;
+                float pf = Vector2.Dot(dv, fAxis);
+                float pr = Vector2.Dot(dv, rAxis);
+                if (pf < minF) minF = pf;
+                if (pf > maxF) maxF = pf;
+                if (pr < minR) minR = pr;
+                if (pr > maxR) maxR = pr;
+            }
+
+            float spanF = MathF.Max(1.0f, maxF - minF);
+            float spanR = MathF.Max(1.0f, maxR - minR);
+            Quaternion qFlat = CreateBasisRotation(new Vector3(rAxis.X, 0f, rAxis.Y), Vector3.UnitY, new Vector3(fAxis.X, 0f, fAxis.Y));
+            Vector2 boxCenterXZ = graph.CentroidXZ + fAxis * ((minF + maxF) * 0.5f) + rAxis * ((minR + maxR) * 0.5f);
+
+            float raftHalfH = FoundationSlabThicknessM * 0.5f;
+            float raftCenterY = graph.BaseGroundY - raftHalfH;
+            Vector3 raftPos = new Vector3(boxCenterXZ.X, raftCenterY, boxCenterXZ.Y);
+            Vector3 raftHe = new Vector3(spanR * 0.5f + colHalfW, raftHalfH, spanF * 0.5f + colHalfW);
+
+            outElements.Add(new PlanElementEmit
+            {
+                Kind = PlanElementKind.ConcreteFoundationSlab,
+                Stage = PlanBuildStage.Stage1_Posts,
+                StoryIndex = 0,
+                WallBayId = 0,
+                Position = raftPos,
+                Rotation = qFlat,
+                LengthM = spanR + colHalfW * 2f,
+                DiameterM = spanF + colHalfW * 2f,
+                HalfExtents = raftHe,
+                IsGrounded = true,
+                IsBuiltLocked = false
+            });
+
+            // 2) Benzersiz tasiyici kolon XZ listesi (her poligon kosesi + > 4.0m cephelerde <= 3.60m dengeli bay kolonlari + > 4.0m ic merkez aks kolonu)
+            Span<Vector2> colXZList = stackalloc Vector2[64];
+            int colXZCount = 0;
+
+            static void AddUniqueColXZ(ref Span<Vector2> list, ref int count, Vector2 pt)
+            {
+                for (int k = 0; k < count; k++)
+                {
+                    if (Vector2.DistanceSquared(list[k], pt) <= 0.22f * 0.22f) return;
+                }
+                if (count < list.Length) list[count++] = pt;
+            }
+
+            for (int v = 0; v < graph.Vertices.Count; v++)
+            {
+                AddUniqueColXZ(ref colXZList, ref colXZCount, graph.Vertices[v].Position);
+            }
+
+            for (int e = 0; e < graph.ExteriorEdges.Count; e++)
+            {
+                PlanWallEdge edge = graph.ExteriorEdges[e];
+                if ((uint)edge.VertexA >= (uint)graph.Vertices.Count || (uint)edge.VertexB >= (uint)graph.Vertices.Count) continue;
+                Vector2 pA = graph.Vertices[edge.VertexA].Position;
+                Vector2 pB = graph.Vertices[edge.VertexB].Position;
+                float edgeLen = Vector2.Distance(pA, pB);
+                int bays = edgeLen > 4.00f ? System.Math.Max(2, (int)MathF.Ceiling(edgeLen / CanonicalRcBaySpanXM)) : 1;
+                for (int b = 1; b < bays; b++)
+                {
+                    AddUniqueColXZ(ref colXZList, ref colXZCount, Vector2.Lerp(pA, pB, (float)b / bays));
+                }
+            }
+
+            if (graph.IsPolygonClosed && spanR > 4.00f && spanF > 4.00f && graph.ContainsPoint(boxCenterXZ, marginM: 0.80f))
+            {
+                AddUniqueColXZ(ref colXZList, ref colXZCount, boxCenterXZ);
+            }
+
+            // Not: HousePlanGraph.Columns ahsap DefaultMaxBaySpanM (3.2m) 3-bay izgarasini tuttugu icin
+            // Betonarme (3.6m x 2.7m 2x2 bay) cephe tugla dolgulari icine fazladan ahsap direk kopyalanmaz!
+
+            // 3) HER KATTA (Story 0 VE Story 1+): ConcreteColumn + eslesmis RebarCage + 4 sokulebilir FormworkPanel
+            for (int s = 0; s < storyCount; s++)
+            {
+                bool isGroundStory = s == 0;
+                PlanBuildStage liftStage = isGroundStory ? PlanBuildStage.Stage1_Posts : PlanBuildStage.Stage3_BeamsAndFloor;
+                float storyFloorY = graph.BaseGroundY + s * storyH;
+                float storyCeilY = graph.BaseGroundY + (s + 1) * storyH;
+                float colBotY = isGroundStory
+                    ? (graph.BaseGroundY - FoundationPitDepthM)
+                    : (storyFloorY + beamHalfH + deckThick);
+                float colTopY = MathF.Max(colBotY + 0.50f, storyCeilY - beamHalfH);
+                float colLen = colTopY - colBotY;
+                float colMidY = colBotY + colLen * 0.5f;
+
+                float formBotY = isGroundStory ? graph.BaseGroundY : colBotY;
+                float formH = MathF.Max(0.45f, colTopY - formBotY);
+                float formMidY = formBotY + formH * 0.5f;
+
+                for (int c = 0; c < colXZCount; c++)
+                {
+                    Vector2 xz = colXZList[c];
+                    Vector3 formCenter = new Vector3(xz.X, formMidY, xz.Y);
+                    for (int side = 0; side < 4; side++)
+                    {
+                        float off = colHalfW + FormworkThicknessM * 0.5f;
+                        Vector3 formPos = side switch
+                        {
+                            0 => formCenter + rightW * off,
+                            1 => formCenter - rightW * off,
+                            2 => formCenter + fwdW * off,
+                            _ => formCenter - fwdW * off
+                        };
+                        Vector3 formHe = side < 2
+                            ? new Vector3(FormworkThicknessM * 0.5f, formH * 0.5f, colHalfW)
+                            : new Vector3(colHalfW + FormworkThicknessM, formH * 0.5f, FormworkThicknessM * 0.5f);
+
+                        outElements.Add(new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.FormworkPanel,
+                            Stage = liftStage,
+                            StoryIndex = s,
+                            WallBayId = 0,
+                            Position = formPos,
+                            Rotation = qYaw,
+                            LengthM = formH,
+                            DiameterM = colHalfW * 2f,
+                            HalfExtents = formHe,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        });
+                        LastEmittedFormworkCount++;
+                    }
+
+                    float rebarBotY = isGroundStory ? (colBotY + 0.04f) : (colBotY + 0.02f);
+                    float rebarTopY = colTopY - 0.02f;
+                    float rebarLen = MathF.Max(0.42f, rebarTopY - rebarBotY);
+                    outElements.Add(new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.RebarCage,
+                        Stage = liftStage,
+                        StoryIndex = s,
+                        WallBayId = 0,
+                        Position = new Vector3(xz.X, (rebarBotY + rebarTopY) * 0.5f, xz.Y),
+                        Rotation = qYaw,
+                        LengthM = rebarLen,
+                        DiameterM = colHalfW * 1.30f,
+                        HalfExtents = new Vector3(colHalfW * 0.65f, rebarLen * 0.5f, colHalfW * 0.65f),
+                        IsGrounded = isGroundStory,
+                        IsBuiltLocked = false
+                    });
+
+                    outElements.Add(new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.ConcreteColumn,
+                        Stage = liftStage,
+                        StoryIndex = s,
+                        WallBayId = 0,
+                        Position = new Vector3(xz.X, colMidY, xz.Y),
+                        Rotation = qYaw,
+                        LengthM = colLen,
+                        DiameterM = colHalfW * 2f,
+                        HalfExtents = new Vector3(colHalfW, colLen * 0.5f, colHalfW),
+                        IsGrounded = isGroundStory,
+                        IsBuiltLocked = false
+                    });
+                }
+            }
+
+            // 4) Her katta kolon basliklarini kesintisiz baglayan yatay RC hatil kirisleri + tabliye + en son kolonlar arasi tugla dolgu duvarlar
+            int bayId = 1;
+            var clippedSegs = AcquireClippedSegs();
+
+            for (int s = 0; s < storyCount; s++)
+            {
+                float storyBaseY = graph.BaseGroundY + s * storyH;
+                float topBeamY = storyBaseY + storyH;
+
+                for (int e = 0; e < graph.ExteriorEdges.Count; e++)
+                {
+                    PlanWallEdge edge = graph.ExteriorEdges[e];
+                    if ((uint)edge.VertexA >= (uint)graph.Vertices.Count || (uint)edge.VertexB >= (uint)graph.Vertices.Count) continue;
+                    Vector2 pA = graph.Vertices[edge.VertexA].Position;
+                    Vector2 pB = graph.Vertices[edge.VertexB].Position;
+                    float edgeLen = Vector2.Distance(pA, pB);
+                    int bays = edgeLen > 4.00f ? System.Math.Max(2, (int)MathF.Ceiling(edgeLen / CanonicalRcBaySpanXM)) : 1;
+
+                    for (int b = 0; b < bays; b++)
+                    {
+                        Vector2 subA = Vector2.Lerp(pA, pB, (float)b / bays);
+                        Vector2 subB = Vector2.Lerp(pA, pB, (float)(b + 1) / bays);
+                        EmitSegmentedGirderBeam(subA, subB, topBeamY, s, edge.IsBuiltLocked, beamDiam, beamHalfW, outElements);
+
+                        bool subHasDoor = (s == 0) && edge.HasDoor && b == 0;
+                        int subWindows = (!subHasDoor && edge.WindowCount > 0) ? 1 : 0;
+                        EmitLegacyWallWithOpenings(
+                            subA, subB, storyBaseY, storyH, s,
+                            subHasDoor, edge.DoorWidthM, subWindows,
+                            edge.IsBuiltLocked, colHalfW, beamHalfH, deckThick, steel: false,
+                            ref bayId, outElements, outOpenings);
+                    }
+                }
+
+                if (graph.IsPolygonClosed && graph.Vertices.Count >= 3)
+                {
+                    if (spanF > 4.00f)
+                    {
+                        clippedSegs.Clear();
+                        ClipLineInsidePolygonAnalytical(graph, boxCenterXZ, rAxis, clippedSegs);
+                        for (int k = 0; k < clippedSegs.Count; k++)
+                        {
+                            EmitSegmentedGirderBeam(clippedSegs[k].A, clippedSegs[k].B, topBeamY, s, false, beamDiam, beamHalfW, outElements);
+                        }
+                    }
+                    if (spanR > 4.00f)
+                    {
+                        clippedSegs.Clear();
+                        ClipLineInsidePolygonAnalytical(graph, boxCenterXZ, fAxis, clippedSegs);
+                        for (int k = 0; k < clippedSegs.Count; k++)
+                        {
+                            EmitSegmentedGirderBeam(clippedSegs[k].A, clippedSegs[k].B, topBeamY, s, false, beamDiam, beamHalfW, outElements);
+                        }
+                    }
+
+                    // Kat veya duz teras cati ConcreteSlabDeck tabliyesi + gecici ShoringProp
+                    bool isUpperFloor = s + 1 < storyCount;
+                    bool isFlatRoof = s == storyCount - 1 && (graph.RoofStyle == RoofStylePreset.FlatTerrace || graph.RoofFaces.Count == 0);
+                    if (isUpperFloor || isFlatRoof)
+                    {
+                        float finishedLowerY = s == 0 ? storyBaseY : (storyBaseY + beamHalfH + deckThick);
+                        float slabSoffitY = topBeamY + beamHalfH;
+                        float propLen = MathF.Max(0.80f, slabSoffitY - finishedLowerY);
+                        PlanBuildStage propStage = (isUpperFloor || s == 0) ? PlanBuildStage.Stage3_BeamsAndFloor : PlanBuildStage.Stage4_RaftersAndRoof;
+                        outElements.Add(new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.ShoringProp,
+                            Stage = propStage,
+                            StoryIndex = s,
+                            WallBayId = 0,
+                            Position = new Vector3(boxCenterXZ.X, finishedLowerY + propLen * 0.5f, boxCenterXZ.Y),
+                            Rotation = Quaternion.Identity,
+                            LengthM = propLen,
+                            DiameterM = ShoringPropDiameterM,
+                            HalfExtents = new Vector3(ShoringPropDiameterM * 0.5f, propLen * 0.5f, ShoringPropDiameterM * 0.5f),
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        });
+                        LastEmittedShoringPropCount++;
+
+                        PlanBuildStage slabStage = isUpperFloor ? PlanBuildStage.Stage3_BeamsAndFloor : PlanBuildStage.Stage4_RaftersAndRoof;
+                        int slabStory = isUpperFloor ? (s + 1) : storyCount;
+                        float slabCenterY = slabSoffitY + deckThick * 0.5f;
+                        Vector3 slabHe = new Vector3(spanR * 0.5f + colHalfW, deckThick * 0.5f, spanF * 0.5f + colHalfW);
+
+                        outElements.Add(new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.RebarCage,
+                            Stage = slabStage,
+                            StoryIndex = slabStory,
+                            WallBayId = 0,
+                            Position = new Vector3(boxCenterXZ.X, slabCenterY, boxCenterXZ.Y),
+                            Rotation = CreateFromToUp(new Vector3(rAxis.X, 0f, rAxis.Y)),
+                            LengthM = spanR,
+                            DiameterM = 0.08f,
+                            HalfExtents = new Vector3(0.04f, spanR * 0.5f, 0.04f),
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        });
+
+                        outElements.Add(new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.ConcreteSlabDeck,
+                            Stage = slabStage,
+                            StoryIndex = slabStory,
+                            WallBayId = 0,
+                            Position = new Vector3(boxCenterXZ.X, slabCenterY, boxCenterXZ.Y),
+                            Rotation = qFlat,
+                            LengthM = spanR + colHalfW * 2f,
+                            DiameterM = spanF + colHalfW * 2f,
+                            HalfExtents = slabHe,
+                            IsGrounded = false,
+                            IsBuiltLocked = false
+                        });
+
+                        outCoverageZones.Add(new PlanCoverageZoneSpec
+                        {
+                            Stage = slabStage,
+                            ElementKind = isUpperFloor ? PlanElementKind.FloorPlank : PlanElementKind.RoofSheathing,
+                            Center = new Vector3(boxCenterXZ.X, slabCenterY + 0.12f, boxCenterXZ.Y),
+                            Rotation = qFlat,
+                            HalfExtents = new Vector3(spanR * 0.48f, 0.25f, spanF * 0.48f)
+                        });
+                    }
+                }
+            }
+
+            float perpClearThreshSq = (colHalfW + WallThicknessM * 0.5f + 0.03f) * (colHalfW + WallThicknessM * 0.5f + 0.03f);
+            Span<float> iwSplitT = stackalloc float[16];
+            for (int iw = 0; iw < graph.InteriorWalls.Count; iw++)
+            {
+                PlanInteriorWall wall = graph.InteriorWalls[iw];
+                if (wall.StoryIndex >= storyCount) continue;
+                float baseY = graph.BaseGroundY + wall.StoryIndex * storyH;
+                Vector2 wStart = wall.Start;
+                Vector2 wEnd = wall.End;
+                Vector2 wDelta = wEnd - wStart;
+                float wLen = wDelta.Length();
+                if (wLen < 0.60f) continue;
+
+                Vector2 wDir = wDelta / wLen;
+                float startTrimProj = 0f;
+                float endTrimProj = wLen;
+                for (int c = 0; c < colXZCount; c++)
+                {
+                    Vector2 ap = colXZList[c] - wStart;
+                    float proj = Vector2.Dot(ap, wDir);
+                    Vector2 perp = ap - wDir * proj;
+                    if (perp.LengthSquared() > perpClearThreshSq) continue;
+                    if (proj > -colHalfW && proj <= colHalfW + 0.25f && proj > startTrimProj)
+                        startTrimProj = proj;
+                    else if (proj >= wLen - (colHalfW + 0.25f) && proj < wLen + colHalfW && proj < endTrimProj)
+                        endTrimProj = proj;
+                }
+
+                if (endTrimProj - startTrimProj < 0.60f) continue;
+                if (startTrimProj > 1e-4f || endTrimProj < wLen - 1e-4f)
+                {
+                    Vector2 origStart = wStart;
+                    wStart = origStart + wDir * startTrimProj;
+                    wEnd = origStart + wDir * endTrimProj;
+                    wDelta = wEnd - wStart;
+                    wLen = wDelta.Length();
+                    if (wLen < 0.60f) continue;
+                }
+
+                iwSplitT[0] = 0f;
+                int tCount = 1;
+                for (int c = 0; c < colXZCount && tCount < iwSplitT.Length - 1; c++)
+                {
+                    Vector2 ap = colXZList[c] - wStart;
+                    float proj = Vector2.Dot(ap, wDir);
+                    if (proj <= colHalfW + 0.20f || proj >= wLen - (colHalfW + 0.20f)) continue;
+                    Vector2 perp = ap - wDir * proj;
+                    if (perp.LengthSquared() > perpClearThreshSq) continue;
+
+                    float t = proj / wLen;
+                    bool dup = false;
+                    for (int k = 0; k < tCount; k++)
+                    {
+                        if (MathF.Abs(iwSplitT[k] - t) * wLen <= 0.25f) { dup = true; break; }
+                    }
+                    if (dup) continue;
+
+                    int ins = tCount;
+                    while (ins > 1 && iwSplitT[ins - 1] > t)
+                    {
+                        iwSplitT[ins] = iwSplitT[ins - 1];
+                        ins--;
+                    }
+                    iwSplitT[ins] = t;
+                    tCount++;
+                }
+                iwSplitT[tCount++] = 1f;
+
+                for (int seg = 0; seg < tCount - 1; seg++)
+                {
+                    Vector2 subStart = Vector2.Lerp(wStart, wEnd, iwSplitT[seg]);
+                    Vector2 subEnd = Vector2.Lerp(wStart, wEnd, iwSplitT[seg + 1]);
+                    bool segHasDoor = wall.HasDoor && seg == 0;
+                    EmitLegacyWallWithOpenings(
+                        subStart, subEnd,
+                        baseY, storyH, wall.StoryIndex,
+                        segHasDoor, wall.DoorWidthM, windowCount: 0,
+                        isLocked: false, colHalfW, beamHalfH, deckThick, steel: false,
+                        ref bayId, outElements, outOpenings);
+                }
+            }
+        }
 
         private static void EmitLegacyWallWithOpenings(
             Vector2 pA,
@@ -4018,74 +6258,146 @@ namespace Stratocraft.Core.Construction
             float doorWidthM,
             int windowCount,
             bool isLocked,
+            float colHalfW,
+            float beamHalfH,
+            float deckThick,
+            bool steel,
             ref int bayIdCounter,
             List<PlanElementEmit> outElements,
             List<PlanOpeningEmit> outOpenings)
         {
             Vector2 delta = pB - pA;
             float totalLen = delta.Length();
-            if (totalLen < 0.40f) return;
+            if (totalLen < 0.60f) return;
 
             Vector3 dir3 = new Vector3(delta.X / totalLen, 0f, delta.Y / totalLen);
             Vector3 normal = Vector3.Normalize(Vector3.Cross(dir3, Vector3.UnitY));
             Quaternion rot = CreateBasisRotation(normal, dir3, Vector3.UnitY);
 
+            float insetM = MathF.Min(colHalfW + 0.004f, totalLen * 0.28f);
+            float tMin = insetM / totalLen;
+            float tMax = 1f - tMin;
+            float clearLen = (tMax - tMin) * totalLen;
+            if (clearLen < 0.25f) return;
+
+            float wallStartY = storyIndex == 0 ? storyBaseY : (storyBaseY + beamHalfH + deckThick);
+            float ceilingBottomY = storyBaseY + storyHeightM - beamHalfH;
+            if (ceilingBottomY - wallStartY < 0.30f) return;
+
             int bayId = bayIdCounter++;
-            if (hasDoor)
+            bool hasWin = !hasDoor && windowCount > 0 && clearLen >= 1.60f;
+            bool hasOpening = hasDoor || hasWin;
+            float openSpan = hasDoor
+                ? HousePlanGraph.Clamp(doorWidthM > 0.2f ? doorWidthM : 1.40f, 1.20f, MathF.Max(1.20f, clearLen - 0.36f))
+                : 1.24f;
+            bool hasJambs = clearLen - openSpan >= 0.30f;
+            float openT0 = hasJambs ? (0.5f - (openSpan * 0.5f) / totalLen) : tMin;
+            float openT1 = hasJambs ? (0.5f + (openSpan * 0.5f) / totalLen) : tMax;
+            float openBotY = hasDoor ? wallStartY : (wallStartY + 0.85f);
+            float openTopY = hasDoor
+                ? MathF.Min(wallStartY + MinDoorClearHeightM, MathF.Max(wallStartY + 2.22f, ceilingBottomY - 0.18f))
+                : MathF.Min(ceilingBottomY - 0.22f, wallStartY + 1.85f);
+
+            if (hasOpening)
             {
-                float dSpan = HousePlanGraph.Clamp(doorWidthM > 0.2f ? doorWidthM : 1.32f, 1.24f, MathF.Max(1.24f, totalLen - 0.50f));
                 Vector2 mid = (pA + pB) * 0.5f;
                 outOpenings.Add(new PlanOpeningEmit
                 {
                     WallBayId = bayId,
                     StoryIndex = storyIndex,
-                    BaseCenter = new Vector3(mid.X, storyBaseY, mid.Y),
+                    BaseCenter = new Vector3(mid.X, openBotY, mid.Y),
                     Rotation = rot,
-                    SpanM = dSpan,
-                    IsWindow = false
+                    SpanM = (openT1 - openT0) * totalLen,
+                    IsWindow = hasWin
                 });
-            }
-            else if (windowCount > 0 && totalLen >= 2.0f)
-            {
-                Vector2 mid = (pA + pB) * 0.5f;
-                outOpenings.Add(new PlanOpeningEmit
+
+                float lintelT0 = MathF.Max(tMin, openT0 - 0.22f / totalLen);
+                float lintelT1 = MathF.Min(tMax, openT1 + 0.22f / totalLen);
+                float lintelLen = MathF.Max(0.40f, (lintelT1 - lintelT0) * totalLen);
+                float lintelTopY = MathF.Min(ceilingBottomY, openTopY + CourseHeightM * 0.80f);
+                float lintelHalfH = MathF.Max(0.08f, (lintelTopY - openTopY) * 0.5f);
+                Vector2 lMid = Vector2.Lerp(pA, pB, 0.5f * (lintelT0 + lintelT1));
+                outElements.Add(new PlanElementEmit
                 {
-                    WallBayId = bayId,
+                    Kind = PlanElementKind.FloorBeam,
+                    Stage = PlanBuildStage.Stage2_Walls,
                     StoryIndex = storyIndex,
-                    BaseCenter = new Vector3(mid.X, storyBaseY + 0.85f, mid.Y),
+                    WallBayId = bayId,
+                    Position = new Vector3(lMid.X, openTopY + lintelHalfH, lMid.Y),
                     Rotation = rot,
-                    SpanM = 1.24f,
-                    IsWindow = true
+                    LengthM = lintelLen,
+                    DiameterM = lintelHalfH * 2f,
+                    HalfExtents = new Vector3(WallThicknessM * 0.5f, lintelLen * 0.5f, lintelHalfH),
+                    IsGrounded = false,
+                    IsBuiltLocked = isLocked
                 });
             }
 
-            int courses = System.Math.Max(2, (int)MathF.Floor((storyHeightM - 0.25f) / CourseHeightM));
-            for (int c = 0; c < courses; c++)
-            {
-                float courseY = storyBaseY + (c + 0.5f) * CourseHeightM;
-                float relY = courseY - storyBaseY;
-                if (hasDoor && relY <= 2.26f) continue;
+            float lintelBandTopY = hasOpening ? MathF.Min(ceilingBottomY, openTopY + CourseHeightM * 0.80f) : openTopY;
+            PlanElementKind wallKind = steel ? PlanElementKind.MasonryWallBlock : PlanElementKind.MasonryWallBlock;
 
-                int segs = totalLen > 3.40f ? System.Math.Max(2, (int)MathF.Ceiling(totalLen / 2.40f)) : 1;
-                float segLen = totalLen / segs;
-                for (int s = 0; s < segs; s++)
+            float curY = wallStartY;
+            while (curY < ceilingBottomY - 0.01f)
+            {
+                float nextY = MathF.Min(ceilingBottomY, curY + CourseHeightM);
+                if (ceilingBottomY - nextY > 0f && ceilingBottomY - nextY < 0.08f) nextY = ceilingBottomY;
+                float cH = nextY - curY;
+                float cMidY = curY + cH * 0.5f;
+
+                bool inOpeningBand = hasOpening && nextY > openBotY + 0.005f && curY < lintelBandTopY - 0.005f;
+                if (!inOpeningBand)
                 {
-                    Vector2 mid = Vector2.Lerp(pA, pB, (s + 0.5f) / segs);
-                    outElements.Add(new PlanElementEmit
-                    {
-                        Kind = PlanElementKind.WallLog,
-                        Stage = PlanBuildStage.Stage2_Walls,
-                        StoryIndex = storyIndex,
-                        WallBayId = bayId,
-                        Position = new Vector3(mid.X, courseY, mid.Y),
-                        Rotation = rot,
-                        LengthM = segLen,
-                        DiameterM = CourseHeightM,
-                        HalfExtents = new Vector3(WallThicknessM * 0.5f, segLen * 0.5f, CourseHeightM * 0.5f),
-                        IsGrounded = storyIndex == 0 && c == 0,
-                        IsBuiltLocked = isLocked
-                    });
+                    EmitLegacyWallSubSpan(pA, pB, tMin, tMax, cMidY, cH, storyIndex, bayId, isLocked, wallKind, rot, outElements);
                 }
+                else
+                {
+                    if (openT0 - tMin >= 0.04f)
+                        EmitLegacyWallSubSpan(pA, pB, tMin, openT0, cMidY, cH, storyIndex, bayId, isLocked, wallKind, rot, outElements);
+                    if (tMax - openT1 >= 0.04f)
+                        EmitLegacyWallSubSpan(pA, pB, openT1, tMax, cMidY, cH, storyIndex, bayId, isLocked, wallKind, rot, outElements);
+                }
+
+                curY = nextY;
+            }
+        }
+
+        private static void EmitLegacyWallSubSpan(
+            Vector2 pA,
+            Vector2 pB,
+            float u0,
+            float u1,
+            float centerY,
+            float heightM,
+            int storyIndex,
+            int bayId,
+            bool isLocked,
+            PlanElementKind kind,
+            Quaternion rot,
+            List<PlanElementEmit> outElements)
+        {
+            float spanLen = Vector2.Distance(pA, pB) * (u1 - u0);
+            if (spanLen < 0.12f) return;
+            int segs = spanLen > 3.20f ? System.Math.Max(2, (int)MathF.Ceiling(spanLen / 2.40f)) : 1;
+            float segLen = spanLen / segs;
+            for (int s = 0; s < segs; s++)
+            {
+                float tA = u0 + (u1 - u0) * ((float)s / segs);
+                float tB = u0 + (u1 - u0) * ((float)(s + 1) / segs);
+                Vector2 mid = Vector2.Lerp(pA, pB, 0.5f * (tA + tB));
+                outElements.Add(new PlanElementEmit
+                {
+                    Kind = kind,
+                    Stage = PlanBuildStage.Stage2_Walls,
+                    StoryIndex = storyIndex,
+                    WallBayId = bayId,
+                    Position = new Vector3(mid.X, centerY, mid.Y),
+                    Rotation = rot,
+                    LengthM = segLen,
+                    DiameterM = heightM,
+                    HalfExtents = new Vector3(WallThicknessM * 0.5f, segLen * 0.5f, heightM * 0.5f),
+                    IsGrounded = false,
+                    IsBuiltLocked = isLocked
+                });
             }
         }
 
@@ -4096,6 +6408,7 @@ namespace Stratocraft.Core.Construction
             int storyIndex,
             bool isLocked,
             float beamDiam,
+            float beamHalfW,
             List<PlanElementEmit> outElements)
         {
             Vector2 delta = pB - pA;
@@ -4121,7 +6434,7 @@ namespace Stratocraft.Core.Construction
                     Rotation = rot,
                     LengthM = segLen,
                     DiameterM = beamDiam,
-                    HalfExtents = new Vector3(beamDiam * 0.5f, segLen * 0.5f, beamDiam * 0.5f),
+                    HalfExtents = new Vector3(beamHalfW, segLen * 0.5f, beamDiam * 0.5f),
                     IsGrounded = false,
                     IsBuiltLocked = isLocked
                 });
@@ -4166,7 +6479,7 @@ namespace Stratocraft.Core.Construction
                     ClipLineInsidePolygonAnalytical(graph, graph.CentroidXZ + fAxis * pf, rAxis, clippedSegs);
                     for (int k = 0; k < clippedSegs.Count; k++)
                     {
-                        EmitSegmentedGirderBeam(clippedSegs[k].A, clippedSegs[k].B, deckY, s - 1, false, beamDiam, outElements);
+                        EmitSegmentedGirderBeam(clippedSegs[k].A, clippedSegs[k].B, deckY, s - 1, false, beamDiam, beamDiam * 0.5f, outElements);
                     }
                 }
 
@@ -4204,7 +6517,6 @@ namespace Stratocraft.Core.Construction
                 });
             }
 
-            // HousePlanGraph.RoofRafters -> PlanRafterSpec alanlari: EavePos ve RidgePos
             for (int i = 0; i < graph.RoofRafters.Count; i++)
             {
                 PlanRafterSpec rf = graph.RoofRafters[i];
@@ -4288,15 +6600,18 @@ namespace Stratocraft.Core.Construction
             float cellM = ModularBuildingPlanGraph.HalfModuleM;
             for (int i = 0; i < postCount; i++)
             {
-                ModularPostSpec post = graph.Posts[i];
-                int vx = (int)MathF.Round(post.LocalXZ.X / cellM - graph.GridOriginX);
-                int vz = (int)MathF.Round(post.LocalXZ.Y / cellM - graph.GridOriginZ);
+                ref readonly SynthesizedColumnSpec post = ref _synthCols[i];
+                int vx = post.Vx >= 0 ? post.Vx : (int)MathF.Round(post.LocalXZ.X / cellM - graph.GridOriginX);
+                int vz = post.Vz >= 0 ? post.Vz : (int)MathF.Round(post.LocalXZ.Y / cellM - graph.GridOriginZ);
                 if ((uint)vx < VertexDim && (uint)vz < VertexDim)
                 {
-                    int dag = GetPostDagForStory(i, story, postCount);
-                    if (dag >= 0)
+                    if ((uint)story < ModularBuildingPlanGraph.MaxStories)
                     {
-                        _vertPostDag[vz * VertexDim + vx] = dag;
+                        int slot = story * postCount + i;
+                        if ((uint)slot < (uint)_postStoryDagIds.Length && _postStoryDagIds[slot] >= 0)
+                        {
+                            _vertPostDag[vz * VertexDim + vx] = _postStoryDagIds[slot];
+                        }
                     }
                 }
             }

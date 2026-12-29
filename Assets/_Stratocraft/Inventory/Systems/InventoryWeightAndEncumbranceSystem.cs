@@ -2,6 +2,7 @@
 using System;
 using Stratocraft.Core.Logging;
 using Stratocraft.Inventory.Data;
+using Stratocraft.Inventory.Rendering;
 
 namespace Stratocraft.Inventory.Systems
 {
@@ -419,6 +420,18 @@ namespace Stratocraft.Inventory.Systems
             }
 
             return spec.AllowsPocketOrBackpack ? spec.PocketMaxStack : 0;
+        }
+
+        /// <summary>
+        /// DEC-02: Hicbir modda ([F4] Creative dahil) cep/hotbar/sirt cantasi stack'ine girmemesi gereken,
+        /// yalnizca ellerde/omuzda/arabada/palette fiziksel olarak tasinan esyalari 0-GC dondurur.
+        /// </summary>
+        public static bool IsStrictlyPhysicalCarryOnly(int itemKindId, int subId = 0)
+        {
+            if (!TryGetCarrySpec(itemKindId, subId, out ItemCarrySpec spec))
+                return false;
+
+            return !spec.AllowsPocketOrBackpack && !spec.IsRemovedOnSiteOnly;
         }
 
         /// <summary>
@@ -948,11 +961,11 @@ namespace Stratocraft.Inventory.Systems
             lut[CanonicalInventoryItemIds.TimberPlank] = PhysicalItemArchetype.TimberPlankBoard;
             lut[CanonicalInventoryItemIds.WattlePanel] = PhysicalItemArchetype.WattleWeavePanel;
             lut[CanonicalInventoryItemIds.ThatchBundle] = PhysicalItemArchetype.ThatchRoofBundle;
-            lut[CanonicalInventoryItemIds.AdobeBrick] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[CanonicalInventoryItemIds.AdobeBrick] = PhysicalItemMeshFactory.AdobeBrickItem;
             lut[CanonicalInventoryItemIds.AshlarBlock] = PhysicalItemArchetype.AshlarBlockItem;
             lut[CanonicalInventoryItemIds.FiredBrick] = PhysicalItemArchetype.FiredBrickItem;
             lut[CanonicalInventoryItemIds.RoofTile] = PhysicalItemArchetype.RoofTileItem;
-            lut[CanonicalInventoryItemIds.GlassPane] = PhysicalItemArchetype.ArchitecturalBlock;
+            lut[CanonicalInventoryItemIds.GlassPane] = PhysicalItemMeshFactory.GlassPaneItem;
             lut[CanonicalInventoryItemIds.ChinkingMossClay] = PhysicalItemArchetype.ClayLump;
             lut[CanonicalInventoryItemIds.MortarBucket] = PhysicalItemArchetype.MortarBucketItem;
             lut[CanonicalInventoryItemIds.SlakedLimePaste] = PhysicalItemArchetype.LimePasteBucket;
@@ -1008,9 +1021,9 @@ namespace Stratocraft.Inventory.Systems
             lut[CanonicalInventoryItemIds.PozzolanaVolcanicAsh] = PhysicalItemArchetype.CrushedOrePowder;
             lut[CanonicalInventoryItemIds.CrushedGravelAggregate] = PhysicalItemArchetype.CrushedOreGravel;
             lut[CanonicalInventoryItemIds.CementClinkerNodule] = PhysicalItemArchetype.CementClinkerItem;
-            lut[CanonicalInventoryItemIds.GrobetonLevelingBucket] = PhysicalItemArchetype.FreshConcreteBucketItem;
-            lut[CanonicalInventoryItemIds.RomanPozzolanaConcreteBucket] = PhysicalItemArchetype.FreshConcreteBucketItem;
-            lut[CanonicalInventoryItemIds.HydraulicResonanceConcreteBucket] = PhysicalItemArchetype.FreshConcreteBucketItem;
+            lut[CanonicalInventoryItemIds.GrobetonLevelingBucket] = PhysicalItemMeshFactory.GrobetonLevelingBucketItem;
+            lut[CanonicalInventoryItemIds.RomanPozzolanaConcreteBucket] = PhysicalItemMeshFactory.RomanPozzolanaConcreteBucketItem;
+            lut[CanonicalInventoryItemIds.HydraulicResonanceConcreteBucket] = PhysicalItemMeshFactory.HydraulicResonanceConcreteBucketItem;
             lut[CanonicalInventoryItemIds.IronScrewJackProp] = PhysicalItemArchetype.TimberWedgeShoringPropItem;
             lut[CanonicalInventoryItemIds.BrickHod] = PhysicalItemArchetype.BrickHodCarrierItem;
             lut[CanonicalInventoryItemIds.LogAndSteelCart] = PhysicalItemArchetype.HeavySiteRigKitItem;

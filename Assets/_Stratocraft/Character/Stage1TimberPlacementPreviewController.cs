@@ -49,10 +49,6 @@ namespace Stratocraft.Character
         AshlarBlock = 29,
         AdobeBrick = 30,
         MortarBucket = 31,
-        FreshConcreteBucket = 32,
-        GrobetonLevelingBucket = 33,
-        RomanPozzolanaConcreteBucket = 34,
-        HydraulicResonanceConcreteBucket = 35,
         TimberFormworkBoard = 36,
         SteelRebarBundle = 37,
         TimberWedgeShoringProp = 38,
@@ -1951,10 +1947,6 @@ namespace Stratocraft.Character
                     InventoryItemKind.AshlarBlock => TimberBuildPreviewKind.AshlarBlock,
                     InventoryItemKind.AdobeBrick => TimberBuildPreviewKind.AdobeBrick,
                     InventoryItemKind.MortarBucket => TimberBuildPreviewKind.MortarBucket,
-                    InventoryItemKind.FreshConcreteBucket => TimberBuildPreviewKind.FreshConcreteBucket,
-                    InventoryItemKind.GrobetonLevelingBucket => TimberBuildPreviewKind.GrobetonLevelingBucket,
-                    InventoryItemKind.RomanPozzolanaConcreteBucket => TimberBuildPreviewKind.RomanPozzolanaConcreteBucket,
-                    InventoryItemKind.HydraulicResonanceConcreteBucket => TimberBuildPreviewKind.HydraulicResonanceConcreteBucket,
                     InventoryItemKind.TimberFormworkBoard => TimberBuildPreviewKind.TimberFormworkBoard,
                     InventoryItemKind.SteelRebarBundle => TimberBuildPreviewKind.SteelRebarBundle,
                     InventoryItemKind.TimberWedgeShoringProp => TimberBuildPreviewKind.TimberWedgeShoringProp,
@@ -3140,12 +3132,6 @@ namespace Stratocraft.Character
                             CourseAssistPreviewSession.DefaultBrickHeightM * 0.5f,
                             CourseAssistPreviewSession.DefaultBrickDepthM * 0.5f);
                 }
-                case TimberBuildPreviewKind.GrobetonLevelingBucket:
-                    return new Vector3(0.45f, 0.09f, 0.45f);
-                case TimberBuildPreviewKind.FreshConcreteBucket:
-                case TimberBuildPreviewKind.RomanPozzolanaConcreteBucket:
-                case TimberBuildPreviewKind.HydraulicResonanceConcreteBucket:
-                    return new Vector3(0.42f, 0.22f, 0.42f);
                 case TimberBuildPreviewKind.TimberFormworkBoard:
                     return new Vector3(0.45f, 0.65f, 0.04f);
                 case TimberBuildPreviewKind.SteelRebarBundle:
@@ -3394,7 +3380,7 @@ namespace Stratocraft.Character
                 }
                 default:
                 {
-                    // Tugla, Kesme Tas, Kerpic, Beton, Kalip Tahtasi, Sandik: 1:1 yari-seffaf dolgu + kenar cerceve
+                    // Tugla, Kesme Tas, Kerpic, Kalip Tahtasi, Sandik: 1:1 yari-seffaf dolgu + kenar cerceve
                     EmitBox(dst, -h, h, MaterialIdCatalog.WoodPlank);
                     float edgeT = Mathf.Clamp(Mathf.Min(h.x, Mathf.Min(h.y, h.z)) * 0.22f, 0.010f, 0.026f);
                     EmitWireframeBox(dst, -h, h, edgeT, MaterialIdCatalog.WoodPlank);
@@ -3409,10 +3395,6 @@ namespace Stratocraft.Character
             TimberBuildPreviewKind.AshlarBlock => "AshlarBlock",
             TimberBuildPreviewKind.AdobeBrick => "AdobeBrick",
             TimberBuildPreviewKind.MortarBucket => "MortarBucket",
-            TimberBuildPreviewKind.FreshConcreteBucket => "FreshConcreteBucket",
-            TimberBuildPreviewKind.GrobetonLevelingBucket => "GrobetonLevelingBucket",
-            TimberBuildPreviewKind.RomanPozzolanaConcreteBucket => "RomanPozzolanaConcreteBucket",
-            TimberBuildPreviewKind.HydraulicResonanceConcreteBucket => "HydraulicResonanceConcreteBucket",
             TimberBuildPreviewKind.TimberFormworkBoard => "TimberFormworkBoard",
             TimberBuildPreviewKind.SteelRebarBundle => "SteelRebarBundle",
             TimberBuildPreviewKind.TimberWedgeShoringProp => "TimberWedgeShoringProp",
@@ -3595,10 +3577,6 @@ namespace Stratocraft.Character
             TimberBuildPreviewKind.AshlarBlock => "Kesme Taş Blok",
             TimberBuildPreviewKind.AdobeBrick => "Kerpiç Tuğla",
             TimberBuildPreviewKind.MortarBucket => "Harçlı Örgü",
-            TimberBuildPreviewKind.FreshConcreteBucket => "Taze Beton Dökümü",
-            TimberBuildPreviewKind.GrobetonLevelingBucket => "Grobeton Tesviye Tabakası",
-            TimberBuildPreviewKind.RomanPozzolanaConcreteBucket => "Roma Puzolan Betonu",
-            TimberBuildPreviewKind.HydraulicResonanceConcreteBucket => "Hidrolik Rezonans Betonu",
             TimberBuildPreviewKind.TimberFormworkBoard => "Ahşap Kalıp Tahtası",
             TimberBuildPreviewKind.SteelRebarBundle => "Çelik Donatı Kafesi",
             TimberBuildPreviewKind.TimberWedgeShoringProp => "Ahşap Kama Dikmesi",
@@ -3632,6 +3610,23 @@ namespace Stratocraft.Character
             {
                 return DagRequiredTool.TimberPlank;
             }
+            if (holsterCtrl.PhysicalCarry.IsCarrying)
+            {
+                switch (holsterCtrl.PhysicalCarry.Kind)
+                {
+                    case CarryKind.BrickStack:
+                    case CarryKind.GreenBrickStack:
+                    case CarryKind.AshlarBlock:
+                        return DagRequiredTool.MasonryBlockAndMortar;
+                    case CarryKind.RoofTileStack:
+                        return DagRequiredTool.TimberPlank;
+                    case CarryKind.DualBuckets:
+                        return holsterCtrl.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry bucketEntry) &&
+                               bucketEntry.ItemKindId == CanonicalInventoryItemIds.MortarBucket
+                            ? DagRequiredTool.MasonryBlockAndMortar
+                            : DagRequiredTool.ConcretePourBucket;
+                }
+            }
             if (!activeSlot.IsEmpty)
             {
                 switch (activeSlot.Kind)
@@ -3662,10 +3657,6 @@ namespace Stratocraft.Character
                         return DagRequiredTool.FormworkAndProps;
                     case InventoryItemKind.SteelRebarBundle:
                         return DagRequiredTool.RebarBundle;
-                    case InventoryItemKind.FreshConcreteBucket:
-                    case InventoryItemKind.GrobetonLevelingBucket:
-                    case InventoryItemKind.RomanPozzolanaConcreteBucket:
-                    case InventoryItemKind.HydraulicResonanceConcreteBucket:
                     case InventoryItemKind.IronTampingRod:
                     case InventoryItemKind.WoodenFormworkMallet:
                     case InventoryItemKind.ResonanceCompactionStaff:

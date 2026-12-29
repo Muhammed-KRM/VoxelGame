@@ -34,13 +34,37 @@ namespace Stratocraft.Character
             public float RemainingTime;
         }
 
+        private enum BladeTrailState : byte
+        {
+            Idle = 0,
+            Emitting = 1,
+            Draining = 2,
+            Cleared = 3
+        }
+
+        private struct BladeTrailSample
+        {
+            public Vector3 BasePt;
+            public Vector3 TipPt;
+            public float Timestamp;
+            public Color32 TipColor;
+            public Color32 BaseColor;
+        }
+
+        private const int MaxTrailSamples = 24;
+        private const float MaxTrailSampleLifetimeSec = 0.20f;
+        private const float MaxTrailTeleportStepM = 1.80f;
+
         private readonly List<FloatingCombatPopup> _popups = new(24);
         private readonly List<ImpactParticle> _particles = new(48);
-        private readonly Vector3[] _trailBaseHistory = new Vector3[10], _trailTipHistory = new Vector3[10];
-        private readonly List<Vector3> _trailVerts = new(32);
-        private readonly List<Color32> _trailColors = new(32);
-        private readonly List<int> _trailTris = new(96);
+        private readonly BladeTrailSample[] _trailSamples = new BladeTrailSample[MaxTrailSamples];
+        private readonly List<Vector3> _trailVerts = new(MaxTrailSamples * 4);
+        private readonly List<Color32> _trailColors = new(MaxTrailSamples * 4);
+        private readonly List<int> _trailTris = new(MaxTrailSamples * 12);
         private int _trailPointCount;
+        private BladeTrailState _trailState = BladeTrailState.Idle;
+        private CombatWeaponArchetype _lastTrailWeaponArchetype;
+        private bool _hasTrailWeaponSnapshot;
         private Mesh? _trailMesh;
         private GameObject? _trailGo;
         private AudioSource? _audioSource;
@@ -93,7 +117,9 @@ namespace Stratocraft.Character
                 mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 if (sharedMat != null) mr.sharedMaterial = sharedMat;
                 _trailMesh = new Mesh { name = "DynamicBladeTrailMesh" };
+                _trailMesh.MarkDynamic();
                 mf.sharedMesh = _trailMesh;
+                _trailGo.SetActive(false);
             }
             if (_particles.Count == 0)
             {
@@ -973,46 +999,143 @@ namespace Stratocraft.Character
             _ => new Vector2(0.15f, 0.75f)
         };
 
-        private void UpdateBladeSwingTrailMesh(Stage1DirectionalCombatBridge combatBridge)
+        public void ForceClearBladeTrail()
         {
-            if (_trailMesh == null || !combatBridge.AreBladePointsValid) return;
-            if (combatBridge.SlashPhase != BallisticSlashPhase.ActiveFullArcSwing && combatBridge.CurrentThrustExtensionMeters < 0.15f)
+            _trailPointCount = 0;
+            _trailState = BladeTrailState.Cleared;
+            _trailVerts.Clear();
+            _trailColors.Clear();
+            _trailTris.Clear();
+            if (_trailMesh != null)
             {
-                if (_trailPointCount > 0) { _trailPointCount = 0; _trailMesh.Clear(); }
+                _trailMesh.Clear();
+            }
+            if (_trailGo != null && _trailGo.activeSelf)
+            {
+                _trailGo.SetActive(false);
+            }
+            _trailState = BladeTrailState.Idle;
+        }
+
+        private void UpdateBladeSwingTrailMesh(Stage1DirectionalCombatBridge? combatBridge)
+        {
+            if (_trailMesh == null) return;
+
+            // BUG #19 FIX: Silah kilifa/baska araca gectiginde veya blade noktalari gecersizken
+            // ASLA temizlemeden erken return etme -> 4-durumlu FSM ile kesin sifirlama!
+            if (combatBridge == null || !combatBridge.AreBladePointsValid)
+            {
+                if (_trailPointCount > 0 || _trailState != BladeTrailState.Idle || (_trailGo != null && _trailGo.activeSelf))
+                {
+                    ForceClearBladeTrail();
+                }
+                _hasTrailWeaponSnapshot = false;
                 return;
             }
-            ReadOnlySpan<Vector3> pts = combatBridge.CurrBladeWorldPoints;
-            Vector3 basePt = pts[0], tipPt = pts[Stage1DirectionalCombatBridge.BladeSamplePointCount - 1];
-            if (_trailPointCount > 0 && Vector3.Distance(_trailTipHistory[0], tipPt) < 0.03f) return;
 
-            int nextCount = Mathf.Min(_trailBaseHistory.Length, _trailPointCount + 1);
-            for (int i = nextCount - 1; i >= 1; i--) { _trailBaseHistory[i] = _trailBaseHistory[i - 1]; _trailTipHistory[i] = _trailTipHistory[i - 1]; }
-            _trailBaseHistory[0] = basePt; _trailTipHistory[0] = tipPt; _trailPointCount = nextCount;
-            if (_trailPointCount < 2) return;
+            if (_hasTrailWeaponSnapshot && _lastTrailWeaponArchetype != combatBridge.ActiveWeaponArchetype)
+            {
+                ForceClearBladeTrail();
+            }
+            _lastTrailWeaponArchetype = combatBridge.ActiveWeaponArchetype;
+            _hasTrailWeaponSnapshot = true;
 
-            Color32 tipColor = combatBridge.WasLastSlashRiposte
-                ? new Color32(80, 245, 255, 255)
-                : combatBridge.ActiveMartialStance switch
+            float now = Time.time;
+
+            // Zaman geriye sardiysa (sahne yeniden yukleme vb.) kesin temizle
+            if (_trailPointCount > 0 && now < _trailSamples[0].Timestamp)
+            {
+                ForceClearBladeTrail();
+            }
+
+            // Suresi dolan eski iz noktalarini kuyruktan dusur (<= 0.20s kesin omur)
+            while (_trailPointCount > 0 && (now - _trailSamples[_trailPointCount - 1].Timestamp) > MaxTrailSampleLifetimeSec)
+            {
+                _trailPointCount--;
+            }
+
+            bool isEmittingSwing =
+                combatBridge.SlashPhase == BallisticSlashPhase.ActiveFullArcSwing ||
+                combatBridge.CurrentThrustExtensionMeters >= 0.15f;
+
+            if (isEmittingSwing)
+            {
+                _trailState = BladeTrailState.Emitting;
+                ReadOnlySpan<Vector3> pts = combatBridge.CurrBladeWorldPoints;
+                Vector3 basePt = pts[0];
+                Vector3 tipPt = pts[Stage1DirectionalCombatBridge.BladeSamplePointCount - 1];
+
+                // Isinlanma / ani sicrama tespitinde hayalet serit cizmemek icin temizle
+                if (_trailPointCount > 0 && Vector3.Distance(_trailSamples[0].TipPt, tipPt) > MaxTrailTeleportStepM)
                 {
-                    CombatMartialStance.Iaido_QuickDraw => new Color32(255, 75, 110, 255),
-                    CombatMartialStance.Fencing_Punta => new Color32(110, 255, 195, 255),
-                    CombatMartialStance.TwoHand_Juggernaut => new Color32(255, 145, 45, 255),
-                    _ => new Color32(240, 225, 145, 255)
-                };
-            Color32 baseColor = new Color32((byte)(tipColor.r / 2), (byte)(tipColor.g / 2), (byte)(tipColor.b / 2), 180);
+                    ForceClearBladeTrail();
+                    _trailState = BladeTrailState.Emitting;
+                }
 
-            _trailVerts.Clear(); _trailColors.Clear(); _trailTris.Clear();
+                if (_trailPointCount == 0 || Vector3.Distance(_trailSamples[0].TipPt, tipPt) >= 0.03f)
+                {
+                    Color32 tipColor = combatBridge.WasLastSlashRiposte
+                        ? new Color32(80, 245, 255, 255)
+                        : combatBridge.ActiveMartialStance switch
+                        {
+                            CombatMartialStance.Iaido_QuickDraw => new Color32(255, 75, 110, 255),
+                            CombatMartialStance.Fencing_Punta => new Color32(110, 255, 195, 255),
+                            CombatMartialStance.TwoHand_Juggernaut => new Color32(255, 145, 45, 255),
+                            _ => new Color32(240, 225, 145, 255)
+                        };
+                    Color32 baseColor = new Color32((byte)(tipColor.r / 2), (byte)(tipColor.g / 2), (byte)(tipColor.b / 2), 180);
+
+                    int nextCount = Mathf.Min(MaxTrailSamples, _trailPointCount + 1);
+                    for (int i = nextCount - 1; i >= 1; i--)
+                    {
+                        _trailSamples[i] = _trailSamples[i - 1];
+                    }
+                    _trailSamples[0] = new BladeTrailSample
+                    {
+                        BasePt = basePt,
+                        TipPt = tipPt,
+                        Timestamp = now,
+                        TipColor = tipColor,
+                        BaseColor = baseColor
+                    };
+                    _trailPointCount = nextCount;
+                }
+            }
+            else if (_trailPointCount > 0)
+            {
+                _trailState = BladeTrailState.Draining;
+            }
+
+            if (_trailPointCount < 2)
+            {
+                if (_trailPointCount > 0 || _trailState != BladeTrailState.Idle || (_trailGo != null && _trailGo.activeSelf) || _trailMesh.vertexCount > 0)
+                {
+                    ForceClearBladeTrail();
+                }
+                return;
+            }
+
+            _trailVerts.Clear();
+            _trailColors.Clear();
+            _trailTris.Clear();
             // Faz A.2: On ve arka yuzler AYRIK vertex gruplariyla orulur -> RecalculateNormals() +N ve -N korur, siyah ucgen biter!
             for (int side = 0; side < 2; side++)
             {
                 int baseOffset = _trailVerts.Count;
                 for (int i = 0; i < _trailPointCount; i++)
                 {
-                    float fade = 1.0f - (float)i / _trailPointCount;
-                    _trailVerts.Add(Vector3.Lerp(_trailTipHistory[i], _trailBaseHistory[i], fade * 0.85f));
-                    _trailVerts.Add(_trailTipHistory[i]);
-                    _trailColors.Add(baseColor);
-                    _trailColors.Add(tipColor);
+                    ref readonly BladeTrailSample sample = ref _trailSamples[i];
+                    float ageFade = Mathf.Clamp01(1.0f - (now - sample.Timestamp) / MaxTrailSampleLifetimeSec);
+                    float indexFade = 1.0f - (float)i / _trailPointCount;
+                    float combinedFade = ageFade * indexFade;
+
+                    _trailVerts.Add(Vector3.Lerp(sample.TipPt, sample.BasePt, combinedFade * 0.85f));
+                    _trailVerts.Add(sample.TipPt);
+
+                    byte baseA = (byte)Mathf.Clamp(Mathf.RoundToInt(sample.BaseColor.a * combinedFade), 0, 255);
+                    byte tipA = (byte)Mathf.Clamp(Mathf.RoundToInt(sample.TipColor.a * ageFade), 0, 255);
+                    _trailColors.Add(new Color32(sample.BaseColor.r, sample.BaseColor.g, sample.BaseColor.b, baseA));
+                    _trailColors.Add(new Color32(sample.TipColor.r, sample.TipColor.g, sample.TipColor.b, tipA));
                 }
                 for (int i = 0; i < _trailPointCount - 1; i++)
                 {
@@ -1029,9 +1152,16 @@ namespace Stratocraft.Character
                     }
                 }
             }
+            if (_trailGo != null && !_trailGo.activeSelf)
+            {
+                _trailGo.SetActive(true);
+            }
             _trailMesh.Clear();
-            _trailMesh.SetVertices(_trailVerts); _trailMesh.SetColors(_trailColors); _trailMesh.SetTriangles(_trailTris, 0);
-            _trailMesh.RecalculateNormals(); _trailMesh.RecalculateBounds();
+            _trailMesh.SetVertices(_trailVerts);
+            _trailMesh.SetColors(_trailColors);
+            _trailMesh.SetTriangles(_trailTris, 0);
+            _trailMesh.RecalculateNormals();
+            _trailMesh.RecalculateBounds();
         }
 
         private void SpawnImpactBurst(Vector3 worldPos, bool isSparks, int count, float speed)

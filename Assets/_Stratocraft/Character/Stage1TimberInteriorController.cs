@@ -320,12 +320,65 @@ namespace Stratocraft.Character
 
         public bool IsAimingWaterReceiver(UnityEngine.Camera? cam, Vector3 playerPos, float maxDist = 3.3f)
         {
-            Vector3 cPos = cam != null ? cam.transform.position : playerPos + Vector3.up * 1.65f;
-            Vector3 cFwd = cam != null ? cam.transform.forward : Vector3.forward;
-            int idx = FindTargetedOrNearestFixture(playerPos, cPos, cFwd, maxDist);
+            if (cam == null) return false;
+            Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(cam);
+            int idx = FindTargetedOrNearestFixture(playerPos, ray.origin, ray.direction, maxDist);
             if (idx < 0) return false;
             var k = _fixtures[idx].Kind;
             return k == InteriorFixtureKind.MortarMixingTrough || k == InteriorFixtureKind.RainWaterBarrel;
+        }
+
+        public void SubmitInteriorFixtureObbCandidates(SingleCrosshairRaycaster raycaster, float maxDist = 3.7f)
+        {
+            if (raycaster == null) return;
+
+            for (int i = 0; i < _fixtures.Count; i++)
+            {
+                InteriorFixture fx = _fixtures[i];
+                if (!TryBuildFixturePrimaryObb(fx, includeOpenDoors: true, out OrientedBox3D obb, out _))
+                {
+                    continue;
+                }
+
+                if ((fx.Kind == InteriorFixtureKind.HingedDoor || fx.Kind == InteriorFixtureKind.WindowShutter) && fx.IsOpenOrLit)
+                {
+                    float openYaw = fx.BaseYawDeg - 90f;
+                    Quaternion openRot = Quaternion.Euler(0f, openYaw, 0f);
+                    float panelW = fx.DoorWidthM > 0.5f ? fx.DoorWidthM : (fx.Kind == InteriorFixtureKind.WindowShutter ? 1.70f : 1.90f);
+                    float panelH = fx.PanelHeightM > 0.4f ? fx.PanelHeightM : (fx.Kind == InteriorFixtureKind.WindowShutter ? 1.00f : 2.15f);
+                    Vector3 c = fx.Position + openRot * new Vector3(panelW * 0.5f, panelH * 0.5f, 0f);
+                    Vector3 ax = openRot * Vector3.right;
+                    Vector3 ay = openRot * Vector3.up;
+                    Vector3 az = openRot * Vector3.forward;
+                    obb = new OrientedBox3D(
+                        new SysVec3(c.x, c.y, c.z),
+                        new SysVec3(ax.x, ax.y, ax.z),
+                        new SysVec3(ay.x, ay.y, ay.z),
+                        new SysVec3(az.x, az.y, az.z),
+                        new SysVec3(panelW * 0.5f, panelH * 0.5f, 0.08f));
+                }
+
+                float pad = (fx.Kind == InteriorFixtureKind.HingedDoor || fx.Kind == InteriorFixtureKind.WindowShutter) ? 0.04f : 0.02f;
+                Vector3 center = new Vector3(obb.Center.X, obb.Center.Y, obb.Center.Z);
+                Vector3 axY = new Vector3(obb.AxisY.X, obb.AxisY.Y, obb.AxisY.Z);
+                Vector3 axZ = new Vector3(obb.AxisZ.X, obb.AxisZ.Y, obb.AxisZ.Z);
+                Quaternion rot = (axZ.sqrMagnitude > 1e-6f && axY.sqrMagnitude > 1e-6f)
+                    ? Quaternion.LookRotation(axZ, axY)
+                    : Quaternion.identity;
+                Vector3 halfExtents = new Vector3(
+                    obb.HalfExtents.X + pad,
+                    obb.HalfExtents.Y + pad,
+                    obb.HalfExtents.Z + pad);
+
+                raycaster.SubmitObbCandidate(new CrosshairObbCandidate(
+                    CrosshairTargetKind.InteriorFixtureOrDoor,
+                    (int)fx.Id,
+                    i,
+                    center,
+                    rot,
+                    halfExtents,
+                    maxDist));
+            }
         }
 
         private static bool TryRaycastFixtureObb(
@@ -407,15 +460,20 @@ namespace Stratocraft.Character
 
         private int FindTargetedOrNearestFixture(Vector3 playerPos, Vector3 camPos, Vector3 camFwd, float maxDist = 3.2f)
         {
-            Vector3 fwd = camFwd.sqrMagnitude > 0.001f ? camFwd.normalized : Vector3.forward;
-            float reach = maxDist + 0.5f;
+            // DEC-01: Yalnizca kesin 3B isin-OBB slab kesismesi! Sifir koni (dot >= 0.88) ve sifir FindNearest fallback!
+            if (camFwd.sqrMagnitude < 0.001f || _fixtures.Count == 0)
+            {
+                return -1;
+            }
 
-            // 1) Gercek 3B isin-OBB kesismesi: kapali kapi arkadaki ic mekan esyalarini engeller!
+            Vector3 fwd = camFwd.normalized;
+            float reach = SingleCrosshairRaycaster.ClampToCurrentOcclusion(maxDist + 0.45f);
+
             int rayChosen = -1;
-            float bestRayDist = float.MaxValue;
+            float bestRayDist = reach;
             for (int i = 0; i < _fixtures.Count; i++)
             {
-                if (TryRaycastFixtureObb(_fixtures[i], camPos, fwd, reach, out float hitDist, out _))
+                if (TryRaycastFixtureObb(_fixtures[i], camPos, fwd, bestRayDist, out float hitDist, out _))
                 {
                     if (hitDist < bestRayDist)
                     {
@@ -424,39 +482,7 @@ namespace Stratocraft.Character
                     }
                 }
             }
-            if (rayChosen >= 0)
-            {
-                return rayChosen;
-            }
-
-            // 2) Koni geri dususu: OBB merkezini kullan (HingedDoor/WindowShutter panel ortasi)
-            int chosen = -1;
-            float bestScore = float.MaxValue;
-            for (int i = 0; i < _fixtures.Count; i++)
-            {
-                TryRaycastFixtureObb(_fixtures[i], camPos, fwd, reach, out _, out Vector3 center);
-                Vector3 toFx = center - camPos;
-                float d = toFx.magnitude;
-                if (d <= reach && d > 0.08f)
-                {
-                    float dot = Vector3.Dot(toFx / d, fwd);
-                    if (dot >= 0.88f)
-                    {
-                        float s = d * (1.25f - dot);
-                        if (_fixtures[i].Kind == InteriorFixtureKind.WovenRugAndHideMat)
-                        {
-                            s += 1.5f;
-                        }
-                        if (s < bestScore)
-                        {
-                            bestScore = s;
-                            chosen = i;
-                        }
-                    }
-                }
-            }
-            // Strict Look-At: bakilmayan hicbir kapi/mobilya/istasyon sirf yakin diye secilmez!
-            return chosen;
+            return rayChosen;
         }
 
         private static string GetMortarTroughModeName(int modeIdx) => modeIdx switch
@@ -1051,9 +1077,12 @@ namespace Stratocraft.Character
             Vector3? aimForward = null)
         {
             feedback = string.Empty;
-            int idx = (aimOrigin.HasValue && aimForward.HasValue)
-                ? FindTargetedOrNearestFixture(playerPos, aimOrigin.Value, aimForward.Value, 3.2f)
-                : FindNearestFixture(playerPos, 3.0f);
+            // DEC-01: Kamera nisangahi (3B OBB raycast) olmadan [K] sokumu ASLA tetiklenmez!
+            if (!aimOrigin.HasValue || !aimForward.HasValue || aimForward.Value.sqrMagnitude < 0.001f)
+            {
+                return false;
+            }
+            int idx = FindTargetedOrNearestFixture(playerPos, aimOrigin.Value, aimForward.Value, 3.2f);
             if (idx < 0) return false;
 
             InteriorFixture fx = _fixtures[idx];
@@ -2613,15 +2642,15 @@ namespace Stratocraft.Character
                 }
             }
 
-            // 1) Elde Kil veya Lif varken GERCEK 3B Chinking (derz yalitimi seridi) uygulama — yalnizca yakinda sivanmamis duvar kutugu varsa (veya 2.2m dibimizde etkilesimli somine/kapi yoksa) devreye girer!
-            int nearInteractiveFixture = FindNearestFixture(playerPos, 2.25f);
-            if (!prioritizeStation && !shiftHeld && !held.IsEmpty &&
-                (held.Kind == InventoryItemKind.ClayLump || held.Kind == InventoryItemKind.PlantFiber))
+            // 1) Elde Kil veya Lif varken GERCEK 3B Chinking (derz yalitimi seridi) uygulama — yalnizca duvar kutugune dogrudan '+' ile bakiliyorsa ve baska bir ic mekan esyasi hedeflenmiyorsa!
+            int aimedFixtureIdx = FindTargetedOrNearestFixture(playerPos, rOrigin, rFwd, 3.0f);
+            if (!prioritizeStation && !shiftHeld && aimedFixtureIdx < 0 && !held.IsEmpty &&
+                (held.Kind == InventoryItemKind.ClayLump || held.Kind == InventoryItemKind.PlantFiber) &&
+                rigidTimberBridge != null &&
+                rigidTimberBridge.TryRaycastAimedPiece(new Ray(rOrigin, rFwd), 3.6f, out _, out _))
             {
-                int newlyChinked = rigidTimberBridge != null
-                    ? rigidTimberBridge.ApplyVisualChinkingNear(playerPos, 5.5f, out int totalNear, out int chinkedNear)
-                    : 0;
-                if (newlyChinked > 0 || (nearInteractiveFixture < 0 && _fixtures.Count > 0 && FindNearestFixture(playerPos, 6.5f) >= 0 && _chinkedWallsCount < 20))
+                int newlyChinked = rigidTimberBridge.ApplyVisualChinkingNear(playerPos, 5.5f, out int totalNear, out int chinkedNear);
+                if (newlyChinked > 0)
                 {
                     if (!isCreativeMode) holster.InventoryUi.TryConsumeActiveHotbarSlot(1);
                     _chinkedWallsCount = Mathf.Min(20, _chinkedWallsCount + Mathf.Max(4, newlyChinked));
@@ -2632,7 +2661,7 @@ namespace Stratocraft.Character
                 }
             }
 
-            int idx = FindTargetedOrNearestFixture(playerPos, rOrigin, rFwd, 3.0f);
+            int idx = aimedFixtureIdx;
             if (idx < 0) return false;
             InteriorFixture fx = _fixtures[idx];
 
@@ -3638,22 +3667,6 @@ namespace Stratocraft.Character
                 atticInsulation01,
                 rugAndHide01,
                 firewoodDry);
-        }
-
-        private int FindNearestFixture(Vector3 pos, float maxDist)
-        {
-            int best = -1;
-            float bestSq = maxDist * maxDist;
-            for (int i = 0; i < _fixtures.Count; i++)
-            {
-                float dSq = (_fixtures[i].Position - pos).sqrMagnitude;
-                if (dSq < bestSq)
-                {
-                    bestSq = dSq;
-                    best = i;
-                }
-            }
-            return best;
         }
 
         private InteriorFixture SpawnFixtureInternal(
@@ -4912,34 +4925,8 @@ namespace Stratocraft.Character
             detailLine = string.Empty;
             controlsLine = string.Empty;
 
-            int chosenIdx = -1;
-            float bestRayScore = float.MaxValue;
-            Vector3 fwd = camFwd.sqrMagnitude > 0.001f ? camFwd.normalized : Vector3.forward;
-
-            for (int i = 0; i < _fixtures.Count; i++)
-            {
-                Vector3 center = _fixtures[i].Position + Vector3.up * 0.65f;
-                Vector3 toFx = center - camPos;
-                float distCam = toFx.magnitude;
-                if (distCam <= 3.85f && distCam > 0.10f)
-                {
-                    float dot = Vector3.Dot(toFx / distCam, fwd);
-                    if (dot >= 0.84f)
-                    {
-                        float score = distCam * (1.25f - dot);
-                        if (score < bestRayScore)
-                        {
-                            bestRayScore = score;
-                            chosenIdx = i;
-                        }
-                    }
-                }
-            }
-
-            if (chosenIdx < 0)
-            {
-                chosenIdx = FindNearestFixture(playerPos, 2.75f);
-            }
+            // DEC-01: HUD ipucu yalnizca merkezi '+' 3B OBB raycast vurusundan uretilir (sifir koni / sifir FindNearest fallback).
+            int chosenIdx = FindTargetedOrNearestFixture(playerPos, camPos, camFwd, 3.35f);
             if (chosenIdx < 0) return false;
 
             InteriorFixture fx = _fixtures[chosenIdx];

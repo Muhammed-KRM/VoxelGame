@@ -22,3 +22,10 @@
    - **Dikkat:** Kullanici ozel olarak farkli bir dokuman turu veya sadece belirli bir raporu isterse bu 4'lu kalibi zorlama; kullanicinin o anki istegine gore esnek davran.
 7. **Genel `[F2]` Test Menusu Guncelleme Zorunlulugu:**
    - Oyuna yeni bir mekanik, istasyon, malzeme zinciri, yapi ekolu, silah/zirh, yaratik/boss, batarya, tuzak, afet veya sistem eklendiginde, kullanicinin bunu aninda canli sahnede test edebilmesi icin `[F2]` Genel Test Menusune (`Assets/_Stratocraft/Character/F2GeneralTestMenuCatalog.cs` + `Stage1InteractivePlayController.ExecuteGeneralTestScenario`) ilgili kategori altinda calisan bir hizli test senaryosu eklenmesi ZORUNLUDUR.
+8. **Bagimsiz Denetmen Alt-Ajan ve Kanit Kapisi (ZORUNLU):**
+   - Bir hata duzeltmesi veya ozellik icin "bitti" demeden once `stratocraft-adversarial-qa` skill'ini uygula: kodu yazan ajan kendi isini onaylayamaz; taze baglamli ayri bir denetmen alt-ajan gercek oyuncu akisiyla (`[E]/[RMB]/[K]`, `git diff`, ekran goruntusu) kontrol eder ve **"Dogrulayamadigim Noktalar"** bolumunu acikca yazar.
+   - Commit/teslim oncesi `powershell -NoProfile -ExecutionPolicy Bypass -File Tools/DevGuards/verify-delivery.ps1` (`EXIT=0`) zorunludur.
+9. **Eski Cop Kodu Temizleme ve `DECISIONS.md` Uyumu:**
+   - Herhangi bir mekanigi degistirmeden once `DECISIONS.md` oku ve `Tools/DevGuards/scan-legacy-conflicts.ps1 -Query "<sembol>"` ile eski cakisan kod yollarini bul; eski yolu silmeden veya yonlendirmeden yeni kodu altina ekleme.
+10. **Acik Kullanici Talimatina Birebir Uyum:**
+   - Kullanici internet arastirmasi, `/browser`, test veya ozel bir arac istediginde o adimi atlamadan uygula; yapilamayan bir adim varsa gizlemeden acikca raporla.

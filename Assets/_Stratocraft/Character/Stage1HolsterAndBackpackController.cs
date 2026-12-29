@@ -87,10 +87,15 @@ namespace Stratocraft.Character
                                           _physicalCarry.Kind == CarryKind.BrickHod;
 
         public bool IsAnyPhysicalCarryActive => _physicalCarry.IsCarrying || IsCarryingShoulderLog || IsCarryingBrickHod;
-        public bool IsTwoHandsLockedByCarry => _physicalCarry.IsTwoHandsLocked || IsCarryingShoulderLog;
+        public bool IsCarryingOneHandBucket =>
+            _physicalCarry.IsCarrying &&
+            _physicalCarry.Kind == CarryKind.DualBuckets &&
+            _physicalCarry.TotalUnitCount == 1;
+        public bool IsTwoHandsLockedByCarry => (_physicalCarry.IsTwoHandsLocked && !IsCarryingOneHandBucket) || IsCarryingShoulderLog;
         public bool CanSwitchHotbar => _physicalCarry.CanSwitchHotbar() && !IsCarryingShoulderLog && !IsCarryingBrickHod && EmergencyDropUnlockTimerSec <= 0f;
         public bool CanUseToolsOrWeapons => _physicalCarry.CanUseTools() && !IsCarryingShoulderLog && !IsCarryingBrickHod && EmergencyDropUnlockTimerSec <= 0f;
-        public bool CanOpenMenus => _physicalCarry.CanOpenMenus() && !IsCarryingShoulderLog && !IsCarryingBrickHod;
+        public bool CanUseOffHandOrBucketPour => IsCarryingOneHandBucket || CanUseToolsOrWeapons;
+        public bool CanOpenMenus => (_physicalCarry.CanOpenMenus() || IsCarryingOneHandBucket) && !IsCarryingShoulderLog && !IsCarryingBrickHod;
 
         public void StepEmergencyDropUnlockTimer(float dtSeconds)
         {
@@ -366,6 +371,257 @@ namespace Stratocraft.Character
             if (IsCarryingShoulderLog)
                 return false;
             return _physicalCarry.TryPickupFullBucket(bucketItemKindId, fluidOrMixSubId, unitMassKg, emitLog);
+        }
+
+        /// <summary>
+        /// DEC-02: Agir/fiziksel esyalari (tugla, kerpic, kiremit, kesme tas, dolu beton/harc kovasi,
+        /// celik kiris, kutuk/kalas, kapi) dogrudan fiziksel ellere atomik olarak yerlestirir.
+        /// allowReplaceExisting=true ([F4] Creative) iken mevcut yuku sifir animasyon kilidiyle temizce degistirir.
+        /// </summary>
+        public bool TryEquipPhysicalCarryAtomically(
+            ushort itemKindId,
+            ushort subId = 0,
+            int requestedCount = 1,
+            bool allowReplaceExisting = true,
+            bool isCreativeMode = true)
+        {
+            if (itemKindId == CanonicalInventoryItemIds.Empty)
+                return false;
+
+            int safeReq = Math.Max(1, requestedCount);
+
+            bool isFilledBucket =
+                itemKindId == CanonicalInventoryItemIds.FreshConcreteBucket ||
+                itemKindId == CanonicalInventoryItemIds.GrobetonLevelingBucket ||
+                itemKindId == CanonicalInventoryItemIds.RomanPozzolanaConcreteBucket ||
+                itemKindId == CanonicalInventoryItemIds.HydraulicResonanceConcreteBucket ||
+                itemKindId == CanonicalInventoryItemIds.MortarBucket ||
+                itemKindId == CanonicalInventoryItemIds.RammedEarthMixBucket ||
+                (itemKindId == CanonicalInventoryItemIds.ToolFluidBucket && subId != 0);
+
+            if (isFilledBucket)
+            {
+                int bucketGoal = Math.Clamp(safeReq, 1, PhysicalCarryState.MaxDualBuckets);
+                if (allowReplaceExisting)
+                {
+                    ClearAllShoulderCargo();
+                    EmergencyDropUnlockTimerSec = 0f;
+                }
+                else if (IsCarryingShoulderLog || IsCarryingBrickHod ||
+                         (_physicalCarry.IsCarrying && _physicalCarry.Kind != CarryKind.DualBuckets) ||
+                         (_physicalCarry.Kind == CarryKind.DualBuckets && _physicalCarry.TotalUnitCount >= PhysicalCarryState.MaxDualBuckets))
+                {
+                    return false;
+                }
+
+                int added = 0;
+                for (int i = 0; i < bucketGoal; i++)
+                {
+                    if (TryPickupPhysicalFullBucket(itemKindId, subId, unitMassKg: 0f, emitLog: false))
+                        added++;
+                    else
+                        break;
+                }
+                return added > 0;
+            }
+
+            if (itemKindId == CanonicalInventoryItemIds.FiredBrick ||
+                itemKindId == CanonicalInventoryItemIds.AdobeBrick ||
+                itemKindId == CanonicalInventoryItemIds.RoofTile)
+            {
+                CarryKind targetKind = itemKindId == CanonicalInventoryItemIds.RoofTile
+                    ? CarryKind.RoofTileStack
+                    : (itemKindId == CanonicalInventoryItemIds.AdobeBrick && subId == 1
+                        ? CarryKind.GreenBrickStack
+                        : CarryKind.BrickStack);
+                int maxCap = targetKind == CarryKind.RoofTileStack
+                    ? PhysicalCarryState.MaxBareHandRoofTiles
+                    : PhysicalCarryState.MaxBareHandBricks;
+                float moisture = targetKind == CarryKind.GreenBrickStack ? 0.22f : 0f;
+                int desiredCount = Math.Clamp(safeReq, 1, maxCap);
+
+                bool canTopUpSameStack =
+                    _physicalCarry.IsCarrying &&
+                    _physicalCarry.Kind == targetKind &&
+                    _physicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry curEntry) &&
+                    curEntry.ItemKindId == itemKindId &&
+                    curEntry.SubId == subId &&
+                    _physicalCarry.TotalUnitCount < maxCap;
+
+                if (allowReplaceExisting)
+                {
+                    if (canTopUpSameStack && safeReq == 1)
+                    {
+                        desiredCount = 1;
+                    }
+                    else
+                    {
+                        ClearAllShoulderCargo();
+                        EmergencyDropUnlockTimerSec = 0f;
+                    }
+                }
+                else
+                {
+                    if (IsCarryingShoulderLog || IsCarryingBrickHod)
+                        return false;
+                    if (_physicalCarry.IsCarrying)
+                    {
+                        if (!canTopUpSameStack)
+                            return false;
+                        desiredCount = Math.Min(desiredCount, maxCap - _physicalCarry.TotalUnitCount);
+                    }
+                }
+
+                return TryPickupPhysicalBulkOrObject(
+                    targetKind,
+                    itemKindId,
+                    count: (ushort)Math.Max(1, desiredCount),
+                    unitMassKg: 0f,
+                    subId: subId,
+                    moisture01: moisture,
+                    isCreativeMode: isCreativeMode,
+                    emitLog: false);
+            }
+
+            if (itemKindId == CanonicalInventoryItemIds.AshlarBlock ||
+                itemKindId == CanonicalInventoryItemIds.SteelHBeamColumn ||
+                itemKindId == CanonicalInventoryItemIds.SteelXBraceAndDeck)
+            {
+                if (allowReplaceExisting)
+                {
+                    ClearAllShoulderCargo();
+                    EmergencyDropUnlockTimerSec = 0f;
+                }
+                else if (IsAnyPhysicalCarryActive)
+                {
+                    return false;
+                }
+
+                return TryPickupPhysicalBulkOrObject(
+                    CarryKind.AshlarBlock,
+                    itemKindId,
+                    count: 1,
+                    unitMassKg: 0f,
+                    subId: subId,
+                    isCreativeMode: isCreativeMode,
+                    emitLog: false);
+            }
+
+            if (itemKindId == CanonicalInventoryItemIds.LogDebarked ||
+                itemKindId == CanonicalInventoryItemIds.TimberBeam ||
+                itemKindId == CanonicalInventoryItemIds.GroovedTimberPost)
+            {
+                if (allowReplaceExisting)
+                {
+                    ClearAllShoulderCargo();
+                    EmergencyDropUnlockTimerSec = 0f;
+                }
+                else if (IsAnyPhysicalCarryActive)
+                {
+                    return false;
+                }
+
+                byte logMat = subId != 0 ? (byte)subId : MaterialIdCatalog.OakWood;
+                return TryPickupPhysicalRoundLog(
+                    woodSpeciesId: 9,
+                    materialId: logMat,
+                    diameterM: 0.34f,
+                    lengthM: 2.40f,
+                    massKg: 48.0f,
+                    moisture01: 0.25f,
+                    hasTwoPersonHaulerHook: false,
+                    isCreativeMode: isCreativeMode,
+                    emitLog: false);
+            }
+
+            if (itemKindId == CanonicalInventoryItemIds.TimberPlank ||
+                itemKindId == CanonicalInventoryItemIds.TimberFormworkBoard)
+            {
+                if (allowReplaceExisting)
+                {
+                    if (!IsCarryingLongPlanks || ShoulderPlankCount >= MaxShoulderPlankCount)
+                    {
+                        ClearAllShoulderCargo();
+                        EmergencyDropUnlockTimerSec = 0f;
+                    }
+                }
+                else if (IsAnyPhysicalCarryActive && (!IsCarryingLongPlanks || ShoulderPlankCount >= MaxShoulderPlankCount))
+                {
+                    return false;
+                }
+
+                byte plankMat = subId != 0 ? (byte)subId : MaterialIdCatalog.WoodPlank;
+                int boardsToAdd = Math.Clamp(safeReq, 1, MaxShoulderPlankCount - ShoulderPlankCount);
+                int addedBoards = 0;
+                for (int i = 0; i < boardsToAdd; i++)
+                {
+                    if (TryPickupPhysicalTimberBoard(
+                            woodSpeciesId: 9,
+                            materialId: plankMat,
+                            widthM: 0.20f,
+                            thicknessM: 0.04f,
+                            lengthM: 2.40f,
+                            unitMassKg: 11.0f,
+                            moisture01: 0.18f,
+                            millingTier: 2,
+                            isCreativeMode: isCreativeMode,
+                            emitLog: false))
+                    {
+                        addedBoards++;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+                return addedBoards > 0;
+            }
+
+            if (itemKindId == CanonicalInventoryItemIds.DoorKit)
+            {
+                if (allowReplaceExisting)
+                {
+                    ClearAllShoulderCargo();
+                    EmergencyDropUnlockTimerSec = 0f;
+                }
+                else if (IsAnyPhysicalCarryActive)
+                {
+                    return false;
+                }
+
+                return TryPickupPhysicalBulkOrObject(
+                    CarryKind.CompositeDoor,
+                    itemKindId,
+                    count: 1,
+                    unitMassKg: 28.0f,
+                    subId: subId,
+                    isCreativeMode: isCreativeMode,
+                    emitLog: false);
+            }
+
+            if (itemKindId == CanonicalInventoryItemIds.BrickHod)
+            {
+                if (allowReplaceExisting)
+                {
+                    ClearAllShoulderCargo();
+                    EmergencyDropUnlockTimerSec = 0f;
+                }
+                else if (IsAnyPhysicalCarryActive)
+                {
+                    return false;
+                }
+
+                return TryPickupPhysicalBulkOrObject(
+                    CarryKind.BrickHod,
+                    itemKindId,
+                    count: 1,
+                    unitMassKg: EmptyBrickHodMassKg,
+                    subId: subId,
+                    isCreativeMode: isCreativeMode,
+                    emitLog: false);
+            }
+
+            return false;
         }
 
         /// <summary>
@@ -881,11 +1137,84 @@ namespace Stratocraft.Character
         public ref PhysicalCarryState PhysicalCarryRef => ref CarryCore.PhysicalCarryRef;
         public PhysicalCarryState PhysicalCarry => CarryCore.PhysicalCarry;
         public bool IsAnyPhysicalCarryActive => CarryCore.IsAnyPhysicalCarryActive;
+        public bool IsCarryingOneHandBucket => CarryCore.IsCarryingOneHandBucket;
         public bool IsTwoHandsLockedByCarry => CarryCore.IsTwoHandsLockedByCarry;
         public bool CanSwitchHotbarNow => CarryCore.CanSwitchHotbar;
         public bool CanUseToolsOrWeaponsNow => CarryCore.CanUseToolsOrWeapons;
+        public bool CanUseOffHandOrBucketPourNow => CarryCore.CanUseOffHandOrBucketPour;
         public bool CanOpenMenusNow => CarryCore.CanOpenMenus;
         public float EmergencyDropUnlockRemainingSec => CarryCore.EmergencyDropUnlockTimerSec;
+
+        /// <summary>
+        /// DEC-02: [F4] Yaratici katalog tiklamalarinda tugla/kiremit/tas/dolu kova/celik kiris gibi
+        /// fiziksel-tek esyalari hotbar yerine dogrudan oyuncunun fiziksel ellerine atomik olarak yerlestirir
+        /// (mevcut tasinan yuku temizce degistirir, animasyon kilidi olusturmaz).
+        /// </summary>
+        public bool TrySpawnCreativePhysicalCarryToHands(
+            InventoryItemKind kind,
+            byte subId = 0,
+            int requestedCount = 1,
+            GameObject? playerBodyRoot = null,
+            UnityEngine.Camera? playerCamera = null,
+            Material? sharedVoxelMat = null)
+        {
+            return TryEquipPhysicalCarryToHandsInternal(
+                kind,
+                subId,
+                requestedCount,
+                allowReplaceExisting: true,
+                isCreativeMode: true,
+                playerBodyRoot,
+                playerCamera,
+                sharedVoxelMat);
+        }
+
+        private bool TryEquipPhysicalCarryToHandsInternal(
+            InventoryItemKind kind,
+            byte subId,
+            int requestedCount,
+            bool allowReplaceExisting,
+            bool isCreativeMode,
+            GameObject? playerBodyRoot = null,
+            UnityEngine.Camera? playerCamera = null,
+            Material? sharedVoxelMat = null)
+        {
+            if (!CarryCore.TryEquipPhysicalCarryAtomically(
+                    (ushort)kind,
+                    subId,
+                    requestedCount,
+                    allowReplaceExisting,
+                    isCreativeMode))
+            {
+                return false;
+            }
+
+            HolsterMachine.RequestSheatheToEmptyHands();
+            ActiveHolsterSlot = 0;
+            InventoryUi.SelectHotbarSlot(-1);
+
+            UnityEngine.Camera? camRef = playerCamera ?? _lastShoulderCamera;
+            GameObject? bodyRef = playerBodyRoot ?? _lastShoulderBodyRoot;
+            Material? matRef = sharedVoxelMat ?? _lastShoulderMat;
+            bool isNonShoulderPhysical = CarryCore.PhysicalCarry.IsCarrying && !IsCarryingShoulderLog && !IsCarryingBrickHod;
+            bool isFirstPersonClose = camRef != null &&
+                (bodyRef == null ||
+                 Vector3.Distance(camRef.transform.position, bodyRef.transform.position + Vector3.up * 1.45f) < 0.85f);
+            GameObject? attachRoot = (isNonShoulderPhysical && isFirstPersonClose && camRef != null)
+                ? camRef.gameObject
+                : (bodyRef ?? (camRef != null ? camRef.gameObject : null));
+            if (attachRoot != null)
+            {
+                byte carryMat = IsCarryingBrickHod
+                    ? CarryCore.BrickHodMaterialId
+                    : (IsCarryingShoulderLog
+                        ? CarryCore.ShoulderLogMaterialId
+                        : ResolvePhysicalCarryVisualMaterial(CarryCore.PhysicalCarry.Kind, (ushort)kind, subId, 0f));
+                EnsureShoulderTimberLogProxyInitialized(attachRoot, matRef, carryMat);
+            }
+            RecalculateTotalCarriedMassKg(0f);
+            return true;
+        }
 
         public bool CanRollHeavyLog(float logMassKg, float upslopeAngleDeg, out float speedMult, out string rejectReason)
             => CarryCore.CanRollHeavyLog(logMassKg, upslopeAngleDeg, out speedMult, out rejectReason);
@@ -965,7 +1294,11 @@ namespace Stratocraft.Character
         private ushort _lastBuiltPhysicalCarryItemId;
         private ushort _lastBuiltPhysicalCarryCount;
         private ushort _lastBuiltPhysicalCarrySubId;
+        private int _lastBuiltPhysicalCarryTotalUnits;
+        private byte _lastBuiltPhysicalCarryMoisturePct;
+        private bool _lastBuiltAttachedToCamera;
         private GameObject? _lastShoulderBodyRoot;
+        private UnityEngine.Camera? _lastShoulderCamera;
         private Material? _lastShoulderMat;
         private Mesh? _cachedShoulderBrickHodSourceMesh;
         private Mesh? _cachedShoulderBrickHodGlbMesh;
@@ -1431,6 +1764,13 @@ namespace Stratocraft.Character
             ActiveHolsterSlot = 0;
             InventoryUi.SelectHotbarSlot(-1);
             InventoryUi.OnCenterCraftGuiTriggerRequested = () => _centerCraftRequestedFromGui = true;
+            InventoryUi.OnRequestPhysicalCarryPickup = (kind, subId, count) =>
+                TryEquipPhysicalCarryToHandsInternal(
+                    kind,
+                    subId,
+                    count,
+                    allowReplaceExisting: IsCreativeMode,
+                    isCreativeMode: IsCreativeMode);
         }
 
         /// <summary>0-9 kare slot gecisi, G 0.0s Kalici Quick-Drop, [I] 3B Kumas Canta Ortusu ve [E] dunya etkilesimini yurutur.</summary>
@@ -1450,6 +1790,7 @@ namespace Stratocraft.Character
         {
             if (worldChunks != null) _lastWorldChunks = worldChunks;
             if (playerBodyRoot != null) _lastShoulderBodyRoot = playerBodyRoot;
+            if (playerCamera != null) _lastShoulderCamera = playerCamera;
             if (sharedVoxelMat != null) _lastShoulderMat = sharedVoxelMat;
             _ = chestLidTransform;
             HolsterMachine.StepHolster(dt);
@@ -4374,6 +4715,8 @@ namespace Stratocraft.Character
             GameObject? swordVisual, GameObject? pickaxeVisual, GameObject? axeVisual,
             Material? sharedVoxelMat, byte selectedMat, bool crystalActive)
         {
+            if (playerCamera != null) _lastShoulderCamera = playerCamera;
+            if (playerBodyRoot != null) _lastShoulderBodyRoot = playerBodyRoot;
             bool carryingAnyShoulder = CarryCore.IsCarryingAnyShoulderCargo;
             bool carryingPhysicalTwoHand = CarryCore.PhysicalCarry.IsCarrying && !IsCarryingShoulderLog && !IsCarryingBrickHod;
             if (carryingPhysicalTwoHand)
@@ -4381,20 +4724,34 @@ namespace Stratocraft.Character
                 ushort pItemId = 0;
                 ushort pCount = 1;
                 ushort pSubId = 0;
+                float pMoisture = 0f;
+                int pTotalUnits = CarryCore.PhysicalCarry.TotalUnitCount;
                 if (CarryCore.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry se))
                 {
                     pItemId = se.ItemKindId;
                     pCount = se.Count;
                     pSubId = se.SubId;
+                    pMoisture = se.Moisture01;
                 }
+                byte pMoisturePct = (byte)Mathf.Clamp(Mathf.RoundToInt(pMoisture * 100f), 0, 100);
+                bool isFirstPersonClose = playerCamera != null &&
+                    (playerBodyRoot == null ||
+                     Vector3.Distance(playerCamera.transform.position, playerBodyRoot.transform.position + Vector3.up * 1.45f) < 0.85f);
+                bool preferCameraParent = isFirstPersonClose && playerCamera != null;
+
                 if (_shoulderTimberLogProxyGo == null ||
                     CarryCore.PhysicalCarry.Kind != _lastBuiltPhysicalCarryKind ||
                     pItemId != _lastBuiltPhysicalCarryItemId ||
                     pCount != _lastBuiltPhysicalCarryCount ||
-                    pSubId != _lastBuiltPhysicalCarrySubId)
+                    pSubId != _lastBuiltPhysicalCarrySubId ||
+                    pTotalUnits != _lastBuiltPhysicalCarryTotalUnits ||
+                    pMoisturePct != _lastBuiltPhysicalCarryMoisturePct ||
+                    preferCameraParent != _lastBuiltAttachedToCamera)
                 {
-                    byte carryMat = ResolvePhysicalCarryVisualMaterial(CarryCore.PhysicalCarry.Kind, pItemId);
-                    GameObject? rootRef = playerBodyRoot ?? _lastShoulderBodyRoot ?? (playerCamera != null ? playerCamera.gameObject : null);
+                    byte carryMat = ResolvePhysicalCarryVisualMaterial(CarryCore.PhysicalCarry.Kind, pItemId, pSubId, pMoisture);
+                    GameObject? rootRef = preferCameraParent
+                        ? playerCamera!.gameObject
+                        : (playerBodyRoot ?? _lastShoulderBodyRoot ?? (playerCamera != null ? playerCamera.gameObject : null));
                     EnsureShoulderTimberLogProxyInitialized(rootRef, sharedVoxelMat ?? _lastShoulderMat, carryMat);
                 }
             }
@@ -4404,6 +4761,8 @@ namespace Stratocraft.Character
                 _lastBuiltPhysicalCarryItemId = 0;
                 _lastBuiltPhysicalCarryCount = 0;
                 _lastBuiltPhysicalCarrySubId = 0;
+                _lastBuiltPhysicalCarryTotalUnits = 0;
+                _lastBuiltPhysicalCarryMoisturePct = 0;
             }
             if (_shoulderTimberLogProxyGo != null)
             {
@@ -4702,7 +5061,13 @@ namespace Stratocraft.Character
 
         private void EnsureShoulderTimberLogProxyInitialized(GameObject? playerBodyRoot, Material? sharedMat, byte woodMat)
         {
-            if (playerBodyRoot != null) _lastShoulderBodyRoot = playerBodyRoot;
+            if (playerBodyRoot != null)
+            {
+                if (playerBodyRoot.GetComponent<UnityEngine.Camera>() is UnityEngine.Camera passedCam)
+                    _lastShoulderCamera = passedCam;
+                else
+                    _lastShoulderBodyRoot = playerBodyRoot;
+            }
             if (sharedMat != null) _lastShoulderMat = sharedMat;
             playerBodyRoot ??= _lastShoulderBodyRoot;
             sharedMat ??= _lastShoulderMat;
@@ -4733,27 +5098,82 @@ namespace Stratocraft.Character
                 }
             }
 
-            bool isTwoHandPhysical = CarryCore.PhysicalCarry.IsCarrying && !IsCarryingShoulderLog && !IsCarryingBrickHod;
+            bool isNonShoulderPhysical = CarryCore.PhysicalCarry.IsCarrying && !IsCarryingShoulderLog && !IsCarryingBrickHod;
+            bool isOneHandBucket = CarryCore.IsCarryingOneHandBucket;
+            bool isDualBuckets = isNonShoulderPhysical && CarryCore.PhysicalCarry.Kind == CarryKind.DualBuckets && !isOneHandBucket;
+            bool isBrickOrTileStack = isNonShoulderPhysical &&
+                                      (CarryCore.PhysicalCarry.Kind == CarryKind.BrickStack ||
+                                       CarryCore.PhysicalCarry.Kind == CarryKind.GreenBrickStack ||
+                                       CarryCore.PhysicalCarry.Kind == CarryKind.RoofTileStack);
             bool attachedToCamera = spinePivot == null && attachParent.GetComponent<UnityEngine.Camera>() != null;
-            _shoulderTimberLogProxyGo.transform.localPosition = isTwoHandPhysical
-                ? (attachedToCamera
-                    ? new Vector3(0.0f, -0.26f, 0.56f)
-                    : (spinePivot != null ? new Vector3(0.0f, 0.24f, 0.48f) : new Vector3(0.0f, 1.12f, 0.48f)))
-                : (IsCarryingBrickHod
-                    ? (spinePivot != null ? new Vector3(0.28f, 0.56f, -0.04f) : new Vector3(0.28f, 1.46f, -0.04f))
-                    : (spinePivot != null ? new Vector3(0.32f, 0.54f, -0.15f) : new Vector3(0.32f, 1.44f, -0.15f)));
-            _shoulderTimberLogProxyGo.transform.localRotation = isTwoHandPhysical
-                ? Quaternion.Euler(0f, 0f, 0f)
-                : (IsCarryingBrickHod
-                    ? Quaternion.Euler(14f, 8f, -10f)
-                    : Quaternion.Euler(78f, 12f, -8f));
-            _shoulderTimberLogProxyGo.transform.localScale = isTwoHandPhysical
-                ? Vector3.one
-                : (IsCarryingBrickHod
+            _lastBuiltAttachedToCamera = attachedToCamera;
+
+            if (_shoulderTimberLogProxyGo.TryGetComponent<MeshRenderer>(out MeshRenderer proxyMr))
+            {
+                proxyMr.shadowCastingMode = attachedToCamera ? ShadowCastingMode.Off : ShadowCastingMode.On;
+            }
+
+            if (isOneHandBucket)
+            {
+                // #21: 1-El dolu beton/harc kovasi — sag-alt kadraj, merkezi '+' nisangahindan %100 uzak!
+                _shoulderTimberLogProxyGo.transform.localPosition = attachedToCamera
+                    ? new Vector3(0.36f, -0.32f, 0.52f)
+                    : (spinePivot != null ? new Vector3(0.30f, 0.14f, 0.42f) : new Vector3(0.30f, 1.06f, 0.42f));
+                _shoulderTimberLogProxyGo.transform.localRotation = attachedToCamera
+                    ? Quaternion.Euler(6f, -14f, 0f)
+                    : Quaternion.Euler(4f, -8f, 0f);
+                _shoulderTimberLogProxyGo.transform.localScale = Vector3.one;
+            }
+            else if (isDualBuckets)
+            {
+                // Cift kova: sol-alt ve sag-alt yanlarda (merkezi '+' nisangahi acik)
+                _shoulderTimberLogProxyGo.transform.localPosition = attachedToCamera
+                    ? new Vector3(0.0f, -0.36f, 0.54f)
+                    : (spinePivot != null ? new Vector3(0.0f, 0.10f, 0.42f) : new Vector3(0.0f, 1.02f, 0.42f));
+                _shoulderTimberLogProxyGo.transform.localRotation = attachedToCamera
+                    ? Quaternion.Euler(4f, 0f, 0f)
+                    : Quaternion.identity;
+                _shoulderTimberLogProxyGo.transform.localScale = Vector3.one;
+            }
+            else if (isBrickOrTileStack)
+            {
+                // #21: 2-El tugla/kerpic/kiremit istifi — ufkun altinda alt-orta gogus hizasi, '+' %100 acik!
+                _shoulderTimberLogProxyGo.transform.localPosition = attachedToCamera
+                    ? new Vector3(0.0f, -0.38f, 0.54f)
+                    : (spinePivot != null ? new Vector3(0.0f, 0.10f, 0.44f) : new Vector3(0.0f, 1.02f, 0.44f));
+                _shoulderTimberLogProxyGo.transform.localRotation = attachedToCamera
+                    ? Quaternion.Euler(8f, 0f, 0f)
+                    : Quaternion.Euler(4f, 0f, 0f);
+                _shoulderTimberLogProxyGo.transform.localScale = Vector3.one;
+            }
+            else if (isNonShoulderPhysical)
+            {
+                _shoulderTimberLogProxyGo.transform.localPosition = attachedToCamera
+                    ? new Vector3(0.0f, -0.40f, 0.58f)
+                    : (spinePivot != null ? new Vector3(0.0f, 0.10f, 0.46f) : new Vector3(0.0f, 1.02f, 0.46f));
+                _shoulderTimberLogProxyGo.transform.localRotation = attachedToCamera
+                    ? Quaternion.Euler(4f, 0f, 0f)
+                    : Quaternion.identity;
+                _shoulderTimberLogProxyGo.transform.localScale = Vector3.one;
+            }
+            else if (IsCarryingBrickHod)
+            {
+                _shoulderTimberLogProxyGo.transform.localPosition = spinePivot != null
+                    ? new Vector3(0.28f, 0.56f, -0.04f)
+                    : new Vector3(0.28f, 1.46f, -0.04f);
+                _shoulderTimberLogProxyGo.transform.localRotation = Quaternion.Euler(14f, 8f, -10f);
+                _shoulderTimberLogProxyGo.transform.localScale = Vector3.one;
+            }
+            else
+            {
+                _shoulderTimberLogProxyGo.transform.localPosition = spinePivot != null
+                    ? new Vector3(0.32f, 0.54f, -0.15f)
+                    : new Vector3(0.32f, 1.44f, -0.15f);
+                _shoulderTimberLogProxyGo.transform.localRotation = Quaternion.Euler(78f, 12f, -8f);
+                _shoulderTimberLogProxyGo.transform.localScale = IsCarryingLongPlanks
                     ? Vector3.one
-                    : (IsCarryingLongPlanks
-                        ? new Vector3(1.0f, 1.0f, 1.0f)
-                        : new Vector3(0.38f, 1.05f, 0.38f)));
+                    : new Vector3(0.38f, 1.05f, 0.38f);
+            }
 
             MeshFilter mf = _shoulderTimberLogProxyGo.GetComponent<MeshFilter>();
             if (IsCarryingBrickHod)
@@ -4819,8 +5239,7 @@ namespace Stratocraft.Character
                     for (int m = 0; m < cnt; m++)
                     {
                         float zCenter = m == 0 ? -0.11f : 0.11f;
-                        EmitBoxTris(_heldBlockTris, new SysVec3(-0.14f, 0.07f, zCenter - 0.10f), new SysVec3(0.14f, 0.29f, zCenter + 0.10f), MaterialIdCatalog.OakWood);
-                        EmitBoxTris(_heldBlockTris, new SysVec3(-0.12f, 0.24f, zCenter - 0.08f), new SysVec3(0.12f, 0.31f, zCenter + 0.08f), MaterialIdCatalog.LimeWashPlaster);
+                        EmitDetailedWoodenBucketTris(_heldBlockTris, 0f, 0.18f, zCenter, MaterialIdCatalog.LimeWashPlaster);
                     }
                 }
 
@@ -4848,51 +5267,122 @@ namespace Stratocraft.Character
                         MaterialIdCatalog.WoodPlank);
                 }
             }
-            else if (CarryCore.PhysicalCarry.IsCarrying && !IsCarryingShoulderLog && !IsCarryingBrickHod)
+            else if (isNonShoulderPhysical)
             {
                 _lastBuiltPhysicalCarryKind = CarryCore.PhysicalCarry.Kind;
                 _lastBuiltPhysicalCarryItemId = 0;
                 _lastBuiltPhysicalCarryCount = 1;
                 _lastBuiltPhysicalCarrySubId = 0;
+                _lastBuiltPhysicalCarryTotalUnits = CarryCore.PhysicalCarry.TotalUnitCount;
+                float carriedMoisture01 = 0f;
                 if (CarryCore.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry seMeta))
                 {
                     _lastBuiltPhysicalCarryItemId = seMeta.ItemKindId;
                     _lastBuiltPhysicalCarryCount = seMeta.Count;
                     _lastBuiltPhysicalCarrySubId = seMeta.SubId;
+                    carriedMoisture01 = seMeta.Moisture01;
                 }
+                _lastBuiltPhysicalCarryMoisturePct = (byte)Mathf.Clamp(Mathf.RoundToInt(carriedMoisture01 * 100f), 0, 100);
 
                 if (CarryCore.PhysicalCarry.Kind == CarryKind.DualBuckets)
                 {
-                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.30f, -0.22f, -0.15f), new SysVec3(-0.02f, 0.14f, 0.15f), MaterialIdCatalog.OakWood);
-                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.27f, 0.08f, -0.12f), new SysVec3(-0.05f, 0.15f, 0.12f), MaterialIdCatalog.WetPortlandConcrete);
-                    EmitBoxTris(_heldBlockTris, new SysVec3(0.02f, -0.22f, -0.15f), new SysVec3(0.30f, 0.14f, 0.15f), MaterialIdCatalog.OakWood);
-                    EmitBoxTris(_heldBlockTris, new SysVec3(0.05f, 0.08f, -0.12f), new SysVec3(0.27f, 0.15f, 0.12f), MaterialIdCatalog.WetPortlandConcrete);
-                }
-                else if (CarryCore.PhysicalCarry.Kind == CarryKind.EmptyPallet)
-                {
-                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.46f, -0.06f, -0.32f), new SysVec3(0.46f, 0.04f, 0.32f), MaterialIdCatalog.OakWood);
-                }
-                else if (CarryCore.PhysicalCarry.Kind == CarryKind.CompositeDoor)
-                {
-                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.42f, -0.60f, -0.04f), new SysVec3(0.42f, 0.60f, 0.04f), MaterialIdCatalog.WoodPlank);
-                }
-                else
-                {
-                    int brickCount = Mathf.Clamp(_lastBuiltPhysicalCarryCount, 1, 6);
-                    byte pMat = ResolvePhysicalCarryVisualMaterial(CarryCore.PhysicalCarry.Kind, _lastBuiltPhysicalCarryItemId);
-                    if (_lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.SteelHBeamColumn ||
-                        _lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.SteelXBraceAndDeck)
+                    byte primaryLiquidMat = ResolveBucketLiquidMaterial(_lastBuiltPhysicalCarryItemId, _lastBuiltPhysicalCarrySubId);
+                    if (isOneHandBucket)
                     {
-                        EmitBoxTris(_heldBlockTris, new SysVec3(-0.70f, -0.08f, -0.08f), new SysVec3(0.70f, 0.08f, 0.08f), MaterialIdCatalog.StructuralSteelHBeam);
+                        // 1-El dolu ahsap kova + demir cember + sivi yuzeyi (gri beton / beyaz kirec harci / su)
+                        EmitDetailedWoodenBucketTris(_heldBlockTris, 0f, 0f, 0f, primaryLiquidMat);
                     }
                     else
                     {
-                        for (int b = 0; b < brickCount; b++)
+                        byte secondLiquidMat = primaryLiquidMat;
+                        if (CarryCore.PhysicalCarry.TryGetSubEntry(1, out PhysicalCarrySubEntry seSecond))
                         {
-                            float y0 = -0.10f + b * 0.092f;
-                            EmitBoxTris(_heldBlockTris, new SysVec3(-0.18f, y0, -0.11f), new SysVec3(0.18f, y0 + 0.082f, 0.11f), pMat);
+                            secondLiquidMat = ResolveBucketLiquidMaterial(seSecond.ItemKindId, seSecond.SubId);
                         }
+                        EmitDetailedWoodenBucketTris(_heldBlockTris, -0.34f, 0f, 0f, primaryLiquidMat);
+                        EmitDetailedWoodenBucketTris(_heldBlockTris,  0.34f, 0f, 0f, secondLiquidMat);
                     }
+                }
+                else if (CarryCore.PhysicalCarry.Kind == CarryKind.EmptyPallet)
+                {
+                    // Ahsap izgarali palet (3 alt takoz + 4 ust tahta)
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.34f, 0.00f, -0.24f), new SysVec3(-0.28f, 0.045f, 0.24f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.03f, 0.00f, -0.24f), new SysVec3( 0.03f, 0.045f, 0.24f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBoxTris(_heldBlockTris, new SysVec3( 0.28f, 0.00f, -0.24f), new SysVec3( 0.34f, 0.045f, 0.24f), MaterialIdCatalog.TreatedTimberBeam);
+                    for (int slat = 0; slat < 4; slat++)
+                    {
+                        float z0 = -0.23f + slat * 0.125f;
+                        EmitBoxTris(_heldBlockTris, new SysVec3(-0.36f, 0.045f, z0), new SysVec3(0.36f, 0.068f, z0 + 0.095f), MaterialIdCatalog.OakWood);
+                    }
+                }
+                else if (CarryCore.PhysicalCarry.Kind == CarryKind.CompositeDoor)
+                {
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.32f, -0.24f, -0.025f), new SysVec3(0.32f, 0.28f, 0.025f), MaterialIdCatalog.WoodPlank);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.32f, -0.16f, -0.035f), new SysVec3(0.32f, -0.10f, 0.035f), MaterialIdCatalog.OakWood);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.32f,  0.14f, -0.035f), new SysVec3(0.32f,  0.20f, 0.035f), MaterialIdCatalog.OakWood);
+                }
+                else if (CarryCore.PhysicalCarry.Kind == CarryKind.RoofTileStack ||
+                         _lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.RoofTile)
+                {
+                    // Kavisli terracotta cati kiremitleri — ayrik istifli, ufkun altinda!
+                    int tileCount = Mathf.Clamp(CarryCore.PhysicalCarry.TotalUnitCount, 1, PhysicalCarryState.MaxBareHandRoofTiles);
+                    for (int t = 0; t < tileCount; t++)
+                    {
+                        float yBase = 0.020f + t * 0.028f;
+                        float xShift = (t & 1) == 0 ? 0f : 0.008f;
+                        EmitCurvedRoofTileTris(_heldBlockTris, xShift, yBase, 0f, MaterialIdCatalog.RoofClayTile);
+                    }
+                }
+                else if (CarryCore.PhysicalCarry.Kind == CarryKind.BrickStack ||
+                         CarryCore.PhysicalCarry.Kind == CarryKind.GreenBrickStack)
+                {
+                    // Gercek oranli 0.225 x 0.075 x 0.110 m ayrik tugla istifi (2x2 alt-ust sirali, '+' nisangahi %100 acik!)
+                    const float brickL = 0.225f;
+                    const float brickH = 0.075f;
+                    const float brickW = 0.110f;
+                    const float gapY = 0.009f;
+                    const float gapZ = 0.012f;
+
+                    int brickCount = Mathf.Clamp(CarryCore.PhysicalCarry.TotalUnitCount, 1, PhysicalCarryState.MaxBareHandBricks);
+                    byte brickMat = ResolvePhysicalCarryVisualMaterial(
+                        CarryCore.PhysicalCarry.Kind,
+                        _lastBuiltPhysicalCarryItemId,
+                        _lastBuiltPhysicalCarrySubId,
+                        carriedMoisture01);
+
+                    for (int b = 0; b < brickCount; b++)
+                    {
+                        int row = b / 2;       // 0 = alt sira, 1 = ust sira (en fazla 2 kat -> toplam 0.159m)
+                        int depthIdx = b % 2;  // 0 = on tugla, 1 = arka tugla
+                        float y0 = 0.020f + row * (brickH + gapY);
+                        float zCenter = brickCount == 1
+                            ? 0f
+                            : (depthIdx == 0 ? -(brickW * 0.5f + gapZ * 0.5f) : (brickW * 0.5f + gapZ * 0.5f));
+                        float xOffset = row == 1 ? 0.008f : 0f;
+                        EmitBoxTris(
+                            _heldBlockTris,
+                            new SysVec3(xOffset - brickL * 0.5f, y0, zCenter - brickW * 0.5f),
+                            new SysVec3(xOffset + brickL * 0.5f, y0 + brickH, zCenter + brickW * 0.5f),
+                            brickMat);
+                    }
+                }
+                else if (_lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.SteelHBeamColumn ||
+                         _lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.SteelXBraceAndDeck)
+                {
+                    // Gercek H-profil celik kiris kesiti (ust flans + govde + alt flans)
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.48f, 0.02f, -0.07f), new SysVec3(0.48f, 0.045f, 0.07f), MaterialIdCatalog.StructuralSteelHBeam);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.48f, 0.045f, -0.015f), new SysVec3(0.48f, 0.125f, 0.015f), MaterialIdCatalog.IronTieBeamBlock);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.48f, 0.125f, -0.07f), new SysVec3(0.48f, 0.150f, 0.07f), MaterialIdCatalog.StructuralSteelHBeam);
+                }
+                else
+                {
+                    // Kesme tas (AshlarBlock) veya diger tekil blok (orantili, ufkun altinda)
+                    byte pMat = ResolvePhysicalCarryVisualMaterial(
+                        CarryCore.PhysicalCarry.Kind,
+                        _lastBuiltPhysicalCarryItemId,
+                        _lastBuiltPhysicalCarrySubId,
+                        carriedMoisture01);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.16f, 0.01f, -0.10f), new SysVec3(0.16f, 0.17f, 0.10f), pMat);
                 }
             }
             else
@@ -4902,20 +5392,209 @@ namespace Stratocraft.Character
                 HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
                     new System.Numerics.Vector3(-0.5f, 0.5f, -0.5f), actualMat, shapeId: 7, rotationState: 0, damageState: 0, _heldBlockTris);
             }
-            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_heldBlockTris, "Mesh_ShoulderCarriedTimberLog");
+            Mesh? existingProxyMesh = mf.sharedMesh != null &&
+                                      mf.sharedMesh.name.StartsWith("Mesh_ShoulderCarriedTimberLog", StringComparison.Ordinal)
+                ? mf.sharedMesh
+                : null;
+            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_heldBlockTris, "Mesh_ShoulderCarriedTimberLog", existingProxyMesh);
             _shoulderTimberLogProxyGo.SetActive(true);
         }
 
-        private static byte ResolvePhysicalCarryVisualMaterial(CarryKind kind, ushort itemKindId)
+        private static byte ResolveBucketLiquidMaterial(ushort itemKindId, ushort subId)
         {
-            if (kind == CarryKind.DualBuckets) return MaterialIdCatalog.WetPortlandConcrete;
+            if (itemKindId == (ushort)InventoryItemKind.MortarBucket)
+                return MaterialIdCatalog.LimeWashPlaster;
+            if (itemKindId == (ushort)InventoryItemKind.FreshConcreteBucket ||
+                itemKindId == (ushort)InventoryItemKind.GrobetonLevelingBucket ||
+                itemKindId == (ushort)InventoryItemKind.RomanPozzolanaConcreteBucket ||
+                itemKindId == (ushort)InventoryItemKind.HydraulicResonanceConcreteBucket)
+                return MaterialIdCatalog.WetPortlandConcrete;
+            if (itemKindId == (ushort)InventoryItemKind.RammedEarthMixBucket)
+                return MaterialIdCatalog.RammedEarthCompacted;
+            if (itemKindId == (ushort)InventoryItemKind.ToolFluidBucket)
+            {
+                if (subId == 2) return MaterialIdCatalog.MagmaBlock;
+                if (subId == 1) return MaterialIdCatalog.FiniteWaterSurface;
+            }
+            return MaterialIdCatalog.WetPortlandConcrete;
+        }
+
+        private static byte ResolvePhysicalCarryVisualMaterial(
+            CarryKind kind,
+            ushort itemKindId,
+            ushort subId = 0,
+            float moisture01 = 0f)
+        {
+            if (kind == CarryKind.DualBuckets) return ResolveBucketLiquidMaterial(itemKindId, subId);
             if (kind == CarryKind.EmptyPallet) return MaterialIdCatalog.OakWood;
-            if (itemKindId == (ushort)InventoryItemKind.AdobeBrick) return MaterialIdCatalog.AdobeBrickBlock;
-            if (itemKindId == (ushort)InventoryItemKind.RoofTile) return MaterialIdCatalog.FiredClayBrick;
-            if (itemKindId == (ushort)InventoryItemKind.RoughStoneChunk || itemKindId == (ushort)InventoryItemKind.LimestoneChunk) return MaterialIdCatalog.Stone;
-            if (itemKindId == (ushort)InventoryItemKind.AshlarBlock) return MaterialIdCatalog.CutAshlarStone;
-            if (itemKindId == (ushort)InventoryItemKind.SteelHBeamColumn || itemKindId == (ushort)InventoryItemKind.SteelXBraceAndDeck) return MaterialIdCatalog.StructuralSteelHBeam;
+            if (kind == CarryKind.GreenBrickStack)
+                return moisture01 > 0.12f ? MaterialIdCatalog.Dirt : MaterialIdCatalog.Clay;
+            if (kind == CarryKind.RoofTileStack || itemKindId == (ushort)InventoryItemKind.RoofTile)
+                return MaterialIdCatalog.RoofClayTile;
+            if (itemKindId == (ushort)InventoryItemKind.AdobeBrick)
+                return subId == 1 ? MaterialIdCatalog.Dirt : MaterialIdCatalog.AdobeBrickBlock;
+            if (itemKindId == (ushort)InventoryItemKind.FiredBrick)
+                return MaterialIdCatalog.FiredClayBrick;
+            if (itemKindId == (ushort)InventoryItemKind.RoughStoneChunk || itemKindId == (ushort)InventoryItemKind.LimestoneChunk)
+                return MaterialIdCatalog.Stone;
+            if (itemKindId == (ushort)InventoryItemKind.AshlarBlock)
+                return MaterialIdCatalog.CutAshlarStone;
+            if (itemKindId == (ushort)InventoryItemKind.SteelHBeamColumn || itemKindId == (ushort)InventoryItemKind.SteelXBraceAndDeck)
+                return MaterialIdCatalog.StructuralSteelHBeam;
             return MaterialIdCatalog.FiredClayBrick;
+        }
+
+        /// <summary>
+        /// 8-kenarli ahsap kova govdesi + 2 koyu demir cember + demir tasma sapi + ic yuzey sivi diski (0-GC).
+        /// </summary>
+        private static void EmitDetailedWoodenBucketTris(
+            List<FacetedVoxelTriangle> dst,
+            float cx,
+            float cy,
+            float cz,
+            byte liquidMatId)
+        {
+            const int sides = 8;
+            const float yBot = -0.115f;
+            const float yTop = 0.115f;
+            const float rBot = 0.088f;
+            const float rTop = 0.112f;
+            const float rInnerTop = 0.098f;
+            const float yLiq = 0.094f;
+            const float rLiq = 0.097f;
+
+            static void AddQuad(
+                List<FacetedVoxelTriangle> t,
+                SysVec3 a, SysVec3 b, SysVec3 c, SysVec3 d,
+                SysVec3 n, byte m, byte shade = 218)
+            {
+                t.Add(new FacetedVoxelTriangle { V0 = a, V1 = b, V2 = c, Normal = n, MaterialId = m, FacetShade = shade, AmbientOcclusion = 255 });
+                t.Add(new FacetedVoxelTriangle { V0 = a, V1 = c, V2 = d, Normal = n, MaterialId = m, FacetShade = shade, AmbientOcclusion = 255 });
+            }
+
+            static void EmitCylinderBand(
+                List<FacetedVoxelTriangle> t,
+                float ox, float oy, float oz,
+                float bandY0, float bandY1,
+                float bandR0, float bandR1,
+                byte matId, byte shade)
+            {
+                const int segs = 8;
+                for (int k = 0; k < segs; k++)
+                {
+                    float a0 = k * (MathF.PI * 2f / segs);
+                    float a1 = (k + 1) * (MathF.PI * 2f / segs);
+                    float c0 = MathF.Cos(a0), s0 = MathF.Sin(a0);
+                    float c1 = MathF.Cos(a1), s1 = MathF.Sin(a1);
+                    float am = (a0 + a1) * 0.5f;
+                    SysVec3 nOut = new SysVec3(MathF.Cos(am), 0f, MathF.Sin(am));
+
+                    SysVec3 p00 = new SysVec3(ox + c0 * bandR0, oy + bandY0, oz + s0 * bandR0);
+                    SysVec3 p01 = new SysVec3(ox + c0 * bandR1, oy + bandY1, oz + s0 * bandR1);
+                    SysVec3 p11 = new SysVec3(ox + c1 * bandR1, oy + bandY1, oz + s1 * bandR1);
+                    SysVec3 p10 = new SysVec3(ox + c1 * bandR0, oy + bandY0, oz + s1 * bandR0);
+                    AddQuad(t, p00, p01, p11, p10, nOut, matId, (byte)(shade - (k & 1) * 14));
+                }
+            }
+
+            // 1) Ahsap fici govdesi (alt/ust konik)
+            EmitCylinderBand(dst, cx, cy, cz, yBot, yTop, rBot, rTop, MaterialIdCatalog.OakWood, 224);
+
+            // 2) Ust ve alt demir cemberler (IronTieBeamBlock — koyu dovme demir)
+            EmitCylinderBand(dst, cx, cy, cz, -0.074f, -0.052f, 0.098f, 0.101f, MaterialIdCatalog.IronTieBeamBlock, 210);
+            EmitCylinderBand(dst, cx, cy, cz,  0.052f,  0.074f, 0.111f, 0.115f, MaterialIdCatalog.IronTieBeamBlock, 210);
+
+            // 3) Ic ahsap duvar ust kenari + ust agiz dudagi + ic sivi diski + alt kapak
+            SysVec3 liqCenter = new SysVec3(cx, cy + yLiq, cz);
+            SysVec3 botCenter = new SysVec3(cx, cy + yBot, cz);
+            for (int k = 0; k < sides; k++)
+            {
+                float a0 = k * (MathF.PI * 2f / sides);
+                float a1 = (k + 1) * (MathF.PI * 2f / sides);
+                float c0 = MathF.Cos(a0), s0 = MathF.Sin(a0);
+                float c1 = MathF.Cos(a1), s1 = MathF.Sin(a1);
+                float am = (a0 + a1) * 0.5f;
+                SysVec3 nIn = new SysVec3(-MathF.Cos(am), 0f, -MathF.Sin(am));
+
+                // Ust agiz halkasi (+Y)
+                SysVec3 out0 = new SysVec3(cx + c0 * rTop, cy + yTop, cz + s0 * rTop);
+                SysVec3 in0 = new SysVec3(cx + c0 * rInnerTop, cy + yTop, cz + s0 * rInnerTop);
+                SysVec3 in1 = new SysVec3(cx + c1 * rInnerTop, cy + yTop, cz + s1 * rInnerTop);
+                SysVec3 out1 = new SysVec3(cx + c1 * rTop, cy + yTop, cz + s1 * rTop);
+                AddQuad(dst, out0, in0, in1, out1, new SysVec3(0f, 1f, 0f), MaterialIdCatalog.WoodPlank, 232);
+
+                // Ic agiz duvarlari (sivi ustunden ust kenara)
+                SysVec3 inBot0 = new SysVec3(cx + c0 * rLiq, cy + yLiq, cz + s0 * rLiq);
+                SysVec3 inBot1 = new SysVec3(cx + c1 * rLiq, cy + yLiq, cz + s1 * rLiq);
+                AddQuad(dst, inBot1, in1, in0, inBot0, nIn, MaterialIdCatalog.TreatedTimberBeam, 185);
+
+                // Dolu sivi ust yuzeyi (gri beton / beyaz kirec harci / su)
+                dst.Add(new FacetedVoxelTriangle
+                {
+                    V0 = liqCenter,
+                    V1 = inBot1,
+                    V2 = inBot0,
+                    Normal = new SysVec3(0f, 1f, 0f),
+                    MaterialId = liquidMatId,
+                    FacetShade = 242,
+                    AmbientOcclusion = 255
+                });
+
+                // Alt kapak (-Y)
+                SysVec3 b0 = new SysVec3(cx + c0 * rBot, cy + yBot, cz + s0 * rBot);
+                SysVec3 b1 = new SysVec3(cx + c1 * rBot, cy + yBot, cz + s1 * rBot);
+                dst.Add(new FacetedVoxelTriangle
+                {
+                    V0 = botCenter,
+                    V1 = b0,
+                    V2 = b1,
+                    Normal = new SysVec3(0f, -1f, 0f),
+                    MaterialId = MaterialIdCatalog.TreatedTimberBeam,
+                    FacetShade = 175,
+                    AmbientOcclusion = 255
+                });
+            }
+
+            // 4) Alcak demir tasima sapi (kulaklar + kemer tutamac — gorusu kapatmaz)
+            EmitBoxTris(dst, new SysVec3(cx - rTop - 0.012f, cy + yTop - 0.012f, cz - 0.010f), new SysVec3(cx - rTop + 0.004f, cy + yTop + 0.046f, cz + 0.010f), MaterialIdCatalog.IronTieBeamBlock);
+            EmitBoxTris(dst, new SysVec3(cx + rTop - 0.004f, cy + yTop - 0.012f, cz - 0.010f), new SysVec3(cx + rTop + 0.012f, cy + yTop + 0.046f, cz + 0.010f), MaterialIdCatalog.IronTieBeamBlock);
+            EmitBoxTris(dst, new SysVec3(cx - rTop - 0.006f, cy + yTop + 0.038f, cz - 0.008f), new SysVec3(cx + rTop + 0.006f, cy + yTop + 0.052f, cz + 0.008f), MaterialIdCatalog.Steel);
+        }
+
+        /// <summary>
+        /// Gercek kavisli terracotta cati kiremidi (4 segmentli kemer profili, 0-GC).
+        /// </summary>
+        private static void EmitCurvedRoofTileTris(
+            List<FacetedVoxelTriangle> dst,
+            float cx,
+            float yBase,
+            float cz,
+            byte matId)
+        {
+            const float halfLenX = 0.145f; // 0.29m uzunluk
+            const float halfSpanZ = 0.082f; // 0.164m genislik
+            const float archRise = 0.036f;
+            const float thick = 0.014f;
+            const int segs = 4;
+
+            for (int i = 0; i < segs; i++)
+            {
+                float u0 = (float)i / segs;
+                float u1 = (float)(i + 1) / segs;
+                float z0 = cz + Mathf.Lerp(-halfSpanZ, halfSpanZ, u0);
+                float z1 = cz + Mathf.Lerp(-halfSpanZ, halfSpanZ, u1);
+                float y0 = yBase + MathF.Sin(u0 * MathF.PI) * archRise;
+                float y1 = yBase + MathF.Sin(u1 * MathF.PI) * archRise;
+                float ym = (y0 + y1) * 0.5f;
+                float zm = (z0 + z1) * 0.5f;
+                float dz = MathF.Max(0.01f, (z1 - z0) * 0.5f);
+
+                EmitBoxTris(
+                    dst,
+                    new SysVec3(cx - halfLenX, ym, zm - dz),
+                    new SysVec3(cx + halfLenX, ym + thick, zm + dz),
+                    matId);
+            }
         }
 
         private static void EmitBoxTris(List<FacetedVoxelTriangle> dst, System.Numerics.Vector3 min, System.Numerics.Vector3 max, byte matId)

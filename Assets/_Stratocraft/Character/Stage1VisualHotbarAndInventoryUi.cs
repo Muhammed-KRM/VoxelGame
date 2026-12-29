@@ -254,6 +254,7 @@ namespace Stratocraft.Character
             if (IsEmpty || other.IsEmpty) return false;
             if (Kind != other.Kind || SubId != other.SubId) return false;
             if (ShapeDna.HasCustomKnapMask || other.ShapeDna.HasCustomKnapMask) return false;
+            if (Stage1VisualHotbarAndInventoryUi.IsPhysicalOnlyCarryItem(Kind, SubId)) return false;
             return Kind == InventoryItemKind.VoxelBlock ||
                    Kind == InventoryItemKind.OreChunk ||
                    Kind == InventoryItemKind.MetalIngot ||
@@ -296,19 +297,11 @@ namespace Stratocraft.Character
                    Kind == InventoryItemKind.MilledFlour ||
                    Kind == InventoryItemKind.CrushedFluxPowder ||
                    Kind == InventoryItemKind.ScrollMartialStance ||
-                   Kind == InventoryItemKind.LogDebarked ||
-                   Kind == InventoryItemKind.TimberPlank ||
-                   Kind == InventoryItemKind.TimberBeam ||
                    Kind == InventoryItemKind.WattlePanel ||
-                   Kind == InventoryItemKind.AdobeBrick ||
                    Kind == InventoryItemKind.ChinkingMossClay ||
                    Kind == InventoryItemKind.LimestoneChunk ||
                    Kind == InventoryItemKind.QuicklimePowder ||
                    Kind == InventoryItemKind.SlakedLimePaste ||
-                   Kind == InventoryItemKind.MortarBucket ||
-                   Kind == InventoryItemKind.AshlarBlock ||
-                   Kind == InventoryItemKind.FiredBrick ||
-                   Kind == InventoryItemKind.RoofTile ||
                    Kind == InventoryItemKind.IronHardware ||
                    Kind == InventoryItemKind.GlassPane ||
                    Kind == InventoryItemKind.ThatchBundle ||
@@ -317,14 +310,16 @@ namespace Stratocraft.Character
                    Kind == InventoryItemKind.ModularScaffoldingKit ||
                    Kind == InventoryItemKind.PulleyCraneKit ||
                    Kind == InventoryItemKind.SimpleWoodenLadder ||
-                   Kind == InventoryItemKind.DoorKit ||
                    Kind == InventoryItemKind.WindowKit ||
                    Kind == InventoryItemKind.StairKit ||
                    Kind == InventoryItemKind.FireplaceChimneyKit ||
                    Kind == InventoryItemKind.InteriorFurnitureKit ||
                    (Kind >= InventoryItemKind.WoodenStake && Kind <= InventoryItemKind.BentIronNail &&
-                    Kind != InventoryItemKind.IronTampingRod && Kind != InventoryItemKind.BlacksmithBoxSpannerAndDriftPin) ||
-                   (Kind >= InventoryItemKind.PozzolanaVolcanicAsh && Kind <= InventoryItemKind.HydraulicResonanceConcreteBucket) ||
+                    Kind != InventoryItemKind.IronTampingRod && Kind != InventoryItemKind.BlacksmithBoxSpannerAndDriftPin &&
+                    Kind != InventoryItemKind.RammedEarthMixBucket && Kind != InventoryItemKind.GroovedTimberPost &&
+                    Kind != InventoryItemKind.FreshConcreteBucket && Kind != InventoryItemKind.SteelHBeamColumn &&
+                    Kind != InventoryItemKind.SteelXBraceAndDeck) ||
+                   (Kind >= InventoryItemKind.PozzolanaVolcanicAsh && Kind <= InventoryItemKind.CementClinkerNodule) ||
                    Kind == InventoryItemKind.QuarryFeatherAndWedges;
         }
     }
@@ -364,6 +359,54 @@ namespace Stratocraft.Character
         public VisualInventorySlot CenterCraftPreviewSlot;
         public Vector3 CenterCraftWorldPos { get; set; }
         public Action? OnCenterCraftGuiTriggerRequested { get; set; }
+
+        /// <summary>
+        /// DEC-02: Fiziksel-tek tasima gerektiren agir esyalar (tugla, kerpic, kiremit, kesme tas,
+        /// dolu beton/harc kovasi, celik kiris, kutuk/kalas, kapi) Creative katalogda tiklandiginda
+        /// veya envanter/hotbar eklemesinden reddedildiginde dogrudan fiziksel ellere yonlendirir.
+        /// </summary>
+        public Func<InventoryItemKind, byte, int, bool>? OnRequestPhysicalCarryPickup;
+
+        /// <summary>
+        /// DEC-02: Survival ve [F4] Creative dahil ASLA hotbar/canta yiginina girmemesi gereken
+        /// fiziksel-tek tasima esyalarini 0-GC olarak siniflandirir.
+        /// </summary>
+        public static bool IsPhysicalOnlyCarryItem(InventoryItemKind kind, byte subId = 0)
+        {
+            return kind switch
+            {
+                InventoryItemKind.FiredBrick or
+                InventoryItemKind.AdobeBrick or
+                InventoryItemKind.RoofTile or
+                InventoryItemKind.AshlarBlock or
+                InventoryItemKind.FreshConcreteBucket or
+                InventoryItemKind.GrobetonLevelingBucket or
+                InventoryItemKind.RomanPozzolanaConcreteBucket or
+                InventoryItemKind.HydraulicResonanceConcreteBucket or
+                InventoryItemKind.MortarBucket or
+                InventoryItemKind.RammedEarthMixBucket or
+                InventoryItemKind.SteelHBeamColumn or
+                InventoryItemKind.SteelXBraceAndDeck or
+                InventoryItemKind.LogDebarked or
+                InventoryItemKind.TimberPlank or
+                InventoryItemKind.TimberBeam or
+                InventoryItemKind.GroovedTimberPost or
+                InventoryItemKind.DoorKit => true,
+                InventoryItemKind.ToolFluidBucket => subId != 0,
+                _ => false
+            };
+        }
+
+        private static bool IsPhysicalCarryBucketItem(InventoryItemKind kind, byte subId)
+        {
+            return kind == InventoryItemKind.FreshConcreteBucket ||
+                   kind == InventoryItemKind.GrobetonLevelingBucket ||
+                   kind == InventoryItemKind.RomanPozzolanaConcreteBucket ||
+                   kind == InventoryItemKind.HydraulicResonanceConcreteBucket ||
+                   kind == InventoryItemKind.MortarBucket ||
+                   kind == InventoryItemKind.RammedEarthMixBucket ||
+                   (kind == InventoryItemKind.ToolFluidBucket && subId != 0);
+        }
 
         public VisualInventorySlot CursorHeldSlot;
         public bool DragOriginIsHotbar { get; private set; }
@@ -628,6 +671,7 @@ namespace Stratocraft.Character
         public static int GetMaxStackCount(InventoryItemKind kind, byte subId = 0, bool isCreativeMode = false)
         {
             if (kind == InventoryItemKind.Empty) return 0;
+            if (IsPhysicalOnlyCarryItem(kind, subId)) return 0;
             return InventoryWeightAndEncumbranceSystem.GetPocketMaxStack((int)kind, subId, isCreativeMode);
         }
 
@@ -682,6 +726,20 @@ namespace Stratocraft.Character
         {
             addedCount = 0;
             if (count <= 0 || kind == InventoryItemKind.Empty) return false;
+
+            // DEC-02: Agir fiziksel-tek esyalar Survival ve [F4] Creative dahil ASLA hotbar/cantaya girmez;
+            // dogrudan fiziksel ellere yonlendirilir!
+            if (IsPhysicalOnlyCarryItem(kind, subId))
+            {
+                int req = Mathf.Max(1, count);
+                if (OnRequestPhysicalCarryPickup != null && OnRequestPhysicalCarryPickup.Invoke(kind, subId, req))
+                {
+                    addedCount = req;
+                    return true;
+                }
+                ShowCarryRejectToast("Bu ağır malzeme çantaya/hotbara konulamaz — önce [G] ile ellerinizi boşaltın.");
+                return false;
+            }
 
             float currentBagMassKg = ComputeBackpackMassKg() + ComputeHotbarMassKg();
             if (!IsCreativeMode)
@@ -2061,7 +2119,15 @@ namespace Stratocraft.Character
             }
 
             VisualInventorySlot result = AssemblyPreviewSlot;
-            if (!TryMergeOrPlaceIntoArray(in result, HotbarSlots) && !TryMergeOrPlaceIntoArray(in result, BackpackSlots))
+            if (IsPhysicalOnlyCarryItem(result.Kind, result.SubId))
+            {
+                if (OnRequestPhysicalCarryPickup == null || !OnRequestPhysicalCarryPickup.Invoke(result.Kind, result.SubId, Mathf.Max(1, result.Count)))
+                {
+                    miningCtrl.LastFeedbackText = "ELLER DOLU: Bu ağır malzeme çantaya giremez — önce [G] ile ellerinizi boşaltın!";
+                    return false;
+                }
+            }
+            else if (!TryMergeOrPlaceIntoArray(in result, HotbarSlots) && !TryMergeOrPlaceIntoArray(in result, BackpackSlots))
             {
                 miningCtrl.LastFeedbackText = "CANTA DOLU: Birlestirilen alet icin bos kemer veya canta yuvasi acin!";
                 return false;
@@ -2379,7 +2445,15 @@ namespace Stratocraft.Character
                 return true;
             }
 
-            if (!TryMergeOrPlaceIntoArray(in result, HotbarSlots) && !TryMergeOrPlaceIntoArray(in result, BackpackSlots))
+            if (IsPhysicalOnlyCarryItem(result.Kind, result.SubId))
+            {
+                if (OnRequestPhysicalCarryPickup == null || !OnRequestPhysicalCarryPickup.Invoke(result.Kind, result.SubId, Mathf.Max(1, result.Count)))
+                {
+                    miningCtrl.LastFeedbackText = "⚠️ ELLER DOLU: Bu ağır malzeme çantaya giremez — önce [G] ile ellerinizi boşaltın!";
+                    return false;
+                }
+            }
+            else if (!TryMergeOrPlaceIntoArray(in result, HotbarSlots) && !TryMergeOrPlaceIntoArray(in result, BackpackSlots))
             {
                 miningCtrl.LastFeedbackText = "⚠️ ÇANTA DOLU: Üretilen eşya için kemerde veya çantada boş yer açın!";
                 return false;
@@ -2560,6 +2634,24 @@ namespace Stratocraft.Character
             ref VisualInventorySlot targetSlot = ref targetArr[targetSlotIndex];
             VisualInventorySlot placed = CursorHeldSlot;
 
+            if (IsPhysicalOnlyCarryItem(placed.Kind, placed.SubId))
+            {
+                if (OnRequestPhysicalCarryPickup != null && OnRequestPhysicalCarryPickup.Invoke(placed.Kind, placed.SubId, Mathf.Max(1, placed.Count)))
+                {
+                    CursorHeldSlot = default;
+                    DragOriginIsAssemblyInput = false;
+                    DragOriginSlotIndex = -1;
+                    RefreshAssemblyPreview();
+                    PushUiCountsToCrystalStorage(miningCtrl);
+                    onActiveSlotChanged();
+                    return;
+                }
+                ShowCarryRejectToast("Bu ağır malzeme çantaya/hotbara konulamaz — fiziksel olarak elde taşınır.");
+                ReturnCursorHeldItemToOriginOrInventory(miningCtrl);
+                onActiveSlotChanged();
+                return;
+            }
+
             if (!IsCreativeMode)
             {
                 bool movingIntoBackpackFromOutside = !targetIsHotbar && (DragOriginIsHotbar || DragOriginIsAssemblyInput);
@@ -2719,6 +2811,16 @@ namespace Stratocraft.Character
             placedInHotbar = false;
             placedIndex = -1;
             if (item.IsEmpty || item.Count <= 0) return false;
+
+            if (IsPhysicalOnlyCarryItem(item.Kind, item.SubId))
+            {
+                if (OnRequestPhysicalCarryPickup != null && OnRequestPhysicalCarryPickup.Invoke(item.Kind, item.SubId, Mathf.Max(1, item.Count)))
+                {
+                    return true;
+                }
+                ShowCarryRejectToast("Bu ağır malzeme çantaya/hotbara konulamaz — önce [G] ile ellerinizi boşaltın.");
+                return false;
+            }
 
             float currentBagMassKg = ComputeBackpackMassKg() + ComputeHotbarMassKg();
             if (!IsCreativeMode)
@@ -3962,7 +4064,15 @@ namespace Stratocraft.Character
                 bool moved;
                 if (isChest)
                 {
-                    moved = TryMergeOrPlaceIntoArray(moving, BackpackSlots) || TryMergeOrPlaceIntoArray(moving, HotbarSlots);
+                    if (IsPhysicalOnlyCarryItem(moving.Kind, moving.SubId))
+                    {
+                        moved = OnRequestPhysicalCarryPickup != null &&
+                                OnRequestPhysicalCarryPickup.Invoke(moving.Kind, moving.SubId, Mathf.Max(1, moving.Count));
+                    }
+                    else
+                    {
+                        moved = TryMergeOrPlaceIntoArray(moving, BackpackSlots) || TryMergeOrPlaceIntoArray(moving, HotbarSlots);
+                    }
                 }
                 else if (isHotbar)
                 {
@@ -4067,6 +4177,7 @@ namespace Stratocraft.Character
 
         private static bool TryMergeOrPlaceIntoArray(in VisualInventorySlot item, VisualInventorySlot[] targetArray)
         {
+            if (item.IsEmpty || IsPhysicalOnlyCarryItem(item.Kind, item.SubId)) return false;
             for (int i = 0; i < targetArray.Length; i++)
             {
                 if (targetArray[i].CanStackWith(in item))
@@ -7729,8 +7840,16 @@ namespace Stratocraft.Character
 
                 string name = GetShortSlotBadgeLabel(in testSlot);
                 GUI.Label(new Rect(cellRect.x + 42f, cellRect.y + 5f, cellRect.width - 44f, 18f), name, _keyBadgeStyle!);
+                bool isPhysOnly = IsPhysicalOnlyCarryItem(entry.kind, entry.subId);
+                string subLabel = isPhysOnly
+                    ? (IsPhysicalCarryBucketItem(entry.kind, entry.subId)
+                        ? (shiftFullStack ? "Ele Al (2 Kova)" : "Ele Al (1-El)")
+                        : (entry.kind == InventoryItemKind.FiredBrick || entry.kind == InventoryItemKind.AdobeBrick || entry.kind == InventoryItemKind.RoofTile
+                            ? "Ele Al (4x İstif)"
+                            : "Doğrudan Ele Al"))
+                    : (shiftFullStack ? $"+{maxStack} (Yığın)" : $"+1 (Shift:x{maxStack})");
                 GUI.Label(new Rect(cellRect.x + 42f, cellRect.y + 24f, cellRect.width - 44f, 16f),
-                    shiftFullStack ? $"+{maxStack} (Yığın)" : $"+1 (Shift:x{maxStack})", _countLabelStyle!);
+                    subLabel, _countLabelStyle!);
             }
             GUI.EndScrollView();
 
@@ -7755,6 +7874,7 @@ namespace Stratocraft.Character
                 if (StratocraftDualInput.DualGuiButton(screenCellRect, GUIContent.none, GUIStyle.none))
                 {
                     var entry = items[i];
+                    bool isPhysOnly = IsPhysicalOnlyCarryItem(entry.kind, entry.subId);
                     int maxStack = GetMaxStackCount(entry.kind, entry.subId, isCreativeMode: true);
                     int grantCount = shiftFullStack ? maxStack : 1;
                     var clickedSlot = new VisualInventorySlot
@@ -7766,12 +7886,35 @@ namespace Stratocraft.Character
                         ShapeDna = PhysicalItemShapeDna.CreateNatural(0xA51000u + (uint)i, 100)
                     };
 
+                    // DEC-02: Agir fiziksel-tek esyalar [F4] Creative katalogda da ASLA hotbar yigini olusturmaz;
+                    // OnRequestPhysicalCarryPickup uzerinden dogrudan oyuncunun fiziksel ellerine verilir!
+                    if (isPhysOnly)
+                    {
+                        int physicalCount = IsPhysicalCarryBucketItem(entry.kind, entry.subId)
+                            ? (shiftFullStack ? 2 : 1)
+                            : ((entry.kind == InventoryItemKind.FiredBrick ||
+                                entry.kind == InventoryItemKind.AdobeBrick ||
+                                entry.kind == InventoryItemKind.RoofTile)
+                                ? 4
+                                : 1);
+                        if (OnRequestPhysicalCarryPickup != null &&
+                            OnRequestPhysicalCarryPickup.Invoke(entry.kind, entry.subId, physicalCount))
+                        {
+                            miningCtrl.LastFeedbackText =
+                                $"🤲 FİZİKSEL TAŞIMA (ELDE): {physicalCount}× {GetSlotDisplayName(in clickedSlot)} doğrudan ellerinize alındı! ([G] Bırak)";
+                        }
+                        else
+                        {
+                            miningCtrl.LastFeedbackText =
+                                "⚠️ ELLER DOLU: Önce [G] ile elinizdeki fiziksel yükü bırakın!";
+                        }
+                    }
                     // Karar A3: Yalnızca ham doğal arazi maddeleri ([C] Kristal ile şekillendirilebilir, IsCraftedItemBlockMaterial == false)
                     // [C] Madde Kristali deposuna yüklenir; işlenmiş mimari bloklar (120..199, 126..136) ASLA [C] Kristale yüklenmez,
                     // doğrudan fiziksel envantere eklenir!
-                    if (CreativeCategoryIndex == 0 &&
-                        entry.kind == InventoryItemKind.VoxelBlock &&
-                        StructureMaterialCatalog.CanExtractOrShapeWithMatterCrystal(entry.subId))
+                    else if (CreativeCategoryIndex == 0 &&
+                             entry.kind == InventoryItemKind.VoxelBlock &&
+                             StructureMaterialCatalog.CanExtractOrShapeWithMatterCrystal(entry.subId))
                     {
                         if (miningCtrl.CurrentCrystalTier < 5) miningCtrl.AwakenOrUpgradeCrystalToTier(5);
                         miningCtrl.CrystalStorage.TryDepositMassQ24_8(

@@ -3236,6 +3236,7 @@ namespace Stratocraft.Character
             {
                 PlanElementKind.Post => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
                 PlanElementKind.ConcreteColumn => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
+                PlanElementKind.RebarCage => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
                 PlanElementKind.SteelHColumn => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
                 PlanElementKind.ConcreteFoundationSlab => isAtGroundBase || (el.StoryIndex == 0 && el.IsGrounded),
                 PlanElementKind.MasonryPier => el.StoryIndex == 0 && (el.IsGrounded || isAtGroundBase),
@@ -3273,10 +3274,12 @@ namespace Stratocraft.Character
             };
 
             const float touchPadM = 0.30f;
+            bool selfIsTemp = kind == RigidTimberPieceKind.FormworkPanel || kind == RigidTimberPieceKind.ShoringProp;
             int addedBonds = 0;
-            for (int otherIdx = 0; otherIdx < _livePieceCount && addedBonds < 24; otherIdx++)
+            for (int otherIdx = 0; otherIdx < _pieceCount && addedBonds < 24; otherIdx++)
             {
                 if (otherIdx == pIdx || _pieceRemoved[otherIdx] != 0 || _pieces[otherIdx].IslandId != islandId) continue;
+                if (!selfIsTemp && (_pieces[otherIdx].Kind == RigidTimberPieceKind.FormworkPanel || _pieces[otherIdx].Kind == RigidTimberPieceKind.ShoringProp)) continue;
                 Vector3 posB = ToUnityVec3(_pieces[otherIdx].Position);
                 Quaternion rotB = ToUnityQuat(_pieces[otherIdx].Rotation);
                 Vector3 wHalfB = ComputeWorldAabbHalf(rotB, _pieceHalfExtents[otherIdx]);

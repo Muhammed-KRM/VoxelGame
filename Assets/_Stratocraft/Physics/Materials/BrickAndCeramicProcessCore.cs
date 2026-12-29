@@ -194,7 +194,7 @@ namespace Stratocraft.Physics.Materials
         }
 
         /// <summary>
-        /// Pişmiş tuğla/kiremit için fırına buhar patlaması riski olmadan girebilir mi (&lt;= %10 nem, ideal %5).
+        /// Pişmiş tuğla/kiremit için fırına buhar patlaması riski olmadan girebilir mi (&lt;= %8 nem, ideal %5).
         /// </summary>
         public readonly bool IsSafeForKilnWithoutSteamRisk =>
             !IsAdobe && !IsCracked && !IsMelted && Moisture01 <= BrickAndCeramicProcessCore.KilnSafeMoistureThreshold01;
@@ -261,7 +261,7 @@ namespace Stratocraft.Physics.Materials
     public struct ClampKilnRecord
     {
         public int TotalLoadedBricks;
-        public int WetBricksAbove10Pct;
+        public int WetBricksAboveSafeThreshold;
         public int UnderTemperedBrickCount;
         public int FuelUnitsLoaded;
         public int FuelUnitsConsumed;
@@ -272,6 +272,7 @@ namespace Stratocraft.Physics.Materials
         public bool IsLit;
         public bool IsFiringComplete;
         public bool HasWetBrickSteamWarning;
+        public bool SteamSpallingOccurred;
 
         public float AverageWetMoisture01;
         public float AverageUnderTemperedRisk01;
@@ -288,6 +289,18 @@ namespace Stratocraft.Physics.Materials
         public int WarpedLossCount;
         public int WoodAshEmitted;
         public int RemainingToUnload;
+
+        /// <summary>
+        /// Kaynak uyumluluğu yönlendiricisi: Kanonik <see cref="BrickAndCeramicProcessCore.KilnSafeMoistureThreshold01"/> (&gt; %8 nem)
+        /// eşiğini aşan ıslak tuğla sayısını (<see cref="WetBricksAboveSafeThreshold"/>) döndürür/atar (0 ek bellek).
+        /// </summary>
+        public int WetBricksAbove10Pct
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            readonly get => WetBricksAboveSafeThreshold;
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            set => WetBricksAboveSafeThreshold = value;
+        }
 
         public readonly BrickRubbleBatch RubbleBatch => new BrickRubbleBatch(BrickRubbleCount);
     }
@@ -421,7 +434,11 @@ namespace Stratocraft.Physics.Materials
         public const float InitialGreenMoisture01 = 0.22f;
         public const float DryTargetMoistureBrickTile01 = 0.05f;
         public const float DryTargetMoistureAdobe01 = 0.06f;
-        public const float KilnSafeMoistureThreshold01 = 0.10f;
+        public const float KilnSafeMoistureThreshold01 = 0.08f;
+
+        public const float WaterSmokingZoneMinTempC = 100.0f;
+        public const float WetBrickSteamSpallTempC = 120.0f;
+        public const float WaterSmokingZoneMaxTempC = 204.0f;
 
         public const float SunnyDryDurationSeconds = 90.0f;
         public const float BrazierHeatDryMultiplier = 2.5f;
@@ -842,9 +859,21 @@ namespace Stratocraft.Physics.Materials
         // 4. CLAMP KILN & MASONRY KILN PİŞİRME, BUHAR PATLAMASI, SOĞUMA & KÜL
         // =====================================================================
 
+        private const string MsgKilnRejectBurning = "Yanan fırına yeni tuğla yüklenemez.";
+        private const string MsgKilnRejectCompleted = "Pişirim tamamlandı; önce pişmiş tuğlaları boşaltın.";
+        private const string MsgKilnRejectMudSealed = "Çamur sıvalı fırına tuğla eklenemez; önce dış sıvayı açın.";
+        private const string MsgKilnRejectFull = "Fırın kapasitesi dolu (64/64).";
+        private const string MsgKilnRejectAdobe = "Kerpiç (Adobe) güneşte kurutulur; fırına konulamaz.";
+        private const string MsgKilnRejectDamaged = "Çatlamış veya yağmurda erimiş tuğla fırına yüklenemez.";
+        private const string MsgKilnRejectMixedTileAndBrick = "Aynı fırın partisinde tuğla ve kavisli kiremit karıştırılamaz.";
+        private const string MsgKilnLoadedDryOk = "Kuru tuğla fırına güvenle dizildi (<=%8 nem).";
+        private const string MsgKilnLoadedWetSteamRisk =
+            "UYARI: Islak tuğla yüklendi (>%8 nem)! 100–204°C su-buharı (water-smoking) evresinde buhar patlaması ve çatlama riski!";
+
         /// <summary>
         /// Kerpiç (Adobe), çatlamış veya erimiş tuğla fırına konulamaz.
-        /// Nemli (&gt; %10) yeşil tuğla konulabilir ancak sarı/kırmızı buhar patlaması uyarısı üretir (U3-2).
+        /// Nemli (&gt; %8, <see cref="KilnSafeMoistureThreshold01"/>) yeşil tuğla konulabilir ancak
+        /// 100–204 °C su-buharı (water-smoking) evresinde buhar patlaması uyarısı üretir (U3-2, #23).
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool CanLoadSlotIntoKiln(in DryingBrickSlot slot, out bool wetSteamWarning)
@@ -854,6 +883,210 @@ namespace Stratocraft.Physics.Materials
                 return false;
 
             wetSteamWarning = slot.Moisture01 > KilnSafeMoistureThreshold01;
+            return true;
+        }
+
+        /// <summary>
+        /// Sahada boş (0 tuğla, 0 yakıt, sıvasız) yeni bir Clamp Kiln (veya kalıcı MasonryKiln) kaydı başlatır (0-GC).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ClampKilnRecord CreateEmptyClampKiln(bool isPermanentMasonryKiln = false)
+        {
+            return new ClampKilnRecord
+            {
+                IsPermanentMasonryKiln = isPermanentMasonryKiln,
+                MudSealed = isPermanentMasonryKiln,
+                CurrentTempC = AmbientBaselineTempC,
+                PeakTempC = AmbientBaselineTempC,
+                CoolDownTempC = AmbientBaselineTempC,
+                Outcome = KilnFiringOutcome.NotFired
+            };
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void EnsureAmbientBaselineIfUntouched(ref ClampKilnRecord kiln)
+        {
+            if (!kiln.IsLit && !kiln.IsFiringComplete && kiln.CurrentTempC <= 0f)
+            {
+                kiln.CurrentTempC = AmbientBaselineTempC;
+                kiln.PeakTempC = AmbientBaselineTempC;
+                kiln.CoolDownTempC = AmbientBaselineTempC;
+            }
+        }
+
+        /// <summary>
+        /// Boş veya kısmen dolu bir <see cref="ClampKilnRecord"/> içine tekil bir tuğla/kiremit yuvasını artımlı olarak yükler (0-GC).
+        /// - &lt;= %8 (<see cref="KilnSafeMoistureThreshold01"/>) kuru tuğlaları temiz şekilde yükler.
+        /// - &gt; %8 ıslak tuğlaları <see cref="ClampKilnRecord.WetBricksAboveSafeThreshold"/> ve
+        ///   <see cref="ClampKilnRecord.HasWetBrickSteamWarning"/> ile işaretleyip açık 100–204 °C buhar patlaması riski uyarısı döndürür.
+        /// </summary>
+        public static bool TryLoadBrickIntoClampKiln(
+            ref ClampKilnRecord kiln,
+            in DryingBrickSlot slot,
+            out string rejectOrStatusMsg)
+        {
+            if (kiln.IsLit)
+            {
+                rejectOrStatusMsg = MsgKilnRejectBurning;
+                return false;
+            }
+            if (kiln.IsFiringComplete)
+            {
+                rejectOrStatusMsg = MsgKilnRejectCompleted;
+                return false;
+            }
+            if (!kiln.IsPermanentMasonryKiln && kiln.MudSealed)
+            {
+                rejectOrStatusMsg = MsgKilnRejectMudSealed;
+                return false;
+            }
+            if (kiln.TotalLoadedBricks >= MaxClampKilnBricks)
+            {
+                rejectOrStatusMsg = MsgKilnRejectFull;
+                return false;
+            }
+            if (!CanLoadSlotIntoKiln(in slot, out bool isWet))
+            {
+                rejectOrStatusMsg = slot.IsAdobe ? MsgKilnRejectAdobe : MsgKilnRejectDamaged;
+                return false;
+            }
+            if (kiln.TotalLoadedBricks > 0 && kiln.IsTileBatch != slot.IsTile)
+            {
+                rejectOrStatusMsg = MsgKilnRejectMixedTileAndBrick;
+                return false;
+            }
+
+            EnsureAmbientBaselineIfUntouched(ref kiln);
+
+            if (kiln.TotalLoadedBricks == 0)
+            {
+                kiln.IsTileBatch = slot.IsTile;
+            }
+
+            kiln.TotalLoadedBricks++;
+
+            if (slot.UnderTemperedRisk)
+            {
+                float risk = slot.UnderTemperedCrackRisk01 > 0f ? slot.UnderTemperedCrackRisk01 : 0.15f;
+                float prevRiskSum = kiln.AverageUnderTemperedRisk01 * kiln.UnderTemperedBrickCount;
+                kiln.UnderTemperedBrickCount++;
+                kiln.AverageUnderTemperedRisk01 = (prevRiskSum + risk) / kiln.UnderTemperedBrickCount;
+            }
+
+            if (isWet)
+            {
+                float prevWetSum = kiln.AverageWetMoisture01 * kiln.WetBricksAboveSafeThreshold;
+                kiln.WetBricksAboveSafeThreshold++;
+                kiln.AverageWetMoisture01 = (prevWetSum + slot.Moisture01) / kiln.WetBricksAboveSafeThreshold;
+                kiln.HasWetBrickSteamWarning = true;
+                rejectOrStatusMsg = MsgKilnLoadedWetSteamRisk;
+                return true;
+            }
+
+            rejectOrStatusMsg = MsgKilnLoadedDryOk;
+            return true;
+        }
+
+        /// <summary>
+        /// Boş veya kısmen dolu Clamp Kiln'e eldeki tuğla/kiremit istifini (ör. 4 adet) toplu yükler (0-GC, DOK4 §2.3.A).
+        /// <paramref name="batchMoisture01"/> &gt; %8 ve <paramref name="confirmWetLoadOverride"/> == false ise
+        /// ilk basışta yüklemez ve <paramref name="requiresWetSteamWarning"/> = true ile 100–204 °C buhar patlaması uyarısı ister.
+        /// </summary>
+        public static bool TryLoadBricksIntoClampKiln(
+            ref ClampKilnRecord kiln,
+            int brickCount,
+            float batchMoisture01,
+            bool isTileBatch,
+            bool confirmWetLoadOverride,
+            out bool requiresWetSteamWarning)
+        {
+            requiresWetSteamWarning = false;
+            if (brickCount <= 0 || kiln.IsLit || kiln.IsFiringComplete)
+                return false;
+            if (!kiln.IsPermanentMasonryKiln && kiln.MudSealed)
+                return false;
+            if (kiln.TotalLoadedBricks + brickCount > MaxClampKilnBricks)
+                return false;
+            if (kiln.TotalLoadedBricks > 0 && kiln.IsTileBatch != isTileBatch)
+                return false;
+
+            float clampedMoisture = Math.Clamp(batchMoisture01, 0f, 1f);
+            bool isWet = clampedMoisture > KilnSafeMoistureThreshold01;
+            if (isWet && !confirmWetLoadOverride)
+            {
+                requiresWetSteamWarning = true;
+                return false;
+            }
+
+            EnsureAmbientBaselineIfUntouched(ref kiln);
+
+            if (kiln.TotalLoadedBricks == 0)
+            {
+                kiln.IsTileBatch = isTileBatch;
+            }
+
+            kiln.TotalLoadedBricks += brickCount;
+            if (isWet)
+            {
+                float prevWetSum = kiln.AverageWetMoisture01 * kiln.WetBricksAboveSafeThreshold;
+                kiln.WetBricksAboveSafeThreshold += brickCount;
+                kiln.AverageWetMoisture01 = (prevWetSum + clampedMoisture * brickCount) / kiln.WetBricksAboveSafeThreshold;
+                kiln.HasWetBrickSteamWarning = true;
+                requiresWetSteamWarning = true;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Ateşlenmemiş fırının açık kemerli ateş ağzına odun/kömür yakıtı ekler (0-GC).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryAddFuelToClampKiln(ref ClampKilnRecord kiln, int units)
+        {
+            if (units <= 0 || kiln.IsLit || kiln.IsFiringComplete)
+                return false;
+
+            EnsureAmbientBaselineIfUntouched(ref kiln);
+            kiln.FuelUnitsLoaded += units;
+            return true;
+        }
+
+        /// <summary>
+        /// Ateşlenmemiş sahra fırınının (Clamp Kiln) dış kabuğuna çamur sıva uygular veya daha fazla tuğla dizmek için sıvayı açar (0-GC).
+        /// Çamur sıva olmadan fırın 720 °C'de kalır; sıvalı fırın 950 °C terakota pişirim sıcaklığına ulaşır.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryMudSealClampKiln(ref ClampKilnRecord kiln)
+        {
+            if (kiln.IsLit || kiln.IsFiringComplete || kiln.IsPermanentMasonryKiln)
+                return false;
+            if (!kiln.MudSealed && kiln.TotalLoadedBricks <= 0)
+                return false;
+
+            EnsureAmbientBaselineIfUntouched(ref kiln);
+            kiln.MudSealed = !kiln.MudSealed;
+            return true;
+        }
+
+        /// <summary>
+        /// Sahra fırınını [K] ile sökme güvenlik kontrolü: &gt; 80 °C sıcak fırına dokunmak 8 HP yanık hasarı verir ve sökmeyi reddeder.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryDismantleClampKiln(in ClampKilnRecord kiln, out float burnDamageHp)
+        {
+            if (kiln.IsLit || kiln.CurrentTempC > HotKilnBurnTempThresholdC || kiln.CoolDownTempC > HotKilnBurnTempThresholdC)
+            {
+                burnDamageHp = BareHandBurnDamageHp;
+                return false;
+            }
+            if (kiln.RemainingToUnload > 0)
+            {
+                burnDamageHp = 0f;
+                return false;
+            }
+
+            burnDamageHp = 0f;
             return true;
         }
 
@@ -922,7 +1155,7 @@ namespace Stratocraft.Physics.Materials
             kiln = new ClampKilnRecord
             {
                 TotalLoadedBricks = slots.Length,
-                WetBricksAbove10Pct = wetCount,
+                WetBricksAboveSafeThreshold = wetCount,
                 UnderTemperedBrickCount = underTemperedCount,
                 FuelUnitsLoaded = fuelUnits,
                 FuelUnitsConsumed = 0,
@@ -932,6 +1165,7 @@ namespace Stratocraft.Physics.Materials
                 IsLit = false,
                 IsFiringComplete = false,
                 HasWetBrickSteamWarning = wetCount > 0,
+                SteamSpallingOccurred = false,
                 AverageWetMoisture01 = wetCount > 0 ? (wetMoistureSum / wetCount) : 0f,
                 AverageUnderTemperedRisk01 = underTemperedCount > 0 ? (underTemperedRiskSum / underTemperedCount) : 0f,
                 CurrentTempC = AmbientBaselineTempC,
@@ -969,7 +1203,8 @@ namespace Stratocraft.Physics.Materials
         /// <summary>
         /// Fırın yanma ve pişirme sonrası soğuma fiziğini ilerletir (0-GC).
         /// - Çamur sıvasız (MudSealed == false) Clamp Kiln 720 °C'yi geçemez -&gt; yarı pişmiş yumuşak tuğla (U3-8).
-        /// - Moisture01 &gt; 0.10 yeşil tuğlalar %40–%80 buhar patlamasıyla BrickRubble molozuna döner (U3-2).
+        /// - Moisture01 &gt; 0.08 (<see cref="KilnSafeMoistureThreshold01"/>) ıslak tuğlalar 100–204 °C su-buharı (water-smoking)
+        ///   evresinde (&gt;= 120 °C) %40–%80 buhar patlamasıyla BrickRubble molozuna döner (U3-2, #23).
         /// - &gt;= 1400 °C aşırı ateşlemede klinker tuğla + %25 erime/yamulma firesi oluşur (U3-7).
         /// - Pişirme bitince cam potası için WoodAsh (odun külü) üretilir (U3-13).
         /// </summary>
@@ -1000,6 +1235,27 @@ namespace Stratocraft.Physics.Materials
                 }
                 kiln.CoolDownTempC = kiln.CurrentTempC;
 
+                // 100-204 °C su-buharı (water-smoking) evresi: >= 120 °C eşiğinde gözenek içi buhar basıncı ıslak tuğlaları çatlatır
+                if (!kiln.SteamSpallingOccurred &&
+                    kiln.WetBricksAboveSafeThreshold > 0 &&
+                    kiln.PeakTempC >= WetBrickSteamSpallTempC)
+                {
+                    kiln.SteamSpallingOccurred = true;
+                    int earlySpalledRubble = ComputeWetBrickSteamSpalledRubble(in kiln);
+                    if (kiln.BrickRubbleCount < earlySpalledRubble)
+                    {
+                        kiln.BrickRubbleCount = earlySpalledRubble;
+                    }
+
+                    if (emitLog && RevisionDiagnosticLogger.Enabled)
+                    {
+                        RevisionDiagnosticLogger.LogWarning(
+                            LogTag,
+                            nameof(StepKilnFiringAndCooldown),
+                            $"stage=SteamPop zone=100-204C moisture={kiln.AverageWetMoisture01:F3} tempC={kiln.CurrentTempC:F1} loss={earlySpalledRubble}");
+                    }
+                }
+
                 if (kiln.FiringProgress01 >= 0.999f)
                 {
                     FinalizeKilnBatchOutcome(ref kiln, emitLog);
@@ -1020,29 +1276,37 @@ namespace Stratocraft.Physics.Materials
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int ComputeWetBrickSteamSpalledRubble(in ClampKilnRecord kiln)
+        {
+            if (kiln.WetBricksAboveSafeThreshold <= 0 || kiln.PeakTempC < WetBrickSteamSpallTempC)
+                return 0;
+
+            float excess01 = Math.Clamp((kiln.AverageWetMoisture01 - KilnSafeMoistureThreshold01) / 0.12f, 0f, 1f);
+            float spallRatio = 0.40f + 0.40f * excess01; // [0.40 .. 0.80]
+            int steamSpalledRubble = (int)MathF.Round(kiln.WetBricksAboveSafeThreshold * spallRatio);
+            int minSpall = Math.Max(1, (int)MathF.Ceiling(kiln.WetBricksAboveSafeThreshold * 0.40f - 1e-4f));
+            int maxSpall = Math.Max(minSpall, (int)MathF.Round(kiln.WetBricksAboveSafeThreshold * 0.80f));
+            return Math.Clamp(steamSpalledRubble, minSpall, Math.Min(kiln.WetBricksAboveSafeThreshold, maxSpall));
+        }
+
         private static void FinalizeKilnBatchOutcome(ref ClampKilnRecord kiln, bool emitLog)
         {
             kiln.IsLit = false;
             kiln.IsFiringComplete = true;
             kiln.FuelUnitsConsumed = kiln.FuelUnitsLoaded;
 
-            // 1) Islak (> %10 nem) tuğlalarda %40..%80 buhar patlaması (Steam Spalling -> BrickRubble)
-            int steamSpalledRubble = 0;
-            if (kiln.WetBricksAbove10Pct > 0 && kiln.PeakTempC >= 120.0f)
+            // 1) Islak (> %8 nem) tuğlalarda 100-204 °C su-buharı evresinde %40..%80 buhar patlaması (Steam Spalling -> BrickRubble)
+            int steamSpalledRubble = ComputeWetBrickSteamSpalledRubble(in kiln);
+            if (steamSpalledRubble > 0 && !kiln.SteamSpallingOccurred)
             {
-                float excess01 = Math.Clamp((kiln.AverageWetMoisture01 - KilnSafeMoistureThreshold01) / 0.12f, 0f, 1f);
-                float spallRatio = 0.40f + 0.40f * excess01; // [0.40 .. 0.80]
-                steamSpalledRubble = (int)MathF.Round(kiln.WetBricksAbove10Pct * spallRatio);
-                int minSpall = Math.Max(1, (int)MathF.Ceiling(kiln.WetBricksAbove10Pct * 0.40f - 1e-4f));
-                int maxSpall = Math.Max(minSpall, (int)MathF.Floor(kiln.WetBricksAbove10Pct * 0.80f + 1e-4f));
-                steamSpalledRubble = Math.Clamp(steamSpalledRubble, minSpall, Math.Min(kiln.WetBricksAbove10Pct, maxSpall));
-
+                kiln.SteamSpallingOccurred = true;
                 if (emitLog && RevisionDiagnosticLogger.Enabled)
                 {
                     RevisionDiagnosticLogger.LogWarning(
                         LogTag,
                         nameof(StepKilnFiringAndCooldown),
-                        $"stage=SteamPop moisture={kiln.AverageWetMoisture01:F3} tempC={kiln.PeakTempC:F1} loss={steamSpalledRubble}");
+                        $"stage=SteamPop zone=100-204C moisture={kiln.AverageWetMoisture01:F3} tempC={kiln.PeakTempC:F1} loss={steamSpalledRubble}");
                 }
             }
 

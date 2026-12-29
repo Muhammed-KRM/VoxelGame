@@ -47,9 +47,7 @@ namespace Stratocraft.Character
         public readonly MatterCrystalVacuumSystem VacuumSystem = new();
         private readonly List<FacetedVoxelTriangle> _ghostTris = new(64);
         private readonly List<FacetedVoxelTriangle> _beamTris = new(48);
-        private readonly List<FacetedVoxelTriangle> _dropItemTris = new(36);
         private readonly List<DroppedWorldItem> _droppedWorldItems = new(192);
-        private readonly Dictionary<int, Mesh> _droppedItemMeshCache = new(32);
         private GameObject? _placementGhostGo, _miningTargetWireframeGo, _vacuumBeamGo;
         private MeshFilter? _placementGhostMf, _vacuumBeamMf;
         private MeshRenderer? _placementGhostMr;
@@ -1575,29 +1573,14 @@ namespace Stratocraft.Character
             }
 
             var tempSlot = new VisualInventorySlot { Kind = kind, SubId = subId, Count = Mathf.Max(1, count), Durability01 = 1f, ShapeDna = dna };
-            PhysicalItemArchetype archetype = tempSlot.MapToPhysicalArchetype();
-            Mesh itemMesh;
-            Vector3 worldScale;
-            if (archetype != PhysicalItemArchetype.None)
-            {
-                itemMesh = PhysicalItemMeshFactory.GetOrCreateMesh(archetype, subId, in dna, out Vector3 naturalScale);
-                worldScale = PhysicalItemMeshFactory.GetWorldGroundScale(archetype, naturalScale);
-            }
-            else
-            {
-                byte displayMat = subId != 0 ? subId : MaterialIdCatalog.Stone;
-                int meshKey = (displayMat << 8) | 1;
-                if (!_droppedItemMeshCache.TryGetValue(meshKey, out Mesh? cachedMesh) || cachedMesh == null)
-                {
-                    _dropItemTris.Clear();
-                    HybridSurfaceNetsAndShapeMesher.EmitArchitecturalShape(
-                        new System.Numerics.Vector3(-0.5f, -0.5f, -0.5f), displayMat, 1, 0, 0, _dropItemTris);
-                    cachedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_dropItemTris, $"Mesh_DroppedItem_{displayMat}_1");
-                    _droppedItemMeshCache[meshKey] = cachedMesh;
-                }
-                itemMesh = cachedMesh;
-                worldScale = new Vector3(0.46f, 0.46f, 0.46f);
-            }
+            ResolveDroppedWorldMeshArchetypeAndMaterial(
+                kind,
+                subId,
+                in dna,
+                out PhysicalItemArchetype archetype,
+                out byte resolvedMeshSubMat);
+            Mesh itemMesh = PhysicalItemMeshFactory.GetOrCreateMesh(archetype, resolvedMeshSubMat, in dna, out Vector3 naturalScale);
+            Vector3 worldScale = PhysicalItemMeshFactory.GetWorldGroundScale(archetype, naturalScale);
 
             string displayLabel = !string.IsNullOrEmpty(customLabel)
                 ? customLabel!
@@ -1627,7 +1610,7 @@ namespace Stratocraft.Character
                 Position = worldPos,
                 Velocity = popVel,
                 ExplicitKind = kind,
-                MaterialId = subId != 0 ? subId : PhysicalItemMeshFactory.ResolvePrimaryMaterialId(archetype, subId),
+                MaterialId = subId != 0 ? subId : PhysicalItemMeshFactory.ResolvePrimaryMaterialId(archetype, resolvedMeshSubMat),
                 ShapeId = 63,
                 Count = Mathf.Max(1, count),
                 SpawnAge = isNaturalRestingSpawn ? 1.0f : 0f,
@@ -1639,43 +1622,151 @@ namespace Stratocraft.Character
             });
         }
 
-        public int FindBestAimedDroppedWorldItemIndex(UnityEngine.Camera? cam, Vector3 playerPos, float maxReach = 2.95f)
+        private static void ResolveDroppedWorldMeshArchetypeAndMaterial(
+            InventoryItemKind kind,
+            byte subId,
+            in PhysicalItemShapeDna dna,
+            out PhysicalItemArchetype archetype,
+            out byte resolvedMeshSubMat)
         {
-            if (_droppedWorldItems.Count == 0) return -1;
-            Vector3 rayOrigin = cam != null ? cam.transform.position : playerPos + new Vector3(0f, 1.52f, 0f);
-            Vector3 rayDir = cam != null ? cam.transform.forward : Vector3.forward;
-            if (rayDir.sqrMagnitude < 0.001f) rayDir = Vector3.forward;
-            rayDir.Normalize();
+            switch (kind)
+            {
+                case InventoryItemKind.AdobeBrick:
+                {
+                    bool isWetGreen =
+                        subId == 1 ||
+                        subId == MaterialIdCatalog.Clay ||
+                        subId == MaterialIdCatalog.CobMudBrick ||
+                        (dna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0 ||
+                        dna.StageByte >= 128;
+                    archetype = isWetGreen
+                        ? PhysicalItemMeshFactory.GreenBrickItem
+                        : PhysicalItemMeshFactory.AdobeBrickItem;
+                    resolvedMeshSubMat = isWetGreen
+                        ? MaterialIdCatalog.Clay
+                        : (subId != 0 ? subId : MaterialIdCatalog.AdobeBrickBlock);
+                    return;
+                }
+                case InventoryItemKind.FiredBrick:
+                    archetype = PhysicalItemMeshFactory.FiredBrickItem;
+                    resolvedMeshSubMat = (subId != 0 && subId != 1) ? subId : MaterialIdCatalog.FiredClayBrick;
+                    return;
+                case InventoryItemKind.RoofTile:
+                    archetype = PhysicalItemMeshFactory.RoofTileItem;
+                    resolvedMeshSubMat = (subId != 0 && subId != 1) ? subId : MaterialIdCatalog.RoofClayTile;
+                    return;
+                case InventoryItemKind.AshlarBlock:
+                    archetype = PhysicalItemMeshFactory.AshlarBlockItem;
+                    resolvedMeshSubMat = (subId != 0 && subId != 1) ? subId : MaterialIdCatalog.CutAshlarStone;
+                    return;
+                case InventoryItemKind.FreshConcreteBucket:
+                    archetype = PhysicalItemMeshFactory.FreshConcreteBucketItem;
+                    resolvedMeshSubMat = (subId != 0 && subId != 1) ? subId : MaterialIdCatalog.WetPortlandConcrete;
+                    return;
+                case InventoryItemKind.GrobetonLevelingBucket:
+                    archetype = PhysicalItemMeshFactory.GrobetonLevelingBucketItem;
+                    resolvedMeshSubMat = (subId != 0 && subId != 1) ? subId : MaterialIdCatalog.CrushedLimeAggregate;
+                    return;
+                case InventoryItemKind.RomanPozzolanaConcreteBucket:
+                    archetype = PhysicalItemMeshFactory.RomanPozzolanaConcreteBucketItem;
+                    resolvedMeshSubMat = (subId != 0 && subId != 1) ? subId : MaterialIdCatalog.LimeMortarStoneWall;
+                    return;
+                case InventoryItemKind.HydraulicResonanceConcreteBucket:
+                    archetype = PhysicalItemMeshFactory.HydraulicResonanceConcreteBucketItem;
+                    resolvedMeshSubMat = (subId != 0 && subId != 1) ? subId : MaterialIdCatalog.CuredReinforcedConcrete;
+                    return;
+                case InventoryItemKind.MortarBucket:
+                    archetype = PhysicalItemMeshFactory.MortarBucketItem;
+                    resolvedMeshSubMat = subId;
+                    return;
+                default:
+                    archetype = VisualInventorySlot.MapToPhysicalArchetype(kind, subId);
+                    if (archetype == PhysicalItemArchetype.None)
+                    {
+                        archetype = PhysicalItemArchetype.ArchitecturalBlock;
+                        resolvedMeshSubMat = subId != 0 ? subId : MaterialIdCatalog.CutAshlarStone;
+                    }
+                    else
+                    {
+                        resolvedMeshSubMat = subId;
+                    }
+                    return;
+            }
+        }
 
-            int bestIdx = -1;
-            float bestScore = float.MaxValue;
+        private static void ResolveDroppedWorldItemLocalBounds(GameObject go, out Vector3 localCenter, out Vector3 localHalfExtents)
+        {
+            Transform tr = go.transform;
+            Bounds localBounds = go.TryGetComponent<MeshFilter>(out MeshFilter? mf) && mf != null && mf.sharedMesh != null
+                ? mf.sharedMesh.bounds
+                : new Bounds(Vector3.zero, new Vector3(0.24f, 0.16f, 0.24f));
+
+            Vector3 s = tr.lossyScale;
+            float absSx = Mathf.Max(0.01f, Mathf.Abs(s.x));
+            float absSy = Mathf.Max(0.01f, Mathf.Abs(s.y));
+            float absSz = Mathf.Max(0.01f, Mathf.Abs(s.z));
+
+            localCenter = localBounds.center;
+            localHalfExtents = new Vector3(
+                Mathf.Max(localBounds.extents.x + 0.012f / absSx, 0.065f / absSx),
+                Mathf.Max(localBounds.extents.y + 0.012f / absSy, 0.055f / absSy),
+                Mathf.Max(localBounds.extents.z + 0.012f / absSz, 0.065f / absSz));
+        }
+
+        public void SubmitDroppedWorldItemObbCandidates(SingleCrosshairRaycaster raycaster, float maxReach = 2.95f)
+        {
+            if (raycaster == null || _droppedWorldItems.Count == 0) return;
+
+            Ray ray = raycaster.CurrentRay;
+            float broadSq = (maxReach + 1.0f) * (maxReach + 1.0f);
 
             for (int i = _droppedWorldItems.Count - 1; i >= 0; i--)
             {
-                DroppedWorldItem item = _droppedWorldItems[i];
-                if (item.VisualGo == null) continue;
+                GameObject? go = _droppedWorldItems[i].VisualGo;
+                if (go == null) continue;
+                if ((go.transform.position - ray.origin).sqrMagnitude > broadSq) continue;
 
-                Vector3 itemPos = item.VisualGo.transform.position;
-                float distToPlayer = Vector3.Distance(playerPos + new Vector3(0f, 0.85f, 0f), itemPos);
-                float distToCam = Vector3.Distance(rayOrigin, itemPos);
-                if (distToPlayer > maxReach && distToCam > maxReach + 0.45f) continue;
+                ResolveDroppedWorldItemLocalBounds(go, out Vector3 localCenter, out Vector3 localHalf);
+                raycaster.SubmitTransformLocalAabbCandidate(
+                    CrosshairTargetKind.DroppedWorldItem,
+                    i,
+                    -1,
+                    go.transform,
+                    localCenter,
+                    localHalf,
+                    maxReach);
+            }
+        }
 
-                Vector3 toItem = itemPos - rayOrigin;
-                float along = Vector3.Dot(toItem, rayDir);
-                if (along < 0.10f || along > maxReach + 0.35f) continue;
+        public int FindBestAimedDroppedWorldItemIndex(UnityEngine.Camera? cam, Vector3 playerPos, float maxReach = 2.95f)
+        {
+            // DEC-01: Sifir silindir/koni tahmini! Yalnizca merkezi '+' isini ile yerel-uzay 3B OBB slab kesisimi.
+            if (_droppedWorldItems.Count == 0 || cam == null) return -1;
 
-                float dot = distToCam > 0.01f ? (along / distToCam) : 0f;
-                if (dot < 0.88f) continue;
+            Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(cam);
+            float broadSq = (maxReach + 1.0f) * (maxReach + 1.0f);
+            int bestIdx = -1;
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(maxReach);
 
-                Vector3 closestOnRay = rayOrigin + rayDir * along;
-                float perpDist = Vector3.Distance(closestOnRay, itemPos);
-                float allowedRadius = distToPlayer <= 1.45f ? 0.36f : 0.30f;
-                if (perpDist > allowedRadius) continue;
+            for (int i = _droppedWorldItems.Count - 1; i >= 0; i--)
+            {
+                GameObject? go = _droppedWorldItems[i].VisualGo;
+                if (go == null) continue;
 
-                float score = perpDist * 2.4f + along * 0.35f;
-                if (score < bestScore)
+                Transform tr = go.transform;
+                if ((tr.position - ray.origin).sqrMagnitude > broadSq) continue;
+
+                ResolveDroppedWorldItemLocalBounds(go, out Vector3 localCenter, out Vector3 localHalf);
+                if (SingleCrosshairRaycaster.TryIntersectRayLocalAabb(
+                    ray,
+                    tr,
+                    localCenter,
+                    localHalf,
+                    bestDist,
+                    out float tEnter,
+                    out _))
                 {
-                    bestScore = score;
+                    bestDist = tEnter;
                     bestIdx = i;
                 }
             }
@@ -1718,38 +1809,36 @@ namespace Stratocraft.Character
         {
             bestIdx = -1;
             bestScore = float.MaxValue;
-            if (_droppedWorldItems.Count == 0) return false;
+            // DEC-01: Sifir silindir/koni tahmini (perpDist <= 0.85f kaldirildi)! Yalnizca merkezi '+' isini ile yerel-uzay 3B OBB slab kesisimi + okluzyon.
+            if (_droppedWorldItems.Count == 0 || cam == null) return false;
 
-            Vector3 rayOrigin = cam != null ? cam.transform.position : playerPos + new Vector3(0f, 1.52f, 0f);
-            Vector3 rayDir = cam != null ? cam.transform.forward : Vector3.forward;
-            if (rayDir.sqrMagnitude < 0.001f) rayDir = Vector3.forward;
-            rayDir.Normalize();
+            Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(cam);
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(maxReach);
+            float broadSq = (maxReach + 1.0f) * (maxReach + 1.0f);
 
             for (int i = _droppedWorldItems.Count - 1; i >= 0; i--)
             {
                 DroppedWorldItem item = _droppedWorldItems[i];
-                if (item.VisualGo == null) continue;
+                GameObject? go = item.VisualGo;
+                if (go == null) continue;
                 ResolveDroppedItemKindAndSubId(item.ExplicitKind, item.MaterialId, item.CustomLabel, out InventoryItemKind kind, out byte subId);
                 if (!IsKnappableStoneItem(kind, subId)) continue;
 
-                Vector3 itemPos = item.VisualGo.transform.position;
-                float distToPlayer = Vector3.Distance(playerPos + new Vector3(0f, 0.85f, 0f), itemPos);
-                float distToCam = Vector3.Distance(rayOrigin, itemPos);
-                if (distToPlayer > maxReach && distToCam > maxReach + 0.55f) continue;
+                Transform tr = go.transform;
+                if ((tr.position - ray.origin).sqrMagnitude > broadSq) continue;
 
-                Vector3 toItem = itemPos - rayOrigin;
-                float along = Vector3.Dot(toItem, rayDir);
-                if (along < -0.20f || along > maxReach + 0.65f) continue;
-
-                Vector3 closestOnRay = rayOrigin + rayDir * Mathf.Max(0f, along);
-                float perpDist = Vector3.Distance(closestOnRay, itemPos);
-                float allowedRadius = distToPlayer <= 1.65f ? 0.85f : 0.72f;
-                if (perpDist > allowedRadius) continue;
-
-                float score = perpDist * 2.1f + Mathf.Max(0f, along) * 0.30f;
-                if (score < bestScore)
+                ResolveDroppedWorldItemLocalBounds(go, out Vector3 localCenter, out Vector3 localHalf);
+                if (SingleCrosshairRaycaster.TryIntersectRayLocalAabb(
+                    ray,
+                    tr,
+                    localCenter,
+                    localHalf,
+                    bestDist,
+                    out float tEnter,
+                    out _))
                 {
-                    bestScore = score;
+                    bestDist = tEnter;
+                    bestScore = tEnter;
                     bestIdx = i;
                 }
             }
@@ -1912,17 +2001,24 @@ namespace Stratocraft.Character
 
             DroppedWorldItem item = _droppedWorldItems[idx];
             int prevEmptySelected = holsterCtrl.InventoryUi.SelectedHotbarIndex;
-            if (!TryCollectDroppedWorldItem(in item, holsterCtrl, out string note))
+            if (!TryCollectDroppedWorldItem(in item, holsterCtrl, out string note, cam))
             {
-                LastFeedbackText = "ÇANTA DOLU: Yerdeki eşyayı almak için önce [I] çantada veya [Q] ile yer açın!";
+                LastFeedbackText = !string.IsNullOrEmpty(note)
+                    ? note
+                    : "ÇANTA DOLU: Yerdeki eşyayı almak için önce [I] çantada veya [Q] ile yer açın!";
                 return true;
             }
 
             if (item.VisualGo != null) UnityEngine.Object.Destroy(item.VisualGo);
             _droppedWorldItems.RemoveAt(idx);
 
+            if (holsterCtrl.IsAnyPhysicalCarryActive)
+            {
+                holsterCtrl.InventoryUi.SelectHotbarSlot(-1);
+                holsterCtrl.ApplySelectedInventoryHotbarSlot(this, combatBridge);
+            }
             // Eğer oyuncu boş elle (Slot 0) yerden bir eşya aldıysa ve eşya hotbar'a girdiyse, anında elinde de görünsün!
-            if (prevEmptySelected < 0)
+            else if (prevEmptySelected < 0)
             {
                 ResolveDroppedItemKindAndSubId(item.ExplicitKind, item.MaterialId, item.CustomLabel, out InventoryItemKind pickedKind, out byte pickedSub);
                 for (int h = 0; h < Stage1VisualHotbarAndInventoryUi.HotbarSlotCount; h++)
@@ -2303,6 +2399,30 @@ namespace Stratocraft.Character
                     subId = (byte)Mathf.Clamp(materialId, 2, 5);
                     return;
                 }
+                if (kind == InventoryItemKind.AdobeBrick)
+                {
+                    subId = (materialId == 1 ||
+                             materialId == MaterialIdCatalog.Clay ||
+                             materialId == MaterialIdCatalog.CobMudBrick)
+                        ? (byte)1
+                        : (byte)0;
+                    return;
+                }
+                if (kind == InventoryItemKind.MortarBucket)
+                {
+                    subId = materialId == 1 ? (byte)1 : (byte)0;
+                    return;
+                }
+                if (kind == InventoryItemKind.ToolFluidBucket)
+                {
+                    subId = (materialId != 0 && materialId != MaterialIdCatalog.OakWood) ? materialId : (byte)0;
+                    return;
+                }
+                if (kind == InventoryItemKind.LimestoneChunk)
+                {
+                    subId = materialId != 0 ? materialId : MaterialIdCatalog.Limestone;
+                    return;
+                }
                 subId = (kind == InventoryItemKind.RoughStoneChunk ||
                          kind == InventoryItemKind.SplitFirewood ||
                          kind == InventoryItemKind.OreChunk ||
@@ -2378,6 +2498,26 @@ namespace Stratocraft.Character
                 kind = InventoryItemKind.OreChunk;
                 subId = materialId;
             }
+            else if (materialId == MaterialIdCatalog.AdobeBrickBlock)
+            {
+                kind = InventoryItemKind.AdobeBrick;
+                subId = 0;
+            }
+            else if (materialId == MaterialIdCatalog.FiredClayBrick)
+            {
+                kind = InventoryItemKind.FiredBrick;
+                subId = 0;
+            }
+            else if (materialId == MaterialIdCatalog.RoofClayTile)
+            {
+                kind = InventoryItemKind.RoofTile;
+                subId = 0;
+            }
+            else if (materialId == MaterialIdCatalog.CutAshlarStone)
+            {
+                kind = InventoryItemKind.AshlarBlock;
+                subId = 0;
+            }
             else if (materialId == MaterialIdCatalog.Limestone)
             {
                 kind = InventoryItemKind.LimestoneChunk;
@@ -2393,7 +2533,8 @@ namespace Stratocraft.Character
         private bool TryCollectDroppedWorldItem(
             in DroppedWorldItem item,
             Stage1HolsterAndBackpackController? holsterCtrl,
-            out string feedbackNote)
+            out string feedbackNote,
+            UnityEngine.Camera? playerCamera = null)
         {
             feedbackNote = string.Empty;
             if (IsCrystalActive && CurrentCrystalTier >= 1 &&
@@ -2413,6 +2554,7 @@ namespace Stratocraft.Character
             {
                 ResolveDroppedItemKindAndSubId(item.ExplicitKind, item.MaterialId, item.CustomLabel, out InventoryItemKind kind, out byte subId);
                 bool isPhysicalCarryOnly =
+                    Stage1VisualHotbarAndInventoryUi.IsPhysicalOnlyCarryItem(kind, subId) ||
                     kind == InventoryItemKind.FiredBrick ||
                     kind == InventoryItemKind.AdobeBrick ||
                     kind == InventoryItemKind.RoofTile ||
@@ -2428,45 +2570,164 @@ namespace Stratocraft.Character
                     kind == InventoryItemKind.SteelHBeamColumn ||
                     kind == InventoryItemKind.SteelXBraceAndDeck;
 
-                if (isPhysicalCarryOnly && !holsterCtrl.IsCreativeMode)
+                // DEC-02: Survival VE [F4] Creative dahil agir/fiziksel esyalar ASLA hotbar/canta stack'ine girmez;
+                // her zaman dogrudan CarryCore fiziksel ellerine yonlendirilir!
+                if (isPhysicalCarryOnly)
                 {
-                    float unitKg = InventoryWeightAndEncumbranceSystem.GetUnitMassKg((int)kind);
+                    bool isCreative = holsterCtrl.IsCreativeMode;
+                    int pickCount = Math.Clamp(item.Count, 1, ushort.MaxValue);
+                    float unitKg = InventoryWeightAndEncumbranceSystem.GetUnitMassKg((int)kind, subId);
                     if (unitKg <= 0.1f) unitKg = 3.2f;
+
                     bool isBucket =
                         kind == InventoryItemKind.FreshConcreteBucket ||
                         kind == InventoryItemKind.GrobetonLevelingBucket ||
                         kind == InventoryItemKind.RomanPozzolanaConcreteBucket ||
                         kind == InventoryItemKind.HydraulicResonanceConcreteBucket ||
-                        kind == InventoryItemKind.MortarBucket;
+                        kind == InventoryItemKind.MortarBucket ||
+                        kind == InventoryItemKind.RammedEarthMixBucket ||
+                        (kind == InventoryItemKind.ToolFluidBucket && subId != 0);
 
-                    bool picked = isBucket
-                        ? holsterCtrl.CarryCore.TryPickupPhysicalFullBucket((ushort)kind, subId, unitKg, emitLog: true)
-                        : holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(
-                            kind == InventoryItemKind.TimberPlank
-                                ? CarryKind.TimberBoardStack
-                                : (kind == InventoryItemKind.RoofTile
-                                    ? CarryKind.RoofTileStack
-                                    : (kind == InventoryItemKind.AshlarBlock || kind == InventoryItemKind.SteelHBeamColumn || kind == InventoryItemKind.SteelXBraceAndDeck
+                    bool isWetAdobe =
+                        kind == InventoryItemKind.AdobeBrick &&
+                        (subId == 1 ||
+                         item.MaterialId == 1 ||
+                         item.MaterialId == MaterialIdCatalog.Clay ||
+                         item.MaterialId == MaterialIdCatalog.CobMudBrick ||
+                         (item.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0 ||
+                         item.ShapeDna.StageByte >= 128);
+                    byte effectiveSubId = isWetAdobe ? (byte)1 : subId;
+
+                    bool picked = false;
+                    if (isBucket)
+                    {
+                        int bucketGoal = Math.Clamp(pickCount, 1, PhysicalCarryState.MaxDualBuckets);
+                        int addedBuckets = 0;
+                        for (int b = 0; b < bucketGoal; b++)
+                        {
+                            if (holsterCtrl.CarryCore.TryPickupPhysicalFullBucket((ushort)kind, effectiveSubId, unitKg, emitLog: true))
+                                addedBuckets++;
+                            else
+                                break;
+                        }
+                        picked = addedBuckets > 0;
+                    }
+                    else if (kind == InventoryItemKind.LogDebarked ||
+                             kind == InventoryItemKind.TimberBeam ||
+                             kind == InventoryItemKind.GroovedTimberPost)
+                    {
+                        byte logMat = effectiveSubId != 0
+                            ? effectiveSubId
+                            : (item.MaterialId != 0 ? item.MaterialId : MaterialIdCatalog.OakWood);
+                        picked = holsterCtrl.CarryCore.TryPickupPhysicalRoundLog(
+                            woodSpeciesId: 9,
+                            materialId: logMat,
+                            diameterM: 0.34f,
+                            lengthM: 2.40f,
+                            massKg: Mathf.Max(18.0f, unitKg),
+                            moisture01: 0.25f,
+                            hasTwoPersonHaulerHook: false,
+                            isCreativeMode: isCreative,
+                            emitLog: true);
+                    }
+                    else if (kind == InventoryItemKind.TimberPlank ||
+                             kind == InventoryItemKind.TimberFormworkBoard)
+                    {
+                        byte plankMat = effectiveSubId != 0
+                            ? effectiveSubId
+                            : (item.MaterialId != 0 ? item.MaterialId : MaterialIdCatalog.WoodPlank);
+                        int boardsToAdd = Math.Clamp(pickCount, 1, Stage1HolsterAndBackpackController.MaxShoulderPlankCount);
+                        int addedBoards = 0;
+                        for (int p = 0; p < boardsToAdd; p++)
+                        {
+                            if (holsterCtrl.CarryCore.TryPickupPhysicalTimberBoard(
+                                    woodSpeciesId: 9,
+                                    materialId: plankMat,
+                                    widthM: 0.20f,
+                                    thicknessM: 0.04f,
+                                    lengthM: 2.40f,
+                                    unitMassKg: Mathf.Max(6.0f, unitKg),
+                                    moisture01: 0.18f,
+                                    millingTier: 2,
+                                    isCreativeMode: isCreative,
+                                    emitLog: true))
+                            {
+                                addedBoards++;
+                            }
+                            else
+                            {
+                                break;
+                            }
+                        }
+                        picked = addedBoards > 0;
+                    }
+                    else
+                    {
+                        CarryKind carryKind = kind == InventoryItemKind.RoofTile
+                            ? CarryKind.RoofTileStack
+                            : (isWetAdobe
+                                ? CarryKind.GreenBrickStack
+                                : (kind == InventoryItemKind.DoorKit
+                                    ? CarryKind.CompositeDoor
+                                    : (kind == InventoryItemKind.AshlarBlock ||
+                                       kind == InventoryItemKind.SteelHBeamColumn ||
+                                       kind == InventoryItemKind.SteelXBraceAndDeck
                                         ? CarryKind.AshlarBlock
-                                        : CarryKind.BrickStack)),
+                                        : CarryKind.BrickStack)));
+
+                        picked = holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(
+                            carryKind,
                             (ushort)kind,
-                            (ushort)Math.Clamp(item.Count, 1, ushort.MaxValue),
+                            (ushort)pickCount,
                             unitKg,
-                            subId,
-                            moisture01: 0f,
+                            effectiveSubId,
+                            moisture01: isWetAdobe ? 0.22f : 0f,
                             compositeOrEntityId: 0u,
                             hasTwoPersonHaulerHook: false,
-                            isCreativeMode: false,
+                            isCreativeMode: isCreative,
                             emitLog: true);
+                    }
+
+                    // [F4] Creative modda eller baska fiziksel yukle doluysa elleri temizce degistir (ASLA hotbar/cantaya atma!).
+                    if (!picked && isCreative)
+                    {
+                        picked = holsterCtrl.TrySpawnCreativePhysicalCarryToHands(
+                            kind,
+                            effectiveSubId,
+                            pickCount,
+                            playerBodyRoot: null,
+                            playerCamera: playerCamera,
+                            sharedVoxelMat: _lastSharedVoxelMat);
+
+                        if (!picked &&
+                            (kind == InventoryItemKind.RoughStoneChunk || kind == InventoryItemKind.LimestoneChunk))
+                        {
+                            holsterCtrl.CarryCore.ClearAllShoulderCargo();
+                            picked = holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(
+                                CarryKind.BrickStack,
+                                (ushort)kind,
+                                (ushort)pickCount,
+                                unitKg,
+                                effectiveSubId,
+                                moisture01: 0f,
+                                compositeOrEntityId: 0u,
+                                hasTwoPersonHaulerHook: false,
+                                isCreativeMode: true,
+                                emitLog: true);
+                        }
+                    }
 
                     if (picked)
                     {
+                        holsterCtrl.HolsterMachine.RequestSheatheToEmptyHands();
+                        holsterCtrl.InventoryUi.SelectHotbarSlot(-1);
                         holsterCtrl.RecalculateTotalCarriedMassKg(0f);
-                        var dispSlot = new VisualInventorySlot { Kind = kind, SubId = subId, Count = item.Count, ShapeDna = item.ShapeDna };
+                        var dispSlot = new VisualInventorySlot { Kind = kind, SubId = effectiveSubId, Count = item.Count, ShapeDna = item.ShapeDna };
                         string itemName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in dispSlot);
                         feedbackNote = $"✋ İKİ ELLE TAŞINIYOR: {item.Count}× {itemName} ([E] Palete Diz | [G] Yere Bırak)";
                         return true;
                     }
+
                     feedbackNote = "⛔ İki elin dolu veya taşıma sınırı aşıldı! Önce [G] ile elindekini yere bırak veya palete diz.";
                     return false;
                 }
@@ -2475,9 +2736,7 @@ namespace Stratocraft.Character
                 {
                     var dispSlot = new VisualInventorySlot { Kind = kind, SubId = subId, Count = item.Count, ShapeDna = item.ShapeDna };
                     string itemName = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in dispSlot);
-                    feedbackNote = (isPhysicalCarryOnly && holsterCtrl.IsCreativeMode)
-                        ? $"+{item.Count} {itemName} ([F4] Yaratıcı: Çantaya alındı — iki-el taşıma testi için [F4] kapat!)"
-                        : $"+{item.Count} {itemName}";
+                    feedbackNote = $"+{item.Count} {itemName}";
                     return true;
                 }
                 return false;

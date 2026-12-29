@@ -209,7 +209,7 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(unsealedKiln.UnderfiredBrickCount, Is.EqualTo(20));
             Assert.That(unsealedKiln.WoodAshEmitted, Is.GreaterThanOrEqualTo(1), "Clamp Kiln odun külü (WoodAsh) üretmelidir.");
 
-            // 2) Islak yeşil tuğla (Moisture01 = 0.19 > 0.10): %40..%80 buhar patlaması -> BrickRubble (agrega olarak kullanılabilir!)
+            // 2) Islak yeşil tuğla (Moisture01 = 0.19 > 0.08): 100-204°C evresinde %40..%80 buhar patlaması -> BrickRubble (agrega olarak kullanılabilir!)
             Span<DryingBrickSlot> wetBatch20 = stackalloc DryingBrickSlot[20];
             for (int i = 0; i < 20; i++)
             {
@@ -219,8 +219,10 @@ namespace Stratocraft.StandaloneCoreTests
 
             Assert.That(BrickAndCeramicProcessCore.TryAssembleClampKiln(wetBatch20, fuelUnits: 5, mudSealed: true, out ClampKilnRecord wetKiln, emitLog: true), Is.True);
             Assert.That(wetKiln.HasWetBrickSteamWarning, Is.True);
+            Assert.That(wetKiln.WetBricksAboveSafeThreshold, Is.EqualTo(20));
             BrickAndCeramicProcessCore.TryIgniteKiln(ref wetKiln);
             BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref wetKiln, dtSeconds: 125.0f, forcedTargetTempC: 950f, emitLog: true);
+            Assert.That(wetKiln.SteamSpallingOccurred, Is.True);
             Assert.That(wetKiln.BrickRubbleCount, Is.InRange(8, 16), "%40–%80 (8..16 / 20) buhar patlaması molozu oluşmalıdır.");
             Assert.That(wetKiln.RubbleBatch.IsReusableConcreteAggregate, Is.True);
             Assert.That(wetKiln.RubbleBatch.CanUseInStructuralMasonry, Is.False);
@@ -360,6 +362,164 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(rej, Is.False);
             }
             Assert.That(hotRebar.IsCompleted, Is.True);
+        }
+
+        [Test]
+        public void T_U19_IncrementalClampKiln_EmptyToDryLoad8Pct_AddFuel_MudSeal_Fire950C_UnloadTerracotta()
+        {
+            // 1) Sıkılaştırılmış tekil güvenli nem eşiği: <= 0.08f (%8) güvenli, > 0.08f buhar patlaması riski
+            Assert.That(BrickAndCeramicProcessCore.KilnSafeMoistureThreshold01, Is.EqualTo(0.08f).Within(1e-6f));
+
+            DryingBrickSlot atThresholdDry = DryingBrickSlot.CreateGreen(isAdobe: false, isTile: false);
+            atThresholdDry.Moisture01 = 0.08f;
+            Assert.That(atThresholdDry.IsSafeForKilnWithoutSteamRisk, Is.True);
+
+            DryingBrickSlot aboveThresholdWet = DryingBrickSlot.CreateGreen(isAdobe: false, isTile: false);
+            aboveThresholdWet.Moisture01 = 0.09f;
+            Assert.That(aboveThresholdWet.IsSafeForKilnWithoutSteamRisk, Is.False, "%9 nem (>%8) artık ıslak kabul edilmelidir.");
+
+            // 2) Boş Clamp Kiln başlangıcı: boşken yakılamaz ve 0 tuğlayla çamur sıvanamaz
+            ClampKilnRecord kiln = BrickAndCeramicProcessCore.CreateEmptyClampKiln();
+            Assert.That(kiln.TotalLoadedBricks, Is.EqualTo(0));
+            Assert.That(kiln.FuelUnitsLoaded, Is.EqualTo(0));
+            Assert.That(kiln.MudSealed, Is.False);
+            Assert.That(BrickAndCeramicProcessCore.TryIgniteKiln(ref kiln), Is.False);
+            Assert.That(BrickAndCeramicProcessCore.TryMudSealClampKiln(ref kiln), Is.False);
+
+            // Kerpiç (Adobe) fırına konulamaz
+            DryingBrickSlot adobeSlot = DryingBrickSlot.CreateGreen(isAdobe: true, isTile: false);
+            adobeSlot.Moisture01 = 0.05f;
+            Assert.That(BrickAndCeramicProcessCore.TryLoadBrickIntoClampKiln(ref kiln, in adobeSlot, out string adobeReject), Is.False);
+            Assert.That(adobeReject, Does.Contain("Kerpiç"));
+
+            // 3) 16 adet kuru (%5 <= %8) tuğlayı tek tek yükle
+            DryingBrickSlot dryBrick = DryingBrickSlot.CreateGreen(isAdobe: false, isTile: false);
+            dryBrick.Moisture01 = 0.05f;
+            for (int i = 0; i < 16; i++)
+            {
+                Assert.That(BrickAndCeramicProcessCore.TryLoadBrickIntoClampKiln(ref kiln, in dryBrick, out string statusMsg), Is.True);
+                Assert.That(statusMsg, Does.Contain("<=%8"));
+            }
+            Assert.That(kiln.TotalLoadedBricks, Is.EqualTo(16));
+            Assert.That(kiln.WetBricksAboveSafeThreshold, Is.EqualTo(0));
+            Assert.That(kiln.WetBricksAbove10Pct, Is.EqualTo(0));
+            Assert.That(kiln.HasWetBrickSteamWarning, Is.False);
+
+            // Tuğla partisine kiremit karıştırılamaz
+            DryingBrickSlot dryTile = DryingBrickSlot.CreateGreen(isAdobe: false, isTile: true);
+            dryTile.Moisture01 = 0.05f;
+            Assert.That(BrickAndCeramicProcessCore.TryLoadBrickIntoClampKiln(ref kiln, in dryTile, out _), Is.False);
+
+            // Yakıtsız ateşleme reddedilir
+            Assert.That(BrickAndCeramicProcessCore.TryIgniteKiln(ref kiln), Is.False);
+
+            // 4) Yakıt ekle (16 tuğla -> 4 yakıt)
+            Assert.That(BrickAndCeramicProcessCore.TryAddFuelToClampKiln(ref kiln, 0), Is.False);
+            Assert.That(BrickAndCeramicProcessCore.TryAddFuelToClampKiln(ref kiln, 2), Is.True);
+            Assert.That(BrickAndCeramicProcessCore.TryIgniteKiln(ref kiln), Is.False, "Yetersiz yakıtla (2 < 4) ateşlenemez.");
+            Assert.That(BrickAndCeramicProcessCore.TryAddFuelToClampKiln(ref kiln, 2), Is.True);
+            Assert.That(kiln.FuelUnitsLoaded, Is.EqualTo(4));
+
+            // 5) Çamur sıvama toggle: sıva -> aç -> tekrar sıva (sıvalıyken yeni tuğla eklenemez)
+            Assert.That(BrickAndCeramicProcessCore.TryMudSealClampKiln(ref kiln), Is.True);
+            Assert.That(kiln.MudSealed, Is.True);
+            Assert.That(BrickAndCeramicProcessCore.TryLoadBrickIntoClampKiln(ref kiln, in dryBrick, out _), Is.False);
+            Assert.That(BrickAndCeramicProcessCore.TryMudSealClampKiln(ref kiln), Is.True);
+            Assert.That(kiln.MudSealed, Is.False);
+            Assert.That(BrickAndCeramicProcessCore.TryMudSealClampKiln(ref kiln), Is.True);
+            Assert.That(kiln.MudSealed, Is.True);
+
+            // 6) Ateşle -> 950°C pişir -> yanarken yükleme/sıva/söküm kilidi
+            Assert.That(BrickAndCeramicProcessCore.TryIgniteKiln(ref kiln), Is.True);
+            Assert.That(kiln.IsLit, Is.True);
+            Assert.That(BrickAndCeramicProcessCore.TryLoadBrickIntoClampKiln(ref kiln, in dryBrick, out _), Is.False);
+            Assert.That(BrickAndCeramicProcessCore.TryAddFuelToClampKiln(ref kiln, 1), Is.False);
+            Assert.That(BrickAndCeramicProcessCore.TryMudSealClampKiln(ref kiln), Is.False);
+            Assert.That(BrickAndCeramicProcessCore.TryDismantleClampKiln(in kiln, out float litBurnHp), Is.False);
+            Assert.That(litBurnHp, Is.EqualTo(BrickAndCeramicProcessCore.BareHandBurnDamageHp));
+
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 125.0f, forcedTargetTempC: 950f, emitLog: true);
+            Assert.That(kiln.IsFiringComplete, Is.True);
+            Assert.That(kiln.PeakTempC, Is.EqualTo(950.0f).Within(0.5f));
+            Assert.That(kiln.SteamSpallingOccurred, Is.False);
+            Assert.That(kiln.Outcome, Is.EqualTo(KilnFiringOutcome.ProperlyFiredTerracotta));
+            Assert.That(kiln.GoodFiredCount, Is.EqualTo(16));
+            Assert.That(kiln.BrickRubbleCount, Is.EqualTo(0));
+            Assert.That(kiln.WoodAshEmitted, Is.EqualTo(2));
+
+            // 7) < 65°C soğut ve 16 terakota tuğlayı boşalt; boş soğuk fırın güvenle sökülür
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 130.0f, ambientTempC: 20f);
+            Assert.That(kiln.CoolDownTempC, Is.LessThan(BrickAndCeramicProcessCore.SafeBareHandUnloadTempC));
+
+            KilnUnloadAttemptResult unloadRes = BrickAndCeramicProcessCore.TryUnloadFiredBricks(
+                ref kiln, requestedCount: 16, usingIronTongs: false);
+            Assert.That(unloadRes.Succeeded, Is.True);
+            Assert.That(unloadRes.UnloadedCount, Is.EqualTo(16));
+            Assert.That(kiln.RemainingToUnload, Is.EqualTo(0));
+            Assert.That(BrickAndCeramicProcessCore.TryDismantleClampKiln(in kiln, out float coolBurnHp), Is.True);
+            Assert.That(coolBurnHp, Is.EqualTo(0f));
+        }
+
+        [Test]
+        public void T_U20_IncrementalClampKiln_WetBrickLoaded_TriggersSteamSpallingIn100To204CWaterSmokingZone()
+        {
+            ClampKilnRecord kiln = BrickAndCeramicProcessCore.CreateEmptyClampKiln();
+
+            // 1) 12 adet kuru (%5) tuğla yükle
+            DryingBrickSlot drySlot = DryingBrickSlot.CreateGreen(isAdobe: false, isTile: false);
+            drySlot.Moisture01 = 0.05f;
+            for (int i = 0; i < 12; i++)
+            {
+                Assert.That(BrickAndCeramicProcessCore.TryLoadBrickIntoClampKiln(ref kiln, in drySlot, out _), Is.True);
+            }
+            Assert.That(kiln.HasWetBrickSteamWarning, Is.False);
+
+            // Toplu yükleme yardımcısı: confirmWetLoadOverride == false iken ilk basışta yüklemez ve uyarı döndürür
+            Assert.That(BrickAndCeramicProcessCore.TryLoadBricksIntoClampKiln(
+                ref kiln, brickCount: 4, batchMoisture01: 0.22f, isTileBatch: false,
+                confirmWetLoadOverride: false, out bool firstPressWarn), Is.False);
+            Assert.That(firstPressWarn, Is.True);
+            Assert.That(kiln.TotalLoadedBricks, Is.EqualTo(12));
+
+            // 2) 4 adet ıslak (%22 > %8) yaş tuğlayı yükle -> açık 100-204°C buhar patlaması riski uyarısı!
+            DryingBrickSlot wetSlot = DryingBrickSlot.CreateGreen(isAdobe: false, isTile: false);
+            wetSlot.Moisture01 = 0.22f;
+            for (int i = 0; i < 4; i++)
+            {
+                Assert.That(BrickAndCeramicProcessCore.TryLoadBrickIntoClampKiln(ref kiln, in wetSlot, out string wetWarnMsg), Is.True);
+                Assert.That(wetWarnMsg, Does.Contain("100–204°C"));
+            }
+
+            Assert.That(kiln.TotalLoadedBricks, Is.EqualTo(16));
+            Assert.That(kiln.WetBricksAboveSafeThreshold, Is.EqualTo(4));
+            Assert.That(kiln.HasWetBrickSteamWarning, Is.True);
+            Assert.That(kiln.AverageWetMoisture01, Is.EqualTo(0.22f).Within(1e-4f));
+
+            // 3) Yakıt ekle, çamurla sıva ve ateşle
+            Assert.That(BrickAndCeramicProcessCore.TryAddFuelToClampKiln(ref kiln, 4), Is.True);
+            Assert.That(BrickAndCeramicProcessCore.TryMudSealClampKiln(ref kiln), Is.True);
+            Assert.That(BrickAndCeramicProcessCore.TryIgniteKiln(ref kiln), Is.True);
+
+            // 4) 100°C altında (~76°C) henüz su-buharı patlaması başlamaz
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 5.0f, forcedTargetTempC: 950f, ambientTempC: 20f);
+            Assert.That(kiln.CurrentTempC, Is.LessThan(BrickAndCeramicProcessCore.WaterSmokingZoneMinTempC));
+            Assert.That(kiln.SteamSpallingOccurred, Is.False);
+            Assert.That(kiln.BrickRubbleCount, Is.EqualTo(0));
+
+            // 5) 100–204°C su-buharı (water-smoking) kuşağına girdiğinde (~143.6°C >= 120°C) buhar patlaması tetiklenir!
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 6.0f, forcedTargetTempC: 950f, ambientTempC: 20f, emitLog: true);
+            Assert.That(kiln.CurrentTempC, Is.InRange(
+                BrickAndCeramicProcessCore.WaterSmokingZoneMinTempC,
+                BrickAndCeramicProcessCore.WaterSmokingZoneMaxTempC));
+            Assert.That(kiln.SteamSpallingOccurred, Is.True);
+            Assert.That(kiln.BrickRubbleCount, Is.EqualTo(3), "4 ıslak (%22) tuğlanın %75'i (3 adet) 100–204°C kuşağında parçalanmalıdır.");
+
+            // 6) 950°C pişirim tamamlandığında moloz çifte sayılmaz; kalan 13 tuğla sağlam terakota olarak çıkar
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 115.0f, forcedTargetTempC: 950f, ambientTempC: 20f, emitLog: true);
+            Assert.That(kiln.IsFiringComplete, Is.True);
+            Assert.That(kiln.Outcome, Is.EqualTo(KilnFiringOutcome.ProperlyFiredTerracotta));
+            Assert.That(kiln.BrickRubbleCount, Is.EqualTo(3));
+            Assert.That(kiln.GoodFiredCount, Is.EqualTo(13));
         }
 
         // =====================================================================
