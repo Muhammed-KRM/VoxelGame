@@ -332,6 +332,11 @@ namespace Stratocraft.Character
             SaveAllChunksToRegionStore();
         }
 
+        public void ApplyLiveDifficultyFromMenuBridge()
+        {
+            _creatureBridge.ApplyLiveDifficultyMultipliers();
+        }
+
         public void ApplyWorldRulesFromMenuBridge(WorldRulesConfig rules)
         {
             if (rules == null)
@@ -4928,6 +4933,16 @@ namespace Stratocraft.Character
             {
                 _isUserProneToggled = false;
             }
+#if UNITY_EDITOR
+            if (!menuOpen && QaInputVirtualizer.IsActive)
+            {
+                if (Mathf.Abs(QaInputVirtualizer.MoveHorizontal) > 0.001f || Mathf.Abs(QaInputVirtualizer.MoveVertical) > 0.001f)
+                    moveInput = new Vector2(QaInputVirtualizer.MoveHorizontal, QaInputVirtualizer.MoveVertical);
+                if (QaInputVirtualizer.IsKeyHeld(KeyCode.LeftShift)) wantSprint = true;
+                if (!_blueprintPlannerCtrl.IsDrawingModeActive && QaInputVirtualizer.IsKeyHeld(KeyCode.LeftControl)) wantCrouch = true;
+                if (QaInputVirtualizer.IsKeyDown(KeyCode.Space) || QaInputVirtualizer.IsKeyDown(KeyCode.LeftControl)) _isUserProneToggled = false;
+            }
+#endif
             bool wantProne = _isUserProneToggled;
             if (_wheelbarrowCtrl.IsPushingWheelbarrow)
             {
@@ -6992,9 +7007,27 @@ namespace Stratocraft.Character
                 _timberPreviewCtrl.ActiveAxeCarpentryMode != Stage1RigidTimberBridge.AxeCarpentryToolMode.TreeAndLooseChop;
             bool blockCombatMouseThisFrame = lockCamForUi || isBlueprintDrawingActive || _stationOrBuildConsumedClickThisFrame || _timberPreviewConsumedClickThisFrame || (_blueprintPlannerCtrl != null && _blueprintPlannerCtrl.ConsumedClickThisFrame) || axeInCarpentryOnlyModeCombat;
             _combatBridge.ExternalSuppressKeyFKick = _timberPreviewCtrl.ConsumedKeyFThisFrame || isBlueprintDrawingActive;
+#if UNITY_EDITOR
+            if (QaInputVirtualizer.IsActive && QaInputVirtualizer.HasLookOverride)
+            {
+                _cameraYaw = QaInputVirtualizer.TargetCameraYaw;
+                _cameraPitch = QaInputVirtualizer.TargetCameraPitch;
+                mouseX = 0f;
+                mouseY = 0f;
+            }
+            bool qaMouseL = QaInputVirtualizer.IsActive && QaInputVirtualizer.IsMouseHeld(0);
+            bool qaMouseR = QaInputVirtualizer.IsActive && QaInputVirtualizer.IsMouseHeld(1);
+            bool qaMouseLUp = QaInputVirtualizer.IsActive && QaInputVirtualizer.IsMouseUp(0);
+            _combatBridge.StepCombatAndCameraInput(
+                mouseX, mouseY,
+                !blockCombatMouseThisFrame && (Input.GetMouseButton(0) || qaMouseL),
+                !blockCombatMouseThisFrame && (Input.GetMouseButton(1) || qaMouseR),
+                !lockCamForUi && (Input.GetMouseButtonUp(0) || qaMouseLUp),
+#else
             _combatBridge.StepCombatAndCameraInput(
                 mouseX, mouseY,
                 !blockCombatMouseThisFrame && Input.GetMouseButton(0), !blockCombatMouseThisFrame && Input.GetMouseButton(1), !lockCamForUi && Input.GetMouseButtonUp(0),
+#endif
                 canCombat, massScale, dt, ref _cameraYaw, ref _cameraPitch,
                 out _, out _, out _, _rigAnimator.PlayerLeftArmSevered,
                 isPlayerAirborne, _movementBridge.VerticalVelocity,
@@ -7035,7 +7068,11 @@ namespace Stratocraft.Character
             }
             // Head-First Turn-in-Place: Dururken once kafa/boyun ve omuzlar doner; +-52° asilinca veya yuruyunce/savurunca govde doner!
             bool intendingWalk = !_isBodyInspectMode && !lockCamForUi &&
-                (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.D));
+                (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.D)
+#if UNITY_EDITOR
+                 || (QaInputVirtualizer.IsActive && (Mathf.Abs(QaInputVirtualizer.MoveHorizontal) > 0.05f || Mathf.Abs(QaInputVirtualizer.MoveVertical) > 0.05f))
+#endif
+                );
             float effSpeedForTurn = intendingWalk ? Mathf.Max(1.0f, _movementBridge.MovementState.CurrentSpeedMetersPerSec) : _movementBridge.MovementState.CurrentSpeedMetersPerSec;
             float bodyYawDeg = _rigAnimator.ResolveHeadFirstBodyYaw(
                 _cameraYaw,

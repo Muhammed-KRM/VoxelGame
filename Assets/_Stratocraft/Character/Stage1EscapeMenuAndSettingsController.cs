@@ -146,13 +146,25 @@ namespace Stratocraft.Character
         public static KeyCode KeyCourseAssist = KeyCode.V;
 
         public static bool IsActionKeyDown(KeyCode boundKey)
+#if UNITY_EDITOR
+            => boundKey != KeyCode.None && (Input.GetKeyDown(boundKey) || QaInputVirtualizer.IsKeyDown(boundKey));
+#else
             => boundKey != KeyCode.None && Input.GetKeyDown(boundKey);
+#endif
 
         public static bool IsActionKey(KeyCode boundKey)
+#if UNITY_EDITOR
+            => boundKey != KeyCode.None && (Input.GetKey(boundKey) || QaInputVirtualizer.IsKeyHeld(boundKey));
+#else
             => boundKey != KeyCode.None && Input.GetKey(boundKey);
+#endif
 
         public static bool IsActionKeyUp(KeyCode boundKey)
+#if UNITY_EDITOR
+            => boundKey != KeyCode.None && (Input.GetKeyUp(boundKey) || QaInputVirtualizer.IsKeyUp(boundKey));
+#else
             => boundKey != KeyCode.None && Input.GetKeyUp(boundKey);
+#endif
 
         public static void EnsureLoaded()
         {

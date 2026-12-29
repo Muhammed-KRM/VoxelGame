@@ -349,6 +349,7 @@ namespace Stratocraft.UI.Config
     public sealed class GameplayAndHudSettings
     {
         public string LanguageCode = "TR";
+        public int DifficultyPreset = 2;              // 0:Barışçıl 1:Kolay 2:Normal 3:Zor 4:Kâbus
         public int HudScalePercent = 100;             // 75..150
         public int SafeAreaPaddingPx = 16;            // 0..64
         public int CrosshairStyle = 1;                // 0..3
@@ -366,6 +367,7 @@ namespace Stratocraft.UI.Config
         public void ClampAndValidate()
         {
             LanguageCode = string.Equals(LanguageCode, "EN", StringComparison.OrdinalIgnoreCase) ? "EN" : "TR";
+            DifficultyPreset = Math.Clamp(DifficultyPreset, 0, 4);
             HudScalePercent = Math.Clamp(HudScalePercent, 75, 150);
             SafeAreaPaddingPx = Math.Clamp(SafeAreaPaddingPx, 0, 64);
             CrosshairStyle = Math.Clamp(CrosshairStyle, 0, 3);
@@ -387,6 +389,7 @@ namespace Stratocraft.UI.Config
             return new GameplayAndHudSettings
             {
                 LanguageCode = LanguageCode,
+                DifficultyPreset = DifficultyPreset,
                 HudScalePercent = HudScalePercent,
                 SafeAreaPaddingPx = SafeAreaPaddingPx,
                 CrosshairStyle = CrosshairStyle,
@@ -707,6 +710,7 @@ namespace Stratocraft.UI.Config
                 ["gameplayAndHud"] = new Dictionary<string, object?>
                 {
                     ["languageCode"] = GameplayAndHud.LanguageCode,
+                    ["difficultyPreset"] = GameplayAndHud.DifficultyPreset,
                     ["hudScalePercent"] = GameplayAndHud.HudScalePercent,
                     ["safeAreaPaddingPx"] = GameplayAndHud.SafeAreaPaddingPx,
                     ["crosshairStyle"] = GameplayAndHud.CrosshairStyle,
@@ -851,6 +855,7 @@ namespace Stratocraft.UI.Config
             {
                 GameplayAndHudSettings h = settings.GameplayAndHud;
                 h.LanguageCode = StratocraftMiniJson.GetString(hud, "languageCode", h.LanguageCode);
+                h.DifficultyPreset = StratocraftMiniJson.GetInt(hud, "difficultyPreset", h.DifficultyPreset);
                 h.HudScalePercent = StratocraftMiniJson.GetInt(hud, "hudScalePercent", h.HudScalePercent);
                 h.SafeAreaPaddingPx = StratocraftMiniJson.GetInt(hud, "safeAreaPaddingPx", h.SafeAreaPaddingPx);
                 h.CrosshairStyle = StratocraftMiniJson.GetInt(hud, "crosshairStyle", h.CrosshairStyle);

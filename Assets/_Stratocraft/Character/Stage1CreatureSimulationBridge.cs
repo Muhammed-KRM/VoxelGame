@@ -272,10 +272,11 @@ namespace Stratocraft.Character
             out float resolvedAggroRangeMeters,
             out bool shouldPassiveFlee)
         {
-            // [F4] Yaratici Mod aktif olsa bile yirtici/saldirgan canlilar aggroRange (>= 14m) icinde ASLA Patrol'da beklemez!
-            float effectiveMult = isCreativeMode && aggressionMultiplier <= 0.02f
-                ? 1.0f
-                : aggressionMultiplier;
+            // Bariscil Mod (DifficultyPreset == 0): [F4] Yaratici Mod dahil tum saldirgan/yirtici yaratiklar saldirmaz!
+            bool explicitPeaceful = Stage1GameSettings.DifficultyPreset == 0;
+            float effectiveMult = explicitPeaceful
+                ? 0.0f
+                : (isCreativeMode && aggressionMultiplier <= 0.02f ? 1.0f : aggressionMultiplier);
             resolvedAggroRangeMeters = ComputeEffectiveAggroRangeMeters(
                 archetypeId,
                 capabilities,
@@ -1465,6 +1466,18 @@ namespace Stratocraft.Character
                 int probeStateBefore = (int)a.State;
                 float rawAggroMult = Stage1GameSettings.CreatureAggressionMultiplier;
                 // Dalga Q1.5 (QA-AK-21): Kolay (0.70x) ve Bariscil (0.00x) dahil tum zorluk/ozel agresiflik degerleri korunur!
+                bool explicitPeacefulNow = Stage1GameSettings.DifficultyPreset == 0;
+                if (explicitPeacefulNow &&
+                    (a.State == CreatureAiState.AggroChase ||
+                     a.State == CreatureAiState.AttackWindup ||
+                     a.State == CreatureAiState.AttackActive ||
+                     a.State == CreatureAiState.AttackRecovery ||
+                     a.IsBlinkDashActive))
+                {
+                    a.State = CreatureAiState.Patrol;
+                    a.IsBlinkDashActive = false;
+                    a.HasBeenProvoked = false;
+                }
                 float effectiveAggroMult = Stage1ModalInputPolicy.ComputeEffectiveCreatureAggression(
                     Stage1GameSettings.DifficultyPreset,
                     rawAggroMult);
@@ -1499,7 +1512,7 @@ namespace Stratocraft.Character
                     a.AnchorPos = a.Root.position;
                     a.Root.rotation = ComputeSlopeAlignedCreatureRotation(fleePos, Mathf.Atan2(away.x, away.z) * Mathf.Rad2Deg, 0f, 0f, worldChunks);
                 }
-                else if (shouldEngageHostile || a.IsBlinkDashActive)
+                else if (shouldEngageHostile || (!explicitPeacefulNow && a.IsBlinkDashActive))
                 {
                     anyAggroThisFrame = true;
                     if (a.CaveVariant != CaveCreatureVariantKind.None && !a.HasTriggeredCaveTelegraph)

@@ -110,6 +110,7 @@ namespace Stratocraft.Character
             Stage1GameSettings.AllowDeveloperDebugHotkeys = ctrl.AllowDeveloperDebugHotkeys;
 
             GameplayAndHudSettings hud = settings.GameplayAndHud;
+            Stage1GameSettings.ApplyDifficultyPreset(Math.Clamp(hud.DifficultyPreset, 0, 4));
             Stage1GameSettings.HudScalePercent = Math.Clamp(hud.HudScalePercent, 75, 150);
             Stage1GameSettings.CrosshairOpacity = Math.Clamp(hud.CrosshairOpacity, 0.0f, 1.0f);
             Stage1GameSettings.ShowTelemetryFpsOverlay = hud.ShowTelemetryFpsOverlay;
@@ -1436,6 +1437,7 @@ namespace Stratocraft.Character
             {
                 _playController.PlayerCamera.fieldOfView = Stage1GameSettings.CameraFieldOfView;
             }
+            _playController?.ApplyLiveDifficultyFromMenuBridge();
 
             if (settings.Network.EnableLanAutoDiscovery &&
                 _menuHost != null &&

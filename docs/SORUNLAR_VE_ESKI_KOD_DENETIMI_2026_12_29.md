@@ -94,3 +94,7 @@
 ## Notlar
 - **6 Dondurulmuş Sıvı Dosyası (`DEC-05`):** Hiçbir dalgada dokunulmayacaktır (`0 diff`).
 - **Eski Kod Değiştirilmeden Önce:** Her dalgada ilgili semboller için `Tools/DevGuards/scan-legacy-conflicts.ps1 -Query "<sembol>"` zorunlu çalıştırılacaktır.
+
+### `#26` — Ayarlarda Zorluk / Barışçıl (`Peaceful`) Modu Eksik ve `[F4]` Modunda Yaratıklar Barışçıl'ı Eziyor (`2026-12-29`)
+- **Sorun:** Yeni UI Toolkit Ayarlar menüsünde (`SettingsPauseAndOverlaysView.cs` → Oynanış & HUD) ve `UserSettingsConfig.GameplayAndHudSettings` içinde `DifficultyPreset` / Barışçıl seçimi bulunmuyor. Ayrıca `Stage1CreatureSimulationBridge.cs:276` (`EvaluateShouldEngageHostilePure`), `[F4]` Yaratıcı mod aktifken `aggressionMultiplier <= 0.02f` değerini `1.0f` yaparak Barışçıl modu eziyor.
+- **Hedef Çözüm:** `GameplayAndHudSettings.DifficultyPreset` (`0=Barışçıl..4=Kâbus`) eklenip UI Toolkit "Oynanış & HUD" sekmesinde canlı uygulanması, `[F4]` modunda `DifficultyPreset == 0` iken agresifliğin `0.0f` kalması ve canlı kovalamadaki yaratıkların anında `Patrol` durumuna düşürülmesi.

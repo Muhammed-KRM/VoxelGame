@@ -432,6 +432,12 @@ namespace Stratocraft.UI.Toolkit.Screens
         {
             GameplayAndHudSettings h = _draftSettings.GameplayAndHud;
             _settingsContent.Add(StratocraftUiStyleHelper.CreateChoiceRow(
+                "Zorluk / Barışçıl Mod", "Barışçıl (0) seçildiğinde canavarlar [F4] dahil saldırmaz",
+                new List<string> { "Barışçıl (0)", "Kolay (1)", "Normal (2)", "Zor (3)", "Kâbus (4)" },
+                Math.Clamp(h.DifficultyPreset, 0, 4),
+                idx => h.DifficultyPreset = Math.Clamp(idx, 0, 4)));
+
+            _settingsContent.Add(StratocraftUiStyleHelper.CreateChoiceRow(
                 "Dil (Language)", "Arayüz dili",
                 new List<string> { "Türkçe (TR)", "English (EN)" },
                 string.Equals(h.LanguageCode, "EN", StringComparison.OrdinalIgnoreCase) ? 1 : 0,
