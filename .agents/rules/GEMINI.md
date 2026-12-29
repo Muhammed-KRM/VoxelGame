@@ -28,4 +28,9 @@
 9. **Eski Cop Kodu Temizleme ve `DECISIONS.md` Uyumu:**
    - Herhangi bir mekanigi degistirmeden once `DECISIONS.md` oku ve `Tools/DevGuards/scan-legacy-conflicts.ps1 -Query "<sembol>"` ile eski cakisan kod yollarini bul; eski yolu silmeden veya yonlendirmeden yeni kodu altina ekleme.
 10. **Acik Kullanici Talimatina Birebir Uyum:**
-   - Kullanici internet arastirmasi, `/browser`, test veya ozel bir arac istediginde o adimi atlamadan uygula; yapilamayan bir adim varsa gizlemeden acikca raporla.
+    - Kullanici internet arastirmasi, `/browser`, test veya ozel bir arac istediginde o adimi atlamadan uygula; yapilamayan bir adim varsa gizlemeden acikca raporla.
+11. **Her Mekanik Oncesi Cift-Ajanli 5N1K Gercekcilik, UX ve Kenar-Durum Tasarim Kapisi (ZORUNLU):**
+    - Gercek hayatta karsiligi olan veya yeni eklenen/degistirilen HER oyun mekanigi icin kodlamaya baslamadan once `.agents/skills/stratocraft-mechanic-5n1k-design/SKILL.md` akisi zorunlu olarak calistirilir.
+    - **Ajan 1 (5N1K Gercekcilik & UX Tasarimcisi):** Mekanik icin 5N1K matrisini, **"Neler Yapilabilir?"** ve **"Neler Yapilamaz?"** olmak uzere iki zorunlu karar tablosunu, yasam dongusu durum makinesini, diger sistemlerle etkilesimleri (agirlik, yuk/cokme, balyoz/TNT yikimi, siva/boya, hava/yagmur, klan/PvP, `[F4]` Yaratici Mod) ve kesin algoritma/esik spesifikasyonunu yazar.
+    - **Ajan 2 (Acimasiz Senaryo & Zincirleme Etki Denetcisi):** Taze baglamla Ajan 1'in dokumanini *"Su yapilsa ne olur? Peki ondan sonra bunu yapsam ne olur?"* sorulariyla sorgular (geri alma/iptal penceresi, softlock/sonsuz kalicilik, ust yuk/siva kilidi, balyoz/TNT yikim zinciri, istismar/exploit, UX geri bildirimi). Cevapsiz tek soru bile kalirsa `VERDICT: INCOMPLETE` verir ve Ajan 1 eksik dallari doldurana kadar dongu devam eder.
+    - Ajan 2'den **`VERDICT: COMPLETE_SPEC`** onayi alinmadan ve algoritma dokumani `docs/mekanik-tasarim-5n1k/` altina kaydedilmeden mekanik kodlamasina gecilemez.
