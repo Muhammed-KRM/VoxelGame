@@ -167,7 +167,10 @@ namespace Stratocraft.Character
         WaterwheelAssembly = 139,
         MechanicalAutoBellows = 140,
         ContinuousPaddleMixer = 141,
-        HaulerCarryHook = 142
+        HaulerCarryHook = 142,
+        IronTongs = 143,
+        WoodAsh = 144,
+        BrickRubble = 145
     }
 
     /// <summary>
@@ -320,7 +323,9 @@ namespace Stratocraft.Character
                     Kind != InventoryItemKind.FreshConcreteBucket && Kind != InventoryItemKind.SteelHBeamColumn &&
                     Kind != InventoryItemKind.SteelXBraceAndDeck) ||
                    (Kind >= InventoryItemKind.PozzolanaVolcanicAsh && Kind <= InventoryItemKind.CementClinkerNodule) ||
-                   Kind == InventoryItemKind.QuarryFeatherAndWedges;
+                   Kind == InventoryItemKind.QuarryFeatherAndWedges ||
+                   Kind == InventoryItemKind.WoodAsh ||
+                   Kind == InventoryItemKind.BrickRubble;
         }
     }
 
@@ -1919,6 +1924,12 @@ namespace Stratocraft.Character
                     return new VisualInventorySlot { Kind = InventoryItemKind.ContinuousPaddleMixer, SubId = 0, Count = 1, Durability01 = 1.0f };
                 case PrimitiveCraftOutputId.HaulerCarryHook:
                     return new VisualInventorySlot { Kind = InventoryItemKind.HaulerCarryHook, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.IronTongs:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.IronTongs, SubId = 0, Count = 1, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.WoodAsh:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.WoodAsh, SubId = 0, Count = 2, Durability01 = 1.0f };
+                case PrimitiveCraftOutputId.BrickRubble:
+                    return new VisualInventorySlot { Kind = InventoryItemKind.BrickRubble, SubId = 0, Count = 1, Durability01 = 1.0f };
             }
 
             if (PrimitiveSurvivalCraftingCatalog.TryResolveBuildingMaterialId(outputId, out byte buildingMaterialId))
@@ -2257,7 +2268,7 @@ namespace Stratocraft.Character
                 ClothCenterCraftOutput.SteelHBeamColumn => new VisualInventorySlot { Kind = InventoryItemKind.SteelHBeamColumn, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.SteelGuyWireBrace => new VisualInventorySlot { Kind = InventoryItemKind.SteelGuyWireBrace, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
                 ClothCenterCraftOutput.SteelXBraceAndDeck => new VisualInventorySlot { Kind = InventoryItemKind.SteelXBraceAndDeck, SubId = 0, Count = Math.Max(1, eval.OutputCount), Durability01 = 1f },
-                ClothCenterCraftOutput.ToolConcreteVibrator => new VisualInventorySlot { Kind = InventoryItemKind.IronTampingRod, SubId = 0, Count = 1, Durability01 = 1f },
+                ClothCenterCraftOutput.IronTampingRod => new VisualInventorySlot { Kind = InventoryItemKind.IronTampingRod, SubId = 0, Count = 1, Durability01 = 1f },
                 ClothCenterCraftOutput.ToolTorqueWrench => new VisualInventorySlot { Kind = InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, SubId = 0, Count = 1, Durability01 = 1f },
                 _ => default
             };
@@ -3965,6 +3976,9 @@ namespace Stratocraft.Character
             InventoryItemKind.MechanicalAutoBellows => "OtoKrk",
             InventoryItemKind.ContinuousPaddleMixer => "PltKrs",
             InventoryItemKind.HaulerCarryHook => "TşmKnc",
+            InventoryItemKind.IronTongs => "Kıskaç",
+            InventoryItemKind.WoodAsh => "Kül",
+            InventoryItemKind.BrickRubble => "TğlMlz",
             _ => "Eşya"
         };
 
@@ -4842,6 +4856,9 @@ namespace Stratocraft.Character
             InventoryItemKind.MechanicalAutoBellows => "Mekanik Otomatik Körük (1450 °C Sürekli Fırın Üfleci)",
             InventoryItemKind.ContinuousPaddleMixer => "Sürekli Paletli Mikser (Yüksek Kapasiteli Beton Üretimi)",
             InventoryItemKind.HaulerCarryHook => "Taşıyıcı Demir Kanca (Ağır Kütük/Kiriş Çekme & Kaldırma)",
+            InventoryItemKind.IronTongs => "Demirci Maşası (Kızgın Demir & Pota Tutma)",
+            InventoryItemKind.WoodAsh => "Odun Külü (Harç, Gübre & Kimya Hammaddesi)",
+            InventoryItemKind.BrickRubble => "Tuğla Molozu (Dolgu & Horasan Agregası)",
             _ => "Boş Yuva"
             };
         }
@@ -5601,6 +5618,9 @@ namespace Stratocraft.Character
                 case InventoryItemKind.MechanicalAutoBellows:
                 case InventoryItemKind.ContinuousPaddleMixer: DrawSlidingFormworkIcon(tex); break;
                 case InventoryItemKind.HaulerCarryHook: DrawFloorJoistStrapIcon(tex); break;
+                case InventoryItemKind.IronTongs: DrawFloorJoistStrapIcon(tex); break;
+                case InventoryItemKind.WoodAsh: DrawSoilMoundIcon(tex, new Color(0.56f, 0.56f, 0.54f, 1f), new Color(0.76f, 0.76f, 0.73f, 1f)); break;
+                case InventoryItemKind.BrickRubble: DrawRoughStoneIcon(tex, MaterialIdCatalog.FiredClayBrick); break;
             }
 
             tex.Apply(false, false);
@@ -7479,7 +7499,10 @@ namespace Stratocraft.Character
             (InventoryItemKind.WaterwheelAssembly, 0),
             (InventoryItemKind.MechanicalAutoBellows, 0),
             (InventoryItemKind.ContinuousPaddleMixer, 0),
-            (InventoryItemKind.HaulerCarryHook, 0)
+            (InventoryItemKind.HaulerCarryHook, 0),
+            (InventoryItemKind.IronTongs, 0),
+            (InventoryItemKind.WoodAsh, 0),
+            (InventoryItemKind.BrickRubble, 0)
         };
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeArmors =
@@ -7724,6 +7747,9 @@ namespace Stratocraft.Character
             (InventoryItemKind.MechanicalAutoBellows, 0),
             (InventoryItemKind.ContinuousPaddleMixer, 0),
             (InventoryItemKind.HaulerCarryHook, 0),
+            (InventoryItemKind.IronTongs, 0),
+            (InventoryItemKind.WoodAsh, 0),
+            (InventoryItemKind.BrickRubble, 0),
 
             // 8-Renkli Mineral Boyali Siva Bloklari (200..207)
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintWhite),

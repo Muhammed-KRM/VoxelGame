@@ -160,7 +160,12 @@ namespace Stratocraft.Inventory.Systems
         WaterwheelAssembly = 103,
         MechanicalAutoBellows = 104,
         ContinuousPaddleMixer = 105,
-        HaulerCarryHook = 106
+        HaulerCarryHook = 106,
+
+        // --- Alan 6 Yeni Kanonik Esyalar (107..109 -> ID 143..145) ---
+        IronTongs = 107,
+        WoodAsh = 108,
+        BrickRubble = 109
     }
 
     /// <summary>
@@ -220,7 +225,7 @@ namespace Stratocraft.Inventory.Systems
     }
 
     /// <summary>
-    /// Faz R3 (DOK1 §3.1-§3.2 &amp; AK-12..AK-13): CanonicalInventoryItemIds (InventoryItemKind 1..142) tabanli
+    /// Faz R3 (DOK1 §3.1-§3.2 &amp; AK-12..AK-13): CanonicalInventoryItemIds (InventoryItemKind 1..145) tabanli
     /// kirec, klinker, el degirmeni / yel degirmeni, agrega, puzolan, 4 beton kovasi ve 3 sikistirma aleti tarifi (0-GC).
     /// </summary>
     public readonly struct ConcreteChemistryItemRecipe
@@ -1759,6 +1764,31 @@ namespace Stratocraft.Inventory.Systems
 
         public static ReadOnlySpan<ConcreteChemistryItemRecipe> RevisionLogisticsAndStationRecipes => CachedRevisionLogisticsAndStationRecipes;
 
+        /// <summary>Alan 6 yeni kanonik uretim tarifleri (IronTongs = 143; WoodAsh = 144 ve BrickRubble = 145 firin/yikim yan urunudur).</summary>
+        private static readonly ConcreteChemistryItemRecipe[] CachedArea6CanonicalRecipes =
+        {
+            new(PrimitiveCraftOutputId.IronTongs, CanonicalInventoryItemIds.IronTongs, 1,
+                CraftStationKind.AnvilForge, CanonicalInventoryItemIds.ToolStoneHammer, ConcreteMixKind.None,
+                CanonicalInventoryItemIds.WroughtIronBar, 2, CanonicalInventoryItemIds.Empty, 0, CanonicalInventoryItemIds.Empty, 0, CanonicalInventoryItemIds.Empty, 0,
+                650f, 3.0f, "Demirci Maşası (IronTongs)")
+        };
+
+        public static ReadOnlySpan<ConcreteChemistryItemRecipe> Area6CanonicalRecipes => CachedArea6CanonicalRecipes;
+
+        public static bool TryGetArea6CanonicalRecipe(int canonicalItemKindId, out ConcreteChemistryItemRecipe recipe)
+        {
+            for (int i = 0; i < CachedArea6CanonicalRecipes.Length; i++)
+            {
+                if (CachedArea6CanonicalRecipes[i].OutputCanonicalItemId == canonicalItemKindId)
+                {
+                    recipe = CachedArea6CanonicalRecipes[i];
+                    return true;
+                }
+            }
+            recipe = default;
+            return false;
+        }
+
         public static bool TryGetRevisionLogisticsOrStationRecipe(int canonicalItemKindId, out ConcreteChemistryItemRecipe recipe)
         {
             for (int i = 0; i < CachedRevisionLogisticsAndStationRecipes.Length; i++)
@@ -2069,6 +2099,9 @@ namespace Stratocraft.Inventory.Systems
                 PrimitiveCraftOutputId.MechanicalAutoBellows => CanonicalInventoryItemIds.MechanicalAutoBellows,
                 PrimitiveCraftOutputId.ContinuousPaddleMixer => CanonicalInventoryItemIds.ContinuousPaddleMixer,
                 PrimitiveCraftOutputId.HaulerCarryHook => CanonicalInventoryItemIds.HaulerCarryHook,
+                PrimitiveCraftOutputId.IronTongs => CanonicalInventoryItemIds.IronTongs,
+                PrimitiveCraftOutputId.WoodAsh => CanonicalInventoryItemIds.WoodAsh,
+                PrimitiveCraftOutputId.BrickRubble => CanonicalInventoryItemIds.BrickRubble,
                 _ => CanonicalInventoryItemIds.Empty
             };
             return canonicalItemKindId != CanonicalInventoryItemIds.Empty;

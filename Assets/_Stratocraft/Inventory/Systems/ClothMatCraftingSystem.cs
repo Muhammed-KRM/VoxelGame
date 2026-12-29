@@ -66,7 +66,7 @@ namespace Stratocraft.Inventory.Systems
         SteelHBeamColumn = 56,
         SteelGuyWireBrace = 57,
         SteelXBraceAndDeck = 58,
-        ToolConcreteVibrator = 59,
+        IronTampingRod = 59,
         ToolTorqueWrench = 60
     }
 
@@ -668,10 +668,10 @@ namespace Stratocraft.Inventory.Systems
                     {
                         var eval = new ClothCenterCraftEvaluation
                         {
-                            Output = ClothCenterCraftOutput.ToolConcreteVibrator,
+                            Output = ClothCenterCraftOutput.IronTampingRod,
                             InheritedOutputDna = PhysicalItemShapeDna.CreateNatural(0xB1B8A701u, 100),
-                            OutputDisplayName = "Beton Şişleme / Vibratör Çubuğu",
-                            HintOrActionMessage = "🫨 HAZIR: Beton Vibratör Çubuğu — [İple Bağla / R] ile üret!",
+                            OutputDisplayName = "Demir Beton Şişleme Çubuğu (IronTampingRod)",
+                            HintOrActionMessage = "🔩 HAZIR: Demir Beton Şişleme Çubuğu — [İple Bağla / R] ile üret!",
                             IsReadyToBind = true,
                             ConsumeWroughtIronBar = 1,
                             ConsumePlantFiber = 2,
@@ -870,7 +870,7 @@ namespace Stratocraft.Inventory.Systems
                 {
                     Output = ClothCenterCraftOutput.None,
                     IsReadyToBind = false,
-                    HintOrActionMessage = "💭 Çelik/Hava: H-Kolon(3 Külçe) | X-Sac(2 Külçe) | Dikme(2 Külçe+2 OSB) | Tork(Külçe+Lama) | Vibratör(Külçe+Lama+2 Lif) | Barometre(2 Külçe+Kuvars+Odun)"
+                    HintOrActionMessage = "💭 Çelik/Hava: H-Kolon(3 Külçe) | X-Sac(2 Külçe) | Dikme(2 Külçe+2 OSB) | Tork(Külçe+Lama) | ŞişlemeÇubuğu(Külçe+Lama+2 Lif) | Barometre(2 Külçe+Kuvars+Odun)"
                 };
             }
 

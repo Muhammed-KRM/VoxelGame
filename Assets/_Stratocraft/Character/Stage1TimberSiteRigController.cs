@@ -191,9 +191,35 @@ namespace Stratocraft.Character
         public const int MaxSlotsPerDryingRack = 24;
         public const int MaxClampKilns = 16;
         public const int MaxPalletSleds = 16;
+        public const int MaxQuarryWedgeSites = 16;
+        public const int RecentXpCellRingSize = 16;
+        public const double QuarryXpCellCooldownSeconds = 120.0;
         public const float EmptyPalletMassKg = PhysicalCarryState.EmptyPalletMassKg; // 18.0 kg
         public const float DefaultPalletSledHaulSpeedMultiplier = 0.42f;
         public const float MaxPalletSledUpslopeDeg = 14.0f;
+
+        /// <summary>
+        /// Alan 4: Tas ocagi kama/tuy (QuarryFeatherAndWedges) yarma noktasi kaydi (0-GC, Save/Load uyumlu).
+        /// </summary>
+        public struct QuarryWedgeSiteRecord
+        {
+            public uint Id;
+            public SysVec3 Position;
+            public QuarryWedgeSplitState SplitState;
+            public int InsertedWedgeCount;
+            public bool HasWaterFill;
+            public float ColdDrillAccum;
+            public bool IsActive;
+        }
+
+        private struct RecentXpCellEntry
+        {
+            public int CellX;
+            public int CellY;
+            public int CellZ;
+            public double LastAwardedTimeSec;
+            public bool IsValid;
+        }
 
         /// <summary>
         /// Faz U4: Sahada yerlestirilen ahsap tugla/kiremit kalibi kaydi (0-GC). Kalip ASLA firina girmez!
@@ -265,6 +291,9 @@ namespace Stratocraft.Character
         private readonly byte[] _dryingRackSlotOccupied = new byte[MaxBrickDryingRacks * MaxSlotsPerDryingRack];
         private readonly ClampKilnSiteRecord[] _clampKilns = new ClampKilnSiteRecord[MaxClampKilns];
         private readonly PalletSledSiteRecord[] _palletSleds = new PalletSledSiteRecord[MaxPalletSleds];
+        private readonly QuarryWedgeSiteRecord[] _quarryWedgeSites = new QuarryWedgeSiteRecord[MaxQuarryWedgeSites];
+        private readonly RecentXpCellEntry[] _recentXpCells = new RecentXpCellEntry[RecentXpCellRingSize];
+        private int _recentXpCellWriteIdx;
         private readonly Ashlar4FaceState[] _stationAshlarStates = new Ashlar4FaceState[MaxArchitecturalStations];
         private readonly PotashGlassBatch[] _stationGlassBatches = new PotashGlassBatch[MaxArchitecturalStations];
         private readonly HeatedSteelForgeState[] _stationSteelForgeStates = new HeatedSteelForgeState[MaxArchitecturalStations];
@@ -358,6 +387,7 @@ namespace Stratocraft.Character
         public int ActiveDryingRackCount { get; private set; }
         public int ActiveClampKilnCount { get; private set; }
         public int ActivePalletSledCount { get; private set; }
+        public int ActiveQuarryWedgeSiteCount { get; private set; }
         public uint LastModifiedPileId { get; private set; }
 
         public ReadOnlySpan<SiteMaterialPileRecord> SitePilesSpan => _sitePiles;
@@ -368,6 +398,7 @@ namespace Stratocraft.Character
         public ReadOnlySpan<BrickDryingRackSiteRecord> DryingRacksSpan => _dryingRacks;
         public ReadOnlySpan<ClampKilnSiteRecord> ClampKilnsSpan => _clampKilns;
         public ReadOnlySpan<PalletSledSiteRecord> PalletSledsSpan => _palletSleds;
+        public ReadOnlySpan<QuarryWedgeSiteRecord> QuarryWedgeSitesSpan => _quarryWedgeSites;
 
         public void ClearAll()
         {
@@ -383,6 +414,9 @@ namespace Stratocraft.Character
             Array.Clear(_dryingRackSlotOccupied, 0, _dryingRackSlotOccupied.Length);
             Array.Clear(_clampKilns, 0, _clampKilns.Length);
             Array.Clear(_palletSleds, 0, _palletSleds.Length);
+            Array.Clear(_quarryWedgeSites, 0, _quarryWedgeSites.Length);
+            Array.Clear(_recentXpCells, 0, _recentXpCells.Length);
+            _recentXpCellWriteIdx = 0;
             Array.Clear(_stationAshlarStates, 0, _stationAshlarStates.Length);
             Array.Clear(_stationGlassBatches, 0, _stationGlassBatches.Length);
             Array.Clear(_stationSteelForgeStates, 0, _stationSteelForgeStates.Length);
@@ -411,6 +445,7 @@ namespace Stratocraft.Character
             ActiveDryingRackCount = 0;
             ActiveClampKilnCount = 0;
             ActivePalletSledCount = 0;
+            ActiveQuarryWedgeSiteCount = 0;
             LastModifiedPileId = 0u;
             _nextId = 1u;
         }
@@ -598,22 +633,6 @@ namespace Stratocraft.Character
                 return true;
             }
             return false;
-        }
-
-        public int BulkDepositIntoPile(uint pileId, int amountToDeposit)
-        {
-            if (amountToDeposit <= 0) return 0;
-            for (int i = 0; i < _sitePiles.Length; i++)
-            {
-                ref SiteMaterialPileRecord pile = ref _sitePiles[i];
-                if (!pile.IsActive || pile.Id != pileId) continue;
-                int free = Math.Max(0, pile.MaxCapacity - pile.CurrentCount);
-                int added = Math.Min(free, amountToDeposit);
-                pile.CurrentCount += added;
-                if (added > 0) LastModifiedPileId = pileId;
-                return added;
-            }
-            return 0;
         }
 
         /// <summary>
@@ -3441,6 +3460,198 @@ namespace Stratocraft.Character
             return ok;
         }
 
+        private int FindQuarryWedgeSiteSlotById(uint siteId)
+        {
+            if (siteId == 0u) return -1;
+            for (int i = 0; i < _quarryWedgeSites.Length; i++)
+            {
+                if (_quarryWedgeSites[i].IsActive && _quarryWedgeSites[i].Id == siteId) return i;
+            }
+            return -1;
+        }
+
+        private bool ShouldAwardQuarryCellXp(SysVec3 worldPos, double nowTimeSec)
+        {
+            int cx = (int)MathF.Floor(worldPos.X / 2.0f);
+            int cy = (int)MathF.Floor(worldPos.Y / 2.0f);
+            int cz = (int)MathF.Floor(worldPos.Z / 2.0f);
+            for (int i = 0; i < _recentXpCells.Length; i++)
+            {
+                if (!_recentXpCells[i].IsValid) continue;
+                if (_recentXpCells[i].CellX == cx && _recentXpCells[i].CellY == cy && _recentXpCells[i].CellZ == cz)
+                {
+                    if ((nowTimeSec - _recentXpCells[i].LastAwardedTimeSec) < QuarryXpCellCooldownSeconds)
+                    {
+                        return false;
+                    }
+                    _recentXpCells[i].LastAwardedTimeSec = nowTimeSec;
+                    return true;
+                }
+            }
+            _recentXpCells[_recentXpCellWriteIdx] = new RecentXpCellEntry
+            {
+                CellX = cx,
+                CellY = cy,
+                CellZ = cz,
+                LastAwardedTimeSec = nowTimeSec,
+                IsValid = true
+            };
+            _recentXpCellWriteIdx = (_recentXpCellWriteIdx + 1) % _recentXpCells.Length;
+            return true;
+        }
+
+        public bool TryCreateQuarryWedgeSite(SysVec3 position, out uint siteId, out string feedback)
+        {
+            siteId = 0u;
+            for (int i = 0; i < _quarryWedgeSites.Length; i++)
+            {
+                if (_quarryWedgeSites[i].IsActive) continue;
+                siteId = _nextId++;
+                _quarryWedgeSites[i] = new QuarryWedgeSiteRecord
+                {
+                    Id = siteId,
+                    Position = position,
+                    SplitState = QuarryWedgeSplitState.CreateDefault(requiredHoles: 4, requiredStrikes: 6),
+                    HasWaterFill = false,
+                    ColdDrillAccum = 0f,
+                    IsActive = true
+                };
+                ActiveQuarryWedgeSiteCount++;
+                feedback = $"⛏️ Taş ocağı kama noktası (#{siteId}) açıldı (0/4 delik).";
+                return true;
+            }
+            feedback = "⚠️ Taş ocağı kama noktası kapasitesi dolu!";
+            return false;
+        }
+
+        public bool TryStepQuarryWedgeSite(
+            uint siteId,
+            bool drillHoleStep,
+            bool insertWedgesStep,
+            bool hammerStrikeStep,
+            bool fillWaterStep,
+            float ambientTempC,
+            double nowTimeSec,
+            out bool blockSplitCompleted,
+            out float toolWearDelta01,
+            out bool grantXp,
+            out string feedback,
+            int wedgesConsumed = 0)
+        {
+            blockSplitCompleted = false;
+            toolWearDelta01 = 0f;
+            grantXp = false;
+            feedback = string.Empty;
+            int idx = FindQuarryWedgeSiteSlotById(siteId);
+            if (idx < 0)
+            {
+                feedback = "⚠️ Hedef taş ocağı kama noktası bulunamadı.";
+                return false;
+            }
+
+            ref QuarryWedgeSiteRecord rec = ref _quarryWedgeSites[idx];
+            if (fillWaterStep && !rec.HasWaterFill && rec.SplitState.DrilledHoleCount > 0 && !rec.SplitState.HasSplitRoughBlock)
+            {
+                rec.HasWaterFill = true;
+                rec.SplitState.RequiredStrikes = Math.Max(2, rec.SplitState.RequiredStrikes - 1);
+                feedback = $"💧 Kama delikleri su ile dolduruldu (gerekli darbe: {rec.SplitState.RequiredStrikes}).";
+                return true;
+            }
+
+            bool effectiveDrillStep = drillHoleStep;
+            if (drillHoleStep && ambientTempC < 0.0f && rec.SplitState.DrilledHoleCount < rec.SplitState.RequiredHoleCount)
+            {
+                rec.ColdDrillAccum += 0.75f;
+                if (rec.ColdDrillAccum < 1.0f)
+                {
+                    feedback = $"❄️ Soğuk kaya ({ambientTempC:0.0}°C < 0°C, 0.75× verim): delik ilerlemesi %{rec.ColdDrillAccum * 100f:0}.";
+                    return true;
+                }
+                rec.ColdDrillAccum -= 1.0f;
+            }
+
+            bool wasSplit = rec.SplitState.HasSplitRoughBlock;
+            bool wasWedgesInserted = rec.SplitState.WedgesInserted;
+            bool ok = BrickAndCeramicProcessCore.TryStepQuarryFeatherAndWedges(
+                ref rec.SplitState,
+                effectiveDrillStep,
+                insertWedgesStep,
+                hammerStrikeStep);
+            if (!ok)
+            {
+                feedback = rec.SplitState.DrilledHoleCount < rec.SplitState.RequiredHoleCount
+                    ? $"⚠️ Önce 4 deliği tamamlayın ({rec.SplitState.DrilledHoleCount}/{rec.SplitState.RequiredHoleCount})."
+                    : (!rec.SplitState.WedgesInserted
+                        ? "⚠️ Önce demir kamaları deliklere çakın."
+                        : "⚠️ Kaya zaten yarıldı.");
+                return false;
+            }
+
+            if (!wasWedgesInserted && rec.SplitState.WedgesInserted)
+            {
+                // Anti-dupe: yalnizca gercekten tuketilen kama adedi iade icin kaydedilir.
+                rec.InsertedWedgeCount = Math.Max(0, wedgesConsumed);
+            }
+
+            if (!wasSplit && rec.SplitState.HasSplitRoughBlock)
+            {
+                blockSplitCompleted = true;
+                toolWearDelta01 = 0.01f; // Alan 4: %1/blok asinma
+                grantXp = ShouldAwardQuarryCellXp(rec.Position, nowTimeSec);
+                feedback = grantXp
+                    ? $"🪨 Kaya yarıldı! Kaba kesme taş bloğu çıkarıldı (#{siteId})."
+                    : $"🪨 Kaya yarıldı! Kaba kesme taş bloğu çıkarıldı (#{siteId}, XP beklemede: 120s).";
+            }
+            else if (!wasWedgesInserted && rec.SplitState.WedgesInserted)
+            {
+                feedback = $"🔩 Kamalar çakıldı ({rec.SplitState.DrilledHoleCount} delik, kayıtlı kama: {rec.InsertedWedgeCount}) — şimdi çekiçle {rec.SplitState.RequiredStrikes} darbe vurun (veya su döküp -1 darbe kazanın).";
+            }
+            else if (drillHoleStep)
+            {
+                feedback = $"⛏️ Delik açıldı: {rec.SplitState.DrilledHoleCount}/{rec.SplitState.RequiredHoleCount}";
+            }
+            else if (hammerStrikeStep)
+            {
+                feedback = $"🔨 Kama darbesi: {rec.SplitState.HammerStrikes}/{rec.SplitState.RequiredStrikes}";
+            }
+            return true;
+        }
+
+        public bool TryRefundQuarryWedges(uint siteId, out int refundedWedges, out string feedback)
+        {
+            refundedWedges = 0;
+            feedback = string.Empty;
+            int idx = FindQuarryWedgeSiteSlotById(siteId);
+            if (idx < 0) return false;
+            ref QuarryWedgeSiteRecord rec = ref _quarryWedgeSites[idx];
+            if (!rec.SplitState.WedgesInserted || rec.SplitState.HasSplitRoughBlock)
+            {
+                feedback = "⚠️ Bu noktada geri alınabilir takılı kama yok.";
+                return false;
+            }
+            int actualRefund = rec.InsertedWedgeCount;
+            rec.InsertedWedgeCount = 0;
+            rec.SplitState.WedgesInserted = false;
+            rec.SplitState.HammerStrikes = 0;
+            if (actualRefund <= 0)
+            {
+                feedback = "⚠️ Bu noktada geri alınabilir tüketilmiş kama yok.";
+                return false;
+            }
+            refundedWedges = actualRefund;
+            feedback = $"🔩 {refundedWedges}× demir kama %100 sağlam geri alındı (#{siteId})!";
+            return true;
+        }
+
+        public bool TryRemoveQuarryWedgeSite(uint siteId)
+        {
+            int idx = FindQuarryWedgeSiteSlotById(siteId);
+            if (idx < 0) return false;
+            _quarryWedgeSites[idx] = default;
+            if (ActiveQuarryWedgeSiteCount > 0) ActiveQuarryWedgeSiteCount--;
+            return true;
+        }
+
         private int FindSitePileSlotById(uint pileId)
         {
             if (pileId == 0u) return -1;
@@ -3972,6 +4183,7 @@ namespace Stratocraft.Character
         private readonly GameObject?[] _clampKilnVisuals = new GameObject?[SiteStationAndPileRegistry.MaxClampKilns];
         private readonly uint[] _clampKilnVisualStateHash = new uint[SiteStationAndPileRegistry.MaxClampKilns];
         private readonly GameObject?[] _palletSledVisuals = new GameObject?[SiteStationAndPileRegistry.MaxPalletSleds];
+        private readonly GameObject?[] _quarryWedgeVisuals = new GameObject?[SiteStationAndPileRegistry.MaxQuarryWedgeSites];
         private readonly GameObject?[] _torqueNodeVisuals = new GameObject?[MechanicalTorqueNetworkSystem.MaxNodes];
         private readonly int[] _pileVisualRenderedCounts = new int[SiteStationAndPileRegistry.MaxSitePiles];
 
@@ -4244,6 +4456,15 @@ namespace Stratocraft.Character
                 {
                     UnityEngine.Object.Destroy(_palletSledVisuals[i]);
                     _palletSledVisuals[i] = null;
+                }
+            }
+
+            for (int i = 0; i < _quarryWedgeVisuals.Length; i++)
+            {
+                if (_quarryWedgeVisuals[i] != null)
+                {
+                    UnityEngine.Object.Destroy(_quarryWedgeVisuals[i]);
+                    _quarryWedgeVisuals[i] = null;
                 }
             }
 
@@ -5320,6 +5541,49 @@ namespace Stratocraft.Character
             return ok;
         }
 
+        /// <summary>
+        /// Foto #10 kok-neden duzeltmesi: Egimli arazide firin/palet koselerinin havada kalmamasi icin
+        /// taban ayak izinin 4 kosesini + merkezini asagi raycast ile tarayip en dusuk gecerli zemin Y degerine
+        /// hafif gomulu (-0.02m) olarak oturtur.
+        /// </summary>
+        private static Vector3 ComputeGroundedPlacementPos(Vector3 worldPos, float halfX, float halfZ, float maxDropM = 0.55f)
+        {
+            const float probeUpM = 0.90f;
+            float rayLen = probeUpM + maxDropM;
+            float minAcceptedY = worldPos.y - maxDropM;
+            float maxAcceptedY = worldPos.y + 0.15f;
+
+            float minHitY = float.MaxValue;
+            int validHits = 0;
+
+            Span<Vector2> offsets = stackalloc Vector2[5]
+            {
+                new Vector2(0f, 0f),
+                new Vector2(-halfX, -halfZ),
+                new Vector2( halfX, -halfZ),
+                new Vector2(-halfX,  halfZ),
+                new Vector2( halfX,  halfZ)
+            };
+
+            for (int i = 0; i < offsets.Length; i++)
+            {
+                Vector3 origin = new Vector3(worldPos.x + offsets[i].x, worldPos.y + probeUpM, worldPos.z + offsets[i].y);
+                if (UnityEngine.Physics.Raycast(origin, Vector3.down, out RaycastHit hit, rayLen, ~0, QueryTriggerInteraction.Ignore))
+                {
+                    if (hit.normal.y < 0.35f) continue;
+                    if (hit.point.y < minAcceptedY || hit.point.y > maxAcceptedY) continue;
+                    if (hit.point.y < minHitY) minHitY = hit.point.y;
+                    validHits++;
+                }
+            }
+
+            if (validHits > 0)
+            {
+                worldPos.y = minHitY - 0.02f;
+            }
+            return worldPos;
+        }
+
         public bool TryPlaceEmptyClampKilnVisual(
             Vector3 worldPos,
             Material? sharedVoxelMat,
@@ -5327,6 +5591,7 @@ namespace Stratocraft.Character
             out string feedback)
         {
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            worldPos = ComputeGroundedPlacementPos(worldPos, halfX: 0.95f, halfZ: 0.95f);
             if (!StationsAndPiles.TryPlaceEmptyClampKilnAtSite(
                     new SysVec3(worldPos.x, worldPos.y, worldPos.z),
                     out kilnId,
@@ -5364,6 +5629,7 @@ namespace Stratocraft.Character
             out string feedback)
         {
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            worldPos = ComputeGroundedPlacementPos(worldPos, halfX: 0.95f, halfZ: 0.95f);
             if (!StationsAndPiles.TryAssembleClampKilnAtSite(
                     new SysVec3(worldPos.x, worldPos.y, worldPos.z),
                     slots,
@@ -5399,6 +5665,8 @@ namespace Stratocraft.Character
             _meshScratch.Clear();
             byte outerMat = mudSealed ? MaterialIdCatalog.AdobeBrickBlock : MaterialIdCatalog.FiredClayBrick;
             byte stackMat = isComplete ? MaterialIdCatalog.FiredClayBrick : (loadedBricks > 0 ? MaterialIdCatalog.Sand : MaterialIdCatalog.AdobeBrickBlock);
+            // Foto #10: Egimli arazide koselerin havada kalmamasi icin yeralti tas temel etegi (-0.34m .. +0.02m)
+            EmitBox(_meshScratch, new Vector3(-0.97f, -0.34f, -0.97f), new Vector3(0.97f, 0.02f, 0.97f), MaterialIdCatalog.Stone);
             // Alt yan ayak + arka duvar (onde ACIK kemerli ates agzi!)
             EmitBox(_meshScratch, new Vector3(-0.95f, 0.0f, -0.95f), new Vector3(-0.34f, 0.60f, 0.95f), outerMat);
             EmitBox(_meshScratch, new Vector3( 0.34f, 0.0f, -0.95f), new Vector3( 0.95f, 0.60f, 0.95f), outerMat);
@@ -6954,6 +7222,10 @@ namespace Stratocraft.Character
             out string feedback)
         {
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            float footHalfX = (pileKind == SiteMaterialPileKind.MortarTrough || pileKind == SiteMaterialPileKind.ConcreteMixingTrough) ? 0.84f : 0.82f;
+            float footHalfZ = (pileKind == SiteMaterialPileKind.MortarTrough || pileKind == SiteMaterialPileKind.ConcreteMixingTrough) ? 0.50f
+                : (pileKind == SiteMaterialPileKind.SteelAndRebarRack ? 0.68f : (pileKind == SiteMaterialPileKind.SpoilPile ? 0.84f : 0.80f));
+            worldPos = ComputeGroundedPlacementPos(worldPos, footHalfX, footHalfZ);
             byte effMat = materialId != 0 ? materialId : ResolveDefaultMaterialForPileKind(pileKind);
             if (!StationsAndPiles.TryCreateSiteMaterialPile(
                     pileKind,
@@ -7081,6 +7353,7 @@ namespace Stratocraft.Character
             bool isCreativeMode = false,
             bool usingPalletSled = false)
         {
+            newWorldPos = ComputeGroundedPlacementPos(newWorldPos, halfX: 0.82f, halfZ: 0.80f);
             SysVec3 sysPos = new SysVec3(newWorldPos.x, newWorldPos.y, newWorldPos.z);
             if (!StationsAndPiles.TryRelocateSiteMaterialPile(
                     pileId, sysPos, isCreativeMode, usingPalletSled, out SiteMaterialPileKind kind, out feedback))
@@ -7112,7 +7385,7 @@ namespace Stratocraft.Character
             if (cam == null) return false;
 
             Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(cam);
-            float bestDist = maxDist;
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(maxDist, 0.02f);
             ReadOnlySpan<SiteMaterialPileRecord> span = StationsAndPiles.SitePilesSpan;
             for (int i = 0; i < span.Length; i++)
             {
@@ -7268,6 +7541,8 @@ namespace Stratocraft.Character
                     bool isConcrete = kind == SiteMaterialPileKind.ConcreteMixingTrough;
                     byte wallMat = isConcrete ? MaterialIdCatalog.FormworkTimberBoard : MaterialIdCatalog.WoodPlank;
                     byte baseMat = isConcrete ? MaterialIdCatalog.TreatedTimberBeam : MaterialIdCatalog.OakWood;
+                    // Foto #10: Egimli arazide tekne koselerinin havada kalmamasi icin taban etegi (-0.28m .. 0.0m)
+                    EmitBox(dst, new Vector3(-0.84f, -0.28f, -0.50f), new Vector3(0.84f, 0.0f, 0.50f), baseMat);
                     // Ahşap/çelik çemberli harç veya beton teknesi gövdesi (içi boş — dinamik dolgu üstte çizilir)
                     EmitBox(dst, new Vector3(-0.84f, 0f, -0.50f), new Vector3(0.84f, 0.18f, 0.50f), baseMat);
                     EmitBox(dst, new Vector3(-0.84f, 0.18f, -0.50f), new Vector3(-0.74f, 0.68f, 0.50f), wallMat);
@@ -7282,6 +7557,9 @@ namespace Stratocraft.Character
                     break;
                 }
                 case SiteMaterialPileKind.SteelAndRebarRack:
+                    // Foto #10: Celik A-raf zemin gomme ayaklari (-0.28m .. 0.0m)
+                    EmitBox(dst, new Vector3(-0.82f, -0.28f, -0.68f), new Vector3(-0.70f, 0.0f, 0.68f), MaterialIdCatalog.Steel);
+                    EmitBox(dst, new Vector3( 0.70f, -0.28f, -0.68f), new Vector3( 0.82f, 0.0f, 0.68f), MaterialIdCatalog.Steel);
                     // Çelik profil / donatı taşıyıcı A-rafı (2 yan ayak + 2 enine kiriş)
                     EmitBox(dst, new Vector3(-0.82f, 0f, -0.68f), new Vector3(-0.70f, 0.16f, 0.68f), MaterialIdCatalog.Steel);
                     EmitBox(dst, new Vector3( 0.70f, 0f, -0.68f), new Vector3( 0.82f, 0.16f, 0.68f), MaterialIdCatalog.Steel);
@@ -7293,6 +7571,8 @@ namespace Stratocraft.Character
                     EmitBox(dst, new Vector3(-0.82f, 0.14f,  0.54f), new Vector3( 0.82f, 0.22f,  0.64f), MaterialIdCatalog.TreatedTimberBeam);
                     break;
                 case SiteMaterialPileKind.SpoilPile:
+                    // Foto #10: Egimli arazide hafriyat alani bordur/toprak taban etegi (-0.28m .. 0.02m)
+                    EmitBox(dst, new Vector3(-0.84f, -0.28f, -0.84f), new Vector3(0.84f, 0.02f, 0.84f), MaterialIdCatalog.Dirt);
                     // Ahşap bordür çerçeveli hafriyat alanı
                     EmitBox(dst, new Vector3(-0.84f, 0f, -0.84f), new Vector3(0.84f, 0.10f, -0.76f), MaterialIdCatalog.OakWood);
                     EmitBox(dst, new Vector3(-0.84f, 0f,  0.76f), new Vector3(0.84f, 0.10f,  0.84f), MaterialIdCatalog.OakWood);
@@ -7300,6 +7580,10 @@ namespace Stratocraft.Character
                     EmitBox(dst, new Vector3( 0.76f, 0f, -0.76f), new Vector3( 0.84f, 0.10f, 0.76f), MaterialIdCatalog.OakWood);
                     break;
                 default:
+                    // Foto #10: Egimli arazide palet kizaklarinin havada kalmamasi icin yeralti etegi (-0.28m .. 0.0m)
+                    EmitBox(dst, new Vector3(-0.80f, -0.28f, -0.76f), new Vector3(-0.66f, 0.0f, 0.76f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(dst, new Vector3(-0.07f, -0.28f, -0.76f), new Vector3( 0.07f, 0.0f, 0.76f), MaterialIdCatalog.TreatedTimberBeam);
+                    EmitBox(dst, new Vector3( 0.66f, -0.28f, -0.76f), new Vector3( 0.80f, 0.0f, 0.76f), MaterialIdCatalog.TreatedTimberBeam);
                     // Standart ahşap şantiye paleti (alt kızaklar + üst tahtalar)
                     EmitBox(dst, new Vector3(-0.80f, 0f, -0.76f), new Vector3(-0.66f, 0.08f, 0.76f), MaterialIdCatalog.TreatedTimberBeam);
                     EmitBox(dst, new Vector3(-0.07f, 0f, -0.76f), new Vector3( 0.07f, 0.08f, 0.76f), MaterialIdCatalog.TreatedTimberBeam);
@@ -7321,10 +7605,10 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// Faz R4.2A: Oyuncunun <paramref name="maxDistM"/> mesafesindeki en yakin WoodScaffolding ust kat mini-paletini bulur (0-GC).
+        /// DEC-01: Yalnizca merkezi '+' raycast + okluzyon kilidiyle bakilan WoodScaffolding ust kat mini-paletini bulur (0-GC).
         /// </summary>
-        public bool TryFindNearbyScaffoldMiniPallet(
-            Vector3 playerPos,
+        public bool TryFindAimedScaffoldMiniPallet(
+            UnityEngine.Camera? cam,
             float maxDistM,
             out int rigIdx,
             out int brickCount,
@@ -7333,18 +7617,21 @@ namespace Stratocraft.Character
             rigIdx = -1;
             brickCount = 0;
             mortarCount = 0;
-            float bestSq = maxDistM * maxDistM;
+            if (cam == null) return false;
+
+            Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(cam);
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(maxDistM, 0.02f);
+            Vector3 halfExtents = new Vector3(0.42f, 0.36f, 0.42f);
 
             for (int i = 0; i < _rigs.Count; i++)
             {
                 SiteRigInstance rig = _rigs[i];
                 if (rig.Kind != TimberSiteRigKind.WoodScaffolding) continue;
-
-                Vector3 palletWorld = GetScaffoldMiniPalletWorldPos(rig);
-                float dSq = (playerPos - palletWorld).sqrMagnitude;
-                if (dSq <= bestSq)
+                Vector3 palletWorld = GetScaffoldMiniPalletWorldPos(rig) + new Vector3(0f, 0.24f, 0f);
+                Quaternion rot = Quaternion.Euler(0f, rig.YawDeg, 0f);
+                if (SingleCrosshairRaycaster.TryIntersectRayObb(ray, palletWorld, rot, halfExtents, bestDist, out float tEnter, out _))
                 {
-                    bestSq = dSq;
+                    bestDist = tEnter;
                     rigIdx = i;
                 }
             }
@@ -7353,6 +7640,199 @@ namespace Stratocraft.Character
             brickCount = _rigs[rigIdx].MiniBrickCount;
             mortarCount = _rigs[rigIdx].MiniMortarCount;
             return true;
+        }
+
+        /// <summary>
+        /// Faz R4.2A: DEC-01 uyumlu olarak <paramref name="playerCam"/> verildiginde merkezi '+' raycast kullanir;
+        /// yalnizca kamera verilmezse uyumluluk icin false dondurur (saf yakinlik kisayolu kaldirildi).
+        /// </summary>
+        public bool TryFindNearbyScaffoldMiniPallet(
+            Vector3 playerPos,
+            float maxDistM,
+            out int rigIdx,
+            out int brickCount,
+            out int mortarCount,
+            UnityEngine.Camera? playerCam = null)
+        {
+            if (playerCam != null)
+            {
+                return TryFindAimedScaffoldMiniPallet(playerCam, maxDistM, out rigIdx, out brickCount, out mortarCount);
+            }
+            rigIdx = -1;
+            brickCount = 0;
+            mortarCount = 0;
+            return false;
+        }
+
+        // --- Alan 4: QuarryFeatherAndWedges Canli Tas Ocagi Kama Baglantisi ---
+        private static void ResolveQuarryWedgeSiteObb(in SiteStationAndPileRegistry.QuarryWedgeSiteRecord rec, out Vector3 center, out Quaternion rot, out Vector3 halfExtents)
+        {
+            center = new Vector3(rec.Position.X, rec.Position.Y + 0.30f, rec.Position.Z);
+            rot = Quaternion.identity;
+            halfExtents = new Vector3(0.75f, 0.38f, 0.75f);
+        }
+
+        public bool TryFindAimedQuarryWedgeSite(UnityEngine.Camera? cam, float maxDist, out uint siteId)
+        {
+            siteId = 0u;
+            if (cam == null) return false;
+            Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(cam);
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(maxDist, 0.02f);
+            ReadOnlySpan<SiteStationAndPileRegistry.QuarryWedgeSiteRecord> span = StationsAndPiles.QuarryWedgeSitesSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive) continue;
+                ResolveQuarryWedgeSiteObb(in span[i], out Vector3 c, out Quaternion r, out Vector3 h);
+                if (SingleCrosshairRaycaster.TryIntersectRayObb(ray, c, r, h, bestDist, out float tEnter, out _))
+                {
+                    bestDist = tEnter;
+                    siteId = span[i].Id;
+                }
+            }
+            return siteId != 0u;
+        }
+
+        private void BuildQuarryWedgeProceduralMesh(GameObject go, in SiteStationAndPileRegistry.QuarryWedgeSiteRecord rec, Material? mat)
+        {
+            _meshScratch.Clear();
+            // Ana kaya kutlesi (-0.24m zemin gomme etegi ile)
+            EmitBox(_meshScratch, new Vector3(-0.70f, -0.24f, -0.60f), new Vector3(0.70f, 0.44f, 0.60f), MaterialIdCatalog.Stone);
+            int holes = Math.Min(4, rec.SplitState.DrilledHoleCount);
+            for (int h = 0; h < holes; h++)
+            {
+                float x = -0.42f + h * 0.28f;
+                byte holeMat = rec.SplitState.WedgesInserted
+                    ? MaterialIdCatalog.Steel
+                    : (rec.HasWaterFill ? MaterialIdCatalog.PackedIce : MaterialIdCatalog.Coal);
+                float topY = rec.SplitState.WedgesInserted ? 0.60f : 0.46f;
+                EmitBox(_meshScratch, new Vector3(x - 0.04f, 0.42f, -0.04f), new Vector3(x + 0.04f, topY, 0.04f), holeMat);
+            }
+            MeshFilter mf = go.GetComponent<MeshFilter>();
+            if (mf == null) mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_QuarryWedge_{rec.Id}", mf.sharedMesh);
+            MeshRenderer mr = go.GetComponent<MeshRenderer>();
+            if (mr == null) mr = go.AddComponent<MeshRenderer>();
+            if (mat != null) mr.sharedMaterial = mat;
+        }
+
+        public bool TryCreateOrStepQuarryWedgeSiteVisual(
+            Vector3 worldPos,
+            bool drillHoleStep,
+            bool insertWedgesStep,
+            bool hammerStrikeStep,
+            bool fillWaterStep,
+            float ambientTempC,
+            Material? sharedVoxelMat,
+            out uint siteId,
+            out bool blockSplitCompleted,
+            out float toolWearDelta01,
+            out bool grantXp,
+            out string feedback,
+            UnityEngine.Camera? playerCam = null,
+            int wedgesConsumed = 0)
+        {
+            if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
+            siteId = 0u;
+            blockSplitCompleted = false;
+            toolWearDelta01 = 0f;
+            grantXp = false;
+            feedback = string.Empty;
+
+            // DEC-01: 1.6m kure aramasi kaldirildi! Yalnizca merkezi '+' OBB raycast + okluzyon.
+            if (playerCam != null)
+            {
+                TryFindAimedQuarryWedgeSite(playerCam, 4.2f, out siteId);
+            }
+
+            bool createdNewSite = false;
+            if (siteId == 0u)
+            {
+                // Bos alana vurunca ok==false donulecek yetim GameObject/kayit olusturma.
+                if (!drillHoleStep)
+                {
+                    feedback = "⚠️ Nişangâhınız (+) aktif bir taş ocağı kama noktasına bakmıyor (önce delik açın).";
+                    return false;
+                }
+                Vector3 grounded = ComputeGroundedPlacementPos(worldPos, 0.70f, 0.60f);
+                if (!StationsAndPiles.TryCreateQuarryWedgeSite(new SysVec3(grounded.x, grounded.y, grounded.z), out siteId, out feedback))
+                {
+                    return false;
+                }
+                createdNewSite = true;
+            }
+
+            bool ok = StationsAndPiles.TryStepQuarryWedgeSite(
+                siteId,
+                drillHoleStep,
+                insertWedgesStep,
+                hammerStrikeStep,
+                fillWaterStep,
+                ambientTempC,
+                Time.realtimeSinceStartupAsDouble,
+                out blockSplitCompleted,
+                out toolWearDelta01,
+                out grantXp,
+                out feedback,
+                wedgesConsumed);
+
+            if (!ok)
+            {
+                if (createdNewSite)
+                {
+                    StationsAndPiles.TryRemoveQuarryWedgeSite(siteId);
+                    siteId = 0u;
+                }
+                return false;
+            }
+
+            ReadOnlySpan<SiteStationAndPileRegistry.QuarryWedgeSiteRecord> span = StationsAndPiles.QuarryWedgeSitesSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (!span[i].IsActive || span[i].Id != siteId) continue;
+                if (blockSplitCompleted)
+                {
+                    if (_quarryWedgeVisuals[i] != null) UnityEngine.Object.Destroy(_quarryWedgeVisuals[i]);
+                    _quarryWedgeVisuals[i] = null;
+                    StationsAndPiles.TryRemoveQuarryWedgeSite(siteId);
+                }
+                else
+                {
+                    if (_quarryWedgeVisuals[i] == null)
+                    {
+                        GameObject go = new GameObject($"QuarryWedgeSite_{siteId}");
+                        go.transform.position = new Vector3(span[i].Position.X, span[i].Position.Y, span[i].Position.Z);
+                        _quarryWedgeVisuals[i] = go;
+                    }
+                    BuildQuarryWedgeProceduralMesh(_quarryWedgeVisuals[i]!, in span[i], sharedVoxelMat ?? _lastSharedVoxelMat);
+                }
+                break;
+            }
+            return true;
+        }
+
+        public bool TryRefundQuarryWedgesAimedKeyE(
+            UnityEngine.Camera? cam,
+            out int refundedWedges,
+            out string feedback)
+        {
+            refundedWedges = 0;
+            feedback = string.Empty;
+            if (!TryFindAimedQuarryWedgeSite(cam, 4.0f, out uint siteId)) return false;
+            bool ok = StationsAndPiles.TryRefundQuarryWedges(siteId, out refundedWedges, out feedback);
+            if (ok)
+            {
+                ReadOnlySpan<SiteStationAndPileRegistry.QuarryWedgeSiteRecord> span = StationsAndPiles.QuarryWedgeSitesSpan;
+                for (int i = 0; i < span.Length; i++)
+                {
+                    if (!span[i].IsActive || span[i].Id != siteId) continue;
+                    if (_quarryWedgeVisuals[i] != null)
+                    {
+                        BuildQuarryWedgeProceduralMesh(_quarryWedgeVisuals[i]!, in span[i], _lastSharedVoxelMat);
+                    }
+                    break;
+                }
+            }
+            return ok;
         }
 
         public bool TryGetScaffoldMiniPalletAnchor(

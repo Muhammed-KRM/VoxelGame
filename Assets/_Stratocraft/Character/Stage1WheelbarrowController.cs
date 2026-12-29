@@ -476,6 +476,7 @@ namespace Stratocraft.Character
 
             int originalCount = entry.Cargo.Count;
             int remainCount = 0;
+            int skippedSolidifiedCount = 0;
             ReadOnlySpan<SiteMaterialPileRecord> piles = siteRigCtrl.StationsAndPiles.SitePilesSpan;
 
             for (int i = 0; i < originalCount; i++)
@@ -484,7 +485,12 @@ namespace Stratocraft.Character
                 InventoryItemKind kind = (InventoryItemKind)item.ItemKindByte;
                 bool deposited = false;
 
-                if (TryMapItemKindToSitePileKind(kind, out SiteMaterialPileKind targetPileKind))
+                // Alan 6 / P1: Donmus (IsSolidifiedExpired != 0) beton kovalari asla taze beton/malzeme yiginina bosaltilmaz!
+                if (item.IsSolidifiedExpired != 0)
+                {
+                    skippedSolidifiedCount++;
+                }
+                else if (TryMapItemKindToSitePileKind(kind, out SiteMaterialPileKind targetPileKind))
                 {
                     byte incomingMat = ResolveWheelbarrowItemPileMaterialId(kind);
                     uint bestPileId = 0u;
@@ -527,6 +533,11 @@ namespace Stratocraft.Character
 
             if (transferredCount <= 0)
             {
+                if (skippedSolidifiedCount > 0)
+                {
+                    miningCtrl.LastFeedbackText =
+                        $"⚠️ [Shift+E] {skippedSolidifiedCount} donmuş beton kovası taze yığına boşaltılamaz! [E] ile tek tek alıp Taşçı Keskisiyle kurtarın.";
+                }
                 return false;
             }
 
@@ -547,6 +558,15 @@ namespace Stratocraft.Character
                     break;
                 }
                 int slotIdx = entry.Cargo.Count - 1;
+                // P1 fix: Kalan beton kovalarinin kismi Pot-Life sayacini ve donma bayragini koru!
+                if (rem.ConcreteMixKind != 0 || rem.IsSolidifiedExpired != 0 || rem.PotLifeRemainingSec > 0f)
+                {
+                    entry.Cargo.TrySetConcretePotLife(
+                        slotIdx,
+                        rem.ConcreteMixKind,
+                        rem.PotLifeRemainingSec,
+                        rem.IsSolidifiedExpired);
+                }
                 PhysicalItemArchetype arch = VisualInventorySlot.MapToPhysicalArchetype((InventoryItemKind)rem.ItemKindByte, rem.SubId);
                 if (arch == PhysicalItemArchetype.None) arch = PhysicalItemArchetype.RoughStone;
                 Mesh slotMesh = PhysicalItemMeshFactory.GetOrCreateMesh(arch, rem.SubId, in rem.ShapeDna, out Vector3 natScale);
@@ -573,11 +593,14 @@ namespace Stratocraft.Character
             RevisionDiagnosticLogger.LogEvent(
                 LogTagCargo,
                 nameof(TryQuickDumpAutoSortToNearbyPiles),
-                $"stationId={entry.StationId} dumped={transferredCount} remaining={entry.Cargo.Count} totalMassKg={totalMassNow:F1} radiusM={safeRadius:F1}");
+                $"stationId={entry.StationId} dumped={transferredCount} skippedSolidified={skippedSolidifiedCount} remaining={entry.Cargo.Count} totalMassKg={totalMassNow:F1} radiusM={safeRadius:F1}");
 
+            string solidifiedSuffix = skippedSolidifiedCount > 0
+                ? $" | ⚠️ {skippedSolidifiedCount} donmuş beton kovası atlandı"
+                : string.Empty;
             miningCtrl.LastFeedbackText = entry.Cargo.IsEmpty
                 ? $"🛞 [Shift+E] Hızlı Tasnif: {transferredCount} parça yakındaki şantiye yığınlarına aktarıldı (Kasa boş)."
-                : $"🛞 [Shift+E] Hızlı Tasnif: {transferredCount} parça yığınlara aktarıldı (Kasada kalan: {entry.Cargo.Count}, {totalMassNow:F0} kg).";
+                : $"🛞 [Shift+E] Hızlı Tasnif: {transferredCount} parça yığınlara aktarıldı (Kasada kalan: {entry.Cargo.Count}, {totalMassNow:F0} kg{solidifiedSuffix}).";
             return true;
         }
 
@@ -712,13 +735,69 @@ namespace Stratocraft.Character
             };
         }
 
+        /// <summary>
+        /// Kismi Pot-Life suresi veya donmus durumu (subId=1 / IsSolidifiedExpired=1) olan bir beton kovasini
+        /// suresini sifirlamadan dogrudan hedef el arabasi kasasina yerlestirir.
+        /// </summary>
+        public bool TryLoadConcreteBucketWithPotLife(
+            int wheelbarrowIndex,
+            InventoryItemKind itemKind,
+            byte subId,
+            in PhysicalItemShapeDna dna,
+            float remainingPotLifeSec,
+            byte isSolidifiedExpired,
+            Material? sharedVoxelMat)
+        {
+            if ((uint)wheelbarrowIndex >= (uint)_wheelbarrows.Count) return false;
+            if (!TryResolveConcreteBucketMix(itemKind, out ConcreteMixKind carryMix)) return false;
+
+            WheelbarrowRuntimeEntry entry = _wheelbarrows[wheelbarrowIndex];
+            if (entry.Cargo.IsFull) return false;
+
+            bool solidified = isSolidifiedExpired != 0 || subId == 1 || remainingPotLifeSec <= 0f;
+            byte effectiveSubId = solidified ? (byte)1 : subId;
+            float clampedRemaining = solidified
+                ? 0f
+                : Mathf.Clamp(remainingPotLifeSec, 0f, ConcreteMixConstants.GetPotLifeSeconds(carryMix));
+
+            int slotIdx = entry.Cargo.Count;
+            if (!entry.Cargo.TryPush((byte)itemKind, effectiveSubId, in dna))
+            {
+                return false;
+            }
+            entry.Cargo.TrySetConcretePotLife(slotIdx, (byte)carryMix, clampedRemaining, solidified ? (byte)1 : (byte)0);
+
+            PhysicalItemArchetype arch = VisualInventorySlot.MapToPhysicalArchetype(itemKind, effectiveSubId);
+            if (arch == PhysicalItemArchetype.None) arch = PhysicalItemArchetype.RoughStone;
+            Mesh slotMesh = PhysicalItemMeshFactory.GetOrCreateMesh(arch, effectiveSubId, in dna, out Vector3 natScale);
+            Vector3 groundScale = PhysicalItemMeshFactory.GetWorldGroundScale(arch, natScale);
+
+            MeshFilter mf = entry.CargoSlotMfs[slotIdx];
+            mf.sharedMesh = slotMesh;
+            mf.transform.localScale = groundScale * 0.52f;
+            Material? mat = sharedVoxelMat ?? entry.SharedVoxelMat;
+            if (mat != null)
+            {
+                entry.CargoSlotMrs[slotIdx].sharedMaterial = mat;
+            }
+            mf.gameObject.SetActive(true);
+
+            RecomputeCargoMassKg(entry);
+            if (_activePushedIndex == wheelbarrowIndex)
+            {
+                TotalCargoMassKg = CartTareMassKg + entry.CachedCargoMassKg;
+            }
+            return true;
+        }
+
         private bool TryLoadFromPhysicalCarry(
             WheelbarrowRuntimeEntry entry,
             Stage1HolsterAndBackpackController holsterCtrl,
             Stage1MatterCrystalAndMiningController miningCtrl,
             Stage1DirectionalCombatBridge? combatBridge,
             Material? sharedVoxelMat,
-            bool loadAll)
+            bool loadAll,
+            float? overrideRemainingPotLifeSec = null)
         {
             if (entry.Cargo.IsFull)
             {
@@ -777,9 +856,18 @@ namespace Stratocraft.Character
                 {
                     break;
                 }
-                if (subId != 1 && TryResolveConcreteBucketMix(itemKind, out ConcreteMixKind carryMix))
+                if (TryResolveConcreteBucketMix(itemKind, out ConcreteMixKind carryMix))
                 {
-                    entry.Cargo.TrySetConcretePotLife(slotIdx, (byte)carryMix, ConcreteMixConstants.GetPotLifeSeconds(carryMix), 0);
+                    float fullPotLife = ConcreteMixConstants.GetPotLifeSeconds(carryMix);
+                    float effRemaining = overrideRemainingPotLifeSec.HasValue
+                        ? Mathf.Clamp(overrideRemainingPotLifeSec.Value, 0f, fullPotLife)
+                        : fullPotLife;
+                    bool isSolidified = subId == 1 || effRemaining <= 0f;
+                    entry.Cargo.TrySetConcretePotLife(
+                        slotIdx,
+                        (byte)carryMix,
+                        isSolidified ? 0f : effRemaining,
+                        isSolidified ? (byte)1 : (byte)0);
                 }
 
                 Mesh slotMesh = PhysicalItemMeshFactory.GetOrCreateMesh(arch, subId, in itemDna, out Vector3 natScale);
@@ -969,9 +1057,15 @@ namespace Stratocraft.Character
                 {
                     break;
                 }
-                if (subId != 1 && TryResolveConcreteBucketMix(itemKind, out ConcreteMixKind carryMix))
+                if (TryResolveConcreteBucketMix(itemKind, out ConcreteMixKind carryMix))
                 {
-                    entry.Cargo.TrySetConcretePotLife(slotIdx, (byte)carryMix, ConcreteMixConstants.GetPotLifeSeconds(carryMix), 0);
+                    float fullPotLife = ConcreteMixConstants.GetPotLifeSeconds(carryMix);
+                    bool isSolidified = subId == 1;
+                    entry.Cargo.TrySetConcretePotLife(
+                        slotIdx,
+                        (byte)carryMix,
+                        isSolidified ? 0f : fullPotLife,
+                        isSolidified ? (byte)1 : (byte)0);
                 }
 
                 Mesh slotMesh = PhysicalItemMeshFactory.GetOrCreateMesh(arch, subId, in itemDna, out Vector3 natScale);

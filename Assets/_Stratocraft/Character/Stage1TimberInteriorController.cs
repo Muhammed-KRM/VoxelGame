@@ -92,6 +92,8 @@ namespace Stratocraft.Character
             public GameObject? AssemblyPartsGo;
             public CompositeDoorRecord DoorRecord;
             public bool HasCompositeDoorRecord;
+            public bool HasTriedLazyDoorSupport;
+            public Mesh? CustomCompositeDoorMesh;
             public AssemblyPartSlot[]? DoorCompositeParts;
             public int DoorCompositePartCount;
             public float DoorPushTorqueNm;
@@ -916,6 +918,11 @@ namespace Stratocraft.Character
                 }
             }
 
+            if (fx.CustomCompositeDoorMesh != null)
+            {
+                UnityEngine.Object.Destroy(fx.CustomCompositeDoorMesh);
+                fx.CustomCompositeDoorMesh = null;
+            }
             if (fx.FlameGo != null) fx.FlameGo.SetActive(false);
             if (fx.WorkLogGo != null) fx.WorkLogGo.SetActive(false);
             if (fx.PointLight != null) fx.PointLight.enabled = false;
@@ -934,6 +941,10 @@ namespace Stratocraft.Character
                     {
                         visualMf = fx.PivotTr.GetComponent<MeshFilter>();
                         visualMr = fx.PivotTr.GetComponent<MeshRenderer>();
+                        if (visualMf != null && fx.Kind == InteriorFixtureKind.HingedDoor && fx.DoorCompositeParts != null)
+                        {
+                            visualMf.sharedMesh = null;
+                        }
                         frameMf = root.GetComponent<MeshFilter>();
                         frameMr = root.GetComponent<MeshRenderer>();
                     }
@@ -2758,6 +2769,48 @@ namespace Stratocraft.Character
                     }
                     if (shiftHeld)
                     {
+                        if (fx.Kind == InteriorFixtureKind.HingedDoor)
+                        {
+                            EnsureCompositeDoorRecordInitialized(fx, rigidTimberBridge);
+                            if (fx.DoorRecord.IsBrokenFree)
+                            {
+                                feedback = "💥 Kapı menteşesinden kopuk — sürgüsü kilitlenemez!";
+                                return true;
+                            }
+                            if (Mathf.Abs(fx.DoorRecord.CurrentAngleRad) > 0.12f)
+                            {
+                                feedback = "🔒 Sürgüyü kullanmak için önce kapıyı tamamen kapatın!";
+                                return true;
+                            }
+                            Quaternion doorYawQ = Quaternion.Euler(0f, fx.BaseYawDeg, 0f);
+                            Vector3 doorRight = doorYawQ * Vector3.right;
+                            Vector3 doorInward = doorYawQ * Vector3.forward;
+                            float dw = fx.DoorWidthM > 0.3f ? fx.DoorWidthM : 1.48f;
+                            Vector3 doorMid = fx.Position + doorRight * (dw * 0.5f) + Vector3.up * 1.0f;
+                            if (rigidTimberBridge != null)
+                            {
+                                rigidTimberBridge.EvaluateRealCabinEnclosure(doorMid + doorInward * 1.1f, out _, out _, out bool posRoof, out int posDirs);
+                                rigidTimberBridge.EvaluateRealCabinEnclosure(doorMid - doorInward * 1.1f, out _, out _, out bool negRoof, out int negDirs);
+                                bool posInside = posRoof && posDirs >= 3;
+                                bool negInside = negRoof && negDirs >= 3;
+                                if (negInside && !posInside) doorInward = -doorInward;
+                            }
+                            Vector3 playerOffset = playerPos - doorMid;
+                            playerOffset.y = 0f;
+                            float signedPlaneDist = Vector3.Dot(playerOffset, doorInward);
+                            float distSq = playerOffset.sqrMagnitude;
+                            float inwardDot = distSq > 1e-4f ? Vector3.Dot(playerOffset / Mathf.Sqrt(distSq), doorInward) : 0f;
+                            if (signedPlaneDist < 0.25f || inwardDot <= 0.15f)
+                            {
+                                feedback = "🔒 İç sürgü yalnızca kapının iç tarafından kilitlenip açılabilir! (Dışarıdan kırmak için balta/balyoz kullanın)";
+                                return true;
+                            }
+                        }
+                        else if (fx.Kind == InteriorFixtureKind.WindowShutter && fx.IsOpenOrLit)
+                        {
+                            feedback = "🔒 Sürgüyü kullanmak için önce kepengi kapatın!";
+                            return true;
+                        }
                         fx.IsBoltedLocked = !fx.IsBoltedLocked;
                         if (fx.Kind == InteriorFixtureKind.HingedDoor && fx.HasCompositeDoorRecord)
                         {
@@ -3689,7 +3742,7 @@ namespace Stratocraft.Character
 
             int totalLogs = 20;
             int chinkedLogs = _chinkedWallsCount;
-            bool hasRoof = true;
+            bool hasRoof = false;
             float plasteredRatio01 = 0f;
             float limewashRatio01 = 0f;
             float atticInsulation01 = 0f;
@@ -4799,11 +4852,6 @@ namespace Stratocraft.Character
                         fx.ChimneyTopLocalY,
                         airDt);
 
-                    if (fx.Combustion.IndoorSmoke01 > 0f && HasNearbyDryFirewoodRack(fx.Position, 4.2f))
-                    {
-                        fx.Combustion.IndoorSmoke01 *= 0.50f;
-                    }
-
                     if (fx.Combustion.ExtinguishedByChoke != 0 && fx.IsOpenOrLit)
                     {
                         fx.IsOpenOrLit = false;
@@ -5080,7 +5128,7 @@ namespace Stratocraft.Character
                     return true;
                 case InteriorFixtureKind.HingedDoor:
                 {
-                    float doorDeg = fx.HasCompositeDoorRecord ? fx.DoorRecord.CurrentAngleRad * Mathf.Rad2Deg : (fx.IsOpenOrLit ? -90f : 0f);
+                    float doorDeg = fx.HasCompositeDoorRecord ? fx.DoorRecord.CurrentAngleRad * Mathf.Rad2Deg : (fx.IsOpenOrLit ? 90f : 0f);
                     float doorMass = fx.HasCompositeDoorRecord ? fx.DoorRecord.MassKg : 32f;
                     string hingeLbl = fx.HasCompositeDoorRecord ? fx.DoorRecord.HingeKind.ToString() : "IronHinge";
                     titleLine = $"🚪 BİLEŞİK KAPI ({doorMass:F0} kg • {hingeLbl} • {(fx.IsBoltedLocked ? "🔒 SÜRGÜLÜ" : $"{Mathf.Abs(doorDeg):0}°")})";
@@ -5522,7 +5570,7 @@ namespace Stratocraft.Character
                     out SiteMaterialPileRecord pileRec,
                     filterKind: SiteMaterialPileKind.TimberStack))
             {
-                depositedToPile = SitePileRegistryRef.BulkDepositIntoPile(pileRec.Id, totalBoards);
+                depositedToPile = SitePileRegistryRef.BulkDepositIntoPile(pileRec.Id, totalBoards, boardMatId);
             }
 
             int remaining = totalBoards - depositedToPile;
@@ -5577,7 +5625,7 @@ namespace Stratocraft.Character
             }
 
             HingeKind hingeKind = fx.SourceSubId == 3 ? HingeKind.LeatherStrapHinge : HingeKind.IronHinge;
-            byte hingeCount = massKg > 35f ? (byte)2 : (byte)2;
+            byte hingeCount = massKg > 100f ? (byte)3 : (byte)2;
 
             fx.DoorRecord = new CompositeDoorRecord
             {
@@ -5593,7 +5641,7 @@ namespace Stratocraft.Character
                 MaxAngleRad = 1.5708f,
                 HingeKind = hingeKind,
                 HingeCount = hingeCount,
-                SupportPieceIdx = supIdx >= 0 ? supIdx : 0,
+                SupportPieceIdx = supIdx,
                 SupportMaxTorqueNm = supMaxTorque,
                 IsBolted = fx.IsBoltedLocked,
                 HasZBrace = true,
@@ -5631,6 +5679,18 @@ namespace Stratocraft.Character
                     continue;
                 if (!fx.HasCompositeDoorRecord)
                     EnsureCompositeDoorRecordInitialized(fx, rigidTimberBridge);
+                else if (!fx.HasTriedLazyDoorSupport &&
+                         fx.DoorRecord.SupportPieceIdx < 0 &&
+                         fx.DoorCompositeParts == null &&
+                         rigidTimberBridge != null)
+                {
+                    fx.HasTriedLazyDoorSupport = true;
+                    if (rigidTimberBridge.TryFindNearestDoorSupportPiece(fx.Position, 1.25f, out int foundSupIdx, out float foundTorque, out _))
+                    {
+                        fx.DoorRecord.SupportPieceIdx = foundSupIdx;
+                        fx.DoorRecord.SupportMaxTorqueNm = foundTorque;
+                    }
+                }
                 if (fx.DoorRecord.MinAngleRad < 0f || fx.DoorRecord.MaxAngleRad > 1.58f)
                 {
                     fx.DoorRecord.MinAngleRad = 0f;
@@ -5874,6 +5934,11 @@ namespace Stratocraft.Character
                 feedback = "⛔ Menteşe takmak için en az 1 geçerli menteşe hırdavatı (Deri/Demir/Ağır Dövme) gerekir!";
                 return false;
             }
+            if (supportPieceIdx < 0 && supportMaxTorqueNm <= 0f)
+            {
+                feedback = "⛔ Menteşe takmak için sağlam bir kapı sövesi veya taşıyıcı direk gereklidir!";
+                return false;
+            }
 
             float leafW = Mathf.Clamp(finalized.BoundsMaxLocalM.X - finalized.BoundsMinLocalM.X, 0.35f, 5.0f);
             float leafH = Mathf.Clamp(finalized.BoundsMaxLocalM.Y - finalized.BoundsMinLocalM.Y, 0.35f, 5.0f);
@@ -5897,11 +5962,12 @@ namespace Stratocraft.Character
                 hingeOriginWorld: new SysVec3(hingeWorldPos.x, hingeWorldPos.y, hingeWorldPos.z),
                 hingeBaseRotation: new SysQuat(baseQ.x, baseQ.y, baseQ.z, baseQ.w));
             fx.DoorRecord.MinAngleRad = 0f;
-            fx.DoorRecord.MaxAngleRad = 1.66f;
+            fx.DoorRecord.MaxAngleRad = 1.5708f;
             fx.DoorRecord.CurrentAngleRad = 0f;
             fx.DoorTargetActive = false;
             fx.DoorTargetAngleRad = 0f;
             fx.HasCompositeDoorRecord = true;
+            fx.HasTriedLazyDoorSupport = true;
 
             HingedCompositeDoorSystem.TryMountDoorOnSupport(
                 ref fx.DoorRecord,
@@ -5971,6 +6037,19 @@ namespace Stratocraft.Character
             float baseLeafHalfZ = 0.025f;
             int plankOrdinal = 0;
 
+            float partMinX = float.MaxValue;
+            float partMinY = float.MaxValue;
+            for (int p = 0; p < fx.DoorCompositePartCount; p++)
+            {
+                ref readonly AssemblyPartSlot sp = ref fx.DoorCompositeParts[p];
+                if (!sp.IsOccupied) continue;
+                partMinX = Mathf.Min(partMinX, sp.LocalCenterM.X - sp.DimensionsM.X * 0.5f);
+                partMinY = Mathf.Min(partMinY, sp.LocalCenterM.Y - sp.DimensionsM.Y * 0.5f);
+            }
+            Vector3 pivotOffset = (partMinX < float.MaxValue && (partMinX < -0.05f || partMinY < -0.05f))
+                ? new Vector3(-partMinX, -partMinY, 0f)
+                : Vector3.zero;
+
             for (int p = 0; p < fx.DoorCompositePartCount; p++)
             {
                 ref readonly AssemblyPartSlot part = ref fx.DoorCompositeParts[p];
@@ -5985,7 +6064,7 @@ namespace Stratocraft.Character
                             ? MaterialIdCatalog.LeadedGlassPane
                             : WoodSpeciesPhysicsLut.ToMaterialId(part.WoodSpecies)));
 
-                Vector3 c = new Vector3(part.LocalCenterM.X, part.LocalCenterM.Y, part.LocalCenterM.Z);
+                Vector3 c = new Vector3(part.LocalCenterM.X, part.LocalCenterM.Y, part.LocalCenterM.Z) + pivotOffset;
                 float hx = Mathf.Max(0.01f, part.DimensionsM.X * 0.5f);
                 float hy = Mathf.Max(0.01f, part.DimensionsM.Y * 0.5f);
                 float hz = Mathf.Max(0.008f, part.DimensionsM.Z * 0.5f);
@@ -6074,7 +6153,11 @@ namespace Stratocraft.Character
             MeshFilter? mf = fx.PivotTr.GetComponent<MeshFilter>();
             if (mf != null)
             {
-                mf.sharedMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_CompositeDoor_{fx.Id}", mf.sharedMesh);
+                fx.CustomCompositeDoorMesh = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(
+                    _meshScratch,
+                    $"Mesh_CompositeDoor_{fx.Id}",
+                    fx.CustomCompositeDoorMesh);
+                mf.sharedMesh = fx.CustomCompositeDoorMesh;
             }
         }
 

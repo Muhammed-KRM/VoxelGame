@@ -105,6 +105,10 @@ namespace Stratocraft.Inventory.Data
         QuarryFeatherAndWedgesItem = 93,
         BrickHodCarrierItem = 94,
         HaulerCarryHook = 95,
+        // 96..101 reserved in PhysicalItemMeshFactory (AdobeBrick..HydraulicResonanceConcreteBucket)
+        IronTongsItem = 102,
+        WoodAshItem = 103,
+        BrickRubbleItem = 104,
         None = 255
     }
 

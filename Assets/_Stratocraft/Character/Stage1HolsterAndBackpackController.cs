@@ -5104,7 +5104,10 @@ namespace Stratocraft.Character
             bool isBrickOrTileStack = isNonShoulderPhysical &&
                                       (CarryCore.PhysicalCarry.Kind == CarryKind.BrickStack ||
                                        CarryCore.PhysicalCarry.Kind == CarryKind.GreenBrickStack ||
-                                       CarryCore.PhysicalCarry.Kind == CarryKind.RoofTileStack);
+                                       CarryCore.PhysicalCarry.Kind == CarryKind.RoofTileStack ||
+                                       _lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.AdobeBrick ||
+                                       _lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.FiredBrick ||
+                                       _lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.RoofTile);
             bool attachedToCamera = spinePivot == null && attachParent.GetComponent<UnityEngine.Camera>() != null;
             _lastBuiltAttachedToCamera = attachedToCamera;
 
@@ -5334,7 +5337,9 @@ namespace Stratocraft.Character
                     }
                 }
                 else if (CarryCore.PhysicalCarry.Kind == CarryKind.BrickStack ||
-                         CarryCore.PhysicalCarry.Kind == CarryKind.GreenBrickStack)
+                         CarryCore.PhysicalCarry.Kind == CarryKind.GreenBrickStack ||
+                         _lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.AdobeBrick ||
+                         _lastBuiltPhysicalCarryItemId == (ushort)InventoryItemKind.FiredBrick)
                 {
                     // Gercek oranli 0.225 x 0.075 x 0.110 m ayrik tugla istifi (2x2 alt-ust sirali, '+' nisangahi %100 acik!)
                     const float brickL = 0.225f;
@@ -5343,7 +5348,10 @@ namespace Stratocraft.Character
                     const float gapY = 0.009f;
                     const float gapZ = 0.012f;
 
-                    int brickCount = Mathf.Clamp(CarryCore.PhysicalCarry.TotalUnitCount, 1, PhysicalCarryState.MaxBareHandBricks);
+                    int brickCount = Mathf.Clamp(
+                        Mathf.Max(1, CarryCore.PhysicalCarry.TotalUnitCount),
+                        1,
+                        PhysicalCarryState.MaxBareHandBricks);
                     byte brickMat = ResolvePhysicalCarryVisualMaterial(
                         CarryCore.PhysicalCarry.Kind,
                         _lastBuiltPhysicalCarryItemId,

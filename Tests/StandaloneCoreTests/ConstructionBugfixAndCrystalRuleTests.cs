@@ -270,7 +270,7 @@ namespace Stratocraft.StandaloneCoreTests
             var registry = new SiteStationAndPileRegistry();
             Assert.That(registry.TryCreateSiteMaterialPile(
                 SiteMaterialPileKind.StoneBrickPallet, MaterialIdCatalog.CutAshlarStone, new Vector3(0f, 50f, 0f), 10, out uint pileId), Is.True);
-            Assert.That(registry.BulkDepositIntoPile(pileId, 5), Is.EqualTo(5));
+            Assert.That(registry.BulkDepositIntoPile(pileId, 5, MaterialIdCatalog.CutAshlarStone), Is.EqualTo(5));
 
             Assert.That(registry.TryConsumeFromNearestSitePile(
                 new Vector3(7.5f, 50f, 0f), MaterialIdCatalog.CutAshlarStone, 2, hasHoistBoostInRange: false, out int rem1, out float rad1), Is.True);

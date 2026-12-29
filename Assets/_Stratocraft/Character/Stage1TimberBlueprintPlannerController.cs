@@ -78,8 +78,8 @@ namespace Stratocraft.Character
             public float RefAxisYawDeg;
         }
 
-        private const float StoryHeightM = 2.60f;
-        private const float GroundPostHeightM = 3.25f; // 0.65m gomulu + 2.60m 1. kat yuksekligi!
+        private const float StoryHeightM = 2.95f;
+        private const float GroundPostHeightM = 3.60f; // 0.65m gomulu + 2.95m 1. kat yuksekligi!
         private const float DefaultPostEmbedM = 0.65f;
         private const float MaxAutoBaySpanM = 3.20f;
         private const float StandardPlankWidthM = 0.24f;
@@ -287,6 +287,7 @@ namespace Stratocraft.Character
 
         private int _lastSyncedRealPieceCount = -1;
         private float _nextSyncTime;
+        private ArchitectSiteCameraController? _cachedArchitectCam;
 
         // 0-GC Hayalet Onizleme & Hologram Durumu (0 GameObject, 0 Leaked Mesh!)
         private bool _hasFpsPreviewVisual;
@@ -376,6 +377,7 @@ namespace Stratocraft.Character
             Stage1MatterCrystalAndMiningController miningCtrl,
             ArchitectSiteCameraController architectCam)
         {
+            _cachedArchitectCam = architectCam;
             bool entering = !IsDrawingModeActive;
             _hasAnchor = false;
             _hasFpsPreviewVisual = false;
@@ -434,7 +436,7 @@ namespace Stratocraft.Character
 
         public void SetStoryIndex(int storyIdx, Stage1MatterCrystalAndMiningController? miningCtrl = null)
         {
-            _activeStoryIndex = Math.Clamp(storyIdx, 0, 2);
+            _activeStoryIndex = Math.Clamp(storyIdx, 0, ModularBuildingPlanGraph.MaxStories - 1);
             _hasAnchor = false;
             if (miningCtrl != null)
             {
@@ -611,6 +613,7 @@ namespace Stratocraft.Character
             _cachedBridgeForUi = rigidTimberBridge;
             _cachedChunksForUi = worldChunks;
             _cachedMiningCtrlForUi = miningCtrl;
+            if (architectCam != null) _cachedArchitectCam = architectCam;
             EnsureSubscribedToBridge(rigidTimberBridge);
 
             // Eldeki aleti 0-GC takip et (FPS 3-agirlikli hologram + ToolMatch nabzi + DAG hedef secimi)
@@ -1071,7 +1074,7 @@ namespace Stratocraft.Character
             Dictionary<(int cx, int cz), uint[]>? worldChunks, int storyIndex = 0)
         {
             _autoIntermediatePosts = autoIntermediatePosts;
-            _activeStoryIndex = Mathf.Clamp(storyIndex, 0, 2);
+            _activeStoryIndex = Mathf.Clamp(storyIndex, 0, ModularBuildingPlanGraph.MaxStories - 1);
             Vector3 a = new Vector3(pointA.x, SampleGroundY(pointA.x, pointA.z, pointA.y, worldChunks), pointA.z);
             Vector3 b = ComputeSnappedEndPoint(a, pointB, ctrlSnap90, out _, out _);
             b.y = SampleGroundY(b.x, b.z, a.y, worldChunks);
@@ -1086,7 +1089,7 @@ namespace Stratocraft.Character
             Dictionary<(int cx, int cz), uint[]>? worldChunks, int storyIndex = 0)
         {
             _autoIntermediatePosts = autoIntermediatePosts;
-            _activeStoryIndex = Mathf.Clamp(storyIndex, 0, 2);
+            _activeStoryIndex = Mathf.Clamp(storyIndex, 0, ModularBuildingPlanGraph.MaxStories - 1);
             Vector3 a = new Vector3(cornerA.x, SampleGroundY(cornerA.x, cornerA.z, cornerA.y, worldChunks), cornerA.z);
             Vector3 b = new Vector3(cornerB.x, SampleGroundY(cornerB.x, cornerB.z, a.y, worldChunks), cornerB.z);
             _previewItems.Clear();
@@ -2836,7 +2839,7 @@ namespace Stratocraft.Character
             Vector3 cornerA, Vector3 cornerB, int storyIndex,
             Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
-            _activeStoryIndex = Mathf.Clamp(storyIndex, 0, 2);
+            _activeStoryIndex = Mathf.Clamp(storyIndex, 0, ModularBuildingPlanGraph.MaxStories - 1);
             Vector3 a = new Vector3(cornerA.x, SampleGroundY(cornerA.x, cornerA.z, cornerA.y, worldChunks), cornerA.z);
             Vector3 b = new Vector3(cornerB.x, SampleGroundY(cornerB.x, cornerB.z, a.y, worldChunks), cornerB.z);
             _previewItems.Clear();
@@ -2849,7 +2852,7 @@ namespace Stratocraft.Character
             Vector3 cornerA, Vector3 cornerB, int storyIndex,
             Dictionary<(int cx, int cz), uint[]>? worldChunks)
         {
-            _activeStoryIndex = Mathf.Clamp(storyIndex, 0, 2);
+            _activeStoryIndex = Mathf.Clamp(storyIndex, 0, ModularBuildingPlanGraph.MaxStories - 1);
             Vector3 a = new Vector3(cornerA.x, SampleGroundY(cornerA.x, cornerA.z, cornerA.y, worldChunks), cornerA.z);
             Vector3 b = new Vector3(cornerB.x, SampleGroundY(cornerB.x, cornerB.z, a.y, worldChunks), cornerB.z);
             _previewItems.Clear();
@@ -3528,7 +3531,7 @@ namespace Stratocraft.Character
             doorSpanM = 1.95f;
             doorBayIdOut = 0;
 
-            storyCount = Mathf.Clamp(storyCount, 1, 3);
+            storyCount = Mathf.Clamp(storyCount, 1, ModularBuildingPlanGraph.MaxStories);
             Vector2 fVec = c10 - c00;
             Vector2 rVec = c01 - c00;
             float lenF = fVec.magnitude;
@@ -3792,7 +3795,7 @@ namespace Stratocraft.Character
             Stage1RigidTimberBridge? bridge = null)
         {
             ClearAllNodes(keepUndoHistory: true);
-            _activeStoryIndex = Mathf.Clamp(storyCount - 1, 0, 2);
+            _activeStoryIndex = Mathf.Clamp(storyCount - 1, 0, ModularBuildingPlanGraph.MaxStories - 1);
             _autoHouseIncludeFireplace = includeFireplaceCorner;
             _hasRefAxis = true;
             _refAxisYawDeg = _manualYawDeg;
@@ -4913,9 +4916,7 @@ namespace Stratocraft.Character
                 int totalNodesBeforeClear = _nodes.Count;
                 ClearAllNodes(keepUndoHistory: false);
                 _cachedBridgeForUi?.SyncBuiltArchitectLaddersToSiteRigCtrl(SiteRigControllerRef);
-                IsDrawingModeActive = false;
-                _hasFpsPreviewVisual = false;
-                _hasOpeningPreviewVisual = false;
+                ExitDrawingMode(_cachedArchitectCam);
                 _awaitingAutoShellConfirm = false;
                 _awaitingAutoRoofConfirm = false;
                 LastHudHint = "✅ Bina planı %100 tamamlandı — plan hayaletleri temizlendi!";

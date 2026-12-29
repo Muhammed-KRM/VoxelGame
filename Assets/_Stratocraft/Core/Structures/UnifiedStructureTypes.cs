@@ -1772,4 +1772,102 @@ namespace Stratocraft.Core.Structures
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static string GetDisplayName(ConcreteMixKind mixKind) => GetProfile(mixKind).DisplayName;
     }
+
+    /// <summary>
+    /// Alan 1 (TUGLA_YERLESTIRME_SOKME_VE_YIKIM_5N1K.md §2 &amp; §5.2): Saf C# yikim aletleri ve
+    /// balyoz/TNT cekirdek katalog tanimlari (0-GC; Dalga 3 canli dunya entegrasyonuna hazir).
+    /// </summary>
+    public enum DemolitionToolKind : byte
+    {
+        None = 0,
+        ToolMasonChisel = 1,
+        ToolStoneHammer = 2,
+        ToolPickaxe = 3,
+        ToolSledgehammer = 4,
+        ToolAxe = 5,
+        DemolitionChargeTNT = 6
+    }
+
+    public readonly struct DemolitionToolSpec
+    {
+        public readonly DemolitionToolKind Kind;
+        public readonly string CanonicalName;
+        public readonly string DisplayNameTr;
+        public readonly float UnitMassKg;
+        public readonly bool RequiresTwoClickConfirmOnLoadBearing;
+        public readonly float IntactReturnFraction;
+        public readonly float RubbleReturnFraction;
+
+        public DemolitionToolSpec(
+            DemolitionToolKind kind,
+            string canonicalName,
+            string displayNameTr,
+            float unitMassKg,
+            bool requiresTwoClickConfirmOnLoadBearing,
+            float intactReturnFraction,
+            float rubbleReturnFraction)
+        {
+            Kind = kind;
+            CanonicalName = canonicalName;
+            DisplayNameTr = displayNameTr;
+            UnitMassKg = unitMassKg;
+            RequiresTwoClickConfirmOnLoadBearing = requiresTwoClickConfirmOnLoadBearing;
+            IntactReturnFraction = intactReturnFraction;
+            RubbleReturnFraction = rubbleReturnFraction;
+        }
+    }
+
+    public static class DemolitionToolCatalog
+    {
+        public const float SledgehammerConfirmWindowSec = 3.0f;
+        public const int SledgehammerHitStopMs = 35;
+        public const float SledgehammerAiHearingRadiusM = 28.0f;
+        public const float SledgehammerIntactReturnPct = 0.0f;
+        public const float SledgehammerRubbleReturnPct = 0.60f;
+
+        public const float TntFuseSeconds = 3.0f;
+        public const float TntDefuseWindowSeconds = 2.5f;
+        public const float TntCoreBlastRadiusM = 4.5f;
+        public const float TntShockwaveRadiusM = 6.5f;
+        public const float TntLosWallBackMultiplier = 0.35f;
+        public const float TntChainDelaySeconds = 0.25f;
+        public const float TntFuseHitReductionSeconds = 0.20f;
+        public const float TntFuseMinRemainingSeconds = 0.05f;
+        public const int TntMaxMergedRubblePiles = 12;
+        public const float TntIntactReturnPct = 0.0f;
+        public const float TntRubbleReturnPct = 0.35f;
+
+        private static readonly DemolitionToolSpec[] Specs =
+        {
+            new DemolitionToolSpec(DemolitionToolKind.None, "None", "Yok", 0.0f, false, 0.0f, 0.0f),
+            new DemolitionToolSpec(DemolitionToolKind.ToolMasonChisel, "ToolMasonChisel", "Taşçı Keskisi", 0.90f, false, 0.75f, 0.25f),
+            new DemolitionToolSpec(DemolitionToolKind.ToolStoneHammer, "ToolStoneHammer", "Taş Çekiç", 1.95f, false, 0.25f, 0.50f),
+            new DemolitionToolSpec(DemolitionToolKind.ToolPickaxe, "ToolPickaxe", "Kazma", 2.20f, false, 0.25f, 0.50f),
+            new DemolitionToolSpec(DemolitionToolKind.ToolSledgehammer, "ToolSledgehammer", "Ağır Balyoz", 5.80f, true, SledgehammerIntactReturnPct, SledgehammerRubbleReturnPct),
+            new DemolitionToolSpec(DemolitionToolKind.ToolAxe, "ToolAxe", "Balta", 1.90f, false, 0.0f, 0.50f),
+            new DemolitionToolSpec(DemolitionToolKind.DemolitionChargeTNT, "DemolitionChargeTNT", "Yıkım Barutu / TNT", 2.50f, false, TntIntactReturnPct, TntRubbleReturnPct)
+        };
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static DemolitionToolSpec GetSpec(DemolitionToolKind kind)
+        {
+            int idx = (int)kind;
+            return (uint)idx < (uint)Specs.Length ? Specs[idx] : Specs[0];
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool TryGetSpecByName(string canonicalName, out DemolitionToolSpec spec)
+        {
+            for (int i = 1; i < Specs.Length; i++)
+            {
+                if (string.Equals(Specs[i].CanonicalName, canonicalName, StringComparison.Ordinal))
+                {
+                    spec = Specs[i];
+                    return true;
+                }
+            }
+            spec = default;
+            return false;
+        }
+    }
 }

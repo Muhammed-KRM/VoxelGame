@@ -250,7 +250,7 @@ namespace Stratocraft.Inventory.Systems
         public const int SteelHBeamColumn = 111;
         public const int SteelGuyWireBrace = 112;
         public const int SteelXBraceAndDeck = 113;
-        public const int IronTampingRod = 114; // Replaced ToolConcreteVibrator in-place
+        public const int IronTampingRod = 114; // Tarihi / el ile beton sisleme cubugu
         public const int BlacksmithBoxSpannerAndDriftPin = 115; // Replaced ToolTorqueWrench in-place
         public const int WroughtIronNail = 116;
         public const int BentIronNail = 117;
@@ -281,10 +281,15 @@ namespace Stratocraft.Inventory.Systems
         public const int MechanicalAutoBellows = 140;
         public const int ContinuousPaddleMixer = 141;
         public const int HaulerCarryHook = 142;
+
+        // --- Alan 6 Yeni Kanonik Esyalar (143..145) ---
+        public const int IronTongs = 143;
+        public const int WoodAsh = 144;
+        public const int BrickRubble = 145;
     }
 
     /// <summary>
-    /// DOK1 §2: 3-Katmanli fiziksel tasima ekonomisi, 1..142 eksiksiz esya kutle/kapasite katalogu,
+    /// DOK1 §2: 3-Katmanli fiziksel tasima ekonomisi, 1..145 eksiksiz esya kutle/kapasite katalogu,
     /// 35.0 kg sirt cantasi tavani, 4 kilogram yuklenme bandi ve [F4] Creative bypass cozucusu (Saf C#, 0-GC).
     /// </summary>
     public static class InventoryWeightAndEncumbranceSystem
@@ -294,7 +299,7 @@ namespace Stratocraft.Inventory.Systems
 
         public const int MinItemKindId = 1;
         public const int MaxLegacyItemKindId = 118;
-        public const int MaxItemKindId = 142;
+        public const int MaxItemKindId = 145;
         public const int CreativeFallbackPocketStack = 64;
 
         public const float BackpackMaxMassKg = 35.0f;
@@ -339,7 +344,7 @@ namespace Stratocraft.Inventory.Systems
         private static readonly PhysicalItemArchetype[] s_DefaultArchetypeById = BuildCanonicalArchetypeLut();
 
         /// <summary>
-        /// 1..142 araligindaki esya ve alt-durum (subId: bos=0 / dolu!=0 kaplar) icin 0-GC tasima kartini dondurur.
+        /// 1..145 araligindaki esya ve alt-durum (subId: bos=0 / dolu!=0 kaplar) icin 0-GC tasima kartini dondurur.
         /// </summary>
         public static bool TryGetCarrySpec(int itemKindId, out ItemCarrySpec spec)
         {
@@ -347,7 +352,7 @@ namespace Stratocraft.Inventory.Systems
         }
 
         /// <summary>
-        /// 1..142 araligindaki esya ve alt-durum (subId: bos=0 / dolu!=0 kaplar) icin 0-GC tasima kartini dondurur.
+        /// 1..145 araligindaki esya ve alt-durum (subId: bos=0 / dolu!=0 kaplar) icin 0-GC tasima kartini dondurur.
         /// </summary>
         public static bool TryGetCarrySpec(int itemKindId, int subId, out ItemCarrySpec spec)
         {
@@ -438,7 +443,7 @@ namespace Stratocraft.Inventory.Systems
         }
 
         /// <summary>
-        /// 1..142 esya kimligini dogru 3B fiziksel arketipe esler (LogDebarked/TimberBeam/GroovedTimberPost -> StructuralLogBeamItem,
+        /// 1..145 esya kimligini dogru 3B fiziksel arketipe esler (LogDebarked/TimberBeam/GroovedTimberPost -> StructuralLogBeamItem,
         /// ModularScaffoldingKit/PulleyCraneKit -> HeavySiteRigKitItem).
         /// </summary>
         public static PhysicalItemArchetype ResolveDefaultArchetype(int itemKindId)
@@ -905,6 +910,11 @@ namespace Stratocraft.Inventory.Systems
             Reg(141, "ContinuousPaddleMixer",           48.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   1,  2,   0);
             Reg(142, "HaulerCarryHook",                  2.60f,  CarryTier.PocketClothMat,    1,   1,  0,   8,  0,  16);
 
+            // --- Alan 6 Yeni Kanonik Esyalar (143..145) ---
+            Reg(143, "IronTongs",                        1.85f,  CarryTier.PocketClothMat,    1,   1,  0,  12,  0,  16);
+            Reg(144, "WoodAsh",                          0.40f,  CarryTier.PocketClothMat,   24,  12, 24,  64,  0, 128);
+            Reg(145, "BrickRubble",                      1.80f,  CarryTier.PocketClothMat,   12,   6, 12,  48,  0,  96);
+
             return t;
         }
 
@@ -1040,6 +1050,9 @@ namespace Stratocraft.Inventory.Systems
             lut[CanonicalInventoryItemIds.MechanicalAutoBellows] = PhysicalItemArchetype.HeavySiteRigKitItem;
             lut[CanonicalInventoryItemIds.ContinuousPaddleMixer] = PhysicalItemArchetype.HeavySiteRigKitItem;
             lut[CanonicalInventoryItemIds.HaulerCarryHook] = PhysicalItemArchetype.HaulerCarryHook;
+            lut[CanonicalInventoryItemIds.IronTongs] = PhysicalItemArchetype.IronTongsItem;
+            lut[CanonicalInventoryItemIds.WoodAsh] = PhysicalItemArchetype.WoodAshItem;
+            lut[CanonicalInventoryItemIds.BrickRubble] = PhysicalItemArchetype.BrickRubbleItem;
 
             return lut;
         }

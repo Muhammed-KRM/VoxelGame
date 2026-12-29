@@ -220,15 +220,13 @@ namespace Stratocraft.Character
             out int index)
         {
             index = -1;
-            if (_activeCount <= 0) return false;
+            // DEC-01: Sifir koni/silindir tahmini! Yalnizca merkezi '+' OBB raycast + okluzyon kilidi.
+            if (_activeCount <= 0 || cam == null) return false;
 
-            Vector3 rayOrigin = cam != null ? cam.transform.position : playerPos + new Vector3(0f, 1.52f, 0f);
-            Vector3 rayDir = cam != null ? cam.transform.forward : Vector3.forward;
-            if (rayDir.sqrMagnitude < 0.0001f) rayDir = Vector3.forward;
-            rayDir.Normalize();
-
-            Vector3 playerRef = playerPos + new Vector3(0f, 1.0f, 0f);
-            float bestScore = float.MaxValue;
+            Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(cam);
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(MaxInteractReachMeters, 0.02f);
+            float broadSq = (MaxInteractReachMeters + 1.6f) * (MaxInteractReachMeters + 1.6f);
+            Vector3 halfExtents = new Vector3(1.12f, 1.90f, 1.12f);
 
             for (int i = 0; i < _activeCount; i++)
             {
@@ -236,24 +234,19 @@ namespace Stratocraft.Character
                 if (vis.RootGo == null) continue;
 
                 Vector3 basePos = vis.RootGo.transform.position;
-                float horizDist = Vector2.Distance(
-                    new Vector2(playerRef.x, playerRef.z),
-                    new Vector2(basePos.x, basePos.z));
-                if (horizDist > MaxInteractReachMeters + 0.65f) continue;
+                Vector3 center = basePos + new Vector3(0f, 1.90f, 0f);
+                if ((center - ray.origin).sqrMagnitude > broadSq + 4.0f) continue;
 
-                Vector3 targetCenter = basePos + new Vector3(0f, 1.35f, 0f);
-                Vector3 toCenter = targetCenter - rayOrigin;
-                float along = Vector3.Dot(toCenter, rayDir);
-                if (along < -0.25f || along > MaxInteractReachMeters + 1.15f) continue;
-
-                Vector3 closest = rayOrigin + rayDir * Mathf.Max(0f, along);
-                float perp = Vector3.Distance(closest, targetCenter);
-                if (perp > 1.35f) continue;
-
-                float score = (perp * 1.8f) + (Mathf.Max(0f, along) * 0.25f);
-                if (score < bestScore)
+                if (SingleCrosshairRaycaster.TryIntersectRayObb(
+                        ray,
+                        center,
+                        Quaternion.identity,
+                        halfExtents,
+                        bestDist,
+                        out float tEnter,
+                        out _))
                 {
-                    bestScore = score;
+                    bestDist = tEnter;
                     index = i;
                 }
             }

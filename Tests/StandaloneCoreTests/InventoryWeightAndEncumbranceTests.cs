@@ -6,8 +6,11 @@ using System.Runtime.CompilerServices;
 using NUnit.Framework;
 using Stratocraft.Core.Logging;
 using Stratocraft.Core.Modding;
+using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Data;
+using Stratocraft.Inventory.Rendering;
 using Stratocraft.Inventory.Systems;
+using Stratocraft.Voxel.Jobs;
 
 namespace Stratocraft.StandaloneCoreTests
 {
@@ -221,10 +224,13 @@ namespace Stratocraft.StandaloneCoreTests
                 (139, "WaterwheelAssembly",             120.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (140, "MechanicalAutoBellows",           24.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (141, "ContinuousPaddleMixer",           48.00f,  CarryTier.ExternalWorldOnly, 0,   false),
-                (142, "HaulerCarryHook",                  2.60f,  CarryTier.PocketClothMat,    1,   false)
+                (142, "HaulerCarryHook",                  2.60f,  CarryTier.PocketClothMat,    1,   false),
+                (143, "IronTongs",                        1.85f,  CarryTier.PocketClothMat,    1,   false),
+                (144, "WoodAsh",                          0.40f,  CarryTier.PocketClothMat,   24,   false),
+                (145, "BrickRubble",                      1.80f,  CarryTier.PocketClothMat,   12,   false)
             };
 
-            Assert.That(expectedSpecs.Length, Is.EqualTo(142), "Must cover all 142 canonical IDs (1..118 + 119..142).");
+            Assert.That(expectedSpecs.Length, Is.EqualTo(145), "Must cover all 145 canonical IDs (1..118 + 119..142 + 143..145).");
 
             var seenIds = new HashSet<int>();
             foreach (var exp in expectedSpecs)
@@ -250,7 +256,7 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(InventoryWeightAndEncumbranceSystem.GetPocketMaxStack(exp.Id, 0, isCreativeMode: false), Is.EqualTo(exp.PocketMax));
             }
 
-            // Kesintisiz 1..142 tam aralik garantisi
+            // Kesintisiz 1..145 tam aralik garantisi
             for (int id = InventoryWeightAndEncumbranceSystem.MinItemKindId; id <= InventoryWeightAndEncumbranceSystem.MaxItemKindId; id++)
             {
                 Assert.That(seenIds.Contains(id), Is.True, $"ID={id} missing from canonical table.");
@@ -271,7 +277,7 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(fullBucket.AllowsPocketOrBackpack, Is.False);
 
             // Sinir disi kimlikler
-            foreach (int badId in new[] { -5, 0, 143, 999 })
+            foreach (int badId in new[] { -5, 0, 146, 999 })
             {
                 Assert.That(InventoryWeightAndEncumbranceSystem.TryGetCarrySpec(badId, out _), Is.False);
                 Assert.That(InventoryWeightAndEncumbranceSystem.GetUnitMassKg(badId), Is.EqualTo(0f));
@@ -290,6 +296,46 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.TimberWedgeShoringProp), Is.EqualTo(PhysicalItemArchetype.TimberWedgeShoringPropItem));
             Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.IronTampingRod), Is.EqualTo(PhysicalItemArchetype.IronTampingRodItem));
             Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.BlacksmithBoxSpannerAndDriftPin), Is.EqualTo(PhysicalItemArchetype.BlacksmithBoxSpannerAndDriftPinItem));
+            Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.IronTongs), Is.EqualTo(PhysicalItemArchetype.IronTongsItem));
+            Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.WoodAsh), Is.EqualTo(PhysicalItemArchetype.WoodAshItem));
+            Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.BrickRubble), Is.EqualTo(PhysicalItemArchetype.BrickRubbleItem));
+
+            // Alan 6 IronTongs tarif + DemolitionToolCatalog (ToolSledgehammer / DemolitionChargeTNT) + ClothCenterCraftOutput.IronTampingRod
+            Assert.That(PrimitiveSurvivalCraftingCatalog.TryGetArea6CanonicalRecipe(CanonicalInventoryItemIds.IronTongs, out ConcreteChemistryItemRecipe tongsRecipe), Is.True);
+            Assert.That(tongsRecipe.Station, Is.EqualTo(CraftStationKind.AnvilForge));
+            Assert.That(PrimitiveSurvivalCraftingCatalog.TryResolveCanonicalOutputItemId(PrimitiveCraftOutputId.WoodAsh, out int ashOutId), Is.True);
+            Assert.That(ashOutId, Is.EqualTo(CanonicalInventoryItemIds.WoodAsh));
+            Assert.That(PrimitiveSurvivalCraftingCatalog.TryResolveCanonicalOutputItemId(PrimitiveCraftOutputId.BrickRubble, out int rubbleOutId), Is.True);
+            Assert.That(rubbleOutId, Is.EqualTo(CanonicalInventoryItemIds.BrickRubble));
+
+            Assert.That(Enum.IsDefined(typeof(ClothCenterCraftOutput), (byte)59), Is.True);
+            Assert.That(ClothCenterCraftOutput.IronTampingRod, Is.EqualTo((ClothCenterCraftOutput)59));
+            Assert.That(Enum.GetNames(typeof(ClothCenterCraftOutput)), Does.Not.Contain("ToolConcreteVibrator"));
+
+            Assert.That(DemolitionToolCatalog.TryGetSpecByName("ToolSledgehammer", out DemolitionToolSpec sledgeSpec), Is.True);
+            Assert.That(sledgeSpec.RequiresTwoClickConfirmOnLoadBearing, Is.True);
+            Assert.That(sledgeSpec.RubbleReturnFraction, Is.EqualTo(0.60f).Within(1e-4f));
+            Assert.That(DemolitionToolCatalog.TryGetSpecByName("DemolitionChargeTNT", out DemolitionToolSpec tntSpec), Is.True);
+            Assert.That(tntSpec.RubbleReturnFraction, Is.EqualTo(0.35f).Within(1e-4f));
+            Assert.That(DemolitionToolCatalog.TntFuseSeconds, Is.EqualTo(3.0f).Within(1e-4f));
+            Assert.That(DemolitionToolCatalog.TntCoreBlastRadiusM, Is.EqualTo(4.5f).Within(1e-4f));
+
+            // Prosedurel 3B model uretimi (vibrator silindi; yeni arketipler gecerli ucgen uretir)
+            var tris = new List<FacetedVoxelTriangle>();
+            PhysicalItemShapeDna sampleDna = PhysicalItemShapeDna.CreateNatural(0x12345u, 100);
+            foreach (PhysicalItemArchetype arch in new[]
+            {
+                PhysicalItemArchetype.IronTampingRodItem,
+                PhysicalItemArchetype.ResonanceCompactionStaffItem,
+                PhysicalItemArchetype.IronTongsItem,
+                PhysicalItemArchetype.WoodAshItem,
+                PhysicalItemArchetype.BrickRubbleItem
+            })
+            {
+                tris.Clear();
+                PhysicalItemMeshFactory.EmitArchetypeTriangles(arch, PhysicalItemMeshFactory.ResolvePrimaryMaterialId(arch, 0), in sampleDna, tris);
+                Assert.That(tris.Count, Is.GreaterThan(0), $"Archetype {arch} must emit valid triangles.");
+            }
 
             var modRegistry = new ModRegistry();
             VanillaCoreCardsBootstrap.RegisterCoreCards(modRegistry);
@@ -717,7 +763,7 @@ namespace Stratocraft.StandaloneCoreTests
             {
                 EncumbranceSnapshot snap = InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(iter % 95, isCreativeMode: (iter & 7) == 0);
                 sum += snap.SpeedMultiplier;
-                if (InventoryWeightAndEncumbranceSystem.TryGetCarrySpec((iter % 142) + 1, 0, out ItemCarrySpec spec))
+                if (InventoryWeightAndEncumbranceSystem.TryGetCarrySpec((iter % 145) + 1, 0, out ItemCarrySpec spec))
                 {
                     sum += spec.UnitMassKg;
                 }
@@ -727,7 +773,7 @@ namespace Stratocraft.StandaloneCoreTests
                 {
                     sum += 1f;
                 }
-                if (MatterCrystalFilterPolicy.IsRawTerrainMatterOnlySilent((iter % 142) + 1))
+                if (MatterCrystalFilterPolicy.IsRawTerrainMatterOnlySilent((iter % 145) + 1))
                 {
                     sum += 0.5f;
                 }

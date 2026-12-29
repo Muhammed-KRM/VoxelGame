@@ -180,23 +180,33 @@ namespace Stratocraft.Character
             }
         }
 
-        private int FindTargetCartIndex(Vector3 playerPos, float maxDistM)
+        public int TryFindAimedCartIndex(UnityEngine.Camera? playerCam, float maxDistM)
         {
             if (IsPullingCart) return _activePullingCartIndex;
-            int best = -1;
-            float bestSq = maxDistM * maxDistM;
+            // DEC-01: Saf XZ yakinlik aramasi kaldirildi! Yalnizca merkezi '+' OBB raycast + okluzyon kilidi.
+            if (playerCam == null || _carts.Count == 0) return -1;
+
+            Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(playerCam);
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(maxDistM, 0.02f);
+            int bestIdx = -1;
+
             for (int i = 0; i < _carts.Count; i++)
             {
-                float dx = _carts[i].Position.x - playerPos.x;
-                float dz = _carts[i].Position.z - playerPos.z;
-                float dSq = dx * dx + dz * dz;
-                if (dSq <= bestSq)
+                LogArchCartRuntime cart = _carts[i];
+                ResolveIdleCartObb(cart, out Vector3 center, out Quaternion rot, out Vector3 halfExtents);
+                if (SingleCrosshairRaycaster.TryIntersectRayObb(ray, center, rot, halfExtents, bestDist, out float tEnter, out _))
                 {
-                    bestSq = dSq;
-                    best = i;
+                    bestDist = tEnter;
+                    bestIdx = i;
                 }
             }
-            return best;
+            return bestIdx;
+        }
+
+        private int FindTargetCartIndex(Vector3 playerPos, float maxDistM, UnityEngine.Camera? playerCam = null)
+        {
+            if (IsPullingCart) return _activePullingCartIndex;
+            return TryFindAimedCartIndex(playerCam, maxDistM);
         }
 
         public bool TryPeekNearestCartSummary(
@@ -205,9 +215,10 @@ namespace Stratocraft.Character
             out int cartIdx,
             out int usedSlots,
             out int maxSlots,
-            out float payloadMassKg)
+            out float payloadMassKg,
+            UnityEngine.Camera? playerCam = null)
         {
-            cartIdx = FindTargetCartIndex(playerPos, maxDistM);
+            cartIdx = FindTargetCartIndex(playerPos, maxDistM, playerCam);
             maxSlots = LogArchCartPhysics.MaxLogSlots;
             if (cartIdx < 0)
             {
@@ -229,7 +240,8 @@ namespace Stratocraft.Character
             Vector3 playerPos,
             InventoryItemKind itemKind,
             Material? sharedVoxelMat,
-            out string feedback)
+            out string feedback,
+            UnityEngine.Camera? playerCam = null)
         {
             feedback = string.Empty;
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
@@ -238,10 +250,10 @@ namespace Stratocraft.Character
                 return false;
             }
 
-            int cartIdx = FindTargetCartIndex(playerPos, 4.4f);
+            int cartIdx = FindTargetCartIndex(playerPos, 4.4f, playerCam);
             if (cartIdx < 0)
             {
-                feedback = "⚠️ Yakında Kütük & Çelik Arabası (LogAndSteelCart) yok!";
+                feedback = "⚠️ Nişangâhınız (+) bir Kütük & Çelik Arabasına (LogAndSteelCart) bakmıyor!";
                 return false;
             }
 
@@ -284,13 +296,14 @@ namespace Stratocraft.Character
             Vector3 playerPos,
             Material? sharedVoxelMat,
             out InventoryItemKind unloadedItemKind,
-            out string feedback)
+            out string feedback,
+            UnityEngine.Camera? playerCam = null)
         {
             unloadedItemKind = InventoryItemKind.Empty;
             feedback = string.Empty;
             if (sharedVoxelMat != null) _lastSharedVoxelMat = sharedVoxelMat;
 
-            int cartIdx = FindTargetCartIndex(playerPos, 4.4f);
+            int cartIdx = FindTargetCartIndex(playerPos, 4.4f, playerCam);
             if (cartIdx < 0) return false;
 
             LogArchCartRuntime cart = _carts[cartIdx];
@@ -459,7 +472,7 @@ namespace Stratocraft.Character
 
             Ray ray = SingleCrosshairRaycaster.CreateCentralCrosshairRay(playerCam);
             int bestIdx = -1;
-            float bestDist = 3.8f;
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(3.8f, 0.02f);
 
             for (int i = 0; i < _carts.Count; i++)
             {

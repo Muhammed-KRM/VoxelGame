@@ -1988,14 +1988,19 @@ namespace Stratocraft.Character
                     Mathf.RoundToInt(item.Position.y * 4f),
                     Mathf.RoundToInt(item.Position.z * 4f),
                     ++_worldDropSeedCounter);
-                byte stoneMat = item.MaterialId != 0 ? item.MaterialId : MaterialIdCatalog.Stone;
+                ResolveDroppedWorldMeshArchetypeAndMaterial(
+                    item.ExplicitKind,
+                    item.MaterialId,
+                    in item.ShapeDna,
+                    out PhysicalItemArchetype archetype,
+                    out byte resolvedMeshSubMat);
                 Mesh freshMesh = PhysicalItemMeshFactory.GetOrCreateMesh(
-                    PhysicalItemArchetype.RoughStone, stoneMat, in item.ShapeDna, out Vector3 natScale);
+                    archetype, resolvedMeshSubMat, in item.ShapeDna, out Vector3 natScale);
                 MeshFilter? mf = item.VisualGo.GetComponent<MeshFilter>();
                 if (mf != null) mf.sharedMesh = freshMesh;
                 MeshRenderer? mr = item.VisualGo.GetComponent<MeshRenderer>();
                 if (mr != null) mr.enabled = true;
-                item.VisualGo.transform.localScale = PhysicalItemMeshFactory.GetWorldGroundScale(PhysicalItemArchetype.RoughStone, natScale);
+                item.VisualGo.transform.localScale = PhysicalItemMeshFactory.GetWorldGroundScale(archetype, natScale);
                 _droppedWorldItems[index] = item;
                 return;
             }

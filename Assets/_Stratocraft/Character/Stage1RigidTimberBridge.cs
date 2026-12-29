@@ -8123,13 +8123,14 @@ namespace Stratocraft.Character
 
                     SpawnNailedHorizontalFloorPlank(fBay1Cx, f2CenterY, lz, fBay1Len, floorJoists[2], 0.00f, stairTrimmerJoist, 1.10f);
 
-                    if (lz >= 1.30f)
+                    if (lz >= 1.38f)
                     {
                         SpawnNailedHorizontalFloorPlank(fBay2Cx, f2CenterY, lz, fBay2Len, floorJoists[3], 1.60f, floorJoists[4], 3.14f);
                     }
                 }
 
-                const float stairTopY = secondFloorBeamY + beamDiam * 0.5f - 0.005f;
+                // Foto 5-6 fix: Ust basamak kotu 2. kat tahta ustuyle (f2CenterY) hizalanir; doseme kesiti lz >= 1.38f ile gomulme sifirlanir.
+                const float stairTopY = f2CenterY;
                 Vector3 stairBotLocal = new Vector3(2.16f, 0.23f, -1.85f);
                 Vector3 stairTopLocal = new Vector3(2.16f, stairTopY,  1.28f);
                 Vector3 stairVecLocal = stairTopLocal - stairBotLocal;
@@ -9044,23 +9045,17 @@ namespace Stratocraft.Character
             feedback = string.Empty;
             if (_pieceCount == 0) return false;
 
+            // DEC-01: Yalnizca merkezi '+' 3B OBB raycast + okluzyon (sifir kure/silindir tahmini!)
             int bestIdx = -1;
-            float bestDist = maxDist;
+            float bestDist = SingleCrosshairRaycaster.ClampToCurrentOcclusion(maxDist);
             Vector3 dirNorm = rayDir.normalized;
 
             for (int i = 0; i < _pieceCount; i++)
             {
                 if (_pieceRemoved[i] != 0) continue;
-                Vector3 p = ToUnityVec3(_pieces[i].Position);
-                Vector3 toP = p - rayOrigin;
-                float proj = Vector3.Dot(toP, dirNorm);
-                if (proj < 0.2f || proj > bestDist) continue;
-                Vector3 closest = rayOrigin + dirNorm * proj;
-                float perp = Vector3.Distance(closest, p);
-                float hitRadius = Mathf.Max(0.55f, _pieceHalfExtents[i].magnitude * 0.55f);
-                if (perp <= hitRadius)
+                if (TryRaycastPieceObb(i, rayOrigin, dirNorm, bestDist, out float hitDist) && hitDist < bestDist)
                 {
-                    bestDist = proj;
+                    bestDist = hitDist;
                     bestIdx = i;
                 }
             }
@@ -9280,7 +9275,7 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// Kusatma / darbe noktasina en yakin aktif yapi parcasini (0.9m marj) bulup ikiye boler.
+        /// Kusatma / darbe noktasina temas eden aktif yapi parcasini (siki 0.15m marj) bulup ikiye boler.
         /// </summary>
         public bool TrySplitPieceAtWorldPoint(
             Vector3 worldPoint,
@@ -9295,7 +9290,7 @@ namespace Stratocraft.Character
                 if (_pieceRemoved[i] != 0) continue;
                 Vector3 center = ToUnityVec3(_pieces[i].Position);
                 Quaternion invRot = Quaternion.Inverse(ToUnityQuat(_pieces[i].Rotation));
-                Vector3 half = _pieceHalfExtents[i] + new Vector3(0.9f, 0.9f, 0.9f);
+                Vector3 half = _pieceHalfExtents[i] + new Vector3(0.15f, 0.15f, 0.15f);
                 Vector3 local = invRot * (worldPoint - center);
                 if (Mathf.Abs(local.x) > half.x || Mathf.Abs(local.y) > half.y || Mathf.Abs(local.z) > half.z) continue;
                 float dSq = (worldPoint - center).sqrMagnitude;
@@ -11916,28 +11911,62 @@ namespace Stratocraft.Character
 
             RigidTimberPieceKind kind = _pieces[pieceIdx].Kind;
             byte mat = _pieceMaterialIds[pieceIdx];
-            bool isMasonryOrStone = kind is RigidTimberPieceKind.MasonryBlock
-                                        or RigidTimberPieceKind.ArchVoussoir
-                                        or RigidTimberPieceKind.ArchKeystone
-                                    || mat is MaterialIdCatalog.Stone
-                                        or MaterialIdCatalog.Cobblestone
-                                        or MaterialIdCatalog.CutAshlarStone
-                                        or MaterialIdCatalog.DressedMarbleBlock
-                                        or MaterialIdCatalog.FiredClayBrick;
-            if (!isMasonryOrStone)
+            if (mat == MaterialIdCatalog.FiredClayBrick)
             {
-                feedback = "Taşçı keskisi yalnızca taş, tuğla veya kemer blokları üzerinde kullanılır.";
+                feedback = "Pişmiş tuğla keskiyle yontulmaz; yalnızca taş veya kemer blokları yontulur (sökmek için Sol Tık).";
                 return false;
+            }
+
+            bool isStoneOrArch = kind is RigidTimberPieceKind.MasonryBlock
+                                     or RigidTimberPieceKind.ArchVoussoir
+                                     or RigidTimberPieceKind.ArchKeystone
+                                 || mat is MaterialIdCatalog.Stone
+                                     or MaterialIdCatalog.Cobblestone
+                                     or MaterialIdCatalog.CutAshlarStone
+                                     or MaterialIdCatalog.DressedMarbleBlock;
+            if (!isStoneOrArch)
+            {
+                feedback = "Taşçı keskisi yalnızca taş veya kemer blokları üzerinde yontma yapar.";
+                return false;
+            }
+
+            if (_wallPlasterStage[pieceIdx] > 0 || _piecePaintColorId[pieceIdx] > 0)
+            {
+                feedback = "Yontmadan önce sıvayı/boyayı Sol Tık (keski) ile kazıyın!";
+                return false;
+            }
+
+            TryGetPieceStructuralMetadata(pieceIdx, out _, out byte mortarByte, out float cure01, out _, out _);
+            if (mortarByte != 0 && cure01 >= 0.45f)
+            {
+                feedback = $"Harç priz almış ({cure01 * 100f:0}%) — artık gönyelenemez! Sökmek için Sol Tık (keski, %75 sağlam) kullanın.";
+                return false;
+            }
+
+            if (kind == RigidTimberPieceKind.ArchKeystone)
+            {
+                int neighborVoussoirs = 0;
+                Vector3 kp = ToUnityVec3(_pieces[pieceIdx].Position);
+                for (int i = 0; i < _pieceCount; i++)
+                {
+                    if (i == pieceIdx || _pieceRemoved[i] != 0) continue;
+                    if (_pieces[i].Kind != RigidTimberPieceKind.ArchVoussoir) continue;
+                    if ((ToUnityVec3(_pieces[i].Position) - kp).sqrMagnitude <= 1.85f * 1.85f)
+                    {
+                        neighborVoussoirs++;
+                    }
+                }
+                if (neighborVoussoirs < 2)
+                {
+                    feedback = "Kilit taşı (ArchKeystone) gönyelenip kilitlenmek için en az 2 komşu kemer taşına (ArchVoussoir) ihtiyaç duyar!";
+                    return false;
+                }
+                _pieces[pieceIdx].NotchFlags = TimberJoineryKind.KeystoneLock;
             }
 
             if (mat is MaterialIdCatalog.Stone or MaterialIdCatalog.Cobblestone || mat == 0)
             {
                 _pieceMaterialIds[pieceIdx] = MaterialIdCatalog.CutAshlarStone;
-            }
-
-            if (kind == RigidTimberPieceKind.ArchKeystone)
-            {
-                _pieces[pieceIdx].NotchFlags = TimberJoineryKind.KeystoneLock;
             }
 
             _pieceSettlementFlags[pieceIdx] |= 2;
@@ -11946,7 +11975,127 @@ namespace Stratocraft.Character
 
             feedback = kind is RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone
                 ? "Kemer taşı keskiyle gönyelendi ve yuvaya oturtuldu!"
-                : "Taş/tuğla blok keskiyle düzeltildi (Kesme Taş pahı işlendi).";
+                : "Taş blok keskiyle düzeltildi (Kesme Taş pahı işlendi).";
+            return true;
+        }
+
+        /// <summary>
+        /// Alan 1 v3 + Alan 4: ToolMasonChisel LMB — Sivali/boyali blokta en ust katmani soyar.
+        /// </summary>
+        public bool TryStripPlasterOrPaintWithChisel(int pieceIdx, out string feedback)
+        {
+            feedback = string.Empty;
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                return false;
+            }
+
+            if (_piecePaintColorId[pieceIdx] > 0)
+            {
+                _piecePaintColorId[pieceIdx] = 0;
+                RebuildPieceMeshVisual(pieceIdx);
+                FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
+                feedback = "Boya katmanı keskiyle kazındı.";
+                return true;
+            }
+
+            byte stage = _wallPlasterStage[pieceIdx];
+            if (stage == 0) return false;
+
+            if (stage >= (byte)WallPlasterStage.LimeWashedPlaster)
+            {
+                _wallPlasterStage[pieceIdx] = (byte)WallPlasterStage.ClayStrawPlasterCured;
+                _wallPlasterCure01[pieceIdx] = 1f;
+                feedback = "Kireç badana katmanı keskiyle kazındı (altta kurumuş sıva kaldı).";
+            }
+            else
+            {
+                if (stage == (byte)WallPlasterStage.ClayStrawPlasterWet && _wetPlasterCount > 0)
+                {
+                    _wetPlasterCount--;
+                }
+                _wallPlasterStage[pieceIdx] = 0;
+                _wallPlasterCure01[pieceIdx] = 0f;
+                feedback = "Sıva katmanı keskiyle tamamen kazındı (blok yüzeyi açığa çıktı).";
+            }
+
+            RebuildPieceMeshVisual(pieceIdx);
+            FlushDirtyStaticTimberChunks(_lastSharedVoxelMat, maxChunksBudget: 4);
+            return true;
+        }
+
+        public byte GetPieceMaterialId(int pieceIdx) =>
+            (uint)pieceIdx < (uint)_pieceCount ? _pieceMaterialIds[pieceIdx] : (byte)0;
+
+        /// <summary>
+        /// Alan 1 v3 + Alan 4: ToolMasonChisel LMB — Katmansiz priz almis tas/tugla blogu keskiyle soker (%75 saglam, %25 moloz).
+        /// </summary>
+        public bool TryDismantleCuredBlockWithChisel(
+            int pieceIdx,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            Stage1TimberInteriorController? interiorCtrl,
+            out byte salvagedMaterialId,
+            out int salvagedCount,
+            out bool intactReturned,
+            out string feedback)
+        {
+            salvagedMaterialId = 0;
+            salvagedCount = 0;
+            intactReturned = false;
+            feedback = string.Empty;
+
+            if ((uint)pieceIdx >= (uint)_pieceCount || _pieceRemoved[pieceIdx] != 0)
+            {
+                feedback = "Hedef parça geçersiz.";
+                return false;
+            }
+
+            RigidStructurePiece p = _pieces[pieceIdx];
+            bool isMasonry = p.Kind is RigidTimberPieceKind.MasonryBlock
+                                 or RigidTimberPieceKind.ArchVoussoir
+                                 or RigidTimberPieceKind.ArchKeystone;
+            if (!isMasonry)
+            {
+                feedback = "Taşçı keskisiyle söküm yalnızca tuğla, kesme taş veya kemer blokları içindir.";
+                return false;
+            }
+
+            if (_wallPlasterStage[pieceIdx] > 0 || _piecePaintColorId[pieceIdx] > 0)
+            {
+                return TryStripPlasterOrPaintWithChisel(pieceIdx, out feedback);
+            }
+
+            if (HasDependentLoadedPieces(pieceIdx, out int depCount, out RigidTimberPieceKind depKind, interiorCtrl))
+            {
+                feedback = $"Bu blok {depCount} adet üst yük ({depKind}) taşıyor! Önce üsttekileri sökün.";
+                return true;
+            }
+
+            uint pid = p.PieceId;
+            int islandId = p.IslandId;
+            byte rawMat = ResolveSalvageMaterialIdDec04(pieceIdx, in p, out string intactLabel);
+            bool isCreative = (_pieceEnvDamageFlags[pieceIdx] & (byte)PieceEnvDamageFlags.IsCreativePlaced) != 0;
+
+            MarkPieceRemovedAndCleanupVisual(pieceIdx);
+            _pieces[pieceIdx].State = RigidTimberState.StaticLooseEntity;
+            TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), pid);
+            MarkIslandPlayerModified(islandId);
+            MarkIslandDirty(islandId);
+            ReevaluateStaticEquilibrium(worldChunks);
+
+            if (isCreative)
+            {
+                feedback = $"[F4] {intactLabel} keskiyle temizce söküldü (Creative malzeme iadesi yok).";
+                return true;
+            }
+
+            uint roll = MortarConstants.SplitMix32(pid ^ 0x51A7C31Fu) % 100u;
+            intactReturned = roll < 75u;
+            salvagedMaterialId = intactReturned ? rawMat : MaterialIdCatalog.LooseRubble;
+            salvagedCount = 1;
+            feedback = intactReturned
+                ? $"⛏️ Keskiyle priz almış {intactLabel} sağlam söküldü! (+1 {intactLabel}, %75 sağlam)"
+                : $"⛏️ {intactLabel} keskiyle sökülürken çatladı! (+1 Moloz, %25 fire)";
             return true;
         }
 
