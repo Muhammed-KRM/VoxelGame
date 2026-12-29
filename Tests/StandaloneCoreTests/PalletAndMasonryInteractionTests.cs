@@ -535,6 +535,9 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(reg.TryPlaceArchitecturalStation(
                 ArchitecturalStationType.MasonsChiselTable, Vector3.UnitX, 0f,
                 false, true, true, 4f, true, out uint chiselId, out _), Is.True);
+            Assert.That(reg.TryStepMasonsChisel4FaceAshlar(chiselId, 0, true, true, 1f, out _, out _), Is.False,
+                "Ham taş yüklenmeden bedava kesme taş üretilmemelidir.");
+            Assert.That(reg.TryLoadStationInput(chiselId, rawUnits: 1, fuelUnits: 0, attachBellows: false, out _), Is.True);
             for (int f = 0; f < 4; f++)
             {
                 Assert.That(reg.TryStepMasonsChisel4FaceAshlar(chiselId, f, true, true, 1f, out int chips, out bool done), Is.True);
@@ -552,6 +555,7 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(reg.TryPlaceArchitecturalStation(
                 ArchitecturalStationType.SteelRebarBench, new Vector3(0f, 0f, 3f), 0f,
                 false, true, true, 4f, true, out uint steelId, out _), Is.True);
+            Assert.That(reg.TryLoadStationInput(steelId, rawUnits: 3, fuelUnits: 0, attachBellows: false, out _), Is.True);
             Assert.That(reg.TryStepHeatedSteelRebarBenchStrike(
                 steelId, SteelForgeProductKind.SteelRebarBundle, ironStockUnits: 3, heatedTempC: 600f,
                 hasTongs: true, hasForgeHammer: true, out bool coldRej, out _), Is.False);

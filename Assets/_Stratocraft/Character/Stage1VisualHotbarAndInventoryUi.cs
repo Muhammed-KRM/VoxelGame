@@ -373,28 +373,8 @@ namespace Stratocraft.Character
         /// </summary>
         public static bool IsPhysicalOnlyCarryItem(InventoryItemKind kind, byte subId = 0)
         {
-            return kind switch
-            {
-                InventoryItemKind.FiredBrick or
-                InventoryItemKind.AdobeBrick or
-                InventoryItemKind.RoofTile or
-                InventoryItemKind.AshlarBlock or
-                InventoryItemKind.FreshConcreteBucket or
-                InventoryItemKind.GrobetonLevelingBucket or
-                InventoryItemKind.RomanPozzolanaConcreteBucket or
-                InventoryItemKind.HydraulicResonanceConcreteBucket or
-                InventoryItemKind.MortarBucket or
-                InventoryItemKind.RammedEarthMixBucket or
-                InventoryItemKind.SteelHBeamColumn or
-                InventoryItemKind.SteelXBraceAndDeck or
-                InventoryItemKind.LogDebarked or
-                InventoryItemKind.TimberPlank or
-                InventoryItemKind.TimberBeam or
-                InventoryItemKind.GroovedTimberPost or
-                InventoryItemKind.DoorKit => true,
-                InventoryItemKind.ToolFluidBucket => subId != 0,
-                _ => false
-            };
+            return InventoryWeightAndEncumbranceSystem.IsStrictlyPhysicalCarryOnly((int)kind, subId) ||
+                   (kind == InventoryItemKind.ToolFluidBucket && subId != 0);
         }
 
         private static bool IsPhysicalCarryBucketItem(InventoryItemKind kind, byte subId)
@@ -895,14 +875,32 @@ namespace Stratocraft.Character
                 }
             }
 
-            // 3) Hotbardaki ilk bos yuvaya koy (boylece yerden alinan esya alt barda aninda gorunur ve eline alinabilir!)
+            // 3) Hotbardaki ilk bos yuvaya koy (35 kg tavan denetimli!)
             for (int i = 0; i < HotbarSlotCount && remaining > 0; i++)
             {
                 ref VisualInventorySlot slot = ref HotbarSlots[i];
                 if (slot.IsEmpty)
                 {
                     int add = Mathf.Min(maxStack, remaining);
+                    if (!IsCreativeMode && unitMassKg > 0.0001f)
+                    {
+                        float freeKg = InventoryWeightAndEncumbranceSystem.BackpackMaxMassKg - currentBagMassKg + 1e-4f;
+                        int maxByMass = freeKg > 0f ? (int)Mathf.Floor(freeKg / unitMassKg) : 0;
+                        if (maxByMass < add) add = maxByMass;
+                        if (add <= 0)
+                        {
+                            if (!loggedBagCapReject)
+                            {
+                                loggedBagCapReject = true;
+                                InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                                    (int)kind, subId, 0, 1, currentBagMassKg, false, isHotbar: true, out string hotbarReject);
+                                ShowCarryRejectToast(hotbarReject);
+                            }
+                            break;
+                        }
+                    }
                     slot = new VisualInventorySlot { Kind = kind, SubId = subId, Count = add, Durability01 = 1.0f, ShapeDna = resolvedDna };
+                    currentBagMassKg += unitMassKg * add;
                     remaining -= add;
                     addedCount += add;
                     if (firstPlacedHotbarIdx < 0) firstPlacedHotbarIdx = i;
@@ -2875,6 +2873,12 @@ namespace Stratocraft.Character
             if (SelectedHotbarIndex >= 0 && SelectedHotbarIndex < HotbarSlotCount && HotbarSlots[SelectedHotbarIndex].IsEmpty &&
                 (IsCreativeMode || item.Count <= maxStack))
             {
+                if (!IsCreativeMode && !InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                        (int)item.Kind, item.SubId, 0, item.Count, currentBagMassKg, false, isHotbar: true, out string hotbarReject))
+                {
+                    if (!loggedBagCap) ShowCarryRejectToast(hotbarReject);
+                    return false;
+                }
                 HotbarSlots[SelectedHotbarIndex] = item;
                 placedInHotbar = true;
                 placedIndex = SelectedHotbarIndex;
@@ -2885,6 +2889,12 @@ namespace Stratocraft.Character
             {
                 if (HotbarSlots[h].IsEmpty && (IsCreativeMode || item.Count <= maxStack))
                 {
+                    if (!IsCreativeMode && !InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
+                            (int)item.Kind, item.SubId, 0, item.Count, currentBagMassKg, false, isHotbar: true, out string hotbarReject))
+                    {
+                        if (!loggedBagCap) ShowCarryRejectToast(hotbarReject);
+                        return false;
+                    }
                     HotbarSlots[h] = item;
                     placedInHotbar = true;
                     placedIndex = h;

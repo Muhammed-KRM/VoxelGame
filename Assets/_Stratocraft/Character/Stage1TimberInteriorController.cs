@@ -460,6 +460,9 @@ namespace Stratocraft.Character
             return hitDist > 0.02f && hitDist <= maxDist;
         }
 
+        public bool HasAimedFixture(Vector3 playerPos, Vector3 camPos, Vector3 camFwd, float maxDist = 3.35f) =>
+            FindTargetedOrNearestFixture(playerPos, camPos, camFwd, maxDist) >= 0;
+
         private int FindTargetedOrNearestFixture(Vector3 playerPos, Vector3 camPos, Vector3 camFwd, float maxDist = 3.2f)
         {
             // DEC-01: Yalnizca kesin 3B isin-OBB slab kesismesi! Sifir koni (dot >= 0.88) ve sifir FindNearest fallback!

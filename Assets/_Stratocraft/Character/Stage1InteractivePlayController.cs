@@ -6203,6 +6203,7 @@ namespace Stratocraft.Character
                 {
                     RigidTimberPieceKind retKind = _rigidTimberBridge.LastRetrievedPieceKind;
                     byte retMat = _rigidTimberBridge.LastRetrievedMaterialId;
+                    bool noDropCreative = _holsterCtrl.IsCreativeMode || _rigidTimberBridge.LastRetrievedWasCreativePlaced;
                     Vector3 fwdDrop = new Vector3(PlayerCamera.transform.forward.x, 0f, PlayerCamera.transform.forward.z).normalized;
                     if (fwdDrop.sqrMagnitude < 1e-4f) fwdDrop = Vector3.forward;
                     Vector3 dropPt = transform.position + fwdDrop * 1.4f + Vector3.up * 0.35f;
@@ -6211,67 +6212,101 @@ namespace Stratocraft.Character
                         retKind == RigidTimberPieceKind.ArchVoussoir ||
                         retKind == RigidTimberPieceKind.ArchKeystone)
                     {
-                        InventoryItemKind mKind = retMat == MaterialIdCatalog.AdobeBrickBlock
-                            ? InventoryItemKind.AdobeBrick
-                            : (retMat == MaterialIdCatalog.CutAshlarStone ||
-                               retMat == MaterialIdCatalog.DressedMarbleBlock ||
-                               retMat == MaterialIdCatalog.StoneBrick ||
-                               retMat == MaterialIdCatalog.LimeMortarStoneWall ||
-                               retMat == MaterialIdCatalog.Stone
-                                ? InventoryItemKind.AshlarBlock
-                                : InventoryItemKind.FiredBrick);
-                        CarryKind cKind = mKind == InventoryItemKind.AshlarBlock ? CarryKind.AshlarBlock
-                            : (mKind == InventoryItemKind.AdobeBrick ? CarryKind.GreenBrickStack : CarryKind.BrickStack);
-                        float uMass = mKind == InventoryItemKind.AshlarBlock ? 36.0f : (mKind == InventoryItemKind.AdobeBrick ? 5.0f : 3.2f);
-                        if (!_holsterCtrl.IsCreativeMode &&
-                            _holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(cKind, (ushort)mKind, 1, uMass, emitLog: false))
+                        if (noDropCreative)
                         {
-                            _miningCtrl.LastFeedbackText = $"🧱 {mKind} sökülüp İKİ ELİNE geri alındı ([G] bırak, palete [E] diz)!";
+                            _miningCtrl.LastFeedbackText = "🧱 Yaratıcı modda blok silindi (0 iade).";
                         }
                         else
                         {
-                            _miningCtrl.SpawnPhysicalWorldItem(dropPt, mKind, 0, 1, default, SharedVoxelMaterial);
-                            _miningCtrl.LastFeedbackText = $"🧱 {mKind} sökülüp önüne bırakıldı (kütüğe dönüşmez!).";
+                            InventoryItemKind mKind = retMat == MaterialIdCatalog.AdobeBrickBlock
+                                ? InventoryItemKind.AdobeBrick
+                                : (retMat == MaterialIdCatalog.CutAshlarStone ||
+                                   retMat == MaterialIdCatalog.DressedMarbleBlock ||
+                                   retMat == MaterialIdCatalog.StoneBrick ||
+                                   retMat == MaterialIdCatalog.LimeMortarStoneWall ||
+                                   retMat == MaterialIdCatalog.Stone
+                                    ? InventoryItemKind.AshlarBlock
+                                    : InventoryItemKind.FiredBrick);
+                            CarryKind cKind = mKind == InventoryItemKind.AshlarBlock ? CarryKind.AshlarBlock
+                                : (mKind == InventoryItemKind.AdobeBrick ? CarryKind.GreenBrickStack : CarryKind.BrickStack);
+                            float uMass = mKind == InventoryItemKind.AshlarBlock ? 36.0f : (mKind == InventoryItemKind.AdobeBrick ? MortarConstants.AdobeBrickCanonicalMassKg : 3.2f);
+                            if (_holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(cKind, (ushort)mKind, 1, uMass, emitLog: false))
+                            {
+                                _miningCtrl.LastFeedbackText = $"🧱 {mKind} sökülüp İKİ ELİNE geri alındı ([G] bırak, palete [E] diz)!";
+                            }
+                            else
+                            {
+                                _miningCtrl.SpawnPhysicalWorldItem(dropPt, mKind, 0, 1, default, SharedVoxelMaterial);
+                                _miningCtrl.LastFeedbackText = $"🧱 {mKind} sökülüp önüne bırakıldı (kütüğe dönüşmez!).";
+                            }
                         }
                     }
                     else if (retKind == RigidTimberPieceKind.ConcreteElement)
                     {
-                        _miningCtrl.SpawnPhysicalWorldItem(dropPt, InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Stone, 2, default, SharedVoxelMaterial);
-                        _miningCtrl.LastFeedbackText = "🪨 Beton eleman kırılarak söküldü → 2× Moloz/Agrega yere düştü (kütüğe dönüşmez!).";
-                    }
-                    else if (retKind == RigidTimberPieceKind.SteelHBeam || retKind == RigidTimberPieceKind.SteelDeck)
-                    {
-                        InventoryItemKind sKind = retKind == RigidTimberPieceKind.SteelDeck
-                            ? InventoryItemKind.SteelXBraceAndDeck
-                            : InventoryItemKind.SteelHBeamColumn;
-                        if (!_holsterCtrl.IsCreativeMode &&
-                            _holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(CarryKind.TimberBoardStack, (ushort)sKind, 1, 24.0f, emitLog: false))
+                        if (noDropCreative)
                         {
-                            _miningCtrl.LastFeedbackText = $"🏗️ {sKind} sökülüp iki eline geri alındı!";
+                            _miningCtrl.LastFeedbackText = "🪨 Yaratıcı modda beton eleman silindi (0 iade).";
                         }
                         else
                         {
-                            _miningCtrl.SpawnPhysicalWorldItem(dropPt, sKind, 0, 1, default, SharedVoxelMaterial);
-                            _miningCtrl.LastFeedbackText = $"🏗️ {sKind} sökülüp önüne bırakıldı (kütüğe dönüşmez!).";
+                            _miningCtrl.SpawnPhysicalWorldItem(dropPt, InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Stone, 2, default, SharedVoxelMaterial);
+                            _miningCtrl.LastFeedbackText = "🪨 Beton eleman kırılarak söküldü → 2× Moloz/Agrega yere düştü (kütüğe dönüşmez!).";
                         }
                     }
-                    else if (!_holsterCtrl.IsCarryingShoulderLog && !_logArchCartCtrl.IsPullingCart && retrievedLenM <= 7.0f)
+                    else if (retKind == RigidTimberPieceKind.SteelHBeam || retKind == RigidTimberPieceKind.SteelDeck)
                     {
-                        _holsterCtrl.IsCarryingShoulderLog = true;
-                        _holsterCtrl.ShoulderLogMaterialId = retrievedWoodMat;
-                        _holsterCtrl.ShoulderLogExactLengthM = retrievedLenM;
-                        _holsterCtrl.ShoulderLogDiameterM = retrievedDiamM;
-                        _miningCtrl.LastFeedbackText = $"🪵 {retrievedLenM:F2}m kütük sökülüp OMUZUNA geri alındı! Doğru yere [Sol Tık] ile dik!";
+                        if (noDropCreative)
+                        {
+                            _miningCtrl.LastFeedbackText = "🏗️ Yaratıcı modda çelik eleman silindi (0 iade).";
+                        }
+                        else
+                        {
+                            InventoryItemKind sKind = retKind == RigidTimberPieceKind.SteelDeck
+                                ? InventoryItemKind.SteelXBraceAndDeck
+                                : InventoryItemKind.SteelHBeamColumn;
+                            if (_holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(CarryKind.TimberBoardStack, (ushort)sKind, 1, 24.0f, emitLog: false))
+                            {
+                                _miningCtrl.LastFeedbackText = $"🏗️ {sKind} sökülüp iki eline geri alındı!";
+                            }
+                            else
+                            {
+                                _miningCtrl.SpawnPhysicalWorldItem(dropPt, sKind, 0, 1, default, SharedVoxelMaterial);
+                                _miningCtrl.LastFeedbackText = $"🏗️ {sKind} sökülüp önüne bırakıldı (kütüğe dönüşmez!).";
+                            }
+                        }
+                    }
+                    else if (noDropCreative)
+                    {
+                        _miningCtrl.LastFeedbackText = "🪵 Yaratıcı modda ahşap parça silindi (0 iade).";
                     }
                     else
                     {
-                        _collapseBridge.SpawnExactLengthFallenLog(dropPt, fwdDrop, retrievedWoodMat, retrievedLenM, retrievedDiamM, SharedVoxelMaterial);
-                        _miningCtrl.LastFeedbackText = $"{retrieveTimberMsg} Önüne bırakıldı — [E] ile omuzlayabilir veya el arabasına yükleyebilirsin!";
+                        float estLogMassKg = WoodSpeciesPhysicsLut.ComputeCylinderMassKg(
+                            _rigidTimberBridge.LastRetrievedPieceSpecies, retrievedLenM, retrievedDiamM, 0.25f);
+                        float maxShoulderLenM = estLogMassKg <= PhysicalCarryState.MaxLightLongLogMassKg
+                            ? PhysicalCarryState.MaxLightShoulderLogLengthM
+                            : PhysicalCarryState.MaxStandardShoulderLogLengthM;
+                        bool fitsSoloShoulder = estLogMassKg <= PhysicalCarryState.MaxSoloShoulderLogMassKg &&
+                                                retrievedLenM <= maxShoulderLenM;
+
+                        if (!_holsterCtrl.IsCarryingShoulderLog && !_logArchCartCtrl.IsPullingCart && fitsSoloShoulder)
+                        {
+                            _holsterCtrl.IsCarryingShoulderLog = true;
+                            _holsterCtrl.ShoulderLogMaterialId = retrievedWoodMat;
+                            _holsterCtrl.ShoulderLogExactLengthM = retrievedLenM;
+                            _holsterCtrl.ShoulderLogDiameterM = retrievedDiamM;
+                            _miningCtrl.LastFeedbackText = $"🪵 {retrievedLenM:F2}m ({estLogMassKg:F0} kg) kütük sökülüp OMUZUNA geri alındı! Doğru yere [Sol Tık] ile dik!";
+                        }
+                        else
+                        {
+                            _collapseBridge.SpawnExactLengthFallenLog(dropPt, fwdDrop, retrievedWoodMat, retrievedLenM, retrievedDiamM, SharedVoxelMaterial);
+                            _miningCtrl.LastFeedbackText = $"{retrieveTimberMsg} Önüne bırakıldı — {(fitsSoloShoulder ? "[E] ile omuzlayabilir veya" : $"omuz sınırını ({maxShoulderLenM:F2}m / {PhysicalCarryState.MaxSoloShoulderLogMassKg:F0} kg) aştığı için")} el arabasına yükleyebilirsin!";
+                        }
                     }
 
-                    int salIntact = _rigidTimberBridge.LastDismantleIntactNails;
-                    int salBent = _rigidTimberBridge.LastDismantleBentNails;
-                    int salShattered = _rigidTimberBridge.LastDismantleShatteredPegs;
+                    int salIntact = noDropCreative ? 0 : _rigidTimberBridge.LastDismantleIntactNails;
+                    int salBent = noDropCreative ? 0 : _rigidTimberBridge.LastDismantleBentNails;
+                    int salShattered = noDropCreative ? 0 : _rigidTimberBridge.LastDismantleShatteredPegs;
                     if (salIntact > 0)
                         _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.WroughtIronNail, 0, salIntact, _miningCtrl);
                     if (salBent > 0)
@@ -6549,33 +6584,59 @@ namespace Stratocraft.Character
                 string pendingMasonryLockMsg = string.Empty;
                 if (!consumedEarlyInteract && PlayerCamera != null)
                 {
-                    bool pickedMasonry = _rigidTimberBridge.TryPickupLooseAimedMasonryPiece(
-                        centralRayE.origin,
-                        centralRayE.direction,
-                        4.2f,
-                        out byte looseMatId,
-                        out _,
-                        out string loosePickMsg);
-                    if (pickedMasonry)
+                    if (_holsterCtrl.PhysicalCarry.IsCarrying &&
+                        _holsterCtrl.PhysicalCarry.Kind != CarryKind.BrickStack &&
+                        _holsterCtrl.PhysicalCarry.Kind != CarryKind.GreenBrickStack &&
+                        _holsterCtrl.PhysicalCarry.Kind != CarryKind.AshlarBlock)
                     {
-                        InventoryItemKind mKind = looseMatId == MaterialIdCatalog.AdobeBrickBlock
-                            ? InventoryItemKind.AdobeBrick
-                            : (looseMatId == MaterialIdCatalog.CutAshlarStone || looseMatId == MaterialIdCatalog.Stone
-                                ? InventoryItemKind.AshlarBlock
-                                : InventoryItemKind.FiredBrick);
-                        CarryKind cKind = mKind == InventoryItemKind.AshlarBlock ? CarryKind.AshlarBlock
-                            : (mKind == InventoryItemKind.AdobeBrick ? CarryKind.GreenBrickStack : CarryKind.BrickStack);
-                        float uMass = mKind == InventoryItemKind.AshlarBlock ? 36.0f : (mKind == InventoryItemKind.AdobeBrick ? 5.0f : 3.2f);
-                        if (!_holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(cKind, (ushort)mKind, 1, uMass, emitLog: false))
-                        {
-                            _miningCtrl.SpawnPhysicalWorldItem(transform.position + centralRayE.direction * 1.1f + Vector3.up * 0.3f, mKind, 0, 1, default, SharedVoxelMaterial);
-                        }
-                        _miningCtrl.LastFeedbackText = loosePickMsg;
+                        // B6: El doluysa tugla/tas blok sokulup yere dusurulmez
+                        const string handsBusyMsg = "Elleriniz dolu! Bloğu [E] ile almak için önce elinizdekini [G] ile bırakın.";
+                        _holsterCtrl.InventoryUi.ShowCarryRejectToast(handsBusyMsg);
+                        _miningCtrl.LastFeedbackText = $"⚠️ {handsBusyMsg}";
                         consumedEarlyInteract = true;
                     }
-                    else if (!string.IsNullOrEmpty(loosePickMsg))
+                    else
                     {
-                        pendingMasonryLockMsg = loosePickMsg;
+                        bool pickedMasonry = _rigidTimberBridge.TryPickupLooseAimedMasonryPiece(
+                            centralRayE.origin,
+                            centralRayE.direction,
+                            4.2f,
+                            out byte looseMatId,
+                            out _,
+                            out string loosePickMsg);
+                        if (pickedMasonry)
+                        {
+                            if (_holsterCtrl.IsCreativeMode || _rigidTimberBridge.LastRetrievedWasCreativePlaced)
+                            {
+                                _miningCtrl.LastFeedbackText = "🧱 Yaratıcı modda blok silindi (0 iade).";
+                            }
+                            else
+                            {
+                                InventoryItemKind mKind = looseMatId == MaterialIdCatalog.AdobeBrickBlock
+                                    ? InventoryItemKind.AdobeBrick
+                                    : (looseMatId == MaterialIdCatalog.CutAshlarStone || looseMatId == MaterialIdCatalog.Stone
+                                        ? InventoryItemKind.AshlarBlock
+                                        : InventoryItemKind.FiredBrick);
+                                CarryKind cKind = mKind == InventoryItemKind.AshlarBlock ? CarryKind.AshlarBlock
+                                    : (mKind == InventoryItemKind.AdobeBrick ? CarryKind.GreenBrickStack : CarryKind.BrickStack);
+                                float uMass = mKind == InventoryItemKind.AshlarBlock ? 36.0f : (mKind == InventoryItemKind.AdobeBrick ? MortarConstants.AdobeBrickCanonicalMassKg : 3.2f);
+                                if (!_holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(cKind, (ushort)mKind, 1, uMass, emitLog: false))
+                                {
+                                    const string b6Reject = "Elleriniz dolu veya taşıma sınırına ulaşıldı! Önce [G] ile bırakın.";
+                                    _holsterCtrl.InventoryUi.ShowCarryRejectToast(b6Reject);
+                                    _miningCtrl.LastFeedbackText = $"⚠️ {b6Reject}";
+                                }
+                                else
+                                {
+                                    _miningCtrl.LastFeedbackText = loosePickMsg;
+                                }
+                            }
+                            consumedEarlyInteract = true;
+                        }
+                        else if (!string.IsNullOrEmpty(loosePickMsg))
+                        {
+                            pendingMasonryLockMsg = loosePickMsg;
+                        }
                     }
                 }
                 if (!consumedEarlyInteract && _timberInteriorCtrl.TryInteract(
@@ -6895,10 +6956,19 @@ namespace Stratocraft.Character
             RecordHolsterSubSpan(4, ht4, out long ht5);
             if (!uiBlocked)
             {
+                bool hasInteractableTarget = false;
+                if (PlayerCamera != null)
+                {
+                    Ray scoopBlockRay = SingleCrosshairRaycaster.CreateCentralCrosshairRay(PlayerCamera);
+                    hasInteractableTarget =
+                        _timberInteriorCtrl.HasAimedFixture(transform.position, scoopBlockRay.origin, scoopBlockRay.direction, 3.35f) ||
+                        _wheelbarrowCtrl.HasAimedWheelbarrow(PlayerCamera, transform.position, out _, out _);
+                }
                 _miningCtrl.StepHandSoilScooping(
                     dt, PlayerCamera, transform.position,
                     _movementBridge.MovementState.Stance == CharacterStance.Crouching,
-                    _worldChunks, _fluidChunks, _dirtyChunks, _holsterCtrl, _combatBridge);
+                    _worldChunks, _fluidChunks, _dirtyChunks, _holsterCtrl, _combatBridge,
+                    hasInteractableTarget: hasInteractableTarget);
             }
             _miningCtrl.StepDroppedWorldItems(dt, transform.position, _worldChunks, _holsterCtrl);
             RecordHolsterSubSpan(5, ht5, out _);
@@ -15937,8 +16007,8 @@ namespace Stratocraft.Character
         {
             if (dt <= 0f) return;
 
-            bool nearBrazier = IsNearAnySiteBrazier(transform.position);
-            _rigidTimberBridge.NearSiteBrazierHint = nearBrazier;
+            // Alan 3 P0: Oyuncu-merkezli mangal kisayolu kaldirildi (parca-merkezli isinma bridge icinde denetlenir)
+            _rigidTimberBridge.NearSiteBrazierHint = false;
 
             if (_concreteSlurrySystem.ActivePuddleCount > 0)
             {
@@ -15946,7 +16016,7 @@ namespace Stratocraft.Character
                 _concreteSlurrySystem.StepSimulation(
                     dt,
                     ambientTempC,
-                    nearBrazier,
+                    false,
                     _holsterCtrl.IsCreativeMode,
                     out int dirtyMask);
                 if (dirtyMask != 0)
@@ -15956,8 +16026,7 @@ namespace Stratocraft.Character
             }
             _concreteSlurryVisualCtrl.Tick(dt);
 
-            if (_holsterCtrl.IsCreativeMode) return;
-
+            // Alan 3 & 6 P0: Kuresel creative return kaldirildi; Creative damgali kovalar haric Pot-Life isler.
             _potLifeTickAccumSec += dt;
             if (_potLifeTickAccumSec < 0.25f) return;
             float stepDt = _potLifeTickAccumSec;
@@ -15971,7 +16040,9 @@ namespace Stratocraft.Character
             {
                 bool isHotbar = s < hotbarCount;
                 VisualInventorySlot slot = isHotbar ? inv.HotbarSlots[s] : inv.BackpackSlots[s - hotbarCount];
-                if (slot.IsEmpty || !IsConcreteBucketItemKind(slot.Kind) || slot.SubId == ConcreteBucketSolidifiedSubId)
+                if (slot.IsEmpty ||
+                    !IsConcreteBucketItemKind(slot.Kind) ||
+                    slot.SubId == ConcreteBucketSolidifiedSubId)
                 {
                     _inventoryBucketMixKind[s] = ConcreteMixKind.None;
                     _inventoryBucketPotLifeSec[s] = 0f;
@@ -15987,12 +16058,12 @@ namespace Stratocraft.Character
                     _inventoryBucketPotLifeSec[s] = started.RemainingSeconds;
                 }
 
-                bool mixerPoweredNearPlayer = _timberSiteRigCtrl.IsMixerPoweredAtPos(transform.position);
+                // Alan 3 P0: Oyuncu-merkezli mikser kisayolu kaldirildi (yalnizca mikserle bagli tekne korunur)
                 float nextRem = ConcreteMixChemistryEvaluator.StepPotLifeSeconds(
                     mixKind,
                     _inventoryBucketPotLifeSec[s],
                     stepDt,
-                    isContinuousMixerRunning: mixerPoweredNearPlayer,
+                    isContinuousMixerRunning: false,
                     out bool justExpired,
                     isCreativeMode: false,
                     emitLogOnExpire: true);
@@ -16687,14 +16758,18 @@ namespace Stratocraft.Character
                     return false;
                 }
 
-                float cure01 = creative ? 1f : 0.25f;
+                float cure01 = creative ? 1f : MortarConstants.MasonryInitialPlacementCureSurvival;
 
                 if (_rigidTimberBridge.TryPlaceArchitecturalSchoolPiece(
                         placePos, rot, he, RigidTimberPieceKind.MasonryBlock, matId,
                         StructuralElementRole.AshlarMasonryWall, creative ? MortarType.Lime : mortar, cure01,
                         TemporarySupportFlags.None, isGrounded, isCylinder: false,
-                        _worldChunks, SharedVoxelMaterial, out _))
+                        _worldChunks, SharedVoxelMaterial, out int placedMasonryIdx))
                 {
+                    if (creative)
+                    {
+                        _rigidTimberBridge.SetPieceEnvDamageFlag(placedMasonryIdx, PieceEnvDamageFlags.IsCreativePlaced);
+                    }
                     _miningCtrl.LastFeedbackText =
                         $"🧱 {(isBrick ? "Tuğla" : "Kesme Taş")} harçlı ve tam destekli yerleştirildi!";
                     RevisionDiagnosticLogger.LogEvent(
@@ -16780,8 +16855,12 @@ namespace Stratocraft.Character
             TemporarySupportFlags fFlags = (isFormwork || isShoring) ? TemporarySupportFlags.TemporarySupport : TemporarySupportFlags.None;
             if (_rigidTimberBridge.TryPlaceArchitecturalSchoolPiece(
                     fPos, rot, fHe, fk, fMat, fRole, MortarType.None, 1f, fFlags,
-                    isGrounded, fCyl, _worldChunks, SharedVoxelMaterial, out _))
+                    isGrounded, fCyl, _worldChunks, SharedVoxelMaterial, out int placedFrameIdx))
             {
+                if (creative)
+                {
+                    _rigidTimberBridge.SetPieceEnvDamageFlag(placedFrameIdx, PieceEnvDamageFlags.IsCreativePlaced);
+                }
                 _miningCtrl.LastFeedbackText = $"Serbest yapı elemanı yerleştirildi: {active.Kind}";
                 RevisionDiagnosticLogger.LogEvent(
                     "[R2-GRAVITY]",
@@ -16907,6 +16986,10 @@ namespace Stratocraft.Character
             {
                 return false;
             }
+            if (creative)
+            {
+                _rigidTimberBridge.SetPieceEnvDamageFlag(placedIdx, PieceEnvDamageFlags.IsCreativePlaced);
+            }
 
             if (!creative &&
                 rKind == RigidTimberPieceKind.ConcreteElement &&
@@ -16945,7 +17028,7 @@ namespace Stratocraft.Character
                     matId = heldItem == InventoryItemKind.FiredBrick ? MaterialIdCatalog.FiredClayBrick : MaterialIdCatalog.CutAshlarStone;
                     role = StructuralElementRole.AshlarMasonryWall;
                     mortar = MortarType.Lime;
-                    cure01 = creative ? 1f : 0.25f;
+                    cure01 = creative ? 1f : MortarConstants.MasonryInitialPlacementCureSurvival;
                     tempFlags = TemporarySupportFlags.None;
                     isCyl = false;
                     break;
@@ -18532,9 +18615,13 @@ namespace Stratocraft.Character
                         if (_rigidTimberBridge.TryPlaceArchitecturalSchoolPiece(
                                 p, r, he, RigidTimberPieceKind.MasonryBlock, matId,
                                 StructuralElementRole.AshlarMasonryWall, MortarType.Lime,
-                                creative ? 1f : 0.25f, TemporarySupportFlags.None,
-                                isGrounded: !staggerHalf, isCylinder: false, _worldChunks, SharedVoxelMaterial, out _))
+                                creative ? 1f : MortarConstants.MasonryInitialPlacementCureSurvival, TemporarySupportFlags.None,
+                                isGrounded: !staggerHalf, isCylinder: false, _worldChunks, SharedVoxelMaterial, out int coursePlacedIdx))
                         {
+                            if (creative)
+                            {
+                                _rigidTimberBridge.SetPieceEnvDamageFlag(coursePlacedIdx, PieceEnvDamageFlags.IsCreativePlaced);
+                            }
                             placed++;
                         }
                     }
@@ -21246,14 +21333,18 @@ namespace Stratocraft.Character
                         matId,
                         role,
                         MortarType.Lime,
-                        creative ? 1f : 0.25f,
+                        creative ? 1f : MortarConstants.MasonryInitialPlacementCureSurvival,
                         TemporarySupportFlags.None,
                         isGrounded: isBrickGrounded,
                         isCylinder: false,
                         _worldChunks,
                         SharedVoxelMaterial,
-                        out _,
+                        out int dragPlacedIdx,
                         deferStaticReeval: true);
+                    if (slotPlaced && creative)
+                    {
+                        _rigidTimberBridge.SetPieceEnvDamageFlag(dragPlacedIdx, PieceEnvDamageFlags.IsCreativePlaced);
+                    }
                     if (slotPlaced)
                     {
                         batchMasonryDeferred = true;

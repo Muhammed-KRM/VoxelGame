@@ -234,6 +234,22 @@ namespace Stratocraft.Core.Structures
     }
 
     /// <summary>
+    /// 5N1K Alan 1 (Tugla/Yikim): Parca bazli cevresel hasar, XP ve kaynak izleme bayraklari.
+    /// </summary>
+    [Flags]
+    public enum PieceEnvDamageFlags : byte
+    {
+        None = 0,
+        FrostCracked = 1 << 0,
+        FireScorched = 1 << 1,
+        PlacementXpGranted = 1 << 2,
+        IsReclaimed = 1 << 3,
+        IsCreativePlaced = 1 << 4,
+        WasRainWashedBelow015 = 1 << 5,
+        LegacySaveMigrated = 1 << 6
+    }
+
+    /// <summary>
     /// Kilitlenen Karar A1, A2, A3, 9-ekol kur sureleri (Bolum 2.3) ve santiye lojistigi kanonik sabitleri.
     /// </summary>
     public static class MortarConstants
@@ -312,6 +328,41 @@ namespace Stratocraft.Core.Structures
 
         /// <summary>Karar A1: Hicbir temele bagli olmayan (tam kopuk) parca jeodezik destek mesafesi (aninda 0.0s duser).</summary>
         public const ushort DetachedGeodesicDistance = ushort.MaxValue;
+
+        /// <summary>5N1K Alan 1 (Tugla): Survival modunda ilk harcli yerlesim anindaki baslangic kur orani.</summary>
+        public const float MasonryInitialPlacementCureSurvival = 0.02f;
+
+        /// <summary>5N1K Alan 1 (Tugla): Ciplak elle geri alma (undo) icin ust kur orani esigi.</summary>
+        public const float MasonryBareHandUndoMaxCure = 0.15f;
+
+        /// <summary>5N1K Alan 1 (Tugla): Kerpic tuglanin kanonik birim kutlesi (kg).</summary>
+        public const float AdobeBrickCanonicalMassKg = 3.80f;
+
+        /// <summary>
+        /// 5N1K Alan 1 (Tugla): Verilen harc/baglayici turu icin taze geri alma (fresh undo) zaman penceresini (sn) doner.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetFreshUndoWindowSeconds(MortarType mortar) => mortar switch
+        {
+            MortarType.None => float.PositiveInfinity,
+            MortarType.CobMud => 15f,
+            MortarType.Clay => 18f,
+            MortarType.Horasan => 20f,
+            MortarType.Lime => 30f,
+            MortarType.RammedEarthCompact => 20f,
+            MortarType.PortlandConcrete => 15f,
+            _ => 15f
+        };
+
+        /// <summary>Deterministik 32-bit SplitMix karistirma fonksiyonu (0-GC).</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static uint SplitMix32(uint x)
+        {
+            x += 0x9E3779B9u;
+            x = (x ^ (x >> 16)) * 0x85EBCA6Bu;
+            x = (x ^ (x >> 13)) * 0xC2B2AE35u;
+            return x ^ (x >> 16);
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float GetLoadBearingSeconds(MortarType mortar) => mortar switch

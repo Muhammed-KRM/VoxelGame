@@ -412,6 +412,9 @@ namespace Stratocraft.Inventory.Systems
             if (spec.IsRemovedOnSiteOnly && !isCreativeMode)
                 return 0;
 
+            if (IsStrictlyPhysicalCarryOnly(itemKindId, subId))
+                return 0;
+
             if (isCreativeMode)
             {
                 return spec.PocketMaxStack > 0
@@ -622,20 +625,7 @@ namespace Stratocraft.Inventory.Systems
                 return false;
             }
 
-            if (isCreativeMode)
-            {
-                rejectReason = string.Empty;
-                if (emitDiagnosticLog && (!spec.AllowsPocketOrBackpack || (!isHotbar && projectedBagMassKg > BackpackMaxMassKg + 1e-4f)))
-                {
-                    RevisionDiagnosticLogger.LogEvent(
-                        LogTagCarry,
-                        nameof(CanInsertIntoBagOrHotbar),
-                        $"DECISION=ALLOW_CREATIVE_BYPASS item={spec.CanonicalName}(#{itemKindId},sub={subId}) tier={spec.CarryTier} addQty={addQty} bagKgBefore={safeBagMassBefore:F2} bagKgAfter={projectedBagMassKg:F2} target={targetContainer} creative=true");
-                }
-                return true;
-            }
-
-            if (!spec.AllowsPocketOrBackpack)
+            if (IsStrictlyPhysicalCarryOnly(itemKindId, subId))
             {
                 if (subId != 0 && itemKindId == CanonicalInventoryItemIds.ToolFluidBucket)
                 {
@@ -653,9 +643,22 @@ namespace Stratocraft.Inventory.Systems
                     RevisionDiagnosticLogger.LogEvent(
                         LogTagCarry,
                         nameof(CanInsertIntoBagOrHotbar),
-                        $"DECISION=REJECT reason=TierBlockedFromBag item={spec.CanonicalName}(#{itemKindId},sub={subId}) tier={spec.CarryTier} unitKg={spec.UnitMassKg:F2} pocketMax={spec.PocketMaxStack} addQty={addQty} bagKgBefore={safeBagMassBefore:F2}/{BackpackMaxMassKg:F1} target={targetContainer} creative=false");
+                        $"DECISION=REJECT reason=TierBlockedFromBag item={spec.CanonicalName}(#{itemKindId},sub={subId}) tier={spec.CarryTier} unitKg={spec.UnitMassKg:F2} pocketMax={spec.PocketMaxStack} addQty={addQty} bagKgBefore={safeBagMassBefore:F2}/{BackpackMaxMassKg:F1} target={targetContainer} creative={(isCreativeMode ? "true" : "false")}");
                 }
                 return false;
+            }
+
+            if (isCreativeMode)
+            {
+                rejectReason = string.Empty;
+                if (emitDiagnosticLog && !isHotbar && projectedBagMassKg > BackpackMaxMassKg + 1e-4f)
+                {
+                    RevisionDiagnosticLogger.LogEvent(
+                        LogTagCarry,
+                        nameof(CanInsertIntoBagOrHotbar),
+                        $"DECISION=ALLOW_CREATIVE_BYPASS item={spec.CanonicalName}(#{itemKindId},sub={subId}) tier={spec.CarryTier} addQty={addQty} bagKgBefore={safeBagMassBefore:F2} bagKgAfter={projectedBagMassKg:F2} target={targetContainer} creative=true");
+                }
+                return true;
             }
 
             int projectedSlotQty = currentQty + addQty;
@@ -839,7 +842,7 @@ namespace Stratocraft.Inventory.Systems
             // --- Kategori 5: Kagir, Seramik, Kirec, Cimento ve 4 Beton Karisimi ---
             Reg(43,  "ClayTuyerePipe",                   2.60f,  CarryTier.PocketClothMat,    4,   2,  0,  16,  0,  24, fragile: true);
             Reg(45,  "ClayCruciblePot",                  2.20f,  CarryTier.PocketClothMat,    4,   2,  0,  16,  0,  24, fragile: true);
-            Reg(67,  "AdobeBrick",                       5.00f,  CarryTier.HandsAndArms,      0,   4,  8,  28,  0,  64);
+            Reg(67,  "AdobeBrick",                       3.80f,  CarryTier.HandsAndArms,      0,   4,  8,  28,  0,  64);
             Reg(70,  "QuicklimePowder",                 25.00f,  CarryTier.ExternalWorldOnly, 0,   1,  1,   6,  0,  24, rain: true);
             Reg(71,  "SlakedLimePaste",                 14.00f,  CarryTier.ExternalWorldOnly, 0,   2,  2,   8,  0,  24);
             Reg(72,  "MortarBucket",                    20.00f,  CarryTier.ExternalWorldOnly, 0,   2,  2,   6,  0,  16);

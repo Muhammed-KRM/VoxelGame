@@ -160,7 +160,7 @@ namespace Stratocraft.StandaloneCoreTests
                 // Kategori 5: Kagir, Seramik, Kirec, Cimento ve 4 Beton Karisimi
                 (43,  "ClayTuyerePipe",                   2.60f,  CarryTier.PocketClothMat,    4,   false),
                 (45,  "ClayCruciblePot",                  2.20f,  CarryTier.PocketClothMat,    4,   false),
-                (67,  "AdobeBrick",                       5.00f,  CarryTier.HandsAndArms,      0,   false),
+                (67,  "AdobeBrick",                       3.80f,  CarryTier.HandsAndArms,      0,   false),
                 (70,  "QuicklimePowder",                 25.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (71,  "SlakedLimePaste",                 14.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (72,  "MortarBucket",                    20.00f,  CarryTier.ExternalWorldOnly, 0,   false),
@@ -354,16 +354,15 @@ namespace Stratocraft.StandaloneCoreTests
                         isHotbar: isHotbar,
                         out string creativeReason);
 
-                    Assert.That(creativeAllowed, Is.True, $"Item #{itemId} must be allowed in Creative mode.");
-                    Assert.That(creativeReason, Is.Empty);
+                    Assert.That(creativeAllowed, Is.False, $"DEC-02: Physical-only item #{itemId} must remain rejected from bag/hotbar even in Creative mode.");
+                    Assert.That(creativeReason, Is.Not.Empty);
                     Assert.That(_capturedLogs.Count, Is.EqualTo(1));
                     Assert.That(_capturedLogs[0], Does.Contain("[R1-CARRY]"));
-                    Assert.That(_capturedLogs[0], Does.Contain("DECISION=ALLOW_CREATIVE_BYPASS"));
+                    Assert.That(_capturedLogs[0], Does.Contain("creative=true"));
                 }
 
                 Assert.That(InventoryWeightAndEncumbranceSystem.GetPocketMaxStack(itemId, 0, isCreativeMode: false), Is.EqualTo(0));
-                Assert.That(InventoryWeightAndEncumbranceSystem.GetPocketMaxStack(itemId, 0, isCreativeMode: true),
-                    Is.EqualTo(InventoryWeightAndEncumbranceSystem.CreativeFallbackPocketStack));
+                Assert.That(InventoryWeightAndEncumbranceSystem.GetPocketMaxStack(itemId, 0, isCreativeMode: true), Is.EqualTo(0));
             }
 
             // Sihirli kitler (31, 90, 91) survival'da RemovedMagicKitOnSiteOnly ile reddedilmeli

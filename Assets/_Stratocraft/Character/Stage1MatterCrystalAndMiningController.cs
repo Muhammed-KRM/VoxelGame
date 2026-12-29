@@ -68,6 +68,7 @@ namespace Stratocraft.Character
         private readonly List<(int cx, int cz, int minLx, int maxLx, int minWy, int maxWy, int minLz, int maxLz)> _vacuumFluidRegionsScratch = new(8);
         private float _handScoopTimer;
         private Vector3Int _handScoopTargetCell = new(int.MinValue, int.MinValue, int.MinValue);
+        private readonly uint[] _playerHandScoopAccQ24_8 = new uint[256];
         private int _worldDropSeedCounter;
 
         public const int RequiredQuartzToAwaken = 3;
@@ -895,8 +896,12 @@ namespace Stratocraft.Character
                         isCreative,
                         worldChunks,
                         dirtyChunks,
-                        onShavedDeposit: mat => CrystalStorage.TryDepositMassQ24_8(mat, CrystalMassStorageData.OneBlockQ24_8, 0),
-                        onFillWithdraw: mat => CrystalStorage.TryWithdrawNaturalBlock(mat, out _) || CrystalStorage.TryWithdrawMassQ24_8(mat, 64u, out _));
+                        onShavedDeposit: isCreative
+                            ? (Action<byte>?)null
+                            : mat => CrystalStorage.TryDepositMassQ24_8(mat, CrystalMassStorageData.OneBlockQ24_8, 0),
+                        onFillWithdraw: isCreative
+                            ? (Func<byte, bool>?)null
+                            : mat => CrystalStorage.TryWithdrawMassQ24_8(mat, CrystalMassStorageData.OneBlockQ24_8, out _));
 
                     if (res.ShavedVoxels > 0 || res.FilledVoxels > 0)
                     {
@@ -2063,14 +2068,16 @@ namespace Stratocraft.Character
             Dictionary<(int cx, int cz), ushort[]>? fluidChunks,
             HashSet<(int cx, int cz)> dirtyChunks,
             Stage1HolsterAndBackpackController holsterCtrl,
-            Stage1DirectionalCombatBridge? combatBridge = null)
+            Stage1DirectionalCombatBridge? combatBridge = null,
+            bool hasInteractableTarget = false)
         {
             bool holdE = Stage1GameSettings.IsActionKey(Stage1GameSettings.KeyInteract);
             bool lookingSteeplyDown = cam != null && cam.transform.forward.y <= -0.68f;
-            bool eligibleStance = isCrouching || lookingSteeplyDown;
+            bool eligibleStance = isCrouching && lookingSteeplyDown;
 
             if (!holdE ||
                 !eligibleStance ||
+                hasInteractableTarget ||
                 IsCrystalActive ||
                 holsterCtrl.IsBackpackOpen ||
                 holsterCtrl.ActiveHolsterSlot != 0 ||
@@ -2144,12 +2151,15 @@ namespace Stratocraft.Character
 
             byte curDens = VoxelBitUtility.GetDensityOrLiquid(raw);
             int reduced = (int)curDens - 38;
+            int actualRemovedDensity;
             if (reduced <= 26)
             {
+                actualRemovedDensity = curDens;
                 voxels[idx] = 0u;
             }
             else
             {
+                actualRemovedDensity = 38;
                 byte nextMat = mat == MaterialIdCatalog.Grass ? MaterialIdCatalog.Dirt : mat;
                 voxels[idx] = VoxelBitUtility.PackStandard(
                     nextMat,
@@ -2162,6 +2172,22 @@ namespace Stratocraft.Character
             MarkChunkAndNeighborsDirty(cx, cz, lx, lz, dirtyChunks, worldChunks, wy);
 
             _pendingMiningStaminaDrain += 2.0f;
+
+            byte accMatKey = scoopedKind == InventoryItemKind.ClayLump
+                ? MaterialIdCatalog.Clay
+                : (mat == MaterialIdCatalog.Grass ? MaterialIdCatalog.Dirt : mat);
+            uint gainedQ24_8 = actualRemovedDensity > 0
+                ? (uint)Mathf.RoundToInt(256.0f * Mathf.Clamp(actualRemovedDensity, 0, 127) / 127.0f)
+                : 0u;
+            _playerHandScoopAccQ24_8[accMatKey] += gainedQ24_8;
+            if (_playerHandScoopAccQ24_8[accMatKey] < CrystalMassStorageData.OneBlockQ24_8)
+            {
+                int pct = Mathf.RoundToInt(100f * _playerHandScoopAccQ24_8[accMatKey] / CrystalMassStorageData.OneBlockQ24_8);
+                LastFeedbackText = $"🤲 AVUÇLANDI: +{gainedQ24_8}/{CrystalMassStorageData.OneBlockQ24_8} {GetMaterialDisplayName(accMatKey)} (Birikim: %{pct}, -2 EP)";
+                return;
+            }
+            _playerHandScoopAccQ24_8[accMatKey] -= CrystalMassStorageData.OneBlockQ24_8;
+
             PhysicalItemShapeDna scoopDna = PhysicalItemShapeDna.CreateFromWorldCoord(wx, wy, wz, ++_worldDropSeedCounter);
             if (holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(scoopedKind, 0, 1, this, scoopDna))
             {
@@ -2249,6 +2275,7 @@ namespace Stratocraft.Character
                                             item.ExplicitKind == InventoryItemKind.RoughStoneChunk ||
                                             item.ExplicitKind == InventoryItemKind.LooseDirtClod ||
                                             item.ExplicitKind == InventoryItemKind.SandPile ||
+                                            item.ExplicitKind == InventoryItemKind.ClayLump ||
                                             item.ExplicitKind == InventoryItemKind.VoxelBlock;
                 bool isCreativeVac = holsterCtrl != null && holsterCtrl.IsCreativeMode;
                 if (item.SpawnAge >= 0.20f &&
@@ -2594,8 +2621,15 @@ namespace Stratocraft.Character
                  item.ExplicitKind == InventoryItemKind.RoughStoneChunk ||
                  item.ExplicitKind == InventoryItemKind.LooseDirtClod ||
                  item.ExplicitKind == InventoryItemKind.SandPile ||
+                 item.ExplicitKind == InventoryItemKind.ClayLump ||
                  item.ExplicitKind == InventoryItemKind.VoxelBlock))
             {
+                if (holsterCtrl != null && holsterCtrl.IsCreativeMode)
+                {
+                    string label = !string.IsNullOrEmpty(item.CustomLabel) ? item.CustomLabel! : GetMaterialDisplayName(item.MaterialId);
+                    feedbackNote = $"+{Mathf.Max(1, item.Count)} {label} (Yaratıcı Mod — Kristal deposu değiştirilmedi)";
+                    return true;
+                }
                 feedbackNote = HarvestBrokenVoxel(item.MaterialId, item.ShapeId, item.Count, item.CustomLabel);
                 holsterCtrl?.InventoryUi.SyncWithCrystalStorage(this);
                 return true;
@@ -2882,7 +2916,10 @@ namespace Stratocraft.Character
                     {
                         CarveSmoothSdfCraterNeighbors(wx, wy, wz, maxY, worldChunks, dirty);
                     }
-                    CrystalStorage.TryDepositMassQ24_8(depositMat, CrystalMassStorageData.OneBlockQ24_8, dmg4);
+                    if (!isCreative)
+                    {
+                        CrystalStorage.TryDepositMassQ24_8(depositMat, CrystalMassStorageData.OneBlockQ24_8, dmg4);
+                    }
                     vacuumedQ24_8 += CrystalMassStorageData.OneBlockQ24_8;
                 }
                 else
@@ -2891,7 +2928,10 @@ namespace Stratocraft.Character
                     int delta = Mathf.Max(14, Mathf.RoundToInt((96f / GetMaterialHardness(curMat)) * (1f - dist / Mathf.Max(0.4f, r))));
                     byte nextDens = (curDens - delta) < 28 ? (byte)0 : (byte)(curDens - delta);
                     uint gained = CrystalMassStorage.MassQ24_8FromDensity7((byte)(curDens - nextDens));
-                    CrystalStorage.TryDepositMassQ24_8(depositMat, gained, dmg4);
+                    if (!isCreative)
+                    {
+                        CrystalStorage.TryDepositMassQ24_8(depositMat, gained, dmg4);
+                    }
                     vacuumedQ24_8 += gained;
                     voxels[idx] = nextDens == 0 ? 0u : VoxelBitUtility.WithDensityOrLiquid(curRaw, nextDens);
                 }
@@ -2916,7 +2956,9 @@ namespace Stratocraft.Character
                 collapseBridge.EvaluateCollapseAroundSeed(worldChunks, dirty, targetVc, extraCantileverLoadKg: 0f, sharedMat, out _, out string msg);
                 LastFeedbackText = !string.IsNullOrEmpty(msg)
                     ? msg
-                    : $"💎 Kristale Vakumlandı: +{vacuumedQ24_8 / 256f:0.00} {GetMaterialDisplayName(lastVacuumedMat)} ({BrushAreaLabel} | Kristal Deposu: {CrystalStorage.CurrentTotalBlocks} Blok)";
+                    : isCreative
+                        ? $"💎 Yaratıcı Mod Vakum: {vacuumedQ24_8 / 256f:0.00} {GetMaterialDisplayName(lastVacuumedMat)} temizlendi (Kristal deposu değişmedi)"
+                        : $"💎 Kristale Vakumlandı: +{vacuumedQ24_8 / 256f:0.00} {GetMaterialDisplayName(lastVacuumedMat)} ({BrushAreaLabel} | Kristal Deposu: {CrystalStorage.CurrentTotalBlocks} Blok)";
             }
             else if (hitHigherTierBlock)
                 LastFeedbackText = $"ERR_CRYSTAL_TIER_TOO_LOW: Bu kaya icin Kristal Kademe T{neededTier} gerekli (Ors yaninda [E] ile yukseltebilirsiniz)!";
@@ -3072,28 +3114,26 @@ namespace Stratocraft.Character
             InventoryItemKind consumedFromHandKind = InventoryItemKind.Empty;
             if (mat == MaterialIdCatalog.LooseRubble)
             {
-                if (!(holsterCtrl != null && holsterCtrl.IsCreativeMode) &&
+                bool isCreativeRubble = holsterCtrl != null && holsterCtrl.IsCreativeMode;
+                if (!isCreativeRubble &&
                     LooseRubbleShardCount <= 0 &&
                     !CrystalStorage.TryWithdrawNaturalBlock(mat, out preservedDmg) &&
                     !(placingFromHandSlot && TryConsumeOneFromActiveHotbarSlot(holsterCtrl, out consumedFromHandKind)))
                 { LastFeedbackText = "Stokta Tas Moloz yok!"; return; }
-                if (LooseRubbleShardCount > 0) { LooseRubbleShardCount--; preservedDmg = 6; }
+                if (!isCreativeRubble && LooseRubbleShardCount > 0) { LooseRubbleShardCount--; preservedDmg = 6; }
                 voxels[(wy << 8) | (lz << 4) | lx] = VoxelBitUtility.PackChiseled(
                     MaterialIdCatalog.LooseRubble, (byte)(64 + ((wx * 17 + wy * 31 + wz * 13) & 0x7F)), BlokKokenDurumu.OyuncuItemBlogu, preservedDmg);
             }
             else
             {
                 bool isCreative = holsterCtrl != null && holsterCtrl.IsCreativeMode;
-                bool consumedFromStorage = isCreative || CrystalStorage.TryWithdrawNaturalBlock(mat, out preservedDmg);
-                if (!consumedFromStorage)
-                {
-                    if (CrystalStorage.TryWithdrawMassQ24_8(mat, 64u, out preservedDmg))
-                    {
-                        consumedFromStorage = true;
-                    }
-                }
+                byte placedDensity = VoxelBitUtility.FullDensity;
+                uint requiredMassQ24_8 = placedDensity >= 127
+                    ? CrystalMassStorageData.OneBlockQ24_8
+                    : (uint)Mathf.RoundToInt(256.0f * Mathf.Clamp(placedDensity, 0, 127) / 127.0f);
+                bool consumedFromStorage = isCreative || CrystalStorage.TryWithdrawMassQ24_8(mat, requiredMassQ24_8, out preservedDmg);
                 if (!consumedFromStorage && !(placingFromHandSlot && TryConsumeOneFromActiveHotbarSlot(holsterCtrl, out consumedFromHandKind)))
-                { LastFeedbackText = $"Depoda {GetMaterialDisplayName(mat)} kalmadı! ([Tekerlek/Shift+B] ile başka malzeme seçin | [B] Tarif & Malzeme Kitabı)"; return; }
+                { LastFeedbackText = $"Depoda {GetMaterialDisplayName(mat)} kalmadı! (Tam blok için 1.00 blok / {requiredMassQ24_8} Q24.8 gerekir | [Tekerlek/Shift+B] ile başka malzeme seçin | [B] Tarif & Malzeme Kitabı)"; return; }
 
                 if (consumedFromHandKind == InventoryItemKind.RoughStoneChunk || consumedFromHandKind == InventoryItemKind.LooseDirtClod)
                 {
@@ -3117,7 +3157,7 @@ namespace Stratocraft.Character
                 else
                 {
                     voxels[(wy << 8) | (lz << 4) | lx] = VoxelBitUtility.PackStandard(
-                        mat, VoxelBitUtility.FullDensity, placeShape, placeShape == 0 ? (byte)0 : _selectedRotation24, origin, preservedDmg);
+                        mat, placedDensity, placeShape, placeShape == 0 ? (byte)0 : _selectedRotation24, origin, preservedDmg);
                 }
                 if (isNatural)
                 {

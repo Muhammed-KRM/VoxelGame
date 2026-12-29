@@ -616,6 +616,41 @@ namespace Stratocraft.Character
             return 0;
         }
 
+        /// <summary>
+        /// Alan 6 P1: Bos palet (CurrentCount == 0) veya birebir MaterialId eslesmesi sartini zorunlu kilan
+        /// guvenli toplu yigin aktarimi.
+        /// </summary>
+        public int BulkDepositIntoPile(uint pileId, int amountToDeposit, byte incomingMaterialId)
+        {
+            if (amountToDeposit <= 0) return 0;
+            for (int i = 0; i < _sitePiles.Length; i++)
+            {
+                ref SiteMaterialPileRecord pile = ref _sitePiles[i];
+                if (!pile.IsActive || pile.Id != pileId) continue;
+
+                bool isEmptyPallet = pile.CurrentCount == 0;
+                bool exactMaterialMatch = incomingMaterialId != MaterialIdCatalog.Air && pile.MaterialId == incomingMaterialId;
+                if (!isEmptyPallet && !exactMaterialMatch)
+                {
+                    return 0;
+                }
+
+                int free = Math.Max(0, pile.MaxCapacity - pile.CurrentCount);
+                int added = Math.Min(free, amountToDeposit);
+                if (added > 0)
+                {
+                    if (isEmptyPallet && incomingMaterialId != MaterialIdCatalog.Air)
+                    {
+                        pile.MaterialId = incomingMaterialId;
+                    }
+                    pile.CurrentCount += added;
+                    LastModifiedPileId = pileId;
+                }
+                return added;
+            }
+            return 0;
+        }
+
         public bool TryConsumeFromNearestSitePile(
             SysVec3 buildPos,
             byte materialId,
@@ -1355,8 +1390,11 @@ namespace Stratocraft.Character
                     st.ReadyOutputCount > 0 &&
                     st.PotLifeRemainingSec > 0f)
                 {
+                    // Alan 3 P0: Milsiz/uzaktan 14m yel degirmeni pot-life dondurma kisayolu kaldirildi.
+                    // Yalnizca tekneye dogrudan fiziksel mil bagiyla calisan PaddleMixer (>= 20 Nm) bagliysa durur.
                     bool torqueMixerPowered = TorqueNetwork.IsMixerPoweredAtPos(st.Position.X, st.Position.Y, st.Position.Z);
-                    bool mixerRunning = st.IsContinuousMixerRunning || maxWindmillOmegaRadPerSec > 0.55f || torqueMixerPowered;
+                    st.IsContinuousMixerRunning = torqueMixerPowered;
+                    bool mixerRunning = torqueMixerPowered;
                     if (mixerRunning)
                     {
                         st.PotLifeRemainingSec = MechanicalTorqueNetworkSystem.AdvanceConcretePotLifeSeconds(
@@ -3133,17 +3171,17 @@ namespace Stratocraft.Character
             }
 
             ref ClampKilnRecord kiln = ref _clampKilns[idx].Kiln;
+            if (kiln.IsPermanentMasonryKiln)
+            {
+                feedback = "⚠️ Kalıcı tuğla fırın (MasonryKiln) çamur sıvası gerektirmez!";
+                return false;
+            }
             if (kiln.IsLit || kiln.IsFiringComplete)
             {
-                feedback = "⚠️ Yanan veya pişmiş ocak çamurla sıvanamaz!";
+                feedback = "⚠️ Yanan veya pişmiş ocak çamurla sıvanamaz/açılamaz!";
                 return false;
             }
-            if (kiln.MudSealed)
-            {
-                feedback = "🧱 Ocak dış kabuğu zaten çamurla sıvalı!";
-                return false;
-            }
-            if (kiln.TotalLoadedBricks <= 0)
+            if (!kiln.MudSealed && kiln.TotalLoadedBricks <= 0)
             {
                 feedback = "⚠️ Çamurla sıvamadan önce ocağa kuru tuğla dizin!";
                 return false;
@@ -3151,11 +3189,13 @@ namespace Stratocraft.Character
 
             if (!BrickAndCeramicProcessCore.TryMudSealClampKiln(ref kiln))
             {
-                feedback = "⚠️ Ocak çamurla sıvanamadı!";
+                feedback = "⚠️ Ocak çamur sıvası durumu değiştirilemedi!";
                 return false;
             }
 
-            feedback = "🧱 Ocak dış kabuğu çamurla sıvandığı için 950°C terakota sıcaklığına ulaşabilir (ateş ağzı ve baca açık bırakıldı)!";
+            feedback = kiln.MudSealed
+                ? "🧱 Ocak dış kabuğu çamurla sıvandığı için 950°C terakota sıcaklığına ulaşabilir (ateş ağzı ve baca açık bırakıldı)!"
+                : "🧱 Ocak çamur sıvası kırılıp açıldı (0 kil iadesi) — artık tuğla veya yakıt düzenleyebilirsiniz!";
             return true;
         }
 
@@ -3319,6 +3359,12 @@ namespace Stratocraft.Character
                 return false;
             if (!_stationAshlarStates[stIdx].HasRoughQuarryBlock)
             {
+                // Alan 4 P0: Stoksuz bedava blok dogurma fallback'i kaldirildi.
+                if (_stations[stIdx].LoadedRawCount == 0)
+                {
+                    return false;
+                }
+                _stations[stIdx].LoadedRawCount--;
                 _stationAshlarStates[stIdx] = BrickAndCeramicProcessCore.CreateAshlarStateFromRoughBlock();
             }
             bool ok = BrickAndCeramicProcessCore.TryChiselAshlarFace(
@@ -3364,9 +3410,21 @@ namespace Stratocraft.Character
             if (stIdx < 0 || _stations[stIdx].StationType != ArchitecturalStationType.SteelRebarBench)
                 return false;
             ref HeatedSteelForgeState st = ref _stationSteelForgeStates[stIdx];
+            int minRequiredIron = BrickAndCeramicProcessCore.GetRequiredIronStockForSteelProduct(productKind);
             if (st.IronStockUnits == 0 || st.ProductKind != productKind || st.IsCompleted)
             {
-                st = BrickAndCeramicProcessCore.CreateSteelForgeBatch(productKind, ironStockUnits, heatedTempC);
+                // Alan 4 P0: Gercek stok 0/yetersizken bedava celik partisi dogurma fallback'i kaldirildi.
+                int availableStock = Math.Min(ironStockUnits, (int)_stations[stIdx].LoadedRawCount);
+                if (ironStockUnits < minRequiredIron || availableStock < minRequiredIron)
+                {
+                    return false;
+                }
+                _stations[stIdx].LoadedRawCount = (byte)Math.Max(0, _stations[stIdx].LoadedRawCount - availableStock);
+                st = BrickAndCeramicProcessCore.CreateSteelForgeBatch(productKind, availableStock, heatedTempC);
+            }
+            else if (st.IronStockUnits < minRequiredIron)
+            {
+                return false;
             }
             else if (heatedTempC > st.CurrentTempC)
             {
@@ -4421,16 +4479,18 @@ namespace Stratocraft.Character
                 }
             }
 
-            // Kademe 2: 4.0 m icindeki uyumlu SiteMaterialPile yiginina aktar
+            // Kademe 2: 4.0 m icindeki uyumlu SiteMaterialPile yiginina aktar (kesin MaterialId eslesmesiyle)
             int remaining = count - delivered;
             if (remaining > 0 && Stage1WheelbarrowController.TryMapItemKindToSitePileKind(kind, out SiteMaterialPileKind targetPileKind))
             {
+                byte incomingMat = SiteStationAndPileRegistry.MapCarryItemToSitePileMaterialId((ushort)kind);
                 ReadOnlySpan<SiteMaterialPileRecord> piles = StationsAndPiles.SitePilesSpan;
                 float bestSq = 4.0f * 4.0f;
                 uint bestPileId = 0u;
                 for (int i = 0; i < piles.Length; i++)
                 {
                     if (!piles[i].IsActive || piles[i].Kind != targetPileKind || piles[i].CurrentCount >= piles[i].MaxCapacity) continue;
+                    if (piles[i].CurrentCount > 0 && (incomingMat == MaterialIdCatalog.Air || piles[i].MaterialId != incomingMat)) continue;
                     Vector3 pPos = new Vector3(piles[i].Position.X, piles[i].Position.Y, piles[i].Position.Z);
                     float dSq = (pPos - dropOriginPos).sqrMagnitude;
                     if (dSq <= bestSq)
@@ -4441,7 +4501,7 @@ namespace Stratocraft.Character
                 }
                 if (bestPileId != 0u)
                 {
-                    int deposited = StationsAndPiles.BulkDepositIntoPile(bestPileId, remaining);
+                    int deposited = StationsAndPiles.BulkDepositIntoPile(bestPileId, remaining, incomingMat);
                     if (deposited > 0)
                     {
                         RefreshSitePileVisual(bestPileId, _lastSharedVoxelMat);
@@ -9091,7 +9151,7 @@ namespace Stratocraft.Character
                                              inv.CountItemInInventory(InventoryItemKind.ToolMicroChisel, 0, ignoreSubId: true) > 0;
                             if (isCreative || hasChisel)
                             {
-                                StationsAndPiles.TryStrikeOrOperateStation(st.Id, false, false, isCreativeMode: true, out _, out _, out feedback);
+                                StationsAndPiles.TryStrikeOrOperateStation(st.Id, false, false, isCreativeMode: isCreative, out _, out _, out feedback);
                                 return true;
                             }
                         }

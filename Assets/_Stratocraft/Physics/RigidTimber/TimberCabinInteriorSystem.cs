@@ -578,7 +578,7 @@ namespace Stratocraft.Physics.RigidTimber
             next.HasClearExhaust = hasClearFlueExhaust ? (byte)1 : (byte)0;
             next.ExtinguishedByChoke = 0;
 
-            float oxygen = Math.Clamp(next.Oxygen01 <= 0f && isLit ? 1.0f : next.Oxygen01, 0f, 1f);
+            float oxygen = Math.Clamp(next.Oxygen01, 0f, 1f);
             float smoke = Math.Clamp(next.IndoorSmoke01, 0f, 1f);
 
             if (!isLit)

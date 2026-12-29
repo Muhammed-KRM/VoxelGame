@@ -114,6 +114,9 @@ namespace Stratocraft.Inventory.Systems
     {
         public byte ItemKindByte;
         public byte SubId;
+        public byte ConcreteMixKind;
+        public byte IsSolidifiedExpired;
+        public float PotLifeRemainingSec;
         public PhysicalItemShapeDna ShapeDna;
     }
 
@@ -133,6 +136,37 @@ namespace Stratocraft.Inventory.Systems
         {
             if ((uint)index >= (uint)Count) return default;
             return _entries[index];
+        }
+
+        public bool TrySetConcretePotLife(int index, byte concreteMixKind, float potLifeRemainingSec, byte isSolidifiedExpired)
+        {
+            if ((uint)index >= (uint)Count) return false;
+            _entries[index].ConcreteMixKind = concreteMixKind;
+            _entries[index].PotLifeRemainingSec = potLifeRemainingSec;
+            _entries[index].IsSolidifiedExpired = isSolidifiedExpired;
+            return true;
+        }
+
+        public int StepConcretePotLife(float dtSeconds)
+        {
+            if (dtSeconds <= 0f || Count <= 0) return 0;
+            int expiredCount = 0;
+            for (int i = 0; i < Count; i++)
+            {
+                if (_entries[i].ConcreteMixKind == 0 || _entries[i].IsSolidifiedExpired != 0) continue;
+                float rem = _entries[i].PotLifeRemainingSec - dtSeconds;
+                if (rem <= 0f)
+                {
+                    _entries[i].PotLifeRemainingSec = 0f;
+                    _entries[i].IsSolidifiedExpired = 1;
+                    expiredCount++;
+                }
+                else
+                {
+                    _entries[i].PotLifeRemainingSec = rem;
+                }
+            }
+            return expiredCount;
         }
 
         public bool TryPush(byte itemKindByte, byte subId, in PhysicalItemShapeDna dna)

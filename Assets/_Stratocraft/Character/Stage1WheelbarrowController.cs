@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Logging;
+using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Rendering;
 using Stratocraft.Inventory.Systems;
@@ -361,6 +362,32 @@ namespace Stratocraft.Character
             }
 
             WheelbarrowRuntimeEntry entry = _wheelbarrows[idx];
+            bool hasActivePhysicalCarry =
+                holsterCtrl.PhysicalCarry.IsCarrying ||
+                holsterCtrl.CarryCore.IsCarryingShoulderLog ||
+                holsterCtrl.CarryCore.IsCarryingBrickHod;
+
+            // Alan 6 P0 (DEC-02 x El Arabasi): Elde fiziksel yuk varken kasaya [E] ile dogrudan yukleme yapilir;
+            // tutacaklara [E] ile kavramak reddedilir (Alan 6 P1 el kilidi).
+            if (hasActivePhysicalCarry)
+            {
+                if (!aimingHandles)
+                {
+                    TryLoadFromPhysicalCarry(
+                        entry,
+                        holsterCtrl,
+                        miningCtrl,
+                        combatBridge,
+                        entry.SharedVoxelMat,
+                        loadAll: true);
+                    return true;
+                }
+
+                miningCtrl.LastFeedbackText =
+                    "⚠️ Önce [G] ile elinizdeki yükü bırakın (veya kasaya bakıp [E]/[Sağ Tık] ile yükleyin).";
+                return true;
+            }
+
             if (!aimingHandles && !entry.Cargo.IsEmpty)
             {
                 if (!entry.Cargo.TryPop(out WheelbarrowCargoEntry popped))
@@ -372,8 +399,9 @@ namespace Stratocraft.Character
                 RecomputeCargoMassKg(entry);
 
                 InventoryItemKind poppedKind = (InventoryItemKind)popped.ItemKindByte;
+                byte poppedSubId = popped.IsSolidifiedExpired != 0 ? (byte)1 : popped.SubId;
                 bool added = holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(
-                    poppedKind, popped.SubId, 1, miningCtrl, popped.ShapeDna);
+                    poppedKind, poppedSubId, 1, miningCtrl, popped.ShapeDna);
 
                 if (!added)
                 {
@@ -381,7 +409,7 @@ namespace Stratocraft.Character
                         ? entry.RootGo.transform.position + new Vector3(0f, 0.55f, 0f)
                         : playerTransform.position + new Vector3(0f, 0.55f, 0f);
                     miningCtrl.SpawnPhysicalWorldItem(
-                        dropPos, poppedKind, popped.SubId, 1, popped.ShapeDna, entry.SharedVoxelMat);
+                        dropPos, poppedKind, poppedSubId, 1, popped.ShapeDna, entry.SharedVoxelMat);
                 }
 
                 holsterCtrl.ApplySelectedInventoryHotbarSlot(miningCtrl, combatBridge);
@@ -389,7 +417,7 @@ namespace Stratocraft.Character
                 var tempSlot = new VisualInventorySlot
                 {
                     Kind = poppedKind,
-                    SubId = popped.SubId,
+                    SubId = poppedSubId,
                     Count = 1,
                     ShapeDna = popped.ShapeDna
                 };
@@ -458,12 +486,20 @@ namespace Stratocraft.Character
 
                 if (TryMapItemKindToSitePileKind(kind, out SiteMaterialPileKind targetPileKind))
                 {
+                    byte incomingMat = ResolveWheelbarrowItemPileMaterialId(kind);
                     uint bestPileId = 0u;
                     float bestDistSq = float.MaxValue;
                     for (int p = 0; p < piles.Length; p++)
                     {
                         ref readonly SiteMaterialPileRecord pile = ref piles[p];
                         if (!pile.IsActive || pile.Kind != targetPileKind || pile.CurrentCount >= pile.MaxCapacity)
+                        {
+                            continue;
+                        }
+                        // Alan 6 P1: Bos palet (CurrentCount == 0) veya birebir MaterialId eslesmesi zorunlu!
+                        bool isEmptyPallet = pile.CurrentCount == 0;
+                        bool exactMaterialMatch = incomingMat != MaterialIdCatalog.Air && pile.MaterialId == incomingMat;
+                        if (!isEmptyPallet && !exactMaterialMatch)
                         {
                             continue;
                         }
@@ -475,7 +511,7 @@ namespace Stratocraft.Character
                         }
                     }
 
-                    if (bestPileId != 0u && siteRigCtrl.StationsAndPiles.BulkDepositIntoPile(bestPileId, 1) > 0)
+                    if (bestPileId != 0u && siteRigCtrl.StationsAndPiles.BulkDepositIntoPile(bestPileId, 1, incomingMat) > 0)
                     {
                         transferredCount++;
                         deposited = true;
@@ -545,6 +581,28 @@ namespace Stratocraft.Character
             return true;
         }
 
+        private static bool TryResolveConcreteBucketMix(InventoryItemKind kind, out ConcreteMixKind mix)
+        {
+            switch (kind)
+            {
+                case InventoryItemKind.FreshConcreteBucket:
+                    mix = ConcreteMixKind.StructuralC25;
+                    return true;
+                case InventoryItemKind.GrobetonLevelingBucket:
+                    mix = ConcreteMixKind.Grobeton;
+                    return true;
+                case InventoryItemKind.RomanPozzolanaConcreteBucket:
+                    mix = ConcreteMixKind.RomanPozzolana;
+                    return true;
+                case InventoryItemKind.HydraulicResonanceConcreteBucket:
+                    mix = ConcreteMixKind.HydraulicResonanceC40;
+                    return true;
+                default:
+                    mix = ConcreteMixKind.None;
+                    return false;
+            }
+        }
+
         public static bool TryMapItemKindToSitePileKind(InventoryItemKind kind, out SiteMaterialPileKind pileKind)
         {
             switch (kind)
@@ -612,6 +670,186 @@ namespace Stratocraft.Character
             }
         }
 
+        /// <summary>
+        /// Alan 6 P1: El arabasi Quick-Dump sirasinda malzeme karismasini onlemek icin her esyayi
+        /// birebir MaterialIdCatalog kimligiyle eslestirir.
+        /// </summary>
+        public static byte ResolveWheelbarrowItemPileMaterialId(InventoryItemKind kind)
+        {
+            byte mapped = SiteStationAndPileRegistry.MapCarryItemToSitePileMaterialId((ushort)kind);
+            if (mapped != MaterialIdCatalog.Air)
+            {
+                return mapped;
+            }
+
+            return kind switch
+            {
+                InventoryItemKind.LooseDirtClod => MaterialIdCatalog.Dirt,
+                InventoryItemKind.SandPile => MaterialIdCatalog.Sand,
+                InventoryItemKind.ClayLump => MaterialIdCatalog.Clay,
+                InventoryItemKind.CrushedGravelAggregate => MaterialIdCatalog.Gravel,
+                InventoryItemKind.FreshConcreteBucket or
+                InventoryItemKind.GrobetonLevelingBucket or
+                InventoryItemKind.RomanPozzolanaConcreteBucket or
+                InventoryItemKind.HydraulicResonanceConcreteBucket => MaterialIdCatalog.WetPortlandConcrete,
+                InventoryItemKind.MortarBucket or
+                InventoryItemKind.SlakedLimePaste => MaterialIdCatalog.LimeWashPlaster,
+                InventoryItemKind.CobMudBall => MaterialIdCatalog.CobMudBrick,
+                InventoryItemKind.RammedEarthMixBucket => MaterialIdCatalog.RammedEarthCompacted,
+                InventoryItemKind.SteelRebarBundle => MaterialIdCatalog.SteelRebarMesh,
+                InventoryItemKind.SteelHBeamColumn => MaterialIdCatalog.StructuralSteelHBeam,
+                InventoryItemKind.SteelXBraceAndDeck => MaterialIdCatalog.CorrugatedSteelDeck,
+                InventoryItemKind.SteelGuyWireBrace or
+                InventoryItemKind.SteelAnchorBoltSet or
+                InventoryItemKind.WroughtIronBar or
+                InventoryItemKind.MetalIngot => MaterialIdCatalog.Steel,
+                InventoryItemKind.WoodShingle => MaterialIdCatalog.TimberShingleRoof,
+                InventoryItemKind.TimberWedgeShoringProp or
+                InventoryItemKind.WoodenArchCentering or
+                InventoryItemKind.SlidingEarthFormwork => MaterialIdCatalog.FormworkTimberBoard,
+                InventoryItemKind.QuicklimePowder => MaterialIdCatalog.CrushedLimeAggregate,
+                _ => MaterialIdCatalog.Air
+            };
+        }
+
+        private bool TryLoadFromPhysicalCarry(
+            WheelbarrowRuntimeEntry entry,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            Stage1DirectionalCombatBridge? combatBridge,
+            Material? sharedVoxelMat,
+            bool loadAll)
+        {
+            if (entry.Cargo.IsFull)
+            {
+                miningCtrl.LastFeedbackText =
+                    $"🛞 El Arabası kasası tamamen dolu ({WheelbarrowCargoBuffer.MaxCapacity}/{WheelbarrowCargoBuffer.MaxCapacity})! Üstten almak için [E] tuşuna basın.";
+                return false;
+            }
+
+            if (!holsterCtrl.PhysicalCarry.IsCarrying ||
+                !holsterCtrl.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry subEntry) ||
+                subEntry.ItemKindId == 0 ||
+                subEntry.Count == 0)
+            {
+                miningCtrl.LastFeedbackText =
+                    "⚠️ Önce [G] ile elinizdeki yükü bırakın.";
+                return false;
+            }
+
+            if (subEntry.ItemKindId > byte.MaxValue)
+            {
+                miningCtrl.LastFeedbackText =
+                    "⚠️ Elinizdeki fiziksel yük el arabası kasasına sığmıyor — önce [G] ile yere bırakın.";
+                return false;
+            }
+
+            InventoryItemKind itemKind = (InventoryItemKind)subEntry.ItemKindId;
+            if (!IsStorableInWheelbarrow(itemKind))
+            {
+                miningCtrl.LastFeedbackText =
+                    "⚠️ Elinizdeki yük el arabasına yüklenemez — önce [G] ile yere bırakın.";
+                return false;
+            }
+
+            byte subId = subEntry.SubId <= byte.MaxValue ? (byte)subEntry.SubId : (byte)0;
+            int freeSpace = WheelbarrowCargoBuffer.MaxCapacity - entry.Cargo.Count;
+            int desiredCount = loadAll ? subEntry.Count : 1;
+            int toLoad = Mathf.Min(Mathf.Min(desiredCount, subEntry.Count), freeSpace);
+            if (toLoad <= 0)
+            {
+                return false;
+            }
+
+            PhysicalItemShapeDna baseDna = PhysicalItemShapeDna.CreateNatural(0x43415259u ^ subEntry.ItemKindId);
+            PhysicalItemArchetype arch = VisualInventorySlot.MapToPhysicalArchetype(itemKind, subId);
+            if (arch == PhysicalItemArchetype.None)
+            {
+                arch = PhysicalItemArchetype.RoughStone;
+            }
+
+            int pushedCount = 0;
+            for (int n = 0; n < toLoad; n++)
+            {
+                int slotIdx = entry.Cargo.Count;
+                PhysicalItemShapeDna itemDna = baseDna.DeriveStackInstance(n);
+                if (!entry.Cargo.TryPush((byte)itemKind, subId, in itemDna))
+                {
+                    break;
+                }
+                if (subId != 1 && TryResolveConcreteBucketMix(itemKind, out ConcreteMixKind carryMix))
+                {
+                    entry.Cargo.TrySetConcretePotLife(slotIdx, (byte)carryMix, ConcreteMixConstants.GetPotLifeSeconds(carryMix), 0);
+                }
+
+                Mesh slotMesh = PhysicalItemMeshFactory.GetOrCreateMesh(arch, subId, in itemDna, out Vector3 natScale);
+                Vector3 groundScale = PhysicalItemMeshFactory.GetWorldGroundScale(arch, natScale);
+
+                MeshFilter mf = entry.CargoSlotMfs[slotIdx];
+                mf.sharedMesh = slotMesh;
+                mf.transform.localScale = groundScale * 0.52f;
+                if (sharedVoxelMat != null)
+                {
+                    entry.CargoSlotMrs[slotIdx].sharedMaterial = sharedVoxelMat;
+                }
+                mf.gameObject.SetActive(true);
+                pushedCount++;
+            }
+
+            if (pushedCount <= 0)
+            {
+                return false;
+            }
+
+            int withdrawn = holsterCtrl.PhysicalCarryRef.TryDepositMatchingUnits(
+                subEntry.ItemKindId, pushedCount, out _, emitLog: true);
+
+            // Eger fiziksel tasima gercekte daha az birim dusurduyse fazlalari geri al (0 duplikasyon).
+            while (pushedCount > withdrawn && entry.Cargo.TryPop(out _))
+            {
+                entry.CargoSlotMfs[entry.Cargo.Count].gameObject.SetActive(false);
+                pushedCount--;
+            }
+
+            if (pushedCount <= 0)
+            {
+                return false;
+            }
+
+            if (!holsterCtrl.PhysicalCarry.IsCarrying)
+            {
+                holsterCtrl.CarryCore.ClearAllShoulderCargo();
+            }
+            else if (holsterCtrl.PhysicalCarry.Kind == CarryKind.BrickHod)
+            {
+                holsterCtrl.CarryCore.BrickHodCount = holsterCtrl.PhysicalCarry.TotalUnitCount;
+                if (holsterCtrl.CarryCore.BrickHodCount <= 0)
+                {
+                    holsterCtrl.CarryCore.ClearBrickHod();
+                }
+            }
+            else if (holsterCtrl.CarryCore.CarriedShoulderKind == ShoulderTimberKind.LongPlankStack)
+            {
+                holsterCtrl.CarryCore.ShoulderPlankCount = Mathf.Min(
+                    holsterCtrl.PhysicalCarry.TotalUnitCount,
+                    ShoulderAndBrickHodCarryCore.MaxShoulderPlankCount);
+            }
+
+            RecomputeCargoMassKg(entry);
+            float totalKg = CartTareMassKg + entry.CachedCargoMassKg;
+            var labelSlot = new VisualInventorySlot
+            {
+                Kind = itemKind,
+                SubId = subId,
+                Count = pushedCount,
+                ShapeDna = baseDna
+            };
+            string itemLabel = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in labelSlot, combatBridge);
+            miningCtrl.LastFeedbackText =
+                $"🛞 Eldeki fiziksel yükten +{pushedCount}x {itemLabel} kasaya aktarıldı (Yüklü: {entry.Cargo.Count}/{WheelbarrowCargoBuffer.MaxCapacity} | {totalKg:F0} kg)";
+            return true;
+        }
+
         public void Step(
             float dt,
             UnityEngine.Camera? cam,
@@ -625,6 +863,14 @@ namespace Stratocraft.Character
             out bool consumedMouseClick)
         {
             consumedMouseClick = false;
+
+            if (dt > 0f && _wheelbarrows.Count > 0)
+            {
+                for (int i = 0; i < _wheelbarrows.Count; i++)
+                {
+                    _wheelbarrows[i].Cargo.StepConcretePotLife(dt);
+                }
+            }
 
             if (_activePushedIndex >= 0)
             {
@@ -652,8 +898,13 @@ namespace Stratocraft.Character
                 return;
             }
 
+            bool hasPhysicalCarry =
+                (holsterCtrl.PhysicalCarry.IsCarrying && holsterCtrl.PhysicalCarry.SubEntryCount > 0) ||
+                holsterCtrl.CarryCore.IsCarryingShoulderLog ||
+                holsterCtrl.CarryCore.IsCarryingBrickHod;
             VisualInventorySlot activeSlot = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
-            if (activeSlot.IsEmpty || !IsStorableInWheelbarrow(activeSlot.Kind))
+            bool hasStorableHotbar = !activeSlot.IsEmpty && IsStorableInWheelbarrow(activeSlot.Kind);
+            if (!hasPhysicalCarry && !hasStorableHotbar)
             {
                 return;
             }
@@ -665,6 +916,13 @@ namespace Stratocraft.Character
 
             WheelbarrowRuntimeEntry entry = _wheelbarrows[aimedIdx];
             consumedMouseClick = true;
+
+            if (hasPhysicalCarry)
+            {
+                bool shiftHeldCarry = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+                TryLoadFromPhysicalCarry(entry, holsterCtrl, miningCtrl, combatBridge, sharedVoxelMat, shiftHeldCarry);
+                return;
+            }
 
             if (entry.Cargo.IsFull)
             {
@@ -710,6 +968,10 @@ namespace Stratocraft.Character
                 if (!entry.Cargo.TryPush((byte)itemKind, subId, in itemDna))
                 {
                     break;
+                }
+                if (subId != 1 && TryResolveConcreteBucketMix(itemKind, out ConcreteMixKind carryMix))
+                {
+                    entry.Cargo.TrySetConcretePotLife(slotIdx, (byte)carryMix, ConcreteMixConstants.GetPotLifeSeconds(carryMix), 0);
                 }
 
                 Mesh slotMesh = PhysicalItemMeshFactory.GetOrCreateMesh(arch, subId, in itemDna, out Vector3 natScale);

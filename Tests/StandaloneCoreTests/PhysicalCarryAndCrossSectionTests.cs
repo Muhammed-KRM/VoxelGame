@@ -383,8 +383,7 @@ namespace Stratocraft.StandaloneCoreTests
             foreach (int id in neverInSurvivalBagOrHotbarIds)
             {
                 Assert.That(InventoryWeightAndEncumbranceSystem.GetPocketMaxStack(id, 0, isCreativeMode: false), Is.EqualTo(0));
-                Assert.That(InventoryWeightAndEncumbranceSystem.GetPocketMaxStack(id, 0, isCreativeMode: true),
-                    Is.EqualTo(InventoryWeightAndEncumbranceSystem.CreativeFallbackPocketStack));
+                Assert.That(InventoryWeightAndEncumbranceSystem.GetPocketMaxStack(id, 0, isCreativeMode: true), Is.EqualTo(0));
 
                 foreach (bool isHotbar in new[] { false, true })
                 {
@@ -395,8 +394,8 @@ namespace Stratocraft.StandaloneCoreTests
 
                     bool creativeOk = InventoryWeightAndEncumbranceSystem.CanInsertIntoBagOrHotbar(
                         id, 0, 0, 1, 50f, isCreativeMode: true, isHotbar: isHotbar, out string creativeReason);
-                    Assert.That(creativeOk, Is.True, $"Item #{id} must keep [F4] Creative bypass.");
-                    Assert.That(creativeReason, Is.Empty);
+                    Assert.That(creativeOk, Is.False, $"DEC-02: Item #{id} must stay physical-only even in [F4] Creative.");
+                    Assert.That(creativeReason, Is.Not.Empty);
                 }
             }
         }

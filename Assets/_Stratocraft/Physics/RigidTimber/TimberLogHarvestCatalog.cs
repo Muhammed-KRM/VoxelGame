@@ -166,6 +166,12 @@ namespace Stratocraft.Physics.RigidTimber
         /// <summary>Bolme sonrasi yapisal kutuk olabilecek en kisa boy (metre); alti SplitFirewood olur (DOK1 U1-4).</summary>
         public const float MinSplitSegmentLengthM = 0.60f;
 
+        /// <summary>5N1K Alan 2: Tek kanonik testere/balta kerf kaybi sabiti (5 mm).</summary>
+        public const float SplitKerfM = 0.005f;
+
+        /// <summary>5N1K Alan 2: Yakacak odun uc budama icin minimum dilim uzunlugu (25 cm).</summary>
+        public const float MinFirewoodTrimLengthM = 0.25f;
+
         private const byte MinEncodedTreeVoxelDensity7 = 65;
         private const byte MaxEncodedTreeVoxelDensity7 = 126;
 
@@ -582,7 +588,7 @@ namespace Stratocraft.Physics.RigidTimber
                 bool trimmedDipEnd = lenDip < MinSplitSegmentLengthM;
                 float trimmedShortLen = trimmedDipEnd ? lenDip : lenTop;
                 float remainingLen = trimmedDipEnd ? lenTop : lenDip;
-                if (remainingLen < MinSplitSegmentLengthM)
+                if (remainingLen < MinSplitSegmentLengthM || trimmedShortLen < MinFirewoodTrimLengthM - 1e-4f)
                 {
                     return false;
                 }
@@ -610,9 +616,10 @@ namespace Stratocraft.Physics.RigidTimber
                     parent.Species, remainingLen, childABaseDiamM, childATopDiamM, moisture01);
                 childA.InvMass = 1.0f / MathF.Max(1.0f, childA.MassKg);
 
+                float effectiveTrimLen = MathF.Max(0f, trimmedShortLen - SplitKerfM);
                 float trimmedMeanDiam = trimmedDipEnd ? 0.5f * (dDip + diamAtCut) : 0.5f * (diamAtCut + dTop);
-                float trimmedVol = (MathF.PI * 0.25f) * trimmedMeanDiam * trimmedMeanDiam * trimmedShortLen;
-                outFirewoodUnits = Math.Max(1, (int)MathF.Round(trimmedVol / 0.006f));
+                float trimmedVol = (MathF.PI * 0.25f) * trimmedMeanDiam * trimmedMeanDiam * effectiveTrimLen;
+                outFirewoodUnits = (int)MathF.Floor(trimmedVol / 0.006f);
 
                 RecordWoodTransition(
                     WoodTransitionOp.FirewoodTrim,
