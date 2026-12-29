@@ -286,10 +286,14 @@ namespace Stratocraft.Inventory.Systems
         public const int IronTongs = 143;
         public const int WoodAsh = 144;
         public const int BrickRubble = 145;
+
+        // --- Devir #138: Yikim Araclari (146..147) ---
+        public const int ToolSledgehammer = 146;
+        public const int DemolitionChargeTNT = 147;
     }
 
     /// <summary>
-    /// DOK1 §2: 3-Katmanli fiziksel tasima ekonomisi, 1..145 eksiksiz esya kutle/kapasite katalogu,
+    /// DOK1 §2: 3-Katmanli fiziksel tasima ekonomisi, 1..147 eksiksiz esya kutle/kapasite katalogu,
     /// 35.0 kg sirt cantasi tavani, 4 kilogram yuklenme bandi ve [F4] Creative bypass cozucusu (Saf C#, 0-GC).
     /// </summary>
     public static class InventoryWeightAndEncumbranceSystem
@@ -299,7 +303,7 @@ namespace Stratocraft.Inventory.Systems
 
         public const int MinItemKindId = 1;
         public const int MaxLegacyItemKindId = 118;
-        public const int MaxItemKindId = 145;
+        public const int MaxItemKindId = 147;
         public const int CreativeFallbackPocketStack = 64;
 
         public const float BackpackMaxMassKg = 35.0f;
@@ -344,7 +348,7 @@ namespace Stratocraft.Inventory.Systems
         private static readonly PhysicalItemArchetype[] s_DefaultArchetypeById = BuildCanonicalArchetypeLut();
 
         /// <summary>
-        /// 1..145 araligindaki esya ve alt-durum (subId: bos=0 / dolu!=0 kaplar) icin 0-GC tasima kartini dondurur.
+        /// 1..147 araligindaki esya ve alt-durum (subId: bos=0 / dolu!=0 kaplar) icin 0-GC tasima kartini dondurur.
         /// </summary>
         public static bool TryGetCarrySpec(int itemKindId, out ItemCarrySpec spec)
         {
@@ -352,7 +356,7 @@ namespace Stratocraft.Inventory.Systems
         }
 
         /// <summary>
-        /// 1..145 araligindaki esya ve alt-durum (subId: bos=0 / dolu!=0 kaplar) icin 0-GC tasima kartini dondurur.
+        /// 1..147 araligindaki esya ve alt-durum (subId: bos=0 / dolu!=0 kaplar) icin 0-GC tasima kartini dondurur.
         /// </summary>
         public static bool TryGetCarrySpec(int itemKindId, int subId, out ItemCarrySpec spec)
         {
@@ -443,7 +447,7 @@ namespace Stratocraft.Inventory.Systems
         }
 
         /// <summary>
-        /// 1..145 esya kimligini dogru 3B fiziksel arketipe esler (LogDebarked/TimberBeam/GroovedTimberPost -> StructuralLogBeamItem,
+        /// 1..147 esya kimligini dogru 3B fiziksel arketipe esler (LogDebarked/TimberBeam/GroovedTimberPost -> StructuralLogBeamItem,
         /// ModularScaffoldingKit/PulleyCraneKit -> HeavySiteRigKitItem).
         /// </summary>
         public static PhysicalItemArchetype ResolveDefaultArchetype(int itemKindId)
@@ -915,6 +919,10 @@ namespace Stratocraft.Inventory.Systems
             Reg(144, "WoodAsh",                          0.40f,  CarryTier.PocketClothMat,   24,  12, 24,  64,  0, 128);
             Reg(145, "BrickRubble",                      1.80f,  CarryTier.PocketClothMat,   12,   6, 12,  48,  0,  96);
 
+            // --- Devir #138: Yikim Araclari (146..147) ---
+            Reg(146, "ToolSledgehammer",                 6.50f,  CarryTier.PocketClothMat,    1,   1,  0,   2,  0,   4);
+            Reg(147, "DemolitionChargeTNT",              2.50f,  CarryTier.PocketClothMat,    4,   2,  0,  12,  0,  24);
+
             return t;
         }
 
@@ -1053,6 +1061,8 @@ namespace Stratocraft.Inventory.Systems
             lut[CanonicalInventoryItemIds.IronTongs] = PhysicalItemArchetype.IronTongsItem;
             lut[CanonicalInventoryItemIds.WoodAsh] = PhysicalItemArchetype.WoodAshItem;
             lut[CanonicalInventoryItemIds.BrickRubble] = PhysicalItemArchetype.BrickRubbleItem;
+            lut[CanonicalInventoryItemIds.ToolSledgehammer] = PhysicalItemArchetype.ToolSledgehammerItem;
+            lut[CanonicalInventoryItemIds.DemolitionChargeTNT] = PhysicalItemArchetype.DemolitionChargeTntItem;
 
             return lut;
         }

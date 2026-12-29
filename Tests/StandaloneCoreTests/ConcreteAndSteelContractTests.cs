@@ -526,7 +526,7 @@ namespace Stratocraft.StandaloneCoreTests
                     float dz = fw.Position.Z - col.Position.Z;
                     float horizDist = MathF.Sqrt(dx * dx + dz * dz);
                     if (MathF.Abs(horizDist - expectedOff) > 0.035f) continue;
-                    if (MathF.Abs(fw.Position.Y - col.Position.Y) > 0.45f) continue;
+                    if (MathF.Abs(fw.Position.Y - col.Position.Y) > ReinforcedConcretePlanEmitter.FoundationPitDepthM * 0.5f + 0.15f) continue;
 
                     matchedPanels++;
                     if (dx > 0.15f) sideMask |= 1;
@@ -649,7 +649,8 @@ namespace Stratocraft.StandaloneCoreTests
                     ComputeElementWorldAabb(in el, out Vector3 eMin, out _);
                     float dx = el.Position.X - op.BaseCenter.X;
                     float dz = el.Position.Z - op.BaseCenter.Z;
-                    if (eMin.Y > op.BaseCenter.Y + 0.50f && MathF.Sqrt(dx * dx + dz * dz) <= op.SpanM * 0.5f + 0.25f)
+                    float elemHalfAlongWall = (el.Kind == PlanElementKind.MasonryWallBlock) ? (el.LengthM * 0.5f) : 0f;
+                    if (eMin.Y > op.BaseCenter.Y + 0.50f && (MathF.Sqrt(dx * dx + dz * dz) - elemHalfAlongWall) < op.SpanM * 0.45f)
                     {
                         if (eMin.Y < lowestAboveY) lowestAboveY = eMin.Y;
                         if (el.Kind == PlanElementKind.FloorBeam) hasLintel = true;

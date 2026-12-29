@@ -19,13 +19,16 @@ namespace Stratocraft.Core.Construction
     /// </summary>
     public sealed class ReinforcedConcretePlanEmitter : IBuildingSchoolPlanEmitter
     {
-        public const float FoundationPitDepthM = 0.70f;
-        public const float FoundationSlabThicknessM = 0.24f;
+        public const float FoundationPitDepthM = 1.60f;
+        public const float FoundationSlabThicknessM = 0.50f;
+        public const float FoundationStemWallHeightM = 1.10f;
         public const float ParapetHeightM = 0.90f;
         public const float ColumnHalfWidthM = 0.20f;
         public const float SteelColumnHalfWidthM = 0.15f;
         public const float WallThicknessM = 0.28f;
-        public const float CourseHeightM = 0.45f;
+        public const float CourseHeightM = 0.225f;
+        public const float MaxBrickBlockLengthM = 0.45f;
+        public const float MaxRaftSlabDimM = 2.70f;
         public const float FormworkThicknessM = 0.05f;
         public const float ShoringPropDiameterM = 0.12f;
         public const float SteelBraceDiameterM = 0.09f;
@@ -50,6 +53,8 @@ namespace Stratocraft.Core.Construction
         private const int VerticesPerStory = VertexDim * VertexDim;
         private const int StairStepCount = 13;
         private const int MaxMergedSlabShortAxisCells = 5;
+        private const int MaxRaftMergedAxisCells = 2;
+        private const int MaxWallSegPerRow = 64;
 
         public BuildingSchoolPlanKind School => BuildingSchoolPlanKind.ReinforcedConcrete;
 
@@ -89,12 +94,12 @@ namespace Stratocraft.Core.Construction
         private readonly int[] _slabBeamParentsScratch = new int[128];
         private readonly int[] _slabPropParentsScratch = new int[128];
 
-        private readonly float[] _prevWallSegT0 = new float[24];
-        private readonly float[] _prevWallSegT1 = new float[24];
-        private readonly int[] _prevWallSegDag = new int[24];
-        private readonly float[] _curWallSegT0 = new float[24];
-        private readonly float[] _curWallSegT1 = new float[24];
-        private readonly int[] _curWallSegDag = new int[24];
+        private readonly float[] _prevWallSegT0 = new float[MaxWallSegPerRow];
+        private readonly float[] _prevWallSegT1 = new float[MaxWallSegPerRow];
+        private readonly int[] _prevWallSegDag = new int[MaxWallSegPerRow];
+        private readonly float[] _curWallSegT0 = new float[MaxWallSegPerRow];
+        private readonly float[] _curWallSegT1 = new float[MaxWallSegPerRow];
+        private readonly int[] _curWallSegDag = new int[MaxWallSegPerRow];
         private readonly int[] _ridgeJointDagScratch = new int[32];
 
         private BeamRecord[] _storyBeams = new BeamRecord[512];
@@ -730,6 +735,56 @@ namespace Stratocraft.Core.Construction
                     int prereqDag = prevLiftColDag;
                     if (!steel)
                     {
+                        if (isGroundLift)
+                        {
+                            float pierBotY = anchorGroundY - FoundationPitDepthM;
+                            float pierTopY = anchorGroundY - FoundationSlabThicknessM;
+                            float pierH = MathF.Max(0.20f, pierTopY - pierBotY);
+                            float pierHalfW = colHalfW * 1.50f;
+                            Vector3 pierPos = new Vector3(post.WorldXZ.X, 0.5f * (pierBotY + pierTopY), post.WorldXZ.Y);
+                            Vector3 pierHe = new Vector3(pierHalfW, pierH * 0.5f, pierHalfW);
+                            int pierDagId = AppendPhysicalElementAndDag(
+                                outElements,
+                                outDagEmits,
+                                new PlanElementEmit
+                                {
+                                    Kind = PlanElementKind.ConcreteFoundationSlab,
+                                    Stage = PlanBuildStage.Stage1_Posts,
+                                    StoryIndex = 0,
+                                    WallBayId = 0,
+                                    Position = pierPos,
+                                    Rotation = qYaw,
+                                    LengthM = pierHalfW * 2f,
+                                    DiameterM = pierH,
+                                    HalfExtents = pierHe,
+                                    IsGrounded = true,
+                                    IsBuiltLocked = post.IsBuiltLocked
+                                },
+                                DagLayer.L1_Post,
+                                DagRequiredTool.ConcretePourBucket,
+                                courseIndex: 0,
+                                plannedEmbedDepthM: FoundationPitDepthM,
+                                needsPostGrooveOrMortise: false);
+
+                            outMacroVolumes.Add(new PlannerMacroVolume
+                            {
+                                Position = pierPos,
+                                Rotation = qYaw,
+                                HalfExtents = pierHe,
+                                Kind = PlanElementKind.ConcreteFoundationSlab,
+                                Stage = PlanBuildStage.Stage1_Posts,
+                                StoryIndex = 0,
+                                IsCylinder = false
+                            });
+
+                            if (pitDagId >= 0) AddDagEdge(outDagEdges, pitDagId, pierDagId);
+                            if (raftParentDag >= 0 && raftParentDag != pitDagId)
+                            {
+                                AddDagEdge(outDagEdges, raftParentDag, pierDagId);
+                            }
+                            prereqDag = pierDagId;
+                        }
+
                         float formBaseY = isGroundLift ? anchorGroundY : baseY;
                         float formH = MathF.Max(0.45f, topY - formBaseY);
                         float formMidY = formBaseY + formH * 0.5f;
@@ -841,6 +896,10 @@ namespace Stratocraft.Core.Construction
                         AddDagEdge(outDagEdges, colForm1, rebarDagId);
                         AddDagEdge(outDagEdges, colForm2, rebarDagId);
                         AddDagEdge(outDagEdges, colForm3, rebarDagId);
+                        if (isGroundLift && prereqDag >= 0 && prereqDag != pitDagId)
+                        {
+                            AddDagEdge(outDagEdges, prereqDag, rebarDagId);
+                        }
                         prereqDag = rebarDagId;
                     }
 
@@ -1587,17 +1646,18 @@ namespace Stratocraft.Core.Construction
             float segWorldLen = (tEnd - tStart) * spanM;
             if (segWorldLen < 0.12f) return segCount;
 
-            int subCount = segWorldLen > 3.20f ? System.Math.Max(2, (int)MathF.Ceiling(segWorldLen / 2.40f)) : 1;
+            Span<float> cutPoints = stackalloc float[MaxWallSegPerRow + 1];
+            int blockCount = FillRunningBondCuts(segWorldLen, courseIdx, MaxBrickBlockLengthM, cutPoints, MaxWallSegPerRow);
             // Dalga Q2.3 (QA-AK-17): SteelFrame cephe dolgu dugumleri tugla+harc/cam kabul eder (celik kolon tuketmez!)
             DagRequiredTool wallTool = DagRequiredTool.MasonryBlockAndMortar;
 
-            for (int s = 0; s < subCount; s++)
+            for (int s = 0; s < blockCount; s++)
             {
                 if (segCount >= _curWallSegDag.Length) break;
-                float u0 = tStart + (tEnd - tStart) * ((float)s / subCount);
-                float u1 = tStart + (tEnd - tStart) * ((float)(s + 1) / subCount);
-                float lenM = (u1 - u0) * spanM;
-                if (lenM < 0.10f) continue;
+                float u0 = tStart + (tEnd - tStart) * (cutPoints[s] / segWorldLen);
+                float u1 = tStart + (tEnd - tStart) * (cutPoints[s + 1] / segWorldLen);
+                float lenM = cutPoints[s + 1] - cutPoints[s];
+                if (lenM < 0.08f) continue;
 
                 Vector2 midW = Vector2.Lerp(bay.WorldA, bay.WorldB, 0.5f * (u0 + u1));
                 Vector3 pos = new Vector3(midW.X, courseY, midW.Y);
@@ -1629,7 +1689,7 @@ namespace Stratocraft.Core.Construction
                 bool linkedLower = false;
                 for (int p = 0; p < prevCount; p++)
                 {
-                    if (_prevWallSegT1[p] > u0 + 0.01f && _prevWallSegT0[p] < u1 - 0.01f)
+                    if (_prevWallSegT1[p] > u0 + 0.004f && _prevWallSegT0[p] < u1 - 0.004f)
                     {
                         AddDagEdge(outDagEdges, _prevWallSegDag[p], dagId);
                         linkedLower = true;
@@ -1651,6 +1711,60 @@ namespace Stratocraft.Core.Construction
             }
 
             return segCount;
+        }
+
+        /// <summary>
+        /// Running-bond tugla dizilimi: cift siralar tam blok (MaxBrickBlockLengthM),
+        /// tek siralar yarim blok ofsetli baslar; sonda ince kirinti (< 0.14m) olusursa son iki blok dengelenir.
+        /// </summary>
+        private static int FillRunningBondCuts(
+            float segWorldLen,
+            int courseIdx,
+            float maxBlockLenM,
+            Span<float> outCuts,
+            int maxBlocks)
+        {
+            if (maxBlocks <= 1 || segWorldLen <= maxBlockLenM + 1e-4f)
+            {
+                outCuts[0] = 0f;
+                outCuts[1] = segWorldLen;
+                return 1;
+            }
+
+            const float minSliverM = 0.14f;
+            int count = 0;
+            outCuts[0] = 0f;
+            float cursor = 0f;
+
+            bool staggerOdd = (courseIdx & 1) != 0;
+            if (staggerOdd)
+            {
+                float halfBlock = maxBlockLenM * 0.5f;
+                if (segWorldLen > halfBlock + minSliverM)
+                {
+                    cursor = halfBlock;
+                    outCuts[++count] = cursor;
+                }
+            }
+
+            while (segWorldLen - cursor > maxBlockLenM + 1e-4f && count + 1 < maxBlocks)
+            {
+                float next = cursor + maxBlockLenM;
+                float rem = segWorldLen - next;
+                if (rem > 1e-4f && rem < minSliverM)
+                {
+                    float splitMid = cursor + 0.5f * (segWorldLen - cursor);
+                    outCuts[++count] = splitMid;
+                    outCuts[++count] = segWorldLen;
+                    return count;
+                }
+
+                cursor = next;
+                outCuts[++count] = cursor;
+            }
+
+            outCuts[++count] = segWorldLen;
+            return count;
         }
 
         private static void EmitReinforcedLintelBeam(
@@ -3480,6 +3594,7 @@ namespace Stratocraft.Core.Construction
 
             // 0.90m Teras cevre parapet duvari
             float parapetCenterY = terraceY + beamDiam * 0.5f + deckThick + ParapetHeightM * 0.5f;
+            Span<float> pCuts = stackalloc float[MaxWallSegPerRow + 1];
             for (int i = 0; i < graph.WallBays.Count; i++)
             {
                 ModularWallBay bay = graph.WallBays[i];
@@ -3495,14 +3610,17 @@ namespace Stratocraft.Core.Construction
                 Vector3 wallNormal = Vector3.Normalize(Vector3.Cross(dirW3, Vector3.UnitY));
                 Quaternion pRot = CreateBasisRotation(wallNormal, dirW3, Vector3.UnitY);
 
-                int pSegs = lenW > 3.20f ? System.Math.Max(2, (int)MathF.Ceiling(lenW / 3.20f)) : 1;
-                float segLen = lenW / pSegs;
+                int pSegs = FillRunningBondCuts(lenW, 0, MaxBrickBlockLengthM, pCuts, MaxWallSegPerRow);
                 int plateDag = GetBayPlateDagId(bay.BayId);
                 if (plateDag < 0) plateDag = FindAnyNearestStoryBeamDag(topStory, (bay.LocalA + bay.LocalB) * 0.5f);
 
                 for (int s = 0; s < pSegs; s++)
                 {
-                    Vector2 segMid = Vector2.Lerp(bay.WorldA, bay.WorldB, (s + 0.5f) / pSegs);
+                    float t0 = pCuts[s] / lenW;
+                    float t1 = pCuts[s + 1] / lenW;
+                    float segLen = pCuts[s + 1] - pCuts[s];
+                    if (segLen < 0.08f) continue;
+                    Vector2 segMid = Vector2.Lerp(bay.WorldA, bay.WorldB, 0.5f * (t0 + t1));
                     Vector3 pPos = new Vector3(segMid.X, parapetCenterY, segMid.Y);
                     Vector3 pHe = new Vector3(0.12f, segLen * 0.5f, ParapetHeightM * 0.5f);
 
@@ -3633,6 +3751,7 @@ namespace Stratocraft.Core.Construction
             }
 
             // Kalkan duvar siralari
+            Span<float> gCuts = stackalloc float[MaxWallSegPerRow + 1];
             for (int i = 0; i < roofResult.GableTriangleLogs.Count; i++)
             {
                 GableTriangleLogSpec glog = roofResult.GableTriangleLogs[i];
@@ -3650,17 +3769,16 @@ namespace Stratocraft.Core.Construction
 
                 Vector3 baseCenterW = graph.LocalToWorld3D(glog.CenterLocal);
                 Vector3 axisDirW = Vector3.Transform(Vector3.UnitY, worldRot);
-                int segCount = glog.LengthM > 2.60f
-                    ? System.Math.Max(2, (int)MathF.Ceiling(glog.LengthM / 2.40f))
-                    : 1;
-                float segLen = glog.LengthM / segCount;
-                Vector3 he = new Vector3(WallThicknessM * 0.45f, segLen * 0.5f, diam * 0.5f);
+                int segCount = FillRunningBondCuts(glog.LengthM, glog.CourseIndex, MaxBrickBlockLengthM, gCuts, MaxWallSegPerRow);
 
                 int firstSegDag = -1;
                 int lastSegDag = -1;
                 for (int seg = 0; seg < segCount; seg++)
                 {
-                    float offsetAlong = ((seg + 0.5f) / segCount - 0.5f) * glog.LengthM;
+                    float segLen = gCuts[seg + 1] - gCuts[seg];
+                    if (segLen < 0.08f) continue;
+                    Vector3 he = new Vector3(WallThicknessM * 0.45f, segLen * 0.5f, diam * 0.5f);
+                    float offsetAlong = 0.5f * (gCuts[seg] + gCuts[seg + 1]) - 0.5f * glog.LengthM;
                     Vector3 worldPos = baseCenterW + axisDirW * offsetAlong;
 
                     int gDag = AppendPhysicalElementAndDag(
@@ -5938,23 +6056,38 @@ namespace Stratocraft.Core.Construction
 
             float raftHalfH = FoundationSlabThicknessM * 0.5f;
             float raftCenterY = graph.BaseGroundY - raftHalfH;
-            Vector3 raftPos = new Vector3(boxCenterXZ.X, raftCenterY, boxCenterXZ.Y);
-            Vector3 raftHe = new Vector3(spanR * 0.5f + colHalfW, raftHalfH, spanF * 0.5f + colHalfW);
-
-            outElements.Add(new PlanElementEmit
+            float totalRaftR = spanR + colHalfW * 2f;
+            float totalRaftF = spanF + colHalfW * 2f;
+            int raftSegsR = System.Math.Max(1, (int)MathF.Ceiling(totalRaftR / MaxRaftSlabDimM));
+            int raftSegsF = System.Math.Max(1, (int)MathF.Ceiling(totalRaftF / MaxRaftSlabDimM));
+            float segR = totalRaftR / raftSegsR;
+            float segF = totalRaftF / raftSegsF;
+            Vector3 raftHe = new Vector3(segR * 0.5f, raftHalfH, segF * 0.5f);
+            float startR = minR - colHalfW;
+            float startF = minF - colHalfW;
+            for (int rf = 0; rf < raftSegsF; rf++)
             {
-                Kind = PlanElementKind.ConcreteFoundationSlab,
-                Stage = PlanBuildStage.Stage1_Posts,
-                StoryIndex = 0,
-                WallBayId = 0,
-                Position = raftPos,
-                Rotation = qFlat,
-                LengthM = spanR + colHalfW * 2f,
-                DiameterM = spanF + colHalfW * 2f,
-                HalfExtents = raftHe,
-                IsGrounded = true,
-                IsBuiltLocked = false
-            });
+                float offF = startF + (rf + 0.5f) * segF;
+                for (int rr = 0; rr < raftSegsR; rr++)
+                {
+                    float offR = startR + (rr + 0.5f) * segR;
+                    Vector2 segXZ = graph.CentroidXZ + fAxis * offF + rAxis * offR;
+                    outElements.Add(new PlanElementEmit
+                    {
+                        Kind = PlanElementKind.ConcreteFoundationSlab,
+                        Stage = PlanBuildStage.Stage1_Posts,
+                        StoryIndex = 0,
+                        WallBayId = 0,
+                        Position = new Vector3(segXZ.X, raftCenterY, segXZ.Y),
+                        Rotation = qFlat,
+                        LengthM = segR,
+                        DiameterM = segF,
+                        HalfExtents = raftHe,
+                        IsGrounded = true,
+                        IsBuiltLocked = false
+                    });
+                }
+            }
 
             // 2) Benzersiz tasiyici kolon XZ listesi (her poligon kosesi + > 4.0m cephelerde <= 3.60m dengeli bay kolonlari + > 4.0m ic merkez aks kolonu)
             Span<Vector2> colXZList = stackalloc Vector2[64];
@@ -6017,6 +6150,28 @@ namespace Stratocraft.Core.Construction
                 for (int c = 0; c < colXZCount; c++)
                 {
                     Vector2 xz = colXZList[c];
+                    if (isGroundStory)
+                    {
+                        float pierBotY = graph.BaseGroundY - FoundationPitDepthM;
+                        float pierTopY = graph.BaseGroundY - FoundationSlabThicknessM;
+                        float pierH = MathF.Max(0.20f, pierTopY - pierBotY);
+                        float pierHalfW = colHalfW * 1.50f;
+                        outElements.Add(new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.ConcreteFoundationSlab,
+                            Stage = PlanBuildStage.Stage1_Posts,
+                            StoryIndex = 0,
+                            WallBayId = 0,
+                            Position = new Vector3(xz.X, 0.5f * (pierBotY + pierTopY), xz.Y),
+                            Rotation = qYaw,
+                            LengthM = pierHalfW * 2f,
+                            DiameterM = pierH,
+                            HalfExtents = new Vector3(pierHalfW, pierH * 0.5f, pierHalfW),
+                            IsGrounded = true,
+                            IsBuiltLocked = false
+                        });
+                    }
+
                     Vector3 formCenter = new Vector3(xz.X, formMidY, xz.Y);
                     for (int side = 0; side < 4; side++)
                     {
@@ -6382,6 +6537,7 @@ namespace Stratocraft.Core.Construction
             float lintelBandTopY = hasOpening ? MathF.Min(ceilingBottomY, openTopY + CourseHeightM * 0.80f) : openTopY;
             PlanElementKind wallKind = steel ? PlanElementKind.MasonryWallBlock : PlanElementKind.MasonryWallBlock;
 
+            int courseIdx = 0;
             float curY = wallStartY;
             while (curY < ceilingBottomY - 0.01f)
             {
@@ -6393,17 +6549,18 @@ namespace Stratocraft.Core.Construction
                 bool inOpeningBand = hasOpening && nextY > openBotY + 0.005f && curY < lintelBandTopY - 0.005f;
                 if (!inOpeningBand)
                 {
-                    EmitLegacyWallSubSpan(pA, pB, tMin, tMax, cMidY, cH, storyIndex, bayId, isLocked, wallKind, rot, outElements);
+                    EmitLegacyWallSubSpan(pA, pB, tMin, tMax, cMidY, cH, courseIdx, storyIndex, bayId, isLocked, wallKind, rot, outElements);
                 }
                 else
                 {
                     if (openT0 - tMin >= 0.04f)
-                        EmitLegacyWallSubSpan(pA, pB, tMin, openT0, cMidY, cH, storyIndex, bayId, isLocked, wallKind, rot, outElements);
+                        EmitLegacyWallSubSpan(pA, pB, tMin, openT0, cMidY, cH, courseIdx, storyIndex, bayId, isLocked, wallKind, rot, outElements);
                     if (tMax - openT1 >= 0.04f)
-                        EmitLegacyWallSubSpan(pA, pB, openT1, tMax, cMidY, cH, storyIndex, bayId, isLocked, wallKind, rot, outElements);
+                        EmitLegacyWallSubSpan(pA, pB, openT1, tMax, cMidY, cH, courseIdx, storyIndex, bayId, isLocked, wallKind, rot, outElements);
                 }
 
                 curY = nextY;
+                courseIdx++;
             }
         }
 
@@ -6414,6 +6571,7 @@ namespace Stratocraft.Core.Construction
             float u1,
             float centerY,
             float heightM,
+            int courseIdx,
             int storyIndex,
             int bayId,
             bool isLocked,
@@ -6423,12 +6581,14 @@ namespace Stratocraft.Core.Construction
         {
             float spanLen = Vector2.Distance(pA, pB) * (u1 - u0);
             if (spanLen < 0.12f) return;
-            int segs = spanLen > 3.20f ? System.Math.Max(2, (int)MathF.Ceiling(spanLen / 2.40f)) : 1;
-            float segLen = spanLen / segs;
+            Span<float> cuts = stackalloc float[MaxWallSegPerRow + 1];
+            int segs = FillRunningBondCuts(spanLen, courseIdx, MaxBrickBlockLengthM, cuts, MaxWallSegPerRow);
             for (int s = 0; s < segs; s++)
             {
-                float tA = u0 + (u1 - u0) * ((float)s / segs);
-                float tB = u0 + (u1 - u0) * ((float)(s + 1) / segs);
+                float tA = u0 + (u1 - u0) * (cuts[s] / spanLen);
+                float tB = u0 + (u1 - u0) * (cuts[s + 1] / spanLen);
+                float segLen = cuts[s + 1] - cuts[s];
+                if (segLen < 0.08f) continue;
                 Vector2 mid = Vector2.Lerp(pA, pB, 0.5f * (tA + tB));
                 outElements.Add(new PlanElementEmit
                 {
@@ -6803,6 +6963,7 @@ namespace Stratocraft.Core.Construction
                     bool westExt = WestExt(gx, gz);
                     int gx1 = gx;
                     while (gx1 + 1 < GridDim &&
+                           (gx1 + 1 - gx) < MaxRaftMergedAxisCells &&
                            IsRaftCell(gx1 + 1, gz) &&
                            SouthExt(gx1 + 1, gz) == southExt)
                     {
@@ -6820,7 +6981,7 @@ namespace Stratocraft.Core.Construction
                     if (row0UniformNorth) bestGz1 = gz;
 
                     int scanGz = gz;
-                    while (scanGz + 1 < GridDim)
+                    while (scanGz + 1 < GridDim && (scanGz + 1 - gz) < MaxRaftMergedAxisCells)
                     {
                         int nextGz = scanGz + 1;
                         if (WestExt(gx, nextGz) != westExt || EastExt(gx1, nextGz) != eastExt) break;
@@ -6848,7 +7009,7 @@ namespace Stratocraft.Core.Construction
                         eastExt = EastExt(gx1, gz);
                         bestGz1 = gz;
                         scanGz = gz;
-                        while (scanGz + 1 < GridDim)
+                        while (scanGz + 1 < GridDim && (scanGz + 1 - gz) < MaxRaftMergedAxisCells)
                         {
                             int nextGz = scanGz + 1;
                             if (WestExt(gx, nextGz) != westExt || EastExt(gx1, nextGz) != eastExt) break;

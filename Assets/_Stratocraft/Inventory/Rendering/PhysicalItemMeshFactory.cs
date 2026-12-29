@@ -80,6 +80,8 @@ namespace Stratocraft.Inventory.Rendering
         public const PhysicalItemArchetype IronTongsItem = PhysicalItemArchetype.IronTongsItem;
         public const PhysicalItemArchetype WoodAshItem = PhysicalItemArchetype.WoodAshItem;
         public const PhysicalItemArchetype BrickRubbleItem = PhysicalItemArchetype.BrickRubbleItem;
+        public const PhysicalItemArchetype ToolSledgehammerItem = PhysicalItemArchetype.ToolSledgehammerItem;
+        public const PhysicalItemArchetype DemolitionChargeTntItem = PhysicalItemArchetype.DemolitionChargeTntItem;
 
         // DEC-02 (#20): Kerpic / Yas Tugla, Cam Panel ve 4 Beton Karisim Kovasi Ozel 3B Arketipleri (0.46m Stone kup fallback'i sifirlandi!)
         public const PhysicalItemArchetype AdobeBrickItem = (PhysicalItemArchetype)96;
@@ -520,7 +522,10 @@ namespace Stratocraft.Inventory.Rendering
                 ResonanceCompactionStaffItem or
                 QuarryFeatherAndWedgesItem or
                 HaulerCarryHook or
-                IronTongsItem => naturalScale * 1.38f,
+                IronTongsItem or
+                ToolSledgehammerItem => naturalScale * 1.38f,
+
+                DemolitionChargeTntItem => naturalScale * 1.30f,
 
                 _ => naturalScale * 1.65f
             };
@@ -649,6 +654,8 @@ namespace Stratocraft.Inventory.Rendering
                 IronTongsItem => MaterialIdCatalog.Steel,
                 WoodAshItem => MaterialIdCatalog.Stone,
                 BrickRubbleItem => MaterialIdCatalog.FiredClayBrick,
+                ToolSledgehammerItem => MaterialIdCatalog.Steel,
+                DemolitionChargeTntItem => MaterialIdCatalog.RedDiamondGem,
                 PhysicalItemArchetype.ArchitecturalBlock => subMaterialId != 0 ? subMaterialId : MaterialIdCatalog.CutAshlarStone,
                 _ => subMaterialId != 0 ? subMaterialId : MaterialIdCatalog.Cobblestone
             };
@@ -701,7 +708,7 @@ namespace Stratocraft.Inventory.Rendering
             if (((byte)archetype >= (byte)PhysicalItemArchetype.ToolHandSaw &&
                  (byte)archetype <= (byte)PhysicalItemArchetype.BentIronNailPin) ||
                 ((byte)archetype >= (byte)AshlarBlockItem &&
-                 (byte)archetype <= (byte)HydraulicResonanceConcreteBucketItem))
+                 (byte)archetype <= (byte)DemolitionChargeTntItem))
             {
                 return new SysVec3(1.0f, 1.0f, 1.0f);
             }
@@ -1158,6 +1165,14 @@ namespace Stratocraft.Inventory.Rendering
 
                 case BrickRubbleItem:
                     EmitCrushedGravelCluster(vSeed, primaryMatId, temp, outTris);
+                    break;
+
+                case ToolSledgehammerItem:
+                    EmitToolSledgehammerModel(primaryMatId, temp, outTris);
+                    break;
+
+                case DemolitionChargeTntItem:
+                    EmitDemolitionChargeTntModel(primaryMatId, temp, outTris);
                     break;
 
                 case PhysicalItemArchetype.ArchitecturalBlock:
@@ -2524,6 +2539,34 @@ namespace Stratocraft.Inventory.Rendering
             EmitOrientedBox(new SysVec3(0f, 0.068f, 0f), new SysVec3(0.022f, 0.016f, 0.018f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.IronTieBeamBlock, temp, outTris);
             EmitOrientedBox(new SysVec3(-0.022f, 0.128f, 0f), new SysVec3(0.012f, 0.056f, 0.016f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, steelMat, temp, outTris);
             EmitOrientedBox(new SysVec3(0.022f, 0.128f, 0f), new SysVec3(0.012f, 0.056f, 0.016f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, steelMat, temp, outTris);
+        }
+
+        private static void EmitToolSledgehammerModel(byte steelMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Ağır yıkım balyozu: uzun meşe sap + çelik boğaz bileziği + çift yüzlü ağır çelik kafa ve pahlı vuruş uçları
+            EmitHollowTubeSegment(new SysVec3(0f, -0.285f, 0f), new SysVec3(0f, 0.215f, 0f), 0.019f, 0.022f, MaterialIdCatalog.OakWood, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.292f, 0f), new SysVec3(0f, -0.262f, 0f), 0.021f, 0.022f, MaterialIdCatalog.Basalt, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, 0.115f, 0f), new SysVec3(0f, 0.155f, 0f), 0.026f, 0.028f, MaterialIdCatalog.IronTieBeamBlock, temp, outTris, sides: 8);
+            // Ana çelik blok kafa
+            EmitOrientedBox(new SysVec3(0f, 0.175f, 0f), new SysVec3(0.112f, 0.052f, 0.052f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, steelMat, temp, outTris);
+            // Çift taraflı kalın vuruş yüzleri
+            EmitOrientedBox(new SysVec3(-0.118f, 0.175f, 0f), new SysVec3(0.016f, 0.044f, 0.044f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.StructuralSteelHBeam, temp, outTris);
+            EmitOrientedBox(new SysVec3(0.118f, 0.175f, 0f), new SysVec3(0.016f, 0.044f, 0.044f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.StructuralSteelHBeam, temp, outTris);
+        }
+
+        private static void EmitDemolitionChargeTntModel(byte redMat, byte temp, List<FacetedVoxelTriangle> outTris)
+        {
+            // Yıkım TNT paketi: 3'lü kırmızı silindir dinamit demeti + 2 koyu bağlama kayışı + fitil ve kıvılcım ucu
+            EmitHollowTubeSegment(new SysVec3(-0.042f, -0.105f, -0.022f), new SysVec3(-0.042f, 0.105f, -0.022f), 0.036f, 0.036f, redMat, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0.042f, -0.105f, -0.022f), new SysVec3(0.042f, 0.105f, -0.022f), 0.036f, 0.036f, redMat, temp, outTris, sides: 8);
+            EmitHollowTubeSegment(new SysVec3(0f, -0.105f, 0.042f), new SysVec3(0f, 0.105f, 0.042f), 0.036f, 0.036f, redMat, temp, outTris, sides: 8);
+            // Koyu çelik/bazalt bağlama kayışları
+            EmitOrientedBox(new SysVec3(0f, -0.055f, 0.008f), new SysVec3(0.088f, 0.018f, 0.076f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Basalt, temp, outTris);
+            EmitOrientedBox(new SysVec3(0f, 0.055f, 0.008f), new SysVec3(0.088f, 0.018f, 0.076f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.Basalt, temp, outTris);
+            // Kısa fitil kordonu ve sıcak kıvılcım ucu
+            EmitHollowTubeSegment(new SysVec3(0f, 0.102f, 0.008f), new SysVec3(0.028f, 0.172f, 0.018f), 0.008f, 0.007f, MaterialIdCatalog.ThatchTile, temp, outTris, sides: 6);
+            byte sparkTemp = temp > 190 ? temp : (byte)190;
+            EmitOrientedBox(new SysVec3(0.032f, 0.180f, 0.020f), new SysVec3(0.018f, 0.018f, 0.018f), SysVec3.UnitX, SysVec3.UnitY, SysVec3.UnitZ, MaterialIdCatalog.QuartzGem, sparkTemp, outTris);
         }
 
         private static void EmitTorqueWrenchModel(byte steelMat, byte temp, List<FacetedVoxelTriangle> outTris)

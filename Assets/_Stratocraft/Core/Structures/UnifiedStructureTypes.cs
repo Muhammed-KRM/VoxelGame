@@ -1898,7 +1898,7 @@ namespace Stratocraft.Core.Structures
             new DemolitionToolSpec(DemolitionToolKind.ToolMasonChisel, "ToolMasonChisel", "Taşçı Keskisi", 0.90f, false, 0.75f, 0.25f),
             new DemolitionToolSpec(DemolitionToolKind.ToolStoneHammer, "ToolStoneHammer", "Taş Çekiç", 1.95f, false, 0.25f, 0.50f),
             new DemolitionToolSpec(DemolitionToolKind.ToolPickaxe, "ToolPickaxe", "Kazma", 2.20f, false, 0.25f, 0.50f),
-            new DemolitionToolSpec(DemolitionToolKind.ToolSledgehammer, "ToolSledgehammer", "Ağır Balyoz", 5.80f, true, SledgehammerIntactReturnPct, SledgehammerRubbleReturnPct),
+            new DemolitionToolSpec(DemolitionToolKind.ToolSledgehammer, "ToolSledgehammer", "Ağır Balyoz", 6.50f, true, SledgehammerIntactReturnPct, SledgehammerRubbleReturnPct),
             new DemolitionToolSpec(DemolitionToolKind.ToolAxe, "ToolAxe", "Balta", 1.90f, false, 0.0f, 0.50f),
             new DemolitionToolSpec(DemolitionToolKind.DemolitionChargeTNT, "DemolitionChargeTNT", "Yıkım Barutu / TNT", 2.50f, false, TntIntactReturnPct, TntRubbleReturnPct)
         };

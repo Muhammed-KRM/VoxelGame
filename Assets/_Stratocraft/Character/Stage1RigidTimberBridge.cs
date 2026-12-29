@@ -4778,6 +4778,51 @@ namespace Stratocraft.Character
             kind == RigidTimberPieceKind.SteelHBeam ||
             kind == RigidTimberPieceKind.SteelDeck;
 
+        /// <summary>
+        /// Devir #138: Gomulu olmayan/Post-disi zemin destekli parca (betonarme kolon, radye plak, celik kolon, kagir duvar)
+        /// icin 5 noktali (merkez + 4 alt kose) zemin kontrolu. 3+ nokta (>= %60) desteksizse veya dikey beton/celik kolonun
+        /// tabani altindaki toprak voksel oyulduysa false degil true (zemin kaybı) doner. 0 B GC.
+        /// </summary>
+        private bool IsGroundedNonPostPieceUndermined(int pieceIndex, bool checkDirectColumnFootVoid)
+        {
+            ComputeWorldAabbHalfExtents(ToUnityQuat(_pieces[pieceIndex].Rotation), _pieceHalfExtents[pieceIndex], out Vector3 worldHe);
+            float px = _pieces[pieceIndex].Position.X;
+            float py = _pieces[pieceIndex].Position.Y;
+            float pz = _pieces[pieceIndex].Position.Z;
+            float botY = py - worldHe.y;
+            float refY = py + 0.5f;
+            float offX = worldHe.x * 0.85f;
+            float offZ = worldHe.z * 0.85f;
+
+            int lostCount = 0;
+            if (_soilSampler.SampleSurfaceHeightY(px, pz, refY) < botY - 0.35f) lostCount++;
+            if (_soilSampler.SampleSurfaceHeightY(px - offX, pz - offZ, refY) < botY - 0.35f) lostCount++;
+            if (_soilSampler.SampleSurfaceHeightY(px + offX, pz - offZ, refY) < botY - 0.35f) lostCount++;
+            if (_soilSampler.SampleSurfaceHeightY(px - offX, pz + offZ, refY) < botY - 0.35f) lostCount++;
+            if (_soilSampler.SampleSurfaceHeightY(px + offX, pz + offZ, refY) < botY - 0.35f) lostCount++;
+            if (lostCount >= 3) return true;
+
+            if (checkDirectColumnFootVoid &&
+                (_pieces[pieceIndex].Kind == RigidTimberPieceKind.ConcreteElement ||
+                 _pieces[pieceIndex].Kind == RigidTimberPieceKind.SteelHBeam) &&
+                worldHe.y >= MathF.Max(worldHe.x, worldHe.z) * 1.4f &&
+                _soilSampler.WorldChunks != null)
+            {
+                (int ccx, int ccz) = ComputeBakedChunkCoord(_pieces[pieceIndex].Position);
+                if (_soilSampler.WorldChunks.ContainsKey((ccx, ccz)))
+                {
+                    bool solidBelowNear = _soilSampler.TrySampleSolidMaterialAt(px, botY - 0.15f, pz, out _);
+                    bool solidBelowDeep = _soilSampler.TrySampleSolidMaterialAt(px, botY - 0.38f, pz, out _);
+                    if (!solidBelowNear && !solidBelowDeep)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
         public bool TryRetrieveAimedTimberPiece(
             Vector3 rayOrigin, Vector3 rayDir, float maxRange,
             out float retrievedLengthM, out float retrievedDiamM, out byte retrievedWoodMat, out string feedback,
@@ -9832,9 +9877,7 @@ namespace Stratocraft.Character
                     {
                         if ((_pieces[i].Flags & 2) != 0)
                         {
-                            float botY = _pieces[i].Position.Y - _pieceHalfExtents[i].y;
-                            float gY = _soilSampler.SampleSurfaceHeightY(_pieces[i].Position.X, _pieces[i].Position.Z, _pieces[i].Position.Y + 0.5f);
-                            if (gY < botY - 0.35f)
+                            if (IsGroundedNonPostPieceUndermined(i, checkDirectColumnFootVoid: true))
                             {
                                 _pieces[i].Flags &= unchecked((byte)~2);
                                 anyAffected = true;
@@ -10083,9 +10126,7 @@ namespace Stratocraft.Character
                     {
                         if ((_pieces[i].Flags & 2) != 0)
                         {
-                            float botY = _pieces[i].Position.Y - _pieceHalfExtents[i].y;
-                            float gY = _soilSampler.SampleSurfaceHeightY(_pieces[i].Position.X, _pieces[i].Position.Z, _pieces[i].Position.Y + 0.5f);
-                            if (gY < botY - 0.35f)
+                            if (IsGroundedNonPostPieceUndermined(i, checkDirectColumnFootVoid: true))
                             {
                                 _pieces[i].Flags &= unchecked((byte)~2);
                                 anyPostLostSoil = true;

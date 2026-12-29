@@ -6521,6 +6521,18 @@ namespace Stratocraft.Character
                         consumedEarlyInteract = true;
                     }
                 }
+                if (!consumedEarlyInteract && _timberSiteRigCtrl.TryHandleInteractU4SiteRig(
+                             transform.position,
+                             PlayerCamera,
+                             shiftHeldNow,
+                             _holsterCtrl,
+                             _miningCtrl,
+                             SharedVoxelMaterial,
+                             out string u4InteractMsg))
+                {
+                    _miningCtrl.LastFeedbackText = u4InteractMsg;
+                    consumedEarlyInteract = true;
+                }
                 if (!consumedEarlyInteract)
                 {
                     Vector3 palletSearchPos = (_miningCtrl.HasAimHit && _miningCtrl.AimHit.distance <= 4.2f)
@@ -6594,18 +6606,6 @@ namespace Stratocraft.Character
 
             if (keyEJustPressed)
             {
-                if (!consumedEarlyInteract && _timberSiteRigCtrl.TryHandleInteractU4SiteRig(
-                             transform.position,
-                             PlayerCamera,
-                             shiftHeldNow,
-                             _holsterCtrl,
-                             _miningCtrl,
-                             SharedVoxelMaterial,
-                             out string u4InteractMsg))
-                {
-                    _miningCtrl.LastFeedbackText = u4InteractMsg;
-                    consumedEarlyInteract = true;
-                }
                 if (!consumedEarlyInteract && _timberSiteRigCtrl.TryInteractWithRig(
                              transform.position,
                              shiftHeldNow,
@@ -15934,6 +15934,39 @@ namespace Stratocraft.Character
                     return false;
                 }
 
+                case InventoryItemKind.ToolSledgehammer:
+                {
+                    if (isRightClick) return false;
+                    TryExecuteSledgehammerStrikeOnAimedPiece(out string sledgeFb);
+                    _miningCtrl.LastFeedbackText = sledgeFb;
+                    return true;
+                }
+
+                case InventoryItemKind.DemolitionChargeTNT:
+                {
+                    if (!isRightClick) return false;
+                    Vector3 tntPos;
+                    if (_rigidTimberBridge.TryRaycastAimedPiece(camRay, 6.2f, out _, out Vector3 pieceHitPt))
+                    {
+                        tntPos = pieceHitPt - camRay.direction * 0.14f;
+                    }
+                    else if (UnityEngine.Physics.Raycast(camRay, out RaycastHit physHit, 6.2f))
+                    {
+                        tntPos = physHit.point + physHit.normal * 0.14f;
+                    }
+                    else
+                    {
+                        tntPos = camRay.origin + camRay.direction * 3.0f;
+                    }
+
+                    if (TryPlaceArmedTntCharge(tntPos, out _, out string tntFb) && !_holsterCtrl.IsCreativeMode)
+                    {
+                        _holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1);
+                    }
+                    _miningCtrl.LastFeedbackText = tntFb;
+                    return true;
+                }
+
                 case InventoryItemKind.ToolMasonChisel:
                 case InventoryItemKind.ToolStoneHammer:
                 {
@@ -20366,9 +20399,8 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// Alan 1: ToolSledgehammer (5.80 kg) canli kanca — tasiyici / prizli yapi bloklarinda 3.0s 2-tik onay,
+        /// Alan 1: ToolSledgehammer (6.50 kg, ID=146) canli kanca — tasiyici / prizli yapi bloklarinda 3.0s 2-tik onay,
         /// 35ms hit-stop ve DEC-04 (%0 saglam / %60 moloz) iade orani.
-        /// Not: InventoryItemKind.ToolSledgehammer enum'u Stage1VisualHotbarAndInventoryUi.cs'de eklendiginde hotbar dispatch bu metodu cagirir.
         /// </summary>
         public bool TryExecuteSledgehammerStrikeOnAimedPiece(out string feedback)
         {

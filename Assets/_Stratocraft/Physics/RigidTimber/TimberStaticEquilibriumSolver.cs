@@ -865,7 +865,8 @@ namespace Stratocraft.Physics.RigidTimber
 
             Array.Clear(visited, 0, n);
             int totalWoken = 0;
-            Span<Vector2> postXZ = stackalloc Vector2[8];
+            Span<Vector2> supportPts = stackalloc Vector2[128];
+            Span<Vector2> hullPts = stackalloc Vector2[128];
 
             // Kaskad dongusu (maks 4 tur: bir sutun/kiris kirilinca ustundeki parcalar da ayni olayda uyanir!)
             for (int cascade = 0; cascade < 4; cascade++)
@@ -1043,12 +1044,14 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                 }
 
-                // 3b) Gercek Destek Cokgeni & Konsol Devrilmesi:
-                // - 2 saglam direk arasindaki oluklu duvar (perpDist ≈ 0) veya 3 direkli L-kose (CoM ucgen icinde) ASLA kendi kendine yikilmaz!
-                // - Yalnizca 4 koseli yuksek bir binanin 1 kose sutunu kesildiginde ve ust yapi agirligi kalan destek dogrusundan/ucgeninden
-                //   disariya (konsol / overhang > 1.35m) tasarsa kesilen koseye dogru devrilir!
+                // 3b) 0-GC 2D Konveks Zarf (Monotone Chain Convex Hull) Destek Cokgeni & Devrilme Cozucusu:
+                // - Herhangi bir sayida destek (1, 2, 3, 4, 6, 9, ...) ile calisir!
+                // - 2 saglam direk arasindaki duz duvar (mesafe ~0m < 0.45m) veya 3 direkli L-kose (CoM ucgen icinde, margin > 0.25m)
+                //   ya da saglam 4/6/9 kolonlu bina (CoM konveks zarf icinde) ASLA kendi kendine yikilmaz!
+                // - Binanin yarisi kazildiginda kalan desteklerin 2D konveks zarfi kuculur; ust yapi CoM'u zarfin disina
+                //   tasar (>= 0.35m; 1 noktada >= 0.75m, 2 noktada >= 0.45m) ve son kolon kirilmadan devrilir!
                 int visitedCount = 0;
-                int anchoredPostCount = 0;
+                int supportCount = 0;
                 float minY = float.MaxValue, maxY = float.MinValue;
                 double totalMass = 0.0, comX = 0.0, comZ = 0.0;
                 double superMass = 0.0, superComX = 0.0, superComZ = 0.0;
@@ -1064,20 +1067,46 @@ namespace Stratocraft.Physics.RigidTimber
                     totalMass += p.MassKg;
                     comX += p.Position.X * p.MassKg;
                     comZ += p.Position.Z * p.MassKg;
-                    bool isAnchoredVerticalColumn =
-                        p.Kind == RigidTimberPieceKind.Post ||
-                        ((p.Kind == RigidTimberPieceKind.ConcreteElement || p.Kind == RigidTimberPieceKind.SteelHBeam) &&
-                         p.HalfExtents.Y >= MathF.Max(p.HalfExtents.X, p.HalfExtents.Z) * 1.4f &&
-                         (p.Flags & 2) != 0 &&
-                         !((uint)i < (uint)pieceRoles.Length &&
-                           (StructuralElementRole)pieceRoles[i] == StructuralElementRole.RebarColumnCage));
-                    if (isAnchoredVerticalColumn)
+
+                    bool isNonSupportLeaf =
+                        p.Kind == RigidTimberPieceKind.Plank ||
+                        p.Kind == RigidTimberPieceKind.RoofSheathing ||
+                        p.Kind == RigidTimberPieceKind.SteelDeck ||
+                        p.Kind == RigidTimberPieceKind.RebarCage ||
+                        ((uint)i < (uint)pieceRoles.Length &&
+                         (StructuralElementRole)pieceRoles[i] == StructuralElementRole.RebarColumnCage);
+
+                    bool isPieceGrounded = false;
+                    if (!isNonSupportLeaf)
                     {
-                        if (anchoredPostCount < postXZ.Length)
+                        isPieceGrounded = (p.Flags & 2) != 0;
+                        int soilIdx = FindSoilProfileFast(soilProfiles, i, p.PieceId);
+                        if (soilIdx >= 0)
                         {
-                            postXZ[anchoredPostCount] = new Vector2(p.Position.X, p.Position.Z);
+                            SoilEmbedDecision dec = soilProfiles[soilIdx].LastDecision;
+                            isPieceGrounded = soilProfiles[soilIdx].EmbedDepthM > 0.08f &&
+                                              dec != SoilEmbedDecision.GeotechnicalOverturn &&
+                                              dec != SoilEmbedDecision.WoodShaftFracture;
                         }
-                        anchoredPostCount++;
+                    }
+
+                    if (isPieceGrounded)
+                    {
+                        bool isGroundedSlab = p.Kind == RigidTimberPieceKind.ConcreteElement &&
+                                              p.HalfExtents.Y <= MathF.Min(p.HalfExtents.X, p.HalfExtents.Z) * 0.45f;
+                        if (isGroundedSlab)
+                        {
+                            Vector3 ax = Vector3.Transform(Vector3.UnitX, p.Rotation) * p.HalfExtents.X;
+                            Vector3 az = Vector3.Transform(Vector3.UnitZ, p.Rotation) * p.HalfExtents.Z;
+                            AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(p.Position.X - ax.X - az.X, p.Position.Z - ax.Z - az.Z));
+                            AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(p.Position.X + ax.X - az.X, p.Position.Z + ax.Z - az.Z));
+                            AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(p.Position.X + ax.X + az.X, p.Position.Z + ax.Z + az.Z));
+                            AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(p.Position.X - ax.X + az.X, p.Position.Z - ax.Z + az.Z));
+                        }
+                        else
+                        {
+                            AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(p.Position.X, p.Position.Z));
+                        }
                     }
                     else
                     {
@@ -1087,43 +1116,40 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                 }
 
-                if (visitedCount >= 10 && (maxY - minY) >= 4.5f && anchoredPostCount >= 1 && anchoredPostCount <= 3 && totalMass > 1.0)
+                if (visitedCount >= 10 && (maxY - minY) >= 2.0f && supportCount >= 1 && totalMass > 1.0)
                 {
+                    int hullCount = ComputeConvexHull2D(supportPts, supportCount, hullPts);
                     Vector2 com = superMass > 1.0
                         ? new Vector2((float)(superComX / superMass), (float)(superComZ / superMass))
                         : new Vector2((float)(comX / totalMass), (float)(comZ / totalMass));
-                    Vector2 nearestSupport = postXZ[0];
+                    Vector2 nearestSupport = hullPts[0];
                     Vector2 tipVec = Vector2.Zero;
                     bool shouldOverturn = false;
 
-                    if (anchoredPostCount == 1)
+                    if (hullCount == 1)
                     {
-                        nearestSupport = postXZ[0];
+                        nearestSupport = hullPts[0];
                         tipVec = com - nearestSupport;
-                        shouldOverturn = tipVec.Length() >= 1.35f;
+                        shouldOverturn = tipVec.Length() >= 0.75f;
                     }
-                    else if (anchoredPostCount == 2)
+                    else if (hullCount == 2)
                     {
-                        Vector2 a = postXZ[0], b = postXZ[1];
-                        Vector2 ab = b - a;
-                        float abLenSq = ab.LengthSquared();
-                        float t = abLenSq > 1e-4f ? Math.Clamp(Vector2.Dot(com - a, ab) / abLenSq, 0f, 1f) : 0f;
-                        nearestSupport = a + ab * t;
+                        nearestSupport = ClosestPointOnSegment2D(com, hullPts[0], hullPts[1]);
                         tipVec = com - nearestSupport;
                         // Iki direk arasindaki duz duvarin CoM'u dogru uzerindedir (mesafe ~0m -> yikilmaz);
-                        // yalnizca yan tarafa desteksiz > 1.45m konsol tasarsa devrilir!
-                        shouldOverturn = tipVec.Length() >= 1.45f;
+                        // yan tarafa desteksiz >= 0.45m tasarsa devrilir!
+                        shouldOverturn = tipVec.Length() >= 0.45f;
                     }
-                    else if (anchoredPostCount == 3)
+                    else if (hullCount == 3)
                     {
-                        Vector2 p0 = postXZ[0], p1 = postXZ[1], p2 = postXZ[2];
+                        Vector2 p0 = hullPts[0], p1 = hullPts[1], p2 = hullPts[2];
                         nearestSupport = ClosestPointOnTriangle2D(com, p0, p1, p2);
                         float outDist = Vector2.Distance(com, nearestSupport);
                         Vector2 postCentroid = (p0 + p1 + p2) / 3.0f;
 
                         // En uzun kenara (kesilen 4. kosenin karsisindaki diyagonal hipotenuse) gore ic guvenlik payini olc:
                         // - Gercek 3 direkli L-duvarda superCom hipotenusun > 0.85m ICINDEDIR -> ASLA yikilmaz!
-                        // - 4 koseli 3 katli bir binanin 1 kose sutunu kesildiginde ust yapi CoM'u diyagonal sinirin ustune/disina (inwardMargin <= 0.25m) duser -> kesilen koseye devrilir!
+                        // - 4 koseli bir binanin 1 kose sutunu kesildiginde ust yapi CoM'u diyagonal sinirin ustune/disina (inwardMargin <= 0.25m) duser -> kesilen koseye devrilir!
                         Vector2 eA = p0, eB = p1, opp = p2;
                         float d01 = Vector2.DistanceSquared(p0, p1);
                         float d12 = Vector2.DistanceSquared(p1, p2);
@@ -1146,6 +1172,36 @@ namespace Stratocraft.Physics.RigidTimber
                             shouldOverturn = true;
                             tipVec = com - postCentroid;
                             if (tipVec.LengthSquared() < 1e-4f) tipVec = -inwardNormal;
+                        }
+                    }
+                    else if (hullCount >= 4)
+                    {
+                        bool strictlyInsideOrOnBoundary = true;
+                        float bestDistSq = float.MaxValue;
+                        Vector2 bestClosest = hullPts[0];
+
+                        for (int h = 0; h < hullCount; h++)
+                        {
+                            Vector2 a = hullPts[h];
+                            Vector2 b = hullPts[(h + 1) % hullCount];
+                            if (Cross2D(a, b, com) < -1e-4f)
+                            {
+                                strictlyInsideOrOnBoundary = false;
+                            }
+                            Vector2 cp = ClosestPointOnSegment2D(com, a, b);
+                            float dSq = Vector2.DistanceSquared(com, cp);
+                            if (dSq < bestDistSq)
+                            {
+                                bestDistSq = dSq;
+                                bestClosest = cp;
+                            }
+                        }
+
+                        if (!strictlyInsideOrOnBoundary && bestDistSq >= 0.35f * 0.35f)
+                        {
+                            shouldOverturn = true;
+                            nearestSupport = bestClosest;
+                            tipVec = com - nearestSupport;
                         }
                     }
 
@@ -1731,6 +1787,92 @@ namespace Stratocraft.Physics.RigidTimber
             if (lenSq < 1e-6f) return a;
             float t = Math.Clamp(Vector2.Dot(p - a, ab) / lenSq, 0f, 1f);
             return a + ab * t;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float Cross2D(Vector2 o, Vector2 a, Vector2 b) =>
+            (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X);
+
+        private static void AddSupportPointCompressed(Span<Vector2> pts, Span<Vector2> hullScratch, ref int count, Vector2 p)
+        {
+            if (count >= pts.Length)
+            {
+                int compressed = ComputeConvexHull2D(pts, count, hullScratch);
+                if (compressed < pts.Length)
+                {
+                    hullScratch.Slice(0, compressed).CopyTo(pts);
+                    count = compressed;
+                }
+                else
+                {
+                    return;
+                }
+            }
+            pts[count++] = p;
+        }
+
+        /// <summary>
+        /// 0-GC Andrew's Monotone Chain 2D Convex Hull (CCW). Kollinear noktalari eler.
+        /// </summary>
+        private static int ComputeConvexHull2D(Span<Vector2> pts, int count, Span<Vector2> hull)
+        {
+            if (count <= 0) return 0;
+            if (count == 1)
+            {
+                hull[0] = pts[0];
+                return 1;
+            }
+
+            // Lexicographic insertion sort (X, then Y) - 0-GC
+            for (int i = 1; i < count; i++)
+            {
+                Vector2 key = pts[i];
+                int j = i - 1;
+                while (j >= 0 && (pts[j].X > key.X || (pts[j].X == key.X && pts[j].Y > key.Y)))
+                {
+                    pts[j + 1] = pts[j];
+                    j--;
+                }
+                pts[j + 1] = key;
+            }
+
+            // Deduplicate near-identical points in-place
+            int unique = 1;
+            for (int i = 1; i < count; i++)
+            {
+                if (Vector2.DistanceSquared(pts[i], pts[unique - 1]) > 1e-6f)
+                {
+                    pts[unique++] = pts[i];
+                }
+            }
+
+            if (unique <= 2)
+            {
+                for (int i = 0; i < unique; i++) hull[i] = pts[i];
+                return unique;
+            }
+
+            int k = 0;
+            for (int i = 0; i < unique; i++)
+            {
+                while (k >= 2 && Cross2D(hull[k - 2], hull[k - 1], pts[i]) <= 1e-5f)
+                {
+                    k--;
+                }
+                hull[k++] = pts[i];
+            }
+
+            int lowerSize = k + 1;
+            for (int i = unique - 2; i >= 0; i--)
+            {
+                while (k >= lowerSize && Cross2D(hull[k - 2], hull[k - 1], pts[i]) <= 1e-5f)
+                {
+                    k--;
+                }
+                hull[k++] = pts[i];
+            }
+
+            return k - 1;
         }
 
         private static Vector2 ClosestPointOnTriangle2D(Vector2 p, Vector2 a, Vector2 b, Vector2 c)

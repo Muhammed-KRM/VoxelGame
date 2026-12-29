@@ -227,10 +227,12 @@ namespace Stratocraft.StandaloneCoreTests
                 (142, "HaulerCarryHook",                  2.60f,  CarryTier.PocketClothMat,    1,   false),
                 (143, "IronTongs",                        1.85f,  CarryTier.PocketClothMat,    1,   false),
                 (144, "WoodAsh",                          0.40f,  CarryTier.PocketClothMat,   24,   false),
-                (145, "BrickRubble",                      1.80f,  CarryTier.PocketClothMat,   12,   false)
+                (145, "BrickRubble",                      1.80f,  CarryTier.PocketClothMat,   12,   false),
+                (146, "ToolSledgehammer",                 6.50f,  CarryTier.PocketClothMat,    1,   false),
+                (147, "DemolitionChargeTNT",              2.50f,  CarryTier.PocketClothMat,    4,   false)
             };
 
-            Assert.That(expectedSpecs.Length, Is.EqualTo(145), "Must cover all 145 canonical IDs (1..118 + 119..142 + 143..145).");
+            Assert.That(expectedSpecs.Length, Is.EqualTo(147), "Must cover all 147 canonical IDs (1..118 + 119..142 + 143..145 + 146..147).");
 
             var seenIds = new HashSet<int>();
             foreach (var exp in expectedSpecs)
@@ -256,7 +258,7 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(InventoryWeightAndEncumbranceSystem.GetPocketMaxStack(exp.Id, 0, isCreativeMode: false), Is.EqualTo(exp.PocketMax));
             }
 
-            // Kesintisiz 1..145 tam aralik garantisi
+            // Kesintisiz 1..147 tam aralik garantisi
             for (int id = InventoryWeightAndEncumbranceSystem.MinItemKindId; id <= InventoryWeightAndEncumbranceSystem.MaxItemKindId; id++)
             {
                 Assert.That(seenIds.Contains(id), Is.True, $"ID={id} missing from canonical table.");
@@ -277,7 +279,7 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(fullBucket.AllowsPocketOrBackpack, Is.False);
 
             // Sinir disi kimlikler
-            foreach (int badId in new[] { -5, 0, 146, 999 })
+            foreach (int badId in new[] { -5, 0, 148, 999 })
             {
                 Assert.That(InventoryWeightAndEncumbranceSystem.TryGetCarrySpec(badId, out _), Is.False);
                 Assert.That(InventoryWeightAndEncumbranceSystem.GetUnitMassKg(badId), Is.EqualTo(0f));
@@ -299,6 +301,8 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.IronTongs), Is.EqualTo(PhysicalItemArchetype.IronTongsItem));
             Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.WoodAsh), Is.EqualTo(PhysicalItemArchetype.WoodAshItem));
             Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.BrickRubble), Is.EqualTo(PhysicalItemArchetype.BrickRubbleItem));
+            Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.ToolSledgehammer), Is.EqualTo(PhysicalItemArchetype.ToolSledgehammerItem));
+            Assert.That(InventoryWeightAndEncumbranceSystem.ResolveDefaultArchetype(CanonicalInventoryItemIds.DemolitionChargeTNT), Is.EqualTo(PhysicalItemArchetype.DemolitionChargeTntItem));
 
             // Alan 6 IronTongs tarif + DemolitionToolCatalog (ToolSledgehammer / DemolitionChargeTNT) + ClothCenterCraftOutput.IronTampingRod
             Assert.That(PrimitiveSurvivalCraftingCatalog.TryGetArea6CanonicalRecipe(CanonicalInventoryItemIds.IronTongs, out ConcreteChemistryItemRecipe tongsRecipe), Is.True);
@@ -329,7 +333,9 @@ namespace Stratocraft.StandaloneCoreTests
                 PhysicalItemArchetype.ResonanceCompactionStaffItem,
                 PhysicalItemArchetype.IronTongsItem,
                 PhysicalItemArchetype.WoodAshItem,
-                PhysicalItemArchetype.BrickRubbleItem
+                PhysicalItemArchetype.BrickRubbleItem,
+                PhysicalItemArchetype.ToolSledgehammerItem,
+                PhysicalItemArchetype.DemolitionChargeTntItem
             })
             {
                 tris.Clear();
@@ -683,8 +689,8 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(_capturedLogs[0], Does.Contain("reason=ProcessedOrStructuralItemForbidden"));
             }
 
-            // 0..145 araligindaki DOK1 izin listesi disindaki HICBIR esya kabul edilmemeli
-            for (int id = 0; id <= 145; id++)
+            // 0..147 araligindaki DOK1 izin listesi disindaki HICBIR esya kabul edilmemeli
+            for (int id = 0; id <= 147; id++)
             {
                 if (allowedSet.Contains(id)) continue;
                 Assert.That(MatterCrystalFilterPolicy.IsRawTerrainMatterOnlySilent(id), Is.False, $"ID={id} must NOT pass silent crystal filter.");
@@ -740,6 +746,8 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(uiSrc, Does.Contain("BrickHod = 131"));
             Assert.That(uiSrc, Does.Contain("ConcreteMixingTrough = 136"));
             Assert.That(uiSrc, Does.Contain("HaulerCarryHook = 142"));
+            Assert.That(uiSrc, Does.Contain("ToolSledgehammer = 146"));
+            Assert.That(uiSrc, Does.Contain("DemolitionChargeTNT = 147"));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -763,7 +771,7 @@ namespace Stratocraft.StandaloneCoreTests
             {
                 EncumbranceSnapshot snap = InventoryWeightAndEncumbranceSystem.ComputeEncumbrance(iter % 95, isCreativeMode: (iter & 7) == 0);
                 sum += snap.SpeedMultiplier;
-                if (InventoryWeightAndEncumbranceSystem.TryGetCarrySpec((iter % 145) + 1, 0, out ItemCarrySpec spec))
+                if (InventoryWeightAndEncumbranceSystem.TryGetCarrySpec((iter % 147) + 1, 0, out ItemCarrySpec spec))
                 {
                     sum += spec.UnitMassKg;
                 }
@@ -773,7 +781,7 @@ namespace Stratocraft.StandaloneCoreTests
                 {
                     sum += 1f;
                 }
-                if (MatterCrystalFilterPolicy.IsRawTerrainMatterOnlySilent((iter % 145) + 1))
+                if (MatterCrystalFilterPolicy.IsRawTerrainMatterOnlySilent((iter % 147) + 1))
                 {
                     sum += 0.5f;
                 }

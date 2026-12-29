@@ -3100,16 +3100,15 @@ namespace Stratocraft.Character
                 feedback = "⚠️ Ocak yanıyor veya pişirme tamamlandı — yeni tuğla yüklenemez!";
                 return false;
             }
-            if (!kiln.IsPermanentMasonryKiln && kiln.MudSealed)
-            {
-                feedback = "⚠️ Ocak çamurla sıvalı — yeni tuğla eklemek için önce çamur sıvayı açın veya doğrudan ateşleyin!";
-                return false;
-            }
-
             int free = Math.Max(0, BrickAndCeramicProcessCore.MaxClampKilnBricks - kiln.TotalLoadedBricks);
             if (free <= 0)
             {
-                feedback = $"⚠️ Sahra Tuğla Ocağı (#{kilnId}) dolu ({BrickAndCeramicProcessCore.MaxClampKilnBricks}/{BrickAndCeramicProcessCore.MaxClampKilnBricks})!";
+                feedback = $"⚠️ Ocak dolu ({kiln.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MaxClampKilnBricks}) — yanındaki BOŞ ocağa yükleyin veya [E] ile ateşleyin!";
+                return false;
+            }
+            if (!kiln.IsPermanentMasonryKiln && kiln.MudSealed)
+            {
+                feedback = "⚠️ Ocak çamurla sıvalı! Sıvayı açıp tuğla eklemek için [Shift+E] basın (veya ateşlemek için [E]).";
                 return false;
             }
 
@@ -3218,6 +3217,43 @@ namespace Stratocraft.Character
             return true;
         }
 
+        public bool TryUnsealClampKilnMudAtSite(uint kilnId, out string feedback)
+        {
+            feedback = string.Empty;
+            int idx = FindClampKilnSlotById(kilnId);
+            if (idx < 0)
+            {
+                feedback = "⚠️ Clamp Kiln bulunamadı.";
+                return false;
+            }
+
+            ref ClampKilnRecord kiln = ref _clampKilns[idx].Kiln;
+            if (kiln.IsPermanentMasonryKiln)
+            {
+                feedback = "⚠️ Kalıcı tuğla fırın (MasonryKiln) çamur sıvası açmayı gerektirmez!";
+                return false;
+            }
+            if (kiln.IsLit || kiln.IsFiringComplete)
+            {
+                feedback = "⚠️ Yanan veya pişmiş ocağın çamur sıvası açılamaz!";
+                return false;
+            }
+            if (!kiln.MudSealed)
+            {
+                feedback = "ℹ️ Ocak zaten sıvasız — [E] ile doğrudan tuğla/yakıt ekleyebilirsiniz.";
+                return false;
+            }
+
+            if (!BrickAndCeramicProcessCore.TryMudSealClampKiln(ref kiln))
+            {
+                feedback = "⚠️ Çamur sıva açılamadı!";
+                return false;
+            }
+
+            feedback = "🧱 Çamur sıva açıldı — artık [E] ile tuğla/yakıt ekleyebilirsiniz!";
+            return true;
+        }
+
         public bool TryAssembleClampKilnAtSite(
             SysVec3 position,
             ReadOnlySpan<DryingBrickSlot> slots,
@@ -3246,10 +3282,11 @@ namespace Stratocraft.Character
                 };
                 ActiveClampKilnCount++;
                 feedback = kiln.HasWetBrickSteamWarning
-                    ? $"⚠️ Clamp Kiln (#{kilnId}) kuruldu ancak {kiln.WetBricksAboveSafeThreshold} ıslak tuğla (>%8 nem) 100–204°C'de buhar patlaması riski taşıyor!"
+                    ? $"⚠️ Clamp Kiln (#{kilnId}, {kiln.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MaxClampKilnBricks} tuğla) kuruldu ancak {kiln.WetBricksAboveSafeThreshold} ıslak tuğla (>%8 nem) 100–204°C'de buhar patlaması riski taşıyor!" +
+                      (mudSealed ? " (Sıvalı — eklemek için [Shift+E] aç, yakmak için [E])" : string.Empty)
                     : (mudSealed
-                        ? $"🔥 Çamur sıvalı Clamp Kiln (#{kilnId}, {kiln.TotalLoadedBricks} tuğla) yakılmaya hazır!"
-                        : $"⚠️ Sıvasız Clamp Kiln (#{kilnId}): çamurla sıvanmazsa 720°C'yi geçemez (yarı pişmiş çıkar)!");
+                        ? $"🔥 Çamur sıvalı Clamp Kiln (#{kilnId}, {kiln.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MaxClampKilnBricks} tuğla) yakılmaya hazır! ([E] Ateşle · Tuğla eklemek için [Shift+E] sıvayı aç)"
+                        : $"⚠️ Sıvasız Clamp Kiln (#{kilnId}, {kiln.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MaxClampKilnBricks} tuğla): çamurla sıvanmazsa 720°C'yi geçemez (yarı pişmiş çıkar)!");
                 return true;
             }
             feedback = "⚠️ Sahada aktif Clamp Kiln kapasitesi dolu.";
@@ -6142,6 +6179,12 @@ namespace Stratocraft.Character
             }
         }
 
+        /// <summary>
+        /// Merkezi '+' nisangahi dogrudan aktif bir ClampKiln uzerinde mi? (BrickHod [E]/[Shift+E] oncelik kontrolu icin.)
+        /// </summary>
+        public bool HasAimedClampKiln(UnityEngine.Camera? cam, float maxDist = 4.2f)
+            => TryFindBestAimedU4Entity(Vector3.zero, cam, maxDist, out int kind, out _) && kind == 3;
+
         private bool TryFindBestAimedU4Entity(
             Vector3 playerPos,
             UnityEngine.Camera? cam,
@@ -6294,25 +6337,46 @@ namespace Stratocraft.Character
                     }
                     else if (k.TotalLoadedBricks <= 0)
                     {
-                        durum = "Boş";
-                        action = "[E] Kuru Tuğla Diz (≤%8 nem) / Yakıt Ekle | [K] Sök";
+                        durum = k.MudSealed ? "Boş (Sıvalı)" : "Boş";
+                        action = k.MudSealed
+                            ? "[Shift+E] Sıvayı Aç | [K] Sök"
+                            : "[E] Tuğla/Yakıt/Çamur Ekle | [K] Sök";
                     }
                     else if (k.TotalLoadedBricks >= BrickAndCeramicProcessCore.MinClampKilnBricks && k.FuelUnitsLoaded >= reqFuel)
                     {
-                        durum = k.MudSealed ? "Hazır (Sıvalı)" : "Hazır (Sıvasız)";
+                        bool isFull = k.TotalLoadedBricks >= BrickAndCeramicProcessCore.MaxClampKilnBricks;
+                        string fullTag = isFull ? "Dolu · " : string.Empty;
+                        durum = k.MudSealed ? $"Hazır ({fullTag}Sıvalı)" : $"Hazır ({fullTag}Sıvasız)";
                         action = k.MudSealed
-                            ? "[E] Ateşle (950°C Terakota) | [K] Sök"
-                            : "[E] Ateşle (≤720°C) · Kil ile [E] Çamur Sıva (950°C) | [K] Sök";
+                            ? "[E] Ateşle (950°C) | [Shift+E] Sıvayı Aç | [K] Sök"
+                            : (isFull
+                                ? "[E] Ateşle / Çamur Sıva | [K] Sök"
+                                : "[E] Ateşle (≤720°C) / Tuğla Ekle · Kil ile [E] Çamur Sıva | [K] Sök");
                     }
                     else
                     {
-                        durum = k.TotalLoadedBricks < BrickAndCeramicProcessCore.MinClampKilnBricks ? "Eksik Tuğla" : "Yakıt Gerekli";
-                        action = k.TotalLoadedBricks < BrickAndCeramicProcessCore.MinClampKilnBricks
-                            ? $"[E] Eldeki Tuğlayı Diz ({k.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MinClampKilnBricks}) / Odun-Kömür Ekle | [K] Sök"
-                            : $"[E] Odun/Kömür ile Yakıt Ekle ({k.FuelUnitsLoaded}/{reqFuel}) | [K] Sök";
+                        bool isFull = k.TotalLoadedBricks >= BrickAndCeramicProcessCore.MaxClampKilnBricks;
+                        string baseStatus = k.TotalLoadedBricks < BrickAndCeramicProcessCore.MinClampKilnBricks ? "Eksik Tuğla" : "Yakıt Gerekli";
+                        durum = k.MudSealed
+                            ? $"{baseStatus} ({(isFull ? "Dolu · " : string.Empty)}Sıvalı)"
+                            : (isFull ? $"{baseStatus} (Dolu)" : baseStatus);
+                        if (k.MudSealed)
+                        {
+                            action = k.TotalLoadedBricks < BrickAndCeramicProcessCore.MinClampKilnBricks
+                                ? $"[Shift+E] Sıvayı Aç ({k.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MinClampKilnBricks}) · [E] Yakıt Ekle | [K] Sök"
+                                : $"[E] Odun/Kömür ile Yakıt Ekle ({k.FuelUnitsLoaded}/{reqFuel}) | [Shift+E] Sıvayı Aç | [K] Sök";
+                        }
+                        else
+                        {
+                            action = k.TotalLoadedBricks < BrickAndCeramicProcessCore.MinClampKilnBricks
+                                ? $"[E] Tuğla/Yakıt/Çamur Ekle ({k.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MinClampKilnBricks}) | [K] Sök"
+                                : (isFull
+                                    ? $"[E] Yakıt Ekle ({k.FuelUnitsLoaded}/{reqFuel}) / Çamur Sıva | [K] Sök"
+                                    : $"[E] Tuğla/Yakıt/Çamur Ekle ({k.FuelUnitsLoaded}/{reqFuel} yakıt) | [K] Sök");
+                        }
                     }
                     string wetTag = k.HasWetBrickSteamWarning && !k.IsFiringComplete ? " ⚠️ Islak Tuğla (>%8)" : string.Empty;
-                    promptText = $"🔥 Sahra Tuğla Ocağı (ClampKiln #{id})\nTuğla: {k.TotalLoadedBricks} | Yakıt: {k.FuelUnitsLoaded} | Durum: {durum}{wetTag}\n{action}";
+                    promptText = $"🔥 Sahra Tuğla Ocağı (ClampKiln #{id})\nTuğla: {k.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MaxClampKilnBricks} | Yakıt: {k.FuelUnitsLoaded} | Durum: {durum}{wetTag}\n{action}";
                     return true;
                 }
             }
@@ -6545,15 +6609,39 @@ namespace Stratocraft.Character
                     ref readonly ClampKilnRecord k = ref kilns[i].Kiln;
                     if (!k.IsLit && !k.IsFiringComplete)
                     {
-                        // 1) Elde GreenBrickStack/BrickStack/RoofTileStack varsa ocaga yukle!
+                        // 0) [Shift+E] Camur sivali ocagi bos elle VEYA elinde tugla/BrickHod tasirken ac!
+                        if (shiftHeld && !k.IsPermanentMasonryKiln && k.MudSealed)
+                        {
+                            if (StationsAndPiles.TryUnsealClampKilnMudAtSite(id, out feedback))
+                            {
+                                ref readonly ClampKilnRecord unsealedKiln = ref StationsAndPiles.ClampKilnsSpan[i].Kiln;
+                                if (_clampKilnVisuals[i] != null)
+                                {
+                                    BuildClampKilnProceduralMesh(_clampKilnVisuals[i]!, unsealedKiln.MudSealed, isLit: false, isComplete: false, sharedMat ?? _lastSharedVoxelMat, id, unsealedKiln.TotalLoadedBricks);
+                                    _clampKilnVisualStateHash[i] = ComputeClampKilnVisualSignature(in unsealedKiln);
+                                }
+                            }
+                            return true;
+                        }
+
+                        // 1) Elde GreenBrickStack/BrickStack/RoofTileStack/HackBoard/BrickHod varsa ocaga yukle!
                         CarryKind activeCarry = holsterCtrl.PhysicalCarry.Kind;
                         if (activeCarry == CarryKind.GreenBrickStack ||
                             activeCarry == CarryKind.BrickStack ||
                             activeCarry == CarryKind.RoofTileStack ||
-                            activeCarry == CarryKind.HackBoard)
+                            activeCarry == CarryKind.HackBoard ||
+                            activeCarry == CarryKind.BrickHod)
                         {
                             if (holsterCtrl.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry entry) && entry.Count > 0)
                             {
+                                if (activeCarry == CarryKind.BrickHod &&
+                                    entry.ItemKindId != (ushort)InventoryItemKind.AdobeBrick &&
+                                    entry.ItemKindId != (ushort)InventoryItemKind.FiredBrick &&
+                                    entry.ItemKindId != (ushort)InventoryItemKind.RoofTile)
+                                {
+                                    feedback = "⚠️ Tuğla Teknesi'nde (BrickHod) tuğla/kiremit yok — yalnızca tuğla veya kiremit ocağa yüklenebilir!";
+                                    return true;
+                                }
                                 bool isTile = activeCarry == CarryKind.RoofTileStack || entry.ItemKindId == (ushort)InventoryItemKind.RoofTile;
                                 float batchMoist = entry.Moisture01 > 0.0001f
                                     ? entry.Moisture01
@@ -6572,6 +6660,14 @@ namespace Stratocraft.Character
                                     if (!holsterCtrl.PhysicalCarry.IsCarrying)
                                     {
                                         holsterCtrl.CarryCore.ClearAllShoulderCargo();
+                                    }
+                                    else if (holsterCtrl.PhysicalCarry.Kind == CarryKind.BrickHod)
+                                    {
+                                        holsterCtrl.CarryCore.BrickHodCount = holsterCtrl.PhysicalCarry.TotalUnitCount;
+                                        if (holsterCtrl.CarryCore.BrickHodCount <= 0)
+                                        {
+                                            holsterCtrl.CarryCore.ClearBrickHod();
+                                        }
                                     }
                                     holsterCtrl.RecalculateTotalCarriedMassKg(0f);
                                     ref readonly ClampKilnRecord updatedKiln = ref StationsAndPiles.ClampKilnsSpan[i].Kiln;
@@ -6592,6 +6688,44 @@ namespace Stratocraft.Character
                         }
 
                         VisualInventorySlot held = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+
+                        // 1b) Hotbar slotunda AdobeBrick / FiredBrick / RoofTile varsa (orn. [F4] Yaratici veya canta) dogrudan ocaga yukle!
+                        if (!held.IsEmpty &&
+                            (held.Kind == InventoryItemKind.AdobeBrick ||
+                             held.Kind == InventoryItemKind.FiredBrick ||
+                             held.Kind == InventoryItemKind.RoofTile))
+                        {
+                            bool isTile = held.Kind == InventoryItemKind.RoofTile;
+                            float batchMoist = held.Kind == InventoryItemKind.AdobeBrick
+                                ? (held.SubId == 1 ? BrickAndCeramicProcessCore.InitialGreenMoisture01 : BrickAndCeramicProcessCore.DryTargetMoistureBrickTile01)
+                                : 0.04f;
+                            bool loadedOk = StationsAndPiles.TryLoadCarriedBrickIntoClampKiln(
+                                id,
+                                Math.Max(1, held.Count),
+                                batchMoist,
+                                isTile,
+                                out int loadedCount,
+                                out _,
+                                out feedback);
+                            if (loadedOk && loadedCount > 0)
+                            {
+                                if (!holsterCtrl.IsCreativeMode)
+                                {
+                                    holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(loadedCount);
+                                }
+                                else
+                                {
+                                    feedback += " [F4 Yaratıcı: Tuğla tüketilmedi]";
+                                }
+                                ref readonly ClampKilnRecord updatedKiln = ref StationsAndPiles.ClampKilnsSpan[i].Kiln;
+                                if (_clampKilnVisuals[i] != null)
+                                {
+                                    BuildClampKilnProceduralMesh(_clampKilnVisuals[i]!, updatedKiln.MudSealed, isLit: false, isComplete: false, sharedMat ?? _lastSharedVoxelMat, id, updatedKiln.TotalLoadedBricks);
+                                    _clampKilnVisualStateHash[i] = ComputeClampKilnVisualSignature(in updatedKiln);
+                                }
+                            }
+                            return true;
+                        }
 
                         // 2) Elde yakit (SplitFirewood / CharcoalChunk) varsa yakit ekle!
                         if (!held.IsEmpty && (held.Kind == InventoryItemKind.SplitFirewood || held.Kind == InventoryItemKind.CharcoalChunk))
@@ -6644,7 +6778,9 @@ namespace Stratocraft.Character
                         int reqFuel = BrickAndCeramicProcessCore.ComputeRequiredKilnFuel(k.TotalLoadedBricks, k.IsPermanentMasonryKiln);
                         if (k.TotalLoadedBricks < BrickAndCeramicProcessCore.MinClampKilnBricks)
                         {
-                            feedback = $"⚠️ Ateşlemek için en az {BrickAndCeramicProcessCore.MinClampKilnBricks} tuğla gerekir (Şu an: {k.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MinClampKilnBricks}) — elinizde kuru tuğla getirip [E] ile ekleyin!";
+                            feedback = k.MudSealed
+                                ? $"⚠️ Ateşlemek için en az {BrickAndCeramicProcessCore.MinClampKilnBricks} tuğla gerekir (Şu an: {k.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MinClampKilnBricks}) — ocak çamurla sıvalı; sıvayı açmak için [Shift+E] basın!"
+                                : $"⚠️ Ateşlemek için en az {BrickAndCeramicProcessCore.MinClampKilnBricks} tuğla gerekir (Şu an: {k.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MinClampKilnBricks}) — elinizde kuru tuğla getirip [E] ile ekleyin!";
                             return true;
                         }
 

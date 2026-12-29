@@ -170,7 +170,9 @@ namespace Stratocraft.Character
         HaulerCarryHook = 142,
         IronTongs = 143,
         WoodAsh = 144,
-        BrickRubble = 145
+        BrickRubble = 145,
+        ToolSledgehammer = 146,
+        DemolitionChargeTNT = 147
     }
 
     /// <summary>
@@ -325,7 +327,8 @@ namespace Stratocraft.Character
                    (Kind >= InventoryItemKind.PozzolanaVolcanicAsh && Kind <= InventoryItemKind.CementClinkerNodule) ||
                    Kind == InventoryItemKind.QuarryFeatherAndWedges ||
                    Kind == InventoryItemKind.WoodAsh ||
-                   Kind == InventoryItemKind.BrickRubble;
+                   Kind == InventoryItemKind.BrickRubble ||
+                   Kind == InventoryItemKind.DemolitionChargeTNT;
         }
     }
 
@@ -3979,6 +3982,8 @@ namespace Stratocraft.Character
             InventoryItemKind.IronTongs => "Kıskaç",
             InventoryItemKind.WoodAsh => "Kül",
             InventoryItemKind.BrickRubble => "TğlMlz",
+            InventoryItemKind.ToolSledgehammer => "Balyoz",
+            InventoryItemKind.DemolitionChargeTNT => "TNT",
             _ => "Eşya"
         };
 
@@ -4859,6 +4864,8 @@ namespace Stratocraft.Character
             InventoryItemKind.IronTongs => "Demirci Maşası (Kızgın Demir & Pota Tutma)",
             InventoryItemKind.WoodAsh => "Odun Külü (Harç, Gübre & Kimya Hammaddesi)",
             InventoryItemKind.BrickRubble => "Tuğla Molozu (Dolgu & Horasan Agregası)",
+            InventoryItemKind.ToolSledgehammer => "Ağır Yıkım Balyozu (6.5 kg — Çift Tık Yıkım)",
+            InventoryItemKind.DemolitionChargeTNT => "Yıkım TNT Paketi (3 sn Fitil / [E] İptal)",
             _ => "Boş Yuva"
             };
         }
@@ -4998,6 +5005,8 @@ namespace Stratocraft.Character
             InventoryItemKind.SteelXBraceAndDeck => "[Sol Tık] Kalıcı Çelik X-Çapraz veya Dikmesiz Trapez Sac Tabliye Döşe ([V] Varyant)",
             InventoryItemKind.IronTampingRod => "[Sol Tık] Taze Dökülen Betonu Demir Şişle Sıkıştırarak Hava Boşluklarını Al (%100 Mukavemet)",
             InventoryItemKind.BlacksmithBoxSpannerAndDriftPin => "[Sol Tık] Çelik Kolon/Kiriş Bulonlarını Snug-Tight -> Tam Tork Rijit Kilitle",
+            InventoryItemKind.ToolSledgehammer => "[Sol Tık ×2 (3.0 sn)] Taşıyıcı/Prizli Bloğu Parçala (%0 Sağlam / %60 Moloz)",
+            InventoryItemKind.DemolitionChargeTNT => "[Sağ Tık] 3 sn Fitilli TNT Yerleştir (4.5 m Çekirdek) | [E Basılı] 2.5 sn İptal",
             _ => string.Empty
         };
 
@@ -5621,6 +5630,8 @@ namespace Stratocraft.Character
                 case InventoryItemKind.IronTongs: DrawFloorJoistStrapIcon(tex); break;
                 case InventoryItemKind.WoodAsh: DrawSoilMoundIcon(tex, new Color(0.56f, 0.56f, 0.54f, 1f), new Color(0.76f, 0.76f, 0.73f, 1f)); break;
                 case InventoryItemKind.BrickRubble: DrawRoughStoneIcon(tex, MaterialIdCatalog.FiredClayBrick); break;
+                case InventoryItemKind.ToolSledgehammer: DrawSledgehammerIcon(tex); break;
+                case InventoryItemKind.DemolitionChargeTNT: DrawDemolitionTntIcon(tex); break;
             }
 
             tex.Apply(false, false);
@@ -7061,6 +7072,32 @@ namespace Stratocraft.Character
             FillCircle(tex, 36, 36, 2, grip);
         }
 
+        private static void DrawSledgehammerIcon(Texture2D tex)
+        {
+            Color oak = new Color(0.58f, 0.38f, 0.20f, 1f);
+            Color steel = new Color(0.52f, 0.56f, 0.62f, 1f);
+            Color edge = new Color(0.78f, 0.82f, 0.88f, 1f);
+            DrawThickLine(tex, 8, 8, 30, 30, 3, oak);
+            DrawThickLine(tex, 20, 38, 38, 20, 7, steel);
+            FillRect(tex, 18, 34, 6, 6, edge);
+            FillRect(tex, 34, 18, 6, 6, edge);
+        }
+
+        private static void DrawDemolitionTntIcon(Texture2D tex)
+        {
+            Color red = new Color(0.84f, 0.18f, 0.14f, 1f);
+            Color darkRed = new Color(0.56f, 0.10f, 0.08f, 1f);
+            Color strap = new Color(0.18f, 0.18f, 0.20f, 1f);
+            Color spark = new Color(1.0f, 0.78f, 0.16f, 1f);
+            FillRect(tex, 11, 8, 8, 26, darkRed);
+            FillRect(tex, 19, 8, 10, 28, red);
+            FillRect(tex, 29, 8, 8, 26, darkRed);
+            FillRect(tex, 10, 14, 28, 4, strap);
+            FillRect(tex, 10, 26, 28, 4, strap);
+            DrawThickLine(tex, 24, 36, 32, 41, 2, new Color(0.76f, 0.66f, 0.42f, 1f));
+            FillCircle(tex, 34, 41, 3, spark);
+        }
+
         private static void DrawStoneKilnIcon(Texture2D tex)
         {
             Color stone = new Color(0.46f, 0.48f, 0.52f, 1f);
@@ -7502,7 +7539,9 @@ namespace Stratocraft.Character
             (InventoryItemKind.HaulerCarryHook, 0),
             (InventoryItemKind.IronTongs, 0),
             (InventoryItemKind.WoodAsh, 0),
-            (InventoryItemKind.BrickRubble, 0)
+            (InventoryItemKind.BrickRubble, 0),
+            (InventoryItemKind.ToolSledgehammer, 0),
+            (InventoryItemKind.DemolitionChargeTNT, 0)
         };
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeArmors =
@@ -7750,6 +7789,8 @@ namespace Stratocraft.Character
             (InventoryItemKind.IronTongs, 0),
             (InventoryItemKind.WoodAsh, 0),
             (InventoryItemKind.BrickRubble, 0),
+            (InventoryItemKind.ToolSledgehammer, 0),
+            (InventoryItemKind.DemolitionChargeTNT, 0),
 
             // 8-Renkli Mineral Boyali Siva Bloklari (200..207)
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintWhite),

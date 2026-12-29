@@ -109,6 +109,8 @@ namespace Stratocraft.Inventory.Data
         IronTongsItem = 102,
         WoodAshItem = 103,
         BrickRubbleItem = 104,
+        ToolSledgehammerItem = 105,
+        DemolitionChargeTntItem = 106,
         None = 255
     }
 

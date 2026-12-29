@@ -1113,8 +1113,12 @@ namespace Stratocraft.Physics.RigidTimber
 
             if (overlapsXZ)
             {
-                float tMid = 0.5f * (tMin + tMax);
-                bestSegLoc = lp0 + ld * tMid;
+                float tHit = 0.5f * (tMin + tMax);
+                if (MathF.Abs(ld.Y) > 1e-4f)
+                {
+                    tHit = Math.Clamp(-lp0.Y / ld.Y, tMin, tMax);
+                }
+                bestSegLoc = lp0 + ld * tHit;
                 bestBoxLoc = ClampToBox(bestSegLoc, he);
             }
             else

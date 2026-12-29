@@ -483,8 +483,9 @@ namespace Stratocraft.StandaloneCoreTests
                         float dx = el.Position.X - op.BaseCenter.X;
                         float dz = el.Position.Z - op.BaseCenter.Z;
                         float horizDist = MathF.Sqrt(dx * dx + dz * dz);
-                        // Kapinin yatay acikligi icinde kalan ust lento/kiris
-                        if (eMin.Y > op.BaseCenter.Y + 0.50f && horizDist <= doorHalfSpan + 0.25f)
+                        // Kapinin gercek yatay acikligi icine tasan ust lento/kiris (kapi yanindaki 0.225m/0.45m tugla sove bloklarini haric tut!)
+                        float elemHalfAlongWall = (el.Kind == PlanElementKind.MasonryWallBlock) ? (el.LengthM * 0.5f) : 0f;
+                        if (eMin.Y > op.BaseCenter.Y + 0.50f && (horizDist - elemHalfAlongWall) < doorHalfSpan)
                         {
                             if (eMin.Y < minHeaderBottomY)
                             {
