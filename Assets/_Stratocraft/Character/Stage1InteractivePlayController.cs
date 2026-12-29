@@ -5419,7 +5419,11 @@ namespace Stratocraft.Character
             float hpBefore = _movementBridge.Vitals.CurrentHp;
             bool flyAscendHeld = !menuOpen && Input.GetKey(KeyCode.Space);
             bool flyDescendHeld = !menuOpen && (Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl));
+#if UNITY_EDITOR
+            bool jumpKeyPressed = !menuOpen && (Input.GetKeyDown(KeyCode.Space) || QaInputVirtualizer.IsKeyDown(KeyCode.Space));
+#else
             bool jumpKeyPressed = !menuOpen && Input.GetKeyDown(KeyCode.Space);
+#endif
             bool wasHoldingOnLadder = !_movementBridge.IsCreativeFlying && _timberSiteRigCtrl.IsHoldingOnLadder;
             float ladderPreStepY = transform.position.y;
             long mt7 = System.Diagnostics.Stopwatch.GetTimestamp();

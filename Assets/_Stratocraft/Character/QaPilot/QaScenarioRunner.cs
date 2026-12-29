@@ -155,30 +155,37 @@ namespace Stratocraft.Editor.QaPilot
                 Vector3 dCenter = dPos + dq * new Vector3(dW * 0.5f, 1.05f, 0f);
                 Vector3 dNrm = dq * Vector3.forward;
 
-                Vector3 standFront = dCenter + dNrm * 2.2f;
-                standFront.y = dPos.y;
-                Navigator.SetDestination(ctrl.transform.position, standFront, interior, SampleGroundY, 8f);
+                // Kapali kapinin 3.4m disindan evin 1.8m icine dogrudan MoveTo -> oto kapi acma + icinden gecis!
+                Vector3 startOut = dCenter + dNrm * 3.4f;
+                startOut.y = dPos.y + 0.05f;
+                Vector3 goalIn = dCenter - dNrm * 1.8f;
+                goalIn.y = dPos.y + 0.05f;
+
+                ctrl.transform.position = startOut;
+                Navigator.AutoOpenDoors = true;
+                Navigator.AutoCrouchUnderLowCeilings = true;
+                yield return null;
+                yield return null;
+
+                QaMoveResult startRes = Navigator.SetDestination(ctrl.transform.position, goalIn, interior, SampleGroundY, 12f);
                 float t = 0f;
-                while (Navigator.CurrentState == QaMoveResult.Moving && t < 5f)
+                while (Navigator.CurrentState == QaMoveResult.Moving && t < 12f)
                 {
                     t += Time.deltaTime;
                     Navigator.Tick(Time.deltaTime, ctrl.transform.position, ctrl.transform.eulerAngles.y, interior, SampleGroundY);
                     yield return null;
                 }
 
+                bool doorOpened = (bool)door0.GetType().GetField("IsOpenOrLit", bf).GetValue(door0);
                 QaInputVirtualizer.LookAtWorldPoint(ctrl.transform.position + Vector3.up * 1.55f, dCenter);
-                yield return null;
-                yield return null;
-                QaInputVirtualizer.TapKey(QaActionKey.E);
-
-                yield return QaFrameSyncedCapture.CaptureFreshFrameCoroutine("qa_door_opened", 4, BuildCurrentTelemetry, (p, tel) =>
+                yield return QaFrameSyncedCapture.CaptureFreshFrameCoroutine("qa_autowalk_through_door", 4, BuildCurrentTelemetry, (p, tel) =>
                 {
                     LastCapturedPngPath = p;
                     LastFrameBefore = tel.frameBefore;
                     LastFrameAfter = tel.frameAfter;
                 });
 
-                LastReport = $"DoorWalkthrough DONE | nav={Navigator.CurrentState} frames={LastFrameBefore}->{LastFrameAfter} png={LastCapturedPngPath}";
+                LastReport = $"DoorWalkthrough {Navigator.CurrentState} | startRes={startRes} walked={Navigator.TotalWalkedDistanceM:F2}m autoDoors={Navigator.AutoOpenedDoorCount} jumps={Navigator.AutoJumpCount} crouchF={Navigator.AutoCrouchFrames} doorOpen={doorOpened} end=({ctrl.transform.position.x:F2},{ctrl.transform.position.y:F2},{ctrl.transform.position.z:F2})";
                 Debug.Log($"[QA-PILOT] {LastReport}");
             }
             finally
