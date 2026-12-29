@@ -31,6 +31,8 @@ namespace Stratocraft.Character
         private static readonly bool[] s_Held = new bool[KeyArraySize];
         private static readonly bool[] s_DownPending = new bool[KeyArraySize];
         private static readonly bool[] s_UpPending = new bool[KeyArraySize];
+        private static readonly int[] s_DownSetFrame = new int[KeyArraySize];
+        private static readonly bool[] s_TapAutoRelease = new bool[KeyArraySize];
 
         public static bool IsActive { get; set; }
         public static float MoveHorizontal { get; set; }
@@ -50,6 +52,8 @@ namespace Stratocraft.Character
             int idx = (int)key;
             if (idx <= 0 || idx >= KeyArraySize) return;
             s_DownPending[idx] = true;
+            s_DownSetFrame[idx] = Time.frameCount;
+            s_TapAutoRelease[idx] = true;
             s_Held[idx] = true;
         }
 
@@ -57,8 +61,21 @@ namespace Stratocraft.Character
         {
             int idx = (int)key;
             if (idx <= 0 || idx >= KeyArraySize) return;
-            if (held && !s_Held[idx]) s_DownPending[idx] = true;
-            if (!held && s_Held[idx]) s_UpPending[idx] = true;
+            if (held && !s_Held[idx])
+            {
+                s_DownPending[idx] = true;
+                s_DownSetFrame[idx] = Time.frameCount;
+                s_TapAutoRelease[idx] = false;
+            }
+            if (!held && s_Held[idx])
+            {
+                s_UpPending[idx] = true;
+                s_TapAutoRelease[idx] = false;
+            }
+            else if (!held)
+            {
+                s_TapAutoRelease[idx] = false;
+            }
             s_Held[idx] = held;
         }
 
@@ -117,14 +134,23 @@ namespace Stratocraft.Character
         public static void EndFrameTick()
         {
             if (!IsActive) return;
+            int frame = Time.frameCount;
             for (int i = 1; i < KeyArraySize; i++)
             {
-                if (s_DownPending[i])
+                if (s_DownPending[i] && s_DownSetFrame[i] != frame)
                 {
                     s_DownPending[i] = false;
-                    // TapKey gibi tek-karelik basışlarda sonraki kare bırakmayı simüle etmek için Held açık kalabilir
+                    if (s_TapAutoRelease[i])
+                    {
+                        s_TapAutoRelease[i] = false;
+                        s_Held[i] = false;
+                        s_UpPending[i] = true;
+                    }
                 }
-                s_UpPending[i] = false;
+                else if (s_UpPending[i])
+                {
+                    s_UpPending[i] = false;
+                }
             }
         }
 
@@ -136,6 +162,8 @@ namespace Stratocraft.Character
             Array.Clear(s_Held, 0, s_Held.Length);
             Array.Clear(s_DownPending, 0, s_DownPending.Length);
             Array.Clear(s_UpPending, 0, s_UpPending.Length);
+            Array.Clear(s_DownSetFrame, 0, s_DownSetFrame.Length);
+            Array.Clear(s_TapAutoRelease, 0, s_TapAutoRelease.Length);
         }
 
         public static QaActionKey MapKeyCode(KeyCode code) => code switch

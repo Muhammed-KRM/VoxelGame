@@ -35,6 +35,7 @@ namespace Stratocraft.Editor.QaPilot
         private float _recoveryStrafeSign = 1f;
         private float _doorWaitTimerSec;
         private float _doorOpenCooldownSec;
+        private int _doorAimFramesRemaining;
         private Vector3 _lastProgressPos;
         private Vector3 _pendingDoorCenter;
 
@@ -65,6 +66,7 @@ namespace Stratocraft.Editor.QaPilot
             _recoveryTimerSec = 0f;
             _doorWaitTimerSec = 0f;
             _doorOpenCooldownSec = 0f;
+            _doorAimFramesRemaining = 0;
             _lastProgressPos = currentPlayerPos;
             _prevTickPos = currentPlayerPos;
             _hasPrevTickPos = true;
@@ -163,8 +165,65 @@ namespace Stratocraft.Editor.QaPilot
             if (_doorWaitTimerSec > 0f)
             {
                 _doorWaitTimerSec -= dt;
+                _stuckTimerSec = 0f;
+                _lastProgressPos = playerPos;
                 QaInputVirtualizer.SetMovementAxis(0f, 0f);
                 QaInputVirtualizer.LookAtWorldPoint(playerPos + Vector3.up * 1.55f, _pendingDoorCenter);
+                return CurrentState;
+            }
+
+            // 2 aşamalı kapı nişan alma -> [E] basma (Update içinde [E] kameradan önce işlendiği için 2 kare sabit nişan)
+            if (_doorAimFramesRemaining > 0)
+            {
+                _doorAimFramesRemaining--;
+                _stuckTimerSec = 0f;
+                _lastProgressPos = playerPos;
+                QaInputVirtualizer.SetMovementAxis(0f, 0f);
+                QaInputVirtualizer.LookAtWorldPoint(playerPos + Vector3.up * 1.55f, _pendingDoorCenter);
+                if (_doorAimFramesRemaining == 0)
+                {
+                    QaInputVirtualizer.TapKey(QaActionKey.E);
+                    _doorWaitTimerSec = 1.05f;
+                    _doorOpenCooldownSec = 2.0f;
+                    AutoOpenedDoorCount++;
+                    LastStatusMessage = $"Kapı nişanlandı -> [E] ile otomatik açılıyor (#{AutoOpenedDoorCount})";
+                }
+                return CurrentState;
+            }
+
+            if (_currentWaypointIdx >= _waypointCount)
+            {
+                Stop(QaMoveResult.Arrived, "Son düğüme ulaşıldı");
+                return CurrentState;
+            }
+
+            QaNavWaypoint wp = _waypoints[_currentWaypointIdx];
+            Vector3 wpPos = new Vector3(wp.Position.X, wp.Position.Y, wp.Position.Z);
+            Vector3 toWp = wpPos - playerPos;
+            Vector2 toWpXZ = new Vector2(toWp.x, toWp.z);
+            if (toWpXZ.magnitude <= 0.45f && _currentWaypointIdx < _waypointCount - 1)
+            {
+                _currentWaypointIdx++;
+                wp = _waypoints[_currentWaypointIdx];
+                wpPos = new Vector3(wp.Position.X, wp.Position.Y, wp.Position.Z);
+                toWp = wpPos - playerPos;
+            }
+
+            Vector3 dirXZ = new Vector3(toWp.x, 0f, toWp.z);
+            if (dirXZ.sqrMagnitude > 1e-4f) dirXZ.Normalize();
+
+            // Otomatik kapı açma (sıkışma kurtarmadan ÖNCE!): 2.75m içinde kapalı kapı varsa dur, 2 kare nişan al ve [E] bas!
+            if (AutoOpenDoors && _doorOpenCooldownSec <= 0f && interiorCtrl != null &&
+                TryFindClosedDoorAhead(interiorCtrl, playerPos, dirXZ, 2.75f, out Vector3 doorCenter))
+            {
+                _pendingDoorCenter = doorCenter;
+                _doorAimFramesRemaining = 2;
+                _recoveryTimerSec = 0f;
+                _stuckTimerSec = 0f;
+                _lastProgressPos = playerPos;
+                QaInputVirtualizer.SetMovementAxis(0f, 0f);
+                QaInputVirtualizer.LookAtWorldPoint(playerPos + Vector3.up * 1.55f, doorCenter);
+                LastStatusMessage = "Kapalı kapı algılandı -> nişan alınıyor";
                 return CurrentState;
             }
 
@@ -202,48 +261,16 @@ namespace Stratocraft.Editor.QaPilot
                 }
             }
 
-            if (_currentWaypointIdx >= _waypointCount)
-            {
-                Stop(QaMoveResult.Arrived, "Son düğüme ulaşıldı");
-                return CurrentState;
-            }
-
-            QaNavWaypoint wp = _waypoints[_currentWaypointIdx];
-            Vector3 wpPos = new Vector3(wp.Position.X, wp.Position.Y, wp.Position.Z);
-            Vector3 toWp = wpPos - playerPos;
-            Vector2 toWpXZ = new Vector2(toWp.x, toWp.z);
-            if (toWpXZ.magnitude <= 0.45f && _currentWaypointIdx < _waypointCount - 1)
-            {
-                _currentWaypointIdx++;
-                wp = _waypoints[_currentWaypointIdx];
-                wpPos = new Vector3(wp.Position.X, wp.Position.Y, wp.Position.Z);
-                toWp = wpPos - playerPos;
-            }
-
-            Vector3 dirXZ = new Vector3(toWp.x, 0f, toWp.z);
-            if (dirXZ.sqrMagnitude > 1e-4f) dirXZ.Normalize();
-
-            // Otomatik kapı açma: ilerideki 2.45m içinde kapalı kapı varsa dur, ona bak ve [E] bas!
-            if (AutoOpenDoors && _doorOpenCooldownSec <= 0f && interiorCtrl != null &&
-                TryFindClosedDoorAhead(interiorCtrl, playerPos, dirXZ, 2.45f, out Vector3 doorCenter))
-            {
-                _pendingDoorCenter = doorCenter;
-                QaInputVirtualizer.SetMovementAxis(0f, 0f);
-                QaInputVirtualizer.LookAtWorldPoint(playerPos + Vector3.up * 1.55f, doorCenter);
-                QaInputVirtualizer.TapKey(QaActionKey.E);
-                _doorWaitTimerSec = 0.90f;
-                _doorOpenCooldownSec = 1.60f;
-                AutoOpenedDoorCount++;
-                LastStatusMessage = $"Kapı algılandı -> [E] ile otomatik açılıyor (#{AutoOpenedDoorCount})";
-                return CurrentState;
-            }
-
             // Alçak tavan / lento altında otomatik eğilme (LeftControl)
             if (AutoCrouchUnderLowCeilings)
             {
-                Vector3 headProbe = playerPos + dirXZ * 0.45f + Vector3.up * 0.35f;
-                bool lowCeiling = UnityEngine.Physics.Raycast(headProbe, Vector3.up, out RaycastHit ceilHit, 1.55f, ~0, QueryTriggerInteraction.Ignore)
-                                  && ceilHit.distance >= 0.70f && ceilHit.distance <= 1.48f;
+                Vector3 headProbeAhead = playerPos + dirXZ * 0.45f + Vector3.up * 0.35f;
+                Vector3 headProbeHere = playerPos + Vector3.up * 0.35f;
+                bool lowAhead = UnityEngine.Physics.Raycast(headProbeAhead, Vector3.up, out RaycastHit ceilHitA, 1.55f, ~0, QueryTriggerInteraction.Ignore)
+                                && ceilHitA.distance >= 0.55f && ceilHitA.distance <= 1.55f;
+                bool lowHere = UnityEngine.Physics.Raycast(headProbeHere, Vector3.up, out RaycastHit ceilHitH, 1.55f, ~0, QueryTriggerInteraction.Ignore)
+                               && ceilHitH.distance >= 0.55f && ceilHitH.distance <= 1.55f;
+                bool lowCeiling = lowAhead || lowHere;
                 QaInputVirtualizer.SetKeyHeld(QaActionKey.LeftControl, lowCeiling);
                 if (lowCeiling) AutoCrouchFrames++;
             }
@@ -273,6 +300,7 @@ namespace Stratocraft.Editor.QaPilot
         {
             CurrentState = finalState;
             LastStatusMessage = message;
+            _doorAimFramesRemaining = 0;
             QaInputVirtualizer.SetMovementAxis(0f, 0f);
             QaInputVirtualizer.SetKeyHeld(QaActionKey.LeftControl, false);
         }
@@ -324,7 +352,7 @@ namespace Stratocraft.Editor.QaPilot
                 float dist = toDoor.magnitude;
                 if (dist > bestDist || dist < 0.05f) continue;
                 float align = Vector3.Dot(toDoor / dist, moveDirXZ);
-                if (align >= 0.45f)
+                if (align >= 0.20f)
                 {
                     bestDist = dist;
                     doorCenterOut = center;
