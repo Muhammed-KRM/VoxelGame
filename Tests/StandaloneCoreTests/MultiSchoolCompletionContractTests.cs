@@ -1170,10 +1170,15 @@ namespace Stratocraft.StandaloneCoreTests
             // Burada hem v3 ikili akis duzeninin cekirdek alanlari hem de kaynak dosya sozlesmesi dogrulanir.
             string repoRoot = FindRepoRoot();
             string bridgeSrc = File.ReadAllText(Path.Combine(repoRoot, "Assets", "_Stratocraft", "Character", "Stage1RigidTimberBridge.cs"));
-            Assert.That(bridgeSrc, Does.Contain("public const int BinaryFormatVersion = 6;"));
+            Assert.That(bridgeSrc, Does.Contain("public const int BinaryFormatVersion = 7;"));
+            Assert.That(bridgeSrc, Does.Contain("public const int MinSupportedBinaryFormatVersion = 7;"));
+            Assert.That(bridgeSrc, Does.Contain("public const int LegacyV6BinaryFormatVersion = 6;"));
             Assert.That(bridgeSrc, Does.Contain("public const int LegacyV5BinaryFormatVersion = 5;"));
             Assert.That(bridgeSrc, Does.Contain("public const int LegacyV4BinaryFormatVersion = 4;"));
             Assert.That(bridgeSrc, Does.Contain("LegacyV3BinaryFormatVersion = 3;"));
+            Assert.That(bridgeSrc, Does.Contain("public const uint RevisionV7TailMagic = 0x52563753u;"));
+            Assert.That(bridgeSrc, Does.Contain("LegacyVersionResetRequired"));
+            Assert.That(bridgeSrc, Does.Contain("FormatLegacyVersionWarning"));
             Assert.That(bridgeSrc, Does.Contain("_pieceRole[i]"));
             Assert.That(bridgeSrc, Does.Contain("_pieceMortarType[i]"));
             Assert.That(bridgeSrc, Does.Contain("_pieceCureRatio01[i]"));
@@ -1183,7 +1188,25 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(bridgeSrc, Does.Contain("_piecePaintColorId[i]"));
             Assert.That(bridgeSrc, Does.Contain("if (formatVersion >= 3)"));
 
-            // v3 & v2 ikili metadata roundtrip dogrulamasi (0 veri kaybi + v2 geriye uyumluluk)
+            // v3 ikili baslik v7 okuyucu tarafindan temiz sekilde reddedilmeli (v1..v6 aktarimi YOK)
+            using (var legacyMs = new MemoryStream())
+            {
+                using (var bw = new BinaryWriter(legacyMs, System.Text.Encoding.UTF8, leaveOpen: true))
+                {
+                    Stage1RigidTimberBridge.WriteStreamHeader(bw, Stage1RigidTimberBridge.LegacyV3BinaryFormatVersion, 10000u, 1u, 1, activePieces: 0);
+                    bw.Write(0);
+                }
+                legacyMs.Position = 0;
+                using var legacyBr = new BinaryReader(legacyMs, System.Text.Encoding.UTF8, leaveOpen: true);
+                bool okLegacy = Stage1RigidTimberBridge.TryReadBinarySnapshot(legacyBr, out _, out BinarySaveReadStatus legacyStatus);
+                Assert.That(okLegacy, Is.False);
+                Assert.That(legacyStatus, Is.EqualTo(BinarySaveReadStatus.LegacyVersionResetRequired));
+                string warn = Stage1RigidTimberBridge.FormatLegacyVersionWarning(3);
+                Assert.That(warn, Does.Contain("v3"));
+                Assert.That(warn, Does.Contain("sürüm 7"));
+            }
+
+            // Temiz v3/v7 cekirdek metadata alanlari ikili duzen dogrulamasi (0 veri kaybi)
             byte inRole = (byte)StructuralElementRole.TimberRingBeam;
             byte inMortar = (byte)MortarType.PortlandConcrete;
             float inCure = 0.42f;

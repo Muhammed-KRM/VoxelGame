@@ -239,7 +239,7 @@ namespace Stratocraft.StandaloneCoreTests
                 bool ok = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot loaded, out BinarySaveReadStatus st);
                 Assert.That(ok, Is.True);
                 Assert.That(st, Is.EqualTo(BinarySaveReadStatus.Success));
-                Assert.That(loaded.FormatVersion, Is.EqualTo(6));
+                Assert.That(loaded.FormatVersion, Is.EqualTo(Stage1RigidTimberBridge.BinaryFormatVersion));
                 Assert.That(loaded.Pieces![0].EnvDamageFlags, Is.EqualTo(expectedEnvFlags));
                 Assert.That(loaded.Pieces[0].PlacedAtGameSec, Is.EqualTo(expectedPlacedAt).Within(1e-5f));
                 Assert.That(loaded.RevisionV6.BridgeElapsedTimeSec, Is.EqualTo(expectedElapsed).Within(1e-5f));
@@ -247,7 +247,7 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(br.ReadUInt32(), Is.EqualTo(TrailingSentinel));
             }
 
-            // 2) Legacy V5 -> V6 geriye uyumlu okuma (LegacySaveMigrated + 0f)
+            // 2) Clean Save v7 contract (A.0b): legacy v5 stream MUST be rejected with LegacyVersionResetRequired
             using (var ms = new MemoryStream())
             {
                 using (var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
@@ -258,30 +258,43 @@ namespace Stratocraft.StandaloneCoreTests
 
                 ms.Position = 0;
                 using var br = new BinaryReader(ms, Encoding.UTF8, leaveOpen: true);
-                bool ok = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot loadedV5, out BinarySaveReadStatus stV5);
-                Assert.That(ok, Is.True);
-                Assert.That(stV5, Is.EqualTo(BinarySaveReadStatus.Success));
-                Assert.That(loadedV5.FormatVersion, Is.EqualTo(5));
-                Assert.That(loadedV5.Pieces![0].EnvDamageFlags, Is.EqualTo((byte)PieceEnvDamageFlags.LegacySaveMigrated));
-                Assert.That(loadedV5.Pieces[0].PlacedAtGameSec, Is.EqualTo(0f));
-                Assert.That(loadedV5.RevisionV6.BridgeElapsedTimeSec, Is.EqualTo(0f));
-                Assert.That(br.ReadUInt32(), Is.EqualTo(TrailingSentinel));
+                bool ok = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot rejectedV5, out BinarySaveReadStatus stV5);
+                Assert.That(ok, Is.False);
+                Assert.That(stV5, Is.EqualTo(BinarySaveReadStatus.LegacyVersionResetRequired));
+                Assert.That(rejectedV5.Pieces, Is.Null);
+                string warn = Stage1RigidTimberBridge.FormatLegacyVersionWarning(5);
+                Assert.That(warn, Does.Contain("v5"));
+                Assert.That(warn, Does.Contain("sürüm 7"));
             }
 
-            // 3) Bozuk V6 kuyruk imzasi reddedilmeli
+            // 3) Bozuk V7 kuyruk imzasi (RV7S magic) ve bozuk govde CRC32 reddedilmeli
             using (var ms = new MemoryStream())
             {
                 using (var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
                 {
                     Stage1RigidTimberBridge.WriteBinarySnapshot(bw, in snapshot, Stage1RigidTimberBridge.BinaryFormatVersion);
                 }
-                byte[] bad = ms.ToArray();
-                bad[bad.Length - 12] ^= 0xFF;
-                using var msBad = new MemoryStream(bad);
-                using var brBad = new BinaryReader(msBad, Encoding.UTF8);
-                bool okBad = Stage1RigidTimberBridge.TryReadBinarySnapshot(brBad, out _, out BinarySaveReadStatus stBad);
-                Assert.That(okBad, Is.False);
-                Assert.That(stBad, Is.EqualTo(BinarySaveReadStatus.InvalidRevisionTailMagic));
+                byte[] validBytes = ms.ToArray();
+                // 1 parcali bos Plan/Station RV7S bolumu: 12B zarf basligi + 13B govde (metaCount=4B + 1B + planCount=4B + stCount=4B)
+                byte[] badMagic = (byte[])validBytes.Clone();
+                badMagic[badMagic.Length - 25] ^= 0xFF;
+                using (var msBad = new MemoryStream(badMagic))
+                using (var brBad = new BinaryReader(msBad, Encoding.UTF8))
+                {
+                    bool okBad = Stage1RigidTimberBridge.TryReadBinarySnapshot(brBad, out _, out BinarySaveReadStatus stBad);
+                    Assert.That(okBad, Is.False);
+                    Assert.That(stBad, Is.EqualTo(BinarySaveReadStatus.InvalidRevisionTailMagic));
+                }
+
+                byte[] badCrc = (byte[])validBytes.Clone();
+                badCrc[badCrc.Length - 1] ^= 0xFF;
+                using (var msCrc = new MemoryStream(badCrc))
+                using (var brCrc = new BinaryReader(msCrc, Encoding.UTF8))
+                {
+                    bool okCrc = Stage1RigidTimberBridge.TryReadBinarySnapshot(brCrc, out _, out BinarySaveReadStatus stCrc);
+                    Assert.That(okCrc, Is.False);
+                    Assert.That(stCrc, Is.EqualTo(BinarySaveReadStatus.ChecksumMismatch));
+                }
             }
         }
 

@@ -289,6 +289,8 @@ namespace Stratocraft.Physics.Materials
         public int WarpedLossCount;
         public int WoodAshEmitted;
         public int RemainingToUnload;
+        public bool HasBellowsOrCoal;
+        public bool IsReFiringUnderfired;
 
         /// <summary>
         /// Kaynak uyumluluğu yönlendiricisi: Kanonik <see cref="BrickAndCeramicProcessCore.KilnSafeMoistureThreshold01"/> (&gt; %8 nem)
@@ -440,7 +442,9 @@ namespace Stratocraft.Physics.Materials
         public const float WetBrickSteamSpallTempC = 120.0f;
         public const float WaterSmokingZoneMaxTempC = 204.0f;
 
-        public const float SunnyDryDurationSeconds = 90.0f;
+        public const float SunnyDryDurationSeconds = 900.0f;
+        public const float BrazierDryDurationSeconds = 360.0f;
+        public const float DryingHeatSourceRadiusM = 4.0f;
         public const float BrazierHeatDryMultiplier = 2.5f;
         public const float SubZeroEvaporationMultiplier = 0.10f;
         public const float RainMoistureGainPerSec = 0.001f;
@@ -448,6 +452,19 @@ namespace Stratocraft.Physics.Materials
 
         public const float FreezeTempThresholdC = 0.0f;
         public const float FreezeMoistureThreshold01 = 0.10f;
+
+        public const int TemperingPitOutputCount = 4;
+        public const float TemperingPitHoldDurationSec = 3.50f;
+        public const float TemperingPitHoldCreativeDurationSec = 0.50f;
+        public const float SingleHoldMoldDurationSec = 2.50f;
+        public const float SingleHoldMoldCreativeDurationSec = 0.50f;
+        public const float DropImmunityDurationSec = 2.0f;
+        public const float GreenBrickCrushImpactSpeedMps = 2.2f;
+        public const float MinClampKilnSpacingMeters = 2.2f;
+        public const float TorchDrenchedWetnessThreshold01 = 0.70f;
+        public const float ClampKilnRainExtinguishThreshold01 = 0.45f;
+        public const float ClampKilnTntBlastRadiusM = 3.5f;
+        public const float ClampKilnTntBurnDamageHp = 8.0f;
 
         public const int MinClampKilnBricks = 16;
         public const int MaxClampKilnBricks = 64;
@@ -459,7 +476,8 @@ namespace Stratocraft.Physics.Materials
         public const float StandardKilnTargetTempC = 950.0f;
         public const float OverfireClinkerTempC = 1400.0f;
         public const float OverfireWarpLossRatio = 0.25f;
-        public const float ClampKilnFiringDurationSec = 120.0f;
+        public const float ClampKilnFiringDurationSec = 1080.0f;
+        public const float KilnCooldownDecayRatePerSec = 0.0046f;
 
         public const float HotKilnBurnTempThresholdC = 80.0f;
         public const float SafeBareHandUnloadTempC = 65.0f;
@@ -468,7 +486,7 @@ namespace Stratocraft.Physics.Materials
         public const int MaxHandGreenBrickCarry = 4;
         public const int HackBoardGreenBrickCapacity = 4;
         public const int BrickHodUnloadCapacity = 12;
-        public const int WheelbarrowBrickUnloadCapacity = 40;
+        public const int WheelbarrowBrickUnloadCapacity = 36;
 
         public const float PureSilicaMeltingTempC = 1700.0f;
         public const float PotashGlassMinMeltTempC = 1150.0f;
@@ -550,6 +568,12 @@ namespace Stratocraft.Physics.Materials
             }
         }
 
+        /// <summary>
+        /// Alan C.4 (Q-C4): Birebir gercek malzeme maliyeti (1->1, 4->4, 6->6, Tile->1; indirim YOK, zaman tasarrufu!).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int ComputeMoldMaterialCost(BrickMoldKind kind) => GetMoldUnitCapacity(kind);
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryPlaceMold(ref BrickMoldInstance mold, BrickMoldKind kind)
         {
@@ -571,17 +595,31 @@ namespace Stratocraft.Physics.Materials
             return true;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool TrySandMold(ref BrickMoldInstance mold)
+        /// <summary>
+        /// Alan C.4 (Q-C4): Tek kesintisiz 2.50s [E] basili tutma ile otomatik kumlama + kil basma + siyirma + cikarma (0-GC).
+        /// </summary>
+        public static bool TryCompleteAtomicMoldHold(
+            ref BrickMoldInstance mold,
+            bool isAdobeMix,
+            bool usedRawClay,
+            Span<DryingBrickSlot> outGreenUnits,
+            out DemoldResult result,
+            float ambientTempC = AmbientBaselineTempC,
+            bool isSheltered = false,
+            bool emitLog = false)
         {
+            result = default;
             if (mold.IsDestroyedByFire)
                 return false;
-            if (mold.State != BrickMoldState.Placed && mold.State != BrickMoldState.Demolded && mold.State != BrickMoldState.Sanded)
+            if (mold.MoldKind == BrickMoldKind.CurvedTileMold && isAdobeMix)
                 return false;
 
-            mold.State = BrickMoldState.Sanded;
             mold.WasSanded = true;
-            return true;
+            mold.IsAdobeBatch = isAdobeMix;
+            mold.UnderTemperedRisk = usedRawClay;
+            mold.UnderTemperedCrackRisk01 = usedRawClay ? 0.20f : 0.0f;
+            mold.State = BrickMoldState.StruckFlat;
+            return TryDemold(ref mold, outGreenUnits, out result, ambientTempC, isSheltered, emitLog);
         }
 
         /// <summary>
@@ -720,7 +758,8 @@ namespace Stratocraft.Physics.Materials
             bool isRaining,
             bool nearLitHeatSource = false,
             float rainIntensity01 = 1.0f,
-            bool emitLog = false)
+            bool emitLog = false,
+            float extraSpeedMultiplier = 1.0f)
         {
             if (dtSeconds <= 0f || slot.IsMelted || slot.IsCracked)
                 return default;
@@ -773,6 +812,10 @@ namespace Stratocraft.Physics.Materials
                 {
                     envMult *= BrazierHeatDryMultiplier;
                 }
+                if (extraSpeedMultiplier > 1.0f)
+                {
+                    envMult *= extraSpeedMultiplier;
+                }
 
                 slot.Moisture01 = MathF.Max(targetFloor, slot.Moisture01 - baseDryRatePerSec * envMult * dtSeconds);
             }
@@ -813,28 +856,127 @@ namespace Stratocraft.Physics.Materials
         }
 
         /// <summary>
-        /// Yaş / pişmemiş yeşil tuğlayı taşırken düşürme veya sert sallama durumunda şekli bozulup ClayLump olarak geri döner (U3-5, U3-11).
+        /// Alan C.5 (Q-C5): Yerde duran yas tugla kendi kendine ezilmez; dokunulmazlik suresi dolunca
+        /// yalnizca [G] firlatma veya &gt;= 2.2 m/s darbede ezilir.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool ShouldCrushDroppedGreenBrick(float dropImmunityTimer, bool isIntentionalThrow, float impactSpeedMps)
+            => dropImmunityTimer <= 0f && (isIntentionalThrow || impactSpeedMps >= GreenBrickCrushImpactSpeedMps);
+
+        /// <summary>
+        /// Alan C.6 (Q-C8): 3x8 = 24 yuvali kurutma rafinin kesin 3B yuva merkezlerini hesaplar (0 mm gomulme).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void GetDryingRackSlotLocalPose(int slotIndex, out float xCenter, out float shelfTopY, out float zCenter)
+        {
+            int s = Math.Clamp(slotIndex, 0, 23);
+            int tier = s / 8;
+            int local = s % 8;
+            int row = local / 4;
+            int col = local % 4;
+            shelfTopY = 0.491f + tier * 0.46f;
+            xCenter = -0.57f + col * 0.38f;
+            zCenter = row == 0 ? -0.30f : 0.30f;
+        }
+
+        /// <summary>
+        /// Alan C.7 (Q-C9): 8 Bofor ve ustu firtinada yatay savrulan yagmurun islattigi dis 12 yuva (col==0 veya col==3).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsDryingRackSlotOuterWindExposed(int slotIndex)
+        {
+            int col = (Math.Clamp(slotIndex, 0, 23) % 8) % 4;
+            return col == 0 || col == 3;
+        }
+
+        /// <summary>
+        /// Alan C.7 (Q-C9): Firtina (&gt;= 8 Bft + yagmur) altinda once korunakli ic 12 yuva (col==1,2) secilir.
+        /// </summary>
+        public static int SelectDryingRackSlotIndex(ReadOnlySpan<byte> occupied, bool isHighWindStorm)
+        {
+            int len = Math.Min(occupied.Length, 24);
+            if (isHighWindStorm)
+            {
+                for (int s = 0; s < len; s++)
+                {
+                    if (occupied[s] == 0 && !IsDryingRackSlotOuterWindExposed(s))
+                        return s;
+                }
+            }
+            for (int s = 0; s < len; s++)
+            {
+                if (occupied[s] == 0)
+                    return s;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// Alan C.6 (Q-C8): Kurutma rafi yikiminda 2 ahsap kazik + islak -> kil + kuru -> Floor/Ceil.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void ComputeDryingRackCollapseYield(
+            int wetCount,
+            int dryCount,
+            out int woodenStakes,
+            out int returnedClayLumps,
+            out int intactDryBricks,
+            out int brickRubbleCount)
+        {
+            int w = Math.Max(0, wetCount);
+            int d = Math.Max(0, dryCount);
+            woodenStakes = 2;
+            returnedClayLumps = w;
+            intactDryBricks = d / 2;
+            brickRubbleCount = (d + 1) / 2;
+        }
+
+        /// <summary>
+        /// Alan C.7: Nem durumuna gore gorsel renk kodu (#4A3321 / #8F6B46 / #D6B682 / #5A544E).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static string GetDryingBrickColorHex(in DryingBrickSlot slot)
+        {
+            if (slot.IsCracked) return "#5A544E";
+            if (slot.Moisture01 > 0.14f) return "#4A3321";
+            if (slot.Moisture01 > KilnSafeMoistureThreshold01) return "#8F6B46";
+            return "#D6B682";
+        }
+
+        /// <summary>
+        /// Yaş / pişmemiş yeşil tuğlayı taşırken düşürme veya sert darbe durumunda:
+        /// - &gt; %6 nem veya pişmemiş kil -&gt; ClayLump (SubId=0)
+        /// - Tam kuru kerpiç (AdobeBrick) -&gt; BrickRubble (145) (Q-C7)
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool DropWetGreenBrickToClayLump(ref DryingBrickSlot slot, out int returnedClayLumps)
+            => DropWetGreenBrickToClayLump(ref slot, out returnedClayLumps, out _);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool DropWetGreenBrickToClayLump(
+            ref DryingBrickSlot slot,
+            out int returnedClayLumps,
+            out int returnedBrickRubble)
         {
             if (slot.IsMelted)
             {
                 returnedClayLumps = 0;
+                returnedBrickRubble = 0;
                 return false;
             }
 
-            // Henüz fırınlanmamış ıslak/nemli tuğla (> %6 nem veya pişmemiş yeşil hamur) düşürülünce ClayLump'a döner
             if (slot.Moisture01 > DryTargetMoistureAdobe01 || !slot.IsAdobe)
             {
                 slot.IsMelted = true;
                 returnedClayLumps = 1;
+                returnedBrickRubble = 0;
                 return true;
             }
 
-            // Tam kurumuş kerpiç düşürülürse çatlar
+            // Tam kuru kerpic sert dusunce kirilir -> BrickRubble (145) (Q-C7)
             slot.IsCracked = true;
             returnedClayLumps = 0;
+            returnedBrickRubble = 1;
             return true;
         }
 
@@ -975,6 +1117,11 @@ namespace Stratocraft.Physics.Materials
 
             if (isWet)
             {
+                // R2-QC3: Sogumus ocaga yeni islak tugla yuklenirse buhar patlamasi bayragi tazelenir!
+                if (!kiln.IsLit && kiln.CurrentTempC < WetBrickSteamSpallTempC)
+                {
+                    kiln.SteamSpallingOccurred = false;
+                }
                 float prevWetSum = kiln.AverageWetMoisture01 * kiln.WetBricksAboveSafeThreshold;
                 kiln.WetBricksAboveSafeThreshold++;
                 kiln.AverageWetMoisture01 = (prevWetSum + slot.Moisture01) / kiln.WetBricksAboveSafeThreshold;
@@ -1028,6 +1175,11 @@ namespace Stratocraft.Physics.Materials
             kiln.TotalLoadedBricks += brickCount;
             if (isWet)
             {
+                // R2-QC3: Sogumus ocaga yeni islak tugla yuklenirse buhar patlamasi bayragi tazelenir!
+                if (!kiln.IsLit && kiln.CurrentTempC < WetBrickSteamSpallTempC)
+                {
+                    kiln.SteamSpallingOccurred = false;
+                }
                 float prevWetSum = kiln.AverageWetMoisture01 * kiln.WetBricksAboveSafeThreshold;
                 kiln.WetBricksAboveSafeThreshold += brickCount;
                 kiln.AverageWetMoisture01 = (prevWetSum + clampedMoisture * brickCount) / kiln.WetBricksAboveSafeThreshold;
@@ -1036,6 +1188,112 @@ namespace Stratocraft.Physics.Materials
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Alan C.10 (R2-QC1): Yanmayan, pismemis ve sivasiz ClampKiln icinden pismemis tuglalari nem/risk oranini koruyarak geri alir.
+        /// </summary>
+        public static bool TryWithdrawUnfiredBricksFromClampKiln(
+            ref ClampKilnRecord kiln,
+            int maxWithdrawCount,
+            out int withdrawnCount,
+            out bool isTileBatch,
+            out float avgMoisture01)
+        {
+            withdrawnCount = 0;
+            isTileBatch = kiln.IsTileBatch;
+            avgMoisture01 = DryTargetMoistureBrickTile01;
+            if (kiln.IsLit || kiln.IsFiringComplete || (!kiln.IsPermanentMasonryKiln && kiln.MudSealed) || kiln.TotalLoadedBricks <= 0 || maxWithdrawCount <= 0)
+                return false;
+
+            withdrawnCount = Math.Min(maxWithdrawCount, kiln.TotalLoadedBricks);
+            int prevTotal = kiln.TotalLoadedBricks;
+            int wetToRemove = Math.Clamp(
+                (int)MathF.Round((float)kiln.WetBricksAboveSafeThreshold * withdrawnCount / prevTotal),
+                0,
+                Math.Min(withdrawnCount, kiln.WetBricksAboveSafeThreshold));
+            int dryRemoved = withdrawnCount - wetToRemove;
+            avgMoisture01 = ((wetToRemove * kiln.AverageWetMoisture01) + (dryRemoved * DryTargetMoistureBrickTile01)) / withdrawnCount;
+            kiln.WetBricksAboveSafeThreshold -= wetToRemove;
+            if (kiln.WetBricksAboveSafeThreshold <= 0)
+            {
+                kiln.WetBricksAboveSafeThreshold = 0;
+                kiln.AverageWetMoisture01 = 0f;
+                kiln.HasWetBrickSteamWarning = false;
+            }
+
+            int utToRemove = Math.Clamp(
+                (int)MathF.Round((float)kiln.UnderTemperedBrickCount * withdrawnCount / prevTotal),
+                0,
+                Math.Min(withdrawnCount, kiln.UnderTemperedBrickCount));
+            kiln.UnderTemperedBrickCount -= utToRemove;
+            if (kiln.UnderTemperedBrickCount <= 0)
+            {
+                kiln.UnderTemperedBrickCount = 0;
+                kiln.AverageUnderTemperedRisk01 = 0f;
+            }
+
+            kiln.TotalLoadedBricks -= withdrawnCount;
+            if (kiln.TotalLoadedBricks <= 0)
+            {
+                kiln.TotalLoadedBricks = 0;
+                kiln.FiringProgress01 = 0f;
+                kiln.SteamSpallingOccurred = false;
+                kiln.IsReFiringUnderfired = false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Alan C.13 (Q-C16): Sivasiz ve kalici olmayan ClampKiln yagmur siddeti &gt;= 0.45 iken soner, yakit ve ilerleme yariya iner.
+        /// </summary>
+        public static bool TryApplyRainToClampKiln(ref ClampKilnRecord kiln, float rainIntensity01)
+        {
+            if (!kiln.IsLit || kiln.IsFiringComplete || kiln.IsPermanentMasonryKiln || kiln.MudSealed)
+                return false;
+            if (rainIntensity01 < ClampKilnRainExtinguishThreshold01)
+                return false;
+
+            kiln.IsLit = false;
+            kiln.FuelUnitsLoaded /= 2;
+            kiln.FiringProgress01 *= 0.5f;
+            return true;
+        }
+
+        /// <summary>
+        /// Alan C.13 (Q-C16): Dinamit (TNT 147) patlamasinda her durumdaki ocak enkaz oranlari.
+        /// </summary>
+        public static void TryDetonateTntOnClampKiln(
+            ref ClampKilnRecord kiln,
+            out int brickRubbleOut,
+            out int clayLumpOut,
+            out float blastBurnDamageHp,
+            out float blastRadiusM)
+        {
+            int count = kiln.IsFiringComplete ? Math.Max(0, kiln.RemainingToUnload) : Math.Max(0, kiln.TotalLoadedBricks);
+            bool hotOrLit = kiln.IsLit || kiln.CurrentTempC >= SafeBareHandUnloadTempC || kiln.CoolDownTempC >= SafeBareHandUnloadTempC;
+            if (hotOrLit)
+            {
+                brickRubbleOut = (int)MathF.Round(count * 0.60f);
+                clayLumpOut = 0;
+                blastBurnDamageHp = ClampKilnTntBurnDamageHp;
+                blastRadiusM = ClampKilnTntBlastRadiusM;
+            }
+            else
+            {
+                brickRubbleOut = (int)MathF.Round(count * 0.50f);
+                clayLumpOut = count - brickRubbleOut;
+                blastBurnDamageHp = 0f;
+                blastRadiusM = ClampKilnTntBlastRadiusM;
+            }
+            kiln.IsLit = false;
+            kiln.FuelUnitsLoaded = 0;
+            kiln.TotalLoadedBricks = 0;
+            kiln.RemainingToUnload = 0;
+            kiln.WetBricksAboveSafeThreshold = 0;
+            kiln.HasWetBrickSteamWarning = false;
+            kiln.CurrentTempC = AmbientBaselineTempC;
+            kiln.CoolDownTempC = AmbientBaselineTempC;
         }
 
         /// <summary>
@@ -1213,19 +1471,22 @@ namespace Stratocraft.Physics.Materials
             float dtSeconds,
             float forcedTargetTempC = StandardKilnTargetTempC,
             float ambientTempC = AmbientBaselineTempC,
-            bool emitLog = false)
+            bool emitLog = false,
+            float firingSpeedMultiplier = 1.0f,
+            float coolingSpeedMultiplier = 1.0f)
         {
-            if (dtSeconds <= 0f || kiln.TotalLoadedBricks <= 0)
+            if (dtSeconds <= 0f)
                 return;
 
-            if (kiln.IsLit && !kiln.IsFiringComplete)
+            if (kiln.IsLit && !kiln.IsFiringComplete && kiln.TotalLoadedBricks > 0)
             {
                 float maxReachableTemp = (!kiln.IsPermanentMasonryKiln && !kiln.MudSealed)
                     ? MathF.Min(forcedTargetTempC, UnsealedClampMaxTempC)
                     : MathF.Max(AmbientBaselineTempC, forcedTargetTempC);
 
+                float fireMult = firingSpeedMultiplier > 1.0f ? firingSpeedMultiplier : 1.0f;
                 float prevProgress = kiln.FiringProgress01;
-                kiln.FiringProgress01 = Math.Clamp(prevProgress + dtSeconds / ClampKilnFiringDurationSec, 0f, 1f);
+                kiln.FiringProgress01 = Math.Clamp(prevProgress + (dtSeconds * fireMult) / ClampKilnFiringDurationSec, 0f, 1f);
 
                 float heatRamp01 = Math.Clamp(kiln.FiringProgress01 * 1.45f, 0f, 1f);
                 kiln.CurrentTempC = ambientTempC + (maxReachableTemp - ambientTempC) * heatRamp01;
@@ -1263,10 +1524,12 @@ namespace Stratocraft.Physics.Materials
                 return;
             }
 
-            if (kiln.IsFiringComplete && kiln.CurrentTempC > ambientTempC)
+            // Q-C16 KRITIK FIX: Yanmayan ve ortam sicakligindan sicak olan HER ocak sogur (yagmurda sonen 650C ocak donmaz!).
+            if (!kiln.IsLit && kiln.CurrentTempC > ambientTempC)
             {
-                // Newton soğuma yasası yaklaşımı (~90-120 sn içinde 950°C -> <65°C)
-                float decay = MathF.Exp(-0.032f * dtSeconds);
+                float coolMult = coolingSpeedMultiplier > 1.0f ? coolingSpeedMultiplier : 1.0f;
+                // Newton soğuma yasası: ~660 sn (11 dk) içinde 950°C -> <65°C (CoolingRuneStone ile 4x -> ~165 sn)
+                float decay = MathF.Exp(-KilnCooldownDecayRatePerSec * dtSeconds * coolMult);
                 kiln.CurrentTempC = ambientTempC + (kiln.CurrentTempC - ambientTempC) * decay;
                 if (kiln.CurrentTempC - ambientTempC < 0.25f)
                 {
@@ -1334,9 +1597,9 @@ namespace Stratocraft.Physics.Materials
                 kiln.Outcome = KilnFiringOutcome.UnderfiredSoft;
                 underfiredCount = surviving;
             }
-            else if (kiln.PeakTempC >= OverfireClinkerTempC)
+            else if (kiln.IsPermanentMasonryKiln && kiln.HasBellowsOrCoal && kiln.PeakTempC >= OverfireClinkerTempC)
             {
-                // >= 1400 °C -> Klinker tuğla + %25 yamulma/erime firesi (U3-7)
+                // Q-C16: Klinker yalnizca kalici kagir firinda, koruk/komur ile >= 1400 °C -> + %25 yamulma firesi
                 kiln.Outcome = KilnFiringOutcome.OverfiredClinker;
                 warpedLoss = surviving > 0 ? Math.Max(1, (int)MathF.Round(surviving * OverfireWarpLossRatio)) : 0;
                 warpedLoss = Math.Min(surviving, warpedLoss);
@@ -1354,7 +1617,7 @@ namespace Stratocraft.Physics.Materials
             kiln.UnderfiredBrickCount = underfiredCount;
             kiln.WarpedLossCount = warpedLoss;
             kiln.BrickRubbleCount = steamSpalledRubble + underTemperedCracked + warpedLoss;
-            kiln.WoodAshEmitted = Math.Max(1, (kiln.FuelUnitsConsumed + 1) / 2);
+            kiln.WoodAshEmitted = kiln.IsReFiringUnderfired ? 0 : Math.Max(1, (kiln.FuelUnitsConsumed + 1) / 2);
             kiln.RemainingToUnload = goodFired + clinkerCount + underfiredCount;
 
             if (emitLog && RevisionDiagnosticLogger.Enabled)

@@ -28,13 +28,17 @@ namespace Stratocraft.StandaloneCoreTests
         public void R7_01_BinaryFormatConstants_AreUpgradedToVersion4()
         {
             Assert.That(Stage1RigidTimberBridge.BinaryFormatMagic, Is.EqualTo(0x52544232u));
+            Assert.That(Stage1RigidTimberBridge.LegacyV2BinaryFormatVersion, Is.EqualTo(2));
             Assert.That(Stage1RigidTimberBridge.LegacyV3BinaryFormatVersion, Is.EqualTo(3));
             Assert.That(Stage1RigidTimberBridge.LegacyV4BinaryFormatVersion, Is.EqualTo(4));
             Assert.That(Stage1RigidTimberBridge.LegacyV5BinaryFormatVersion, Is.EqualTo(5));
-            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(6));
+            Assert.That(Stage1RigidTimberBridge.LegacyV6BinaryFormatVersion, Is.EqualTo(6));
+            Assert.That(Stage1RigidTimberBridge.MinSupportedBinaryFormatVersion, Is.EqualTo(7));
+            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(7));
             Assert.That(Stage1RigidTimberBridge.RevisionV4TailMagic, Is.EqualTo(0x52563453u));
             Assert.That(Stage1RigidTimberBridge.RevisionV5TailMagic, Is.EqualTo(0x52563553u));
             Assert.That(Stage1RigidTimberBridge.RevisionV6TailMagic, Is.EqualTo(0x52563653u));
+            Assert.That(Stage1RigidTimberBridge.RevisionV7TailMagic, Is.EqualTo(0x52563753u));
         }
 
         [Test]
@@ -484,41 +488,53 @@ namespace Stratocraft.StandaloneCoreTests
 
             ms.Position = 0;
             using var br = new BinaryReader(ms, System.Text.Encoding.UTF8, leaveOpen: true);
-            bool ok = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot upgraded, out BinarySaveReadStatus status);
+            bool ok = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot rejected, out BinarySaveReadStatus status);
 
-            Assert.That(ok, Is.True);
-            Assert.That(status, Is.EqualTo(BinarySaveReadStatus.Success));
-            Assert.That(upgraded.FormatVersion, Is.EqualTo(3));
-            Assert.That(upgraded.NextPieceId, Is.EqualTo(30099u));
-            Assert.That(upgraded.NextBondId, Is.EqualTo(77u));
-            Assert.That(upgraded.NextIslandId, Is.EqualTo(3));
-            Assert.That(upgraded.Pieces!.Length, Is.EqualTo(3));
+            // Clean Save v7 contract (A.0b): legacy v3 blobs are strictly rejected (NO v1..v6 migration).
+            Assert.That(ok, Is.False);
+            Assert.That(status, Is.EqualTo(BinarySaveReadStatus.LegacyVersionResetRequired));
+            Assert.That(rejected.Pieces, Is.Null);
+            string warn = Stage1RigidTimberBridge.FormatLegacyVersionWarning(3);
+            Assert.That(warn, Does.Contain("v3"));
+            Assert.That(warn, Does.Contain("sürüm 7"));
 
-            // 1) Legacy timber piece keeps v3 paint/carpentry/soil and gets clean v4 None/0/-1 defaults
-            Assert.That(upgraded.Pieces[0].Piece.PieceId, Is.EqualTo(30001u));
-            Assert.That(upgraded.Pieces[0].PaintColorId, Is.EqualTo((byte)4));
-            Assert.That(upgraded.Pieces[0].Carpentry.SideMortiseCount, Is.EqualTo((byte)2));
-            Assert.That(upgraded.Pieces[0].ConcreteMix, Is.EqualTo(ConcreteMixKind.None));
-            Assert.That(upgraded.Pieces[0].AirVoid01, Is.EqualTo(0f));
-            Assert.That(upgraded.Pieces[0].LinkedSlurryPuddleIdx, Is.EqualTo((short)-1));
-
-            // 2) Legacy fresh unvibrated PortlandConcrete upgrades gracefully to StructuralC25 + DefaultInitialAirVoid01 (0.14)
-            Assert.That(upgraded.Pieces[1].Piece.PieceId, Is.EqualTo(30002u));
-            Assert.That(upgraded.Pieces[1].CureRatio01, Is.EqualTo(0.35f).Within(1e-6f));
-            Assert.That(upgraded.Pieces[1].FillRatio01, Is.EqualTo(0.55f).Within(1e-6f));
-            Assert.That(upgraded.Pieces[1].ConcreteMix, Is.EqualTo(ConcreteMixKind.StructuralC25));
-            Assert.That(upgraded.Pieces[1].AirVoid01, Is.EqualTo(ConcreteMixConstants.DefaultInitialAirVoid01).Within(1e-6f));
-            Assert.That(upgraded.Pieces[1].LinkedSlurryPuddleIdx, Is.EqualTo((short)-1));
-
-            // 3) Legacy cured/vibrated PortlandConcrete upgrades gracefully to StructuralC25 + 0.0f AirVoid01
-            Assert.That(upgraded.Pieces[2].Piece.PieceId, Is.EqualTo(30003u));
-            Assert.That(upgraded.Pieces[2].ConcreteMix, Is.EqualTo(ConcreteMixKind.StructuralC25));
-            Assert.That(upgraded.Pieces[2].AirVoid01, Is.EqualTo(0f));
-
-            // 4) Legacy v3 has no v4 tail -> defaults cleanly and DOES NOT consume trailing sidecar bytes!
-            Assert.That(upgraded.RevisionV4.HasAnySectionData, Is.False);
-            Assert.That(upgraded.RevisionV4.WeatherAmbientTempC, Is.EqualTo(20.0f).Within(1e-5f));
-            Assert.That(br.ReadUInt32(), Is.EqualTo(TrailingSidecarSentinel));
+            // Same timber + concrete pieces round-trip cleanly under BinaryFormatVersion = 7 with exact sidecar boundary.
+            var v7Snapshot = new BridgeBinarySaveSnapshot
+            {
+                FormatVersion = Stage1RigidTimberBridge.BinaryFormatVersion,
+                NextPieceId = 30099u,
+                NextBondId = 77u,
+                NextIslandId = 3,
+                Pieces = new[]
+                {
+                    v3Timber,
+                    BuildSampleConcretePiece(30002u, ConcreteMixKind.StructuralC25, ConcreteMixConstants.DefaultInitialAirVoid01, 0.35f, 0.55f, -1),
+                    BuildSampleConcretePiece(30003u, ConcreteMixKind.StructuralC25, 0f, 1.0f, 1.0f, -1)
+                },
+                Bonds = new[] { BuildSampleBond(55u, 30001u, 30002u) },
+                RevisionV4 = RevisionV4SavePayload.CreateDefault(),
+                RevisionV5 = RevisionV5SavePayload.CreateDefault(),
+                RevisionV6 = default,
+                RevisionV7 = RevisionV7SavePayload.CreateDefault()
+            };
+            using var msV7 = new MemoryStream();
+            using (var bwV7 = new BinaryWriter(msV7, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                Stage1RigidTimberBridge.WriteBinarySnapshot(bwV7, in v7Snapshot, Stage1RigidTimberBridge.BinaryFormatVersion);
+                bwV7.Write(TrailingSidecarSentinel);
+            }
+            msV7.Position = 0;
+            using var brV7 = new BinaryReader(msV7, System.Text.Encoding.UTF8, leaveOpen: true);
+            bool okV7 = Stage1RigidTimberBridge.TryReadBinarySnapshot(brV7, out BridgeBinarySaveSnapshot loadedV7, out BinarySaveReadStatus statusV7);
+            Assert.That(okV7, Is.True);
+            Assert.That(statusV7, Is.EqualTo(BinarySaveReadStatus.Success));
+            Assert.That(loadedV7.FormatVersion, Is.EqualTo(Stage1RigidTimberBridge.BinaryFormatVersion));
+            Assert.That(loadedV7.Pieces!.Length, Is.EqualTo(3));
+            Assert.That(loadedV7.Pieces[0].PaintColorId, Is.EqualTo((byte)4));
+            Assert.That(loadedV7.Pieces[1].ConcreteMix, Is.EqualTo(ConcreteMixKind.StructuralC25));
+            Assert.That(loadedV7.Pieces[1].AirVoid01, Is.EqualTo(ConcreteMixConstants.DefaultInitialAirVoid01).Within(1e-6f));
+            Assert.That(loadedV7.Pieces[2].AirVoid01, Is.EqualTo(0f));
+            Assert.That(brV7.ReadUInt32(), Is.EqualTo(TrailingSidecarSentinel));
         }
 
         [Test]
@@ -601,12 +617,28 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(st, Is.EqualTo(BinarySaveReadStatus.InvalidSectionCount));
             }
 
-            // 6) Corrupted v4 tail magic ('BAD!')
+            // 6) Legacy v4 header is strictly rejected with LegacyVersionResetRequired (NO v1..v6 migration)
+            using (var legacyV4Ms = new MemoryStream())
+            {
+                using (var bw = new BinaryWriter(legacyV4Ms, System.Text.Encoding.UTF8, leaveOpen: true))
+                {
+                    Stage1RigidTimberBridge.WriteStreamHeader(bw, 4, 10000u, 1u, 1, activePieces: 0);
+                    bw.Write(0); // 0 bonds
+                    bw.Write(0x21444142u); // 'BAD!'
+                    for (int pad = 0; pad < 40; pad++) bw.Write((byte)0);
+                }
+                legacyV4Ms.Position = 0;
+                using var br = new BinaryReader(legacyV4Ms);
+                Assert.That(Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out _, out BinarySaveReadStatus st), Is.False);
+                Assert.That(st, Is.EqualTo(BinarySaveReadStatus.LegacyVersionResetRequired));
+            }
+
+            // 6b) Corrupted v7 tail magic ('BAD!')
             using (var badTailMs = new MemoryStream())
             {
                 using (var bw = new BinaryWriter(badTailMs, System.Text.Encoding.UTF8, leaveOpen: true))
                 {
-                    Stage1RigidTimberBridge.WriteStreamHeader(bw, 4, 10000u, 1u, 1, activePieces: 0);
+                    Stage1RigidTimberBridge.WriteStreamHeader(bw, Stage1RigidTimberBridge.BinaryFormatVersion, 10000u, 1u, 1, activePieces: 0);
                     bw.Write(0); // 0 bonds
                     bw.Write(0x21444142u); // 'BAD!' instead of 'RV4S'
                     for (int pad = 0; pad < 40; pad++) bw.Write((byte)0);
@@ -617,10 +649,10 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(st, Is.EqualTo(BinarySaveReadStatus.InvalidRevisionTailMagic));
             }
 
-            // 7) Byte-by-byte mid-stream truncation sweep on a valid populated v4 blob (both seekable & non-seekable streams!)
+            // 7) Byte-by-byte mid-stream truncation sweep on a valid populated v7 blob (both seekable & non-seekable streams!)
             var validSnap = new BridgeBinarySaveSnapshot
             {
-                FormatVersion = 4,
+                FormatVersion = Stage1RigidTimberBridge.BinaryFormatVersion,
                 NextPieceId = 10010u,
                 NextBondId = 5u,
                 NextIslandId = 2,
@@ -645,7 +677,10 @@ namespace Stratocraft.StandaloneCoreTests
                             MaxCapacity = 64
                         }
                     }
-                }
+                },
+                RevisionV5 = RevisionV5SavePayload.CreateDefault(),
+                RevisionV6 = default,
+                RevisionV7 = RevisionV7SavePayload.CreateDefault()
             };
 
             byte[] fullBytes;
@@ -653,7 +688,7 @@ namespace Stratocraft.StandaloneCoreTests
             {
                 using (var bw = new BinaryWriter(fullMs, System.Text.Encoding.UTF8, leaveOpen: true))
                 {
-                    Stage1RigidTimberBridge.WriteBinarySnapshot(bw, in validSnap, 4);
+                    Stage1RigidTimberBridge.WriteBinarySnapshot(bw, in validSnap, Stage1RigidTimberBridge.BinaryFormatVersion);
                 }
                 fullBytes = fullMs.ToArray();
             }
@@ -717,20 +752,15 @@ namespace Stratocraft.StandaloneCoreTests
 
             ms.Position = 0;
             using var br = new BinaryReader(ms, System.Text.Encoding.UTF8, leaveOpen: true);
-            bool ok = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot loaded, out BinarySaveReadStatus status);
+            bool ok = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot rejected, out BinarySaveReadStatus status);
 
-            Assert.That(ok, Is.True);
-            Assert.That(status, Is.EqualTo(BinarySaveReadStatus.Success));
-            Assert.That(loaded.FormatVersion, Is.EqualTo(2));
-            Assert.That(loaded.Pieces!.Length, Is.EqualTo(1));
-            Assert.That(loaded.Pieces[0].CureRatio01, Is.EqualTo(1.0f));
-            Assert.That(loaded.Pieces[0].FillRatio01, Is.EqualTo(1.0f));
-            Assert.That(loaded.Pieces[0].PaintColorId, Is.EqualTo((byte)0));
-            Assert.That(loaded.Pieces[0].ConcreteMix, Is.EqualTo(ConcreteMixKind.None));
-            Assert.That(loaded.Pieces[0].AirVoid01, Is.EqualTo(0f));
-            Assert.That(loaded.Pieces[0].LinkedSlurryPuddleIdx, Is.EqualTo((short)-1));
-            Assert.That(loaded.RevisionV4.HasAnySectionData, Is.False);
-            Assert.That(br.ReadUInt32(), Is.EqualTo(TrailingSidecarSentinel));
+            // Clean Save v7 contract (A.0b): legacy v2 blobs are strictly rejected (NO v1..v6 migration).
+            Assert.That(ok, Is.False);
+            Assert.That(status, Is.EqualTo(BinarySaveReadStatus.LegacyVersionResetRequired));
+            Assert.That(rejected.Pieces, Is.Null);
+            string warn = Stage1RigidTimberBridge.FormatLegacyVersionWarning(2);
+            Assert.That(warn, Does.Contain("v2"));
+            Assert.That(warn, Does.Contain("sürüm 7"));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

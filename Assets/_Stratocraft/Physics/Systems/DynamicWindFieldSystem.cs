@@ -38,7 +38,28 @@ namespace Stratocraft.Physics.Systems
         public const float HellmannAlphaRoughTerrain = 0.26f;
 
         public const int UpwindRayMaxSteps = 16;            // 16.0m ruzgar-ustu engel tarama menzili
-        public const float PlayerDragStartSpeedMps = 12.0f; // Beaufort 6 esigi
+        public const float PlayerDragStartSpeedMps = 17.2f; // Beaufort 8 esigi (WMO Bft 7 <= 17.1, Bft 8 >= 17.2)
+        public const float WindPushDivisorNPerMps = 75.0f;  // (v^2 - v0^2) / 75 enerji-farki hiz boleni
+        public const float MaxWindPushSpeedMps = 1.85f;     // Ayakta itme hiz tavani (m/s)
+        public const float MaxCrouchWindPushSpeedMps = 0.59f; // Comelmis/surunmus hiz tavani (0.59/1.85 = 0.3189x <= 0.32x)
+        public const float CrouchGripMultiplier = 0.58f;    // Comelme/surunme zemin tutunma carpani (0.2578x kuvvet orani)
+        public const float MinExposureForPlayerPush01 = 0.50f; // Itme baslama histerezis esigi
+        public const float ShelterStopExposure01 = 0.35f;   // Siperde itme durma esigi (0.90m parapet: 0.3232 < 0.35)
+        public const float SlipperyGroundMultiplier = 1.25f;// Disarida <=0C ve >=2mm SWE dogal zemin kayganligi
+        public const float CarriedMassHalfEffectKg = 65.0f; // 65 kg yuk -> yarim itme
+        public const float MinCarriedMassFactor = 0.35f;
+        public const float MaxPlayerDragForceN = 260.0f;
+        public const float StandingWindProbeYOffsetM = 1.25f;
+        public const float CrouchingWindProbeYOffsetM = 0.65f;
+        public const float ProneWindProbeYOffsetM = 0.35f;
+        public const float WindRayMaxDistanceM = 16.0f;
+        public const float WindParapetCacheDurationSec = 0.15f;
+        public const float WindParapetCacheMoveSqM = 0.0625f; // 0.25m^2
+        public const float WindParapetCacheMinCosAngle = 0.98480775f; // cos(10 deg)
+        public const float WindLedgeGuardDropM = 0.65f;     // > 0.52m auto-step -> 0.60m teras inisine izin verir
+        public const float WindLedgeProbeAheadM = 0.40f;
+        public const float WindLedgeLateralOffsetM = 0.18f; // ±0.18m (0.25m iskele yarigini kopruler)
+        public const float WindMaxStepPerTickCapM = 0.14f;  // min(0.14, 0.5 * capR) -> 0.14m ayakta/comelme, 0.10m surunme
         public const float StandingAreaM2 = 0.72f;
         public const float CrouchingAreaM2 = 0.32f;
         public const float HumanDragCoeffCd = 1.05f;
@@ -236,29 +257,198 @@ namespace Stratocraft.Physics.Systems
         }
 
         /// <summary>
+        /// Alan D (D.0-D.3) birlesik ruzgar itme adimi sonucu (saf deger tipi, 0 B GC).
+        /// </summary>
+        public readonly struct PlayerWindPushResult
+        {
+            public readonly Vector3 DragForceN;
+            public readonly Vector3 PushVelocityMps;
+            public readonly float UnamplifiedSpeedMps;
+            public readonly float SpeedCapMps;
+            public readonly bool IsPushing;
+            public readonly bool NextWasPushedState;
+
+            public PlayerWindPushResult(
+                Vector3 dragForceN,
+                Vector3 pushVelocityMps,
+                float unamplifiedSpeedMps,
+                float speedCapMps,
+                bool isPushing,
+                bool nextWasPushedState)
+            {
+                DragForceN = dragForceN;
+                PushVelocityMps = pushVelocityMps;
+                UnamplifiedSpeedMps = unamplifiedSpeedMps;
+                SpeedCapMps = speedCapMps;
+                IsPushing = isPushing;
+                NextWasPushedState = nextWasPushedState;
+            }
+
+            public static PlayerWindPushResult Zero => default;
+        }
+
+        /// <summary>
+        /// Alan D (D.2 Q3): 5 ruzgar-ustu isin yonunu doldurur (merkez, +-18°, +15°, +35°).
+        /// </summary>
+        public static void BuildUpwind5RayDirections(Vector2 windDirNormalizedXZ, Span<Vector3> outRayDirs5)
+        {
+            if (outRayDirs5.Length < 5)
+            {
+                return;
+            }
+
+            Vector2 upX = windDirNormalizedXZ.LengthSquared() > 1e-6f
+                ? -Vector2.Normalize(windDirNormalizedXZ)
+                : new Vector2(-1.0f, 0.0f);
+            const float cos18 = 0.9510565f;
+            const float sin18 = 0.3090170f;
+
+            outRayDirs5[0] = Vector3.Normalize(new Vector3(upX.X, 0.04f, upX.Y));                                                  // Merkez yatay
+            outRayDirs5[1] = Vector3.Normalize(new Vector3(upX.X * cos18 - upX.Y * sin18, 0.04f, upX.X * sin18 + upX.Y * cos18));  // -18° sol
+            outRayDirs5[2] = Vector3.Normalize(new Vector3(upX.X * cos18 + upX.Y * sin18, 0.04f, -upX.X * sin18 + upX.Y * cos18)); // +18° sag
+            outRayDirs5[3] = Vector3.Normalize(new Vector3(upX.X, 0.268f, upX.Y));                                                 // +15° alcak sirt
+            outRayDirs5[4] = Vector3.Normalize(new Vector3(upX.X, 0.700f, upX.Y));                                                 // +35° yuksek duvar
+        }
+
+        /// <summary>
+        /// Alan D (D.2 Q3): 5 isin carpisma bayragindan agirlikli aciklik oranini (0.06..1.00) hesaplar.
+        /// Agirliklar: 0.32 / 0.20 / 0.20 / 0.16 / 0.12 (0.90m parapet arkasinda d=1.0m -> 0.3232).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeUpwind5RayExposureFromRayHits(ReadOnlySpan<bool> rayBlocked5)
+        {
+            if (rayBlocked5.Length < 5)
+            {
+                return 1.0f;
+            }
+
+            ReadOnlySpan<float> weights = stackalloc float[5] { 0.32f, 0.20f, 0.20f, 0.16f, 0.12f };
+            float exposureSum = 0.0f;
+            for (int i = 0; i < 5; i++)
+            {
+                exposureSum += (rayBlocked5[i] ? 0.06f : 1.00f) * weights[i];
+            }
+
+            return Math.Clamp(exposureSum, 0.0f, 1.0f);
+        }
+
+        /// <summary>
+        /// Alan D (D.4): Tek karelik ruzgar adim siniri: min(0.14m, 0.5 * capR).
+        /// Ayakta/comelmis (R=0.28m) -> 0.14m, yuzustu/yarali surunme (R=0.20m) -> 0.10m.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float ComputeMaxWindStepPerTickM(float capsuleRadiusM)
+        {
+            float safeR = float.IsFinite(capsuleRadiusM) && capsuleRadiusM > 0.0f ? capsuleRadiusM : 0.28f;
+            return MathF.Min(WindMaxStepPerTickCapM, 0.5f * safeR);
+        }
+
+        /// <summary>
+        /// Alan D (D.4): 3-noktali ileri yoklama karari. Aday nokta bossa veya 3 ileri noktanin HEPSI bossa engelle.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool EvaluateWindLedgeBlocked3Point(bool candSafe, bool centerSafe, bool leftSafe, bool rightSafe)
+            => !candSafe || (!centerSafe && !leftSafe && !rightSafe);
+
+        /// <summary>
+        /// Alan D (D.0-D.3) birlesik ruzgar itme karar cekirdegi (MP Parity, 0 B GC, 28 B LocalWindSample3D degismez).
+        /// - Energy-difference egrisi: (v^2 - 17.2^2) / 75 (Bft 8 ~0.40 m/s, Bft 9 21 m/s ~0.90 m/s, tavan 1.85 / 0.59 m/s).
+        /// - Histerezis: baslama 0.50, durma 0.35 (invExp bolmesinden ONCE kontrol edilir).
+        /// - AltitudeFactor == 0 / gecersiz -> 1.0f varsayilanina dusulur (sahte 2.86x sismeyi onler).
+        /// - Kapali oda, kilitli menu/tirmanma/mantling, yaratici mod ve NaN/Inf -> Zero.
+        /// </summary>
+        public static PlayerWindPushResult EvaluatePlayerWindPushStep(
+            in LocalWindSample3D localWind,
+            bool isEnclosedIndoor,
+            bool isMovementLocked,
+            bool isCreativeMode,
+            bool isEnvironmentalEffectsEnabled,
+            bool isBracedStance,
+            bool isOnSlipperyNaturalGround,
+            float carriedKg,
+            bool prevWasPushed,
+            float airDensityKgM3 = 1.225f)
+        {
+            if (isCreativeMode || !isEnvironmentalEffectsEnabled || isMovementLocked || isEnclosedIndoor ||
+                !float.IsFinite(localWind.SpeedMps) || !float.IsFinite(localWind.UpwindExposure01) ||
+                !float.IsFinite(localWind.VelocityMps.X) || !float.IsFinite(localWind.VelocityMps.Y) || !float.IsFinite(localWind.VelocityMps.Z) ||
+                localWind.UpwindExposure01 <= 1e-4f || localWind.SpeedMps <= 1e-4f)
+            {
+                return PlayerWindPushResult.Zero;
+            }
+
+            // A2 2. tur: reqExp histerezis kontrolu invExp bolmesinden ONCE yapilir (sifira yakin bolmeden kacinilir)
+            float reqExp = prevWasPushed ? ShelterStopExposure01 : MinExposureForPlayerPush01; // 0.35f / 0.50f
+            if (localWind.UpwindExposure01 < reqExp)
+            {
+                return PlayerWindPushResult.Zero;
+            }
+
+            // Q6: LocalWindSample3D (28 B degismez) icinden Hellmann 1.0x referansli (base10m + gust) EXACT geri cozum
+            float invExp = 1.0f / localWind.UpwindExposure01;
+            float gustNoExp = float.IsFinite(localWind.InstantGustBonusMps) ? MathF.Max(0.0f, localWind.InstantGustBonusMps * invExp) : 0.0f;
+            // A2 2. tur: AltitudeFactor == 0 veya gecersiz ise 0.35f yerine 1.0f varsayilanina dusulur!
+            float altRaw = (float.IsFinite(localWind.AltitudeFactor) && localWind.AltitudeFactor > 1e-4f)
+                ? localWind.AltitudeFactor
+                : 1.0f;
+            // Alan D fix: Sadece 1.0f ustundeki yuksek kat (gokdelen) ruzgar buyutmesini geri al;
+            // goz hizasinda (<1.0f) bolme yapip 14.35 m/s Bft 7 ruzgarini 18.6 m/s firtinaya SISIRME!
+            float altSafe = MathF.Max(1.0f, altRaw);
+            float base10m = MathF.Max(0.0f, (localWind.SpeedMps * invExp) - gustNoExp) / altSafe;
+            float unamplifiedSpeed = base10m + gustNoExp;
+            if (!float.IsFinite(unamplifiedSpeed) || unamplifiedSpeed < PlayerDragStartSpeedMps)
+            {
+                return PlayerWindPushResult.Zero;
+            }
+
+            float area = isBracedStance ? CrouchingAreaM2 : StandingAreaM2; // 0.32 / 0.72
+            float grip = isBracedStance ? CrouchGripMultiplier : 1.0f;     // 0.58 -> 0.2578x <= 0.32x
+            float safeRho = float.IsFinite(airDensityKgM3) ? Math.Clamp(airDensityKgM3, 0.5f, 2.0f) : 1.225f;
+            float safeKg = float.IsFinite(carriedKg) ? MathF.Max(0.0f, carriedKg) : 0.0f;
+            float massFactor = Math.Clamp(1.0f / (1.0f + (safeKg / CarriedMassHalfEffectKg)), MinCarriedMassFactor, 1.0f);
+            float dvSq = (unamplifiedSpeed * unamplifiedSpeed) - (PlayerDragStartSpeedMps * PlayerDragStartSpeedMps);
+            float forceMag = Math.Clamp(0.5f * safeRho * HumanDragCoeffCd * area * grip * massFactor * dvSq, 0.0f, MaxPlayerDragForceN);
+
+            Vector3 dir = localWind.VelocityMps / localWind.SpeedMps;
+            Vector3 force = dir * forceMag;
+            float iceMult = isOnSlipperyNaturalGround ? SlipperyGroundMultiplier : 1.0f;
+            float cap = isBracedStance ? MaxCrouchWindPushSpeedMps : MaxWindPushSpeedMps; // 0.59f / 1.85f
+            Vector3 vel = (force * iceMult) / WindPushDivisorNPerMps; // 75.0f
+            float vLen = vel.Length();
+            if (!float.IsFinite(vLen))
+            {
+                return PlayerWindPushResult.Zero;
+            }
+            if (vLen > cap && vLen > 1e-5f)
+            {
+                vel *= cap / vLen;
+                vLen = cap;
+            }
+
+            return new PlayerWindPushResult(force, vel, unamplifiedSpeed, cap, vLen > 1e-3f, true);
+        }
+
+        /// <summary>
         /// IP-6: Comelme ([Sol Ctrl] / KeyCode.LeftControl) ve duvar arkasi ruzgar siperi (S_wind)
         /// karsi-oynanisina sahip aerodinamik oyuncu suruklemesi (Newton).
-        /// Comelince kesit kuculur ve tutunma artar -&gt; &lt;= 0.32x (&gt;%68 azalma, AK-10).
+        /// Alan D (D.0): Tek cekirdek EvaluatePlayerWindPushStep uzerinden (v^2 - 17.2^2) egrisini kullanir (0.2578x &lt;= 0.32x).
         /// </summary>
         public static Vector3 ComputePlayerAerodynamicDragForce(
             in LocalWindSample3D localWind,
             bool isCrouching,
             float airDensityKgM3 = 1.225f)
         {
-            if (localWind.SpeedMps <= PlayerDragStartSpeedMps || localWind.UpwindExposure01 <= 0.02f)
-            {
-                return Vector3.Zero;
-            }
-
-            float excessSpeed = localWind.SpeedMps - PlayerDragStartSpeedMps;
-            float area = isCrouching ? CrouchingAreaM2 : StandingAreaM2;
-            float crouchGripReduction = isCrouching ? 0.58f : 1.0f;
-            float safeDensity = float.IsFinite(airDensityKgM3) ? Math.Clamp(airDensityKgM3, 0.5f, 2.0f) : 1.225f;
-            float forceMag = 0.5f * safeDensity * HumanDragCoeffCd * area * crouchGripReduction * (excessSpeed * excessSpeed);
-            forceMag = Math.Clamp(forceMag, 0.0f, 260.0f);
-
-            Vector3 dir = localWind.SpeedMps > 1e-4f ? (localWind.VelocityMps / localWind.SpeedMps) : Vector3.Zero;
-            return dir * forceMag;
+            return EvaluatePlayerWindPushStep(
+                in localWind,
+                isEnclosedIndoor: false,
+                isMovementLocked: false,
+                isCreativeMode: false,
+                isEnvironmentalEffectsEnabled: true,
+                isBracedStance: isCrouching,
+                isOnSlipperyNaturalGround: false,
+                carriedKg: 0.0f,
+                prevWasPushed: true,
+                airDensityKgM3: airDensityKgM3).DragForceN;
         }
 
         /// <summary>

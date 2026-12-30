@@ -211,7 +211,11 @@ namespace Stratocraft.UI.Toolkit.Screens
             screen.Add(StratocraftUiStyleHelper.CreateHeaderBar(
                 "Ayarlar (UserSettingsConfig)",
                 "5 Sekmeli Kalıcı İstemci Ayarları (user_settings_v1.json) · 6 Performans Bayrağı Dahil",
-                () => _nav.NavigateBack()));
+                () =>
+                {
+                    SyncPromptSettingsLive(_nav.UserSettings.GameplayAndHud);
+                    _nav.NavigateBack();
+                }));
 
             VisualElement panel = StratocraftUiStyleHelper.CreatePanel(16f);
             panel.style.flexGrow = 1;
@@ -251,6 +255,7 @@ namespace Stratocraft.UI.Toolkit.Screens
             {
                 _draftSettings.ClampAndValidate();
                 _nav.ApplyUserSettings(_draftSettings);
+                SyncPromptSettingsLive(_nav.UserSettings.GameplayAndHud);
                 _onPersistSettings();
                 _nav.ToastFeed.Publish("Ayarlar user_settings_v1.json dosyasına kaydedildi.", 3.0f);
             }, "primary", centered: true);
@@ -454,6 +459,31 @@ namespace Stratocraft.UI.Toolkit.Screens
                 new List<string> { "Kapalı", "Deuteranopi", "Protanopi", "Tritanopi" },
                 (int)h.ColorblindMode,
                 idx => h.ColorblindMode = (ColorblindPaletteMode)idx));
+
+            _settingsContent.Add(StratocraftUiStyleHelper.CreateChoiceRow(
+                "Etkileşim Sembolleri (Nişangâh)", "Dünya nesnelerine bakarken 0-Tofu ikon + tuş rozetleri",
+                new List<string> { "Her Zaman Açık", "Sadece [F3] Açıkken", "Kapalı" },
+                (int)h.InteractionPromptMode,
+                idx =>
+                {
+                    h.InteractionPromptMode = (WorldInteractionPromptMode)Math.Clamp(idx, 0, 2);
+                    SyncPromptSettingsLive(h);
+                }));
+
+            _settingsContent.Add(StratocraftUiStyleHelper.CreateToggleRow("  [✓] Yerdeki Eşyalar & Malzemeler", "Tuğla, kil, taş, kütük, alet toplama rozetleri", h.PromptCatGroundItems, v => { h.PromptCatGroundItems = v; SyncPromptSettingsLive(h); }));
+            _settingsContent.Add(StratocraftUiStyleHelper.CreateToggleRow("  [✓] İstasyonlar (Fırın, Kalıp, Raf, Tezgâh)", "Kalıp, kurutma rafı, ClampKiln, kamp ateşi, örs rozetleri", h.PromptCatStations, v => { h.PromptCatStations = v; SyncPromptSettingsLive(h); }));
+            _settingsContent.Add(StratocraftUiStyleHelper.CreateToggleRow("  [✓] Yapılar, Bloklar & Kapılar", "Kapı, duvar, kolon, iskele, merdiven rozetleri", h.PromptCatStructures, v => { h.PromptCatStructures = v; SyncPromptSettingsLive(h); }));
+            _settingsContent.Add(StratocraftUiStyleHelper.CreateToggleRow("  [✓] Arazi, Ağaç & Maden", "Toprak, kaya, ağaç ve maden damarı rozetleri", h.PromptCatTerrainAndNature, v => { h.PromptCatTerrainAndNature = v; SyncPromptSettingsLive(h); }));
+            _settingsContent.Add(StratocraftUiStyleHelper.CreateToggleRow("  [✓] Araçlar & Makineler", "El arabası, vinç, ekskavatör ve buharlı makineler", h.PromptCatVehiclesAndMachines, v => { h.PromptCatVehiclesAndMachines = v; SyncPromptSettingsLive(h); }));
+            _settingsContent.Add(StratocraftUiStyleHelper.CreateToggleRow("  [✓] Kilit / Hata Nedenleri", "El dolu, ıslak >%8, boş ocak, eksik malzeme uyarı rozetleri", h.PromptCatBlockedReasons, v => { h.PromptCatBlockedReasons = v; SyncPromptSettingsLive(h); }));
+        }
+
+        private static void SyncPromptSettingsLive(GameplayAndHudSettings h)
+        {
+            GameplayAndHudSettings.OnPromptSettingsLiveChanged?.Invoke(
+                (byte)h.InteractionPromptMode,
+                h.ComputePromptCategoryMask(),
+                (byte)h.ColorblindMode);
         }
 
         private void BuildSettingsNetworkTab()

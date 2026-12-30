@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Inventory;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Voxel.Jobs;
@@ -147,8 +148,14 @@ namespace Stratocraft.Inventory.Rendering
                 string viaItems = Path.Combine(dataPath, "Art", "Generated", "Items", cleanName);
                 if (File.Exists(viaItems)) return viaItems;
 
+                string viaWeapons = Path.Combine(dataPath, "Art", "Generated", "Weapons", cleanName);
+                if (File.Exists(viaWeapons)) return viaWeapons;
+
                 string viaWeaponsMod = Path.Combine(dataPath, "Art", "Generated", "Weapons_Modular", cleanName);
                 if (File.Exists(viaWeaponsMod)) return viaWeaponsMod;
+
+                string viaArmors = Path.Combine(dataPath, "Art", "Generated", "Armors_15Piece", cleanName);
+                if (File.Exists(viaArmors)) return viaArmors;
 
                 string viaStructuresMod = Path.Combine(dataPath, "Art", "Generated", "Structures_Modular", cleanName);
                 if (File.Exists(viaStructuresMod)) return viaStructuresMod;
@@ -158,13 +165,22 @@ namespace Stratocraft.Inventory.Rendering
 
                 string viaVehicles = Path.Combine(dataPath, "Art", "Generated", "Siege_And_Vehicles", cleanName);
                 if (File.Exists(viaVehicles)) return viaVehicles;
+
+                string viaMachinery = Path.Combine(dataPath, "Art", "Generated", "Machinery_E", cleanName);
+                if (File.Exists(viaMachinery)) return viaMachinery;
             }
 
             string relItems = Path.Combine("Assets", "Art", "Generated", "Items", cleanName);
             if (File.Exists(relItems)) return relItems;
 
+            string relWeapons = Path.Combine("Assets", "Art", "Generated", "Weapons", cleanName);
+            if (File.Exists(relWeapons)) return relWeapons;
+
             string relWeaponsMod = Path.Combine("Assets", "Art", "Generated", "Weapons_Modular", cleanName);
             if (File.Exists(relWeaponsMod)) return relWeaponsMod;
+
+            string relArmors = Path.Combine("Assets", "Art", "Generated", "Armors_15Piece", cleanName);
+            if (File.Exists(relArmors)) return relArmors;
 
             string relStructuresMod = Path.Combine("Assets", "Art", "Generated", "Structures_Modular", cleanName);
             if (File.Exists(relStructuresMod)) return relStructuresMod;
@@ -174,6 +190,9 @@ namespace Stratocraft.Inventory.Rendering
 
             string relVehicles = Path.Combine("Assets", "Art", "Generated", "Siege_And_Vehicles", cleanName);
             if (File.Exists(relVehicles)) return relVehicles;
+
+            string relMachinery = Path.Combine("Assets", "Art", "Generated", "Machinery_E", cleanName);
+            if (File.Exists(relMachinery)) return relMachinery;
 
             return null;
         }
@@ -191,7 +210,10 @@ namespace Stratocraft.Inventory.Rendering
         {
             Mesh? raw = TryLoadRawItemCatalogGlb(glbFileName);
             if (raw == null) return null;
-            if (templatePrimaryMatId == targetPrimaryMatId && thermalTempByte == 0)
+            bool shouldRemapColor = templatePrimaryMatId != 0 &&
+                                    targetPrimaryMatId != 0 &&
+                                    templatePrimaryMatId != targetPrimaryMatId;
+            if (!shouldRemapColor && thermalTempByte == 0)
             {
                 return raw;
             }
@@ -204,7 +226,7 @@ namespace Stratocraft.Inventory.Rendering
                 for (int i = 0; i < cols.Length; i++)
                 {
                     Color32 c = cols[i];
-                    if (c.r == templatePrimaryMatId)
+                    if (shouldRemapColor && c.r == templatePrimaryMatId)
                     {
                         c.r = targetPrimaryMatId;
                     }
@@ -218,7 +240,80 @@ namespace Stratocraft.Inventory.Rendering
             }
             return clone;
         }
+
+        /// <summary>
+        /// BOLUM F — Tek kaynak <see cref="ItemVisualCatalogRegistry"/> uzerinden InventoryItemKind + SubId
+        /// icin dogrudan diskteki .glb modelini yukler (onbellekli, 0 B/kare kararli durum).
+        /// </summary>
+        public static Mesh? TryGetOrCreateItemKindGlbMesh(
+            int itemKindId,
+            byte subId,
+            in PhysicalItemShapeDna dna,
+            out Vector3 naturalScale)
+        {
+            naturalScale = Vector3.one;
+            if ((dna.Flags & PhysicalItemShapeDna.FlagBrokenStick) != 0)
+            {
+                return null;
+            }
+
+            if (!ItemVisualCatalogRegistry.TryResolveItemGlb(
+                    itemKindId,
+                    subId,
+                    out string glbFile,
+                    out _,
+                    out byte templatePrimaryMat,
+                    out byte targetPrimaryMat,
+                    out byte catalogTemp))
+            {
+                return null;
+            }
+
+            byte effTemp = dna.ThermalTempByte > catalogTemp ? dna.ThermalTempByte : catalogTemp;
+            ulong cacheKey = 0xB01FA00000000000UL
+                           | ((ulong)(uint)itemKindId << 24)
+                           | ((ulong)targetPrimaryMat << 16)
+                           | ((ulong)effTemp << 8)
+                           | subId;
+            if (StandardMeshCache.TryGetValue(cacheKey, out Mesh? cached) && cached != null)
+            {
+                return cached;
+            }
+
+            Mesh? glbMesh = CreateRemappedItemGlbMesh(
+                glbFile,
+                templatePrimaryMat,
+                targetPrimaryMat,
+                effTemp,
+                $"Mesh_GlbCatalogItem_{itemKindId}_{subId}_t{effTemp}");
+            if (glbMesh != null)
+            {
+                StandardMeshCache[cacheKey] = glbMesh;
+            }
+            return glbMesh;
+        }
 #endif
+
+        /// <summary>
+        /// BOLUM F — InventoryItemKind + SubId icin tek kaynak katalog GLB bilgisini dondurur (.NET 10 test uyumlu).
+        /// </summary>
+        public static bool TryResolveItemKindGlbInfo(
+            int itemKindId,
+            byte subId,
+            out string glbFileName,
+            out byte templatePrimaryMatId,
+            out byte targetPrimaryMatId,
+            out byte thermalTempByte)
+        {
+            return ItemVisualCatalogRegistry.TryResolveItemGlb(
+                itemKindId,
+                subId,
+                out glbFileName,
+                out _,
+                out templatePrimaryMatId,
+                out targetPrimaryMatId,
+                out thermalTempByte);
+        }
 
         /// <summary>
         /// PT-07: Fiziksel esya arketipine karsilik gelen Blender 4.2 katalog .glb dosya adini ve
@@ -337,6 +432,14 @@ namespace Stratocraft.Inventory.Rendering
                 case PhysicalItemArchetype.TimberWedgeShoringPropItem:
                     glbFileName = "TimberWedgeShoringProp.glb";
                     templatePrimaryMatId = MaterialIdCatalog.OakWood;
+                    return true;
+                case PhysicalItemArchetype.WoodenArchCenteringItem:
+                    glbFileName = "mod_wooden_arch_centering_2m.glb";
+                    templatePrimaryMatId = 0;
+                    return true;
+                case PhysicalItemArchetype.SlidingEarthFormworkItem:
+                    glbFileName = "mod_sliding_earth_formwork_2m.glb";
+                    templatePrimaryMatId = 0;
                     return true;
 
                 default:
@@ -481,12 +584,12 @@ namespace Stratocraft.Inventory.Rendering
                 PhysicalItemArchetype.WildBushFoliage or
                 PhysicalItemArchetype.WildBushBareRoots => naturalScale * 1.15f,
 
-                // DEC-02 (#20): Gercek tugla (0.225x0.075x0.110m -> yerde ~0.28x0.10x0.14m), kavisli kiremit, kesme tas ve sapli kova olcekleri
+                // 5N1K Hata #4: 1:1 kanonik tugla (0.225x0.075x0.110m) ve kiremit (0.210x0.065x0.340m) yer olcegi
                 FiredBrickItem or
                 AdobeBrickItem or
-                GreenBrickItem => naturalScale * 1.26f,
+                GreenBrickItem => naturalScale * 1.00f,
 
-                RoofTileItem => naturalScale * 1.22f,
+                RoofTileItem => naturalScale * 1.00f,
                 AshlarBlockItem => naturalScale * 1.15f,
                 GlassPaneItem => naturalScale * 1.25f,
 

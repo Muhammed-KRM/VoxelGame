@@ -509,8 +509,8 @@ namespace Stratocraft.StandaloneCoreTests
                 }
             }
 
-            // Yağmur yağarken sundurmalı kurutma rafı %100 korur ve kurutur
-            reg.StepAllDryingRacks(dtSeconds: 95f, ambientTempC: 22f, isRaining: true, rainIntensity01: 1.5f, out int rainMelted, out int frostCracked);
+            // Yağmur yağarken sundurmalı kurutma rafı %100 korur ve gerçek sürede (900s) kurutur
+            reg.StepAllDryingRacks(dtSeconds: BrickAndCeramicProcessCore.SunnyDryDurationSeconds, ambientTempC: 22f, isRaining: true, rainIntensity01: 1.5f, out int rainMelted, out int frostCracked);
             Assert.That(rainMelted, Is.EqualTo(0));
             Assert.That(frostCracked, Is.EqualTo(0));
 
@@ -520,13 +520,13 @@ namespace Stratocraft.StandaloneCoreTests
 
             Assert.That(reg.TryAssembleClampKilnAtSite(new Vector3(5f, 0f, 0f), dry16, fuelUnits: 4, mudSealed: true, out uint clampId, out _), Is.True);
             Assert.That(reg.TryIgniteClampKilnAtSite(clampId), Is.True);
-            reg.StepAllClampKilns(dtSeconds: 125f, forcedTargetTempC: 950f, ambientTempC: 20f);
+            reg.StepAllClampKilns(dtSeconds: BrickAndCeramicProcessCore.ClampKilnFiringDurationSec, forcedTargetTempC: 950f, ambientTempC: 20f);
             // Sıcakken çıplak elle alma -> 8 HP yanık!
             Assert.That(reg.TryUnloadClampKilnAtSite(clampId, 4, usingIronTongs: false, out KilnUnloadAttemptResult burnRes, out _, out _), Is.False);
             Assert.That(burnRes.BurnDamageHp, Is.EqualTo(8f).Within(1e-3f));
 
-            // Soğuduktan sonra (< 65°C) güvenli alma + WoodAsh çıkışı!
-            reg.StepAllClampKilns(dtSeconds: 130f, ambientTempC: 20f);
+            // Soğuduktan sonra (< 65°C, ~660s) güvenli alma + WoodAsh çıkışı!
+            reg.StepAllClampKilns(dtSeconds: 660f, ambientTempC: 20f);
             Assert.That(reg.TryUnloadClampKilnAtSite(clampId, 16, usingIronTongs: false, out KilnUnloadAttemptResult coolRes, out int woodAsh, out _), Is.True);
             Assert.That(coolRes.UnloadedCount, Is.EqualTo(16));
             Assert.That(woodAsh, Is.GreaterThanOrEqualTo(1));

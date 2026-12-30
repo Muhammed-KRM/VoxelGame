@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Inventory;
 using Stratocraft.Core.Logging;
 using Stratocraft.Inventory.Systems;
 using SysVec3 = System.Numerics.Vector3;
@@ -997,6 +998,63 @@ namespace Stratocraft.Character
         private readonly Dictionary<int, Mesh> _matItemMeshCache = new(32);
 
         private GameObject? _heldMaterialBlockGo;
+        private GameObject? _heldToolSwingPivot;
+        private float _heldToolSwingAnim01 = -1f;
+        private const float HeldToolSwingDurationSec = 0.38f;
+        private float _heldToolHitStopSec;
+
+        public void TriggerHeldToolSwing(float hitStopSec = 0.035f)
+        {
+            _heldToolSwingAnim01 = 0f;
+            _heldToolHitStopSec = MathF.Max(0f, hitStopSec);
+        }
+
+        private void StepHeldToolSwingPivot(float dt)
+        {
+            if (_heldToolSwingPivot == null) return;
+            if (_heldToolSwingAnim01 < 0f)
+            {
+                _heldToolSwingPivot.transform.localPosition = Vector3.zero;
+                _heldToolSwingPivot.transform.localRotation = Quaternion.identity;
+                return;
+            }
+            if (_heldToolHitStopSec > 0f && _heldToolSwingAnim01 >= 0.42f && _heldToolSwingAnim01 <= 0.58f)
+            {
+                _heldToolHitStopSec -= MathF.Max(0f, dt);
+                return;
+            }
+            _heldToolSwingAnim01 += MathF.Max(0f, dt) / HeldToolSwingDurationSec;
+            if (_heldToolSwingAnim01 >= 1f)
+            {
+                _heldToolSwingAnim01 = -1f;
+                _heldToolSwingPivot.transform.localPosition = Vector3.zero;
+                _heldToolSwingPivot.transform.localRotation = Quaternion.identity;
+                return;
+            }
+            float t = _heldToolSwingAnim01;
+            float pitchDeg;
+            float thrust;
+            if (t < 0.30f)
+            {
+                float u = t / 0.30f;
+                pitchDeg = Mathf.Lerp(0f, -18f, u);
+                thrust = Mathf.Lerp(0f, -0.04f, u);
+            }
+            else if (t < 0.58f)
+            {
+                float u = (t - 0.30f) / 0.28f;
+                pitchDeg = Mathf.Lerp(-18f, 54f, u);
+                thrust = Mathf.Lerp(-0.04f, 0.10f, u);
+            }
+            else
+            {
+                float u = (t - 0.58f) / 0.42f;
+                pitchDeg = Mathf.Lerp(54f, 0f, u);
+                thrust = Mathf.Lerp(0.10f, 0f, u);
+            }
+            _heldToolSwingPivot.transform.localPosition = new Vector3(0f, -0.04f * Mathf.Sin(t * Mathf.PI), thrust);
+            _heldToolSwingPivot.transform.localRotation = Quaternion.Euler(pitchDeg, 0f, 0f);
+        }
         private MeshFilter? _heldMaterialBlockMf;
         private GameObject? _heldBlockHandGloveGo;
         private GameObject? _pickaxeHandGloveGo;
@@ -1473,11 +1531,24 @@ namespace Stratocraft.Character
                 dropOrigin.z + Mathf.Sin(angleRad) * radial);
 
             PhysicalItemArchetype dropPhysArch = droppedSlot.MapToPhysicalArchetype();
+            PhysicalItemShapeDna dropDna = droppedSlot.GetEffectiveShapeDna();
+            Mesh? catalogDropMesh = PhysicalItemMeshFactory.TryGetOrCreateItemKindGlbMesh(
+                (int)droppedSlot.Kind, droppedSlot.SubId, in dropDna, out Vector3 glbNatScale);
             Mesh itemMesh;
             Quaternion flatYawRot = Quaternion.Euler(0f, seq * 31f, 0f);
-            if (dropPhysArch != PhysicalItemArchetype.None && dropPhysArch != PhysicalItemArchetype.ArchitecturalBlock)
+            if (catalogDropMesh != null)
             {
-                PhysicalItemShapeDna dropDna = droppedSlot.GetEffectiveShapeDna();
+                itemMesh = catalogDropMesh;
+                PhysicalItemArchetype scaleArch = dropPhysArch != PhysicalItemArchetype.None
+                    ? dropPhysArch
+                    : (PhysicalItemArchetype)ItemVisualCatalogRegistry.GetEntryRef((int)droppedSlot.Kind).FallbackArchetypeId;
+                droppedGo.transform.localScale = scaleArch != PhysicalItemArchetype.None
+                    ? PhysicalItemMeshFactory.GetWorldGroundScale(scaleArch, glbNatScale)
+                    : glbNatScale * ItemVisualCatalogRegistry.GetEntryRef((int)droppedSlot.Kind).WorldScaleMultiplier;
+                droppedGo.transform.rotation = flatYawRot;
+            }
+            else if (dropPhysArch != PhysicalItemArchetype.None && dropPhysArch != PhysicalItemArchetype.ArchitecturalBlock)
+            {
                 itemMesh = PhysicalItemMeshFactory.GetOrCreateMesh(dropPhysArch, droppedSlot.SubId, in dropDna, out Vector3 naturalScale);
                 droppedGo.transform.localScale = PhysicalItemMeshFactory.GetWorldGroundScale(dropPhysArch, naturalScale);
                 droppedGo.transform.rotation = flatYawRot;
@@ -1719,39 +1790,177 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// Faz U2 ([G] Acil Birakma): Merkezi PhysicalCarryState yuklerini 0.1s icinde sifir kayipla yere birakir.
-        /// Islak yesil tuglalar (Moisture01 &gt; 0.10) sert dususte ClayLump olarak geri doner!
+        /// 5N1K Hata #1 &amp; #6: Merkezi PhysicalCarryState yuklerini yere birakir.
+        /// - Tekil birimler (FiredBrick/AdobeBrick/RoofTile/AshlarBlock/ClayLump) max 8 ayri DroppedWorldItem (count=1, 2x2 istif).
+        /// - Islak yesil tuglalar (Moisture01 &gt; 0.12) sert dususte (hardDropDeformsWetBricks=true) ClayLump olur;
+        ///   kontrollu birakmada (false) SubId=1, FlagUnfiredClay, StageByte=round(Moisture01*255) korunur!
         /// </summary>
         public int DropCentralizedPhysicalCarryToWorld(
             Transform playerTransform,
             Material? sharedVoxelMat,
             Stage1MatterCrystalAndMiningController miningCtrl,
-            bool hardDropDeformsWetBricks = true)
+            bool hardDropDeformsWetBricks = true,
+            bool snapToGroundSlopeRule = false)
         {
             if (!CarryCore.PhysicalCarry.IsCarrying) return 0;
             PhysicalCarryDropBatch batch = CarryCore.EmergencyDropPhysicalCarry(hardDropDeformsWetBricks, emitLog: true);
             if (batch.Count <= 0) return 0;
 
+            SpawnPhysicalCarryDropBatchInternal(batch, playerTransform, sharedVoxelMat, miningCtrl, snapToGroundSlopeRule);
+            RecalculateTotalCarriedMassKg(0f);
+            return batch.TotalDroppedUnitCount;
+        }
+
+        private static void SpawnPhysicalCarryDropBatchInternal(
+            in PhysicalCarryDropBatch batch,
+            Transform playerTransform,
+            Material? sharedVoxelMat,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            bool snapToGroundSlopeRule)
+        {
             Vector3 fwd = new Vector3(playerTransform.forward.x, 0f, playerTransform.forward.z);
             if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
             fwd.Normalize();
+            Vector3 right = new Vector3(-fwd.z, 0f, fwd.x);
             Vector3 dropBase = playerTransform.position + fwd * 1.15f + Vector3.up * 0.30f;
+
+            float slopeDeg = 0f;
+            if (snapToGroundSlopeRule &&
+                UnityEngine.Physics.Raycast(dropBase + Vector3.up * 0.8f, Vector3.down, out RaycastHit groundHit, 3.0f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                dropBase = groundHit.point + Vector3.up * 0.04f;
+                slopeDeg = Vector3.Angle(groundHit.normal, Vector3.up);
+            }
 
             for (int i = 0; i < batch.Count; i++)
             {
                 PhysicalCarryDropItem item = batch[i];
                 if (item.Entry.ItemKindId == 0 || item.Entry.Count == 0) continue;
-                Vector3 pos = dropBase + Vector3.right * ((i - 1) * 0.24f);
-                miningCtrl.SpawnPhysicalWorldItem(
-                    pos,
-                    (InventoryItemKind)item.Entry.ItemKindId,
-                    (byte)item.Entry.SubId,
-                    item.Entry.Count,
-                    default,
-                    sharedVoxelMat);
+
+                InventoryItemKind dropKind = (InventoryItemKind)item.Entry.ItemKindId;
+                byte dropSub = (byte)item.Entry.SubId;
+                float moist01 = item.Entry.Moisture01;
+                bool isWetAdobe = dropKind == InventoryItemKind.AdobeBrick && moist01 > 0.08f;
+
+                // 5N1K Egim kurali: >35 deg dik egimde yas tugla kayip bozulur (ClayLump)
+                if (snapToGroundSlopeRule && isWetAdobe && moist01 > 0.12f && slopeDeg > 35.0f)
+                {
+                    dropKind = InventoryItemKind.ClayLump;
+                    dropSub = 0;
+                    isWetAdobe = false;
+                    miningCtrl.LastFeedbackText = "Dik egim (>35°): Yas tugla kayip kil olarak bozuldu!";
+                }
+
+                PhysicalItemShapeDna dropDna = default;
+                if (isWetAdobe)
+                {
+                    dropSub = 1;
+                    dropDna.Flags = PhysicalItemShapeDna.FlagUnfiredClay;
+                    dropDna.StageByte = (byte)Mathf.Clamp(Mathf.RoundToInt(moist01 * 255f), 20, 255);
+                }
+
+                bool splitIndividually =
+                    dropKind == InventoryItemKind.FiredBrick ||
+                    dropKind == InventoryItemKind.AdobeBrick ||
+                    dropKind == InventoryItemKind.RoofTile ||
+                    dropKind == InventoryItemKind.AshlarBlock ||
+                    dropKind == InventoryItemKind.ClayLump;
+
+                if (splitIndividually && item.Entry.Count > 1)
+                {
+                    int singles = Math.Min((int)item.Entry.Count, 8);
+                    int remainder = item.Entry.Count - singles;
+                    for (int u = 0; u < singles; u++)
+                    {
+                        float dx = ((u % 2) - 0.5f) * 0.28f;
+                        float dz = (((u / 2) % 2) - 0.5f) * 0.16f;
+                        float dy = (u / 4) * 0.085f;
+                        Vector3 pos = dropBase + right * (dx + (i - 0.5f) * 0.08f) + fwd * dz + Vector3.up * dy;
+                        miningCtrl.SpawnPhysicalWorldItem(pos, dropKind, dropSub, 1, dropDna, sharedVoxelMat);
+                    }
+                    if (remainder > 0)
+                    {
+                        miningCtrl.SpawnPhysicalWorldItem(dropBase + Vector3.up * 0.20f, dropKind, dropSub, remainder, dropDna, sharedVoxelMat);
+                    }
+                }
+                else
+                {
+                    Vector3 pos = dropBase + right * ((i - (batch.Count - 1) * 0.5f) * 0.24f);
+                    miningCtrl.SpawnPhysicalWorldItem(pos, dropKind, dropSub, item.Entry.Count, dropDna, sharedVoxelMat);
+                }
             }
-            RecalculateTotalCarriedMassKg(0f);
-            return batch.TotalDroppedUnitCount;
+        }
+
+        /// <summary>
+        /// 5N1K Hata #6: [Q] ile kucaktan yalnizca 1 adet yavas/kontrollu birakma (nem korunur).
+        /// </summary>
+        public bool TryDropSinglePhysicalCarryUnitControlled(
+            Transform playerTransform,
+            Material? sharedVoxelMat,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            out string feedback)
+        {
+            feedback = string.Empty;
+            if (!CarryCore.PhysicalCarry.IsCarrying) return false;
+            ref PhysicalCarryState pc = ref CarryCore.PhysicalCarryRef;
+            if (pc.Kind == CarryKind.MoldCrate || pc.Kind == CarryKind.RoundLog || pc.Kind == CarryKind.CompositeDoor || pc.TotalUnitCount <= 1)
+            {
+                int total = DropCentralizedPhysicalCarryToWorld(
+                    playerTransform, sharedVoxelMat, miningCtrl,
+                    hardDropDeformsWetBricks: false, snapToGroundSlopeRule: true);
+                feedback = total > 0 ? "Yavasca yere birakildi (nem/sekil korundu)." : string.Empty;
+                return total > 0;
+            }
+            if (pc.TryGetSubEntry(0, out PhysicalCarrySubEntry se) && se.ItemKindId != 0)
+            {
+                InventoryItemKind dropKind = (InventoryItemKind)se.ItemKindId;
+                byte dropSub = (byte)se.SubId;
+                float moist01 = se.Moisture01;
+                bool isWetAdobe = dropKind == InventoryItemKind.AdobeBrick && moist01 > 0.08f;
+
+                Vector3 fwd = new Vector3(playerTransform.forward.x, 0f, playerTransform.forward.z);
+                if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
+                fwd.Normalize();
+                Vector3 dropPos = playerTransform.position + fwd * 1.15f + Vector3.up * 0.30f;
+                float slopeDeg = 0f;
+                if (UnityEngine.Physics.Raycast(dropPos + Vector3.up * 0.8f, Vector3.down, out RaycastHit groundHit, 3.0f, ~0, QueryTriggerInteraction.Ignore))
+                {
+                    dropPos = groundHit.point + Vector3.up * 0.04f;
+                    slopeDeg = Vector3.Angle(groundHit.normal, Vector3.up);
+                }
+                if (isWetAdobe && moist01 > 0.12f && slopeDeg > 35.0f)
+                {
+                    dropKind = InventoryItemKind.ClayLump;
+                    dropSub = 0;
+                    isWetAdobe = false;
+                }
+                PhysicalItemShapeDna dropDna = default;
+                if (isWetAdobe)
+                {
+                    dropSub = 1;
+                    dropDna.Flags = PhysicalItemShapeDna.FlagUnfiredClay;
+                    dropDna.StageByte = (byte)Mathf.Clamp(Mathf.RoundToInt(moist01 * 255f), 20, 255);
+                }
+                miningCtrl.SpawnPhysicalWorldItem(dropPos, dropKind, dropSub, 1, dropDna, sharedVoxelMat);
+
+                // Kalan adedi yeni carry'ye yaz (nem korunur)
+                int remain = Math.Max(0, pc.TotalUnitCount - 1);
+                ushort keepKind = se.ItemKindId;
+                byte keepSub = (byte)se.SubId;
+                float keepMoist = se.Moisture01;
+                float keepUnitKg = se.UnitMassKg;
+                CarryKind keepCarryKind = pc.Kind;
+                CarryCore.EmergencyDropPhysicalCarry(false, emitLog: false);
+                if (remain > 0)
+                {
+                    CarryCore.TryPickupPhysicalBulkOrObject(
+                        keepCarryKind, keepKind, (ushort)remain, keepUnitKg, keepSub, keepMoist, emitLog: false);
+                }
+                RecalculateTotalCarriedMassKg(0f);
+                feedback = $"1 adet yavasca yere kondu (kalan: {remain}).";
+                return true;
+            }
+            return false;
         }
 
         public Stage1HolsterAndBackpackController()
@@ -2125,8 +2334,6 @@ namespace Stratocraft.Character
                 case InventoryItemKind.BentIronNail:
                 case InventoryItemKind.DoorKit:
                 case InventoryItemKind.WindowKit:
-                case InventoryItemKind.StairKit:
-                case InventoryItemKind.FireplaceChimneyKit:
                 case InventoryItemKind.InteriorFurnitureKit:
                 case InventoryItemKind.RopeAndPulley:
                 case InventoryItemKind.ModularScaffoldingKit:
@@ -2198,7 +2405,6 @@ namespace Stratocraft.Character
                             $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {rawLabel} (x{slot.Count}) Elde — Şantiye alanına nişan alıp [Sol Tık] ile 14m Makaralı Vinç kur ([R] Döndür | [K] Sök)!";
                     }
                     else if (slot.Kind == InventoryItemKind.DoorKit || slot.Kind == InventoryItemKind.WindowKit ||
-                             slot.Kind == InventoryItemKind.StairKit || slot.Kind == InventoryItemKind.FireplaceChimneyKit ||
                              slot.Kind == InventoryItemKind.InteriorFurnitureKit)
                     {
                         miningCtrl.LastFeedbackText =
@@ -2268,10 +2474,103 @@ namespace Stratocraft.Character
                     break;
 
                 case InventoryItemKind.PlaceableStoneKiln:
+                case InventoryItemKind.StairKit:
+                case InventoryItemKind.FireplaceChimneyKit:
                     HolsterMachine.RequestSheatheToEmptyHands();
-                    ActiveHolsterSlot = 11;
-                    miningCtrl.LastFeedbackText = $"Kilif [{InventoryUi.SelectedHotbarIndex + 1}]: Ilkel Tas Izabe Firini Kiti (x{slot.Count}) Elde — [Sag Tik] Zemine Kur, yaninda [E] ile Bakir Erit!";
+                    ActiveHolsterSlot = ItemVisualCatalogRegistry.HolsterSlotRemovedKit;
+                    string removedLabel = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in slot, combatBridge);
+                    miningCtrl.LastFeedbackText = $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {removedLabel} (sihirli cep kiti) kaldırıldı — şantiyede yerinde inşa edin.";
                     break;
+
+                // BOLUM F: Eksik 61 esyanin tamami tek kaynak ItemVisualCatalogRegistry uzerinden baglandi (0 bos el / 0 takili alet!)
+                case InventoryItemKind.ResonanceCrystal:
+                case InventoryItemKind.WindmillSailPanel:
+                case InventoryItemKind.WildGrainBundle:
+                case InventoryItemKind.MilledFlour:
+                case InventoryItemKind.CrushedFluxPowder:
+                case InventoryItemKind.AdobeBrick:
+                case InventoryItemKind.MortarBucket:
+                case InventoryItemKind.AshlarBlock:
+                case InventoryItemKind.FiredBrick:
+                case InventoryItemKind.RoofTile:
+                case InventoryItemKind.IronHardware:
+                case InventoryItemKind.GlassPane:
+                case InventoryItemKind.WoodShingle:
+                case InventoryItemKind.TemporaryWoodBrace:
+                case InventoryItemKind.RammedEarthMixBucket:
+                case InventoryItemKind.GroovedTimberPost:
+                case InventoryItemKind.TimberFormworkBoard:
+                case InventoryItemKind.WoodenArchCentering:
+                case InventoryItemKind.SlidingEarthFormwork:
+                case InventoryItemKind.FloorJoistIronStrap:
+                case InventoryItemKind.PortlandCementBag:
+                case InventoryItemKind.FreshConcreteBucket:
+                case InventoryItemKind.SteelRebarBundle:
+                case InventoryItemKind.TimberWedgeShoringProp:
+                case InventoryItemKind.SteelAnchorBoltSet:
+                case InventoryItemKind.SteelHBeamColumn:
+                case InventoryItemKind.SteelGuyWireBrace:
+                case InventoryItemKind.SteelXBraceAndDeck:
+                case InventoryItemKind.IronTampingRod:
+                case InventoryItemKind.BlacksmithBoxSpannerAndDriftPin:
+                case InventoryItemKind.WoodenFormworkMallet:
+                case InventoryItemKind.ResonanceCompactionStaff:
+                case InventoryItemKind.QuarryFeatherAndWedges:
+                case InventoryItemKind.BeltedWorkLantern:
+                case InventoryItemKind.TripodSiteFloodlight:
+                case InventoryItemKind.PozzolanaVolcanicAsh:
+                case InventoryItemKind.CrushedGravelAggregate:
+                case InventoryItemKind.CementClinkerNodule:
+                case InventoryItemKind.GrobetonLevelingBucket:
+                case InventoryItemKind.RomanPozzolanaConcreteBucket:
+                case InventoryItemKind.HydraulicResonanceConcreteBucket:
+                case InventoryItemKind.IronScrewJackProp:
+                case InventoryItemKind.SiteTarpaulinShed:
+                case InventoryItemKind.StrawShippingCrate:
+                case InventoryItemKind.HandQuernStone:
+                case InventoryItemKind.ConcreteMixingTrough:
+                case InventoryItemKind.MortarSlakingTrough:
+                case InventoryItemKind.SiteBrazier:
+                case InventoryItemKind.WaterwheelAssembly:
+                case InventoryItemKind.MechanicalAutoBellows:
+                case InventoryItemKind.ContinuousPaddleMixer:
+                case InventoryItemKind.HaulerCarryHook:
+                case InventoryItemKind.IronTongs:
+                case InventoryItemKind.WoodAsh:
+                case InventoryItemKind.BrickRubble:
+                case InventoryItemKind.ToolSledgehammer:
+                case InventoryItemKind.DemolitionChargeTNT:
+                case InventoryItemKind.WovenClothTunic:
+                case InventoryItemKind.OiledLeatherWindbreaker:
+                case InventoryItemKind.HeavyFurWinterParka:
+                case InventoryItemKind.FurLinedWinterBoots:
+                default:
+                {
+                    HolsterMachine.RequestSheatheToEmptyHands();
+                    byte catalogSlot = ItemVisualCatalogRegistry.ResolveHolsterSlot((int)slot.Kind);
+                    ActiveHolsterSlot = catalogSlot != 0 ? catalogSlot : ItemVisualCatalogRegistry.HolsterSlotHandheldItem;
+                    string itemLabel = Stage1VisualHotbarAndInventoryUi.GetSlotDisplayName(in slot, combatBridge);
+                    string usageHint = Stage1VisualHotbarAndInventoryUi.GetSlotUsageHint(in slot);
+                    miningCtrl.LastFeedbackText = slot.Kind switch
+                    {
+                        InventoryItemKind.ToolSledgehammer =>
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {itemLabel} Elde — [Sol Tık] Yapı/Tuğla/Beton Kırma (ağır darbe)!",
+                        InventoryItemKind.DemolitionChargeTNT =>
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {itemLabel} (x{slot.Count}) Elde — [Sağ Tık] Yerleştir & Fitille | [Sol Tık] Uzak Patlatma!",
+                        InventoryItemKind.IronTongs =>
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {itemLabel} Elde — Sıcak tuğla/külçe tutma: [E] ile fırından yanmadan boşalt!",
+                        InventoryItemKind.WoodAsh =>
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {itemLabel} (x{slot.Count}) Elde — Cam potası ve kül suyu/harç akı maddesi!",
+                        InventoryItemKind.BrickRubble =>
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {itemLabel} (x{slot.Count}) Elde — Dolgu ve temel altı agrega malzemesi!",
+                        InventoryItemKind.BeltedWorkLantern =>
+                            $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {itemLabel} Elde — Kemer feneri (karanlıkta ve tünelde aydınlatma)!",
+                        _ => !string.IsNullOrEmpty(usageHint)
+                            ? $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {itemLabel} (x{slot.Count}) Elde — {usageHint}"
+                            : $"Kılıf [{InventoryUi.SelectedHotbarIndex + 1}]: {itemLabel} (x{slot.Count}) Elde."
+                    };
+                    break;
+                }
             }
         }
 
@@ -3287,10 +3586,18 @@ namespace Stratocraft.Character
                 }
             }
 
+            PhysicalItemShapeDna slotDna = slot.GetEffectiveShapeDna();
+            Mesh? catalogItemMesh = PhysicalItemMeshFactory.TryGetOrCreateItemKindGlbMesh(
+                (int)slot.Kind, slot.SubId, in slotDna, out _);
+            if (catalogItemMesh != null)
+            {
+                return catalogItemMesh;
+            }
+
             PhysicalItemArchetype physArch = slot.MapToPhysicalArchetype();
             if (physArch != PhysicalItemArchetype.None && physArch != PhysicalItemArchetype.ArchitecturalBlock)
             {
-                return PhysicalItemMeshFactory.GetOrCreateMesh(physArch, slot.SubId, slot.GetEffectiveShapeDna(), out _);
+                return PhysicalItemMeshFactory.GetOrCreateMesh(physArch, slot.SubId, in slotDna, out _);
             }
 
             int cacheKey = ((int)slot.Kind << 8) | slot.SubId;
@@ -3477,91 +3784,8 @@ namespace Stratocraft.Character
 
         private static Mesh? TryLoadSpecialSlotCatalogGlbMesh(in VisualInventorySlot slot)
         {
-            switch (slot.Kind)
-            {
-                case InventoryItemKind.ToolAxe:
-                    return slot.SubId == 1
-                        ? PhysicalItemMeshFactory.TryLoadRawItemCatalogGlb("item_tool_primitive_axe.glb")
-                        : PhysicalItemMeshFactory.TryLoadRawItemCatalogGlb("item_tool_axe_iron.glb");
-
-                case InventoryItemKind.ToolMicroChisel:
-                    return PhysicalItemMeshFactory.TryLoadRawItemCatalogGlb("item_tool_micro_chisel.glb");
-
-                case InventoryItemKind.ToolFluidFlask:
-                case InventoryItemKind.FoodCleanWater:
-                {
-                    bool isWater = slot.Kind == InventoryItemKind.FoodCleanWater || slot.SubId == 1;
-                    bool isLava = slot.SubId == 2;
-                    byte targetMat = isLava
-                        ? MaterialIdCatalog.MagmaBlock
-                        : (isWater ? MaterialIdCatalog.AstralOre : MaterialIdCatalog.Marble);
-                    byte temp = isLava ? (byte)230 : (byte)0;
-                    return PhysicalItemMeshFactory.CreateRemappedItemGlbMesh(
-                        "item_fluid_flask.glb",
-                        MaterialIdCatalog.AstralOre,
-                        targetMat,
-                        temp,
-                        $"Mesh_GlbFlask_{slot.Kind}_{slot.SubId}");
-                }
-
-                case InventoryItemKind.ToolFluidBucket:
-                {
-                    byte targetLiquidMat = slot.SubId == 2
-                        ? MaterialIdCatalog.MagmaBlock
-                        : (slot.SubId == 1 ? MaterialIdCatalog.AstralOre : MaterialIdCatalog.OakWood);
-                    byte temp = slot.SubId == 2 ? (byte)230 : (byte)0;
-                    return PhysicalItemMeshFactory.CreateRemappedItemGlbMesh(
-                        "item_fluid_bucket.glb",
-                        MaterialIdCatalog.AstralOre,
-                        targetLiquidMat,
-                        temp,
-                        $"Mesh_GlbBucket_{slot.SubId}");
-                }
-
-                case InventoryItemKind.ToolFluidCauldron:
-                    return PhysicalItemMeshFactory.TryLoadRawItemCatalogGlb("item_fluid_cauldron.glb");
-
-                case InventoryItemKind.PotionHealth:
-                case InventoryItemKind.PotionStamina:
-                {
-                    byte targetPotionMat = slot.Kind == InventoryItemKind.PotionHealth
-                        ? MaterialIdCatalog.RubyGem
-                        : MaterialIdCatalog.GlowingMoss;
-                    return PhysicalItemMeshFactory.CreateRemappedItemGlbMesh(
-                        "item_potion_bottle.glb",
-                        MaterialIdCatalog.RubyGem,
-                        targetPotionMat,
-                        35,
-                        $"Mesh_GlbPotion_{slot.Kind}");
-                }
-
-                case InventoryItemKind.MedicalBandage:
-                    return PhysicalItemMeshFactory.TryLoadRawItemCatalogGlb("item_medical_bandage.glb");
-
-                case InventoryItemKind.PlaceableCampfire:
-                    return PhysicalItemMeshFactory.TryLoadRawItemCatalogGlb("item_torch_campfire.glb");
-
-                case InventoryItemKind.ScrollMartialStance:
-                {
-                    CombatMartialStance stance = Stage1VisualHotbarAndInventoryUi.ResolveScrollMartialStance(slot.SubId);
-                    byte sealMat = stance switch
-                    {
-                        CombatMartialStance.Iaido_QuickDraw => MaterialIdCatalog.RubyGem,
-                        CombatMartialStance.Fencing_Punta => MaterialIdCatalog.MithrilOre,
-                        CombatMartialStance.TwoHand_Juggernaut => MaterialIdCatalog.CopperOre,
-                        _ => MaterialIdCatalog.AstralOre
-                    };
-                    return PhysicalItemMeshFactory.CreateRemappedItemGlbMesh(
-                        "item_martial_scroll.glb",
-                        MaterialIdCatalog.RubyGem,
-                        sealMat,
-                        15,
-                        $"Mesh_GlbScroll_{slot.SubId}");
-                }
-
-                default:
-                    return null;
-            }
+            PhysicalItemShapeDna dna = slot.GetEffectiveShapeDna();
+            return PhysicalItemMeshFactory.TryGetOrCreateItemKindGlbMesh((int)slot.Kind, slot.SubId, in dna, out _);
         }
 
         private static void AddUberShaderBoxTris(
@@ -4352,6 +4576,32 @@ namespace Stratocraft.Character
             bool shiftHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             _ = looseBuildSystem;
 
+            // 5N1K Hata #6: Fiziksel kucak tasima aktifken [Q] (1 adet yavas) ve [X] (tumunu yavas) birakma
+            // hotbar drop / Halbschwert / el arabasi tuslarini bastirir ve nemi korur!
+            if (CarryCore.PhysicalCarry.IsCarrying && !IsCarryingShoulderLog)
+            {
+                bool qControlled = !externalConsumedKeyQ && !BackpackSystem.IsBackpackOpen && Input.GetKeyDown(KeyCode.Q);
+                bool xControlled = !BackpackSystem.IsBackpackOpen && !altHeld && Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyQuickDrop);
+                if (qControlled)
+                {
+                    if (TryDropSinglePhysicalCarryUnitControlled(playerTransform, sharedVoxelMat, miningCtrl, out string fbQ) && !string.IsNullOrEmpty(fbQ))
+                    {
+                        miningCtrl.LastFeedbackText = fbQ;
+                    }
+                    return;
+                }
+                if (xControlled)
+                {
+                    int droppedAll = DropCentralizedPhysicalCarryToWorld(
+                        playerTransform, sharedVoxelMat, miningCtrl,
+                        hardDropDeformsWetBricks: false, snapToGroundSlopeRule: true);
+                    miningCtrl.LastFeedbackText = droppedAll > 0
+                        ? $"Kucaktaki {droppedAll} yuk yavasca yere kondu (nem korundu)."
+                        : string.Empty;
+                    return;
+                }
+            }
+
             bool combatConsumingQ = combatBridge != null && combatBridge.IsCombatConsumingScrollOrQ;
             bool qDropPressed = !externalConsumedKeyQ && !BackpackSystem.IsBackpackOpen && !combatConsumingQ && Input.GetKeyDown(KeyCode.Q);
 
@@ -4850,15 +5100,39 @@ namespace Stratocraft.Character
                 if (_heldMaterialBlockGo != null) _heldMaterialBlockGo.SetActive(false);
                 return;
             }
-            Transform? handParent = pickaxeVisual != null ? pickaxeVisual.transform.parent : (swordVisual != null ? swordVisual.transform.parent : null);
-            if (handParent == null) return;
+            // 5N1K Hata #8: Daima aktif HeldToolSwingPivot (FPS'te kamera altinda, ASLA swordVisual altinda degil!)
+            Transform? baseFpsParent = playerCamera != null
+                ? playerCamera.transform
+                : (playerBodyRoot != null ? playerBodyRoot.transform : null);
+            if (baseFpsParent == null) return;
+            if (_heldToolSwingPivot == null)
+            {
+                _heldToolSwingPivot = new GameObject("HeldToolSwingPivot");
+                _heldToolSwingPivot.transform.SetParent(baseFpsParent, false);
+            }
+            else if (_heldToolSwingPivot.transform.parent != baseFpsParent)
+            {
+                _heldToolSwingPivot.transform.SetParent(baseFpsParent, false);
+            }
+            if (!_heldToolSwingPivot.activeSelf) _heldToolSwingPivot.SetActive(true);
+            StepHeldToolSwingPivot(Time.unscaledDeltaTime);
+
             if (_heldMaterialBlockGo == null)
             {
                 _heldMaterialBlockGo = new GameObject("HeldMaterialBlock_Slot4");
-                _heldMaterialBlockGo.transform.SetParent(handParent, false);
+                _heldMaterialBlockGo.transform.SetParent(_heldToolSwingPivot.transform, false);
                 _heldMaterialBlockMf = _heldMaterialBlockGo.AddComponent<MeshFilter>();
                 var mr = _heldMaterialBlockGo.AddComponent<MeshRenderer>();
                 if (sharedVoxelMat != null) mr.sharedMaterial = sharedVoxelMat;
+            }
+            else if (_heldMaterialBlockGo.transform.parent != _heldToolSwingPivot.transform)
+            {
+                _heldMaterialBlockGo.transform.SetParent(_heldToolSwingPivot.transform, false);
+            }
+            MeshRenderer? heldMr = _heldMaterialBlockGo.GetComponent<MeshRenderer>();
+            if (heldMr != null && sharedVoxelMat != null && heldMr.sharedMaterial == null)
+            {
+                heldMr.sharedMaterial = sharedVoxelMat;
             }
             _heldMaterialBlockGo.SetActive(true);
             EnsureToolHandGauntlet(_heldMaterialBlockGo.transform, ref _heldBlockHandGloveGo, sharedVoxelMat, new Vector3(0.04f, -0.14f, -0.08f));
@@ -4882,10 +5156,43 @@ namespace Stratocraft.Character
                 return;
             }
 
+            PhysicalItemShapeDna heldDna = activeUiSlot.GetEffectiveShapeDna();
+            ref readonly ItemVisualCatalogEntry heldCat = ref ItemVisualCatalogRegistry.GetEntryRef((int)activeUiSlot.Kind);
+            Mesh? directGlbHeldMesh = PhysicalItemMeshFactory.TryGetOrCreateItemKindGlbMesh(
+                (int)activeUiSlot.Kind, activeUiSlot.SubId, in heldDna, out Vector3 glbNaturalScale);
+            if (directGlbHeldMesh != null)
+            {
+                if (_heldMaterialBlockMf != null &&
+                    (_heldMaterialBlockMf.sharedMesh != directGlbHeldMesh || _lastHeldShapeSeed != heldDna.EffectiveSeed))
+                {
+                    _heldMaterialBlockMf.sharedMesh = directGlbHeldMesh;
+                    _lastHeldShapeSeed = heldDna.EffectiveSeed;
+                    _lastHeldVisualMode = -1;
+                }
+
+                Vector3 gripPos = heldCat.IsValid
+                    ? new Vector3(heldCat.HandGripPosX, heldCat.HandGripPosY + drawDropY, heldCat.HandGripPosZ)
+                    : new Vector3(0.30f, -0.22f + drawDropY, 0.54f);
+                Quaternion gripRot = heldCat.IsValid
+                    ? Quaternion.Euler(heldCat.HandGripRotX + drawPitchAdd, heldCat.HandGripRotY, heldCat.HandGripRotZ)
+                    : Quaternion.Euler(14f + drawPitchAdd, 24f, -6f);
+                _heldMaterialBlockGo.transform.localPosition = gripPos;
+                _heldMaterialBlockGo.transform.localRotation = gripRot;
+
+                Vector3 bSz = directGlbHeldMesh.bounds.size;
+                float maxDim = Mathf.Max(0.01f, Mathf.Max(bSz.x, Mathf.Max(bSz.y, bSz.z)));
+                float targetMeters = heldCat.IsValid && heldCat.HandMaxMeters > 0.05f ? heldCat.HandMaxMeters : 0.24f;
+                _heldMaterialBlockGo.transform.localScale = glbNaturalScale * (targetMeters / maxDim);
+                if (_heldBlockHandGloveGo != null && _heldBlockHandGloveGo.activeSelf)
+                {
+                    _heldBlockHandGloveGo.SetActive(false);
+                }
+                return;
+            }
+
             PhysicalItemArchetype heldPhysArch = activeUiSlot.MapToPhysicalArchetype();
             if (shownSlot != 5 && shownSlot != 6 && heldPhysArch != PhysicalItemArchetype.None && heldPhysArch != PhysicalItemArchetype.ArchitecturalBlock)
             {
-                PhysicalItemShapeDna heldDna = activeUiSlot.GetEffectiveShapeDna();
                 Mesh physMesh = PhysicalItemMeshFactory.GetOrCreateMesh(heldPhysArch, activeUiSlot.SubId, in heldDna, out Vector3 naturalScale);
                 if (_heldMaterialBlockMf != null &&
                     (_heldMaterialBlockMf.sharedMesh != physMesh || _lastHeldShapeSeed != heldDna.EffectiveSeed))
@@ -4897,8 +5204,17 @@ namespace Stratocraft.Character
 
                 bool isStickOrHammer = heldPhysArch == PhysicalItemArchetype.NaturalStick ||
                                        heldPhysArch == PhysicalItemArchetype.ToolPrimitiveHammer ||
-                                       heldPhysArch == PhysicalItemArchetype.ClayTuyerePipe;
-                if (isStickOrHammer)
+                                       heldPhysArch == PhysicalItemArchetype.ClayTuyerePipe ||
+                                       activeUiSlot.Kind == InventoryItemKind.ToolSledgehammer ||
+                                       activeUiSlot.Kind == InventoryItemKind.IronTongs;
+                if (heldCat.IsValid)
+                {
+                    _heldMaterialBlockGo.transform.localPosition = new Vector3(
+                        heldCat.HandGripPosX, heldCat.HandGripPosY + drawDropY, heldCat.HandGripPosZ);
+                    _heldMaterialBlockGo.transform.localRotation = Quaternion.Euler(
+                        heldCat.HandGripRotX + drawPitchAdd, heldCat.HandGripRotY, heldCat.HandGripRotZ);
+                }
+                else if (isStickOrHammer)
                 {
                     _heldMaterialBlockGo.transform.localPosition = new Vector3(0.30f, -0.22f + drawDropY, 0.56f);
                     _heldMaterialBlockGo.transform.localRotation = Quaternion.Euler(58f + drawPitchAdd, -14f, 10f);
@@ -4909,13 +5225,15 @@ namespace Stratocraft.Character
                     _heldMaterialBlockGo.transform.localRotation = Quaternion.Euler(14f + drawPitchAdd, 28f, -6f);
                 }
 
-                // Elde tutulan kutuk/tas/cevher parcalari gercek insan avucunun icine (~20cm) dogal oturmali (dev kutuk gobege girmemeli!)
+                // Elde tutulan kutuk/tas/cevher parcalari gercek insan avucunun icine (~20-44cm) dogal oturmali
                 Vector3 handScale = naturalScale;
                 if (physMesh != null)
                 {
                     Vector3 worldSz = Vector3.Scale(physMesh.bounds.size, handScale);
                     float maxDim = Mathf.Max(0.01f, Mathf.Max(worldSz.x, Mathf.Max(worldSz.y, worldSz.z)));
-                    float maxHandMeters = isStickOrHammer ? 0.34f : 0.21f;
+                    float maxHandMeters = heldCat.IsValid && heldCat.HandMaxMeters > 0.05f
+                        ? heldCat.HandMaxMeters
+                        : (isStickOrHammer ? 0.34f : 0.21f);
                     if (maxDim > maxHandMeters)
                     {
                         handScale *= (maxHandMeters / maxDim);
@@ -5118,44 +5436,45 @@ namespace Stratocraft.Character
 
             if (isOneHandBucket)
             {
-                // #21: 1-El dolu beton/harc kovasi — sag-alt kadraj, merkezi '+' nisangahindan %100 uzak!
+                // 5N1K Hata #5: 1-El dolu beton/harc kovasi — 75 FOV guvenli bandi, hotbar USTUNDE, '+' acik!
                 _shoulderTimberLogProxyGo.transform.localPosition = attachedToCamera
-                    ? new Vector3(0.36f, -0.32f, 0.52f)
+                    ? new Vector3(0.34f, -0.24f, 0.52f)
                     : (spinePivot != null ? new Vector3(0.30f, 0.14f, 0.42f) : new Vector3(0.30f, 1.06f, 0.42f));
                 _shoulderTimberLogProxyGo.transform.localRotation = attachedToCamera
-                    ? Quaternion.Euler(6f, -14f, 0f)
+                    ? Quaternion.Euler(8f, -14f, 0f)
                     : Quaternion.Euler(4f, -8f, 0f);
                 _shoulderTimberLogProxyGo.transform.localScale = Vector3.one;
             }
             else if (isDualBuckets)
             {
-                // Cift kova: sol-alt ve sag-alt yanlarda (merkezi '+' nisangahi acik)
+                // Cift kova: hotbar ustu guvenli bant (merkezi '+' nisangahi acik)
                 _shoulderTimberLogProxyGo.transform.localPosition = attachedToCamera
-                    ? new Vector3(0.0f, -0.36f, 0.54f)
+                    ? new Vector3(0.0f, -0.27f, 0.55f)
                     : (spinePivot != null ? new Vector3(0.0f, 0.10f, 0.42f) : new Vector3(0.0f, 1.02f, 0.42f));
                 _shoulderTimberLogProxyGo.transform.localRotation = attachedToCamera
-                    ? Quaternion.Euler(4f, 0f, 0f)
+                    ? Quaternion.Euler(6f, 0f, 0f)
                     : Quaternion.identity;
                 _shoulderTimberLogProxyGo.transform.localScale = Vector3.one;
             }
             else if (isBrickOrTileStack)
             {
-                // #21: 2-El tugla/kerpic/kiremit istifi — ufkun altinda alt-orta gogus hizasi, '+' %100 acik!
+                // 5N1K Hata #5: 2-El tugla/kerpic/kiremit istifi — hotbar USTUNDE (y=-0.25m, 75 FOV alt kenar -0.318m), '+' acik!
                 _shoulderTimberLogProxyGo.transform.localPosition = attachedToCamera
-                    ? new Vector3(0.0f, -0.38f, 0.54f)
+                    ? new Vector3(0.0f, -0.25f, 0.56f)
                     : (spinePivot != null ? new Vector3(0.0f, 0.10f, 0.44f) : new Vector3(0.0f, 1.02f, 0.44f));
                 _shoulderTimberLogProxyGo.transform.localRotation = attachedToCamera
-                    ? Quaternion.Euler(8f, 0f, 0f)
+                    ? Quaternion.Euler(12f, 0f, 0f)
                     : Quaternion.Euler(4f, 0f, 0f);
                 _shoulderTimberLogProxyGo.transform.localScale = Vector3.one;
             }
             else if (isNonShoulderPhysical)
             {
+                // 5N1K Hata #5: Kalip / palet / kapi vb. — hotbar arkasina gomulmeden net gorunur (y=-0.26m)
                 _shoulderTimberLogProxyGo.transform.localPosition = attachedToCamera
-                    ? new Vector3(0.0f, -0.40f, 0.58f)
+                    ? new Vector3(0.0f, -0.26f, 0.58f)
                     : (spinePivot != null ? new Vector3(0.0f, 0.10f, 0.46f) : new Vector3(0.0f, 1.02f, 0.46f));
                 _shoulderTimberLogProxyGo.transform.localRotation = attachedToCamera
-                    ? Quaternion.Euler(4f, 0f, 0f)
+                    ? Quaternion.Euler(6f, 0f, 0f)
                     : Quaternion.identity;
                 _shoulderTimberLogProxyGo.transform.localScale = Vector3.one;
             }
@@ -5318,6 +5637,15 @@ namespace Stratocraft.Character
                         EmitBoxTris(_heldBlockTris, new SysVec3(-0.36f, 0.045f, z0), new SysVec3(0.36f, 0.068f, z0 + 0.095f), MaterialIdCatalog.OakWood);
                     }
                 }
+                else if (CarryCore.PhysicalCarry.Kind == CarryKind.MoldCrate)
+                {
+                    // Kompakt acik ustlu ahsap tugla kalibi cercevesi (beton perde levhasi DEGIL!)
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.22f, 0.00f, -0.10f), new SysVec3( 0.22f, 0.09f, -0.075f), MaterialIdCatalog.OakWood);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.22f, 0.00f,  0.075f), new SysVec3( 0.22f, 0.09f,  0.10f), MaterialIdCatalog.OakWood);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.22f, 0.00f, -0.075f), new SysVec3(-0.195f, 0.09f, 0.075f), MaterialIdCatalog.OakWood);
+                    EmitBoxTris(_heldBlockTris, new SysVec3( 0.195f, 0.00f, -0.075f), new SysVec3( 0.22f, 0.09f, 0.075f), MaterialIdCatalog.OakWood);
+                    EmitBoxTris(_heldBlockTris, new SysVec3(-0.012f, 0.00f, -0.075f), new SysVec3(0.012f, 0.09f, 0.075f), MaterialIdCatalog.TreatedTimberBeam);
+                }
                 else if (CarryCore.PhysicalCarry.Kind == CarryKind.CompositeDoor)
                 {
                     EmitBoxTris(_heldBlockTris, new SysVec3(-0.32f, -0.24f, -0.025f), new SysVec3(0.32f, 0.28f, 0.025f), MaterialIdCatalog.WoodPlank);
@@ -5434,7 +5762,7 @@ namespace Stratocraft.Character
             float moisture01 = 0f)
         {
             if (kind == CarryKind.DualBuckets) return ResolveBucketLiquidMaterial(itemKindId, subId);
-            if (kind == CarryKind.EmptyPallet) return MaterialIdCatalog.OakWood;
+            if (kind == CarryKind.EmptyPallet || kind == CarryKind.MoldCrate) return MaterialIdCatalog.OakWood;
             if (kind == CarryKind.GreenBrickStack)
                 return moisture01 > 0.12f ? MaterialIdCatalog.Dirt : MaterialIdCatalog.Clay;
             if (kind == CarryKind.RoofTileStack || itemKindId == (ushort)InventoryItemKind.RoofTile)
@@ -5923,16 +6251,40 @@ namespace Stratocraft.Character
 
             droppedGo.transform.position = spawnPos;
             PhysicalItemArchetype dropPhysArch = droppedSlot.MapToPhysicalArchetype();
+            PhysicalItemShapeDna dropDna = droppedSlot.GetEffectiveShapeDna();
+            Mesh? catalogDropMesh = PhysicalItemMeshFactory.TryGetOrCreateItemKindGlbMesh(
+                (int)droppedSlot.Kind, droppedSlot.SubId, in dropDna, out Vector3 glbNatScale);
             Mesh itemMesh;
             Quaternion flatYawRot;
-            if (dropPhysArch != PhysicalItemArchetype.None && dropPhysArch != PhysicalItemArchetype.ArchitecturalBlock)
+            if (catalogDropMesh != null)
             {
-                PhysicalItemShapeDna dropDna = droppedSlot.GetEffectiveShapeDna();
+                itemMesh = catalogDropMesh;
+                bool isLongCatalogTool = Stage1VisualHotbarAndInventoryUi.IsSwordKind(droppedSlot.Kind) ||
+                                         droppedSlot.Kind == InventoryItemKind.ToolPickaxe ||
+                                         droppedSlot.Kind == InventoryItemKind.ToolAxe ||
+                                         droppedSlot.Kind == InventoryItemKind.ToolShovel ||
+                                         droppedSlot.Kind == InventoryItemKind.IronTampingRod ||
+                                         droppedSlot.Kind == InventoryItemKind.WoodenFormworkMallet ||
+                                         droppedSlot.Kind == InventoryItemKind.ResonanceCompactionStaff;
+                Quaternion restPose = isLongCatalogTool ? Quaternion.Euler(86f, 0f, 0f) : Quaternion.identity;
+                flatYawRot = Quaternion.Euler(0f, playerTransform.eulerAngles.y + seq * 23f, 0f) * restPose;
+                PhysicalItemArchetype scaleArch = dropPhysArch != PhysicalItemArchetype.None
+                    ? dropPhysArch
+                    : (PhysicalItemArchetype)ItemVisualCatalogRegistry.GetEntryRef((int)droppedSlot.Kind).FallbackArchetypeId;
+                droppedGo.transform.localScale = scaleArch != PhysicalItemArchetype.None
+                    ? PhysicalItemMeshFactory.GetWorldGroundScale(scaleArch, glbNatScale)
+                    : glbNatScale * ItemVisualCatalogRegistry.GetEntryRef((int)droppedSlot.Kind).WorldScaleMultiplier;
+                droppedGo.transform.rotation = flatYawRot;
+            }
+            else if (dropPhysArch != PhysicalItemArchetype.None && dropPhysArch != PhysicalItemArchetype.ArchitecturalBlock)
+            {
                 itemMesh = PhysicalItemMeshFactory.GetOrCreateMesh(dropPhysArch, droppedSlot.SubId, in dropDna, out Vector3 naturalScale);
                 bool layFlat = dropPhysArch == PhysicalItemArchetype.ToolPrimitiveAxe ||
                                dropPhysArch == PhysicalItemArchetype.ToolPrimitivePickaxe ||
                                dropPhysArch == PhysicalItemArchetype.ToolPrimitiveKnife ||
-                               dropPhysArch == PhysicalItemArchetype.ToolPrimitiveHammer;
+                               dropPhysArch == PhysicalItemArchetype.ToolPrimitiveHammer ||
+                               dropPhysArch == PhysicalItemArchetype.ToolSledgehammerItem ||
+                               dropPhysArch == PhysicalItemArchetype.IronTongsItem;
                 Quaternion restPose = layFlat ? Quaternion.Euler(86f, 0f, 0f) : Quaternion.identity;
                 flatYawRot = Quaternion.Euler(0f, playerTransform.eulerAngles.y + seq * 23f, 0f) * restPose;
                 droppedGo.transform.localScale = PhysicalItemMeshFactory.GetWorldGroundScale(dropPhysArch, naturalScale);

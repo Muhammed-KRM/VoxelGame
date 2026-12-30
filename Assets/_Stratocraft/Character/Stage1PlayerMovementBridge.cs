@@ -2713,6 +2713,33 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
+        /// Alan D (D.4): 3-noktali ileri ayak izi yoklamasi (0.40m ileri, +-0.18m yan yayilim).
+        /// 0.25m iskele tahta yariginda sahte blok yapmaz; 0.65m drop esigi 0.52m auto-step ustunde oldugu icin 0.60m teras inisine izin verir.
+        /// Oyuncunun kendi WASD hareket tuslarina ASLA dokunmaz.
+        /// </summary>
+        private bool IsWindLedgeBlocked3Point(
+            Dictionary<(int cx, int cz), uint[]> worldChunks,
+            Vector3 curPos,
+            Vector3 candidatePos,
+            float maxDropM,
+            float probeAheadM)
+        {
+            if (maxDropM <= 0f) return false;
+            Vector3 dir = candidatePos - curPos;
+            dir.y = 0f;
+            float mag = dir.magnitude;
+            if (mag < 1e-4f) return false;
+            dir /= mag;
+            Vector3 perp = new Vector3(-dir.z, 0f, dir.x) * DynamicWindFieldSystem.WindLedgeLateralOffsetM;
+            Vector3 probeCenter = candidatePos + dir * probeAheadM;
+            bool candSafe = (curPos.y - SampleSupportGroundHeightWithModular(worldChunks, candidatePos)) <= maxDropM;
+            bool cSafe = (curPos.y - SampleSupportGroundHeightWithModular(worldChunks, probeCenter)) <= maxDropM;
+            bool lSafe = (curPos.y - SampleSupportGroundHeightWithModular(worldChunks, probeCenter + perp)) <= maxDropM;
+            bool rSafe = (curPos.y - SampleSupportGroundHeightWithModular(worldChunks, probeCenter - perp)) <= maxDropM;
+            return DynamicWindFieldSystem.EvaluateWindLedgeBlocked3Point(candSafe, cSafe, lSafe, rSafe);
+        }
+
+        /// <summary>
         /// Kılıcın ağırlığına göre savurma veya ağır siper taşıma sırasında oluşan yatay eylemsizlik çekişini
         /// voksel duvar (X/Z ayrı Wall-Slide) ve zemin çarpışması korumalı olarak oyuncu gövdesine uygular.
         /// </summary>
@@ -2720,7 +2747,9 @@ namespace Stratocraft.Character
             Transform playerTransform,
             Dictionary<(int cx, int cz), uint[]> worldChunks,
             Vector3 worldHorizontalDelta,
-            float deltaTime)
+            float deltaTime,
+            float ledgeGuardDropM = -1.0f,
+            float ledgeProbeAheadM = DynamicWindFieldSystem.WindLedgeProbeAheadM)
         {
             if (playerTransform == null) return;
             worldHorizontalDelta.y = 0f;
@@ -2732,7 +2761,8 @@ namespace Stratocraft.Character
             Vector3 candidatePos = pos + worldHorizontalDelta;
             bool moved = false;
 
-            if (!IsHorizontalStepBlockedWithModular(worldChunks, pos, candidatePos, capH, capR))
+            if (!IsHorizontalStepBlockedWithModular(worldChunks, pos, candidatePos, capH, capR) &&
+                !IsWindLedgeBlocked3Point(worldChunks, pos, candidatePos, ledgeGuardDropM, ledgeProbeAheadM))
             {
                 float nextGroundY = SampleSupportGroundHeightWithModular(worldChunks, candidatePos);
                 if (nextGroundY - pos.y <= MaxKneeStepUpMeters)
@@ -2749,6 +2779,7 @@ namespace Stratocraft.Character
                 {
                     Vector3 candX = new Vector3(pos.x + worldHorizontalDelta.x, pos.y, pos.z);
                     if (!IsHorizontalStepBlockedWithModular(worldChunks, pos, candX, capH, capR) &&
+                        !IsWindLedgeBlocked3Point(worldChunks, pos, candX, ledgeGuardDropM, ledgeProbeAheadM) &&
                         SampleSupportGroundHeightWithModular(worldChunks, candX) - pos.y <= MaxKneeStepUpMeters)
                     {
                         pos.x = candX.x;
@@ -2759,6 +2790,7 @@ namespace Stratocraft.Character
                 {
                     Vector3 candZ = new Vector3(pos.x, pos.y, pos.z + worldHorizontalDelta.z);
                     if (!IsHorizontalStepBlockedWithModular(worldChunks, pos, candZ, capH, capR) &&
+                        !IsWindLedgeBlocked3Point(worldChunks, pos, candZ, ledgeGuardDropM, ledgeProbeAheadM) &&
                         SampleSupportGroundHeightWithModular(worldChunks, candZ) - pos.y <= MaxKneeStepUpMeters)
                     {
                         pos.z = candZ.z;

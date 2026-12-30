@@ -290,6 +290,34 @@ namespace Stratocraft.Inventory.Systems
         // --- Devir #138: Yikim Araclari (146..147) ---
         public const int ToolSledgehammer = 146;
         public const int DemolitionChargeTNT = 147;
+
+        // --- BOLUM E: 1800'ler Mekanik/Buharli Motor, Kazan, Is Makinesi & Zaman Runleri (148..173) ---
+        public const int SteamRockDrill = 148;
+        public const int CoalChunk = 149;
+        public const int SteelIngot = 150;
+        public const int ForgedIronPlate = 151;
+        public const int MachinedShaftAxle = 152;
+        public const int RivetFastenerSet = 153;
+        public const int GearWheel = 154;
+        public const int SteamPiston = 155;
+        public const int PressureSafetyValve = 156;
+        public const int MechanicalRelayCoil = 157;
+        public const int SteamBoiler = 158;
+        public const int SteamEngineBlock = 159;
+        public const int TrackedChassisKit = 160;
+        public const int ExcavatorBoomAndBucket = 161;
+        public const int SteamExcavatorKit = 162;
+        public const int SteamTowerCraneKit = 163;
+        public const int SteamConcretePumpKit = 164;
+        public const int RopeSiteHoistKit = 165;
+        public const int DryingRuneStone = 166;
+        public const int FlameTimeRuneStone = 167;
+        public const int CoolingRuneStone = 168;
+        public const int BoilerRepairPatchKit = 169;
+        public const int LatheAndAnvilStation = 170;
+        public const int MechanicalAssemblyBench = 171;
+        public const int HeavyMachineryYardBay = 172;
+        public const int CopperWireSpool = 173;
     }
 
     /// <summary>
@@ -303,7 +331,7 @@ namespace Stratocraft.Inventory.Systems
 
         public const int MinItemKindId = 1;
         public const int MaxLegacyItemKindId = 118;
-        public const int MaxItemKindId = 147;
+        public const int MaxItemKindId = 173;
         public const int CreativeFallbackPocketStack = 64;
 
         public const float BackpackMaxMassKg = 35.0f;
@@ -923,6 +951,34 @@ namespace Stratocraft.Inventory.Systems
             Reg(146, "ToolSledgehammer",                 6.50f,  CarryTier.PocketClothMat,    1,   1,  0,   2,  0,   4);
             Reg(147, "DemolitionChargeTNT",              2.50f,  CarryTier.PocketClothMat,    4,   2,  0,  12,  0,  24);
 
+            // --- BOLUM E: 1800'ler Mekanik/Buharli Motor, Kazan, Is Makinesi & Zaman Runleri (148..173) ---
+            Reg(148, "SteamRockDrill",                   8.20f,  CarryTier.PocketClothMat,    1,   1,  0,   2,  0,   4);
+            Reg(149, "CoalChunk",                        1.15f,  CarryTier.PocketClothMat,   16,   8, 16,  48,  0,  96);
+            Reg(150, "SteelIngot",                       3.40f,  CarryTier.PocketClothMat,    6,   3,  6,  24,  0,  48);
+            Reg(151, "ForgedIronPlate",                  8.50f,  CarryTier.HandsAndArms,      0,   2,  4,  12,  8,  24);
+            Reg(152, "MachinedShaftAxle",                6.20f,  CarryTier.HandsAndArms,      0,   2,  0,  12,  8,  24);
+            Reg(153, "RivetFastenerSet",                 1.20f,  CarryTier.PocketClothMat,   12,   6,  0,  36,  0,  64);
+            Reg(154, "GearWheel",                       11.00f,  CarryTier.HandsAndArms,      0,   1,  0,   6,  6,  12);
+            Reg(155, "SteamPiston",                     14.50f,  CarryTier.HandsAndArms,      0,   1,  0,   4,  6,  12);
+            Reg(156, "PressureSafetyValve",              3.80f,  CarryTier.PocketClothMat,    2,   1,  0,  12,  0,  16);
+            Reg(157, "MechanicalRelayCoil",              2.10f,  CarryTier.PocketClothMat,    4,   2,  0,  16,  0,  24);
+            Reg(158, "SteamBoiler",                    185.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   0,  1,   1);
+            Reg(159, "SteamEngineBlock",               240.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   0,  1,   1);
+            Reg(160, "TrackedChassisKit",              420.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   0,  0,   1);
+            Reg(161, "ExcavatorBoomAndBucket",         280.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   0,  1,   1);
+            Reg(162, "SteamExcavatorKit",              940.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   0,  0,   0);
+            Reg(163, "SteamTowerCraneKit",             310.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   0,  1,   1);
+            Reg(164, "SteamConcretePumpKit",           265.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   0,  1,   1);
+            Reg(165, "RopeSiteHoistKit",               290.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   0,  1,   1);
+            Reg(166, "DryingRuneStone",                  3.50f,  CarryTier.PocketClothMat,    2,   1,  0,   8,  0,  16);
+            Reg(167, "FlameTimeRuneStone",               3.50f,  CarryTier.PocketClothMat,    2,   1,  0,   8,  0,  16);
+            Reg(168, "CoolingRuneStone",                 3.50f,  CarryTier.PocketClothMat,    2,   1,  0,   8,  0,  16);
+            Reg(169, "BoilerRepairPatchKit",             2.80f,  CarryTier.PocketClothMat,    4,   2,  0,  16,  0,  24);
+            Reg(170, "LatheAndAnvilStation",            58.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   1,  2,   2);
+            Reg(171, "MechanicalAssemblyBench",         54.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   1,  2,   2);
+            Reg(172, "HeavyMachineryYardBay",           90.00f,  CarryTier.ExternalWorldOnly, 0,   0,  0,   0,  1,   1);
+            Reg(173, "CopperWireSpool",                  1.60f,  CarryTier.PocketClothMat,    8,   4,  0,  24,  0,  48);
+
             return t;
         }
 
@@ -1063,6 +1119,32 @@ namespace Stratocraft.Inventory.Systems
             lut[CanonicalInventoryItemIds.BrickRubble] = PhysicalItemArchetype.BrickRubbleItem;
             lut[CanonicalInventoryItemIds.ToolSledgehammer] = PhysicalItemArchetype.ToolSledgehammerItem;
             lut[CanonicalInventoryItemIds.DemolitionChargeTNT] = PhysicalItemArchetype.DemolitionChargeTntItem;
+            lut[CanonicalInventoryItemIds.SteamRockDrill] = PhysicalItemArchetype.SteamRockDrillItem;
+            lut[CanonicalInventoryItemIds.CoalChunk] = PhysicalItemArchetype.CoalChunkItem;
+            lut[CanonicalInventoryItemIds.SteelIngot] = PhysicalItemArchetype.SteelIngotItem;
+            lut[CanonicalInventoryItemIds.ForgedIronPlate] = PhysicalItemArchetype.ForgedIronPlateItem;
+            lut[CanonicalInventoryItemIds.MachinedShaftAxle] = PhysicalItemArchetype.MachinedShaftAxleItem;
+            lut[CanonicalInventoryItemIds.RivetFastenerSet] = PhysicalItemArchetype.RivetFastenerSetItem;
+            lut[CanonicalInventoryItemIds.GearWheel] = PhysicalItemArchetype.GearWheelItem;
+            lut[CanonicalInventoryItemIds.SteamPiston] = PhysicalItemArchetype.SteamPistonItem;
+            lut[CanonicalInventoryItemIds.PressureSafetyValve] = PhysicalItemArchetype.PressureSafetyValveItem;
+            lut[CanonicalInventoryItemIds.MechanicalRelayCoil] = PhysicalItemArchetype.MechanicalRelayCoilItem;
+            lut[CanonicalInventoryItemIds.SteamBoiler] = PhysicalItemArchetype.SteamBoilerItem;
+            lut[CanonicalInventoryItemIds.SteamEngineBlock] = PhysicalItemArchetype.SteamEngineBlockItem;
+            lut[CanonicalInventoryItemIds.TrackedChassisKit] = PhysicalItemArchetype.TrackedChassisKitItem;
+            lut[CanonicalInventoryItemIds.ExcavatorBoomAndBucket] = PhysicalItemArchetype.ExcavatorBoomAndBucketItem;
+            lut[CanonicalInventoryItemIds.SteamExcavatorKit] = PhysicalItemArchetype.SteamExcavatorKitItem;
+            lut[CanonicalInventoryItemIds.SteamTowerCraneKit] = PhysicalItemArchetype.SteamTowerCraneKitItem;
+            lut[CanonicalInventoryItemIds.SteamConcretePumpKit] = PhysicalItemArchetype.SteamConcretePumpKitItem;
+            lut[CanonicalInventoryItemIds.RopeSiteHoistKit] = PhysicalItemArchetype.RopeSiteHoistKitItem;
+            lut[CanonicalInventoryItemIds.DryingRuneStone] = PhysicalItemArchetype.DryingRuneStoneItem;
+            lut[CanonicalInventoryItemIds.FlameTimeRuneStone] = PhysicalItemArchetype.FlameTimeRuneStoneItem;
+            lut[CanonicalInventoryItemIds.CoolingRuneStone] = PhysicalItemArchetype.CoolingRuneStoneItem;
+            lut[CanonicalInventoryItemIds.BoilerRepairPatchKit] = PhysicalItemArchetype.BoilerRepairPatchKitItem;
+            lut[CanonicalInventoryItemIds.LatheAndAnvilStation] = PhysicalItemArchetype.LatheAndAnvilStationItem;
+            lut[CanonicalInventoryItemIds.MechanicalAssemblyBench] = PhysicalItemArchetype.MechanicalAssemblyBenchItem;
+            lut[CanonicalInventoryItemIds.HeavyMachineryYardBay] = PhysicalItemArchetype.HeavyMachineryYardBayItem;
+            lut[CanonicalInventoryItemIds.CopperWireSpool] = PhysicalItemArchetype.CopperWireSpoolItem;
 
             return lut;
         }

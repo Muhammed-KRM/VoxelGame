@@ -11,6 +11,7 @@ using Stratocraft.Core.Modding;
 using Stratocraft.Physics.RigidTimber;
 using Stratocraft.Voxel.Data;
 using Stratocraft.Voxel.Jobs;
+using Stratocraft.WorldGen;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Debug = UnityEngine.Debug;
@@ -6717,6 +6718,56 @@ namespace Stratocraft.Character
             if (bridge != null) SyncBuiltNodesFromWorld(bridge);
             ReanalyzeAllPlacedNodes();
         }
+
+        // Alan A (5N1K A.1..A.10): Yuksek kat temel kademesi, 1.0m kazi sutun haritasi ve odenen donati sayaci.
+        private FoundationTierSpec _activeFoundationTierSpec = TerrainBedrockProfile.ComputeFoundationTierSpec(2);
+        private FoundationPitColumnTracker? _activePitColumnTracker;
+        private readonly PaidSurvivalRebarLedger _paidRebarLedger = new();
+
+        public FoundationTierSpec ActiveFoundationTierSpec => _activeFoundationTierSpec;
+        public FoundationPitColumnTracker? ActivePitColumnTracker => _activePitColumnTracker;
+        public PaidSurvivalRebarLedger PaidRebarLedger => _paidRebarLedger;
+
+        public FoundationTierSpec ConfigureHighRiseFoundationPlan(
+            int storyCount,
+            StructuralSystemKind requestedSystem,
+            float minFootprintDimM,
+            int originWx,
+            int originWz,
+            int widthCols,
+            int depthCols,
+            float baseGroundY,
+            float bedrockDepthM)
+        {
+            _activeFoundationTierSpec = TerrainBedrockProfile.ComputeFoundationTierSpec(
+                storyCount, requestedSystem, minFootprintDimM, bedrockDepthM);
+            _activePitColumnTracker = new FoundationPitColumnTracker(
+                originWx, originWz, widthCols, depthCols, baseGroundY, _activeFoundationTierSpec.PitDepthM);
+            return _activeFoundationTierSpec;
+        }
+
+        public bool OnPitTerrainVoxelChanged(int wx, int wz, float newTopTerrainY)
+            => _activePitColumnTracker != null && _activePitColumnTracker.OnTerrainVoxelChanged(wx, wz, newTopTerrainY);
+
+        public bool IsActiveFoundationPitReady(out bool hasOverDigWarning, out float overDigM)
+        {
+            if (_activePitColumnTracker == null)
+            {
+                hasOverDigWarning = false;
+                overDigM = 0f;
+                return false;
+            }
+            return _activePitColumnTracker.IsFoundationPitGateSatisfied(out hasOverDigWarning, out overDigM);
+        }
+
+        public void RecordSurvivalRebarPlaced(int story, bool isCreativeMode)
+            => _paidRebarLedger.OnSurvivalRebarPlaced(story, isCreativeMode);
+
+        public void RecordRebarRemovedOrDestroyed(int story)
+            => _paidRebarLedger.OnRebarRemovedOrDestroyed(story);
+
+        public int ConsumePlanShrinkRebarRefund(int newStoryCount, int oldStoryCount)
+            => _paidRebarLedger.ConsumeShrinkRefund(newStoryCount, oldStoryCount);
 
         private static SysVec3 ToSys(Vector3 v) => new(v.x, v.y, v.z);
         private static SysQuat ToSys(Quaternion q) => new(q.x, q.y, q.z, q.w);

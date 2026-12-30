@@ -410,7 +410,8 @@ namespace Stratocraft.StandaloneCoreTests
             var slope = new LinearSlopedTerrainProbe(baseY: 10.00f, minX: 0f, maxX: 6.40f, deltaY: 1.40f);
             var graph = new ModularBuildingPlanGraph();
             Assert.That(graph.TryAddRoomRect(0, new CellCoord(0, 0), new CellCoord(3, 1), in slope), Is.True);
-            Assert.That(graph.BaseGroundY, Is.EqualTo(11.40f).Within(1e-3f));
+            // A.2 contract: BaseGroundY aligns to min(valid occupied corner groundY), not max.
+            Assert.That(graph.BaseGroundY, Is.EqualTo(10.00f).Within(1e-3f));
 
             int downslopeWestBayId = -1;
             int uphillEastBayId = -1;
@@ -465,14 +466,17 @@ namespace Stratocraft.StandaloneCoreTests
             downslopeLogs.Sort((a, b) => a.CourseIndex.CompareTo(b.CourseIndex));
             uphillLogs.Sort((a, b) => a.CourseIndex.CompareTo(b.CourseIndex));
 
-            Assert.That(downslopeLogs.Count, Is.GreaterThan(uphillLogs.Count),
-                "Downslope bay anchored at Y=10.0m must emit extra lower courses compared to uphill Y=11.4m bay.");
+            // A.2 contract: BaseGroundY = minValidGroundY (10.00m), ve PostAndFillLogCabinEmitter bayBaseY'yi
+            // [BaseGroundY - 1.60m, BaseGroundY + 0.20m] araliginda tutar (yuksek yamac istinat/oturtma siniri).
+            float expectedUphillBayBaseY = MathF.Min(11.40f, graph.BaseGroundY + 0.20f);
+            Assert.That(downslopeLogs.Count, Is.GreaterThanOrEqualTo(uphillLogs.Count),
+                "Downslope bay anchored at Y=10.0m must emit at least as many courses as uphill bay clamped to BaseGroundY+0.20m.");
 
-            // Alcak yamac 0. sirasi kendi yerel zeminine (~10.17m) oturur; yukaridaki BaseGroundY (11.57m) kotunda havada kalmaz!
+            // Alcak yamac 0. sirasi kendi yerel zeminine (~10.17m) oturur; yuksek yamac bayBaseY sinirina oturur.
             float expectedFirstOffset = MathF.Max(0.16f, (CanonicalCarpentrySpec.ModularWallLogDiameterM * 0.5f) * 0.96f);
             Assert.That(downslopeLogs[0].WorldPosition.Y, Is.EqualTo(10.00f + expectedFirstOffset).Within(0.02f),
-                "Downslope ground-floor wall course 0 must anchor to local 10.00m terrain, never floating at uphill 11.40m!");
-            Assert.That(uphillLogs[0].WorldPosition.Y, Is.EqualTo(11.40f + expectedFirstOffset).Within(0.02f));
+                "Downslope ground-floor wall course 0 must anchor to local 10.00m terrain!");
+            Assert.That(uphillLogs[0].WorldPosition.Y, Is.EqualTo(expectedUphillBayBaseY + expectedFirstOffset).Within(0.02f));
 
             // Ardisik kutuk siralari tam 0.345m adimla yukselir ve TargetLengthM = ~3.00m (< 3.20m net oluklu kesim boyu) olur
             for (int c = 0; c < downslopeLogs.Count; c++)

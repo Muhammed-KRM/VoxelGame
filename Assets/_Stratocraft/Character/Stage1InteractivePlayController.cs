@@ -227,7 +227,8 @@ namespace Stratocraft.Character
             MaterialIdCatalog.Gravel or MaterialIdCatalog.CrushedLimeAggregate => InventoryItemKind.CrushedGravelAggregate,
             MaterialIdCatalog.Stone or MaterialIdCatalog.Cobblestone or MaterialIdCatalog.Basalt or MaterialIdCatalog.Marble or MaterialIdCatalog.NaturalObsidian => InventoryItemKind.RoughStoneChunk,
             MaterialIdCatalog.Limestone => InventoryItemKind.LimestoneChunk,
-            MaterialIdCatalog.CopperOre or MaterialIdCatalog.IronOre or MaterialIdCatalog.Coal or MaterialIdCatalog.QuartzGem or MaterialIdCatalog.MithrilOre => InventoryItemKind.OreChunk,
+            MaterialIdCatalog.Coal => InventoryItemKind.CoalChunk,
+            MaterialIdCatalog.CopperOre or MaterialIdCatalog.IronOre or MaterialIdCatalog.QuartzGem or MaterialIdCatalog.MithrilOre => InventoryItemKind.OreChunk,
             MaterialIdCatalog.FiredClayBrick or MaterialIdCatalog.EnglishBondBrickMasonry => InventoryItemKind.FiredBrick,
             MaterialIdCatalog.CutAshlarStone or MaterialIdCatalog.StoneBrick or MaterialIdCatalog.LimeMortarStoneWall => InventoryItemKind.AshlarBlock,
             MaterialIdCatalog.RoofClayTile => InventoryItemKind.RoofTile,
@@ -261,6 +262,7 @@ namespace Stratocraft.Character
         private readonly HudToastEntry[] _hudToastScratch = new HudToastEntry[Stage1HudNotificationStack.MaxVisibleLines];
         private readonly GUIContent[] _hudToastContents = { new(), new(), new() };
         private readonly Stage1CrosshairPromptArbiter _crosshairPromptArbiter = new();
+        private readonly WorldInteractionPromptBuilder _worldPromptBuilder = new();
         private readonly SingleCrosshairRaycaster _singleCrosshairRaycaster = new();
         private readonly GUIContent _crosshairPromptContent = new();
         private int _lastObservedFeedbackRev = -1;
@@ -1001,6 +1003,16 @@ namespace Stratocraft.Character
         public int TotalExcavatedFoundationSoilUnits { get; private set; }
         public int TotalSpoilPileDepositedUnits { get; private set; }
 
+        // Alan A (5N1K A.3b & A.5): Yuksek kat buharli/mekanik santiye istasyonlari ve sinirsiz hacimli dis hafriyat yiginlari.
+        // SiteMaterialPileKind.SpoilPile = 7 (64 kapasite)'den tamamen ayri tutulur (SpoilSwellFactor = 1.25f).
+        private readonly Stage1HighRiseLogisticsController _highRiseLogisticsCtrl = new();
+        private readonly Stage1SteamMachineryController _steamMachineryCtrl = new();
+        private readonly List<ExcavationSpoilPile> _excavationSpoilPiles = new(8);
+        private float _lastDiegeticWarningAtSec = -10f;
+        public Stage1HighRiseLogisticsController HighRiseLogisticsCtrl => _highRiseLogisticsCtrl;
+        public Stage1SteamMachineryController SteamMachineryCtrl => _steamMachineryCtrl;
+        public IReadOnlyList<ExcavationSpoilPile> ExcavationSpoilPiles => _excavationSpoilPiles;
+
         private enum F2BuildingPresetSchool : byte
         {
             LogPostAndFill = 0,
@@ -1078,7 +1090,17 @@ namespace Stratocraft.Character
         private VoxelSolidProbeDelegate? _isWorldVoxelSolidCached;
         private LocalWindSample3D _currentPlayerLocalWind3D;
         private System.Numerics.Vector3 _currentPlayerWindDragForceN;
+        private DynamicWindFieldSystem.PlayerWindPushResult _currentPlayerWindPushResult;
+        private bool _lastPlayerWindWasPushed;
         private byte _currentWindBeaufortScale;
+        private int _windParkourOverrideMode; // 0=off, 1=quiet 13 m/s skyscraper test, 2=storm 21 m/s Bft 9 test
+        private bool _windParkourSpawned;
+        private System.Numerics.Vector2 _windParkourDirXZ = new System.Numerics.Vector2(1.0f, 0.0f);
+        private float _nextWindBannerRefreshTime;
+        private byte _lastWindBannerBft = 255;
+        private int _lastWindBannerOct = -1;
+        private float _lastWindBannerSpdMps = -1f;
+        private string _cachedWindWarningBanner = string.Empty;
         private float _lastPlayerSnowColumnSweMm;
         private readonly AtmosphereAoiCellSample[] _aoiCurrentWindow81 = new AtmosphereAoiCellSample[AtmosphereAoiSyncPacket.AoiCellCount];
         private readonly AtmosphereAoiCellSample[] _aoiClientBaseline81 = new AtmosphereAoiCellSample[AtmosphereAoiSyncPacket.AoiCellCount];
@@ -1301,7 +1323,7 @@ namespace Stratocraft.Character
         private int _lastConnectedAirVoxels = EnclosedOxygenFloodFillSystem.OpenAtmosphereThresholdVoxels;
         private Vector3 _weaponBaseLocalPos = new Vector3(0.32f, -0.24f, 0.52f);
         private Quaternion _weaponBaseLocalRot = Quaternion.Euler(18f, -14f, -10f);
-        [NonSerialized] private GUIStyle? _hudBoxStyle, _hudRightBoxStyle, _crosshairStyle, _tooltipStyle, _hotbarStyle, _thermalAlertStyle, _interactionPromptStyle;
+        [NonSerialized] private GUIStyle? _hudBoxStyle, _hudRightBoxStyle, _crosshairStyle, _tooltipStyle, _hotbarStyle, _thermalAlertStyle, _windAlertStyle, _interactionPromptStyle;
         [NonSerialized] private GUIStyle? _deathTitleStyle, _deathBodyStyle, _bleedCardStyle;
         [NonSerialized] private Texture2D? _hudBackdropTex, _bleedCardTex, _deathCardTex;
         private readonly List<(int cx, int cz)> _chunksToUnloadScratch = new(32);
@@ -1797,6 +1819,8 @@ namespace Stratocraft.Character
             _rigidTimberBridge.InteriorControllerRef = _timberInteriorCtrl;
             _rigidTimberBridge.CapturePlayerCarryStateCallback = CaptureLivePlayerCarryStateForSaveV5;
             _rigidTimberBridge.RestorePlayerCarryStateCallback = RestoreLivePlayerCarryStateFromSaveV5;
+            _rigidTimberBridge.OnStructuralDiegeticWarning -= HandleStructuralDiegeticWarning;
+            _rigidTimberBridge.OnStructuralDiegeticWarning += HandleStructuralDiegeticWarning;
 
             _holsterCtrl.WorldSurfaceQuery = _worldSurfaceResolver;
             _miningCtrl.WorldSurfaceQuery = _worldSurfaceResolver;
@@ -2565,6 +2589,10 @@ namespace Stratocraft.Character
 
         private void OnDestroy()
         {
+            if (_rigidTimberBridge != null)
+            {
+                _rigidTimberBridge.OnStructuralDiegeticWarning -= HandleStructuralDiegeticWarning;
+            }
             FlushPendingBackgroundStreamBatch(returnUnusedToPool: false);
             FlushPendingBackgroundDistantMeshBatch();
             CompleteAllPendingColliderBakes();
@@ -5703,26 +5731,62 @@ namespace Stratocraft.Character
             }
             long mt12 = System.Diagnostics.Stopwatch.GetTimestamp();
 
-            // Paket 4B (IP-6 / AK-10): Firtinada ([Sol Ctrl] comelme ve duvar siperi duyarli) aerodinamik oyuncu suruklemesi
-            _currentPlayerWindDragForceN = cabinBlocksWind
-                ? System.Numerics.Vector3.Zero
-                : DynamicWindFieldSystem.ComputePlayerAerodynamicDragForce(
-                    in _currentPlayerLocalWind3D,
-                    isCrouching: wantCrouch || wantProne);
-            if (!menuOpen &&
-                Stage1GameSettings.EnableEnvironmentalEffects &&
-                !_holsterCtrl.IsCreativeMode &&
-                _currentPlayerWindDragForceN.LengthSquared() > 0.05f)
+            // Alan D (D.0-D.4): Birlesik ruzgar itme cekirdegi (EvaluatePlayerWindPushStep), gercek CharacterStance,
+            // dogal kaygan zemin filtresi, capR*0.5 adim siniri ve 3-noktali 0.40m / 0.65m ledge-guard.
+            CharacterStance curStance = _movementBridge.MovementState.Stance;
+            bool isBracedStance = curStance is CharacterStance.Crouching
+                or CharacterStance.ProneCrawling
+                or CharacterStance.BleedOutCrawl
+                or CharacterStance.Sliding;
+            bool isClimbingLadder = _timberSiteRigCtrl.IsHoldingOnLadder || curStance == CharacterStance.Climbing;
+            bool isWindEnclosedIndoor = cabinBlocksWind || _timberInteriorCtrl.LastThermalBlocksWind;
+            bool isOnStructureFloor = _rigidTimberBridge.ActivePieceCount > 0 &&
+                _rigidTimberBridge.TrySampleSupportingFloorTopY(
+                    transform.position.x, transform.position.z, transform.position.y + 0.35f, out float structFloorY) &&
+                Mathf.Abs(transform.position.y - structFloorY) <= 0.35f;
+            bool isOnSlipperyNaturalGround = !isOnStructureFloor && !isWindEnclosedIndoor &&
+                _ambientTempCelsius <= 0.0f && _lastPlayerSnowColumnSweMm >= 2.0f;
+            float airDensity = DynamicWindFieldSystem.ComputeAirDensityKgM3(
+                _ambientTempCelsius, _currentPlayerAtmosphereCell.StationPressureHpa);
+
+            bool isWindModalLocked = menuOpen ||
+                (moveModalFlags & (ActiveModalFlags.BlueprintPlanner | ActiveModalFlags.OverheadArchitect)) != 0;
+            _currentPlayerWindPushResult = DynamicWindFieldSystem.EvaluatePlayerWindPushStep(
+                in _currentPlayerLocalWind3D,
+                isEnclosedIndoor: isWindEnclosedIndoor,
+                isMovementLocked: isWindModalLocked || _movementBridge.IsMantling || isClimbingLadder,
+                isCreativeMode: _holsterCtrl.IsCreativeMode,
+                isEnvironmentalEffectsEnabled: Stage1GameSettings.EnableEnvironmentalEffects,
+                isBracedStance: isBracedStance,
+                isOnSlipperyNaturalGround: isOnSlipperyNaturalGround,
+                carriedKg: equippedMass,
+                prevWasPushed: _lastPlayerWindWasPushed,
+                airDensityKgM3: airDensity);
+            _lastPlayerWindWasPushed = _currentPlayerWindPushResult.NextWasPushedState;
+            _currentPlayerWindDragForceN = _currentPlayerWindPushResult.DragForceN;
+
+            if (_currentPlayerWindPushResult.IsPushing)
             {
-                Vector3 windPushSpeed = new Vector3(
-                    _currentPlayerWindDragForceN.X / 85.0f,
+                float capR = PhysicalCharacterControllerSystem.GetStanceCapsuleRadius(curStance);
+                float maxWindStep = DynamicWindFieldSystem.ComputeMaxWindStepPerTickM(capR);
+                Vector3 windStep = new Vector3(
+                    _currentPlayerWindPushResult.PushVelocityMps.X,
                     0.0f,
-                    _currentPlayerWindDragForceN.Z / 85.0f);
-                if (windPushSpeed.sqrMagnitude > 2.60f * 2.60f)
+                    _currentPlayerWindPushResult.PushVelocityMps.Z) * dt;
+                if (windStep.sqrMagnitude > maxWindStep * maxWindStep)
                 {
-                    windPushSpeed = windPushSpeed.normalized * 2.60f;
+                    windStep = windStep.normalized * maxWindStep;
                 }
-                _movementBridge.ApplyWeaponMomentumHorizontalStep(transform, _worldChunks, windPushSpeed * dt, dt);
+                float ledgeDrop = (isBracedStance && _movementBridge.MovementState.IsGrounded != 0)
+                    ? DynamicWindFieldSystem.WindLedgeGuardDropM
+                    : -1.0f;
+                _movementBridge.ApplyWeaponMomentumHorizontalStep(
+                    transform,
+                    _worldChunks,
+                    windStep,
+                    dt,
+                    ledgeGuardDropM: ledgeDrop,
+                    ledgeProbeAheadM: DynamicWindFieldSystem.WindLedgeProbeAheadM);
             }
             if (_combatBridge.IsWeaponLodged)
             {
@@ -6446,6 +6510,10 @@ namespace Stratocraft.Character
                         _miningCtrl.LastFeedbackText = $"🎨 Mineral Boya Seçildi ({_selectedWallPaintColorId}/8): {colorName} — [Sağ Tık] Boya | [Shift+Tık] Duvar Yüzü";
                     }
                 }
+                else if (_timberSiteRigCtrl.TryToggleAimedBrickMoldRecipeKeyR(transform.position, PlayerCamera, out string moldRecipeFb))
+                {
+                    _miningCtrl.LastFeedbackText = moldRecipeFb;
+                }
                 else if (_timberSiteRigCtrl.TryCycleNearestStationProfile(transform.position, out string stationCycleFb, PlayerCamera))
                 {
                     _miningCtrl.LastFeedbackText = stationCycleFb;
@@ -6521,6 +6589,27 @@ namespace Stratocraft.Character
                         consumedEarlyInteract = true;
                     }
                 }
+                bool rainingNowInteract = _currentPlayerAtmosphereCell.ActiveKind == PrecipitationKind.Rain &&
+                                          _currentPlayerAtmosphereCell.SurfacePrecipMmPerHour > 0.1f;
+                bool shelteredNow = _timberSiteRigCtrl.IsPointProtectedBySiteTarpaulinShed(transform.position);
+                bool torchActiveNow = _holsterCtrl.ActiveHolsterSlot == 4 && !_miningCtrl.IsCrystalActive;
+                if (!consumedEarlyInteract && _wheelbarrowCtrl.IsPushingWheelbarrow &&
+                    _timberSiteRigCtrl.TryGetAimedClampKilnId(transform.position, PlayerCamera, out uint wbKilnId))
+                {
+                    if (_wheelbarrowCtrl.TryTransferBricksFromWheelbarrowToClampKiln(
+                            _wheelbarrowCtrl.ActivePushedIndex,
+                            wbKilnId,
+                            shiftHeldNow,
+                            _timberSiteRigCtrl,
+                            out _,
+                            out _,
+                            out string wbKilnMsg))
+                    {
+                        _timberSiteRigCtrl.RefreshAllDirtyU4Visuals(SharedVoxelMaterial);
+                    }
+                    _miningCtrl.LastFeedbackText = wbKilnMsg;
+                    consumedEarlyInteract = true;
+                }
                 if (!consumedEarlyInteract && _timberSiteRigCtrl.TryHandleInteractU4SiteRig(
                              transform.position,
                              PlayerCamera,
@@ -6528,8 +6617,35 @@ namespace Stratocraft.Character
                              _holsterCtrl,
                              _miningCtrl,
                              SharedVoxelMaterial,
-                             out string u4InteractMsg))
+                             out string u4InteractMsg,
+                             hasIronTongsReady: HasIronTongsReady(),
+                             isRainingUnsheltered: rainingNowInteract && !shelteredNow,
+                             playerWetness01: _movementBridge.Vitals.Wetness01,
+                             torchActive: torchActiveNow,
+                             windBeaufort: _currentWindBeaufortScale))
                 {
+                    // Alan C.12: Yagmurda atesleme basarisizsa mesale gercekten sondurulur/birakilir!
+                    if (_timberSiteRigCtrl.LastU4TorchExtinguished && !_holsterCtrl.IsCreativeMode)
+                    {
+                        _holsterCtrl.InventoryUi.SelectHotbarSlot(-1);
+                        _holsterCtrl.ApplySelectedInventoryHotbarSlot(_miningCtrl, _combatBridge);
+                    }
+                    // Alan C.14 (Q-C17): Sicak firindan masasiz bosaltmada gercek 8 HP yanik hasari + dusen sicak tugla!
+                    if (_timberSiteRigCtrl.LastU4BurnDamageHp > 0f && !_holsterCtrl.IsCreativeMode)
+                    {
+                        _movementBridge.Vitals.CurrentHp = Mathf.Max(0f, _movementBridge.Vitals.CurrentHp - _timberSiteRigCtrl.LastU4BurnDamageHp);
+                        _holsterCtrl.NotifyPlayerDamaged(_miningCtrl);
+                        if (_timberSiteRigCtrl.LastU4DroppedHotBrick)
+                        {
+                            _miningCtrl.SpawnPhysicalWorldItem(
+                                _timberSiteRigCtrl.LastU4DroppedBrickPos,
+                                _timberSiteRigCtrl.LastU4DroppedBrickKind,
+                                _timberSiteRigCtrl.LastU4DroppedBrickSubId,
+                                1,
+                                default,
+                                SharedVoxelMaterial);
+                        }
+                    }
                     _miningCtrl.LastFeedbackText = u4InteractMsg;
                     consumedEarlyInteract = true;
                 }
@@ -6556,6 +6672,29 @@ namespace Stratocraft.Character
                 if (consumedEarlyInteract)
                 {
                     _suppressCartHoldUntilReleaseE = true;
+                }
+            }
+
+            bool allowMoldHold = eKeyHeld && !shiftHeldNow && (!consumedEarlyInteract || _timberSiteRigCtrl.IsBrickMoldHoldActive);
+            if (!(keyEJustPressed && _timberSiteRigCtrl.IsBrickMoldHoldActive))
+            {
+                if (_timberSiteRigCtrl.StepBrickMoldHoldInteract(
+                        holdE: allowMoldHold,
+                        keyEJustPressed: false,
+                        dt: dt,
+                        playerPos: transform.position,
+                        cam: PlayerCamera,
+                        holsterCtrl: _holsterCtrl,
+                        miningCtrl: _miningCtrl,
+                        sharedMat: SharedVoxelMaterial,
+                        out string moldHoldMsg))
+                {
+                    if (!string.IsNullOrEmpty(moldHoldMsg)) _miningCtrl.LastFeedbackText = moldHoldMsg;
+                    consumedEarlyInteract = true;
+                }
+                else if (!string.IsNullOrEmpty(moldHoldMsg))
+                {
+                    _miningCtrl.LastFeedbackText = moldHoldMsg;
                 }
             }
 
@@ -6598,8 +6737,15 @@ namespace Stratocraft.Character
             float rainIntensity01 = rainingNow
                 ? Mathf.Clamp(_currentPlayerAtmosphereCell.SurfacePrecipMmPerHour / 10.0f, 0.25f, 3.0f)
                 : 0f;
-            _timberSiteRigCtrl.StationsAndPiles.StepAllDryingRacks(dt, envTempC, rainingNow, rainIntensity01, out _, out _);
-            _timberSiteRigCtrl.StationsAndPiles.StepAllClampKilns(dt, BrickAndCeramicProcessCore.StandardKilnTargetTempC, envTempC);
+            // BOLUM E.9: 3 Zaman runu (Drying 6x, FlameTime 4x, Cooling 4x — ayni fazda carpilmaz, MathF.Max!)
+            SysVec3 playerSysPos = new SysVec3(transform.position.x, transform.position.y, transform.position.z);
+            float dryRuneMul = _steamMachineryCtrl.ComputePhaseTimeMultiplierAtPoint(TimeRuneKind.Drying6x, playerSysPos, 1.0f);
+            float flameRuneMul = _steamMachineryCtrl.ComputePhaseTimeMultiplierAtPoint(TimeRuneKind.FlameTime4x, playerSysPos, 1.0f);
+            float coolRuneMul = _steamMachineryCtrl.ComputePhaseTimeMultiplierAtPoint(TimeRuneKind.Cooling4x, playerSysPos, 1.0f);
+            float kilnRuneMul = MathF.Max(flameRuneMul, coolRuneMul);
+            _timberSiteRigCtrl.StationsAndPiles.StepAllDryingRacks(dt * dryRuneMul, envTempC, rainingNow, rainIntensity01, out _, out _, _currentWindBeaufortScale);
+            _timberSiteRigCtrl.StationsAndPiles.StepAllClampKilns(dt * kilnRuneMul, BrickAndCeramicProcessCore.StandardKilnTargetTempC, envTempC, rainIntensity01);
+            _steamMachineryCtrl.StepActiveRunes(dt);
 
             // Dalga 3: Balyoz 2-tik onay penceresi, 35ms hit-stop ve kurulu TNT fitil/imha adimi (0-GC)
             StepDemolitionTimersAndTntCharges(dt, eKeyHeld && !shiftHeldNow, ref consumedEarlyInteract);
@@ -8293,9 +8439,17 @@ namespace Stratocraft.Character
                 }
             }
             bool loadedTimber = TryLoadTimberWorldStateSidecar();
-            _miningCtrl.LastFeedbackText = loadedTimber
-                ? $"[F9] .sregion + Ahşap Ev & Plan Yüklendi ({loadedCount} chunk + timber_cabin_state_v1.bin geri yüklendi)"
-                : $"[F9] .sregion Yuklendi ({loadedCount} chunk Voxel+Fluid geri yuklendi)";
+            string binaryWarn = _rigidTimberBridge != null ? _rigidTimberBridge.LastBinaryReadWarningMessage : string.Empty;
+            if (!string.IsNullOrEmpty(binaryWarn))
+            {
+                _miningCtrl.LastFeedbackText = $"⚠️ {binaryWarn}";
+            }
+            else
+            {
+                _miningCtrl.LastFeedbackText = loadedTimber
+                    ? $"[F9] .sregion + Ahşap Ev & Plan Yüklendi ({loadedCount} chunk + timber_cabin_state_v1.bin geri yüklendi)"
+                    : $"[F9] .sregion Yuklendi ({loadedCount} chunk Voxel+Fluid geri yuklendi)";
+            }
         }
 
         private string GetTimberSidecarPath()
@@ -13118,15 +13272,64 @@ namespace Stratocraft.Character
                     640f,
                     36f);
             }
-            if (_showAllHud && !hudInteractionBlocked && _crosshairPromptArbiter.HasSubmission)
+            if (_showAllHud && !hudInteractionBlocked && !isArchitectPlannerHud)
             {
-                float pw = Mathf.Min(_crosshairPromptArbiter.BestWidth, Screen.width - 24f);
-                float ph = _crosshairPromptArbiter.BestHeight;
-                float px = (Screen.width - pw) * 0.5f;
-                float py = Stage1CrosshairPromptArbiter.ComputeSafeCrosshairBoxY(
-                    Screen.height, ph, _holsterCtrl.InventoryUi.LastActiveVitalsTopOffsetFromBottom + 24f);
-                _crosshairPromptContent.text = _crosshairPromptArbiter.BestText;
-                GUI.Box(new Rect(px, py, pw, ph), _crosshairPromptContent, _tooltipStyle);
+                _worldPromptBuilder.BeginFrame();
+                bool u4OwnsBadges = _timberSiteRigCtrl.TryPopulateAimedU4SiteRigBadges(
+                    transform.position, PlayerCamera, _holsterCtrl, _worldPromptBuilder);
+                if (!u4OwnsBadges && _crosshairPromptArbiter.HasSubmission)
+                {
+                    string rawText = _crosshairPromptArbiter.BestText;
+                    string clean = WorldInteractionPromptBuilder.StripEmojiAndTrim(rawText, 72);
+                    InteractionPromptCategory cat = WorldInteractionPromptBuilder.GuessCategoryFromText(clean);
+                    bool isBlocked = rawText.IndexOf("DOLU", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     rawText.IndexOf("Eksik", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     rawText.IndexOf("Kilit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                     rawText.IndexOf("⛔", StringComparison.Ordinal) >= 0 ||
+                                     rawText.IndexOf("🔒", StringComparison.Ordinal) >= 0;
+                    InteractionActionGlyph glyph = isBlocked
+                        ? InteractionActionGlyph.BlockedStop
+                        : (cat == InteractionPromptCategory.GroundItem
+                            ? InteractionActionGlyph.PickupHand
+                            : (cat == InteractionPromptCategory.VehicleMachine
+                                ? InteractionActionGlyph.DriveWheel
+                                : (clean.IndexOf("Kapı", StringComparison.OrdinalIgnoreCase) >= 0 || clean.IndexOf("Kapi", StringComparison.OrdinalIgnoreCase) >= 0
+                                    ? InteractionActionGlyph.DoorOpen
+                                    : (clean.IndexOf("Yak", StringComparison.OrdinalIgnoreCase) >= 0 || clean.IndexOf("Ateş", StringComparison.OrdinalIgnoreCase) >= 0
+                                        ? InteractionActionGlyph.IgniteFire
+                                        : (clean.IndexOf("Kır", StringComparison.OrdinalIgnoreCase) >= 0 || clean.IndexOf("Yık", StringComparison.OrdinalIgnoreCase) >= 0
+                                            ? InteractionActionGlyph.BreakHammer
+                                            : InteractionActionGlyph.KeyCap)))));
+                    string shortLbl = WorldInteractionPromptBuilder.StripEmojiAndTrim(clean, 22);
+                    if (clean.Length > 24)
+                    {
+                        _worldPromptBuilder.SetHeaderTitle(clean);
+                    }
+                    _worldPromptBuilder.SubmitSimple(
+                        cat,
+                        glyph,
+                        clean.IndexOf("[Shift+E]", StringComparison.OrdinalIgnoreCase) >= 0 ? "[Shift+E]" :
+                        (clean.IndexOf("[RMB]", StringComparison.OrdinalIgnoreCase) >= 0 ? "[RMB]" :
+                        (clean.IndexOf("[LMB]", StringComparison.OrdinalIgnoreCase) >= 0 ? "[LMB]" :
+                        (clean.IndexOf("[K]", StringComparison.OrdinalIgnoreCase) >= 0 ? "[K]" : "[E]"))),
+                        shortLbl.Length > 18 ? shortLbl.Substring(0, 18) : shortLbl,
+                        isBlocked ? (byte)1 : (byte)2,
+                        isBlocked);
+                }
+
+                // Aktif bos el disi hizli birakma ipucu (yalnizca tasiyorken & U4 rozeti yoksa)
+                if (!u4OwnsBadges && _holsterCtrl.IsAnyPhysicalCarryActive && _worldPromptBuilder.TotalSubmittedCount > 0)
+                {
+                    _worldPromptBuilder.SubmitSimple(InteractionPromptCategory.GroundItem, InteractionActionGlyph.PlaceDown, "[X]", "Birak", 4);
+                }
+
+                _worldPromptBuilder.DrawOnGui(
+                    Screen.width * 0.5f,
+                    Screen.height * 0.5f,
+                    Stage1GameSettings.InteractionPromptMode,
+                    Stage1GameSettings.InteractionPromptCategoryMask,
+                    _showDebugHudText,
+                    Stage1GameSettings.ColorblindMode != 0);
             }
             if (_showAllHud && !isArchitectPlannerHud)
             {
@@ -13253,6 +13456,58 @@ namespace Stratocraft.Character
                     GUI.Box(new Rect(cx - alertW * 0.5f, alertY, alertW, 26f), _cachedThermalAlertText, _thermalAlertStyle);
                 }
                 GUI.color = prevColor;
+            }
+
+            // Alan D (D.5 Q12/Q13): Siddetli ruzgar uyari bandi (WeatherForecastInstrumentsSystem tek kaynak,
+            // 0.25s / 0.5 m/s GC throttle, termal uyari gorunurken +30 px asagi kayarak sifir cakisma!)
+            bool thermalAlertVisible = _showDebugHudText && (isFreezingAlert || isOverheatAlert);
+            if (_currentPlayerWindPushResult.IsPushing &&
+                !hudInteractionBlocked &&
+                Stage1GameSettings.EnableEnvironmentalEffects &&
+                !_holsterCtrl.IsCreativeMode)
+            {
+                float spd = float.IsFinite(_currentPlayerWindPushResult.UnamplifiedSpeedMps)
+                    ? _currentPlayerWindPushResult.UnamplifiedSpeedMps
+                    : 0f;
+                byte bft = WeatherForecastInstrumentsSystem.EvaluateBeaufortScale0To12(spd, out _, out _);
+                float wVx = _currentPlayerLocalWind3D.VelocityMps.X;
+                float wVz = _currentPlayerLocalWind3D.VelocityMps.Z;
+                WeatherForecastInstrumentsSystem.EvaluateWindCompassDirection8(
+                    wVx, wVz, out int fromOct, out string fromCode, out _);
+                WeatherForecastInstrumentsSystem.EvaluateWindCompassDirection8(
+                    -wVx, -wVz, out _, out string toCode, out _);
+                float nowUi = Time.unscaledTime;
+                if (nowUi >= _nextWindBannerRefreshTime ||
+                    bft != _lastWindBannerBft ||
+                    fromOct != _lastWindBannerOct ||
+                    MathF.Abs(spd - _lastWindBannerSpdMps) >= 0.5f ||
+                    string.IsNullOrEmpty(_cachedWindWarningBanner))
+                {
+                    _nextWindBannerRefreshTime = nowUi + 0.25f;
+                    _lastWindBannerBft = bft;
+                    _lastWindBannerOct = fromOct;
+                    _lastWindBannerSpdMps = spd;
+                    _cachedWindWarningBanner =
+                        $"💨 ŞİDDETLİ RÜZGÂR (Bft {bft} · {spd:0.0} m/s · {fromCode}→{toCode}) — [Ctrl] Çömel / Siper Al";
+                }
+                if (_windAlertStyle == null || _windAlertStyle.normal.background == null)
+                {
+                    _windAlertStyle = new GUIStyle(GUI.skin.box)
+                    {
+                        fontSize = 13,
+                        alignment = TextAnchor.MiddleCenter,
+                        fontStyle = FontStyle.Bold,
+                        normal = { textColor = new Color(0.95f, 0.96f, 0.72f, 1.0f), background = GUI.skin.box.normal.background ?? _hudBackdropTex }
+                    };
+                }
+                float windBannerW = Mathf.Min(Screen.width - 24f, 620f);
+                float baseAlertY = (_holsterCtrl.IsCreativeMode && !isArchitectPlannerHud) ? 70f : 40f;
+                float windBannerY = thermalAlertVisible ? baseAlertY + 30f : baseAlertY;
+                GUI.Box(new Rect(cx - windBannerW * 0.5f, windBannerY, windBannerW, 26f), _cachedWindWarningBanner, _windAlertStyle);
+            }
+            else
+            {
+                _lastWindBannerBft = 255;
             }
 
             if (_showDebugHudText)
@@ -13943,6 +14198,7 @@ namespace Stratocraft.Character
 
         private void CycleTestWeatherOverrideMode()
         {
+            _windParkourOverrideMode = 0;
             _testWeatherOverrideMode = (_testWeatherOverrideMode + 1) % 6;
             _miningCtrl.LastFeedbackText = _testWeatherOverrideMode switch
             {
@@ -14270,17 +14526,84 @@ namespace Stratocraft.Character
             _isWorldVoxelSolidCached ??= IsWorldVoxelSolidAt;
             float playerGroundY = StratocraftFloatingIslandWorldGen.SampleIslandTopSurfaceY(playerPos.x, playerPos.z);
             bool isPlayerIndoor = _lastConnectedAirVoxels < EnclosedOxygenFloodFillSystem.OpenAtmosphereThresholdVoxels ||
-                                  (playerPos.y - playerGroundY) < -4.5f;
-            _currentPlayerLocalWind3D = DynamicWindFieldSystem.EvaluateLocal3DWind(
-                _regionalAtmosphereSystem,
-                new System.Numerics.Vector3(playerPos.x, playerPos.y + 1.25f, playerPos.z),
-                playerGroundY,
-                _totalSimulatedGameSeconds,
-                isPlayerIndoor,
-                _isWorldVoxelSolidCached);
+                                  (playerPos.y - playerGroundY) < -4.5f ||
+                                  _timberInteriorCtrl.LastThermalBlocksWind;
+            CharacterStance windStance = _movementBridge.MovementState.Stance;
+            float windProbeYOffset = windStance is CharacterStance.ProneCrawling or CharacterStance.BleedOutCrawl
+                ? DynamicWindFieldSystem.ProneWindProbeYOffsetM
+                : (windStance is CharacterStance.Crouching or CharacterStance.Sliding
+                    ? DynamicWindFieldSystem.CrouchingWindProbeYOffsetM
+                    : DynamicWindFieldSystem.StandingWindProbeYOffsetM);
+            if (_windParkourOverrideMode != 0)
+            {
+                float targetSpd = _windParkourOverrideMode == 2 ? 21.0f : 13.0f;
+                float altFactor = DynamicWindFieldSystem.EvaluateHellmannAltitudeFactor(playerPos.y - playerGroundY);
+                if (_windParkourOverrideMode == 1 && altFactor < 1.38f) altFactor = 1.38f;
+                float effSpd = isPlayerIndoor ? 0.0f : targetSpd * altFactor;
+                System.Numerics.Vector2 wDir = _windParkourDirXZ.LengthSquared() > 1e-4f
+                    ? System.Numerics.Vector2.Normalize(_windParkourDirXZ)
+                    : new System.Numerics.Vector2(1.0f, 0.0f);
+                _currentPlayerLocalWind3D = new LocalWindSample3D
+                {
+                    VelocityMps = new System.Numerics.Vector3(wDir.X * effSpd, 0.0f, wDir.Y * effSpd),
+                    SpeedMps = effSpd,
+                    UpwindExposure01 = isPlayerIndoor ? 0.0f : 1.0f,
+                    AltitudeFactor = altFactor,
+                    InstantGustBonusMps = 0.0f
+                };
+            }
+            else
+            {
+                _currentPlayerLocalWind3D = DynamicWindFieldSystem.EvaluateLocal3DWind(
+                    _regionalAtmosphereSystem,
+                    new System.Numerics.Vector3(playerPos.x, playerPos.y + windProbeYOffset, playerPos.z),
+                    playerGroundY,
+                    _totalSimulatedGameSeconds,
+                    isPlayerIndoor,
+                    _isWorldVoxelSolidCached);
+            }
+            // Alan D (D.2 Q2/Q3/Q7): Ince 0.24m parapet OBB siperini tek gercek kaynak olarak itme, HUD ve VFX'e uygula
+            if (!isPlayerIndoor &&
+                _rigidTimberBridge.ActivePieceCount > 0 &&
+                _currentPlayerLocalWind3D.UpwindExposure01 > 1e-4f &&
+                _currentPlayerLocalWind3D.SpeedMps > 1e-4f)
+            {
+                var wDirXZ = new System.Numerics.Vector2(
+                    _currentPlayerLocalWind3D.VelocityMps.X,
+                    _currentPlayerLocalWind3D.VelocityMps.Z);
+                float parapetExp = _rigidTimberBridge.EvaluateUpwindParapetExposure5Ray(
+                    playerPos, windProbeYOffset, wDirXZ, Time.unscaledTime);
+                if (parapetExp < _currentPlayerLocalWind3D.UpwindExposure01)
+                {
+                    float scale = parapetExp / _currentPlayerLocalWind3D.UpwindExposure01;
+                    _currentPlayerLocalWind3D.VelocityMps *= scale;
+                    _currentPlayerLocalWind3D.SpeedMps *= scale;
+                    _currentPlayerLocalWind3D.InstantGustBonusMps *= scale;
+                    _currentPlayerLocalWind3D.UpwindExposure01 = parapetExp;
+                }
+            }
             _currentWindBeaufortScale = WeatherForecastInstrumentsSystem.EvaluateBeaufortScale0To12(
                 _currentPlayerLocalWind3D.SpeedMps, out _, out _);
             Shader.SetGlobalFloat(ShaderGlobalWindBeaufortId, _currentWindBeaufortScale);
+            // Alan B (B.7 Q-B8): Kapali mekan/parapet siperi ONCESI gercek acik 10m zemin ruzgarini gokdelen cozucusune besle!
+            if (_rigidTimberBridge != null)
+            {
+                if (_windParkourOverrideMode != 0)
+                {
+                    float rawSpd = _windParkourOverrideMode == 2 ? 21.0f : 13.0f;
+                    System.Numerics.Vector2 rawDir = _windParkourDirXZ.LengthSquared() > 1e-4f
+                        ? System.Numerics.Vector2.Normalize(_windParkourDirXZ)
+                        : new System.Numerics.Vector2(1.0f, 0.0f);
+                    _rigidTimberBridge.SetGroundWind10m(rawSpd, rawDir);
+                }
+                else
+                {
+                    var rawU10 = new System.Numerics.Vector2(
+                        _currentPlayerAtmosphereCell.WindVelX,
+                        _currentPlayerAtmosphereCell.WindVelZ);
+                    _rigidTimberBridge.SetGroundWind10m(rawU10.Length(), rawU10);
+                }
+            }
 
             AtmosphereCellState westCell = _regionalAtmosphereSystem.SampleBilinearAtWorldXZ(playerPos.x - 192.0f, playerPos.z);
             AtmosphereCellState eastCell = _regionalAtmosphereSystem.SampleBilinearAtWorldXZ(playerPos.x + 192.0f, playerPos.z);
@@ -14761,7 +15084,7 @@ namespace Stratocraft.Character
                         Mathf.FloorToInt(rec.Position.X),
                         Mathf.Clamp(Mathf.FloorToInt(rec.Position.Y) + 1, 1, MaxEditableVoxelY - 1),
                         Mathf.FloorToInt(rec.Position.Z));
-                    if (openSky && _rigidTimberBridge.ActivePieceCount > 0)
+                    if (openSky && _rigidTimberBridge != null && _rigidTimberBridge.ActivePieceCount > 0)
                     {
                         openSky = !_rigidTimberBridge.TryRaycastAnyPiece(
                             new Vector3(rec.Position.X, rec.Position.Y + 0.4f, rec.Position.Z),
@@ -19723,6 +20046,41 @@ namespace Stratocraft.Character
                     for (int i = 0; i < 16; i++) slots[i] = new DryingBrickSlot { Moisture01 = 0.04f, TempC = 20f };
                     return TryAssembleClampKiln(SampleGroundForTestMenu(transform.position + fwd * 3.4f), slots, 12, mudSealed: true, out _, out feedback);
                 }
+                case F2TestScenarioId.U4_DryingRackEmptyAndHalfFilled:
+                {
+                    Vector3 emptyPos = SampleGroundForTestMenu(origin + right * -1.8f);
+                    Vector3 halfPos = SampleGroundForTestMenu(origin + right * 1.8f);
+                    TryPlaceBrickDryingRack(emptyPos, faceYaw + 180f, isSheltered: true, out _, out _);
+                    if (TryPlaceBrickDryingRack(halfPos, faceYaw + 180f, isSheltered: true, out uint halfId, out _))
+                    {
+                        for (int b = 0; b < 12; b++)
+                        {
+                            DryingBrickSlot slot = DryingBrickSlot.CreateGreen(isAdobe: false, isTile: b >= 8, isSheltered: true, initialTempC: 20f);
+                            _timberSiteRigCtrl.TryLoadGreenBrickIntoDryingRackVisual(halfId, in slot, out _);
+                        }
+                    }
+                    feedback = "🪵 [F2 · 601] Boş (0/24) ve yarı dolu (12/24) kurutma rafları yan yana kuruldu (3×8 çıta teması)!";
+                    return true;
+                }
+                case F2TestScenarioId.U4_FastDryAllRacksPlus900s:
+                {
+                    _timberSiteRigCtrl.StationsAndPiles.StepAllDryingRacks(900.0f, 20.0f, isRaining: false, rainIntensity01: 0f, out int melted, out int frozen);
+                    _timberSiteRigCtrl.RefreshAllDirtyU4Visuals(SharedVoxelMaterial);
+                    feedback = $"☀️ [F2 · 602] Tüm kurutma rafları +900 sn (+15 dk) ileri sarıldı! (Eriyen: {melted}, Don çatlağı: {frozen})";
+                    return true;
+                }
+                case F2TestScenarioId.U4_ClampKilnWetOverrideSteamTest:
+                {
+                    Vector3 kilnPos = SampleGroundForTestMenu(transform.position + fwd * 3.4f);
+                    if (_timberSiteRigCtrl.TryPlaceEmptyClampKilnVisual(kilnPos, SharedVoxelMaterial, out uint kilnId, out _))
+                    {
+                        _timberSiteRigCtrl.StationsAndPiles.TryLoadCarriedBrickIntoClampKiln(
+                            kilnId, 16, 0.20f, isTileBatch: false, confirmWetLoadOverride: true, out _, out _, out _);
+                        _timberSiteRigCtrl.RefreshAllDirtyU4Visuals(SharedVoxelMaterial);
+                    }
+                    feedback = "⚠️ [F2 · 603] 16 ıslak tuğlalı (%20 nem, [Shift+E] zorla yükleme) sıvasız ocak kuruldu! Yakıp 120°C üstü buhar patlamasını test et.";
+                    return true;
+                }
                 case F2TestScenarioId.U2_PhysicalCarryAndHodParkour:
                 {
                     InventoryItemKind[] items =
@@ -20305,6 +20663,74 @@ namespace Stratocraft.Character
                     feedback = "💾 [F2 · A7] 2 Katlı ev + istasyon + yerdeki tuğla oluşturuldu ve Save v5/v6 diske yazıldı! [Shift+F9] ile Frame 0 çökmesiz yüklemeyi test et.";
                     return true;
                 }
+                case F2TestScenarioId.RC_FoundationTiersShowcase:
+                {
+                    float bedrockM = TerrainBedrockProfile.SampleBedrockDepthM(origin.x, origin.z);
+                    FoundationTierSpec t1 = TerrainBedrockProfile.ComputeFoundationTierSpec(2, StructuralSystemKind.RcMomentFrame, 6.4f, bedrockM);
+                    FoundationTierSpec t2 = TerrainBedrockProfile.ComputeFoundationTierSpec(4, StructuralSystemKind.RcMomentFrame, 6.4f, bedrockM);
+                    FoundationTierSpec t3 = TerrainBedrockProfile.ComputeFoundationTierSpec(7, StructuralSystemKind.RcMomentFrame, 12.8f, bedrockM);
+                    FoundationTierSpec t4 = TerrainBedrockProfile.ComputeFoundationTierSpec(24, StructuralSystemKind.CompositeCoreOutrigger, 24.0f, TerrainBedrockProfile.AlluvialBedrockDepthM);
+                    _highRiseLogisticsCtrl.Clear();
+                    _highRiseLogisticsCtrl.TryPlaceStation(HighRiseStationKind.TowerCrane, new SysVec3(origin.x - 10f, origin.y, origin.z), 48f, 0u, isSiegeable: true, out _, out _);
+                    _highRiseLogisticsCtrl.TryPlaceStation(HighRiseStationKind.ConcretePumpOrHoist, new SysVec3(origin.x - 4f, origin.y, origin.z), 60f, 0u, isSiegeable: true, out _, out _);
+                    _highRiseLogisticsCtrl.TryPlaceStation(HighRiseStationKind.SiteHoistElevator, new SysVec3(origin.x + 8f, origin.y, origin.z), 72f, 0u, isSiegeable: true, out _, out _);
+                    feedback = $"🏗️ [F2 · 604] T1(2k):{t1.PitDepthM:F2}m | T2(4k):{t2.PitDepthM:F2}m | T3(7k):{t3.PitDepthM:F2}m/kazık:{t3.PileLengthM:F1}m | T4(24k/alüvyon):{t4.PitDepthM:F2}m/soket:{t4.PileLengthM:F2}m · Vinç/Pompa/Asansör aktif!";
+                    return true;
+                }
+                case F2TestScenarioId.Collapse_MasonryAndConcreteCantileverLab:
+                {
+                    int labPieces = _rigidTimberBridge.SpawnCollapseMasonryAndConcreteLab(origin, fwd, right, SharedVoxelMaterial);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolSledgehammer, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.DemolitionChargeTNT, 0, 2, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.ToolShovel, 0, 1, _miningCtrl);
+                    feedback = $"🧱 [F2 · 605] Tuğla/Kemer/Konsol Laboratuvarı Hazır ({labPieces} parça) · Balyoz (146), 2×TNT (147) ve Kürek eklendi!";
+                    return true;
+                }
+                case F2TestScenarioId.Wind_StormBft9AndParapetTest:
+                {
+                    if (!_windParkourSpawned)
+                    {
+                        _rigidTimberBridge.SpawnWindParapetTestParkour(origin, fwd, right, SharedVoxelMaterial);
+                        // Ruzgar oyuncunun baktigi yonun tersinden (-fwd) eser: parapetler tam ruzgari dik keser,
+                        // oyuncu kendi tarafinda comelince (leeward) 0.0 N tam siper alir!
+                        _windParkourDirXZ = new System.Numerics.Vector2(-fwd.x, -fwd.z);
+                        if (_windParkourDirXZ.LengthSquared() < 1e-4f)
+                            _windParkourDirXZ = new System.Numerics.Vector2(0.0f, -1.0f);
+                        else
+                            _windParkourDirXZ = System.Numerics.Vector2.Normalize(_windParkourDirXZ);
+                        _windParkourSpawned = true;
+                    }
+                    _windParkourOverrideMode = _windParkourOverrideMode == 2 ? 1 : 2;
+                    string modeLabel = _windParkourOverrideMode == 2
+                        ? "Bft 9 FIRTINA (21.0 m/s → ~0.90 m/s itme)"
+                        : "SAKİN GÖKDELEN (13.0 m/s ×1.38 → 0.0 N)";
+                    feedback = $"💨 [F2 · 606] {modeLabel} · 0.90m alçak parapet, 1.20m tam parapet, kapalı kabin ve +12m platform hazır! Sıfırlama: [F2:503].";
+                    return true;
+                }
+                case F2TestScenarioId.Machinery_SteamExcavatorAndRunesShowcase:
+                {
+                    SysVec3 basePos = new SysVec3(origin.x, origin.y, origin.z);
+                    _steamMachineryCtrl.Clear();
+                    _steamMachineryCtrl.PlaceLatheStation(basePos + new SysVec3(-4f, 0f, 3f), 0f);
+                    _steamMachineryCtrl.PlaceAssemblyBench(basePos + new SysVec3(-1f, 0f, 3f), 0f, MechanicalSubAssemblyRecipe.GearWheel);
+                    _steamMachineryCtrl.PlaceSteamEngine(basePos + new SysVec3(2.5f, 0f, 3f), 0f, null, creativeInstantStart: true);
+                    if (_steamMachineryCtrl.TryPlaceExcavatorBay(basePos + new SysVec3(8f, 0f, 4f), 0f, out uint exId, out _))
+                    {
+                        _steamMachineryCtrl.TryAdvanceExcavatorAssembly(exId, CanonicalInventoryItemIds.TrackedChassisKit);
+                        _steamMachineryCtrl.TryAdvanceExcavatorAssembly(exId, CanonicalInventoryItemIds.SteamEngineBlock);
+                        _steamMachineryCtrl.TryAdvanceExcavatorAssembly(exId, CanonicalInventoryItemIds.ExcavatorBoomAndBucket, creativeInstantStart: true);
+                    }
+                    _steamMachineryCtrl.PlaceTimeRuneStone(TimeRuneKind.Drying6x, basePos + new SysVec3(-3f, 0f, 0.5f), initialCrystals: 3);
+                    _steamMachineryCtrl.PlaceTimeRuneStone(TimeRuneKind.FlameTime4x, basePos + new SysVec3(0f, 0f, 0.5f), initialCrystals: 3);
+                    _steamMachineryCtrl.PlaceTimeRuneStone(TimeRuneKind.Cooling4x, basePos + new SysVec3(3f, 0f, 0.5f), initialCrystals: 3);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.CoalChunk, 0, 12, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SteelIngot, 0, 4, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.BoilerRepairPatchKit, 0, 2, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.IronTongs, 0, 1, _miningCtrl);
+                    _holsterCtrl.InventoryUi.TryAddHarvestedWorldItem(InventoryItemKind.SteamRockDrill, 0, 1, _miningCtrl);
+                    feedback = "⚙️ [F2 · 607] Torna, Montaj, Buhar Motoru (533.6 Nm), Ekskavatör (1/8), 3 Zaman Rünü (6×/4×/4×), Kömür/Çelik/Maşa/Yama/Kaya Delgisi hazır!";
+                    return true;
+                }
                 default:
                     feedback = $"⚠️ Bilinmeyen test senaryosu: {scenarioId}";
                     return false;
@@ -20405,6 +20831,7 @@ namespace Stratocraft.Character
         public bool TryExecuteSledgehammerStrikeOnAimedPiece(out string feedback)
         {
             feedback = string.Empty;
+            _holsterCtrl.TriggerHeldToolSwing(DemolitionToolCatalog.SledgehammerHitStopMs / 1000.0f);
             Ray camRay = GetCentralCrosshairRay();
             if (!_rigidTimberBridge.TryRaycastAimedPiece(camRay, 6.2f, out int pIdx, out Vector3 hitPt))
             {
@@ -20616,8 +21043,111 @@ namespace Stratocraft.Character
                 }
             }
 
+            // Alan A (A.3b): Kontrollu TNT arazi kazisi (3.80m toprak / 2.80m kaya, anakaya korunur, maks 12 yigin, 1.25x gevseme -> ExcavationSpoilPile)
+            int excavatedVoxels = 0;
+            int rockHitBlocked = 0;
+            int rInt = Mathf.CeilToInt(TerrainBedrockProfile.TntVoxelExcavationRadiusSoilM);
+            int cx0 = Mathf.FloorToInt(center.x);
+            int cy0 = Mathf.FloorToInt(center.y);
+            int cz0 = Mathf.FloorToInt(center.z);
+            float soilRSq = TerrainBedrockProfile.TntVoxelExcavationRadiusSoilM * TerrainBedrockProfile.TntVoxelExcavationRadiusSoilM;
+            float rockRSq = TerrainBedrockProfile.TntVoxelExcavationRadiusRockM * TerrainBedrockProfile.TntVoxelExcavationRadiusRockM;
+            float bedrockDepthAtBlast = TerrainBedrockProfile.SampleBedrockDepthM(center.x, center.z);
+            float surfaceRefY = _blueprintPlannerCtrl.ActivePitColumnTracker != null
+                ? _blueprintPlannerCtrl.ActivePitColumnTracker.BaseGroundY
+                : center.y;
+            for (int dx = -rInt; dx <= rInt; dx++)
+            for (int dz = -rInt; dz <= rInt; dz++)
+            {
+                int wx = cx0 + dx;
+                int wz = cz0 + dz;
+                int chX = wx >> 4;
+                int chZ = wz >> 4;
+                if (!_worldChunks.TryGetValue((chX, chZ), out uint[]? vox) || vox == null) continue;
+                int lx = wx - (chX << 4);
+                int lz = wz - (chZ << 4);
+                int colOff = (lz << 4) | lx;
+                int maxY = (vox.Length >> 8) - 1;
+                bool colChanged = false;
+                for (int dy = -rInt; dy <= rInt; dy++)
+                {
+                    int wy = cy0 + dy;
+                    if (wy <= 1 || wy > maxY) continue;
+                    float distSq = dx * dx + dy * dy + dz * dz;
+                    if (distSq > soilRSq) continue;
+                    uint rawCell = vox[(wy << 8) | colOff];
+                    byte matId = VoxelBitUtility.GetMaterialId(rawCell);
+                    if (matId == MaterialIdCatalog.Air) continue;
+                    if (matId == MaterialIdCatalog.Bedrock) { rockHitBlocked++; continue; }
+                    bool isRock = matId == MaterialIdCatalog.Stone || matId == MaterialIdCatalog.Cobblestone ||
+                                  matId == MaterialIdCatalog.Basalt || matId == MaterialIdCatalog.Marble;
+                    if (isRock && distSq > rockRSq) continue;
+                    if (matId != MaterialIdCatalog.Dirt && matId != MaterialIdCatalog.Grass &&
+                        matId != MaterialIdCatalog.Clay && matId != MaterialIdCatalog.Sand &&
+                        matId != MaterialIdCatalog.Gravel && !isRock)
+                    {
+                        continue;
+                    }
+                    if (surfaceRefY - wy > bedrockDepthAtBlast) { rockHitBlocked++; continue; }
+                    vox[(wy << 8) | colOff] = 0u;
+                    MarkSubChunkDirtyInternal(chX, chZ, wy, lx, lz, includeNeighbors: true, checkTreeFell: true);
+                    excavatedVoxels++;
+                    colChanged = true;
+                }
+                if (colChanged)
+                {
+                    // Yukaridan asagiya gercek kalan en yuksek kati voksel Y degerini tara (bosalan hava hucresi DEGIL!)
+                    int scanStartY = Mathf.Min(maxY, cy0 + rInt);
+                    float remainingSolidTopY = 0f;
+                    for (int sy = scanStartY; sy >= 1; sy--)
+                    {
+                        if (VoxelBitUtility.GetMaterialId(vox[(sy << 8) | colOff]) != MaterialIdCatalog.Air)
+                        {
+                            remainingSolidTopY = sy + 1.0f;
+                            break;
+                        }
+                    }
+                    _blueprintPlannerCtrl.OnPitTerrainVoxelChanged(wx, wz, remainingSolidTopY);
+                }
+            }
+            if (excavatedVoxels > 0)
+            {
+                float swellVolM3 = TerrainBedrockProfile.ComputeSwellVolumeM3(excavatedVoxels);
+                Vector3 spoilPos = center + new Vector3(TerrainBedrockProfile.SpoilMinRimClearanceM + 1.5f, 0f, 0f);
+                if (_excavationSpoilPiles.Count < TerrainBedrockProfile.TntMaxMergedExcavationPiles)
+                {
+                    _excavationSpoilPiles.Add(new ExcavationSpoilPile
+                    {
+                        Position = new SysVec3(spoilPos.x, spoilPos.y, spoilPos.z),
+                        VolumeM3 = swellVolM3,
+                        DistanceFromRimM = TerrainBedrockProfile.SpoilMinRimClearanceM + 1.5f,
+                        MaterialId = MaterialIdCatalog.Dirt
+                    });
+                }
+                else
+                {
+                    ExcavationSpoilPile last = _excavationSpoilPiles[_excavationSpoilPiles.Count - 1];
+                    last.VolumeM3 += swellVolM3;
+                    _excavationSpoilPiles[_excavationSpoilPiles.Count - 1] = last;
+                }
+                TotalExcavatedFoundationSoilUnits += excavatedVoxels;
+            }
+
             _concreteSlurryVisualCtrl.TriggerBlowoutSplash(center, ConcreteMixKind.StructuralC25, 28, SharedVoxelMaterial);
-            _miningCtrl.LastFeedbackText = $"💥 TNT #{ch.ChargeId} patladı! (Çekirdek {coreR:0.0}m / Şok {shockR:0.0}m | {demolished} blok yıkıldı, +{rubbleDropped} moloz)";
+            string excavSuffix = excavatedVoxels > 0
+                ? $" | Kazı: -{excavatedVoxels} m³ (yığın +{TerrainBedrockProfile.ComputeSwellVolumeM3(excavatedVoxels):0.0} m³)"
+                : (rockHitBlocked > 0 ? " | Anakaya korundu (Buharlı Kaya Delici 148 gerekir)" : string.Empty);
+            _miningCtrl.LastFeedbackText = $"💥 TNT #{ch.ChargeId} patladı! (Çekirdek {coreR:0.0}m / Şok {shockR:0.0}m | {demolished} blok yıkıldı, +{rubbleDropped} moloz{excavSuffix})";
+        }
+
+        private void HandleStructuralDiegeticWarning(Vector3 worldPos, byte warningFlags)
+        {
+            if (warningFlags == 0) return;
+            float now = Time.unscaledTime;
+            if (now - _lastDiegeticWarningAtSec < 0.25f) return;
+            _lastDiegeticWarningAtSec = now;
+            // Diegetic yalnizca fiziksel toz / catirti efekti (HUD uyari metni YOK!)
+            _concreteSlurryVisualCtrl.TriggerBlowoutSplash(worldPos, ConcreteMixKind.Grobeton, 10, SharedVoxelMaterial);
         }
 
         private void DestroyArmedTntSlot(int idx)
@@ -23043,11 +23573,36 @@ namespace Stratocraft.Character
             PhysicalCarryState carryBeforeDrop = _holsterCtrl.PhysicalCarry;
             string centralDropSummary = FormatPhysicalCarryDropSummary(in carryBeforeDrop);
 
-            int centralDropped = _holsterCtrl.DropCentralizedPhysicalCarryToWorld(
-                transform,
-                SharedVoxelMaterial,
-                _miningCtrl,
-                hardDropDeformsWetBricks: true);
+            int centralDropped = 0;
+            if (carryBeforeDrop.IsCarrying && carryBeforeDrop.Kind == CarryKind.MoldCrate)
+            {
+                BrickMoldKind moldKind = BrickMoldKind.BrickMold1;
+                if (carryBeforeDrop.TryGetSubEntry(0, out PhysicalCarrySubEntry moldSub))
+                {
+                    moldKind = (BrickMoldKind)moldSub.SubId;
+                }
+                _holsterCtrl.CarryCore.EmergencyDropPhysicalCarry(false, emitLog: false);
+                _holsterCtrl.CarryCore.ClearAllShoulderCargo();
+                Vector3 moldDropPos = ComputeGroundPlacementPosInFront(1.45f);
+                if (_timberSiteRigCtrl.TryPlaceBrickMoldVisual(moldKind, moldDropPos, SharedVoxelMaterial, out uint placedMoldId, out _))
+                {
+                    centralDropSummary = $"Ahşap Kalıp ({moldKind} #{placedMoldId}) yere kuruldu";
+                    centralDropped = 1;
+                }
+                else
+                {
+                    centralDropSummary = $"Ahşap Kalıp ({moldKind}) yerleştirilemedi";
+                }
+                _holsterCtrl.RecalculateTotalCarriedMassKg(0f);
+            }
+            else
+            {
+                centralDropped = _holsterCtrl.DropCentralizedPhysicalCarryToWorld(
+                    transform,
+                    SharedVoxelMaterial,
+                    _miningCtrl,
+                    hardDropDeformsWetBricks: !_holsterCtrl.IsCreativeMode);
+            }
 
             int droppedCount = centralDropped + _holsterCtrl.DropAllCarriedLoadsToWorld(
                 transform.position,
@@ -23088,7 +23643,7 @@ namespace Stratocraft.Character
             int cnt = Mathf.Max(1, carry.TotalUnitCount);
             return carry.Kind switch
             {
-                CarryKind.BrickStack => $"{cnt}× Pişmiş Tuğla",
+                CarryKind.BrickStack => FormatBrickStackDropLabel(in carry, cnt),
                 CarryKind.GreenBrickStack => $"{cnt}× Islak Yeşil Tuğla",
                 CarryKind.AshlarBlock => $"{cnt}× Kesme Taş",
                 CarryKind.RoofTileStack => $"{cnt}× Kiremit",
@@ -23105,6 +23660,20 @@ namespace Stratocraft.Character
                 CarryKind.FurnitureObj => $"Ahşap Mobilya ({carry.TotalMassKg:F0} kg)",
                 _ => $"{cnt}× Fiziksel Yük"
             };
+        }
+
+        private static string FormatBrickStackDropLabel(in PhysicalCarryState carry, int cnt)
+        {
+            if (carry.TryGetSubEntry(0, out PhysicalCarrySubEntry se))
+            {
+                if (se.ItemKindId == (ushort)InventoryItemKind.FiredBrick)
+                    return $"{cnt}× Pişmiş Tuğla";
+                if (se.ItemKindId == (ushort)InventoryItemKind.AdobeBrick)
+                    return se.Moisture01 > 0.08f ? $"{cnt}× Islak Yeşil Tuğla" : $"{cnt}× Kurumuş Tuğla";
+                if (se.ItemKindId == (ushort)InventoryItemKind.RoofTile)
+                    return $"{cnt}× Kiremit";
+            }
+            return $"{cnt}× Tuğla";
         }
 
         private static string JoinNonEmptyDropParts(string a, string b, string c, string d)

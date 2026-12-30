@@ -3,6 +3,7 @@
 using System;
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
+using Stratocraft.Core.Inventory;
 using Stratocraft.Core.Logging;
 using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Data;
@@ -1562,10 +1563,38 @@ namespace Stratocraft.Character
         {
             if (kind == InventoryItemKind.Empty) return;
             if (sharedMat != null) _lastSharedVoxelMat = sharedMat;
-            if (_droppedWorldItems.Count >= 192)
+            // 5N1K: MaxWorldDroppedItems = 256 (once 1.2m icindeki ayni kuru esyalari birlestir, yoksa >12m en eski esyayi sil)
+            const int MaxWorldDroppedItems = 256;
+            if (_droppedWorldItems.Count >= MaxWorldDroppedItems)
             {
-                if (_droppedWorldItems[0].VisualGo != null) UnityEngine.Object.Destroy(_droppedWorldItems[0].VisualGo);
-                _droppedWorldItems.RemoveAt(0);
+                bool isWetIncoming = kind == InventoryItemKind.AdobeBrick && ((dna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0 || subId == 1);
+                if (!isWetIncoming)
+                {
+                    for (int m = _droppedWorldItems.Count - 1; m >= 0; m--)
+                    {
+                        var ex = _droppedWorldItems[m];
+                        if (ex.ExplicitKind == kind && ex.MaterialId == subId &&
+                            (ex.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) == 0 &&
+                            (ex.Position - worldPos).sqrMagnitude <= 1.44f &&
+                            ex.Count < 16)
+                        {
+                            ex.Count += Mathf.Max(1, count);
+                            _droppedWorldItems[m] = ex;
+                            return;
+                        }
+                    }
+                }
+                int removeIdx = 0;
+                for (int r = 0; r < _droppedWorldItems.Count; r++)
+                {
+                    if ((_droppedWorldItems[r].Position - worldPos).sqrMagnitude > 144f)
+                    {
+                        removeIdx = r;
+                        break;
+                    }
+                }
+                if (_droppedWorldItems[removeIdx].VisualGo != null) UnityEngine.Object.Destroy(_droppedWorldItems[removeIdx].VisualGo);
+                _droppedWorldItems.RemoveAt(removeIdx);
             }
 
             if (dna.ShapeSeed == 0u)
@@ -1584,8 +1613,23 @@ namespace Stratocraft.Character
                 in dna,
                 out PhysicalItemArchetype archetype,
                 out byte resolvedMeshSubMat);
-            Mesh itemMesh = PhysicalItemMeshFactory.GetOrCreateMesh(archetype, resolvedMeshSubMat, in dna, out Vector3 naturalScale);
-            Vector3 worldScale = PhysicalItemMeshFactory.GetWorldGroundScale(archetype, naturalScale);
+            Mesh? catalogMesh = PhysicalItemMeshFactory.TryGetOrCreateItemKindGlbMesh(
+                (int)kind, subId, in dna, out Vector3 glbNaturalScale);
+            Mesh itemMesh;
+            Vector3 worldScale;
+            if (catalogMesh != null)
+            {
+                itemMesh = catalogMesh;
+                ref readonly ItemVisualCatalogEntry catEntry = ref ItemVisualCatalogRegistry.GetEntryRef((int)kind);
+                worldScale = archetype != PhysicalItemArchetype.None && archetype != PhysicalItemArchetype.ArchitecturalBlock
+                    ? PhysicalItemMeshFactory.GetWorldGroundScale(archetype, glbNaturalScale)
+                    : glbNaturalScale * (catEntry.IsValid ? catEntry.WorldScaleMultiplier : 1.65f);
+            }
+            else
+            {
+                itemMesh = PhysicalItemMeshFactory.GetOrCreateMesh(archetype, resolvedMeshSubMat, in dna, out Vector3 naturalScale);
+                worldScale = PhysicalItemMeshFactory.GetWorldGroundScale(archetype, naturalScale);
+            }
 
             string displayLabel = !string.IsNullOrEmpty(customLabel)
                 ? customLabel!
@@ -1700,8 +1744,27 @@ namespace Stratocraft.Character
                     archetype = VisualInventorySlot.MapToPhysicalArchetype(kind, subId);
                     if (archetype == PhysicalItemArchetype.None)
                     {
-                        archetype = PhysicalItemArchetype.ArchitecturalBlock;
-                        resolvedMeshSubMat = subId != 0 ? subId : MaterialIdCatalog.CutAshlarStone;
+                        ref readonly ItemVisualCatalogEntry catEntry = ref ItemVisualCatalogRegistry.GetEntryRef((int)kind);
+                        PhysicalItemArchetype safeFallback = catEntry.IsValid
+                            ? (PhysicalItemArchetype)catEntry.FallbackArchetypeId
+                            : PhysicalItemArchetype.None;
+                        // BOLUM F: Yalnizca VoxelBlock (6) duz blok olabilir; diger 21 None esya artik ItemVisualCatalogRegistry
+                        // uzerinden gercek .glb/prosedurel arketipe gider, asla sessizce duz tas kupe dusmez!
+                        if (kind == InventoryItemKind.VoxelBlock)
+                        {
+                            archetype = PhysicalItemArchetype.ArchitecturalBlock;
+                            resolvedMeshSubMat = subId != 0 ? subId : MaterialIdCatalog.CutAshlarStone;
+                        }
+                        else if (safeFallback != PhysicalItemArchetype.None && safeFallback != PhysicalItemArchetype.ArchitecturalBlock)
+                        {
+                            archetype = safeFallback;
+                            resolvedMeshSubMat = subId != 0 ? subId : catEntry.DefaultTargetMatId;
+                        }
+                        else
+                        {
+                            archetype = PhysicalItemArchetype.None;
+                            resolvedMeshSubMat = subId;
+                        }
                     }
                     else
                     {
@@ -2771,7 +2834,9 @@ namespace Stratocraft.Character
                             (ushort)pickCount,
                             unitKg,
                             effectiveSubId,
-                            moisture01: isWetAdobe ? 0.22f : 0f,
+                            moisture01: isWetAdobe
+                                ? (item.ShapeDna.StageByte > 0 ? item.ShapeDna.StageByte / 255f : 0.22f)
+                                : 0f,
                             compositeOrEntityId: 0u,
                             hasTwoPersonHaulerHook: false,
                             isCreativeMode: isCreative,

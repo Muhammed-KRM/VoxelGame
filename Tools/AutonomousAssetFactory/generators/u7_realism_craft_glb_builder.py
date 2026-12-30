@@ -85,10 +85,10 @@ U7_SOCKET_RATIOS: dict[str, dict[str, tuple[float, float, float]]] = {
     },
     "BrickDryingRack": {
         "Socket_Interact": (0.0, 0.45, 0.48),
-        "Socket_Shelf_Tier1": (0.0, 0.22, 0.0),
-        "Socket_Shelf_Tier2": (0.0, 0.43, 0.0),
-        "Socket_Shelf_Tier3": (0.0, 0.64, 0.0),
-        "Socket_RoofApex": (0.0, 0.98, 0.0),
+        "Socket_Shelf_Tier1": (0.0, 0.2284, 0.0),
+        "Socket_Shelf_Tier2": (0.0, 0.4423, 0.0),
+        "Socket_Shelf_Tier3": (0.0, 0.6563, 0.0),
+        "Socket_RoofApex": (0.0, 1.0, 0.0),
     },
     "CarpentryAssemblyBench": {
         "Socket_Interact": (0.0, 0.86, 0.48),
@@ -648,7 +648,7 @@ def _sculpt_curved_tile_mold(bm: Any, layer: Any) -> None:
 
 
 def _sculpt_brick_drying_rack(bm: Any, layer: Any) -> None:
-    """4. BrickDryingRack (2.20 x 2.15 x 1.15m) - 3 katli izgarali kurutma rafi + sundurmali yagmur catisi."""
+    """4. BrickDryingRack (2.20 x 2.15 x 1.15m) - Tamamen BOS 3 katli izgarali kurutma rafi + sundurmali yagmur catisi."""
     # 4 nem kesici tas kaide + 4 ana kose dikmesi
     for sx in (-0.90, 0.90):
         for sz in (-0.38, 0.38):
@@ -678,16 +678,13 @@ def _sculpt_brick_drying_rack(bm: Any, layer: Any) -> None:
                 rot_euler=(0.0, 0.0, math.copysign(0.62, sx)),
             )
 
-    # 3 katli hava akisli izgara kurutma rafi (Y = 0.42, 0.88, 1.34m)
-    tier_specs = (
-        (0.42, MAT_CLAY, False),  # Alt raf: taze islak yesil kil tuglalar (%22 nem)
-        (0.88, MAT_ADOBE_BRICK, False),  # Orta raf: yari kurumus kerpic/yesil tuglalar (%11 nem)
-        (1.34, MAT_ROOF_TILE, True),  # Ust raf: kuruyan kavisli kiremitler (%5 nem)
-    )
-    for ty, prod_mat, is_tile in tier_specs:
+    # 3 katli tamamen BOS hava akisli izgara kurutma rafi
+    # Raf kiriş merkezleri ty = 0.42, 0.88, 1.34m -> cita ust yuzeyleri = 0.491, 0.951, 1.411m
+    # Kat araligi 0.46m - cita kalinligi 0.032m = 0.428m net dikey bosluk (RoofTile 0.11m rahat sigar)
+    for ty in (0.42, 0.88, 1.34):
         for sx in (-0.90, 0.90):
             _u7_box(bm, layer, (sx, ty, 0.0), (0.09, 0.08, 0.84), (MAT_OAK_WOOD, 0, 174, 234))
-        # 4 aralikli boyuna izgara citasi (hava sirkulasyonu bosluklu!)
+        # 4 aralikli boyuna izgara citasi (dis cita merkezleri +-0.30m; 0 gomulu tugla/kiremit!)
         for sz in (-0.30, -0.10, 0.10, 0.30):
             _u7_box(
                 bm,
@@ -696,48 +693,24 @@ def _sculpt_brick_drying_rack(bm: Any, layer: Any) -> None:
                 (1.94, 0.032, 0.11),
                 (MAT_FORMWORK_BEECH, 0, 186, 238),
             )
-        # Raf ustunde aralikli hack dizilmis tugla / kiremitler
-        for idx, bx in enumerate((-0.68, -0.34, 0.0, 0.34, 0.68)):
-            yaw = 0.18 if idx % 2 == 0 else -0.18
-            if not is_tile:
-                for bz in (-0.17, 0.17):
-                    _u7_box(
-                        bm,
-                        layer,
-                        (bx, ty + 0.115, bz),
-                        (0.12, 0.082, 0.236),
-                        (prod_mat, 0, 172, 236),
-                        rot_euler=(0.0, yaw, 0.0),
-                    )
-            else:
-                # Kavisli kiremit cifti (2 egimli fasetle ters V/kemer kesit)
-                for side in (-1.0, 1.0):
-                    _u7_box(
-                        bm,
-                        layer,
-                        (bx + side * 0.042, ty + 0.115, 0.0),
-                        (0.105, 0.022, 0.40),
-                        (prod_mat, 0, 184, 244),
-                        rot_euler=(0.0, 0.0, -side * 0.46),
-                    )
 
-    # Ust yagmur koruyucu genis sacakli besik cati (X = 2.20m, Z = 1.15m, tepe Y = 2.15m)
+    # Ust yagmur koruyucu genis sacakli besik cati (X = 2.20m, Z = 1.15m, tepe Y = 2.15m exact)
     for sx in (-0.90, 0.0, 0.90):
         _u7_box(bm, layer, (sx, 1.66, 0.0), (0.09, 0.08, 0.96), (MAT_OAK_WOOD, 0, 176, 240))
         _u7_box(bm, layer, (sx, 1.88, 0.0), (0.09, 0.42, 0.09), (MAT_IRONWOOD, 0, 172, 242))
-    _u7_box(bm, layer, (0.0, 2.10, 0.0), (2.20, 0.09, 0.09), (MAT_IRONWOOD, 0, 176, 248))
+    _u7_box(bm, layer, (0.0, 2.105, 0.0), (2.20, 0.09, 0.09), (MAT_IRONWOOD, 0, 176, 248))
 
-    # On (+Z) ve Arka (-Z) egimli bindirmeli ahsap zona (shingle) cati panelleri (3 kademeli sira!)
+    # On (+Z) ve Arka (-Z) egimli bindirmeli ahsap zona (shingle) cati panelleri (3 kademeli sira; dis Z = +-0.575m exact)
     for sign_z in (-1.0, 1.0):
         pitch = sign_z * 0.54
         for course_idx, (cz_abs, cy, mat) in enumerate(
-            ((0.44, 1.73, MAT_TIMBER_SHINGLE), (0.27, 1.86, MAT_WOOD_PLANK), (0.11, 1.99, MAT_TIMBER_SHINGLE))
+            ((0.454, 1.725, MAT_TIMBER_SHINGLE), (0.282, 1.858, MAT_WOOD_PLANK), (0.110, 1.990, MAT_TIMBER_SHINGLE))
         ):
             _u7_box(
                 bm,
                 layer,
                 (0.0, cy + course_idx * 0.004, sign_z * cz_abs),
-                (2.20, 0.036, 0.25),
+                (2.20, 0.036, 0.26),
                 (mat, 0, 182, 246),
                 rot_euler=(pitch, 0.0, 0.0),
             )

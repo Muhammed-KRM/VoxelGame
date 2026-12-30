@@ -206,7 +206,7 @@ namespace Stratocraft.Character
 
     /// <summary>
     /// MIMARI_OZELLIKLERI_GELISTIRME_DOKUMANI Bolum 1 (KN-1, KN-2, KN-4), Bolum 6 &amp; Faz R6:
-    /// Tum (StructuralElementRole 0..63, ArchitecturalSchool 0..10, MaterialId) kombinasyonlarini ve
+    /// Tum (StructuralElementRole 0..64, ArchitecturalSchool 0..10, MaterialId) kombinasyonlarini ve
     /// Faz R6 kapsamindaki 23 yeni insaat aleti/kalip/istasyon/arac .glb varligini (toplam 65 + 23 = 88)
     /// 0-GC ile esleyen kanonik kayit defteri.
     /// </summary>
@@ -218,7 +218,7 @@ namespace Stratocraft.Character
         public const int RealismCraftU7GlbAssetCount = 11;
         public const int RealismCraftU7FirstAssetIndex = BaseModularGlbAssetCount + ConstructionRevisionGlbAssetCount;
         public const int TotalGlbAssetCount = BaseModularGlbAssetCount + ConstructionRevisionGlbAssetCount + RealismCraftU7GlbAssetCount;
-        public const int TotalStructuralRoleCount = 64;
+        public const int TotalStructuralRoleCount = 65;
         public const int TotalArchitecturalSchoolCount = 11;
         public const string ModularGlbDirectoryRelative = "Assets/Art/Generated/Structures_Modular";
         public const string ItemsGlbDirectoryRelative = "Assets/Art/Generated/Items";
@@ -498,7 +498,7 @@ namespace Stratocraft.Character
         }
 
         /// <summary>
-        /// (StructuralElementRole 0..63, ArchitecturalSchool 0..10, MaterialId) kombinasyonunu
+        /// (StructuralElementRole 0..64, ArchitecturalSchool 0..10, MaterialId) kombinasyonunu
         /// 65 .glb varligindan (0..64) dogru 3B modele 0-GC ile esler.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -900,6 +900,9 @@ namespace Stratocraft.Character
 
                 case StructuralElementRole.SlidingEarthFormwork:
                     return StructureGlbAssetId.SlidingEarthFormwork2m;
+
+                case StructuralElementRole.ArchSpringing:
+                    return StructureGlbAssetId.AshlarQuoinCorner;
 
                 default:
                     return StructureGlbAssetId.AshlarQuoinCorner;

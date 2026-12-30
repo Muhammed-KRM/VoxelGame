@@ -786,7 +786,9 @@ namespace Stratocraft.StandaloneCoreTests
         [Test]
         public void U7_SaveLoadV5_RoundTripsSpeciesDimensionsBenchDoorsAndCarry_AndReadsLegacyV4()
         {
-            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(6));
+            Assert.That(Stage1RigidTimberBridge.BinaryFormatVersion, Is.EqualTo(7));
+            Assert.That(Stage1RigidTimberBridge.MinSupportedBinaryFormatVersion, Is.EqualTo(7));
+            Assert.That(Stage1RigidTimberBridge.LegacyV6BinaryFormatVersion, Is.EqualTo(6));
             Assert.That(Stage1RigidTimberBridge.LegacyV5BinaryFormatVersion, Is.EqualTo(5));
             Assert.That(Stage1RigidTimberBridge.LegacyV4BinaryFormatVersion, Is.EqualTo(4));
 
@@ -917,7 +919,7 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(loaded.RevisionV5.PlayerCarryState.TotalMassKg, Is.EqualTo(58.0f).Within(0.05f));
             }
 
-            // 4) Legacy v4 stream geriye uyumluluk kontrolu
+            // 4) Clean Save v7 contract (A.0b): legacy v4 stream MUST be rejected with LegacyVersionResetRequired
             using var msV4 = new MemoryStream();
             using (var bw = new BinaryWriter(msV4, System.Text.Encoding.UTF8, leaveOpen: true))
             {
@@ -926,11 +928,13 @@ namespace Stratocraft.StandaloneCoreTests
             msV4.Position = 0;
             using (var br = new BinaryReader(msV4, System.Text.Encoding.UTF8, leaveOpen: true))
             {
-                bool okV4 = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot loadedV4, out BinarySaveReadStatus statusV4);
-                Assert.That(okV4, Is.True, $"Legacy v4 kayit v5 okuyucuda sorunsuz acilmali: {statusV4}");
-                Assert.That(loadedV4.FormatVersion, Is.EqualTo(4));
-                Assert.That(loadedV4.Pieces, Has.Length.EqualTo(1));
-                Assert.That(loadedV4.Pieces![0].Piece.Species, Is.EqualTo(TimberWoodSpecies.Cedar));
+                bool okV4 = Stage1RigidTimberBridge.TryReadBinarySnapshot(br, out BridgeBinarySaveSnapshot rejectedV4, out BinarySaveReadStatus statusV4);
+                Assert.That(okV4, Is.False, "Legacy v4 kayit temiz v7 okuyucuda reddedilmeli.");
+                Assert.That(statusV4, Is.EqualTo(BinarySaveReadStatus.LegacyVersionResetRequired));
+                Assert.That(rejectedV4.Pieces, Is.Null);
+                string warn = Stage1RigidTimberBridge.FormatLegacyVersionWarning(4);
+                Assert.That(warn, Does.Contain("v4"));
+                Assert.That(warn, Does.Contain("sürüm 7"));
             }
         }
     }

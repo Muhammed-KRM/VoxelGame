@@ -918,7 +918,12 @@ namespace Stratocraft.Physics.RigidTimber
         public RigidTimberPieceKind Kind;
         public TimberWoodSpecies Species;
         public TimberJoineryKind NotchFlags;
-        public byte Flags; // bit0: IsDry, bit1: IsGroundedAnchor, bit2: IsSplitFragment
+        public const byte FlagIsDry = 1 << 0;
+        public const byte FlagGroundedAnchor = 1 << 1;
+        public const byte FlagSplitFragment = 1 << 2;
+        public const byte FlagFracturedDebris = 1 << 4;
+
+        public byte Flags; // bit0: IsDry, bit1: IsGroundedAnchor, bit2: IsSplitFragment, bit4: FlagFracturedDebris
 
         public float LengthM;
         public float DiameterM;

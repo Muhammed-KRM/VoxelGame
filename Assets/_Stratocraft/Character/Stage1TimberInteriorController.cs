@@ -262,6 +262,7 @@ namespace Stratocraft.Character
         private Vector3 _lastThermalEvalPos;
         private int _lastThermalEvalStructGen = -1;
         private bool _lastThermalBlocksWind;
+        public bool LastThermalBlocksWind => _lastThermalBlocksWind;
 
         public IWorldSupportSurfaceQuery? SurfaceQueryRef { get; set; }
         public SiteStationAndPileRegistry? SitePileRegistryRef { get; set; }

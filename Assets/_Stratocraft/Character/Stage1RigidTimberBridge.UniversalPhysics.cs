@@ -2867,6 +2867,57 @@ namespace Stratocraft.Character
             }
 
             _soilSampler.WorldChunks = worldChunks;
+
+            // 5N1K Hata #7: Betonarme bina spawninda radye taban alaninin (+0.35m pay) zemin vokselleri -1.60m'ye kadar otomatik kazilir!
+            if (school == BuildingSchoolPlanKind.ReinforcedConcrete && !isSteelFrameVariant && worldChunks != null)
+            {
+                bool hasSlabBounds = false;
+                float minX = 0f, maxX = 0f, minZ = 0f, maxZ = 0f;
+                for (int i = 0; i < elements.Count; i++)
+                {
+                    if (elements[i].Kind != PlanElementKind.ConcreteFoundationSlab) continue;
+                    Vector3 p = new Vector3(elements[i].Position.X, elements[i].Position.Y, elements[i].Position.Z);
+                    Vector3 he = new Vector3(elements[i].HalfExtents.X, elements[i].HalfExtents.Y, elements[i].HalfExtents.Z);
+                    if (!hasSlabBounds)
+                    {
+                        minX = p.x - he.x; maxX = p.x + he.x;
+                        minZ = p.z - he.z; maxZ = p.z + he.z;
+                        hasSlabBounds = true;
+                    }
+                    else
+                    {
+                        if (p.x - he.x < minX) minX = p.x - he.x;
+                        if (p.x + he.x > maxX) maxX = p.x + he.x;
+                        if (p.z - he.z < minZ) minZ = p.z - he.z;
+                        if (p.z + he.z > maxZ) maxZ = p.z + he.z;
+                    }
+                }
+                if (hasSlabBounds)
+                {
+                    int x0 = Mathf.FloorToInt(minX - 0.35f);
+                    int x1 = Mathf.CeilToInt(maxX + 0.35f);
+                    int z0 = Mathf.FloorToInt(minZ - 0.35f);
+                    int z1 = Mathf.CeilToInt(maxZ + 0.35f);
+                    int yBot = Mathf.Clamp(Mathf.FloorToInt(buildingBaseY - ReinforcedConcretePlanEmitter.FoundationPitDepthM), 1, 250);
+                    int yTop = Mathf.Clamp(Mathf.CeilToInt(buildingBaseY - 0.05f), yBot, 250);
+                    for (int gx = x0; gx <= x1; gx++)
+                    {
+                        int cx = gx >> 4;
+                        int lx = gx - (cx << 4);
+                        for (int gz = z0; gz <= z1; gz++)
+                        {
+                            int cz = gz >> 4;
+                            if (!worldChunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null) continue;
+                            int lz = gz - (cz << 4);
+                            for (int gy = yBot; gy <= yTop; gy++)
+                            {
+                                vox[(gy << 8) | (lz << 4) | lx] = 0u;
+                            }
+                        }
+                    }
+                }
+            }
+
             int islandId = _nextIslandId++;
             int[] batchIndices = new int[elements.Count];
             Vector3[] batchPos = new Vector3[elements.Count];

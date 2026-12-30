@@ -48,15 +48,14 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(BrickAndCeramicProcessCore.StepClayTempering(ref temper, kneadDurationSec: 4.0f, emitLog: true), Is.True);
             Assert.That(temper.IsFullyTempered, Is.True);
 
-            Assert.That(BrickAndCeramicProcessCore.TrySandMold(ref mold4), Is.True);
-            Assert.That(mold4.State, Is.EqualTo(BrickMoldState.Sanded));
-            Assert.That(BrickAndCeramicProcessCore.TryFillMoldWithClay(ref mold4, false, temper.KneadProgress01, out bool warnSanded), Is.True);
-            Assert.That(warnSanded, Is.False);
-            Assert.That(mold4.State, Is.EqualTo(BrickMoldState.ClayFilled));
-            Assert.That(BrickAndCeramicProcessCore.TryStrikeFlat(ref mold4), Is.True);
-            Assert.That(mold4.State, Is.EqualTo(BrickMoldState.StruckFlat));
-
-            Assert.That(BrickAndCeramicProcessCore.TryDemold(ref mold4, greenBuffer, out DemoldResult sandedRes, emitLog: true), Is.True);
+            // C.4 tek kesintisiz 2.50s [E] basili tutma akisi (otomatik kumlama + kil basma + siyirma + cikarma)
+            Assert.That(BrickAndCeramicProcessCore.TryCompleteAtomicMoldHold(
+                ref mold4,
+                isAdobeMix: false,
+                usedRawClay: !temper.IsFullyTempered,
+                greenBuffer,
+                out DemoldResult sandedRes,
+                emitLog: true), Is.True);
             Assert.That(mold4.State, Is.EqualTo(BrickMoldState.Demolded));
             Assert.That(sandedRes.IntactGreenCount, Is.EqualTo(4));
             Assert.That(sandedRes.RuinedStuckCount, Is.EqualTo(0));
@@ -93,36 +92,36 @@ namespace Stratocraft.StandaloneCoreTests
             // 4) CurvedTileMold: yalnızca kiremit (IsTile = true) üretir, kerpiç kabul etmez; ateşe atılırsa yanar
             BrickMoldInstance tileMold = default;
             BrickAndCeramicProcessCore.TryPlaceMold(ref tileMold, BrickMoldKind.CurvedTileMold);
-            BrickAndCeramicProcessCore.TrySandMold(ref tileMold);
-            Assert.That(BrickAndCeramicProcessCore.TryFillMoldWithClay(ref tileMold, isAdobeMix: true, 1.0f, out _), Is.False);
-            Assert.That(BrickAndCeramicProcessCore.TryFillMoldWithClay(ref tileMold, isAdobeMix: false, 1.0f, out _), Is.True);
-            BrickAndCeramicProcessCore.TryStrikeFlat(ref tileMold);
-            BrickAndCeramicProcessCore.TryDemold(ref tileMold, greenBuffer, out DemoldResult tileRes);
+            Assert.That(BrickAndCeramicProcessCore.TryCompleteAtomicMoldHold(
+                ref tileMold, isAdobeMix: true, usedRawClay: false, greenBuffer, out _), Is.False);
+            Assert.That(BrickAndCeramicProcessCore.TryCompleteAtomicMoldHold(
+                ref tileMold, isAdobeMix: false, usedRawClay: false, greenBuffer, out DemoldResult tileRes), Is.True);
             Assert.That(tileRes.IntactGreenCount, Is.EqualTo(1));
             Assert.That(greenBuffer[0].IsTile, Is.True);
 
             BrickAndCeramicProcessCore.TossMoldIntoOpenFire(ref tileMold, emitLog: true);
             Assert.That(tileMold.IsDestroyedByFire, Is.True);
-            Assert.That(BrickAndCeramicProcessCore.TrySandMold(ref tileMold), Is.False);
+            Assert.That(BrickAndCeramicProcessCore.TryCompleteAtomicMoldHold(
+                ref tileMold, isAdobeMix: false, usedRawClay: false, greenBuffer, out _), Is.False);
         }
 
         [Test]
         public void T_U14_DryingBrick_SunnyAndBrazierDrying_UnshelteredRainMelt35_ShelteredRackProtection_And_WetDrop()
         {
-            // 1) Güneşli 20°C havada ~90 sn'de %22 -> %5 tam kuruma; mangal yanında 2.5x hızlı
+            // 1) Güneşli 20°C havada 900 sn (15 dk) %22 -> %5 tam kuruma; mangal yanında 2.5x hızlı (360 sn)
             DryingBrickSlot sunny = DryingBrickSlot.CreateGreen(isAdobe: false, isTile: false, isSheltered: false, initialTempC: 20f);
             DryingBrickSlot nearBrazier = DryingBrickSlot.CreateGreen(isAdobe: false, isTile: false, isSheltered: false, initialTempC: 20f);
 
-            BrickAndCeramicProcessCore.StepDryingSlot(ref nearBrazier, dtSeconds: 36.0f, ambientTempC: 20f, isRaining: false, nearLitHeatSource: true);
-            Assert.That(nearBrazier.IsFullyDriedForKiln, Is.True, "Yanan mangal yanında 2.5x hızla ~36 sn içinde kurumalıdır.");
+            BrickAndCeramicProcessCore.StepDryingSlot(ref nearBrazier, dtSeconds: BrickAndCeramicProcessCore.BrazierDryDurationSeconds, ambientTempC: 20f, isRaining: false, nearLitHeatSource: true);
+            Assert.That(nearBrazier.IsFullyDriedForKiln, Is.True, "Yanan mangal yanında 2.5x hızla 360 sn içinde kurumalıdır.");
 
-            BrickAndCeramicProcessCore.StepDryingSlot(ref sunny, dtSeconds: 92.0f, ambientTempC: 20f, isRaining: false, nearLitHeatSource: false, emitLog: true);
+            BrickAndCeramicProcessCore.StepDryingSlot(ref sunny, dtSeconds: BrickAndCeramicProcessCore.SunnyDryDurationSeconds, ambientTempC: 20f, isRaining: false, nearLitHeatSource: false, emitLog: true);
             Assert.That(sunny.Moisture01, Is.EqualTo(0.05f).Within(1e-3f));
             Assert.That(sunny.IsFullyDriedForKiln, Is.True);
 
             // 2) Kerpiç (Adobe) %22 -> %6 güneşte kuruyunca fırına girmeden biter
             DryingBrickSlot adobe = DryingBrickSlot.CreateGreen(isAdobe: true, isTile: false, isSheltered: true);
-            BrickAndCeramicProcessCore.StepDryingSlot(ref adobe, dtSeconds: 88.0f, ambientTempC: 22f, isRaining: false);
+            BrickAndCeramicProcessCore.StepDryingSlot(ref adobe, dtSeconds: 860.0f, ambientTempC: 22f, isRaining: false);
             Assert.That(adobe.IsFinishedAdobeBrick, Is.True);
             Assert.That(BrickAndCeramicProcessCore.CanLoadSlotIntoKiln(in adobe, out _), Is.False, "Kerpiç fırına girmez.");
 
@@ -202,7 +201,7 @@ namespace Stratocraft.StandaloneCoreTests
 
             Assert.That(BrickAndCeramicProcessCore.TryAssembleClampKiln(dryBatch20, fuelUnits: 5, mudSealed: false, out ClampKilnRecord unsealedKiln), Is.True);
             Assert.That(BrickAndCeramicProcessCore.TryIgniteKiln(ref unsealedKiln), Is.True);
-            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref unsealedKiln, dtSeconds: 125.0f, forcedTargetTempC: 950f, emitLog: true);
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref unsealedKiln, dtSeconds: BrickAndCeramicProcessCore.ClampKilnFiringDurationSec, forcedTargetTempC: 950f, emitLog: true);
             Assert.That(unsealedKiln.IsFiringComplete, Is.True);
             Assert.That(unsealedKiln.PeakTempC, Is.EqualTo(720.0f).Within(0.5f));
             Assert.That(unsealedKiln.Outcome, Is.EqualTo(KilnFiringOutcome.UnderfiredSoft));
@@ -221,16 +220,17 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(wetKiln.HasWetBrickSteamWarning, Is.True);
             Assert.That(wetKiln.WetBricksAboveSafeThreshold, Is.EqualTo(20));
             BrickAndCeramicProcessCore.TryIgniteKiln(ref wetKiln);
-            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref wetKiln, dtSeconds: 125.0f, forcedTargetTempC: 950f, emitLog: true);
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref wetKiln, dtSeconds: BrickAndCeramicProcessCore.ClampKilnFiringDurationSec, forcedTargetTempC: 950f, emitLog: true);
             Assert.That(wetKiln.SteamSpallingOccurred, Is.True);
             Assert.That(wetKiln.BrickRubbleCount, Is.InRange(8, 16), "%40–%80 (8..16 / 20) buhar patlaması molozu oluşmalıdır.");
             Assert.That(wetKiln.RubbleBatch.IsReusableConcreteAggregate, Is.True);
             Assert.That(wetKiln.RubbleBatch.CanUseInStructuralMasonry, Is.False);
 
-            // 3) >= 1400 °C Aşırı Ateşleme: Klinker tuğla + %25 yamulma kaybı (U3-7)
-            Assert.That(BrickAndCeramicProcessCore.TryAssembleClampKiln(dryBatch20, fuelUnits: 8, mudSealed: true, out ClampKilnRecord overfireKiln), Is.True);
+            // 3) >= 1400 °C Aşırı Ateşleme (kalıcı MasonryKiln + körük/kömür gereklidir): Klinker tuğla + %25 yamulma kaybı (U3-7)
+            Assert.That(BrickAndCeramicProcessCore.TryAssembleClampKiln(dryBatch20, fuelUnits: 8, mudSealed: true, out ClampKilnRecord overfireKiln, isPermanentMasonryKiln: true), Is.True);
+            overfireKiln.HasBellowsOrCoal = true;
             BrickAndCeramicProcessCore.TryIgniteKiln(ref overfireKiln);
-            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref overfireKiln, dtSeconds: 125.0f, forcedTargetTempC: 1420f);
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref overfireKiln, dtSeconds: BrickAndCeramicProcessCore.ClampKilnFiringDurationSec, forcedTargetTempC: 1420f);
             Assert.That(overfireKiln.Outcome, Is.EqualTo(KilnFiringOutcome.OverfiredClinker));
             Assert.That(overfireKiln.WarpedLossCount, Is.EqualTo(5), "20 tuğlanın %25'i (5 adet) eriyip yamulmalıdır.");
             Assert.That(overfireKiln.ClinkerBrickCount, Is.EqualTo(15));
@@ -248,7 +248,7 @@ namespace Stratocraft.StandaloneCoreTests
 
             BrickAndCeramicProcessCore.TryAssembleClampKiln(dryBatch32, fuelUnits: 8, mudSealed: true, out ClampKilnRecord kiln);
             BrickAndCeramicProcessCore.TryIgniteKiln(ref kiln);
-            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 125.0f, forcedTargetTempC: 950f);
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: BrickAndCeramicProcessCore.ClampKilnFiringDurationSec, forcedTargetTempC: 950f);
             Assert.That(kiln.IsFiringComplete, Is.True);
             Assert.That(kiln.GoodFiredCount, Is.EqualTo(32));
 
@@ -271,7 +271,7 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(kiln.RemainingToUnload, Is.EqualTo(28));
 
             // < 65 °C soğuduktan sonra BrickHod (12) ve El Arabası ile güvenli seri boşaltma (U3-12)
-            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 120.0f, ambientTempC: 20f);
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 660.0f, ambientTempC: 20f);
             Assert.That(kiln.CoolDownTempC, Is.LessThan(65.0f));
 
             KilnUnloadAttemptResult hodUnload = BrickAndCeramicProcessCore.TryUnloadFiredBricks(
@@ -438,7 +438,7 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(BrickAndCeramicProcessCore.TryDismantleClampKiln(in kiln, out float litBurnHp), Is.False);
             Assert.That(litBurnHp, Is.EqualTo(BrickAndCeramicProcessCore.BareHandBurnDamageHp));
 
-            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 125.0f, forcedTargetTempC: 950f, emitLog: true);
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: BrickAndCeramicProcessCore.ClampKilnFiringDurationSec, forcedTargetTempC: 950f, emitLog: true);
             Assert.That(kiln.IsFiringComplete, Is.True);
             Assert.That(kiln.PeakTempC, Is.EqualTo(950.0f).Within(0.5f));
             Assert.That(kiln.SteamSpallingOccurred, Is.False);
@@ -448,7 +448,7 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(kiln.WoodAshEmitted, Is.EqualTo(2));
 
             // 7) < 65°C soğut ve 16 terakota tuğlayı boşalt; boş soğuk fırın güvenle sökülür
-            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 130.0f, ambientTempC: 20f);
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 660.0f, ambientTempC: 20f);
             Assert.That(kiln.CoolDownTempC, Is.LessThan(BrickAndCeramicProcessCore.SafeBareHandUnloadTempC));
 
             KilnUnloadAttemptResult unloadRes = BrickAndCeramicProcessCore.TryUnloadFiredBricks(
@@ -501,13 +501,13 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(BrickAndCeramicProcessCore.TryIgniteKiln(ref kiln), Is.True);
 
             // 4) 100°C altında (~76°C) henüz su-buharı patlaması başlamaz
-            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 5.0f, forcedTargetTempC: 950f, ambientTempC: 20f);
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 45.0f, forcedTargetTempC: 950f, ambientTempC: 20f);
             Assert.That(kiln.CurrentTempC, Is.LessThan(BrickAndCeramicProcessCore.WaterSmokingZoneMinTempC));
             Assert.That(kiln.SteamSpallingOccurred, Is.False);
             Assert.That(kiln.BrickRubbleCount, Is.EqualTo(0));
 
-            // 5) 100–204°C su-buharı (water-smoking) kuşağına girdiğinde (~143.6°C >= 120°C) buhar patlaması tetiklenir!
-            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 6.0f, forcedTargetTempC: 950f, ambientTempC: 20f, emitLog: true);
+            // 5) 100–204°C su-buharı (water-smoking) kuşağına girdiğinde (~144.9°C >= 120°C) buhar patlaması tetiklenir!
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 55.0f, forcedTargetTempC: 950f, ambientTempC: 20f, emitLog: true);
             Assert.That(kiln.CurrentTempC, Is.InRange(
                 BrickAndCeramicProcessCore.WaterSmokingZoneMinTempC,
                 BrickAndCeramicProcessCore.WaterSmokingZoneMaxTempC));
@@ -515,7 +515,7 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(kiln.BrickRubbleCount, Is.EqualTo(3), "4 ıslak (%22) tuğlanın %75'i (3 adet) 100–204°C kuşağında parçalanmalıdır.");
 
             // 6) 950°C pişirim tamamlandığında moloz çifte sayılmaz; kalan 13 tuğla sağlam terakota olarak çıkar
-            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 115.0f, forcedTargetTempC: 950f, ambientTempC: 20f, emitLog: true);
+            BrickAndCeramicProcessCore.StepKilnFiringAndCooldown(ref kiln, dtSeconds: 985.0f, forcedTargetTempC: 950f, ambientTempC: 20f, emitLog: true);
             Assert.That(kiln.IsFiringComplete, Is.True);
             Assert.That(kiln.Outcome, Is.EqualTo(KilnFiringOutcome.ProperlyFiredTerracotta));
             Assert.That(kiln.BrickRubbleCount, Is.EqualTo(3));

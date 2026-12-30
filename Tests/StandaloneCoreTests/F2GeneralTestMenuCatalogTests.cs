@@ -49,7 +49,7 @@ namespace Stratocraft.StandaloneCoreTests
             F2TestScenarioEntry[] buf = new F2TestScenarioEntry[F2GeneralTestMenuCatalog.MaxSearchResults];
 
             int u4Count = F2GeneralTestMenuCatalog.CopyScenariosForCategory(F2TestCategoryId.BrickAndKilnU4, buf);
-            Assert.That(u4Count, Is.EqualTo(10));
+            Assert.That(u4Count, Is.EqualTo(13));
             for (int i = 0; i < u4Count; i++)
             {
                 Assert.That(buf[i].Category, Is.EqualTo(F2TestCategoryId.BrickAndKilnU4));

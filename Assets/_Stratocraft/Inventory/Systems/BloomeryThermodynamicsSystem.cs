@@ -68,6 +68,7 @@ namespace Stratocraft.Inventory.Systems
         public int SparkStrikeCount;
         public int WoodFuelUnits;
         public int CharcoalUnits;
+        public int CoalUnits;
         public int CrushedOreUnits;
         public byte OreMaterialId;
         public float OreSmeltSpeedMultiplier;
@@ -82,6 +83,7 @@ namespace Stratocraft.Inventory.Systems
         public bool HasTappedSlagShard;
 
         public const int MaxCharcoalUnits = 12;
+        public const int MaxCoalUnits = 8;
         public const int MaxCrushedOreUnits = 8;
         public const int MaxWoodUnits = 8;
         public const int RequiredSparkStrikes = 2;
@@ -91,6 +93,10 @@ namespace Stratocraft.Inventory.Systems
         public const float CopperMeltThresholdCelsius = 1085.0f;
         public const float IronBloomThresholdCelsius = 1230.0f;
         public const float MaxFurnaceCelsius = 1315.0f;
+        public const float CoalPeakTempBonusC = 95.0f;
+        public const float CoalBellowsSpanC = 615.0f;
+        public const float CoalBurnDurationSec = 24.0f * 1.80f;
+        public const float SteelTapMinTempC = 1340.0f;
         public const float CrushedOreSmeltSpeedMultiplier = 1.00f;
         public const float RoastedOreSmeltSpeedMultiplier = 0.85f;
         public const float RawOreSmeltSpeedMultiplier = 0.70f;
@@ -117,6 +123,7 @@ namespace Stratocraft.Inventory.Systems
         public byte ConcreteMixKind;
         public byte IsSolidifiedExpired;
         public float PotLifeRemainingSec;
+        public float Moisture01;
         public PhysicalItemShapeDna ShapeDna;
     }
 
@@ -144,6 +151,13 @@ namespace Stratocraft.Inventory.Systems
             _entries[index].ConcreteMixKind = concreteMixKind;
             _entries[index].PotLifeRemainingSec = potLifeRemainingSec;
             _entries[index].IsSolidifiedExpired = isSolidifiedExpired;
+            return true;
+        }
+
+        public bool TrySetMoisture(int index, float moisture01)
+        {
+            if ((uint)index >= (uint)Count) return false;
+            _entries[index].Moisture01 = Math.Clamp(moisture01, 0f, 1f);
             return true;
         }
 
@@ -427,6 +441,44 @@ namespace Stratocraft.Inventory.Systems
         public static bool ApplyBloomeryFlintStrike(ref BloomeryFurnaceState state, out bool ignited) =>
             ApplyBloomeryFlintStrike(ref state, precipMmPerHour: 0f, hasOpenSkyAbove: false, out ignited);
 
+        public static float ComputeEffectiveMaxTempC(in BloomeryFurnaceState s) =>
+            s.CoalUnits > 0
+                ? BloomeryFurnaceState.MaxFurnaceCelsius + BloomeryFurnaceState.CoalPeakTempBonusC
+                : BloomeryFurnaceState.MaxFurnaceCelsius;
+
+        public static float ComputeTargetFurnaceTempC(in BloomeryFurnaceState s)
+        {
+            float maxC = ComputeEffectiveMaxTempC(in s);
+            float spanC = s.CoalUnits > 0 ? BloomeryFurnaceState.CoalBellowsSpanC : 550.0f;
+            return MathF.Min(maxC, BloomeryFurnaceState.NaturalDraftCapCelsius + spanC * s.BellowsAirflow01);
+        }
+
+        public static bool TryChargeCoalUnit(ref BloomeryFurnaceState s)
+        {
+            if (s.CoalUnits >= BloomeryFurnaceState.MaxCoalUnits) return false;
+            s.CoalUnits++;
+            return true;
+        }
+
+        /// <summary>
+        /// BOLUM E.1: Demir sungeri + tas komuru (CoalUnits >= 2) + >= 1340 C + demir masa (IronTongs 143)
+        /// ile karbonlu celik kulcesi (SteelIngot 150) cekilir.
+        /// </summary>
+        public static bool TryTapSteelIngot(ref BloomeryFurnaceState s, bool playerHoldingIronTongs143)
+        {
+            if (!playerHoldingIronTongs143) return false;
+            if (s.OreMaterialId != BloomeryFurnaceState.IronMatId ||
+                !s.HasReadyIronBloom ||
+                s.CoalUnits < 2 ||
+                s.TemperatureCelsius < BloomeryFurnaceState.SteelTapMinTempC)
+            {
+                return false;
+            }
+            s.CoalUnits -= 2;
+            s.HasReadyIronBloom = false;
+            return true;
+        }
+
         public static bool ApplyBloomeryFlintStrike(
             ref BloomeryFurnaceState state,
             float precipMmPerHour,
@@ -434,7 +486,7 @@ namespace Stratocraft.Inventory.Systems
             out bool ignited)
         {
             ignited = false;
-            if (state.IsLit || (state.CharcoalUnits <= 0 && state.WoodFuelUnits <= 0)) return false;
+            if (state.IsLit || (state.CoalUnits <= 0 && state.CharcoalUnits <= 0 && state.WoodFuelUnits <= 0)) return false;
 
             if (hasOpenSkyAbove && precipMmPerHour >= HeavyRainExtinguishThresholdMmPerHour)
             {
@@ -547,7 +599,7 @@ namespace Stratocraft.Inventory.Systems
             }
 
             float targetTemp = 20.0f;
-            if (!state.IsLit || (state.CharcoalUnits <= 0 && state.WoodFuelUnits <= 0))
+            if (!state.IsLit || (state.CoalUnits <= 0 && state.CharcoalUnits <= 0 && state.WoodFuelUnits <= 0))
             {
                 if (state.IsLit)
                 {
@@ -556,23 +608,21 @@ namespace Stratocraft.Inventory.Systems
                 }
                 targetTemp = 20.0f;
             }
-            else if (state.CharcoalUnits <= 0 && state.WoodFuelUnits > 0)
+            else if (state.CoalUnits <= 0 && state.CharcoalUnits <= 0 && state.WoodFuelUnits > 0)
             {
                 // Odun atesi koruklense bile Bakir (1085C) / Demir (1230C) derecesine cikamaz!
                 targetTemp = 735.0f + 85.0f * state.BellowsAirflow01;
             }
             else
             {
-                // Odun komuru var: tuyere + koruk + pompalama olmadan ~795 C sinirinda kalir
+                // Tas komuru veya odun komuru var: tuyere + koruk + pompalama olmadan ~795 C sinirinda kalir
                 if (!state.HasClayTuyere || !state.HasLeatherBellows || !state.IsFrontClayPlugIntact || state.BellowsAirflow01 <= 0.0001f)
                 {
                     targetTemp = BloomeryFurnaceState.NaturalDraftCapCelsius;
                 }
                 else
                 {
-                    targetTemp = MathF.Min(
-                        BloomeryFurnaceState.MaxFurnaceCelsius,
-                        BloomeryFurnaceState.NaturalDraftCapCelsius + 550.0f * state.BellowsAirflow01);
+                    targetTemp = ComputeTargetFurnaceTempC(in state);
                 }
             }
 
@@ -588,19 +638,29 @@ namespace Stratocraft.Inventory.Systems
             if (state.IsLit)
             {
                 state.FuelBurnTimerSec += dt * (1.0f + 0.55f * state.BellowsAirflow01);
-                while (state.FuelBurnTimerSec >= 24.0f)
+                // Yakit tuketim onceligi (BOLUM E.1): Coal (43.2s) -> Charcoal (24.0s) -> Wood (24.0s)
+                while (state.IsLit)
                 {
-                    state.FuelBurnTimerSec -= 24.0f;
-                    if (state.CharcoalUnits > 0)
+                    if (state.CoalUnits > 0)
                     {
+                        if (state.FuelBurnTimerSec < BloomeryFurnaceState.CoalBurnDurationSec) break;
+                        state.FuelBurnTimerSec -= BloomeryFurnaceState.CoalBurnDurationSec;
+                        state.CoalUnits--;
+                    }
+                    else if (state.CharcoalUnits > 0)
+                    {
+                        if (state.FuelBurnTimerSec < 24.0f) break;
+                        state.FuelBurnTimerSec -= 24.0f;
                         state.CharcoalUnits--;
                     }
                     else if (state.WoodFuelUnits > 0)
                     {
+                        if (state.FuelBurnTimerSec < 24.0f) break;
+                        state.FuelBurnTimerSec -= 24.0f;
                         state.WoodFuelUnits--;
                     }
 
-                    if (state.CharcoalUnits <= 0 && state.WoodFuelUnits <= 0)
+                    if (state.CoalUnits <= 0 && state.CharcoalUnits <= 0 && state.WoodFuelUnits <= 0)
                     {
                         state.IsLit = false;
                         state.SparkStrikeCount = 0;
@@ -610,7 +670,7 @@ namespace Stratocraft.Inventory.Systems
                 }
             }
 
-            if (state.IsLit && state.CrushedOreUnits > 0 && state.CharcoalUnits > 0)
+            if (state.IsLit && state.CrushedOreUnits > 0 && (state.CoalUnits > 0 || state.CharcoalUnits > 0))
             {
                 float smeltSpeedMul = state.OreSmeltSpeedMultiplier <= 0.001f
                     ? BloomeryFurnaceState.CrushedOreSmeltSpeedMultiplier
@@ -631,7 +691,8 @@ namespace Stratocraft.Inventory.Systems
                             {
                                 state.OreSmeltSpeedMultiplier = BloomeryFurnaceState.CrushedOreSmeltSpeedMultiplier;
                             }
-                            state.CharcoalUnits -= Math.Min(state.CharcoalUnits, 2);
+                            if (state.CharcoalUnits > 0) state.CharcoalUnits -= Math.Min(state.CharcoalUnits, 2);
+                            else state.CoalUnits -= Math.Min(state.CoalUnits, 1);
                             state.HasMoltenCopperReady = true;
                         }
                     }
@@ -653,7 +714,8 @@ namespace Stratocraft.Inventory.Systems
                             {
                                 state.OreSmeltSpeedMultiplier = BloomeryFurnaceState.CrushedOreSmeltSpeedMultiplier;
                             }
-                            state.CharcoalUnits -= Math.Min(state.CharcoalUnits, 2);
+                            if (state.CharcoalUnits > 0) state.CharcoalUnits -= Math.Min(state.CharcoalUnits, 2);
+                            else state.CoalUnits -= Math.Min(state.CoalUnits, 1);
                             state.HasReadyIronBloom = true;
                             state.HasTappedSlagShard = true;
                         }

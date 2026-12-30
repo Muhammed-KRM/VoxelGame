@@ -264,7 +264,7 @@ namespace Stratocraft.StandaloneCoreTests
                 ReducedAemBondEvaluator.CreateInterface(15u, in pierR, in tieRod, new Vector3(1.4f, 1.90f, 0f), Vector3.UnitX, 0.12f, 0.12f, TimberJoineryKind.SteelTorqueBolt)
             };
             byte[] matsB = { MaterialIdCatalog.CutAshlarStone, MaterialIdCatalog.CutAshlarStone, MaterialIdCatalog.CutAshlarStone, MaterialIdCatalog.CutAshlarStone, MaterialIdCatalog.CutAshlarStone, MaterialIdCatalog.IronTieBeamBlock };
-            byte[] rolesB = { (byte)StructuralElementRole.AshlarMasonryWall, (byte)StructuralElementRole.AshlarMasonryWall, (byte)StructuralElementRole.ArchVoussoir, (byte)StructuralElementRole.ArchVoussoir, (byte)StructuralElementRole.ArchKeystone, (byte)StructuralElementRole.IronTieRod };
+            byte[] rolesB = { (byte)StructuralElementRole.ArchSpringing, (byte)StructuralElementRole.ArchSpringing, (byte)StructuralElementRole.ArchVoussoir, (byte)StructuralElementRole.ArchVoussoir, (byte)StructuralElementRole.ArchKeystone, (byte)StructuralElementRole.IronTieRod };
             byte[] mortarsB = { (byte)MortarType.Horasan, (byte)MortarType.Horasan, (byte)MortarType.Horasan, (byte)MortarType.Horasan, (byte)MortarType.Horasan, (byte)MortarType.None };
             float[] curesB = { 1f, 1f, 1f, 1f, 1f, 1f };
             byte[] tFlagsB = { 0, 0, 0, 0, 0, 0 };

@@ -35,6 +35,13 @@ namespace Stratocraft.UI.Config
         FullStats = 2
     }
 
+    public enum WorldInteractionPromptMode : byte
+    {
+        AlwaysOn = 0,
+        OnlyWhenF3Open = 1,
+        Off = 2
+    }
+
     [Serializable]
     public struct KeyBindingPair
     {
@@ -364,6 +371,39 @@ namespace Stratocraft.UI.Config
         public bool EnableAcousticSubtitles = true;
         public string SqliteTelemetryLogLevel = "Information";
 
+        public static Action<byte, byte, byte>? OnPromptSettingsLiveChanged;
+
+        // 5N1K Evrensel Sembol Etkilesim Dili (0-Tofu Piksel Atlas + 6 Kategori Filtresi)
+        public WorldInteractionPromptMode InteractionPromptMode = WorldInteractionPromptMode.AlwaysOn;
+        public bool PromptCatGroundItems = true;
+        public bool PromptCatStations = true;
+        public bool PromptCatStructures = true;
+        public bool PromptCatTerrainAndNature = true;
+        public bool PromptCatVehiclesAndMachines = true;
+        public bool PromptCatBlockedReasons = true;
+
+        public byte ComputePromptCategoryMask()
+        {
+            byte mask = 0;
+            if (PromptCatGroundItems) mask |= 1 << 0;
+            if (PromptCatStations) mask |= 1 << 1;
+            if (PromptCatStructures) mask |= 1 << 2;
+            if (PromptCatTerrainAndNature) mask |= 1 << 3;
+            if (PromptCatVehiclesAndMachines) mask |= 1 << 4;
+            if (PromptCatBlockedReasons) mask |= 1 << 5;
+            return mask;
+        }
+
+        public void ApplyPromptCategoryMask(byte mask)
+        {
+            PromptCatGroundItems = (mask & (1 << 0)) != 0;
+            PromptCatStations = (mask & (1 << 1)) != 0;
+            PromptCatStructures = (mask & (1 << 2)) != 0;
+            PromptCatTerrainAndNature = (mask & (1 << 3)) != 0;
+            PromptCatVehiclesAndMachines = (mask & (1 << 4)) != 0;
+            PromptCatBlockedReasons = (mask & (1 << 5)) != 0;
+        }
+
         public void ClampAndValidate()
         {
             LanguageCode = string.Equals(LanguageCode, "EN", StringComparison.OrdinalIgnoreCase) ? "EN" : "TR";
@@ -381,6 +421,11 @@ namespace Stratocraft.UI.Config
             if (string.IsNullOrWhiteSpace(SqliteTelemetryLogLevel))
             {
                 SqliteTelemetryLogLevel = "Information";
+            }
+
+            if (!Enum.IsDefined(typeof(WorldInteractionPromptMode), InteractionPromptMode))
+            {
+                InteractionPromptMode = WorldInteractionPromptMode.AlwaysOn;
             }
         }
 
@@ -402,7 +447,14 @@ namespace Stratocraft.UI.Config
                 ColorblindMode = ColorblindMode,
                 CameraShakeScale = CameraShakeScale,
                 EnableAcousticSubtitles = EnableAcousticSubtitles,
-                SqliteTelemetryLogLevel = SqliteTelemetryLogLevel
+                SqliteTelemetryLogLevel = SqliteTelemetryLogLevel,
+                InteractionPromptMode = InteractionPromptMode,
+                PromptCatGroundItems = PromptCatGroundItems,
+                PromptCatStations = PromptCatStations,
+                PromptCatStructures = PromptCatStructures,
+                PromptCatTerrainAndNature = PromptCatTerrainAndNature,
+                PromptCatVehiclesAndMachines = PromptCatVehiclesAndMachines,
+                PromptCatBlockedReasons = PromptCatBlockedReasons
             };
         }
 
@@ -723,7 +775,14 @@ namespace Stratocraft.UI.Config
                     ["colorblindMode"] = GameplayAndHud.ColorblindMode.ToString(),
                     ["cameraShakeScale"] = GameplayAndHud.CameraShakeScale,
                     ["enableAcousticSubtitles"] = GameplayAndHud.EnableAcousticSubtitles,
-                    ["sqliteTelemetryLogLevel"] = GameplayAndHud.SqliteTelemetryLogLevel
+                    ["sqliteTelemetryLogLevel"] = GameplayAndHud.SqliteTelemetryLogLevel,
+                    ["interactionPromptMode"] = GameplayAndHud.InteractionPromptMode.ToString(),
+                    ["promptCatGroundItems"] = GameplayAndHud.PromptCatGroundItems,
+                    ["promptCatStations"] = GameplayAndHud.PromptCatStations,
+                    ["promptCatStructures"] = GameplayAndHud.PromptCatStructures,
+                    ["promptCatTerrainAndNature"] = GameplayAndHud.PromptCatTerrainAndNature,
+                    ["promptCatVehiclesAndMachines"] = GameplayAndHud.PromptCatVehiclesAndMachines,
+                    ["promptCatBlockedReasons"] = GameplayAndHud.PromptCatBlockedReasons
                 },
                 ["network"] = new Dictionary<string, object?>
                 {
@@ -869,6 +928,13 @@ namespace Stratocraft.UI.Config
                 h.CameraShakeScale = StratocraftMiniJson.GetFloat(hud, "cameraShakeScale", h.CameraShakeScale);
                 h.EnableAcousticSubtitles = StratocraftMiniJson.GetBool(hud, "enableAcousticSubtitles", h.EnableAcousticSubtitles);
                 h.SqliteTelemetryLogLevel = StratocraftMiniJson.GetString(hud, "sqliteTelemetryLogLevel", h.SqliteTelemetryLogLevel);
+                h.InteractionPromptMode = StratocraftMiniJson.GetEnum(hud, "interactionPromptMode", h.InteractionPromptMode);
+                h.PromptCatGroundItems = StratocraftMiniJson.GetBool(hud, "promptCatGroundItems", h.PromptCatGroundItems);
+                h.PromptCatStations = StratocraftMiniJson.GetBool(hud, "promptCatStations", h.PromptCatStations);
+                h.PromptCatStructures = StratocraftMiniJson.GetBool(hud, "promptCatStructures", h.PromptCatStructures);
+                h.PromptCatTerrainAndNature = StratocraftMiniJson.GetBool(hud, "promptCatTerrainAndNature", h.PromptCatTerrainAndNature);
+                h.PromptCatVehiclesAndMachines = StratocraftMiniJson.GetBool(hud, "promptCatVehiclesAndMachines", h.PromptCatVehiclesAndMachines);
+                h.PromptCatBlockedReasons = StratocraftMiniJson.GetBool(hud, "promptCatBlockedReasons", h.PromptCatBlockedReasons);
             }
 
             Dictionary<string, object?>? net = StratocraftMiniJson.GetObject(root, "network");

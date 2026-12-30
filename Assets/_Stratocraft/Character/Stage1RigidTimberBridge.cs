@@ -6,10 +6,12 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Stratocraft.Core.Construction;
 using Stratocraft.Core.Logging;
+using Stratocraft.Core.Persistence;
 using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.Concrete;
 using Stratocraft.Physics.RigidTimber;
+using Stratocraft.Physics.Systems;
 using Stratocraft.Voxel.Jobs;
 using SysVec3 = System.Numerics.Vector3;
 using SysQuat = System.Numerics.Quaternion;
@@ -331,7 +333,7 @@ namespace Stratocraft.Character
         }
 
         // =========================================================================
-        // Faz U7 / Dalga 3: BinaryFormatVersion = 6 Save/Load Codec (v1..v5 Backward-Compatible)
+        // 5N1K Adim A.0b: Temiz BinaryFormatVersion = 7 Save/Load Codec (v1..v6 aktarimi YOK)
         // =========================================================================
 
         public const uint BinaryFormatMagic = 0x52544232u; // 'RTB2'
@@ -339,10 +341,94 @@ namespace Stratocraft.Character
         public const int LegacyV3BinaryFormatVersion = 3;
         public const int LegacyV4BinaryFormatVersion = 4;
         public const int LegacyV5BinaryFormatVersion = 5;
-        public const int BinaryFormatVersion = 6;
+        public const int LegacyV6BinaryFormatVersion = 6;
+        public const int MinSupportedBinaryFormatVersion = 7;
+        public const int BinaryFormatVersion = 7;
         public const uint RevisionV4TailMagic = 0x52563453u; // 'RV4S'
         public const uint RevisionV5TailMagic = 0x52563553u; // 'RV5S'
         public const uint RevisionV6TailMagic = 0x52563653u; // 'RV6S'
+        public const uint RevisionV7TailMagic = 0x52563753u; // 'RV7S'
+
+        public static string FormatLegacyVersionWarning(int fileVersion)
+            => $"⚠️ Eski sürüm kayıt (v{fileVersion}) yeni mekaniklerle uyumsuz — eski dünya verisi temizlenip temiz sürüm 7 dünya başlatıldı!";
+
+        public const string CorruptV7SaveWarningMessage =
+            "⚠️ Sürüm 7 kayıt dosyası bozuk — yükleme reddedildi, yedek veya temiz dünya başlatın!";
+
+        public const string PieceCapPanelRubbleWarningMessage =
+            "⚠️ Uyarı: Yapı Parça Tavanı (8192) — Panel bütün olarak moloz oldu!";
+
+        public const int MaxActivePiecesCap = 8192;
+        public const int ReserveHeadroomPieces = 256;
+        public const int MaxSplitSafeActivePieces = MaxActivePiecesCap - ReserveHeadroomPieces;
+        public const int MinFreePieceSlotsPoolCapacity = 512;
+        public const float TwoPhaseWallSplitRadiusM = 4.5f;
+        public const int TwoPhaseWallSplitMaxMergedRubblePiles = 12;
+        public const int TwoPhaseWallSplitMinSubpieces = 4;
+        public const int TwoPhaseWallSplitMaxSubpieces = 8;
+        public const float TwoPhaseWallSplitBondFallbackRadiusM = 1.5f;
+
+        /// <summary>
+        /// 5N1K Adim A.0a: Parca tavanindaki 256 parcalik guvenlik boslugu korunarak bolunme yapilip yapilamayacagini kontrol eder.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool CanSplitMacroWallPanelSafely(int currentActivePieceCount, out string warningMessage)
+        {
+            if (currentActivePieceCount < MaxSplitSafeActivePieces)
+            {
+                warningMessage = string.Empty;
+                return true;
+            }
+            warningMessage = PieceCapPanelRubbleWarningMessage;
+            return false;
+        }
+
+        /// <summary>
+        /// 5N1K Adim A.0a: Iki fazli duvar bolunmesi sonrasi bag aktarim hedef alt parcasini secer:
+        /// (1) dot(childNormal, bondNormal) &gt;= 0.5f en yakin alt parca,
+        /// (2) yoksa mesafe &lt;= 1.5m en yakin alt parca,
+        /// (3) yoksa -1 (bag koparilir ve ada yeniden hesaplanir).
+        /// </summary>
+        public static int SelectBondTransferChildIndex(
+            ReadOnlySpan<SysVec3> childPositions,
+            ReadOnlySpan<SysVec3> childNormals,
+            SysVec3 bondAnchorPos,
+            SysVec3 bondNormal)
+        {
+            int count = Math.Min(childPositions.Length, childNormals.Length);
+            if (count <= 0) return -1;
+
+            float normLenSq = bondNormal.LengthSquared();
+            SysVec3 bn = normLenSq > 1e-8f ? SysVec3.Normalize(bondNormal) : SysVec3.UnitY;
+
+            int bestAligned = -1;
+            float bestAlignedDistSq = float.PositiveInfinity;
+            int bestNearest = -1;
+            float bestNearestDistSq = TwoPhaseWallSplitBondFallbackRadiusM * TwoPhaseWallSplitBondFallbackRadiusM;
+
+            for (int i = 0; i < count; i++)
+            {
+                float distSq = SysVec3.DistanceSquared(childPositions[i], bondAnchorPos);
+                if (distSq <= bestNearestDistSq)
+                {
+                    bestNearestDistSq = distSq;
+                    bestNearest = i;
+                }
+
+                float cNormLenSq = childNormals[i].LengthSquared();
+                if (cNormLenSq > 1e-8f)
+                {
+                    SysVec3 cn = SysVec3.Normalize(childNormals[i]);
+                    if (SysVec3.Dot(cn, bn) >= 0.5f && distSq < bestAlignedDistSq)
+                    {
+                        bestAlignedDistSq = distSq;
+                        bestAligned = i;
+                    }
+                }
+            }
+
+            return bestAligned >= 0 ? bestAligned : bestNearest;
+        }
 
         /// <summary>
         /// 5N1K Alan 7: Load sonrasi chunk zemini tam oturmadan yanlis Ground Watchdog / OnTerrainVoxelChanged
@@ -460,6 +546,12 @@ namespace Stratocraft.Character
                     status = BinarySaveReadStatus.UnsupportedVersion;
                     return false;
                 }
+                if (ver < MinSupportedBinaryFormatVersion)
+                {
+                    formatVersion = ver;
+                    status = BinarySaveReadStatus.LegacyVersionResetRequired;
+                    return false;
+                }
 
                 uint npId = br.ReadUInt32();
                 uint nbId = br.ReadUInt32();
@@ -471,7 +563,7 @@ namespace Stratocraft.Character
                     return false;
                 }
 
-                long minBytesPerPiece = ver >= 6 ? 335L : (ver >= 5 ? 330L : (ver >= 4 ? 309L : (ver >= 3 ? 302L : 287L)));
+                long minBytesPerPiece = 336L; // v7: v6(335) + 1 byte StructuralMetaFlags
                 if (!HasRemainingStreamBytes(br, ((long)rawCount * minBytesPerPiece) + 4L))
                 {
                     status = BinarySaveReadStatus.TruncatedPayload;
@@ -623,6 +715,11 @@ namespace Stratocraft.Character
                 bw.Write(float.IsFinite(rec.PlacedAtGameSec) && rec.PlacedAtGameSec >= 0f ? rec.PlacedAtGameSec : 0f);
             }
 
+            if (formatVersion >= 7)
+            {
+                bw.Write(rec.StructuralMetaFlags);
+            }
+
             FacetedVoxelTriangle[]? customTris = rec.CustomLocalTris;
             if (customTris != null && customTris.Length > 0)
             {
@@ -671,7 +768,13 @@ namespace Stratocraft.Character
                 return false;
             }
 
-            long minPieceBytes = formatVersion >= 5 ? 330L : (formatVersion >= 4 ? 309L : (formatVersion >= 3 ? 302L : 287L));
+            if (formatVersion < MinSupportedBinaryFormatVersion)
+            {
+                status = BinarySaveReadStatus.LegacyVersionResetRequired;
+                return false;
+            }
+
+            long minPieceBytes = 336L;
             if (!HasRemainingStreamBytes(br, minPieceBytes))
             {
                 status = BinarySaveReadStatus.TruncatedPayload;
@@ -790,11 +893,11 @@ namespace Stratocraft.Character
                 rec.Moisture01 = (rec.Piece.Flags & 1) != 0 ? 0.12f : 0.35f;
                 rec.Decay01 = 0f;
                 rec.SawCutProgress01 = 0f;
-                // v5 ve oncesi kayitlarda parca LegacySaveMigrated bayragiyla guvenle isaretlenir.
-                rec.EnvDamageFlags = (byte)PieceEnvDamageFlags.LegacySaveMigrated;
+                // Temiz v7: v1..v6 migrasyon/shim yok.
+                rec.EnvDamageFlags = 0;
                 rec.PlacedAtGameSec = 0f;
+                rec.StructuralMetaFlags = 0;
 
-                if (formatVersion >= 3)
                 {
                     rec.StructuralRole = br.ReadByte();
                     rec.MortarType = br.ReadByte();
@@ -809,7 +912,6 @@ namespace Stratocraft.Character
                     rec.PaintColorId = savedPaint <= 8 ? savedPaint : (byte)0;
                 }
 
-                if (formatVersion >= 4)
                 {
                     byte rawMix = br.ReadByte();
                     rec.ConcreteMix = rawMix <= (byte)ConcreteMixKind.HydraulicResonanceC40
@@ -822,17 +924,7 @@ namespace Stratocraft.Character
                         ? rawPuddleIdx
                         : (short)-1;
                 }
-                else if (rec.MortarType == (byte)MortarType.PortlandConcrete)
-                {
-                    // Legacy v3 concrete upgrade default: map PortlandConcrete -> StructuralC25
-                    rec.ConcreteMix = ConcreteMixKind.StructuralC25;
-                    bool alreadyCompactedOrCured = rec.CureRatio01 >= 0.99f ||
-                        (rec.TempFlags & (byte)TemporarySupportFlags.IsVibratedConcrete) != 0;
-                    rec.AirVoid01 = alreadyCompactedOrCured ? 0f : ConcreteMixConstants.DefaultInitialAirVoid01;
-                    rec.LinkedSlurryPuddleIdx = -1;
-                }
 
-                if (formatVersion >= 5)
                 {
                     byte rawSp = br.ReadByte();
                     rec.WoodSpeciesId = rawSp < WoodSpeciesPhysicsLut.CanonicalSpeciesCount ? rawSp : (byte)rec.Piece.Species;
@@ -849,11 +941,14 @@ namespace Stratocraft.Character
                     rec.SawCutProgress01 = float.IsFinite(rs) ? Math.Clamp(rs, 0f, 1f) : 0f;
                 }
 
-                if (formatVersion >= 6)
                 {
                     rec.EnvDamageFlags = br.ReadByte();
                     float rp = br.ReadSingle();
                     rec.PlacedAtGameSec = float.IsFinite(rp) && rp >= 0f ? rp : 0f;
+                }
+
+                {
+                    rec.StructuralMetaFlags = br.ReadByte();
                 }
 
                 byte hasCustomMesh = br.ReadByte();
@@ -1113,6 +1208,21 @@ namespace Stratocraft.Character
             {
                 snapshot.RevisionV6.WriteTo(bw);
             }
+
+            if (formatVersion >= 7)
+            {
+                RevisionV7SavePayload v7ToWrite = snapshot.RevisionV7;
+                if (v7ToWrite.StructuralMetaFlags == null && pieces != null && pieceCount > 0)
+                {
+                    var metaArr = new byte[pieceCount];
+                    for (int i = 0; i < pieceCount; i++)
+                    {
+                        metaArr[i] = pieces[i].StructuralMetaFlags;
+                    }
+                    v7ToWrite.StructuralMetaFlags = metaArr;
+                }
+                v7ToWrite.WriteTo(bw);
+            }
         }
 
         public static bool TryReadBinarySnapshot(
@@ -1124,6 +1234,7 @@ namespace Stratocraft.Character
             snapshot.RevisionV4 = RevisionV4SavePayload.CreateDefault();
             snapshot.RevisionV5 = RevisionV5SavePayload.CreateDefault();
             snapshot.RevisionV6 = RevisionV6SavePayload.CreateDefault();
+            snapshot.RevisionV7 = RevisionV7SavePayload.CreateDefault();
 
             if (!TryReadAndValidateStreamHeader(
                     br,
@@ -1233,12 +1344,24 @@ namespace Stratocraft.Character
             }
 
             RevisionV6SavePayload rev6Payload = RevisionV6SavePayload.CreateDefault();
-            if (formatVersion >= 6)
+            if (!RevisionV6SavePayload.TryReadFrom(reader, out rev6Payload, out status))
             {
-                if (!RevisionV6SavePayload.TryReadFrom(reader, out rev6Payload, out status))
+                snapshot = default;
+                return false;
+            }
+
+            RevisionV7SavePayload rev7Payload = RevisionV7SavePayload.CreateDefault();
+            if (!RevisionV7SavePayload.TryReadFrom(reader, out rev7Payload, out status))
+            {
+                snapshot = default;
+                return false;
+            }
+            if (rev7Payload.StructuralMetaFlags != null)
+            {
+                int copyLen = Math.Min(pieces.Length, rev7Payload.StructuralMetaFlags.Length);
+                for (int i = 0; i < copyLen; i++)
                 {
-                    snapshot = default;
-                    return false;
+                    pieces[i].StructuralMetaFlags = rev7Payload.StructuralMetaFlags[i];
                 }
             }
 
@@ -1252,7 +1375,8 @@ namespace Stratocraft.Character
                 Bonds = bonds,
                 RevisionV4 = revPayload,
                 RevisionV5 = rev5Payload,
-                RevisionV6 = rev6Payload
+                RevisionV6 = rev6Payload,
+                RevisionV7 = rev7Payload
             };
             status = BinarySaveReadStatus.Success;
             return true;
@@ -1268,7 +1392,9 @@ namespace Stratocraft.Character
         UnsupportedVersion = 4,
         InvalidSectionCount = 5,
         TruncatedPayload = 6,
-        InvalidRevisionTailMagic = 7
+        InvalidRevisionTailMagic = 7,
+        LegacyVersionResetRequired = 8,
+        ChecksumMismatch = 9
     }
 
     public enum RevisionV4CargoCarrierKind : byte
@@ -1342,6 +1468,8 @@ namespace Stratocraft.Character
         // v6+ (5N1K Alan 1/3/7: EnvDamageFlags + PlacedAtGameSec kaliciligi)
         public byte EnvDamageFlags;
         public float PlacedAtGameSec;
+        // v7+ (5N1K A.0a / B.0: ortak yapisal meta bayraklari)
+        public byte StructuralMetaFlags;
         // Custom local mesh triangles
         public FacetedVoxelTriangle[]? CustomLocalTris;
     }
@@ -1682,6 +1810,384 @@ namespace Stratocraft.Character
         }
     }
 
+    /// <summary>
+    /// 5N1K Adim A.0b / A.3b: Temel hafriyat yigini kaydi (v7 temiz kayit kuyrugu).
+    /// </summary>
+    public struct SpoilPileRecord
+    {
+        public float X;
+        public float Y;
+        public float Z;
+        public float VolumeM3;
+        public byte MaterialId;
+    }
+
+    /// <summary>
+    /// 5N1K Adim A.0b: Temiz surum 7 bina plani &amp; temel ilerleme kaydi.
+    /// </summary>
+    public struct PlanV7Record
+    {
+        public uint PlanId;
+        public byte StructuralSystemKind;
+        public byte FoundationTier;
+        public byte BasementStoryCount;
+        public byte OutriggerInterval;
+        public byte PitMismatchPolicy;
+        public float BaseGroundY;
+        public float PitDepthM;
+        public float RequiredM3;
+        public float ExcavatedM3;
+        public int BoredPilesDone;
+        public int BoredPilesReq;
+        public int RockSocketsDone;
+        public int RockSocketsReq;
+        public int[]? PaidSurvivalRebarByStory;
+        public SpoilPileRecord[]? SpoilPiles;
+    }
+
+    /// <summary>
+    /// 5N1K Adim A.0b / A.5: Yuksek yapi lojistik istasyon kaydi (TowerCrane / ConcretePump / SiteHoist).
+    /// </summary>
+    public struct HighRiseStationV7Record
+    {
+        public uint StationId;
+        public byte Kind;
+        public byte Flags;
+        public float X;
+        public float Y;
+        public float Z;
+        public float Yaw;
+        public float HeightM;
+        public uint LinkedIslandId;
+        public int[]? TieInStories;
+    }
+
+    /// <summary>
+    /// 5N1K Adim A.0b: Temiz BinaryFormatVersion = 7 ek kayit yuku ('RV7S' + ByteLen + IEEE CRC32 zarfli).
+    /// </summary>
+    public struct RevisionV7SavePayload
+    {
+        public const int EnvelopeHeaderByteLength = 12; // Magic(4) + ByteLen(4) + Crc32(4)
+        public const int MaxPlansCap = 512;
+        public const int MaxStationsCap = 512;
+        public const int MaxSubListCap = 2048;
+
+        public byte[]? StructuralMetaFlags;
+        public PlanV7Record[]? Plans;
+        public HighRiseStationV7Record[]? HighRiseStations;
+
+        public static RevisionV7SavePayload CreateDefault() => default;
+
+        public readonly void WriteTo(BinaryWriter bw)
+        {
+            if (bw == null) throw new ArgumentNullException(nameof(bw));
+
+            using var bodyStream = new MemoryStream(64);
+            using (var bodyWriter = new BinaryWriter(bodyStream, System.Text.Encoding.UTF8, leaveOpen: true))
+            {
+                // [0] uint PieceCount -> byte[PieceCount] StructuralMetaFlags
+                uint metaCount = StructuralMetaFlags != null ? (uint)StructuralMetaFlags.Length : 0u;
+                bodyWriter.Write(metaCount);
+                if (metaCount > 0u)
+                {
+                    bodyWriter.Write(StructuralMetaFlags!, 0, (int)metaCount);
+                }
+
+                // [1] int PlanCount -> PlanV7Record[]
+                int planCount = Plans != null ? Plans.Length : 0;
+                bodyWriter.Write(planCount);
+                for (int i = 0; i < planCount; i++)
+                {
+                    ref readonly PlanV7Record pr = ref Plans![i];
+                    bodyWriter.Write(pr.PlanId);
+                    bodyWriter.Write(pr.StructuralSystemKind);
+                    bodyWriter.Write(pr.FoundationTier);
+                    bodyWriter.Write(pr.BasementStoryCount);
+                    bodyWriter.Write(pr.OutriggerInterval);
+                    bodyWriter.Write(pr.PitMismatchPolicy);
+                    bodyWriter.Write(float.IsFinite(pr.BaseGroundY) ? pr.BaseGroundY : 0f);
+                    bodyWriter.Write(float.IsFinite(pr.PitDepthM) ? pr.PitDepthM : 0f);
+                    bodyWriter.Write(float.IsFinite(pr.RequiredM3) ? pr.RequiredM3 : 0f);
+                    bodyWriter.Write(float.IsFinite(pr.ExcavatedM3) ? pr.ExcavatedM3 : 0f);
+                    bodyWriter.Write(pr.BoredPilesDone);
+                    bodyWriter.Write(pr.BoredPilesReq);
+                    bodyWriter.Write(pr.RockSocketsDone);
+                    bodyWriter.Write(pr.RockSocketsReq);
+
+                    int rebarCount = pr.PaidSurvivalRebarByStory != null ? pr.PaidSurvivalRebarByStory.Length : 0;
+                    bodyWriter.Write(rebarCount);
+                    for (int r = 0; r < rebarCount; r++)
+                    {
+                        bodyWriter.Write(pr.PaidSurvivalRebarByStory![r]);
+                    }
+
+                    int spoilCount = pr.SpoilPiles != null ? pr.SpoilPiles.Length : 0;
+                    bodyWriter.Write(spoilCount);
+                    for (int s = 0; s < spoilCount; s++)
+                    {
+                        ref readonly SpoilPileRecord sp = ref pr.SpoilPiles![s];
+                        bodyWriter.Write(float.IsFinite(sp.X) ? sp.X : 0f);
+                        bodyWriter.Write(float.IsFinite(sp.Y) ? sp.Y : 0f);
+                        bodyWriter.Write(float.IsFinite(sp.Z) ? sp.Z : 0f);
+                        bodyWriter.Write(float.IsFinite(sp.VolumeM3) ? MathF.Max(0f, sp.VolumeM3) : 0f);
+                        bodyWriter.Write(sp.MaterialId);
+                    }
+                }
+
+                // [2] int LogisticsCount -> HighRiseStationV7Record[]
+                int stCount = HighRiseStations != null ? HighRiseStations.Length : 0;
+                bodyWriter.Write(stCount);
+                for (int i = 0; i < stCount; i++)
+                {
+                    ref readonly HighRiseStationV7Record st = ref HighRiseStations![i];
+                    bodyWriter.Write(st.StationId);
+                    bodyWriter.Write(st.Kind);
+                    bodyWriter.Write(st.Flags);
+                    bodyWriter.Write(float.IsFinite(st.X) ? st.X : 0f);
+                    bodyWriter.Write(float.IsFinite(st.Y) ? st.Y : 0f);
+                    bodyWriter.Write(float.IsFinite(st.Z) ? st.Z : 0f);
+                    bodyWriter.Write(float.IsFinite(st.Yaw) ? st.Yaw : 0f);
+                    bodyWriter.Write(float.IsFinite(st.HeightM) ? MathF.Max(0f, st.HeightM) : 0f);
+                    bodyWriter.Write(st.LinkedIslandId);
+
+                    int tieCount = st.TieInStories != null ? st.TieInStories.Length : 0;
+                    bodyWriter.Write(tieCount);
+                    for (int t = 0; t < tieCount; t++)
+                    {
+                        bodyWriter.Write(st.TieInStories![t]);
+                    }
+                }
+            }
+
+            byte[] body = bodyStream.ToArray();
+            uint crc = Crc32.Compute(body);
+            bw.Write(Stage1RigidTimberBridge.RevisionV7TailMagic);
+            bw.Write((uint)body.Length);
+            bw.Write(crc);
+            if (body.Length > 0)
+            {
+                bw.Write(body, 0, body.Length);
+            }
+        }
+
+        public static bool TryReadFrom(
+            BinaryReader? br,
+            out RevisionV7SavePayload payload,
+            out BinarySaveReadStatus status)
+        {
+            payload = CreateDefault();
+            if (br == null)
+            {
+                status = BinarySaveReadStatus.NullReader;
+                return false;
+            }
+            if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(br, EnvelopeHeaderByteLength))
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                return false;
+            }
+
+            try
+            {
+                uint magic = br.ReadUInt32();
+                if (magic != Stage1RigidTimberBridge.RevisionV7TailMagic)
+                {
+                    status = BinarySaveReadStatus.InvalidRevisionTailMagic;
+                    return false;
+                }
+
+                uint byteLen = br.ReadUInt32();
+                uint expectedCrc = br.ReadUInt32();
+                if (byteLen > 16u * 1024u * 1024u || !Stage1RigidTimberBridge.HasRemainingStreamBytes(br, byteLen))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    return false;
+                }
+
+                byte[] body = byteLen > 0u ? br.ReadBytes((int)byteLen) : Array.Empty<byte>();
+                if (body.Length != (int)byteLen)
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    return false;
+                }
+
+                uint actualCrc = Crc32.Compute(body);
+                if (actualCrc != expectedCrc)
+                {
+                    status = BinarySaveReadStatus.ChecksumMismatch;
+                    return false;
+                }
+
+                using var ms = new MemoryStream(body, writable: false);
+                using var bodyBr = new BinaryReader(ms, System.Text.Encoding.UTF8, leaveOpen: true);
+
+                if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(bodyBr, 4L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    return false;
+                }
+                uint metaCount = bodyBr.ReadUInt32();
+                if (metaCount > Stage1RigidTimberBridge.MaxSerializedPiecesCap ||
+                    !Stage1RigidTimberBridge.HasRemainingStreamBytes(bodyBr, metaCount))
+                {
+                    status = BinarySaveReadStatus.InvalidSectionCount;
+                    return false;
+                }
+                byte[]? metaFlags = metaCount > 0u ? bodyBr.ReadBytes((int)metaCount) : Array.Empty<byte>();
+
+                if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(bodyBr, 4L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    return false;
+                }
+                int planCount = bodyBr.ReadInt32();
+                if (planCount < 0 || planCount > MaxPlansCap)
+                {
+                    status = BinarySaveReadStatus.InvalidSectionCount;
+                    return false;
+                }
+                PlanV7Record[] plans = planCount > 0 ? new PlanV7Record[planCount] : Array.Empty<PlanV7Record>();
+                for (int i = 0; i < planCount; i++)
+                {
+                    if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(bodyBr, 45L))
+                    {
+                        status = BinarySaveReadStatus.TruncatedPayload;
+                        return false;
+                    }
+                    var pr = new PlanV7Record
+                    {
+                        PlanId = bodyBr.ReadUInt32(),
+                        StructuralSystemKind = bodyBr.ReadByte(),
+                        FoundationTier = bodyBr.ReadByte(),
+                        BasementStoryCount = bodyBr.ReadByte(),
+                        OutriggerInterval = bodyBr.ReadByte(),
+                        PitMismatchPolicy = bodyBr.ReadByte(),
+                        BaseGroundY = bodyBr.ReadSingle(),
+                        PitDepthM = bodyBr.ReadSingle(),
+                        RequiredM3 = bodyBr.ReadSingle(),
+                        ExcavatedM3 = bodyBr.ReadSingle(),
+                        BoredPilesDone = bodyBr.ReadInt32(),
+                        BoredPilesReq = bodyBr.ReadInt32(),
+                        RockSocketsDone = bodyBr.ReadInt32(),
+                        RockSocketsReq = bodyBr.ReadInt32()
+                    };
+
+                    int rebarCount = bodyBr.ReadInt32();
+                    if (rebarCount < 0 || rebarCount > MaxSubListCap ||
+                        !Stage1RigidTimberBridge.HasRemainingStreamBytes(bodyBr, (long)rebarCount * 4L))
+                    {
+                        status = BinarySaveReadStatus.InvalidSectionCount;
+                        return false;
+                    }
+                    if (rebarCount > 0)
+                    {
+                        var rebar = new int[rebarCount];
+                        for (int r = 0; r < rebarCount; r++) rebar[r] = bodyBr.ReadInt32();
+                        pr.PaidSurvivalRebarByStory = rebar;
+                    }
+
+                    if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(bodyBr, 4L))
+                    {
+                        status = BinarySaveReadStatus.TruncatedPayload;
+                        return false;
+                    }
+                    int spoilCount = bodyBr.ReadInt32();
+                    if (spoilCount < 0 || spoilCount > MaxSubListCap ||
+                        !Stage1RigidTimberBridge.HasRemainingStreamBytes(bodyBr, (long)spoilCount * 17L))
+                    {
+                        status = BinarySaveReadStatus.InvalidSectionCount;
+                        return false;
+                    }
+                    if (spoilCount > 0)
+                    {
+                        var spoils = new SpoilPileRecord[spoilCount];
+                        for (int s = 0; s < spoilCount; s++)
+                        {
+                            spoils[s] = new SpoilPileRecord
+                            {
+                                X = bodyBr.ReadSingle(),
+                                Y = bodyBr.ReadSingle(),
+                                Z = bodyBr.ReadSingle(),
+                                VolumeM3 = bodyBr.ReadSingle(),
+                                MaterialId = bodyBr.ReadByte()
+                            };
+                        }
+                        pr.SpoilPiles = spoils;
+                    }
+                    plans[i] = pr;
+                }
+
+                if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(bodyBr, 4L))
+                {
+                    status = BinarySaveReadStatus.TruncatedPayload;
+                    return false;
+                }
+                int stCount = bodyBr.ReadInt32();
+                if (stCount < 0 || stCount > MaxStationsCap)
+                {
+                    status = BinarySaveReadStatus.InvalidSectionCount;
+                    return false;
+                }
+                HighRiseStationV7Record[] stations = stCount > 0 ? new HighRiseStationV7Record[stCount] : Array.Empty<HighRiseStationV7Record>();
+                for (int i = 0; i < stCount; i++)
+                {
+                    if (!Stage1RigidTimberBridge.HasRemainingStreamBytes(bodyBr, 34L))
+                    {
+                        status = BinarySaveReadStatus.TruncatedPayload;
+                        return false;
+                    }
+                    var st = new HighRiseStationV7Record
+                    {
+                        StationId = bodyBr.ReadUInt32(),
+                        Kind = bodyBr.ReadByte(),
+                        Flags = bodyBr.ReadByte(),
+                        X = bodyBr.ReadSingle(),
+                        Y = bodyBr.ReadSingle(),
+                        Z = bodyBr.ReadSingle(),
+                        Yaw = bodyBr.ReadSingle(),
+                        HeightM = bodyBr.ReadSingle(),
+                        LinkedIslandId = bodyBr.ReadUInt32()
+                    };
+                    int tieCount = bodyBr.ReadInt32();
+                    if (tieCount < 0 || tieCount > MaxSubListCap ||
+                        !Stage1RigidTimberBridge.HasRemainingStreamBytes(bodyBr, (long)tieCount * 4L))
+                    {
+                        status = BinarySaveReadStatus.InvalidSectionCount;
+                        return false;
+                    }
+                    if (tieCount > 0)
+                    {
+                        var ties = new int[tieCount];
+                        for (int t = 0; t < tieCount; t++) ties[t] = bodyBr.ReadInt32();
+                        st.TieInStories = ties;
+                    }
+                    stations[i] = st;
+                }
+
+                payload = new RevisionV7SavePayload
+                {
+                    StructuralMetaFlags = metaFlags,
+                    Plans = plans,
+                    HighRiseStations = stations
+                };
+                status = BinarySaveReadStatus.Success;
+                return true;
+            }
+            catch (EndOfStreamException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                payload = CreateDefault();
+                return false;
+            }
+            catch (IOException)
+            {
+                status = BinarySaveReadStatus.TruncatedPayload;
+                payload = CreateDefault();
+                return false;
+            }
+        }
+    }
+
     public struct BridgeBinarySaveSnapshot
     {
         public int FormatVersion;
@@ -1693,6 +2199,7 @@ namespace Stratocraft.Character
         public RevisionV4SavePayload RevisionV4;
         public RevisionV5SavePayload RevisionV5;
         public RevisionV6SavePayload RevisionV6;
+        public RevisionV7SavePayload RevisionV7;
     }
 
     /// <summary>
@@ -3018,7 +3525,20 @@ namespace Stratocraft.Character
         private float[] _pieceAirVoid01 = new float[128];                    // [0..0.35] taze beton hava boslugu
         private int[] _pieceLinkedSlurryPuddleIdx = CreateFilledIntArray(128, -1); // ViscousConcreteSlurrySystem ada indeksi
         private byte[] _piecePaintColorId = new byte[128];                   // 0=Boyasiz, 1..8=8 renk paleti
-        private byte[] _pieceEnvDamageFlags = new byte[128];                 // PieceEnvDamageFlags (5N1K Alan 1 & 3)
+        private byte[] _pieceEnvDamageFlags = new byte[128];                 // PieceEnvDamageFlags (5N1K Alan 1 & 3, DOKUNULMAZ)
+        private byte[] _pieceStructuralMetaFlags = new byte[128];            // PieceStructuralMetaFlags (5N1K A.0a / B.0 ortak dizi)
+        private float[] _pieceWarningCrackTimerSec = new float[128];         // Alan B (B.8): 1.50s diegetic catlak sayaci (diske KAYDEDILMEZ!)
+        private byte[] _pieceWarningCrackExpired = new byte[128];            // Alan B (B.8): 1.50s doldu -> hala zorlaniyorsa aninda cokme!
+        private byte[] _pieceWarningFlags = new byte[128];                   // Alan B (B.5b/B.6/B.7/B.8): cozucu uyari bayraklari (0 B GC)
+        private bool _hasWarningCrackPieces;
+        private float _maxIndexedPieceHalfExtXZ;
+        private float _groundWind10mMps;
+        private System.Numerics.Vector2 _groundWind10mDirXZ;
+        public const float TunnelStepM = 0.40f;
+        public const int TunnelConsecVoidSteps = 4;
+        public const float TunnelVoidRatioLimit = 0.60f;
+        public const float GroundLossTolM = 0.35f;
+        public event Action<Vector3, byte>? OnStructuralDiegeticWarning;
         private float[] _piecePlacedAtGameSec = new float[128];              // Yerlestirildigi _bridgeElapsedTimeSec zamani
         private float[] _pieceMoisture01 = CreateFilledFloatArray(128, 0.25f);
         private float[] _pieceDecay01 = new float[128];
@@ -3036,15 +3556,19 @@ namespace Stratocraft.Character
         private RevisionV4SavePayload _revisionV4Payload = RevisionV4SavePayload.CreateDefault();
         private RevisionV5SavePayload _revisionV5Payload = RevisionV5SavePayload.CreateDefault();
         private RevisionV6SavePayload _revisionV6Payload = RevisionV6SavePayload.CreateDefault();
+        private RevisionV7SavePayload _revisionV7Payload = RevisionV7SavePayload.CreateDefault();
         private int _watchdogSuspendedFramesAfterLoad;
         public BinarySaveReadStatus LastBinaryReadStatus { get; private set; } = BinarySaveReadStatus.Success;
         public int LastLoadedBinaryFormatVersion { get; private set; } = BinaryFormatVersion;
+        public string LastBinaryReadWarningMessage { get; private set; } = string.Empty;
         public int WatchdogSuspendedFramesAfterLoad => _watchdogSuspendedFramesAfterLoad;
         public ref readonly RevisionV4SavePayload CurrentRevisionV4Payload => ref _revisionV4Payload;
         public ref readonly RevisionV5SavePayload CurrentRevisionV5Payload => ref _revisionV5Payload;
         public ref readonly RevisionV6SavePayload CurrentRevisionV6Payload => ref _revisionV6Payload;
+        public ref readonly RevisionV7SavePayload CurrentRevisionV7Payload => ref _revisionV7Payload;
         public void SetPendingRevisionV4Payload(in RevisionV4SavePayload payload) => _revisionV4Payload = payload;
         public void SetPendingRevisionV5Payload(in RevisionV5SavePayload payload) => _revisionV5Payload = payload;
+        public void SetPendingRevisionV7Payload(in RevisionV7SavePayload payload) => _revisionV7Payload = payload;
         public void SuspendWatchdogAfterLoad(int frames = DefaultPostLoadWatchdogSuspendFrames)
         {
             _watchdogSuspendedFramesAfterLoad = Math.Max(0, frames);
@@ -3062,7 +3586,7 @@ namespace Stratocraft.Character
         private byte[] _pieceSettlementFlags = new byte[128]; // bit0=SettlementGenerated, bit1=PlayerModified
         private int[] _activeDynamicSlotOfPiece = CreateFilledIntArray(128, -1);
         private readonly List<int> _activeDynamicPieceIndices = new(128);
-        private readonly Stack<int> _freePieceSlots = new(256);
+        private readonly Stack<int> _freePieceSlots = new(MinFreePieceSlotsPoolCapacity);
         private readonly HashSet<uint> _unloadedPieceIdsScratch = new();
         private readonly HashSet<int> _unloadIslandIdsScratch = new();
         private readonly HashSet<int> _protectedIslandIdsScratch = new();
@@ -3113,6 +3637,13 @@ namespace Stratocraft.Character
         private int[] _inclinedValidHighScratch = new int[256];
         private int[] _spatialVisitStampScratch = new int[1024];
         private int _spatialVisitStampCounter;
+        private readonly int[] _windObbQueryScratch = new int[128];
+        private float _lastWindObbTime = -10f;
+        private Vector3 _lastWindObbPos;
+        private Vector2 _lastWindObbWindDirXZ;
+        private int _lastWindObbStructGen = -1;
+        private float _lastWindObbProbeYOffset = -1f;
+        private float _lastWindObbExposure01 = 1.0f;
 
         private int _pieceCount;
         private int _wetPlasterCount;
@@ -3142,7 +3673,34 @@ namespace Stratocraft.Character
         private bool _reevalAllIslands;
         private float _revalCooldown;
         private float _groundWatchdogTimer;
-        private const int MaxActivePiecesCap = 2048;
+        public ReadOnlySpan<byte> PieceStructuralMetaFlagsSpan => _pieceStructuralMetaFlags.AsSpan(0, _pieceCount);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public byte GetPieceStructuralMetaFlags(int pieceIdx) =>
+            (uint)pieceIdx < (uint)_pieceCount && _pieceRemoved[pieceIdx] == 0 ? _pieceStructuralMetaFlags[pieceIdx] : (byte)0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void SetPieceStructuralMetaFlags(int pieceIdx, byte flags)
+        {
+            if ((uint)pieceIdx < (uint)_pieceCount) _pieceStructuralMetaFlags[pieceIdx] = flags;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void OrPieceStructuralMetaFlags(int pieceIdx, PieceStructuralMetaFlags flag)
+        {
+            if ((uint)pieceIdx < (uint)_pieceCount) _pieceStructuralMetaFlags[pieceIdx] |= (byte)flag;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void ClearPieceStructuralMetaFlags(int pieceIdx, PieceStructuralMetaFlags flag)
+        {
+            if ((uint)pieceIdx < (uint)_pieceCount) _pieceStructuralMetaFlags[pieceIdx] &= (byte)~flag;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool HasPieceStructuralMetaFlag(int pieceIdx, PieceStructuralMetaFlags flag) =>
+            (uint)pieceIdx < (uint)_pieceCount && _pieceRemoved[pieceIdx] == 0 &&
+            PieceStructuralMetaFlagsUtil.HasFlag(_pieceStructuralMetaFlags[pieceIdx], flag);
 
         public int ActivePieceCount => _pieceCount;
         public int LivePieceCount => _livePieceCount;
@@ -3179,6 +3737,10 @@ namespace Stratocraft.Character
             _pieceLinkedSlurryPuddleIdx[idx] = -1;
             _piecePaintColorId[idx] = 0;
             _pieceEnvDamageFlags[idx] = 0;
+            _pieceStructuralMetaFlags[idx] = 0;
+            _pieceWarningCrackTimerSec[idx] = 0f;
+            _pieceWarningCrackExpired[idx] = 0;
+            _pieceWarningFlags[idx] = 0;
             _piecePlacedAtGameSec[idx] = _bridgeElapsedTimeSec;
             _pieceMoisture01[idx] = 0.25f;
             _pieceDecay01[idx] = 0f;
@@ -3721,6 +4283,12 @@ namespace Stratocraft.Character
             Array.Fill(_pieceLinkedSlurryPuddleIdx, -1);
             Array.Clear(_piecePaintColorId, 0, _piecePaintColorId.Length);
             Array.Clear(_pieceEnvDamageFlags, 0, _pieceEnvDamageFlags.Length);
+            Array.Clear(_pieceStructuralMetaFlags, 0, _pieceStructuralMetaFlags.Length);
+            Array.Clear(_pieceWarningCrackTimerSec, 0, _pieceWarningCrackTimerSec.Length);
+            Array.Clear(_pieceWarningCrackExpired, 0, _pieceWarningCrackExpired.Length);
+            Array.Clear(_pieceWarningFlags, 0, _pieceWarningFlags.Length);
+            _hasWarningCrackPieces = false;
+            _maxIndexedPieceHalfExtXZ = 0f;
             Array.Clear(_piecePlacedAtGameSec, 0, _piecePlacedAtGameSec.Length);
             _watchdogSuspendedFramesAfterLoad = 0;
             _groundWatchdogTimer = 0f;
@@ -3744,6 +4312,9 @@ namespace Stratocraft.Character
             SpatialIndex.Clear();
             _pendingFastening = default;
             _revisionV4Payload = RevisionV4SavePayload.CreateDefault();
+            _revisionV5Payload = RevisionV5SavePayload.CreateDefault();
+            _revisionV6Payload = RevisionV6SavePayload.CreateDefault();
+            _revisionV7Payload = RevisionV7SavePayload.CreateDefault();
             MarkStructureDirty();
         }
 
@@ -3779,6 +4350,7 @@ namespace Stratocraft.Character
             {
                 Array.Resize(ref _spatialQueryIndicesScratch, scratchCap);
                 Array.Resize(ref _watchdogSpatialScratch, scratchCap);
+                Array.Resize(ref _bakeChunkSpatialScratch, scratchCap);
                 Array.Resize(ref _plankContactsSpatialScratch, scratchCap);
                 Array.Resize(ref _plankAuxSpatialScratch, scratchCap);
                 Array.Resize(ref _placementNearbySpatialScratch, scratchCap);
@@ -3820,6 +4392,10 @@ namespace Stratocraft.Character
             Array.Fill(_pieceLinkedSlurryPuddleIdx, -1, oldCap, newCap - oldCap);
             Array.Resize(ref _piecePaintColorId, newCap);
             Array.Resize(ref _pieceEnvDamageFlags, newCap);
+            Array.Resize(ref _pieceStructuralMetaFlags, newCap);
+            Array.Resize(ref _pieceWarningCrackTimerSec, newCap);
+            Array.Resize(ref _pieceWarningCrackExpired, newCap);
+            Array.Resize(ref _pieceWarningFlags, newCap);
             Array.Resize(ref _piecePlacedAtGameSec, newCap);
             Array.Resize(ref _pieceMoisture01, newCap);
             Array.Fill(_pieceMoisture01, 0.25f, oldCap, newCap - oldCap);
@@ -4779,13 +5355,66 @@ namespace Stratocraft.Character
             kind == RigidTimberPieceKind.SteelDeck;
 
         /// <summary>
-        /// Devir #138: Gomulu olmayan/Post-disi zemin destekli parca (betonarme kolon, radye plak, celik kolon, kagir duvar)
-        /// icin 5 noktali (merkez + 4 alt kose) zemin kontrolu. 3+ nokta (>= %60) desteksizse veya dikey beton/celik kolonun
-        /// tabani altindaki toprak voksel oyulduysa false degil true (zemin kaybı) doner. 0 B GC.
+        /// Alan B (B.7): Dinamik ruzgar alanindan gercek 10m zemin ruzgar hizini ve yonunu gokdelen cozucusune besler.
+        /// </summary>
+        public void SetGroundWind10m(float speedMps, System.Numerics.Vector2 dirXZ)
+        {
+            _groundWind10mMps = Mathf.Max(0f, speedMps);
+            _groundWind10mDirXZ = dirXZ.LengthSquared() > 1e-4f
+                ? System.Numerics.Vector2.Normalize(dirXZ)
+                : default;
+        }
+
+        private bool HasStaticAnchoredConcreteSlabUnder(float x, float y, float z, int excludeIdx)
+        {
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (i == excludeIdx || _pieceRemoved[i] != 0) continue;
+                ref readonly RigidStructurePiece sp = ref _pieces[i];
+                if (sp.State != RigidTimberState.StaticAnchored || (sp.Flags & 2) == 0) continue;
+                if (sp.Kind != RigidTimberPieceKind.ConcreteElement) continue;
+                Vector3 she = _pieceHalfExtents[i];
+                if (she.y > Mathf.Min(she.x, she.z) * 0.45f) continue;
+
+                float topY = sp.Position.Y + she.y;
+                float botY = sp.Position.Y - she.y;
+                if (y < botY - 0.10f || y > topY + 0.42f) continue;
+
+                Vector3 rel = new Vector3(x - sp.Position.X, 0f, z - sp.Position.Z);
+                Vector3 local = Quaternion.Inverse(ToUnityQuat(sp.Rotation)) * rel;
+                if (Mathf.Abs(local.x) <= she.x + 0.08f && Mathf.Abs(local.z) <= she.z + 0.08f)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private bool IsStemWallOrCoreOrGroundedMasonry(int pieceIndex)
+        {
+            RigidTimberPieceKind k = _pieces[pieceIndex].Kind;
+            if (k == RigidTimberPieceKind.MasonryBlock) return true;
+            if (k == RigidTimberPieceKind.ConcreteElement)
+            {
+                Vector3 he = _pieceHalfExtents[pieceIndex];
+                float maxHoriz = Mathf.Max(he.x, he.z);
+                float minHoriz = Mathf.Min(he.x, he.z);
+                return maxHoriz >= 0.80f && he.y > minHoriz * 0.45f;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Devir #138 + Alan B (B.1 Q-B2): Gomulu olmayan/Post-disi zemin destekli parca (betonarme kolon, radye plak,
+        /// subasman perde, cekirdek perde, celik kolon, kagir duvar) icin 5 noktali zemin kontrolu +
+        /// dondurulmus uzun eksen boyunca 0.40m adimli tunel taramasi (4 ardisik bos = 1.60m veya >= %60 bosluk)
+        /// + alt betonarme radye temel plagi koruma kontrolu. 0 B GC.
         /// </summary>
         private bool IsGroundedNonPostPieceUndermined(int pieceIndex, bool checkDirectColumnFootVoid)
         {
-            ComputeWorldAabbHalfExtents(ToUnityQuat(_pieces[pieceIndex].Rotation), _pieceHalfExtents[pieceIndex], out Vector3 worldHe);
+            Quaternion rotU = ToUnityQuat(_pieces[pieceIndex].Rotation);
+            Vector3 heLocal = _pieceHalfExtents[pieceIndex];
+            ComputeWorldAabbHalfExtents(rotU, heLocal, out Vector3 worldHe);
             float px = _pieces[pieceIndex].Position.X;
             float py = _pieces[pieceIndex].Position.Y;
             float pz = _pieces[pieceIndex].Position.Z;
@@ -4795,27 +5424,58 @@ namespace Stratocraft.Character
             float offZ = worldHe.z * 0.85f;
 
             int lostCount = 0;
-            if (_soilSampler.SampleSurfaceHeightY(px, pz, refY) < botY - 0.35f) lostCount++;
-            if (_soilSampler.SampleSurfaceHeightY(px - offX, pz - offZ, refY) < botY - 0.35f) lostCount++;
-            if (_soilSampler.SampleSurfaceHeightY(px + offX, pz - offZ, refY) < botY - 0.35f) lostCount++;
-            if (_soilSampler.SampleSurfaceHeightY(px - offX, pz + offZ, refY) < botY - 0.35f) lostCount++;
-            if (_soilSampler.SampleSurfaceHeightY(px + offX, pz + offZ, refY) < botY - 0.35f) lostCount++;
+            if (_soilSampler.SampleSurfaceHeightY(px, pz, refY) < botY - GroundLossTolM) lostCount++;
+            if (_soilSampler.SampleSurfaceHeightY(px - offX, pz - offZ, refY) < botY - GroundLossTolM) lostCount++;
+            if (_soilSampler.SampleSurfaceHeightY(px + offX, pz - offZ, refY) < botY - GroundLossTolM) lostCount++;
+            if (_soilSampler.SampleSurfaceHeightY(px - offX, pz + offZ, refY) < botY - GroundLossTolM) lostCount++;
+            if (_soilSampler.SampleSurfaceHeightY(px + offX, pz + offZ, refY) < botY - GroundLossTolM) lostCount++;
             if (lostCount >= 3) return true;
 
-            if (checkDirectColumnFootVoid &&
-                (_pieces[pieceIndex].Kind == RigidTimberPieceKind.ConcreteElement ||
-                 _pieces[pieceIndex].Kind == RigidTimberPieceKind.SteelHBeam) &&
-                worldHe.y >= MathF.Max(worldHe.x, worldHe.z) * 1.4f &&
-                _soilSampler.WorldChunks != null)
+            if (checkDirectColumnFootVoid && _soilSampler.WorldChunks != null)
             {
                 (int ccx, int ccz) = ComputeBakedChunkCoord(_pieces[pieceIndex].Position);
                 if (_soilSampler.WorldChunks.ContainsKey((ccx, ccz)))
                 {
-                    bool solidBelowNear = _soilSampler.TrySampleSolidMaterialAt(px, botY - 0.15f, pz, out _);
-                    bool solidBelowDeep = _soilSampler.TrySampleSolidMaterialAt(px, botY - 0.38f, pz, out _);
-                    if (!solidBelowNear && !solidBelowDeep)
+                    if ((_pieces[pieceIndex].Kind == RigidTimberPieceKind.ConcreteElement ||
+                         _pieces[pieceIndex].Kind == RigidTimberPieceKind.SteelHBeam) &&
+                        worldHe.y >= MathF.Max(worldHe.x, worldHe.z) * 1.4f)
                     {
-                        return true;
+                        if (HasStaticAnchoredConcreteSlabUnder(px, botY, pz, pieceIndex)) return false;
+                        bool solidBelowNear = _soilSampler.TrySampleSolidMaterialAt(px, botY - 0.15f, pz, out _);
+                        bool solidBelowDeep = _soilSampler.TrySampleSolidMaterialAt(px, botY - 0.38f, pz, out _);
+                        if (!solidBelowNear && !solidBelowDeep)
+                        {
+                            return true;
+                        }
+                    }
+                    else if (IsStemWallOrCoreOrGroundedMasonry(pieceIndex))
+                    {
+                        Vector3 localLong = heLocal.x >= heLocal.z ? Vector3.right : Vector3.forward;
+                        Vector3 axisW = rotU * localLong;
+                        float longHalf = MathF.Max(heLocal.x, heLocal.z);
+                        int consec = 0, maxConsec = 0, voidCount = 0, total = 0;
+                        for (float t = -longHalf; t <= longHalf + 0.001f; t += TunnelStepM)
+                        {
+                            Vector3 sp = new Vector3(px, botY, pz) + axisW * t;
+                            total++;
+                            bool supported = _soilSampler.TrySampleSolidMaterialAt(sp.x, sp.y - 0.15f, sp.z, out _)
+                                          || _soilSampler.TrySampleSolidMaterialAt(sp.x, sp.y - 0.38f, sp.z, out _)
+                                          || HasStaticAnchoredConcreteSlabUnder(sp.x, sp.y, sp.z, pieceIndex);
+                            if (!supported)
+                            {
+                                consec++;
+                                voidCount++;
+                                if (consec > maxConsec) maxConsec = consec;
+                            }
+                            else
+                            {
+                                consec = 0;
+                            }
+                        }
+                        if (maxConsec >= TunnelConsecVoidSteps || (total > 0 && (float)voidCount / total >= TunnelVoidRatioLimit))
+                        {
+                            return true;
+                        }
                     }
                 }
             }
@@ -9542,7 +10202,12 @@ namespace Stratocraft.Character
                 orig.Kind == RigidTimberPieceKind.ArchKeystone ||
                 orig.Kind == RigidTimberPieceKind.SteelDeck;
 
-            if (isBrittleOrPanelBreak || totalLen <= 1.25f || lenA < 0.45f || lenB < 0.45f || _pieceCount >= MaxActivePiecesCap + 38)
+            if (_pieceCount >= MaxSplitSafeActivePieces - 64)
+            {
+                PruneOldestSleepingDebris(256);
+            }
+
+            if (isBrittleOrPanelBreak || totalLen <= 1.25f || lenA < 0.45f || lenB < 0.45f || _pieceCount >= MaxActivePiecesCap - ReserveHeadroomPieces)
             {
                 salvagedMaterialId = orig.Kind switch
                 {
@@ -9603,6 +10268,8 @@ namespace Stratocraft.Character
 
             _pieces[idxA].SplitParentId = orig.PieceId;
             _pieces[idxB].SplitParentId = orig.PieceId;
+            _pieces[idxA].Flags |= RigidStructurePiece.FlagFracturedDebris;
+            _pieces[idxB].Flags |= RigidStructurePiece.FlagFracturedDebris;
 
             if (worldChunks != null) _soilSampler.WorldChunks = worldChunks;
             _soilProfiles[idxA] = SoilEmbedmentEvaluator.SampleAndBuildProfile(in _pieces[idxA], _soilSampler);
@@ -9633,6 +10300,60 @@ namespace Stratocraft.Character
 
             feedback = $"🪓 {orig.Kind} tam vurduğun yerden kırıldı ({lenA:F1}m + {lenB:F1}m)! Üst taşıyıcı denge yeniden çözüldü.";
             return true;
+        }
+
+        /// <summary>
+        /// 5N1K Hata #7: Parca tavanina yaklasildiginda YALNIZCA kirilmis enkaz (FlagFracturedDebris)
+        /// ve >=10s hareketsiz (RestingUnfastened) parcalari budar; ustundeki (+0.15m) uyuyan komsulari uyandirir.
+        /// Asla saglam bina/temel/kalas silmez!
+        /// </summary>
+        public int PruneOldestSleepingDebris(int targetFreeSlots = 256)
+        {
+            int pruned = 0;
+            float bestMinAge = 10.0f;
+            while (pruned < targetFreeSlots)
+            {
+                int victim = -1;
+                float oldestAge = bestMinAge;
+                for (int i = 0; i < _pieceCount; i++)
+                {
+                    if (_pieceRemoved[i] != 0) continue;
+                    ref readonly RigidStructurePiece p = ref _pieces[i];
+                    if ((p.Flags & RigidStructurePiece.FlagFracturedDebris) == 0) continue;
+                    if (p.State != RigidTimberState.RestingUnfastened) continue;
+                    if (p.SleepTimerSec >= oldestAge)
+                    {
+                        oldestAge = p.SleepTimerSec;
+                        victim = i;
+                    }
+                }
+                if (victim < 0) break;
+
+                Vector3 vPos = ToUnityVec3(_pieces[victim].Position);
+                Vector3 vHe = _pieceHalfExtents[victim];
+                Vector3 minBox = vPos - vHe - new Vector3(0.05f, 0.05f, 0.05f);
+                Vector3 maxBox = vPos + vHe + new Vector3(0.05f, 0.15f, 0.05f);
+                MarkPieceRemovedAndCleanupVisual(victim);
+                pruned++;
+
+                // Silinen enkaz ustunde duran komsu uyuyan enkazlari uyandir (havada asili enkaz kalmaz!)
+                for (int j = 0; j < _pieceCount; j++)
+                {
+                    if (_pieceRemoved[j] != 0 || j == victim) continue;
+                    if (_pieces[j].State != RigidTimberState.RestingUnfastened) continue;
+                    Vector3 jp = ToUnityVec3(_pieces[j].Position);
+                    Vector3 jhe = _pieceHalfExtents[j];
+                    if (jp.x + jhe.x >= minBox.x && jp.x - jhe.x <= maxBox.x &&
+                        jp.y + jhe.y >= minBox.y && jp.y - jhe.y <= maxBox.y &&
+                        jp.z + jhe.z >= minBox.z && jp.z - jhe.z <= maxBox.z)
+                    {
+                        _pieces[j].State = RigidTimberState.DynamicActive;
+                        _pieces[j].SleepTimerSec = 0f;
+                        RegisterActiveDynamicPiece(j);
+                    }
+                }
+            }
+            return pruned;
         }
 
         /// <summary>
@@ -9853,12 +10574,14 @@ namespace Stratocraft.Character
             float cxWorld = wx + 0.5f;
             float czWorld = wz + 0.5f;
 
+            // Alan B (B.1 Q-B1): Dinamik yaricap -> 6.40m kiris ve 7.20m radye uc kazisi kacirilmaz!
+            float qRad = MathF.Max(3.5f, _maxIndexedPieceHalfExtXZ + 0.60f);
             int candCount = SpatialIndex.IndexedPieceCount > 0
                 ? SpatialIndex.QueryAabbXZ(
-                    cxWorld - 3.6f,
-                    czWorld - 3.6f,
-                    cxWorld + 3.6f,
-                    czWorld + 3.6f,
+                    cxWorld - qRad,
+                    czWorld - qRad,
+                    cxWorld + qRad,
+                    czWorld + qRad,
                     _watchdogSpatialScratch,
                     _spatialVisitStampScratch,
                     ref _spatialVisitStampCounter)
@@ -9869,10 +10592,20 @@ namespace Stratocraft.Character
             {
                 int i = candCount >= 0 ? _watchdogSpatialScratch[q] : q;
                 if ((uint)i >= (uint)_pieceCount || _pieceRemoved[i] != 0 || !IsGroundSupportedStructuralKind(_pieces[i].Kind)) continue;
-                float dx = _pieces[i].Position.X - cxWorld;
-                float dz = _pieces[i].Position.Z - czWorld;
-                if (dx * dx + dz * dz <= 12.25f) // 3.5m yaricap
+
+                // OBB XZ ayak izine mesafe <= 0.60m (sabit 3.5m cember yerine!)
+                Vector3 relW = new Vector3(cxWorld - _pieces[i].Position.X, 0f, czWorld - _pieces[i].Position.Z);
+                Vector3 localP = Quaternion.Inverse(ToUnityQuat(_pieces[i].Rotation)) * relW;
+                Vector3 heP = _pieceHalfExtents[i];
+                float dxObb = Mathf.Max(0f, Mathf.Abs(localP.x) - heP.x);
+                float dzObb = Mathf.Max(0f, Mathf.Abs(localP.z) - heP.z);
+                if (dxObb * dxObb + dzObb * dzObb <= 0.60f * 0.60f)
                 {
+                    // Q-B1: Dokunulmamis koy evinin altindaki toprak kazilirsa uyku modundan cikar!
+                    if ((_pieceSettlementFlags[i] & 1) != 0 && (_pieceSettlementFlags[i] & 2) == 0)
+                    {
+                        MarkIslandPlayerModified(_pieces[i].IslandId);
+                    }
                     if (_pieces[i].Kind != RigidTimberPieceKind.Post)
                     {
                         if ((_pieces[i].Flags & 2) != 0)
@@ -10162,6 +10895,36 @@ namespace Stratocraft.Character
                 }
             }
 
+            // Alan B (B.8 Q-B10): Uyuyan yapilardaki 1.50s diegetic catlak geri sayimi
+            // 'if (!_hasDynamicPieces) return;' ONCESINE tasindi! (Hic catlak parca yoksa 0.00 ms uyku korunur.)
+            if (_hasWarningCrackPieces)
+            {
+                bool anyLeft = false;
+                bool anyExpired = false;
+                float stepDt = Mathf.Clamp(dt, 0f, 0.10f);
+                for (int i = 0; i < _pieceCount; i++)
+                {
+                    if (_pieceRemoved[i] != 0 || _pieceWarningCrackTimerSec[i] <= 0f) continue;
+                    _pieceWarningCrackTimerSec[i] -= stepDt;
+                    if (_pieceWarningCrackTimerSec[i] <= 0f)
+                    {
+                        _pieceWarningCrackTimerSec[i] = 0f;
+                        _pieceWarningCrackExpired[i] = 1;
+                        MarkIslandDirty(_pieces[i].IslandId);
+                        anyExpired = true;
+                    }
+                    else
+                    {
+                        anyLeft = true;
+                    }
+                }
+                _hasWarningCrackPieces = anyLeft;
+                if (anyExpired)
+                {
+                    ReevaluateStaticEquilibrium(worldChunks);
+                }
+            }
+
             if (!_hasDynamicPieces)
             {
                 FlushDirtyStaticTimberChunks(maxChunksBudget: 2);
@@ -10405,6 +11168,13 @@ namespace Stratocraft.Character
                         _pieceMortarType.AsSpan(0, _pieceCount),
                         _pieceCureRatio01.AsSpan(0, _pieceCount),
                         _pieceTempFlags.AsSpan(0, _pieceCount),
+                        _pieceConcreteMixKind.AsSpan(0, _pieceCount),
+                        _pieceStructuralMetaFlags.AsSpan(0, _pieceCount),
+                        _pieceWarningFlags.AsSpan(0, _pieceCount),
+                        _groundWind10mMps,
+                        _groundWind10mDirXZ,
+                        plannedOutriggerCount: 0,
+                        intactOutriggerCount: 0,
                         RigidTimberPhysicsTraceRecorder.Shared);
                 }
             }
@@ -10425,7 +11195,53 @@ namespace Stratocraft.Character
                         _pieceMortarType.AsSpan(0, _pieceCount),
                         _pieceCureRatio01.AsSpan(0, _pieceCount),
                         _pieceTempFlags.AsSpan(0, _pieceCount),
+                        _pieceConcreteMixKind.AsSpan(0, _pieceCount),
+                        _pieceStructuralMetaFlags.AsSpan(0, _pieceCount),
+                        _pieceWarningFlags.AsSpan(0, _pieceCount),
+                        _groundWind10mMps,
+                        _groundWind10mDirXZ,
+                        plannedOutriggerCount: 0,
+                        intactOutriggerCount: 0,
                         RigidTimberPhysicsTraceRecorder.Shared);
+                }
+            }
+
+            // Alan B (B.5b/B.8): Diegetic catlak bayragindan 1.50s zamanlayici + sure dolumunda gercek cokme (HUD/ekran yazisi YOK!)
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0) continue;
+                byte wf = _pieceWarningFlags[i];
+                bool wantsStrainTimer = _pieces[i].State == RigidTimberState.StaticAnchored &&
+                                        (wf & TimberStaticEquilibriumSolver.WarningFlagStrainCrack) != 0 &&
+                                        (wf & TimberStaticEquilibriumSolver.WarningFlagImmediateCollapse) == 0;
+                if (wantsStrainTimer)
+                {
+                    if (_pieceWarningCrackExpired[i] != 0)
+                    {
+                        // 1.50s doldu ve oyuncu hala destek eklemedi -> sonsuz dongu YOK, gercek cokme!
+                        _pieceWarningCrackExpired[i] = 0;
+                        _pieceWarningCrackTimerSec[i] = 0f;
+                        TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), _pieces[i].PieceId);
+                        _pieces[i].State = RigidTimberState.DynamicActive;
+                        _pieces[i].InvMass = 1.0f / Mathf.Max(1.0f, _pieces[i].MassKg);
+                        _pieces[i].Damage01 = 1.0f;
+                        _pieces[i].SleepTimerSec = 0f;
+                        RegisterActiveDynamicPiece(i);
+                        SyncPieceVisualLifecycle(i, _lastSharedVoxelMat);
+                        totalWoken++;
+                    }
+                    else if (_pieceWarningCrackTimerSec[i] <= 0f)
+                    {
+                        _pieceWarningCrackTimerSec[i] = TimberStaticEquilibriumSolver.WarningCrackStrainDurationSec;
+                        _hasWarningCrackPieces = true;
+                        OnStructuralDiegeticWarning?.Invoke(ToUnityVec3(_pieces[i].Position), wf);
+                    }
+                }
+                else if (_pieceWarningCrackTimerSec[i] > 0f || _pieceWarningCrackExpired[i] != 0)
+                {
+                    // Oyuncu destek ekledi veya parca zaten coktu -> catlak durduruldu
+                    _pieceWarningCrackTimerSec[i] = 0f;
+                    _pieceWarningCrackExpired[i] = 0;
                 }
             }
 
@@ -10633,7 +11449,7 @@ namespace Stratocraft.Character
         private bool TrySplitFracturedPieceInHalf(int idx)
         {
             if (idx < 0 || idx >= _pieceCount || _pieceRemoved[idx] != 0) return false;
-            if (_pieceCount >= MaxActivePiecesCap) return false;
+            if (_pieceCount >= MaxActivePiecesCap - ReserveHeadroomPieces) return false;
             RigidStructurePiece orig = _pieces[idx];
             if (orig.SplitParentId != 0 || orig.LengthM < 1.8f) return false; // En fazla 1 kez bolunur -> asla ustel patlama olmaz!
 
@@ -11900,7 +12716,10 @@ namespace Stratocraft.Character
                 }
                 else if (isArchCentering)
                 {
-                    bool hasKeystoneLocked = false;
+                    bool hasKeystonePiece = false;
+                    int springingCount = 0;
+                    Vector3 spring0 = Vector3.zero;
+                    bool hasOppositeSpringings = false;
                     float minArchCure = 1.0f;
                     MortarType archMortar = MortarType.Lime;
                     bool foundArch = false;
@@ -11910,17 +12729,31 @@ namespace Stratocraft.Character
                         if (_pieceRemoved[i] != 0 || _pieces[i].State != RigidTimberState.StaticAnchored) continue;
                         RigidTimberPieceKind k = _pieces[i].Kind;
                         StructuralElementRole r = (StructuralElementRole)_pieceRole[i];
+                        Vector3 posI = ToUnityVec3(_pieces[i].Position);
+                        if ((posI - supportPos).sqrMagnitude > 16.0f) continue;
+
+                        if (r == StructuralElementRole.ArchSpringing)
+                        {
+                            if (springingCount == 0) { spring0 = posI; springingCount = 1; }
+                            else if ((new Vector2(posI.x - spring0.x, posI.z - spring0.z)).sqrMagnitude >= 0.25f * 0.25f)
+                            {
+                                hasOppositeSpringings = true;
+                                springingCount = 2;
+                            }
+                            continue;
+                        }
+
                         bool isArchPiece = k == RigidTimberPieceKind.ArchVoussoir ||
                                            k == RigidTimberPieceKind.ArchKeystone ||
                                            r == StructuralElementRole.ArchVoussoir ||
                                            r == StructuralElementRole.ArchKeystone;
                         if (!isArchPiece) continue;
-                        if ((ToUnityVec3(_pieces[i].Position) - supportPos).sqrMagnitude > 9.0f) continue;
+                        if ((posI - supportPos).sqrMagnitude > 9.0f) continue;
 
                         foundArch = true;
                         if (k == RigidTimberPieceKind.ArchKeystone || r == StructuralElementRole.ArchKeystone)
                         {
-                            hasKeystoneLocked = true;
+                            hasKeystonePiece = true;
                         }
                         if (_pieceMortarType[i] != 0)
                         {
@@ -11929,13 +12762,16 @@ namespace Stratocraft.Character
                         }
                     }
 
+                    bool hasKeystoneLocked = hasKeystonePiece && hasOppositeSpringings;
                     if (foundArch && !TimberStaticEquilibriumSolver.CanStripArchOrFormworkSafely(
                             archMortar, minArchCure, isArchCentering: true, hasKeystoneLocked, isSideFormworkOnly: false))
                     {
                         safe = false;
-                        unsafeReason = !hasKeystoneLocked
-                            ? "DİKKAT: Kemer kilit taşı (ArchKeystone) oturmadan kalıp sökülürse kemer çöker! Zorlamak için tekrar [K] bas."
-                            : $"DİKKAT: Kemer harcı henüz yeterince kürlenmedi (%{(int)(minArchCure * 100f)}). Zorla sökmek için tekrar [K] bas.";
+                        unsafeReason = !hasOppositeSpringings
+                            ? "DİKKAT: Kemerin iki karşıt ayağı (ArchSpringing) tamamlanmadan kalıp sökülürse kemer çöker! Zorlamak için tekrar [K] bas."
+                            : !hasKeystonePiece
+                                ? "DİKKAT: Kemer kilit taşı (ArchKeystone) oturmadan kalıp sökülürse kemer çöker! Zorlamak için tekrar [K] bas."
+                                : $"DİKKAT: Kemer harcı henüz yeterince kürlenmedi (%{(int)(minArchCure * 100f)}). Zorla sökmek için tekrar [K] bas.";
                     }
                 }
                 else
@@ -13935,14 +14771,271 @@ namespace Stratocraft.Character
             return pieceIdx >= 0;
         }
 
-        private bool TryRaycastPieceObbDetailed(
+        /// <summary>
+        /// Alan D (D.2 Q2/Q3/Q4): Ince 0.24m catı parapetleri dahil StaticAnchored yapi parcalarina karsi
+        /// SpatialIndex.QueryRayXZ + surekli 3B OBB isin kesisimi ile 0 B GC siper acikligi (0.06..1.00) hesaplar.
+        /// Sonuc 0.15s, 0.25m yer degisimi, 10 deg yon degisimi, durus degisimi ve StructureDirtyGeneration cache'lidir.
+        /// </summary>
+        public float EvaluateUpwindParapetExposure5Ray(
+            Vector3 playerFootPos,
+            float probeYOffsetM,
+            System.Numerics.Vector2 windDirNormalizedXZ,
+            float nowTimeSeconds)
+        {
+            if (SpatialIndex.IndexedPieceCount <= 0 || windDirNormalizedXZ.LengthSquared() < 1e-4f)
+            {
+                return 1.0f;
+            }
+
+            System.Numerics.Vector2 wDirN = System.Numerics.Vector2.Normalize(windDirNormalizedXZ);
+            Vector2 uWindDir = new Vector2(wDirN.X, wDirN.Y);
+            float cosDelta = (_lastWindObbWindDirXZ.x * uWindDir.x) + (_lastWindObbWindDirXZ.y * uWindDir.y);
+            int curGen = StructureDirtyGeneration;
+            if (nowTimeSeconds - _lastWindObbTime < DynamicWindFieldSystem.WindParapetCacheDurationSec &&
+                (playerFootPos - _lastWindObbPos).sqrMagnitude < DynamicWindFieldSystem.WindParapetCacheMoveSqM &&
+                curGen == _lastWindObbStructGen &&
+                Mathf.Abs(probeYOffsetM - _lastWindObbProbeYOffset) < 0.02f &&
+                cosDelta >= DynamicWindFieldSystem.WindParapetCacheMinCosAngle)
+            {
+                return _lastWindObbExposure01;
+            }
+
+            Vector3 rayOrigin = new Vector3(playerFootPos.x, playerFootPos.y + probeYOffsetM, playerFootPos.z);
+            SysVec3 sOrigin = new SysVec3(rayOrigin.x, rayOrigin.y, rayOrigin.z);
+            SysVec3 sUpwind = new SysVec3(-wDirN.X, 0f, -wDirN.Y);
+            // 16m * sin(18 deg) = 4.94m -> 5.5m pad tek QueryRayXZ cagrisinda tum 5-isin yelpazesini kapsar (128 tavan, 0 B GC)
+            int candCount = SpatialIndex.QueryRayXZ(
+                sOrigin,
+                sUpwind,
+                DynamicWindFieldSystem.WindRayMaxDistanceM,
+                padM: 5.5f,
+                _windObbQueryScratch,
+                _spatialVisitStampScratch,
+                ref _spatialVisitStampCounter);
+
+            float exposure = 1.0f;
+            if (candCount > 0)
+            {
+                Span<SysVec3> rayDirs = stackalloc SysVec3[5];
+                DynamicWindFieldSystem.BuildUpwind5RayDirections(wDirN, rayDirs);
+                Span<bool> rayBlocked = stackalloc bool[5];
+                for (int r = 0; r < 5; r++)
+                {
+                    Vector3 uDir = new Vector3(rayDirs[r].X, rayDirs[r].Y, rayDirs[r].Z);
+                    bool hit = false;
+                    for (int q = 0; q < candCount; q++)
+                    {
+                        int pIdx = _windObbQueryScratch[q];
+                        if ((uint)pIdx >= (uint)_pieceCount || _pieceRemoved[pIdx] != 0) continue;
+                        if (_pieces[pIdx].State != RigidTimberState.StaticAnchored) continue;
+                        if (TryRaycastPieceObbDetailed(
+                                pIdx,
+                                rayOrigin,
+                                uDir,
+                                DynamicWindFieldSystem.WindRayMaxDistanceM,
+                                out _,
+                                out _,
+                                out _,
+                                inflatePadding: 0.0f))
+                        {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    rayBlocked[r] = hit;
+                }
+                exposure = DynamicWindFieldSystem.ComputeUpwind5RayExposureFromRayHits(rayBlocked);
+            }
+
+            _lastWindObbTime = nowTimeSeconds;
+            _lastWindObbPos = playerFootPos;
+            _lastWindObbWindDirXZ = uWindDir;
+            _lastWindObbStructGen = curGen;
+            _lastWindObbProbeYOffset = probeYOffsetM;
+            _lastWindObbExposure01 = exposure;
+            return exposure;
+        }
+
+        /// <summary>
+        /// [F2:606] Ruzgar testi parkuru: 0.90m alcak parapet (0.24m kalin), 1.20m tam parapet,
+        /// kapali kabin ve yuksek 13 m/s sakin gokdelen platformu olusturur (StaticAnchored + SpatialIndex).
+        /// </summary>
+        public int SpawnWindParapetTestParkour(Vector3 origin, Vector3 fwd, Vector3 right, Material? sharedVoxelMat)
+        {
+            int islandId = _nextIslandId++;
+            Vector3 fXZ = new Vector3(fwd.x, 0f, fwd.z);
+            if (fXZ.sqrMagnitude < 1e-4f) fXZ = Vector3.forward;
+            fXZ.Normalize();
+            Vector3 rXZ = new Vector3(right.x, 0f, right.z);
+            if (rXZ.sqrMagnitude < 1e-4f) rXZ = Vector3.right;
+            rXZ.Normalize();
+            Quaternion qBasis = Quaternion.LookRotation(fXZ, Vector3.up);
+            SysQuat sRot = new SysQuat(qBasis.x, qBasis.y, qBasis.z, qBasis.w);
+            int spawned = 0;
+
+            int AddAnchoredBox(Vector3 fullSize, Vector3 center, RigidTimberPieceKind kind, byte matId)
+            {
+                int idx = AddBoxPieceInternal(
+                    kind, TimberWoodSpecies.Oak, fullSize, ToSysVec3(center), sRot, islandId, matId, sharedVoxelMat);
+                _pieces[idx].State = RigidTimberState.StaticAnchored;
+                _pieces[idx].InvMass = 0f;
+                UpsertPieceInSpatialIndex(idx);
+                spawned++;
+                return idx;
+            }
+
+            // 1) 0.90m alcak parapet (0.24m kalin, 3.6m genis) — sol (-3.2m)
+            Vector3 lowCenter = origin - rXZ * 3.2f + Vector3.up * 0.45f;
+            AddAnchoredBox(new Vector3(3.6f, 0.90f, 0.24f), lowCenter, RigidTimberPieceKind.Log, MaterialIdCatalog.Stone);
+
+            // 2) 1.20m tam parapet (0.24m kalin, 3.6m genis) — sag (+1.2m)
+            Vector3 fullCenter = origin + rXZ * 1.2f + Vector3.up * 0.60f;
+            AddAnchoredBox(new Vector3(3.6f, 1.20f, 0.24f), fullCenter, RigidTimberPieceKind.Log, MaterialIdCatalog.Stone);
+
+            // 3) Kapali kabin (4 duvarli + yalitimli chink + 1.0x2.04m yuruyus kapisi + cati) — arka-sag (+6.0m)
+            // EvaluateRealCabinEnclosure: enclosedDirs == 4, realRoof == true ve chinkRatio >= 0.75 -> LastThermalBlocksWind == true!
+            Vector3 cabBase = origin + rXZ * 6.0f + fXZ * 1.5f;
+            int AddCabinLog(Vector3 fullSize, Vector3 center)
+            {
+                int idx = AddAnchoredBox(fullSize, center, RigidTimberPieceKind.Log, MaterialIdCatalog.OakWood);
+                _carpentryProfiles[idx].ChinkedSeamMask = 0xFF;
+                return idx;
+            }
+            for (int course = 0; course < 4; course++)
+            {
+                float cy = 0.325f + course * 0.65f;
+                AddCabinLog(new Vector3(3.0f, 0.65f, 0.24f), cabBase + fXZ * 1.38f + Vector3.up * cy);  // +fXZ tam duvar (ruzgar karsi)
+                AddCabinLog(new Vector3(0.24f, 0.65f, 2.6f), cabBase - rXZ * 1.38f + Vector3.up * cy);  // -rXZ tam duvar
+                AddCabinLog(new Vector3(0.24f, 0.65f, 2.6f), cabBase + rXZ * 1.38f + Vector3.up * cy);  // +rXZ tam duvar
+            }
+            // -fXZ kapi cephesi: 2 yan sove + ust lento (ortada 1.0m x 2.04m yuruyerek giris acikligi!)
+            AddCabinLog(new Vector3(1.0f, 2.04f, 0.24f), cabBase - fXZ * 1.38f - rXZ * 1.0f + Vector3.up * 1.02f);
+            AddCabinLog(new Vector3(1.0f, 2.04f, 0.24f), cabBase - fXZ * 1.38f + rXZ * 1.0f + Vector3.up * 1.02f);
+            AddCabinLog(new Vector3(3.0f, 0.56f, 0.24f), cabBase - fXZ * 1.38f + Vector3.up * 2.32f);
+            AddAnchoredBox(new Vector3(3.2f, 0.24f, 3.2f), cabBase + Vector3.up * 2.62f, RigidTimberPieceKind.Plank, MaterialIdCatalog.OakWood);
+
+            // 4) Yuksek 13 m/s sakin gokdelen platformu (4x4m, +12m yuksek) — arka-sol (-3.2m, +6.0m)
+            Vector3 towerBase = origin - rXZ * 3.2f + fXZ * 6.0f;
+            AddAnchoredBox(new Vector3(4.0f, 0.28f, 4.0f), towerBase + Vector3.up * 12.0f, RigidTimberPieceKind.Plank, MaterialIdCatalog.Stone);
+            MarkStructureDirty();
+            return spawned;
+        }
+
+        /// <summary>
+        /// [F2:605] Alan B (B.8): Tugla duvari, cift-ayakli kemer (ArchSpringing=64) ve betonarme konsol/kiris test laboratuvari.
+        /// </summary>
+        public int SpawnCollapseMasonryAndConcreteLab(Vector3 origin, Vector3 fwd, Vector3 right, Material? sharedVoxelMat)
+        {
+            Vector3 fXZ = new Vector3(fwd.x, 0f, fwd.z);
+            if (fXZ.sqrMagnitude < 1e-4f) fXZ = Vector3.forward;
+            fXZ.Normalize();
+            Vector3 rXZ = new Vector3(right.x, 0f, right.z);
+            if (rXZ.sqrMagnitude < 1e-4f) rXZ = Vector3.right;
+            rXZ.Normalize();
+            Quaternion qBasis = Quaternion.LookRotation(fXZ, Vector3.up);
+            SysQuat sRot = new SysQuat(qBasis.x, qBasis.y, qBasis.z, qBasis.w);
+            int spawned = 0;
+
+            int AddLabPiece(int isl, Vector3 size, Vector3 center, RigidTimberPieceKind kind, byte matId, StructuralElementRole role, bool grounded, MortarType mortar, float cure01, ConcreteMixKind mix = ConcreteMixKind.None, byte metaFlags = 0)
+            {
+                int idx = AddBoxPieceInternal(kind, TimberWoodSpecies.Oak, size, ToSysVec3(center), sRot, isl, matId, sharedVoxelMat);
+                _pieces[idx].State = RigidTimberState.StaticAnchored;
+                _pieces[idx].InvMass = 0f;
+                if (grounded) _pieces[idx].Flags |= 2;
+                else _pieces[idx].Flags &= unchecked((byte)~2);
+                _pieceRole[idx] = (byte)role;
+                _pieceMortarType[idx] = (byte)mortar;
+                _pieceCureRatio01[idx] = cure01;
+                _pieceConcreteMixKind[idx] = (byte)mix;
+                _pieceStructuralMetaFlags[idx] = metaFlags;
+                UpsertPieceInSpatialIndex(idx);
+                spawned++;
+                return idx;
+            }
+
+            void BondPair(int a, int b, TimberJoineryKind joinery)
+            {
+                Vector3 pa = ToUnityVec3(_pieces[a].Position);
+                Vector3 pb = ToUnityVec3(_pieces[b].Position);
+                Vector3 mid = joinery == TimberJoineryKind.ConcreteMonolithicPour
+                    ? new Vector3(pa.x, (pa.y + pb.y) * 0.5f, pa.z)
+                    : (pa + pb) * 0.5f;
+                EnsureBondCapacity(_bondCount + 1);
+                int bi = _bondCount++;
+                _bonds[bi] = new CornerBond4Interface
+                {
+                    BondId = (uint)_bondCount,
+                    PieceA = _pieces[a].PieceId,
+                    PieceB = _pieces[b].PieceId,
+                    Joinery = joinery,
+                    LoadRole = StructuralBondLoadRole.LoadBearingVerticalOrSeat,
+                    IsActive = 1,
+                    CornerBrokenMask = 0,
+                    LocalA0 = ToSysVec3(Quaternion.Inverse(qBasis) * (mid - pa)),
+                    LocalA1 = ToSysVec3(Quaternion.Inverse(qBasis) * (mid - pa)),
+                    LocalA2 = ToSysVec3(Quaternion.Inverse(qBasis) * (mid - pa)),
+                    LocalA3 = ToSysVec3(Quaternion.Inverse(qBasis) * (mid - pa)),
+                    LocalB0 = ToSysVec3(Quaternion.Inverse(qBasis) * (mid - pb)),
+                    LocalB1 = ToSysVec3(Quaternion.Inverse(qBasis) * (mid - pb)),
+                    LocalB2 = ToSysVec3(Quaternion.Inverse(qBasis) * (mid - pb)),
+                    LocalB3 = ToSysVec3(Quaternion.Inverse(qBasis) * (mid - pb))
+                };
+            }
+
+            // 1) Sol (-4.2m): Sasirtmali (running-bond) tugla duvar (0.45 x 0.225 x 0.22m)
+            int wallIsl = _nextIslandId++;
+            Vector3 wallBase = origin - rXZ * 4.2f;
+            int[,] bricks = new int[4, 4];
+            for (int row = 0; row < 4; row++)
+            {
+                float xOffRow = (row & 1) == 1 ? 0.225f : 0f;
+                for (int col = 0; col < 4; col++)
+                {
+                    Vector3 bp = wallBase + rXZ * ((col - 1.5f) * 0.45f + xOffRow) + Vector3.up * (0.1125f + row * 0.225f);
+                    bricks[row, col] = AddLabPiece(wallIsl, new Vector3(0.45f, 0.225f, 0.22f), bp, RigidTimberPieceKind.MasonryBlock, MaterialIdCatalog.FiredClayBrick, StructuralElementRole.EnglishBondBrickWall, grounded: row == 0, MortarType.Lime, 1.0f);
+                    if (row > 0)
+                    {
+                        BondPair(bricks[row - 1, col], bricks[row, col], TimberJoineryKind.MortarBonded);
+                        if ((row & 1) == 1 && col + 1 < 4) BondPair(bricks[row - 1, col + 1], bricks[row, col], TimberJoineryKind.MortarBonded);
+                        if ((row & 1) == 0 && col > 0) BondPair(bricks[row - 1, col - 1], bricks[row, col], TimberJoineryKind.MortarBonded);
+                    }
+                }
+            }
+
+            // 2) Orta (0.0m): Cift-ayakli tas kemer (ArchSpringing = 64!)
+            int archIsl = _nextIslandId++;
+            int spL = AddLabPiece(archIsl, new Vector3(0.50f, 1.60f, 0.50f), origin - rXZ * 1.15f + Vector3.up * 0.80f, RigidTimberPieceKind.MasonryBlock, MaterialIdCatalog.CutAshlarStone, StructuralElementRole.ArchSpringing, grounded: true, MortarType.Lime, 1.0f);
+            int spR = AddLabPiece(archIsl, new Vector3(0.50f, 1.60f, 0.50f), origin + rXZ * 1.15f + Vector3.up * 0.80f, RigidTimberPieceKind.MasonryBlock, MaterialIdCatalog.CutAshlarStone, StructuralElementRole.ArchSpringing, grounded: true, MortarType.Lime, 1.0f);
+            int vL = AddLabPiece(archIsl, new Vector3(0.55f, 0.40f, 0.45f), origin - rXZ * 0.65f + Vector3.up * 1.85f, RigidTimberPieceKind.ArchVoussoir, MaterialIdCatalog.CutAshlarStone, StructuralElementRole.ArchVoussoir, grounded: false, MortarType.Lime, 1.0f);
+            int key = AddLabPiece(archIsl, new Vector3(0.45f, 0.45f, 0.45f), origin + Vector3.up * 2.05f, RigidTimberPieceKind.ArchKeystone, MaterialIdCatalog.CutAshlarStone, StructuralElementRole.ArchKeystone, grounded: false, MortarType.Lime, 1.0f);
+            int vR = AddLabPiece(archIsl, new Vector3(0.55f, 0.40f, 0.45f), origin + rXZ * 0.65f + Vector3.up * 1.85f, RigidTimberPieceKind.ArchVoussoir, MaterialIdCatalog.CutAshlarStone, StructuralElementRole.ArchVoussoir, grounded: false, MortarType.Lime, 1.0f);
+            BondPair(spL, vL, TimberJoineryKind.MortarBonded);
+            BondPair(vL, key, TimberJoineryKind.MortarBonded);
+            BondPair(key, vR, TimberJoineryKind.MortarBonded);
+            BondPair(vR, spR, TimberJoineryKind.MortarBonded);
+
+            // 3) Sag (+4.6m): Betonarme kolonlar + C25 tasarimsal konsol kiris (1.80m limit)
+            int rcIsl = _nextIslandId++;
+            Vector3 rcBase = origin + rXZ * 4.6f;
+            int colL = AddLabPiece(rcIsl, new Vector3(0.35f, 2.40f, 0.35f), rcBase - rXZ * 1.40f + Vector3.up * 1.20f, RigidTimberPieceKind.ConcreteElement, MaterialIdCatalog.CuredReinforcedConcrete, StructuralElementRole.TimberRingBeam, grounded: true, MortarType.PortlandConcrete, 1.0f, ConcreteMixKind.StructuralC25);
+            int colR = AddLabPiece(rcIsl, new Vector3(0.35f, 2.40f, 0.35f), rcBase + rXZ * 0.80f + Vector3.up * 1.20f, RigidTimberPieceKind.ConcreteElement, MaterialIdCatalog.CuredReinforcedConcrete, StructuralElementRole.TimberRingBeam, grounded: true, MortarType.PortlandConcrete, 1.0f, ConcreteMixKind.StructuralC25);
+            int beam = AddLabPiece(rcIsl, new Vector3(4.00f, 0.42f, 0.35f), rcBase + rXZ * 0.40f + Vector3.up * 2.61f, RigidTimberPieceKind.ConcreteElement, MaterialIdCatalog.CuredReinforcedConcrete, StructuralElementRole.TimberRingBeam, grounded: false, MortarType.PortlandConcrete, 1.0f, ConcreteMixKind.StructuralC25, (byte)PieceStructuralMetaFlags.IsDesignedCantilever);
+            BondPair(colL, beam, TimberJoineryKind.ConcreteMonolithicPour);
+            BondPair(colR, beam, TimberJoineryKind.ConcreteMonolithicPour);
+
+            MarkStructureDirty();
+            return spawned;
+        }
+
+        internal bool TryRaycastPieceObbDetailed(
             int idx,
             Vector3 rayOrigin,
             Vector3 rayDirNorm,
             float maxDist,
             out float hitDist,
             out Vector3 hitWorldPoint,
-            out Vector3 hitWorldNormal)
+            out Vector3 hitWorldNormal,
+            float inflatePadding = 0.06f)
         {
             hitDist = maxDist;
             hitWorldPoint = Vector3.zero;
@@ -13953,7 +15046,7 @@ namespace Stratocraft.Character
             Quaternion invRot = Quaternion.Inverse(rot);
             Vector3 origL = invRot * (rayOrigin - center);
             Vector3 dirL = invRot * rayDirNorm;
-            Vector3 half = _pieceHalfExtents[idx] + new Vector3(0.06f, 0.06f, 0.06f);
+            Vector3 half = _pieceHalfExtents[idx] + new Vector3(inflatePadding, inflatePadding, inflatePadding);
 
             float tMin = 0.04f;
             float tMax = maxDist;
@@ -15462,6 +16555,8 @@ namespace Stratocraft.Character
             float ey = Mathf.Abs(ax.y) * he.x + Mathf.Abs(ay.y) * he.y + Mathf.Abs(az.y) * he.z;
             float ez = Mathf.Abs(ax.z) * he.x + Mathf.Abs(ay.z) * he.y + Mathf.Abs(az.z) * he.z;
             SysVec3 ext = new SysVec3(ex, ey, ez);
+            float halfHoriz = MathF.Max(ex, ez);
+            if (halfHoriz > _maxIndexedPieceHalfExtXZ) _maxIndexedPieceHalfExtXZ = halfHoriz;
             SpatialIndex.UpsertPiece(idx, p.Position - ext, p.Position + ext);
         }
 
@@ -17507,6 +18602,7 @@ namespace Stratocraft.Character
                     SawCutProgress01 = _pieceSawCutProgress01[i],
                     EnvDamageFlags = _pieceEnvDamageFlags[i],
                     PlacedAtGameSec = _piecePlacedAtGameSec[i],
+                    StructuralMetaFlags = _pieceStructuralMetaFlags[i],
                     CustomLocalTris = customTris
                 };
                 WritePieceBinaryRecord(bw, in rec, BinaryFormatVersion);
@@ -17536,6 +18632,22 @@ namespace Stratocraft.Character
             };
             _revisionV6Payload = v6ToWrite;
             v6ToWrite.WriteTo(bw);
+
+            var activeMetaFlags = new byte[activePieces];
+            int metaWriteIdx = 0;
+            for (int i = 0; i < _pieceCount; i++)
+            {
+                if (_pieceRemoved[i] != 0) continue;
+                activeMetaFlags[metaWriteIdx++] = _pieceStructuralMetaFlags[i];
+            }
+            RevisionV7SavePayload v7ToWrite = new RevisionV7SavePayload
+            {
+                StructuralMetaFlags = activeMetaFlags,
+                Plans = _revisionV7Payload.Plans,
+                HighRiseStations = _revisionV7Payload.HighRiseStations
+            };
+            _revisionV7Payload = v7ToWrite;
+            v7ToWrite.WriteTo(bw);
         }
 
         private RevisionV5SavePayload CaptureLiveRevisionV5Payload()
@@ -17581,9 +18693,23 @@ namespace Stratocraft.Character
                     out int count,
                     out status))
             {
+                if (status == BinarySaveReadStatus.LegacyVersionResetRequired)
+                {
+                    DisposeAll();
+                    LastLoadedBinaryFormatVersion = BinaryFormatVersion;
+                    LastBinaryReadWarningMessage = FormatLegacyVersionWarning(formatVersion);
+#if UNITY_5_3_OR_NEWER
+                    Debug.LogWarning(LastBinaryReadWarningMessage);
+#endif
+                }
+                else
+                {
+                    LastBinaryReadWarningMessage = CorruptV7SaveWarningMessage;
+                }
                 LastBinaryReadStatus = status;
                 return false;
             }
+            LastBinaryReadWarningMessage = string.Empty;
 
             System.IO.BinaryReader reader = br!;
             DisposeAll();
@@ -17659,9 +18785,10 @@ namespace Stratocraft.Character
                 _pieceMoisture01[i] = rec.Moisture01;
                 _pieceDecay01[i] = rec.Decay01;
                 _pieceSawCutProgress01[i] = rec.SawCutProgress01;
-                // v6 (ve v1..v5 LegacySaveMigrated varsayilani)
+                // v7 temiz kayit (EnvDamageFlags, PlacedAtGameSec, StructuralMetaFlags)
                 _pieceEnvDamageFlags[i] = rec.EnvDamageFlags;
                 _piecePlacedAtGameSec[i] = rec.PlacedAtGameSec;
+                _pieceStructuralMetaFlags[i] = rec.StructuralMetaFlags;
                 if (_pieceRemoved[i] == 0) _livePieceCount++;
 
                 if (p.State == RigidTimberState.StaticLooseEntity)
@@ -17841,6 +18968,7 @@ namespace Stratocraft.Character
                 {
                     DisposeAll();
                     LastBinaryReadStatus = status;
+                    LastBinaryReadWarningMessage = CorruptV7SaveWarningMessage;
                     return false;
                 }
                 _bridgeElapsedTimeSec = MathF.Max(0f, _revisionV6Payload.BridgeElapsedTimeSec);
@@ -17849,6 +18977,22 @@ namespace Stratocraft.Character
             {
                 _revisionV6Payload = RevisionV6SavePayload.CreateDefault();
                 _bridgeElapsedTimeSec = 0f;
+            }
+
+            if (!RevisionV7SavePayload.TryReadFrom(reader, out _revisionV7Payload, out status))
+            {
+                DisposeAll();
+                LastBinaryReadStatus = status;
+                LastBinaryReadWarningMessage = CorruptV7SaveWarningMessage;
+                return false;
+            }
+            if (_revisionV7Payload.StructuralMetaFlags != null)
+            {
+                int mfCount = Math.Min(_pieceCount, _revisionV7Payload.StructuralMetaFlags.Length);
+                for (int i = 0; i < mfCount; i++)
+                {
+                    _pieceStructuralMetaFlags[i] = _revisionV7Payload.StructuralMetaFlags[i];
+                }
             }
 
             MarkStructureDirty();

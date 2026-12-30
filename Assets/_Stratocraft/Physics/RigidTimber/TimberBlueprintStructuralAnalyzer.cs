@@ -272,6 +272,7 @@ namespace Stratocraft.Physics.RigidTimber
                 bool validGround =
                     (nd.Kind == BlueprintPieceKind.Post && nd.IsGrounded && nd.PlannedEmbedDepthM >= MinSafePostEmbedDepthM) ||
                     (nd.Kind == BlueprintPieceKind.FloorDeck && nd.IsGrounded) ||
+                    (school == BuildingSchoolPlanKind.ReinforcedConcrete && nd.IsGrounded) ||
                     isMasonryOrNotchedBaseLog;
                 if (validGround && (nd.Kind == BlueprintPieceKind.Post || isMasonryOrNotchedBaseLog ||
                     (school == BuildingSchoolPlanKind.ReinforcedConcrete && nd.Kind == BlueprintPieceKind.FloorDeck)))
@@ -790,7 +791,11 @@ namespace Stratocraft.Physics.RigidTimber
         private static bool IsThinPanelNode(in BlueprintNodeSpec nd)
         {
             if (nd.Kind == BlueprintPieceKind.FloorDeck)
-                return !nd.IsGrounded || nd.HalfExtents.Y < 0.08f;
+            {
+                if (!nd.IsGrounded || nd.HalfExtents.Y < 0.08f) return true;
+                float maxXZDeck = MathF.Max(nd.HalfExtents.X, nd.HalfExtents.Z);
+                return maxXZDeck > nd.HalfExtents.Y * 1.8f;
+            }
             if (nd.Kind == BlueprintPieceKind.RoofSlope)
             {
                 // Mertekler yerel Y boyunca uzundur (HalfExtents.Y > max(X,Z));
@@ -816,7 +821,7 @@ namespace Stratocraft.Physics.RigidTimber
             BlueprintPieceKind.WallLog => school switch
             {
                 BuildingSchoolPlanKind.StoneMasonry => RigidTimberPieceKind.MasonryBlock,
-                BuildingSchoolPlanKind.ReinforcedConcrete => RigidTimberPieceKind.ConcreteElement,
+                BuildingSchoolPlanKind.ReinforcedConcrete => RigidTimberPieceKind.MasonryBlock,
                 _ => RigidTimberPieceKind.Log
             },
             BlueprintPieceKind.FloorBeam => school == BuildingSchoolPlanKind.ReinforcedConcrete
@@ -852,13 +857,21 @@ namespace Stratocraft.Physics.RigidTimber
                 return StructuralBondLoadRole.LateralStitchOnly;
             }
 
-            // Ince kat doseme tahtasi (0.045m Plank / SteelDeck) yanindaki duvar kutugunun/tas blogunun dikey istif yukunu tasimaz!
+            // Ince kat doseme tahtasi (0.045m Plank / ince SteelDeck) yanindaki duvar kutugunun/tas blogunun dikey istif yukunu tasimaz!
+            // Ancak >=0.14m kalinligindaki betonarme doseme plagi (HalfExtents.Y >= 0.07m) uzerine oturan tugla bolme duvarini tasir.
             if (((a.Kind == RigidTimberPieceKind.Plank || a.Kind == RigidTimberPieceKind.SteelDeck) &&
                  (b.Kind == RigidTimberPieceKind.Log || b.Kind == RigidTimberPieceKind.MasonryBlock)) ||
                 ((b.Kind == RigidTimberPieceKind.Plank || b.Kind == RigidTimberPieceKind.SteelDeck) &&
                  (a.Kind == RigidTimberPieceKind.Log || a.Kind == RigidTimberPieceKind.MasonryBlock)))
             {
-                return StructuralBondLoadRole.LateralStitchOnly;
+                bool aIsStructuralSlab = a.Kind == RigidTimberPieceKind.SteelDeck && a.HalfExtents.Y >= 0.07f &&
+                                         b.Kind == RigidTimberPieceKind.MasonryBlock && b.Position.Y > a.Position.Y + 0.05f;
+                bool bIsStructuralSlab = b.Kind == RigidTimberPieceKind.SteelDeck && b.HalfExtents.Y >= 0.07f &&
+                                         a.Kind == RigidTimberPieceKind.MasonryBlock && a.Position.Y > b.Position.Y + 0.05f;
+                if (!aIsStructuralSlab && !bIsStructuralSlab)
+                {
+                    return StructuralBondLoadRole.LateralStitchOnly;
+                }
             }
 
             // Ayni siradaki yan yana duvar kutukleri birbirini havada tutamaz; yalnizca dikey istif yuk tasir
@@ -1014,7 +1027,7 @@ namespace Stratocraft.Physics.RigidTimber
             // - Direk/Kiris/Mertek birlesimlerinde marangozluk yuva payi (+0.14m), kaplama-kiris temasinda (+0.12m).
             float clearance = (a.Kind == BlueprintPieceKind.WallLog && b.Kind == BlueprintPieceKind.WallLog)
                 ? 0.08f
-                : ((aThinPanel || bThinPanel) ? 0.12f : 0.16f);
+                : ((aThinPanel || bThinPanel) ? 0.12f : 0.17f);
             float tol = radA + radB + clearance;
             if (distSq > tol * tol) return false;
 

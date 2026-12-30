@@ -1124,6 +1124,16 @@ namespace Stratocraft.Character
                 activeHolsterSlot == 5 ||
                 kind == InventoryItemKind.ToolMicroChisel ||
                 kind == InventoryItemKind.ToolStoneHammer ||
+                kind == InventoryItemKind.ToolSledgehammer ||
+                kind == InventoryItemKind.IronTongs ||
+                kind == InventoryItemKind.ToolHandSaw ||
+                kind == InventoryItemKind.ToolAdze ||
+                kind == InventoryItemKind.ToolTrowel ||
+                kind == InventoryItemKind.ToolShovel ||
+                kind == InventoryItemKind.ToolEarthTamper ||
+                kind == InventoryItemKind.WoodenFormworkMallet ||
+                kind == InventoryItemKind.IronTampingRod ||
+                kind == InventoryItemKind.SteamRockDrill ||
                 kind == InventoryItemKind.Stick ||
                 kind == InventoryItemKind.ClayTuyerePipe ||
                 kind == InventoryItemKind.ResonanceCrystal;

@@ -44,6 +44,12 @@ namespace Stratocraft.Core.Construction
         public const float WaterRatedFlowMps = 2.0f;
         public const float WaterRatedDepthM = 0.5f;
         public const float WaterwheelRatedTorqueNm = 110.0f;
+        public const float SteamEngineRatedTorqueNm = 320.0f;
+        public const float SteamEngineHighTorqueGearMul = 1.45f;
+        public const float SteamEngineHighSpeedGearMul = 0.72f;
+        public const float SteamEngineMaxPressureMul = 1.15f;
+        public const float SteamEnginePeakTorqueNm = SteamEngineRatedTorqueNm * SteamEngineMaxPressureMul * SteamEngineHighTorqueGearMul; // 533.6 Nm
+        public const float SteamEngineHighTorqueFuelWaterMul = 1.35f;
 
         // Tuketici modeli.
         public const float BellowsDemandNm = 30.0f;
@@ -52,6 +58,8 @@ namespace Stratocraft.Core.Construction
         public const float CrusherMinOperatingNm = 40.0f;
         public const float MixerDemandNm = 45.0f;
         public const float MinMixerTorqueNm = 20.0f;
+        public const float LatheDemandNm = 40.0f;
+        public const float LatheMinOperatingNm = 25.0f;
 
         public const float KilnMaintainedTempCelsius = 1450.0f;
         public const float BellowsHeatRateCelsiusPerSec = 45.0f;
@@ -65,7 +73,9 @@ namespace Stratocraft.Core.Construction
             Waterwheel = 2,
             AutoBellows = 3,
             StoneCrusher = 4,
-            PaddleMixer = 5
+            PaddleMixer = 5,
+            LatheBench = 6,
+            SteamEngine = 7
         }
 
         public enum LinkResult : byte
@@ -104,16 +114,22 @@ namespace Stratocraft.Core.Construction
         public int LinkCount => _linkCount;
 
         public static bool IsConsumerKind(NodeKind kind) =>
-            kind == NodeKind.AutoBellows || kind == NodeKind.StoneCrusher || kind == NodeKind.PaddleMixer;
+            kind == NodeKind.AutoBellows ||
+            kind == NodeKind.StoneCrusher ||
+            kind == NodeKind.PaddleMixer ||
+            kind == NodeKind.LatheBench;
 
         public static bool IsSourceKind(NodeKind kind) =>
-            kind == NodeKind.Windmill || kind == NodeKind.Waterwheel;
+            kind == NodeKind.Windmill ||
+            kind == NodeKind.Waterwheel ||
+            kind == NodeKind.SteamEngine;
 
         public static float GetDemandNm(NodeKind kind) => kind switch
         {
             NodeKind.AutoBellows => BellowsDemandNm,
             NodeKind.StoneCrusher => CrusherDemandNm,
             NodeKind.PaddleMixer => MixerDemandNm,
+            NodeKind.LatheBench => LatheDemandNm,
             _ => 0.0f
         };
 
@@ -122,8 +138,30 @@ namespace Stratocraft.Core.Construction
             NodeKind.AutoBellows => BellowsMinOperatingNm,
             NodeKind.StoneCrusher => CrusherMinOperatingNm,
             NodeKind.PaddleMixer => MinMixerTorqueNm,
+            NodeKind.LatheBench => LatheMinOperatingNm,
             _ => 0.0f
         };
+
+        /// <summary>
+        /// BOLUM E.5: SteamEngine dugumunun anlik urettigi torku (0..533.6 Nm) gunceller.
+        /// </summary>
+        public void SetSteamEngineTorqueNm(int nodeId, float torqueNm)
+        {
+            if ((uint)nodeId >= MaxNodes || _kind[nodeId] != NodeKind.SteamEngine) return;
+            _inputA[nodeId] = float.IsFinite(torqueNm)
+                ? Math.Clamp(torqueNm, 0.0f, SteamEnginePeakTorqueNm)
+                : 0.0f;
+        }
+
+        public static float ComputeSteamEngineTorqueNm(float pressureBar, bool highTorqueGear, byte qualityPct = 100)
+        {
+            if (!float.IsFinite(pressureBar) || pressureBar < 2.0f) return 0.0f;
+            float q = Math.Clamp(qualityPct / 100.0f, 0.50f, 1.00f);
+            float qualityMul = 0.75f + 0.25f * q;
+            float pressureFactor = Math.Clamp(pressureBar / 7.0f, 0.0f, SteamEngineMaxPressureMul);
+            float gearMul = highTorqueGear ? SteamEngineHighTorqueGearMul : SteamEngineHighSpeedGearMul;
+            return Math.Clamp(SteamEngineRatedTorqueNm * pressureFactor * gearMul * qualityMul, 0.0f, SteamEnginePeakTorqueNm);
+        }
 
         /// <summary>Ruzgar hizindan (m/s) tork: cut-in 2 m/s, kuadratik artis, 10 m/s nominal, 28 m/s'te kanat feather (0).</summary>
         public static float ComputeWindmillTorqueNm(float localWindSpeedMps)
@@ -458,6 +496,11 @@ namespace Stratocraft.Core.Construction
                     else if (k == NodeKind.Waterwheel)
                     {
                         _supplyNm[n] = ComputeWaterwheelTorqueNm(_inputA[n], _inputB[n]);
+                        _compSupply[compCount] += _supplyNm[n];
+                    }
+                    else if (k == NodeKind.SteamEngine)
+                    {
+                        _supplyNm[n] = Math.Clamp(_inputA[n], 0.0f, SteamEnginePeakTorqueNm);
                         _compSupply[compCount] += _supplyNm[n];
                     }
                     else

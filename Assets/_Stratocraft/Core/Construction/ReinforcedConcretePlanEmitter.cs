@@ -22,6 +22,10 @@ namespace Stratocraft.Core.Construction
         public const float FoundationPitDepthM = 1.60f;
         public const float FoundationSlabThicknessM = 0.50f;
         public const float FoundationStemWallHeightM = 1.10f;
+        public const float GrobetonThicknessM = 0.10f;
+        public const float CanonicalStoryHeightM = 2.95f;
+        public const int MaxHighRiseStories = 24;
+        public const int OutriggerFixedInterval = 4;
         public const float ParapetHeightM = 0.90f;
         public const float ColumnHalfWidthM = 0.20f;
         public const float SteelColumnHalfWidthM = 0.15f;
@@ -504,7 +508,7 @@ namespace Stratocraft.Core.Construction
                                         LengthM = edgeLen,
                                         DiameterM = FoundationSlabThicknessM,
                                         HalfExtents = edgeHe,
-                                        IsGrounded = false,
+                                        IsGrounded = true,
                                         IsBuiltLocked = false
                                     },
                                     DagLayer.L1_Post,
@@ -6936,7 +6940,14 @@ namespace Stratocraft.Core.Construction
         {
             Array.Clear(_slabMergeVisited, 0, CellsPerStory);
             float slabHalfH = FoundationSlabThicknessM * 0.5f;
-            float slabCenterY = graph.BaseGroundY - slabHalfH;
+            // 5N1K Hata #7: Radye plak -1.60m .. -1.10m (0.50m), cevre temel perdesi -1.10m .. -0.16m (0.94m),
+            // ve subasman/1. kat zemin dosemesi -0.16m .. 0.00m (0.16m, tam ankrajli)!
+            float raftBotY = graph.BaseGroundY - FoundationPitDepthM;
+            float slabCenterY = raftBotY + slabHalfH;
+            const float subFloorThickM = 0.16f;
+            float stemNetH = MathF.Max(0.40f, FoundationStemWallHeightM - subFloorThickM);
+            float stemWallCenterY = raftBotY + FoundationSlabThicknessM + stemNetH * 0.5f;
+            float stemWallHalfThick = 0.175f; // 0.35m cevre temel perdesi
             Vector3 rightW = Vector3.Transform(Vector3.UnitX, qYaw);
             Vector3 fwdW = Vector3.Transform(Vector3.UnitZ, qYaw);
             Quaternion rotEdgeX = CreateBasisRotation(fwdW, rightW, Vector3.UnitY);
@@ -7110,7 +7121,7 @@ namespace Stratocraft.Core.Construction
                                         LengthM = edgeLen,
                                         DiameterM = FoundationSlabThicknessM,
                                         HalfExtents = edgeHe,
-                                        IsGrounded = false,
+                                        IsGrounded = true,
                                         IsBuiltLocked = false
                                     },
                                     DagLayer.L1_Post,
@@ -7180,7 +7191,7 @@ namespace Stratocraft.Core.Construction
                                         LengthM = edgeLen,
                                         DiameterM = FoundationSlabThicknessM,
                                         HalfExtents = edgeHe,
-                                        IsGrounded = false,
+                                        IsGrounded = true,
                                         IsBuiltLocked = false
                                     },
                                     DagLayer.L1_Post,
@@ -7307,6 +7318,111 @@ namespace Stratocraft.Core.Construction
                         if (lastEdgeFormDag >= 0) AddDagEdge(outDagEdges, lastEdgeFormDag, rebarZ);
                         lastRebarZ = rebarZ;
                     }
+
+                    // 5N1K Hata #7: Dis kenarlar boyunca 1.10m yuksekliginde betonarme cevre temel perdesi (-1.10m .. 0.00m)
+                    bool emittedSumpStep = false;
+                    for (int sSide = 0; sSide < 4; sSide++)
+                    {
+                        bool isExt = sSide switch
+                        {
+                            0 => southExt,
+                            1 => northExt,
+                            2 => westExt,
+                            _ => eastExt
+                        };
+                        if (!isExt) continue;
+                        float wallLen = sSide < 2 ? slabW : slabD;
+                        Vector3 localWallPos = sSide switch
+                        {
+                            0 => new Vector3(cx, stemWallCenterY, z0 + stemWallHalfThick),
+                            1 => new Vector3(cx, stemWallCenterY, z1 - stemWallHalfThick),
+                            2 => new Vector3(x0 + stemWallHalfThick, stemWallCenterY, cz),
+                            _ => new Vector3(x1 - stemWallHalfThick, stemWallCenterY, cz)
+                        };
+                        Vector3 wallHe = sSide < 2
+                            ? new Vector3(wallLen * 0.5f, stemNetH * 0.5f, stemWallHalfThick)
+                            : new Vector3(stemWallHalfThick, stemNetH * 0.5f, wallLen * 0.5f);
+                        Vector3 wallPos = graph.LocalToWorld3D(localWallPos);
+                        int stemDag = AppendPhysicalElementAndDag(
+                            outElements,
+                            outDagEmits,
+                            new PlanElementEmit
+                            {
+                                Kind = PlanElementKind.ConcreteFoundationSlab,
+                                Stage = PlanBuildStage.Stage1_Posts,
+                                StoryIndex = 0,
+                                WallBayId = 0,
+                                Position = wallPos,
+                                Rotation = qYaw,
+                                LengthM = wallLen,
+                                DiameterM = stemWallHalfThick * 2f,
+                                HalfExtents = wallHe,
+                                IsGrounded = true,
+                                IsBuiltLocked = false
+                            },
+                            DagLayer.L1_Post,
+                            DagRequiredTool.ConcretePourBucket,
+                            courseIndex: sSide,
+                            plannedEmbedDepthM: stemNetH,
+                            needsPostGrooveOrMortise: false);
+                        AddDagEdge(outDagEdges, raftPitDag, stemDag);
+
+                        // Softlock onleme: Temel cukuru icine dusulurse stamina 0'da bile 2 adimda cikis icin 0.55m bakim basamagi
+                        if (!emittedSumpStep && sSide == 0)
+                        {
+                            emittedSumpStep = true;
+                            Vector3 stepPos = graph.LocalToWorld3D(new Vector3(cx, raftBotY + FoundationSlabThicknessM + 0.275f, z0 + stemWallHalfThick * 2f + 0.25f));
+                            AppendPhysicalElementAndDag(
+                                outElements,
+                                outDagEmits,
+                                new PlanElementEmit
+                                {
+                                    Kind = PlanElementKind.ConcreteFoundationSlab,
+                                    Stage = PlanBuildStage.Stage1_Posts,
+                                    StoryIndex = 0,
+                                    WallBayId = 0,
+                                    Position = stepPos,
+                                    Rotation = qYaw,
+                                    LengthM = 0.90f,
+                                    DiameterM = 0.50f,
+                                    HalfExtents = new Vector3(0.45f, 0.275f, 0.25f),
+                                    IsGrounded = true,
+                                    IsBuiltLocked = false
+                                },
+                                DagLayer.L1_Post,
+                                DagRequiredTool.ConcretePourBucket,
+                                courseIndex: 9,
+                                plannedEmbedDepthM: 0.55f,
+                                needsPostGrooveOrMortise: false);
+                        }
+                    }
+
+                    // Subasman / 1. kat zemin betonarme dosemesi (-0.16m .. 0.00m): ic duvar ve kolonlar bosluga degil tam bu dosemeye oturur!
+                    Vector3 subFloorPos = graph.LocalToWorld3D(new Vector3(cx, graph.BaseGroundY - subFloorThickM * 0.5f, cz));
+                    Vector3 subFloorHe = new Vector3(slabW * 0.5f, subFloorThickM * 0.5f, slabD * 0.5f);
+                    int subFloorDag = AppendPhysicalElementAndDag(
+                        outElements,
+                        outDagEmits,
+                        new PlanElementEmit
+                        {
+                            Kind = PlanElementKind.ConcreteFoundationSlab,
+                            Stage = PlanBuildStage.Stage1_Posts,
+                            StoryIndex = 0,
+                            WallBayId = 0,
+                            Position = subFloorPos,
+                            Rotation = qYaw,
+                            LengthM = slabW,
+                            DiameterM = slabD,
+                            HalfExtents = subFloorHe,
+                            IsGrounded = true,
+                            IsBuiltLocked = false
+                        },
+                        DagLayer.L1_Post,
+                        DagRequiredTool.ConcretePourBucket,
+                        courseIndex: 10,
+                        plannedEmbedDepthM: subFloorThickM,
+                        needsPostGrooveOrMortise: false);
+                    AddDagEdge(outDagEdges, raftPitDag, subFloorDag);
 
                     int raftSlabDag = AppendPhysicalElementAndDag(
                         outElements,

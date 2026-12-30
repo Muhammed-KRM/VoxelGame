@@ -89,8 +89,30 @@ namespace Stratocraft.Character
         public static int HudScalePercent = 100;
         public static float CrosshairOpacity = 0.90f;
         public static bool ShowTelemetryFpsOverlay = false;
+        public static byte InteractionPromptMode = 0;            // 0=AlwaysOn, 1=OnlyWhenF3Open, 2=Off
+        public static byte InteractionPromptCategoryMask = 0x3F;   // bit0..5: Ground, Station, Structure, Terrain, Vehicle, Blocked
+        public static byte ColorblindMode = 0;
         public static string ActiveWorldDisplayName = "Yeni Ada";
         public static uint ActiveWorldRulesHash32 = 0u;
+
+        /// <summary>
+        /// Tek Dogruluk Kaynagi (UserSettingsConfig -> Stage1GameSettings) senkronizasyonu.
+        /// </summary>
+        public static void SyncFromPromptConfig(byte mode, byte categoryMask, byte colorblindMode)
+        {
+            InteractionPromptMode = (byte)Math.Clamp((int)mode, 0, 2);
+            InteractionPromptCategoryMask = (byte)(categoryMask & 0x3F);
+            ColorblindMode = (byte)Math.Clamp((int)colorblindMode, 0, 3);
+        }
+
+        public static bool IsPromptCategoryEnabled(int bitIndex)
+            => (InteractionPromptCategoryMask & (1 << bitIndex)) != 0;
+
+        public static void SetPromptCategoryEnabled(int bitIndex, bool enabled)
+        {
+            if (enabled) InteractionPromptCategoryMask |= (byte)(1 << bitIndex);
+            else InteractionPromptCategoryMask &= (byte)~(1 << bitIndex);
+        }
 
         // 4B) Performans, Chunk LOD (Distant Horizons) & Sürü Optimizasyon Ayarları (Varsayılan: Tümü AÇIK)
         public static bool EnableSubChunkPartialMeshing = true;
@@ -170,6 +192,7 @@ namespace Stratocraft.Character
         {
             if (_loadedFromPrefs) return;
             _loadedFromPrefs = true;
+            Stratocraft.UI.Config.GameplayAndHudSettings.OnPromptSettingsLiveChanged = SyncFromPromptConfig;
 
             MouseSensitivity = Mathf.Clamp(PlayerPrefs.GetFloat("SC_MouseSens", 1.00f), 0.15f, 3.00f);
             InvertMouseY = PlayerPrefs.GetInt("SC_InvertY", 0) != 0;
@@ -182,6 +205,8 @@ namespace Stratocraft.Character
 
             EnableEnvironmentalEffects = PlayerPrefs.GetInt("SC_EnvEffects", 1) != 0;
             ShowHudFeedbackToasts = PlayerPrefs.GetInt("SC_ShowHudToasts", 1) != 0;
+            InteractionPromptMode = (byte)Mathf.Clamp(PlayerPrefs.GetInt("SC_PromptMode", 0), 0, 2);
+            InteractionPromptCategoryMask = (byte)(PlayerPrefs.GetInt("SC_PromptCatMask", 0x3F) & 0x3F);
             TimeScaleMultiplier = SolarCalendarAndTimeScaleSystem.ClampTimeScale(
                 PlayerPrefs.GetFloat("SC_TimeScaleMult", 1.00f),
                 isServerOrHostAuthority: true);
@@ -238,6 +263,8 @@ namespace Stratocraft.Character
 
             PlayerPrefs.SetInt("SC_EnvEffects", EnableEnvironmentalEffects ? 1 : 0);
             PlayerPrefs.SetInt("SC_ShowHudToasts", ShowHudFeedbackToasts ? 1 : 0);
+            PlayerPrefs.SetInt("SC_PromptMode", InteractionPromptMode);
+            PlayerPrefs.SetInt("SC_PromptCatMask", InteractionPromptCategoryMask);
             PlayerPrefs.SetFloat("SC_TimeScaleMult", TimeScaleMultiplier);
             PlayerPrefs.SetInt("SC_DiffPreset", DifficultyPreset);
             PlayerPrefs.SetFloat("SC_MobAggro", CreatureAggressionMultiplier);
@@ -374,6 +401,7 @@ namespace Stratocraft.Character
         public int ActiveSettingsTab { get; private set; } // 0: Fare & Ses, 1: Zorluk & Çevre, 2: Çarpanlar, 3: Kontroller
         public bool IsWaitingForKeyRebind => IsMenuOpen && _waitingForRebindSlot >= 0;
         private int _waitingForRebindSlot = -1;
+        private Vector2 _difficultyTabScroll;
         private Vector2 _controlsScrollPos;
 
         private GUIStyle? _windowBoxStyle;
@@ -867,14 +895,20 @@ namespace Stratocraft.Character
             Stage1CreatureSimulationBridge creatureBridge,
             Stage1MatterCrystalAndMiningController miningCtrl)
         {
-            float cy = area.y;
-            GUI.Label(new Rect(area.x, cy, area.width, 24f), "🌡️ ÇEVRE VE İKLİM ETKİLERİ (ÜŞÜME / SICAKLAMA / OKSİJEN)", _subHeaderStyle!);
+            float contentW = area.width - 20f;
+            _difficultyTabScroll = GUI.BeginScrollView(
+                area,
+                _difficultyTabScroll,
+                new Rect(0f, 0f, contentW, 690f));
+            Rect inner = new Rect(0f, 0f, contentW, 690f);
+            float cy = inner.y;
+            GUI.Label(new Rect(inner.x, cy, inner.width, 24f), "🌡️ ÇEVRE VE İKLİM ETKİLERİ (ÜŞÜME / SICAKLAMA / OKSİJEN)", _subHeaderStyle!);
             cy += 28f;
 
             string envStateText = Stage1GameSettings.EnableEnvironmentalEffects
-                ? "✅ ÇEVRE ETKİLERİ: AÇIK (Biyom Sıcaklığı, Üşüme/Sıcaklama ve Oksijen Aktif — Karakter Asla Yere Düşüp Kilitlenmez)"
-                : "🛡️ ÇEVRE ETKİLERİ: KAPALI (Üşüme, Sıcaklama, Boğulma ve Lav/Asit Hasarı Tamamen Devre Dışı)";
-            if (GUI.Button(new Rect(area.x, cy, area.width, 40f), envStateText,
+                ? "ÇEVRE ETKİLERİ: AÇIK (Üşüme / Sıcaklama / Oksijen Aktif)"
+                : "ÇEVRE ETKİLERİ: KAPALI (Sabit 37.0°C & %100 Oksijen)";
+            if (GUI.Button(new Rect(inner.x, cy, inner.width, 40f), envStateText,
                     Stage1GameSettings.EnableEnvironmentalEffects ? _buttonStyle! : _activeTabButtonStyle!))
             {
                 Stage1GameSettings.EnableEnvironmentalEffects = !Stage1GameSettings.EnableEnvironmentalEffects;
@@ -888,15 +922,53 @@ namespace Stratocraft.Character
             string toastTabText = Stage1GameSettings.ShowHudFeedbackToasts
                 ? "🔔 EKRAN BİLDİRİM YAZILARI (TOAST): AÇIK (Kapatmak için tıkla)"
                 : "🔕 EKRAN BİLDİRİM YAZILARI (TOAST): KAPALI (Açmak için tıkla)";
-            if (GUI.Button(new Rect(area.x, cy, area.width, 34f), toastTabText,
+            if (GUI.Button(new Rect(inner.x, cy, inner.width, 34f), toastTabText,
                     Stage1GameSettings.ShowHudFeedbackToasts ? _buttonStyle! : _activeTabButtonStyle!))
             {
                 Stage1GameSettings.ShowHudFeedbackToasts = !Stage1GameSettings.ShowHudFeedbackToasts;
                 Stage1GameSettings.SaveToPrefs();
             }
-            cy += 44f;
+            cy += 40f;
 
-            GUI.Label(new Rect(area.x, cy, area.width, 24f),
+            GUI.Label(new Rect(inner.x, cy, inner.width, 22f), "ETKİLEŞİM SEMBOLLERİ (NİŞANGÂH ROZETLERİ — 0-TOFU PİKSEL İKON)", _subHeaderStyle!);
+            cy += 24f;
+            string[] pModes = { "Her Zaman Açık", "Sadece [F3] Açıkken", "Kapalı" };
+            float pModeW = (inner.width - 16f) / 3f;
+            for (int pm = 0; pm < 3; pm++)
+            {
+                GUIStyle pmSt = Stage1GameSettings.InteractionPromptMode == pm ? _activeTabButtonStyle! : _buttonStyle!;
+                if (GUI.Button(new Rect(inner.x + pm * (pModeW + 8f), cy, pModeW, 28f), pModes[pm], pmSt))
+                {
+                    Stage1GameSettings.InteractionPromptMode = (byte)pm;
+                    Stage1GameSettings.SaveToPrefs();
+                }
+            }
+            cy += 32f;
+            string[] pCats =
+            {
+                "Yerdeki Eşyalar",
+                "İstasyonlar (Fırın/Kalıp/Raf)",
+                "Yapılar & Kapılar",
+                "Arazi, Ağaç & Maden",
+                "Araçlar & Makineler",
+                "Kilit / Hata Nedenleri"
+            };
+            float colW = (inner.width - 16f) / 3f;
+            for (int ci = 0; ci < 6; ci++)
+            {
+                int row = ci / 3;
+                int col = ci % 3;
+                bool cur = Stage1GameSettings.IsPromptCategoryEnabled(ci);
+                bool nxt = GUI.Toggle(new Rect(inner.x + col * (colW + 8f), cy + row * 22f, colW, 20f), cur, "  " + pCats[ci]);
+                if (nxt != cur)
+                {
+                    Stage1GameSettings.SetPromptCategoryEnabled(ci, nxt);
+                    Stage1GameSettings.SaveToPrefs();
+                }
+            }
+            cy += 50f;
+
+            GUI.Label(new Rect(inner.x, cy, inner.width, 24f),
                 "⚔️ OYUN ZORLUK SEVİYESİ (Zorluk Arttıkça Canlıların Agresifliği, Canları ve Hasarları Artar)", _subHeaderStyle!);
             cy += 28f;
 
@@ -908,11 +980,11 @@ namespace Stratocraft.Character
                 "3: ZOR\n(1.5x Güç)",
                 "4: KABUS\n(2.2x Güç)"
             };
-            float btnW = (area.width - 32f) / 5f;
+            float btnW = (inner.width - 32f) / 5f;
             for (int d = 0; d < 5; d++)
             {
                 GUIStyle st = Stage1GameSettings.DifficultyPreset == d ? _activeTabButtonStyle! : _buttonStyle!;
-                if (GUI.Button(new Rect(area.x + d * (btnW + 8f), cy, btnW, 44f), diffLabels[d], st))
+                if (GUI.Button(new Rect(inner.x + d * (btnW + 8f), cy, btnW, 44f), diffLabels[d], st))
                 {
                     Stage1GameSettings.ApplyDifficultyPreset(d);
                     creatureBridge.ApplyLiveDifficultyMultipliers();
@@ -921,7 +993,7 @@ namespace Stratocraft.Character
             }
             cy += 58f;
 
-            GUI.Label(new Rect(area.x, cy, area.width, 22f), "🎚️ CANLI DAVRANIŞ VE ZORLUK DETAY ÇARPANLARI (Anında Sahnedeki Canlılara Uygulanır)", _subHeaderStyle!);
+            GUI.Label(new Rect(inner.x, cy, inner.width, 22f), "🎚️ CANLI DAVRANIŞ VE ZORLUK DETAY ÇARPANLARI (Anında Sahnedeki Canlılara Uygulanır)", _subHeaderStyle!);
             cy += 28f;
 
             float prevAggro = Stage1GameSettings.CreatureAggressionMultiplier;
@@ -929,7 +1001,7 @@ namespace Stratocraft.Character
             float prevDmg = Stage1GameSettings.CreatureDamageMultiplier;
 
             Stage1GameSettings.CreatureAggressionMultiplier = DrawSliderRow(
-                area.x, ref cy, area.width,
+                inner.x, ref cy, inner.width,
                 "Canlı Agresifliği (Algılama Menzili, Takip & Saldırı Hızı):",
                 Stage1GameSettings.CreatureAggressionMultiplier, 0.00f, 3.00f,
                 Stage1GameSettings.CreatureAggressionMultiplier <= 0.01f
@@ -937,13 +1009,13 @@ namespace Stratocraft.Character
                     : $"{Stage1GameSettings.CreatureAggressionMultiplier:0.00}x");
 
             Stage1GameSettings.CreatureHealthMultiplier = DrawSliderRow(
-                area.x, ref cy, area.width,
+                inner.x, ref cy, inner.width,
                 "Canlıların Can (Max HP) Çarpanı:",
                 Stage1GameSettings.CreatureHealthMultiplier, 0.25f, 4.00f,
                 $"{Stage1GameSettings.CreatureHealthMultiplier:0.00}x");
 
             Stage1GameSettings.CreatureDamageMultiplier = DrawSliderRow(
-                area.x, ref cy, area.width,
+                inner.x, ref cy, inner.width,
                 "Canlıların Saldırı Hasarı Çarpanı:",
                 Stage1GameSettings.CreatureDamageMultiplier, 0.00f, 4.00f,
                 $"{Stage1GameSettings.CreatureDamageMultiplier:0.00}x");
@@ -957,11 +1029,12 @@ namespace Stratocraft.Character
             }
 
             cy += 8f;
-            DrawTimeScaleControlSection(area.x, ref cy, area.width, miningCtrl);
+            DrawTimeScaleControlSection(inner.x, ref cy, inner.width, miningCtrl);
 
-            GUI.Box(new Rect(area.x, cy, area.width, 40f),
+            GUI.Box(new Rect(inner.x, cy, inner.width, 40f),
                 "ℹ️ Not: Oyuncu açlık/susuzluk tüketimi bu aşamada pasif tutulmuştur. Üşüme veya sıcaklama oluştuğunda karakter asla yere düşüp kilitlenmez.",
                 _controlRowStyle!);
+            GUI.EndScrollView();
         }
 
         private void DrawTimeScaleControlSection(

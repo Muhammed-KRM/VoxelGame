@@ -130,6 +130,54 @@ namespace Stratocraft.Physics.RigidTimber
         public const float MaxUnreinforcedFlatMasonrySpanMeters = 2.50f;
         public const float RunningBondShearBonusMultiplier = 1.30f;
 
+        // Alan B (5N1K B.2..B.8) tekil yapilandirma sabitleri
+        public const float MasonryCourseHeightM = 0.225f;
+        public const float MasonryHalfCourseY = 0.1125f;
+        public const float MasonryMaxOverhangCapM = 0.24f;
+        public const float MasonryInvertedPyramidCoMTolM = 0.05f;
+        public const float MasonryWideWallSupportSpanM = 0.90f;
+        public const float ConcreteCantileverLimitStandardM = 1.40f;
+        public const float ConcreteCantileverLimitDesignedM = 1.80f;
+        public const float ConcreteBeamSpanLimitStandardM = 4.20f;
+        public const float ConcreteBeamSpanLimitThickM = 6.40f;
+        public const float ConcreteCoverM = 0.04f;
+        public const float ConcreteMinCureFactorFloor = 0.10f;
+        public const float ConcreteEarlyStripCollapseCure = 0.45f;
+        public const float ConcreteWarningCureThreshold = 0.75f;
+        public const float ConcreteFlexWarnRatio = 0.85f;
+        public const float ConcreteBalanceDiffRatioLimit = 0.65f;
+        public const float SkyscraperStoryHeightM = 2.95f;
+        public const int SkyscraperMaxWindStories = 24;
+        public const float WarningCrackStrainDurationSec = 1.50f;
+
+        // Diegetic uyari bayraklari (HUD/ekran yazisi YOK!)
+        public const byte WarningFlagNone = 0;
+        public const byte WarningFlagStrainCrack = 1 << 0;
+        public const byte WarningFlagLevelingBedOnly = 1 << 1;
+        public const byte WarningFlagWindSway = 1 << 2;
+        public const byte WarningFlagImmediateCollapse = 1 << 3;
+
+        /// <summary>
+        /// B.5b / B.6 kanonik beton egilme dayanimi hesabi:
+        /// M_Rd = 0.104 * f_ck * b * d^2 * max(0.10, cure01) * (isDesignedCantilever ? 1.35 : 1.0), d = h - 0.04 m.
+        /// 12/22/30/48 MPa (Grobeton / RomanPozzolana / StructuralC25 / HydraulicResonanceC40) birebir eslesir.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double ComputeConcreteFlexuralCapacityNm(
+            ConcreteMixKind mix,
+            float widthM,
+            float heightM,
+            float cure01,
+            bool isDesignedCantilever = false)
+        {
+            ConcreteMixKind effMix = mix != ConcreteMixKind.None ? mix : ConcreteMixKind.StructuralC25;
+            double fckPa = ConcreteMixConstants.GetProfile(effMix).BaseCompressiveMpa * 1_000_000.0;
+            double dM = Math.Max(0.05, heightM - ConcreteCoverM);
+            double mRdBase = 0.104 * fckPa * Math.Max(0.05, widthM) * dM * dM;
+            double effCure = Math.Max(ConcreteMinCureFactorFloor, Math.Clamp(cure01, 0f, 1f));
+            return mRdBase * effCure * (isDesignedCantilever ? 1.35 : 1.0);
+        }
+
         /// <summary>
         /// Eurocode 6 (EN 1996-1-1) uyumlu kagir yatay kesme dayanimi hesabi (0 B GC).
         /// Sasirtmali orgu (running bond) temas ciftlerine 1.30x (+%30) kesme dayanimi carpani uygular.
@@ -774,6 +822,51 @@ namespace Stratocraft.Physics.RigidTimber
             ReadOnlySpan<byte> pieceTempFlags,
             IRigidPhysicsTraceSink? traceSink = null)
         {
+            return EvaluateDirtyIslandWithSnow(
+                islandId,
+                pieces,
+                soilProfiles,
+                bonds,
+                externalWindAccel,
+                currentTick,
+                roofSnowLoadKgPerSqM,
+                pieceMaterialIds,
+                pieceRoles,
+                pieceMortarTypes,
+                pieceCureRatios01,
+                pieceTempFlags,
+                ReadOnlySpan<byte>.Empty,
+                ReadOnlySpan<byte>.Empty,
+                Span<byte>.Empty,
+                groundWind10mMps: 0f,
+                groundWindDirXZ: default,
+                plannedOutriggerCount: 0,
+                intactOutriggerCount: 0,
+                traceSink: traceSink);
+        }
+
+        public int EvaluateDirtyIslandWithSnow(
+            int islandId,
+            Span<RigidStructurePiece> pieces,
+            Span<SoilEmbedProfile> soilProfiles,
+            Span<CornerBond4Interface> bonds,
+            Vector3 externalWindAccel,
+            long currentTick,
+            float roofSnowLoadKgPerSqM,
+            ReadOnlySpan<byte> pieceMaterialIds,
+            ReadOnlySpan<byte> pieceRoles,
+            ReadOnlySpan<byte> pieceMortarTypes,
+            ReadOnlySpan<float> pieceCureRatios01,
+            ReadOnlySpan<byte> pieceTempFlags,
+            ReadOnlySpan<byte> pieceConcreteMixKinds,
+            ReadOnlySpan<byte> pieceStructuralMetaFlags,
+            Span<byte> outWarningFlags = default,
+            float groundWind10mMps = 0f,
+            Vector2 groundWindDirXZ = default,
+            int plannedOutriggerCount = 0,
+            int intactOutriggerCount = 0,
+            IRigidPhysicsTraceSink? traceSink = null)
+        {
             int n = pieces.Length;
             if (n == 0) return 0;
 
@@ -864,12 +957,44 @@ namespace Stratocraft.Physics.RigidTimber
             }
 
             Array.Clear(visited, 0, n);
+            if (!outWarningFlags.IsEmpty)
+            {
+                int wfLen = Math.Min(outWarningFlags.Length, n);
+                for (int ip = 0; ip < islandPieceCount; ip++)
+                {
+                    int pi = islandPieces[ip];
+                    if ((uint)pi < (uint)wfLen) outWarningFlags[pi] = WarningFlagNone;
+                }
+            }
+
+            // Ada yuksekliginden dinamik kaskad tur sayisi (4..24): 24 katli gokdelenin yikimi 4. turda kesilmez!
+            float islandMinYAll = float.MaxValue, islandMaxYAll = float.MinValue;
+            for (int ip = 0; ip < islandPieceCount; ip++)
+            {
+                int pi = islandPieces[ip];
+                float py = pieces[pi].Position.Y;
+                if (py < islandMinYAll) islandMinYAll = py;
+                if (py > islandMaxYAll) islandMaxYAll = py;
+            }
+            int islandMaxStories = islandPieceCount > 0 && islandMaxYAll >= islandMinYAll
+                ? Math.Max(1, (int)MathF.Ceiling((islandMaxYAll - islandMinYAll) / SkyscraperStoryHeightM))
+                : 1;
+            int maxCascades = Math.Clamp(islandMaxStories, 4, SkyscraperMaxWindStories);
+
             int totalWoken = 0;
             Span<Vector2> supportPts = stackalloc Vector2[128];
-            Span<Vector2> hullPts = stackalloc Vector2[128];
+            Span<Vector2> hullPts = stackalloc Vector2[129]; // Q-B11: UNIQUE+1 -> 128 ekstrem noktada 0 taşma!
+            Span<float> storyMinPerp = stackalloc float[32];
+            Span<float> storyMaxPerp = stackalloc float[32];
+            Span<float> sortedProjScratch = stackalloc float[128];
+            Span<float> slabProjX = stackalloc float[64];
+            Span<float> slabProjZ = stackalloc float[64];
+            Span<Vector2> slabSupPts = stackalloc Vector2[16];
+            Span<Vector2> slabHull = stackalloc Vector2[17];
+            Span<Vector2> slabCorners = stackalloc Vector2[4];
 
-            // Kaskad dongusu (maks 4 tur: bir sutun/kiris kirilinca ustundeki parcalar da ayni olayda uyanir!)
-            for (int cascade = 0; cascade < 4; cascade++)
+            // Dinamik kaskad dongusu (4..24 tur)
+            for (int cascade = 0; cascade < maxCascades; cascade++)
             {
                 for (int ip = 0; ip < islandPieceCount; ip++)
                 {
@@ -1024,14 +1149,76 @@ namespace Stratocraft.Physics.RigidTimber
                                 continue;
                             }
 
+                            // B.2 / B.4: Kemer govdesi tekil BFS ile rastgele ayaktan veya yan duvardan acilmaz;
+                            // B.4 cift-ayak dogrulama gecisinde bothSpringingsVisited == true ise acilir!
+                            StructuralElementRole curRoleBfs = ResolvePieceRole(in curPiece, curIdx, pieceRoles);
+                            StructuralElementRole otherRoleBfs = ResolvePieceRole(in pieces[otherIdx], otherIdx, pieceRoles);
+                            bool curIsArchOrLintel = curRoleBfs is StructuralElementRole.ArchSpringing or StructuralElementRole.StoneOrWoodLintel;
+                            bool otherIsLintel = otherRoleBfs == StructuralElementRole.StoneOrWoodLintel;
+                            bool otherIsArchBody = otherRoleBfs is StructuralElementRole.ArchVoussoir or StructuralElementRole.ArchKeystone;
+                            if (otherIsArchBody && curRoleBfs != StructuralElementRole.ArchSpringing)
+                            {
+                                continue;
+                            }
+
+                            // B.2 (Q-B3): Tugladan tuglaya HEM yatay HEM asagi yonlu destek gecisi KESINLIKLE yasak (sira-bagimsiz DAG)!
+                            // StoneOrWoodLintel iki kagir ayak arasina oturdugu icin bu tekil-tugla tasma sinirindan muaftir.
+                            // Rotasyonlu bloklarda (MasonryPlanEmitter: localY=uzunluk) dunya AABB yarim boyutlari kullanilir!
+                            if (!curIsArchOrLintel && !otherIsLintel &&
+                                curPiece.Kind == RigidTimberPieceKind.MasonryBlock &&
+                                pieces[otherIdx].Kind == RigidTimberPieceKind.MasonryBlock)
+                            {
+                                ComputeWorldHalfExtents(in curPiece, out Vector3 curWorldHe);
+                                ComputeWorldHalfExtents(in pieces[otherIdx], out Vector3 otherWorldHe);
+                                float curHalfY = MathF.Max(0.05f, curWorldHe.Y);
+                                float minCourseDy = MathF.Min(MasonryHalfCourseY, curHalfY * 0.5f);
+                                float dyM = pieces[otherIdx].Position.Y - curPiece.Position.Y;
+                                if (dyM < minCourseDy) continue;
+                                float curLongLen = MathF.Max(curWorldHe.X, curWorldHe.Z) * 2.0f;
+                                float otherLongLen = MathF.Max(otherWorldHe.X, otherWorldHe.Z) * 2.0f;
+                                float refLongLen = MathF.Max(curLongLen, otherLongLen);
+                                // 0.30/0.45/0.60m tugla/tas icin kesin 0.24m tavan; >= 0.70m anitsal kesme tas (MasonryPlanEmitter 0.80m) icin %55 sasirtmali bindirme!
+                                float maxOverhang = refLongLen >= 0.70f
+                                    ? refLongLen * 0.55f
+                                    : MathF.Min(MasonryMaxOverhangCapM, refLongLen * 0.55f);
+                                if (ComputeHorizontalOverhangMeters(in curPiece, in pieces[otherIdx]) > maxOverhang) continue;
+                            }
+
                             visited[otherIdx] = 1;
                             queue[qTail++] = otherIdx;
                         }
                     }
                 }
 
+                // B.4 (Q-B4 / Q-B14): Cift-Ayakli Kemer Dogrulama ve Acma Gecisi (0 B GC)
+                // Kemer govdesi yalnizca aktif ahşap kalip varsa VEYA 2 zit ziyaretli ArchSpringing (64) ayagi
+                // + iki yandan bagli ArchKeystone + >= %45 harc olgunlugu varsa acilir!
+                OpenValidatedArchesAndPropagate(
+                    islandId,
+                    islandPieces,
+                    islandPieceCount,
+                    pieces,
+                    bonds,
+                    visited,
+                    queue,
+                    ref qTail,
+                    pieceRoles,
+                    pieceMortarTypes,
+                    pieceCureRatios01,
+                    pieceTempFlags,
+                    outWarningFlags);
+
+                // B.3 (Q-B12): Ters piramit cikinti devrilmesi (duz duvar yutma engelli flood-fill + 2D convex hull CoM > 0.05m)
+                int wokenThisRound = WakeOverturningMasonrySubGroups(
+                    islandPieces,
+                    islandPieceCount,
+                    pieces,
+                    bonds,
+                    visited,
+                    currentTick,
+                    traceSink);
+
                 // 3) Zemine yolu kesilen parcalari aninda DynamicActive uyandir!
-                int wokenThisRound = 0;
                 for (int ip = 0; ip < islandPieceCount; ip++)
                 {
                     int i = islandPieces[ip];
@@ -1092,16 +1279,31 @@ namespace Stratocraft.Physics.RigidTimber
 
                     if (isPieceGrounded)
                     {
+                        ComputeWorldHalfExtents(in p, out Vector3 pWHeGround);
                         bool isGroundedSlab = p.Kind == RigidTimberPieceKind.ConcreteElement &&
-                                              p.HalfExtents.Y <= MathF.Min(p.HalfExtents.X, p.HalfExtents.Z) * 0.45f;
+                                              pWHeGround.Y <= MathF.Min(pWHeGround.X, pWHeGround.Z) * 0.45f;
                         if (isGroundedSlab)
                         {
-                            Vector3 ax = Vector3.Transform(Vector3.UnitX, p.Rotation) * p.HalfExtents.X;
-                            Vector3 az = Vector3.Transform(Vector3.UnitZ, p.Rotation) * p.HalfExtents.Z;
-                            AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(p.Position.X - ax.X - az.X, p.Position.Z - ax.Z - az.Z));
-                            AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(p.Position.X + ax.X - az.X, p.Position.Z + ax.Z - az.Z));
-                            AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(p.Position.X + ax.X + az.X, p.Position.Z + ax.Z + az.Z));
-                            AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(p.Position.X - ax.X + az.X, p.Position.Z - ax.Z + az.Z));
+                            // 5N1K Hata #7 (Hayalet Hull Duzeltmesi):
+                            // Yalnizca ustunde CANLI dikey yuk bagi (Position.Y > slabTop + 0.08m) olan kolon/perde ayak noktalari Convex Hull'a eklenir!
+                            // Ust yapi kirilinca ciplak radye plagi binayi havada tutamaz!
+                            float slabTopY = p.Position.Y + pWHeGround.Y;
+                            int[] gAdjH = _tlsAdjHead!;
+                            int[] gAdjN = _tlsAdjNext!;
+                            int[] gAdjT = _tlsAdjTo!;
+                            int[] gAdjB = _tlsAdjBondIdx!;
+                            for (int e = gAdjH[i]; e >= 0; e = gAdjN[e])
+                            {
+                                int b = gAdjB[e];
+                                if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                                if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                                int upIdx = gAdjT[e];
+                                if (upIdx < 0 || visited[upIdx] == 0 || pieces[upIdx].State != RigidTimberState.StaticAnchored) continue;
+                                if (pieces[upIdx].Position.Y > slabTopY + 0.08f)
+                                {
+                                    AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(pieces[upIdx].Position.X, pieces[upIdx].Position.Z));
+                                }
+                            }
                         }
                         else
                         {
@@ -1126,30 +1328,105 @@ namespace Stratocraft.Physics.RigidTimber
                     Vector2 tipVec = Vector2.Zero;
                     bool shouldOverturn = false;
 
-                    if (hullCount == 1)
+                    // B.7 (Q-B8): Yanal capraz kol (outrigger) saglamlik orani & gercek 10m ruzgar devrilme momenti
+                    float hullOverturnTol1 = 0.75f;
+                    float hullOverturnTol2 = 0.45f;
+                    float hullOverturnTol34 = 0.35f;
+                    float hull3InwardMargin = 0.25f;
+
+                    int localStories = Math.Max(1, (int)MathF.Ceiling((maxY - minY) / SkyscraperStoryHeightM));
+                    if (localStories >= 9 || plannedOutriggerCount > 0)
+                    {
+                        float rOut = plannedOutriggerCount > 0
+                            ? Math.Clamp((float)intactOutriggerCount / plannedOutriggerCount, 0f, 1f)
+                            : 1f;
+                        // Sakin gunde (0 m/s) bile outrigger saglamligi < %50 ise CoM marjlari sikilastirilir!
+                        if (rOut < 0.50f)
+                        {
+                            hullOverturnTol1 = 0.38f;
+                            hullOverturnTol2 = 0.22f;
+                            hullOverturnTol34 = 0.18f;
+                            hull3InwardMargin = 0.55f;
+                        }
+
+                        if (groundWind10mMps > 0.1f)
+                        {
+                            Vector2 wDirN = groundWindDirXZ.LengthSquared() > 1e-4f
+                                ? Vector2.Normalize(groundWindDirXZ)
+                                : Vector2.UnitX;
+                            Vector2 perpW = new Vector2(-wDirN.Y, wDirN.X);
+                            storyMinPerp.Fill(float.MaxValue);
+                            storyMaxPerp.Fill(float.MinValue);
+
+                            for (int ip = 0; ip < islandPieceCount; ip++)
+                            {
+                                int i = islandPieces[ip];
+                                if (visited[i] == 0) continue;
+                                ref readonly RigidStructurePiece wp = ref pieces[i];
+                                int s = Math.Clamp((int)((wp.Position.Y - minY) / SkyscraperStoryHeightM), 0, 31);
+                                float projPerp = Vector2.Dot(new Vector2(wp.Position.X - com.X, wp.Position.Z - com.Y), perpW);
+                                float hePerp = MathF.Abs(perpW.X) * wp.HalfExtents.X + MathF.Abs(perpW.Y) * wp.HalfExtents.Z;
+                                if (projPerp - hePerp < storyMinPerp[s]) storyMinPerp[s] = projPerp - hePerp;
+                                if (projPerp + hePerp > storyMaxPerp[s]) storyMaxPerp[s] = projPerp + hePerp;
+                            }
+
+                            double mWindTotal = 0.0;
+                            int storyLoop = Math.Min(localStories, SkyscraperMaxWindStories);
+                            for (int s = 0; s < storyLoop; s++)
+                            {
+                                float facadeW = storyMaxPerp[s] > storyMinPerp[s] ? (storyMaxPerp[s] - storyMinPerp[s]) : 0f;
+                                if (facadeW <= 0.01f) continue;
+                                float zM = (s + 0.5f) * SkyscraperStoryHeightM;
+                                float vZ = groundWind10mMps * MathF.Pow(MathF.Max(10f, zM) / 10f, 0.30f);
+                                double fWindN = 0.5 * 1.225 * 1.25 * (facadeW * SkyscraperStoryHeightM) * vZ * vZ;
+                                mWindTotal += fWindN * zM;
+                            }
+
+                            float minAlongW = float.MaxValue, maxAlongW = float.MinValue;
+                            for (int h = 0; h < hullCount; h++)
+                            {
+                                float pAlong = Vector2.Dot(hullPts[h], wDirN);
+                                if (pAlong < minAlongW) minAlongW = pAlong;
+                                if (pAlong > maxAlongW) maxAlongW = pAlong;
+                            }
+                            float halfBaseW = MathF.Max(0.5f, 0.5f * (maxAlongW - minAlongW));
+                            double mResist = totalMass * 9.81 * halfBaseW * (1.0 + 0.25 * rOut);
+                            double mWindEff = rOut >= 0.50f ? mWindTotal * (1.0 + (1.0 - rOut) * 0.60) : mWindTotal * 1.60;
+
+                            if (mWindEff > mResist)
+                            {
+                                shouldOverturn = true;
+                                tipVec = wDirN;
+                                MarkIslandWarningFlags(islandPieces, islandPieceCount, visited, outWarningFlags, WarningFlagWindSway | WarningFlagImmediateCollapse);
+                            }
+                            else if (mWindEff > mResist * 0.85)
+                            {
+                                MarkIslandWarningFlags(islandPieces, islandPieceCount, visited, outWarningFlags, WarningFlagWindSway | WarningFlagStrainCrack);
+                            }
+                        }
+                    }
+
+                    if (!shouldOverturn && hullCount == 1)
                     {
                         nearestSupport = hullPts[0];
                         tipVec = com - nearestSupport;
-                        shouldOverturn = tipVec.Length() >= 0.75f;
+                        shouldOverturn = tipVec.Length() >= hullOverturnTol1;
                     }
-                    else if (hullCount == 2)
+                    else if (!shouldOverturn && hullCount == 2)
                     {
                         nearestSupport = ClosestPointOnSegment2D(com, hullPts[0], hullPts[1]);
                         tipVec = com - nearestSupport;
                         // Iki direk arasindaki duz duvarin CoM'u dogru uzerindedir (mesafe ~0m -> yikilmaz);
-                        // yan tarafa desteksiz >= 0.45m tasarsa devrilir!
-                        shouldOverturn = tipVec.Length() >= 0.45f;
+                        // yan tarafa desteksiz >= tol2 (0.45m / r<0.50 icin 0.22m) tasarsa devrilir!
+                        shouldOverturn = tipVec.Length() >= hullOverturnTol2;
                     }
-                    else if (hullCount == 3)
+                    else if (!shouldOverturn && hullCount == 3)
                     {
                         Vector2 p0 = hullPts[0], p1 = hullPts[1], p2 = hullPts[2];
                         nearestSupport = ClosestPointOnTriangle2D(com, p0, p1, p2);
                         float outDist = Vector2.Distance(com, nearestSupport);
                         Vector2 postCentroid = (p0 + p1 + p2) / 3.0f;
 
-                        // En uzun kenara (kesilen 4. kosenin karsisindaki diyagonal hipotenuse) gore ic guvenlik payini olc:
-                        // - Gercek 3 direkli L-duvarda superCom hipotenusun > 0.85m ICINDEDIR -> ASLA yikilmaz!
-                        // - 4 koseli bir binanin 1 kose sutunu kesildiginde ust yapi CoM'u diyagonal sinirin ustune/disina (inwardMargin <= 0.25m) duser -> kesilen koseye devrilir!
                         Vector2 eA = p0, eB = p1, opp = p2;
                         float d01 = Vector2.DistanceSquared(p0, p1);
                         float d12 = Vector2.DistanceSquared(p1, p2);
@@ -1162,19 +1439,19 @@ namespace Stratocraft.Physics.RigidTimber
                         if (Vector2.Dot(opp - eA, inwardNormal) < 0f) inwardNormal = -inwardNormal;
                         float inwardMargin = Vector2.Dot(com - eA, inwardNormal);
 
-                        if (outDist >= 0.35f)
+                        if (outDist >= hullOverturnTol34)
                         {
                             shouldOverturn = true;
                             tipVec = com - nearestSupport;
                         }
-                        else if (inwardMargin <= 0.25f)
+                        else if (inwardMargin <= hull3InwardMargin)
                         {
                             shouldOverturn = true;
                             tipVec = com - postCentroid;
                             if (tipVec.LengthSquared() < 1e-4f) tipVec = -inwardNormal;
                         }
                     }
-                    else if (hullCount >= 4)
+                    else if (!shouldOverturn && hullCount >= 4)
                     {
                         bool strictlyInsideOrOnBoundary = true;
                         float bestDistSq = float.MaxValue;
@@ -1197,7 +1474,7 @@ namespace Stratocraft.Physics.RigidTimber
                             }
                         }
 
-                        if (!strictlyInsideOrOnBoundary && bestDistSq >= 0.35f * 0.35f)
+                        if (!strictlyInsideOrOnBoundary && bestDistSq >= hullOverturnTol34 * hullOverturnTol34)
                         {
                             shouldOverturn = true;
                             nearestSupport = bestClosest;
@@ -1230,7 +1507,7 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                 }
 
-                // 3.5) Tek ucu desteksiz kalan yatay duvar kutukleri, kirisler, doseme kalaslari & egimli cati kaplamalari
+                // 3.5) Tek ucu desteksiz kalan yatay duvar kutukleri, kirisler, doseme kalaslari, egimli cati kaplamalari & B.5a beton kiris geometrisi
                 for (int ip = 0; ip < islandPieceCount; ip++)
                 {
                     int i = islandPieces[ip];
@@ -1238,8 +1515,54 @@ namespace Stratocraft.Physics.RigidTimber
                     ref RigidStructurePiece p = ref pieces[i];
                     if (p.State != RigidTimberState.StaticAnchored) continue;
 
+                    // B.5a (Q-B6): Yatay betonarme kiris SADECE GEOMETRI kontrolu (accumLoadKg BURADA KULLANILMAZ!)
+                    // Rotasyonlu (localY = uzunluk) kirisler dahil 3 eksen uzerinden dunya boyutlari cozulur!
+                    if (p.Kind == RigidTimberPieceKind.ConcreteElement && (p.Flags & 2) == 0 &&
+                        IsHorizontalConcreteBeamOrSlab(in p, out bool isSlabB5a, out Vector3 localLongC, out Vector3 axisWC, out float longHalfC, out float bBeamA, out float hBeamA) &&
+                        !isSlabB5a)
+                    {
+                        bool isDesignedCant = (uint)i < (uint)pieceStructuralMetaFlags.Length &&
+                                              (pieceStructuralMetaFlags[i] & (byte)PieceStructuralMetaFlags.IsDesignedCantilever) != 0;
+                        float cantLim = isDesignedCant ? ConcreteCantileverLimitDesignedM : ConcreteCantileverLimitStandardM;
+                        bool isThick = bBeamA >= 0.33f || hBeamA >= 0.40f;
+                        float spanLim = isThick ? ConcreteBeamSpanLimitThickM : ConcreteBeamSpanLimitStandardM;
+
+                        int kSup = CollectSortedLowerSupportProjections(
+                            i, in p, localLongC, longHalfC, pieces, bonds, visited, sortedProjScratch);
+                        float leftCant = kSup > 0 ? MathF.Max(0f, sortedProjScratch[0] - (-longHalfC)) : longHalfC * 2f;
+                        float rightCant = kSup > 0 ? MathF.Max(0f, longHalfC - sortedProjScratch[kSup - 1]) : longHalfC * 2f;
+                        float maxCant = MathF.Max(leftCant, rightCant);
+                        float maxGap = longHalfC * 2f;
+                        if (kSup > 0)
+                        {
+                            maxGap = 0f;
+                            for (int s = 0; s + 1 < kSup; s++)
+                            {
+                                float g = sortedProjScratch[s + 1] - sortedProjScratch[s];
+                                if (g > maxGap) maxGap = g;
+                            }
+                        }
+                        // Iki uctan mesnetli kanonik 6.40m beton/celik kirisler icin MaxConcreteSpanSegM=6.40m izni;
+                        // tek uclu konsol (maxCant > cantLim) ve >6.45m acikliklar kesinlikle coker!
+                        if (kSup >= 2 && maxCant <= cantLim && (bBeamA >= 0.23f || hBeamA >= 0.23f))
+                        {
+                            spanLim = ConcreteBeamSpanLimitThickM + 0.05f;
+                        }
+                        if (kSup == 0 || maxCant > cantLim || maxGap > spanLim)
+                        {
+                            Vector3 failDir = kSup == 0
+                                ? Vector3.Zero
+                                : ((sortedProjScratch[0] - (-longHalfC)) > (longHalfC - sortedProjScratch[kSup - 1]) ? -axisWC : axisWC);
+                            BreakAllBondsForPieceFast(bonds, i);
+                            WakePieceDynamic(ref p, failDir * 0.45f, currentTick, traceSink);
+                            SetWarningFlag(outWarningFlags, i, WarningFlagImmediateCollapse);
+                            wokenThisRound++;
+                        }
+                        continue;
+                    }
+
                     bool isPlankOrSheathing = p.Kind == RigidTimberPieceKind.Plank || p.Kind == RigidTimberPieceKind.RoofSheathing;
-                    if (!isPlankOrSheathing && (p.Flags & 2) != 0) continue;
+                    if ((p.Flags & 2) != 0) continue;
                     if (!isPlankOrSheathing &&
                         p.Kind != RigidTimberPieceKind.Log &&
                         p.Kind != RigidTimberPieceKind.Beam &&
@@ -1524,6 +1847,210 @@ namespace Stratocraft.Physics.RigidTimber
                             }
                         }
                     }
+                    else if (p.Kind == RigidTimberPieceKind.ConcreteElement && (p.Flags & 2) == 0 &&
+                             IsHorizontalConcreteBeamOrSlab(in p, out bool isSlabElem, out Vector3 localLongC, out Vector3 axisWC, out float longHalf, out float beamWidthM, out float beamHeightM))
+                    {
+                        ConcreteMixKind mix = (uint)i < (uint)pieceConcreteMixKinds.Length && pieceConcreteMixKinds[i] != 0
+                            ? (ConcreteMixKind)pieceConcreteMixKinds[i]
+                            : ConcreteMixKind.StructuralC25; // eski kayit fallback: 30 MPa
+                        if (mix == ConcreteMixKind.Grobeton)
+                        {
+                            SetWarningFlag(outWarningFlags, i, WarningFlagLevelingBedOnly);
+                        }
+                        float cure01 = ResolvePieceCureRatio(i, pieceCureRatios01);
+                        bool isDesignedCant = (uint)i < (uint)pieceStructuralMetaFlags.Length &&
+                                              (pieceStructuralMetaFlags[i] & (byte)PieceStructuralMetaFlags.IsDesignedCantilever) != 0;
+                        float cantLim = isDesignedCant ? ConcreteCantileverLimitDesignedM : ConcreteCantileverLimitStandardM;
+
+                        if (!isSlabElem)
+                        {
+                            // B.5b (Q-B5 / Q-B14): Gercek beton karisim dayanimi, aciklik/konsol momenti, tekil uc yuku, terazi dengesi & dikme sokumu
+                            bool isThick = beamWidthM >= 0.33f || beamHeightM >= 0.40f || longHalf * 2f >= 4.50f || p.Kind == RigidTimberPieceKind.SteelHBeam;
+                            float bM = isThick ? 0.35f : 0.28f;
+                            float hM = isThick ? 0.45f : 0.28f;
+                            double mRdEff = ComputeConcreteFlexuralCapacityNm(mix, bM, hM, cure01, isDesignedCant);
+
+                            float longLen = MathF.Max(0.25f, longHalf * 2f);
+                            int kSup = CollectSortedLowerSupportProjections(
+                                i, in p, localLongC, longHalf, pieces, bonds, visited, sortedProjScratch);
+                            float leftCant = kSup > 0 ? MathF.Max(0f, sortedProjScratch[0] + longHalf) : longLen;
+                            float rightCant = kSup > 0 ? MathF.Max(0f, longHalf - sortedProjScratch[kSup - 1]) : longLen;
+                            float maxCant = MathF.Max(leftCant, rightCant);
+                            float supSpan = kSup >= 2 ? (sortedProjScratch[kSup - 1] - sortedProjScratch[0]) : 0f;
+                            float maxGap = 0f;
+                            for (int s = 0; s + 1 < kSup; s++)
+                            {
+                                float g = sortedProjScratch[s + 1] - sortedProjScratch[s];
+                                if (g > maxGap) maxGap = g;
+                            }
+
+                            bool hasShoringProp = HasActiveTemporaryPropOrFormwork(i, pieces, bonds, pieceRoles, pieceTempFlags);
+                            double wNPerM = (accumLoadKg[i] * WoodSpeciesPhysicsLut.GravityMps2) / longLen;
+                            double mEdSpan = (wNPerM * maxGap * maxGap) / 8.0;
+
+                            // Konsol ucundaki tekil yuk (F_tip * L_c) ve terazi dengesi (k == 1 || supSpan <= 0.60m)
+                            double fTipMomentNm = 0.0;
+                            bool isBalanceCase = kSup == 1 || (kSup >= 2 && supSpan <= 0.60f);
+                            float pivot = kSup > 0 ? 0.5f * (sortedProjScratch[0] + sortedProjScratch[kSup - 1]) : 0f;
+                            double leftMoment = 0.0, rightMoment = 0.0;
+                            if (isBalanceCase)
+                            {
+                                float leftLen = Math.Clamp(pivot + longHalf, 0f, longLen);
+                                float rightLen = longLen - leftLen;
+                                leftMoment += (p.MassKg * (leftLen / longLen)) * WoodSpeciesPhysicsLut.GravityMps2 * (leftLen * 0.5f);
+                                rightMoment += (p.MassKg * (rightLen / longLen)) * WoodSpeciesPhysicsLut.GravityMps2 * (rightLen * 0.5f);
+                            }
+
+                            int[] adjH = _tlsAdjHead!;
+                            int[] adjN = _tlsAdjNext!;
+                            int[] adjT = _tlsAdjTo!;
+                            int[] adjB = _tlsAdjBondIdx!;
+                            uint selfPid = p.PieceId;
+                            for (int e = adjH[i]; e >= 0; e = adjN[e])
+                            {
+                                int b = adjB[e];
+                                if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                                if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                                int otherIdx = adjT[e];
+                                if (otherIdx < 0 || visited[otherIdx] == 0 || pieces[otherIdx].State != RigidTimberState.StaticAnchored) continue;
+                                if (pieces[otherIdx].Position.Y <= p.Position.Y + 0.05f) continue;
+
+                                Vector3 localCent = bonds[b].PieceA == selfPid
+                                    ? 0.25f * (bonds[b].LocalA0 + bonds[b].LocalA1 + bonds[b].LocalA2 + bonds[b].LocalA3)
+                                    : 0.25f * (bonds[b].LocalB0 + bonds[b].LocalB1 + bonds[b].LocalB2 + bonds[b].LocalB3);
+                                float u = Math.Clamp(Vector3.Dot(localCent, localLongC), -longHalf, longHalf);
+                                double otherForceN = Math.Max(0.0, accumLoadKg[otherIdx]) * WoodSpeciesPhysicsLut.GravityMps2 * 0.5;
+                                if (kSup > 0)
+                                {
+                                    if (u < sortedProjScratch[0])
+                                        fTipMomentNm += otherForceN * (sortedProjScratch[0] - u);
+                                    else if (u > sortedProjScratch[kSup - 1])
+                                        fTipMomentNm += otherForceN * (u - sortedProjScratch[kSup - 1]);
+                                }
+                                if (isBalanceCase)
+                                {
+                                    float arm = MathF.Abs(u - pivot);
+                                    if (u < pivot) leftMoment += otherForceN * arm;
+                                    else rightMoment += otherForceN * arm;
+                                }
+                            }
+
+                            double mEdCant = (wNPerM * maxCant * maxCant) * 0.5 + fTipMomentNm;
+                            double mEdMax = Math.Max(mEdSpan, mEdCant);
+                            double dM = Math.Abs(leftMoment - rightMoment);
+
+                            if (kSup == 0 || (maxCant > cantLim && !hasShoringProp) || mEdMax > mRdEff || (isBalanceCase && dM > ConcreteBalanceDiffRatioLimit * mRdEff))
+                            {
+                                Vector3 failDir = (isBalanceCase && leftMoment > rightMoment) ? -axisWC : axisWC;
+                                p.Damage01 = 1.0f;
+                                BreakAllBondsForPieceFast(bonds, i);
+                                WakePieceDynamic(ref p, failDir * 0.55f, currentTick, traceSink);
+                                SetWarningFlag(outWarningFlags, i, WarningFlagImmediateCollapse);
+                                wokenThisRound++;
+                            }
+                            else if (!hasShoringProp && cure01 < ConcreteEarlyStripCollapseCure && mix != ConcreteMixKind.Grobeton)
+                            {
+                                // Q-B14: WarningCrack beklemeden aninda cokme!
+                                p.Damage01 = 1.0f;
+                                BreakAllBondsForPieceFast(bonds, i);
+                                WakePieceDynamic(ref p, Vector3.Zero, currentTick, traceSink);
+                                SetWarningFlag(outWarningFlags, i, WarningFlagImmediateCollapse);
+                                wokenThisRound++;
+                            }
+                            else if (mEdMax >= ConcreteFlexWarnRatio * mRdEff || (!hasShoringProp && cure01 < ConcreteWarningCureThreshold))
+                            {
+                                // Diegetic uyari bayragi (ekran yazisi YOK!) — 1.50s gerilme sayaci
+                                SetWarningFlag(outWarningFlags, i, WarningFlagStrainCrack);
+                            }
+                        }
+                        else
+                        {
+                            // B.6 (Q-B6): Iki eksenli doseme plagi + 3-koseli L-kose diyagonal konsol kontrolu + erken dikme sokumu
+                            bool hasShoringPropSlab = HasActiveTemporaryPropOrFormwork(i, pieces, bonds, pieceRoles, pieceTempFlags);
+                            if (!hasShoringPropSlab && cure01 < ConcreteEarlyStripCollapseCure && mix != ConcreteMixKind.Grobeton)
+                            {
+                                // Q-B14: Kur < %45 ve dikmesiz taze beton doseme WarningCrack beklemeden aninda coker!
+                                p.Damage01 = 1.0f;
+                                BreakAllBondsForPieceFast(bonds, i);
+                                WakePieceDynamic(ref p, Vector3.Zero, currentTick, traceSink);
+                                SetWarningFlag(outWarningFlags, i, WarningFlagImmediateCollapse);
+                                wokenThisRound++;
+                                continue;
+                            }
+
+                            float slabH = MathF.Max(0.08f, p.HalfExtents.Y * 2f);
+                            float slabSpanLim = slabH >= 0.24f ? ConcreteBeamSpanLimitThickM : ConcreteBeamSpanLimitStandardM;
+                            double mRdSlabEff = ComputeConcreteFlexuralCapacityNm(mix, 1.0f, slabH, cure01, isDesignedCant);
+                            float halfX = MathF.Max(0.25f, p.HalfExtents.X);
+                            float halfZ = MathF.Max(0.25f, p.HalfExtents.Z);
+                            float lenX = halfX * 2f;
+                            float lenZ = halfZ * 2f;
+
+                            CollectSlabSupportsBiaxial(
+                                i, in p, pieces, bonds, visited, slabProjX, slabProjZ, slabSupPts,
+                                out int kX, out int kZ, out int supPtsCount);
+
+                            float leftCantX = kX > 0 ? MathF.Max(0f, slabProjX[0] + halfX) : lenX;
+                            float rightCantX = kX > 0 ? MathF.Max(0f, halfX - slabProjX[kX - 1]) : lenX;
+                            float maxCantX = MathF.Max(leftCantX, rightCantX);
+                            float maxGapX = ComputeMaxGap(slabProjX, kX);
+
+                            float leftCantZ = kZ > 0 ? MathF.Max(0f, slabProjZ[0] + halfZ) : lenZ;
+                            float rightCantZ = kZ > 0 ? MathF.Max(0f, halfZ - slabProjZ[kZ - 1]) : lenZ;
+                            float maxCantZ = MathF.Max(leftCantZ, rightCantZ);
+                            float maxGapZ = ComputeMaxGap(slabProjZ, kZ);
+
+                            double areaM2 = Math.Max(0.25, lenX * lenZ);
+                            double qNPerM2 = (accumLoadKg[i] * WoodSpeciesPhysicsLut.GravityMps2) / areaM2;
+                            double mEdSpanX = (qNPerM2 * maxGapX * maxGapX) / 8.0;
+                            double mEdSpanZ = (qNPerM2 * maxGapZ * maxGapZ) / 8.0;
+                            double mEdCantX = (qNPerM2 * maxCantX * maxCantX) * 0.5;
+                            double mEdCantZ = (qNPerM2 * maxCantZ * maxCantZ) * 0.5;
+
+                            bool isSupBothEndsX = kX >= 2 && leftCantX <= cantLim && rightCantX <= cantLim;
+                            bool isSupBothEndsZ = kZ >= 2 && leftCantZ <= cantLim && rightCantZ <= cantLim;
+                            bool oneWayXOk = isSupBothEndsX && maxGapX <= slabSpanLim && mEdSpanX <= mRdSlabEff;
+                            bool oneWayZOk = isSupBothEndsZ && maxGapZ <= slabSpanLim && mEdSpanZ <= mRdSlabEff;
+
+                            bool lCornerDiagFail = false;
+                            if (supPtsCount >= 3 && ComputeConvexHull2D(slabSupPts, supPtsCount, slabHull) == 3)
+                            {
+                                slabCorners[0] = new Vector2(-halfX, -halfZ);
+                                slabCorners[1] = new Vector2(halfX, -halfZ);
+                                slabCorners[2] = new Vector2(halfX, halfZ);
+                                slabCorners[3] = new Vector2(-halfX, halfZ);
+                                float freeDiagM = ComputeMaxCornerOutsideDistance2D(slabCorners, slabHull, 3);
+                                if (freeDiagM > cantLim)
+                                {
+                                    lCornerDiagFail = true;
+                                }
+                            }
+
+                            if ((kX == 0 && kZ == 0) || lCornerDiagFail)
+                            {
+                                p.Damage01 = 1.0f;
+                                BreakAllBondsForPieceFast(bonds, i);
+                                WakePieceDynamic(ref p, Vector3.Zero, currentTick, traceSink);
+                                SetWarningFlag(outWarningFlags, i, WarningFlagImmediateCollapse);
+                                wokenThisRound++;
+                            }
+                            else if (!(oneWayXOk || oneWayZOk))
+                            {
+                                if (maxCantX > cantLim || maxCantZ > cantLim || mEdCantX > mRdSlabEff || mEdCantZ > mRdSlabEff)
+                                {
+                                    p.Damage01 = 1.0f;
+                                    BreakAllBondsForPieceFast(bonds, i);
+                                    WakePieceDynamic(ref p, Vector3.Zero, currentTick, traceSink);
+                                    SetWarningFlag(outWarningFlags, i, WarningFlagImmediateCollapse);
+                                    wokenThisRound++;
+                                }
+                                else if (Math.Max(mEdCantX, mEdCantZ) >= ConcreteFlexWarnRatio * mRdSlabEff)
+                                {
+                                    SetWarningFlag(outWarningFlags, i, WarningFlagStrainCrack);
+                                }
+                            }
+                        }
+                    }
                     else if (IsNonTimberMasonryEvaluationTarget(in p, i, pieceRoles))
                     {
                         byte matId = ResolvePieceMaterialId(in p, i, pieceMaterialIds);
@@ -1805,6 +2332,25 @@ namespace Stratocraft.Physics.RigidTimber
                 }
                 else
                 {
+                    // Q-B11: 128 ekstrem noktada bile 4 ana yon ucunu (minX, maxX, minZ, maxZ) koru!
+                    int minXIdx = 0, maxXIdx = 0, minZIdx = 0, maxZIdx = 0;
+                    for (int i = 1; i < count; i++)
+                    {
+                        if (pts[i].X < pts[minXIdx].X) minXIdx = i;
+                        if (pts[i].X > pts[maxXIdx].X) maxXIdx = i;
+                        if (pts[i].Y < pts[minZIdx].Y) minZIdx = i;
+                        if (pts[i].Y > pts[maxZIdx].Y) maxZIdx = i;
+                    }
+                    bool expandsBox = p.X < pts[minXIdx].X || p.X > pts[maxXIdx].X ||
+                                      p.Y < pts[minZIdx].Y || p.Y > pts[maxZIdx].Y;
+                    if (!expandsBox) return;
+
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (i == minXIdx || i == maxXIdx || i == minZIdx || i == maxZIdx) continue;
+                        pts[i] = p;
+                        break;
+                    }
                     return;
                 }
             }
@@ -1816,7 +2362,7 @@ namespace Stratocraft.Physics.RigidTimber
         /// </summary>
         private static int ComputeConvexHull2D(Span<Vector2> pts, int count, Span<Vector2> hull)
         {
-            if (count <= 0) return 0;
+            if (count <= 0 || hull.Length == 0) return 0;
             if (count == 1)
             {
                 hull[0] = pts[0];
@@ -1848,8 +2394,9 @@ namespace Stratocraft.Physics.RigidTimber
 
             if (unique <= 2)
             {
-                for (int i = 0; i < unique; i++) hull[i] = pts[i];
-                return unique;
+                int copyLen = Math.Min(unique, hull.Length);
+                for (int i = 0; i < copyLen; i++) hull[i] = pts[i];
+                return copyLen;
             }
 
             int k = 0;
@@ -1859,6 +2406,7 @@ namespace Stratocraft.Physics.RigidTimber
                 {
                     k--;
                 }
+                if (k >= hull.Length) break;
                 hull[k++] = pts[i];
             }
 
@@ -1869,10 +2417,11 @@ namespace Stratocraft.Physics.RigidTimber
                 {
                     k--;
                 }
+                if (k >= hull.Length) break;
                 hull[k++] = pts[i];
             }
 
-            return k - 1;
+            return Math.Max(1, k - 1);
         }
 
         private static Vector2 ClosestPointOnTriangle2D(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
@@ -2020,6 +2569,7 @@ namespace Stratocraft.Physics.RigidTimber
                     or StructuralElementRole.StoneOrWoodLintel
                     or StructuralElementRole.ArchVoussoir
                     or StructuralElementRole.ArchKeystone
+                    or StructuralElementRole.ArchSpringing
                     or StructuralElementRole.RelievingArch
                     or StructuralElementRole.RammedEarthWall
                     or StructuralElementRole.CobCurvedWall
@@ -2209,12 +2759,13 @@ namespace Stratocraft.Physics.RigidTimber
 
             ref readonly RigidStructurePiece self = ref pieces[idx];
             StructuralElementRole selfRole = ResolvePieceRole(in self, idx, pieceRoles);
+            bool selfIsArchBody = selfRole is StructuralElementRole.ArchVoussoir or StructuralElementRole.ArchKeystone;
             MortarType selfMortar = ResolvePieceMortarType(in self, idx, pieceMortarTypes, bonds);
             float selfCure = ResolvePieceCureRatio(idx, pieceCureRatios01);
 
             hasLintelOrArchSupport = selfRole == StructuralElementRole.StoneOrWoodLintel;
             hasCenteringOrFormwork = false;
-            hasKeystoneLocked = selfRole == StructuralElementRole.ArchKeystone;
+            hasKeystoneLocked = false; // B.4: yalnizca iki zit ArchSpringing ayagi + iki yanli kilit tasi baglantisiyla true olur!
             stackedUncuredCourses = 1;
             clearSpanM = 0f;
             archTotalLoadN = (float)(accumLoadKg[idx] * WoodSpeciesPhysicsLut.GravityMps2);
@@ -2247,19 +2798,12 @@ namespace Stratocraft.Physics.RigidTimber
                         staggeredLowerMasonryCount++;
                     }
                 }
-
-                StructuralElementRole nbRole = ResolvePieceRole(in pieces[nb], nb, pieceRoles);
-                if (nbRole == StructuralElementRole.ArchKeystone ||
-                    pieces[nb].Kind == RigidTimberPieceKind.ArchKeystone ||
-                    bonds[b].Joinery == TimberJoineryKind.KeystoneLock)
-                {
-                    hasKeystoneLocked = true;
-                    hasLintelOrArchSupport = true;
-                }
             }
             isRunningBondStaggered = staggeredLowerMasonryCount >= 1;
 
-            if (hasDirectLowerSupport)
+            // Q-B4 Fix 2: Kemer tasi/kilit tasi hasDirectLowerSupport ile tek basina destekli sayilmaz;
+            // yalnizca arch-disi gercek zemin, gecerli lento veya B.4 cift-ayakli saglam kemer kabul edilir!
+            if (hasDirectLowerSupport && !selfIsArchBody)
             {
                 hasLintelOrArchSupport = true;
             }
@@ -2318,10 +2862,12 @@ namespace Stratocraft.Physics.RigidTimber
 
             if (selfRole is StructuralElementRole.ArchVoussoir or StructuralElementRole.ArchKeystone)
             {
-                Span<int> archQueue = stackalloc int[32];
+                Span<int> archQueue = stackalloc int[64];
                 Span<int> abutmentNodes = stackalloc int[16];
+                Span<int> springingNodes = stackalloc int[8];
                 int archCount = 0;
                 int abutmentCount = 0;
+                int springingCount = 0;
                 archQueue[archCount++] = idx;
 
                 float minX = self.Position.X, maxX = self.Position.X;
@@ -2329,6 +2875,8 @@ namespace Stratocraft.Physics.RigidTimber
                 float minZ = self.Position.Z, maxZ = self.Position.Z;
                 double sumLoadKg = 0.0;
                 hasKeystoneLocked = false;
+                bool hasKeystoneCandidate = false;
+                int keystoneIdxFound = -1;
 
                 for (int aq = 0; aq < archCount; aq++)
                 {
@@ -2344,26 +2892,11 @@ namespace Stratocraft.Physics.RigidTimber
                     if (ap.Position.Z > maxZ) maxZ = ap.Position.Z;
 
                     StructuralElementRole aRole = ResolvePieceRole(in ap, a, pieceRoles);
-                    if (aRole == StructuralElementRole.ArchKeystone)
+                    if (aRole == StructuralElementRole.ArchKeystone &&
+                        HasTwoOppositeActiveArchNeighbors(a, pieces, bonds, pieceRoles))
                     {
-                        int intactLinks = 0;
-                        for (int e = adjHead[a]; e >= 0; e = adjNext[e])
-                        {
-                            int b = adjBondIdx[e];
-                            if (bonds[b].IsActive != 0 && bonds[b].IntactCornerCount() > 0)
-                            {
-                                int nb = adjTo[e];
-                                if (nb >= 0 && pieces[nb].State == RigidTimberState.StaticAnchored)
-                                {
-                                    intactLinks++;
-                                }
-                            }
-                        }
-                        if (intactLinks >= 2 || ap.NotchFlags == TimberJoineryKind.KeystoneLock)
-                        {
-                            hasKeystoneLocked = true;
-                            hasLintelOrArchSupport = true;
-                        }
+                        hasKeystoneCandidate = true;
+                        keystoneIdxFound = a;
                     }
 
                     for (int e = adjHead[a]; e >= 0; e = adjNext[e])
@@ -2395,6 +2928,18 @@ namespace Stratocraft.Physics.RigidTimber
                         }
                         else
                         {
+                            if (nbRole == StructuralElementRole.ArchSpringing)
+                            {
+                                bool seenSp = false;
+                                for (int k = 0; k < springingCount; k++)
+                                {
+                                    if (springingNodes[k] == nb) { seenSp = true; break; }
+                                }
+                                if (!seenSp && springingCount < springingNodes.Length)
+                                {
+                                    springingNodes[springingCount++] = nb;
+                                }
+                            }
                             bool seenAb = false;
                             for (int k = 0; k < abutmentCount; k++)
                             {
@@ -2406,6 +2951,15 @@ namespace Stratocraft.Physics.RigidTimber
                             }
                         }
                     }
+                }
+
+                // Q-B4 Fix 1: Legacy KeystoneLock bypass TAMAMEN KALDIRILDI!
+                // 2 zit ArchSpringing ayagi + iki yanli aktif kilit tasi zorunlu!
+                bool bothSpringingsConnected = HasOppositeSpringingPair(springingNodes, springingCount, pieces);
+                if (hasKeystoneCandidate && bothSpringingsConnected && keystoneIdxFound >= 0)
+                {
+                    hasKeystoneLocked = true;
+                    hasLintelOrArchSupport = true;
                 }
 
                 archTotalLoadN = (float)(sumLoadKg * WoodSpeciesPhysicsLut.GravityMps2);
@@ -2588,6 +3142,806 @@ namespace Stratocraft.Physics.RigidTimber
                     order[j] = key;
                 }
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void SetWarningFlag(Span<byte> outWarningFlags, int pieceIdx, byte flag)
+        {
+            if ((uint)pieceIdx < (uint)outWarningFlags.Length)
+            {
+                outWarningFlags[pieceIdx] |= flag;
+            }
+        }
+
+        private static void MarkIslandWarningFlags(
+            int[] islandPieces,
+            int islandPieceCount,
+            byte[] visited,
+            Span<byte> outWarningFlags,
+            byte flag)
+        {
+            if (outWarningFlags.IsEmpty) return;
+            int len = outWarningFlags.Length;
+            for (int ip = 0; ip < islandPieceCount; ip++)
+            {
+                int i = islandPieces[ip];
+                if (visited[i] != 0 && (uint)i < (uint)len)
+                {
+                    outWarningFlags[i] |= flag;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 0-GC rotasyonlu dunya eksenine hizali yarim boyut (OBB -> AABB half-extents).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ComputeWorldHalfExtents(in RigidStructurePiece p, out Vector3 worldHe)
+        {
+            Vector3 ax = Vector3.Transform(Vector3.UnitX, p.Rotation);
+            Vector3 ay = Vector3.Transform(Vector3.UnitY, p.Rotation);
+            Vector3 az = Vector3.Transform(Vector3.UnitZ, p.Rotation);
+            Vector3 he = p.HalfExtents;
+            worldHe = new Vector3(
+                MathF.Abs(ax.X) * he.X + MathF.Abs(ay.X) * he.Y + MathF.Abs(az.X) * he.Z,
+                MathF.Abs(ax.Y) * he.X + MathF.Abs(ay.Y) * he.Y + MathF.Abs(az.Y) * he.Z,
+                MathF.Abs(ax.Z) * he.X + MathF.Abs(ay.Z) * he.Y + MathF.Abs(az.Z) * he.Z);
+        }
+
+        /// <summary>
+        /// B.2: Upper tuglanin lower tuglanin rotasyonlu dunya XZ izdusumunden en buyuk yatay tasma mesafesi (metre).
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float ComputeHorizontalOverhangMeters(in RigidStructurePiece lower, in RigidStructurePiece upper)
+        {
+            ComputeWorldHalfExtents(in lower, out Vector3 lowerW);
+            ComputeWorldHalfExtents(in upper, out Vector3 upperW);
+            float dx = MathF.Abs(upper.Position.X - lower.Position.X);
+            float dz = MathF.Abs(upper.Position.Z - lower.Position.Z);
+            float lowerHx = MathF.Max(0.05f, lowerW.X);
+            float lowerHz = MathF.Max(0.05f, lowerW.Z);
+            float upperHx = MathF.Max(0.05f, upperW.X);
+            float upperHz = MathF.Max(0.05f, upperW.Z);
+            float overX = MathF.Max(0f, (dx + upperHx) - lowerHx);
+            float overZ = MathF.Max(0f, (dz + upperHz) - lowerHz);
+            return MathF.Max(overX, overZ);
+        }
+
+        private static bool HasOppositeSpringingPair(Span<int> springings, int count, Span<RigidStructurePiece> pieces)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                Vector3 pi = pieces[springings[i]].Position;
+                for (int j = i + 1; j < count; j++)
+                {
+                    Vector3 pj = pieces[springings[j]].Position;
+                    float dx = pi.X - pj.X;
+                    float dz = pi.Z - pj.Z;
+                    if (dx * dx + dz * dz >= 0.25f * 0.25f)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool HasTwoOppositeActiveArchNeighbors(
+            int keystoneIdx,
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            ReadOnlySpan<byte> pieceRoles)
+        {
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjTo = _tlsAdjTo!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+
+            Vector3 kp = pieces[keystoneIdx].Position;
+            Vector2 d0 = Vector2.Zero;
+            bool hasFirst = false;
+
+            for (int e = adjHead[keystoneIdx]; e >= 0; e = adjNext[e])
+            {
+                int b = adjBondIdx[e];
+                if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                int nb = adjTo[e];
+                if (nb < 0 || pieces[nb].State != RigidTimberState.StaticAnchored) continue;
+                StructuralElementRole nbRole = ResolvePieceRole(in pieces[nb], nb, pieceRoles);
+                if (nbRole is not (StructuralElementRole.ArchVoussoir or StructuralElementRole.ArchKeystone or StructuralElementRole.ArchSpringing))
+                {
+                    continue;
+                }
+                Vector2 dir = new Vector2(pieces[nb].Position.X - kp.X, pieces[nb].Position.Z - kp.Z);
+                if (dir.LengthSquared() < 1e-4f) continue;
+                dir = Vector2.Normalize(dir);
+                if (!hasFirst)
+                {
+                    d0 = dir;
+                    hasFirst = true;
+                }
+                else if (Vector2.Dot(d0, dir) <= -0.25f)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// B.4 (Q-B4 / Q-B14): Ziyaret edilmemis kemer bilesenlerini kontrol eder.
+        /// Gecerli kalip VEYA (2 zit ziyaretli ArchSpringing (64) + iki yandan kilitli ArchKeystone + >= %45 kur)
+        /// varsa kemer taslarini acar ve ustundeki duvarlara yukari destek yayar.
+        /// </summary>
+        private static void OpenValidatedArchesAndPropagate(
+            int islandId,
+            int[] islandPieces,
+            int islandPieceCount,
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            byte[] visited,
+            int[] queue,
+            ref int qTail,
+            ReadOnlySpan<byte> pieceRoles,
+            ReadOnlySpan<byte> pieceMortarTypes,
+            ReadOnlySpan<float> pieceCureRatios01,
+            ReadOnlySpan<byte> pieceTempFlags,
+            Span<byte> outWarningFlags)
+        {
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjTo = _tlsAdjTo!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+
+            Span<int> archQueue = stackalloc int[64];
+            Span<int> visitedSpringings = stackalloc int[8];
+            Span<int> checkedArchPieces = stackalloc int[64];
+            int checkedCount = 0;
+
+            for (int ip = 0; ip < islandPieceCount; ip++)
+            {
+                int seed = islandPieces[ip];
+                if (visited[seed] != 0 || pieces[seed].State != RigidTimberState.StaticAnchored) continue;
+                StructuralElementRole seedRole = ResolvePieceRole(in pieces[seed], seed, pieceRoles);
+                if (seedRole is not (StructuralElementRole.ArchVoussoir or StructuralElementRole.ArchKeystone)) continue;
+
+                bool alreadyChecked = false;
+                for (int c = 0; c < checkedCount; c++)
+                {
+                    if (checkedArchPieces[c] == seed) { alreadyChecked = true; break; }
+                }
+                if (alreadyChecked) continue;
+
+                int archCount = 0;
+                int springCount = 0;
+                bool hasCentering = false;
+                bool hasKeystoneCandidate = false;
+                float minArchCure = 1.0f;
+                archQueue[archCount++] = seed;
+                if (checkedCount < checkedArchPieces.Length) checkedArchPieces[checkedCount++] = seed;
+
+                for (int aq = 0; aq < archCount; aq++)
+                {
+                    int a = archQueue[aq];
+                    MortarType m = ResolvePieceMortarType(in pieces[a], a, pieceMortarTypes, bonds);
+                    if (m != MortarType.None && m != MortarType.RammedEarthCompact)
+                    {
+                        float cr = ResolvePieceCureRatio(a, pieceCureRatios01);
+                        if (cr < minArchCure) minArchCure = cr;
+                    }
+                    StructuralElementRole aRole = ResolvePieceRole(in pieces[a], a, pieceRoles);
+                    if (aRole == StructuralElementRole.ArchKeystone &&
+                        HasTwoOppositeActiveArchNeighbors(a, pieces, bonds, pieceRoles))
+                    {
+                        hasKeystoneCandidate = true;
+                    }
+
+                    for (int e = adjHead[a]; e >= 0; e = adjNext[e])
+                    {
+                        int b = adjBondIdx[e];
+                        if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                        int nb = adjTo[e];
+                        if (nb < 0 || pieces[nb].State != RigidTimberState.StaticAnchored) continue;
+
+                        if (IsTemporaryCenteringOrProp(in pieces[nb], nb, pieceRoles, pieceTempFlags))
+                        {
+                            hasCentering = true;
+                            continue;
+                        }
+
+                        StructuralElementRole nbRole = ResolvePieceRole(in pieces[nb], nb, pieceRoles);
+                        if (nbRole == StructuralElementRole.ArchSpringing && visited[nb] != 0)
+                        {
+                            bool seenSp = false;
+                            for (int s = 0; s < springCount; s++)
+                            {
+                                if (visitedSpringings[s] == nb) { seenSp = true; break; }
+                            }
+                            if (!seenSp && springCount < visitedSpringings.Length)
+                            {
+                                visitedSpringings[springCount++] = nb;
+                            }
+                        }
+                        else if (nbRole is StructuralElementRole.ArchVoussoir or StructuralElementRole.ArchKeystone)
+                        {
+                            bool seenA = false;
+                            for (int k = 0; k < archCount; k++)
+                            {
+                                if (archQueue[k] == nb) { seenA = true; break; }
+                            }
+                            if (!seenA && archCount < archQueue.Length)
+                            {
+                                archQueue[archCount++] = nb;
+                                if (checkedCount < checkedArchPieces.Length) checkedArchPieces[checkedCount++] = nb;
+                            }
+                        }
+                    }
+                }
+
+                bool bothSpringingsVisited = HasOppositeSpringingPair(visitedSpringings, springCount, pieces);
+                bool archValid = hasCentering || (bothSpringingsVisited && hasKeystoneCandidate && minArchCure >= ConcreteEarlyStripCollapseCure);
+                if (archValid)
+                {
+                    int localHead = qTail;
+                    for (int k = 0; k < archCount; k++)
+                    {
+                        int ai = archQueue[k];
+                        if (visited[ai] == 0)
+                        {
+                            visited[ai] = 1;
+                            if (qTail < queue.Length) queue[qTail++] = ai;
+                        }
+                    }
+
+                    // Acilan saglam kemerin uzerindeki duvar bloklarina destek yay (B.2 yatay/asagi yasagi korunur!)
+                    while (localHead < qTail)
+                    {
+                        int cur = queue[localHead++];
+                        ref readonly RigidStructurePiece curP = ref pieces[cur];
+                        for (int e = adjHead[cur]; e >= 0; e = adjNext[e])
+                        {
+                            int b = adjBondIdx[e];
+                            if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                            if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                            int nb = adjTo[e];
+                            if (nb < 0 || visited[nb] != 0 || pieces[nb].IslandId != islandId || pieces[nb].State != RigidTimberState.StaticAnchored) continue;
+                            StructuralElementRole nbRole = ResolvePieceRole(in pieces[nb], nb, pieceRoles);
+                            if (nbRole is StructuralElementRole.ArchVoussoir or StructuralElementRole.ArchKeystone) continue;
+                            if (pieces[nb].Position.Y < curP.Position.Y + 0.02f) continue;
+                            visited[nb] = 1;
+                            if (qTail < queue.Length) queue[qTail++] = nb;
+                        }
+                    }
+                }
+                else
+                {
+                    for (int k = 0; k < archCount; k++)
+                    {
+                        SetWarningFlag(outWarningFlags, archQueue[k], WarningFlagImmediateCollapse);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// B.3 (Q-B12): Ters piramit cikinti devrilmesi.
+        /// Flood-fill genis duvar destegine (>= 0.90m veya >= 2 ayri alt mesnet) ulastiginda durur;
+        /// L-kose/coklu destek icin ComputeConvexHull2D kullanir; CoM > 0.05m tasarsa tum subGroup uyanir.
+        /// </summary>
+        private static int WakeOverturningMasonrySubGroups(
+            int[] islandPieces,
+            int islandPieceCount,
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            byte[] visited,
+            long currentTick,
+            IRigidPhysicsTraceSink? traceSink)
+        {
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjTo = _tlsAdjTo!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+
+            Span<int> subGroup = stackalloc int[64];
+            Span<Vector2> supPts = stackalloc Vector2[64];
+            Span<Vector2> subHull = stackalloc Vector2[65];
+            int woken = 0;
+
+            for (int ip = 0; ip < islandPieceCount; ip++)
+            {
+                int root = islandPieces[ip];
+                if (visited[root] == 0) continue;
+                ref readonly RigidStructurePiece rp = ref pieces[root];
+                if (rp.State != RigidTimberState.StaticAnchored || rp.Kind != RigidTimberPieceKind.MasonryBlock) continue;
+                if ((rp.Flags & 2) != 0) continue;
+
+                // Alt destekleri say ve min overhang olc
+                int supCount = 0;
+                float minOverhang = float.MaxValue;
+                for (int e = adjHead[root]; e >= 0; e = adjNext[e])
+                {
+                    int b = adjBondIdx[e];
+                    if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                    if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                    int nb = adjTo[e];
+                    if (nb < 0 || visited[nb] == 0 || pieces[nb].State != RigidTimberState.StaticAnchored) continue;
+                    float curHalfY = MathF.Max(0.05f, pieces[nb].HalfExtents.Y);
+                    float minDy = MathF.Min(MasonryHalfCourseY, curHalfY * 0.5f);
+                    if (rp.Position.Y - pieces[nb].Position.Y < minDy) continue;
+                    supCount++;
+                    float oh = ComputeHorizontalOverhangMeters(in pieces[nb], in rp);
+                    if (oh < minOverhang) minOverhang = oh;
+                }
+
+                if (supCount == 0 || (supCount >= 2 && minOverhang <= MasonryInvertedPyramidCoMTolM))
+                {
+                    continue;
+                }
+
+                // Flood-fill cikinti kumesi (genis duvar govdesi >= 0.90m veya >= 2 ayri alt mesnette dur!)
+                int sgCount = 0;
+                int supPtCount = 0;
+                subGroup[sgCount++] = root;
+
+                for (int s = 0; s < sgCount; s++)
+                {
+                    int cur = subGroup[s];
+                    ref readonly RigidStructurePiece cp = ref pieces[cur];
+
+                    for (int e = adjHead[cur]; e >= 0; e = adjNext[e])
+                    {
+                        int b = adjBondIdx[e];
+                        if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                        if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                        int nb = adjTo[e];
+                        if (nb < 0 || visited[nb] == 0 || pieces[nb].State != RigidTimberState.StaticAnchored) continue;
+
+                        bool inSub = false;
+                        for (int k = 0; k < sgCount; k++)
+                        {
+                            if (subGroup[k] == nb) { inSub = true; break; }
+                        }
+                        if (inSub) continue;
+
+                        ref readonly RigidStructurePiece np = ref pieces[nb];
+                        if (np.Position.Y < cp.Position.Y - 0.05f)
+                        {
+                            // Destek siniri (rotasyonlu dunya AABB 4 kose eklenir -> gercek taban korunur!)
+                            if (supPtCount + 4 <= supPts.Length)
+                            {
+                                ComputeWorldHalfExtents(in np, out Vector3 npW);
+                                float hx = MathF.Max(0.05f, npW.X);
+                                float hz = MathF.Max(0.05f, npW.Z);
+                                supPts[supPtCount++] = new Vector2(np.Position.X - hx, np.Position.Z - hz);
+                                supPts[supPtCount++] = new Vector2(np.Position.X + hx, np.Position.Z - hz);
+                                supPts[supPtCount++] = new Vector2(np.Position.X + hx, np.Position.Z + hz);
+                                supPts[supPtCount++] = new Vector2(np.Position.X - hx, np.Position.Z + hz);
+                            }
+                            continue;
+                        }
+
+                        if (np.Kind != RigidTimberPieceKind.MasonryBlock || (np.Flags & 2) != 0) continue;
+                        if (np.Position.Y < cp.Position.Y - 0.05f) continue;
+
+                        // DURDURMA: nb'nin altinda genis duvar destegi (>= 0.90m veya >= 2 ayri non-subgroup mesnet) varsa duz duvar govdesidir!
+                        int nbExtSupCount = 0;
+                        float nbMinX = float.MaxValue, nbMaxX = float.MinValue, nbMinZ = float.MaxValue, nbMaxZ = float.MinValue;
+                        for (int ne = adjHead[nb]; ne >= 0; ne = adjNext[ne])
+                        {
+                            int nbBond = adjBondIdx[ne];
+                            if (bonds[nbBond].IsActive == 0 || bonds[nbBond].IntactCornerCount() == 0) continue;
+                            int sup = adjTo[ne];
+                            if (sup < 0 || visited[sup] == 0 || pieces[sup].State != RigidTimberState.StaticAnchored) continue;
+                            if (pieces[sup].Position.Y >= np.Position.Y - 0.05f) continue;
+                            bool supInSg = false;
+                            for (int k = 0; k < sgCount; k++)
+                            {
+                                if (subGroup[k] == sup) { supInSg = true; break; }
+                            }
+                            if (supInSg) continue;
+                            nbExtSupCount++;
+                            ComputeWorldHalfExtents(in pieces[sup], out Vector3 supW);
+                            float sx = pieces[sup].Position.X;
+                            float sz = pieces[sup].Position.Z;
+                            float shx = supW.X;
+                            float shz = supW.Z;
+                            if (sx - shx < nbMinX) nbMinX = sx - shx;
+                            if (sx + shx > nbMaxX) nbMaxX = sx + shx;
+                            if (sz - shz < nbMinZ) nbMinZ = sz - shz;
+                            if (sz + shz > nbMaxZ) nbMaxZ = sz + shz;
+                        }
+                        float nbSpanXZ = nbExtSupCount > 0 ? MathF.Max(nbMaxX - nbMinX, nbMaxZ - nbMinZ) : 0f;
+                        if (nbExtSupCount >= 2 || nbSpanXZ >= MasonryWideWallSupportSpanM)
+                        {
+                            continue;
+                        }
+
+                        if (sgCount < subGroup.Length)
+                        {
+                            subGroup[sgCount++] = nb;
+                        }
+                    }
+                }
+
+                if (sgCount < 2 || supPtCount < 3) continue;
+
+                double sumM = 0.0, cx = 0.0, cz = 0.0;
+                for (int k = 0; k < sgCount; k++)
+                {
+                    ref readonly RigidStructurePiece sp = ref pieces[subGroup[k]];
+                    double m = Math.Max(0.1, sp.MassKg);
+                    sumM += m;
+                    cx += sp.Position.X * m;
+                    cz += sp.Position.Z * m;
+                }
+                Vector2 com = new Vector2((float)(cx / sumM), (float)(cz / sumM));
+                int hullCnt = ComputeConvexHull2D(supPts, supPtCount, subHull);
+                if (hullCnt < 3) continue;
+
+                bool inside = true;
+                float bestDistSq = float.MaxValue;
+                Vector2 bestClosest = subHull[0];
+                for (int h = 0; h < hullCnt; h++)
+                {
+                    Vector2 a = subHull[h];
+                    Vector2 b = subHull[(h + 1) % hullCnt];
+                    if (Cross2D(a, b, com) < -1e-4f) inside = false;
+                    Vector2 cp2 = ClosestPointOnSegment2D(com, a, b);
+                    float dSq = Vector2.DistanceSquared(com, cp2);
+                    if (dSq < bestDistSq) { bestDistSq = dSq; bestClosest = cp2; }
+                }
+
+                if (!inside && bestDistSq > MasonryInvertedPyramidCoMTolM * MasonryInvertedPyramidCoMTolM)
+                {
+                    Vector2 tip2 = com - bestClosest;
+                    Vector3 tipDir = tip2.LengthSquared() > 1e-6f
+                        ? Vector3.Normalize(new Vector3(tip2.X, 0f, tip2.Y))
+                        : Vector3.UnitX;
+                    for (int k = 0; k < sgCount; k++)
+                    {
+                        int idx = subGroup[k];
+                        if (pieces[idx].State != RigidTimberState.StaticAnchored) continue;
+                        BreakAllBondsForPieceFast(bonds, idx);
+                        WakePieceDynamic(ref pieces[idx], tipDir * 0.65f, currentTick, traceSink);
+                        visited[idx] = 0;
+                        woken++;
+                    }
+                }
+            }
+            return woken;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsHorizontalConcreteBeamOrSlab(
+            in RigidStructurePiece p,
+            out bool isSlab,
+            out Vector3 localLongAxis,
+            out Vector3 axisWorld,
+            out float longHalf,
+            out float widthFull,
+            out float heightFull)
+        {
+            ComputeWorldHalfExtents(in p, out Vector3 wHe);
+            float horizMax = MathF.Max(wHe.X, wHe.Z);
+            float horizMin = MathF.Min(wHe.X, wHe.Z);
+            isSlab = wHe.Y <= horizMin * 0.45f;
+            heightFull = MathF.Max(0.05f, wHe.Y * 2f);
+            widthFull = MathF.Max(0.05f, horizMin * 2f);
+            longHalf = MathF.Max(0.05f, horizMax);
+
+            // 3 yerel eksenden hangisi en uzun yatay dunya eksenine en yakin? (Rotasyonlu localY kirisleri yakalar!)
+            Vector3 ax = Vector3.Transform(Vector3.UnitX, p.Rotation);
+            Vector3 ay = Vector3.Transform(Vector3.UnitY, p.Rotation);
+            Vector3 az = Vector3.Transform(Vector3.UnitZ, p.Rotation);
+            float hx = p.HalfExtents.X * MathF.Sqrt(ax.X * ax.X + ax.Z * ax.Z);
+            float hy = p.HalfExtents.Y * MathF.Sqrt(ay.X * ay.X + ay.Z * ay.Z);
+            float hz = p.HalfExtents.Z * MathF.Sqrt(az.X * az.X + az.Z * az.Z);
+
+            if (hy >= hx && hy >= hz)
+            {
+                localLongAxis = Vector3.UnitY;
+                axisWorld = ay;
+                longHalf = MathF.Max(0.05f, p.HalfExtents.Y);
+            }
+            else if (hx >= hz)
+            {
+                localLongAxis = Vector3.UnitX;
+                axisWorld = ax;
+                longHalf = MathF.Max(0.05f, p.HalfExtents.X);
+            }
+            else
+            {
+                localLongAxis = Vector3.UnitZ;
+                axisWorld = az;
+                longHalf = MathF.Max(0.05f, p.HalfExtents.Z);
+            }
+
+            if (isSlab)
+            {
+                return MathF.Abs(ay.Y) >= 0.55f || wHe.Y <= horizMin * 0.45f;
+            }
+            return wHe.Y < horizMax * 0.75f && MathF.Abs(axisWorld.Y) <= 0.35f;
+        }
+
+        private static int CollectSortedLowerSupportProjections(
+            int pieceIdx,
+            in RigidStructurePiece p,
+            Vector3 localLongAxis,
+            float beamLongHalf,
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            byte[] visited,
+            Span<float> sortedOut)
+        {
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjTo = _tlsAdjTo!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+
+            Vector3 axisWorldN = Vector3.Transform(localLongAxis, p.Rotation);
+            float aLen = axisWorldN.Length();
+            axisWorldN = aLen > 1e-4f ? axisWorldN / aLen : Vector3.UnitX;
+
+            ComputeWorldHalfExtents(in p, out Vector3 pWHe);
+            float pBottomY = p.Position.Y - pWHe.Y;
+            int k = 0;
+            uint pid = p.PieceId;
+            for (int e = adjHead[pieceIdx]; e >= 0; e = adjNext[e])
+            {
+                int b = adjBondIdx[e];
+                if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                int otherIdx = adjTo[e];
+                if (otherIdx < 0 || visited[otherIdx] == 0 || pieces[otherIdx].State != RigidTimberState.StaticAnchored) continue;
+
+                // 5N1K Hata #7 (3-Kural Alt Tasiyici Filtresi — DUNYA Y ekseni ile!):
+                // Ayni kottaki yatay komsu kiris/doseme yan baglari ve ustten binen elemanlar alt destek SAYILMAZ!
+                // Monolitik kolon-kiris yan birlesimlerinde dikey/grounded elemanin tabaninin kiris tabaninin altinda olmasi yeterlidir.
+                ref readonly RigidStructurePiece otherP = ref pieces[otherIdx];
+                ComputeWorldHalfExtents(in otherP, out Vector3 otherWHe);
+                float otherTopY = otherP.Position.Y + otherWHe.Y;
+                float otherBottomY = otherP.Position.Y - otherWHe.Y;
+                bool verticalOrGroundedBelow = otherP.Position.Y < p.Position.Y - 0.06f && otherBottomY < pBottomY - 0.05f;
+                bool lowerBeamBelow = otherTopY <= pBottomY + 0.14f && otherP.Position.Y < p.Position.Y - 0.06f;
+
+                bool ruleGrounded = (otherP.Flags & 2) != 0 && verticalOrGroundedBelow;
+                bool isVerticalSupport =
+                    verticalOrGroundedBelow &&
+                    (otherP.Kind == RigidTimberPieceKind.Post ||
+                     otherP.Kind == RigidTimberPieceKind.MasonryBlock ||
+                     otherP.Kind == RigidTimberPieceKind.ShoringProp ||
+                     ((otherP.Kind == RigidTimberPieceKind.ConcreteElement || otherP.Kind == RigidTimberPieceKind.SteelHBeam) &&
+                      otherWHe.Y >= 0.45f && otherWHe.Y >= MathF.Min(otherWHe.X, otherWHe.Z) * 1.10f));
+                bool ruleLowerMainBeam =
+                    !isVerticalSupport &&
+                    lowerBeamBelow &&
+                    (otherP.Kind == RigidTimberPieceKind.ConcreteElement ||
+                     otherP.Kind == RigidTimberPieceKind.SteelHBeam ||
+                     otherP.Kind == RigidTimberPieceKind.Beam ||
+                     otherP.Kind == RigidTimberPieceKind.TieBeam) &&
+                    HasDirectLowerSupportAtPass(otherIdx, in otherP, pieces, bonds, visited);
+                // Dik (perpendicular) ayni kat ana kiris mesneti (merdiven boslugu / tali kirisler icin):
+                // Ayni dogrultudaki konsol devami (|Dot| >= 0.35f) kesinlikle RED; yalnizca kolon/temel destekli dik ana kiris kabul!
+                bool isPerpMainBeamSameFloor = false;
+                if (!ruleGrounded && !isVerticalSupport && !ruleLowerMainBeam &&
+                    MathF.Abs(otherP.Position.Y - p.Position.Y) <= 0.35f &&
+                    (otherP.Kind == RigidTimberPieceKind.ConcreteElement || otherP.Kind == RigidTimberPieceKind.SteelHBeam) &&
+                    HasDirectLowerSupportAtPass(otherIdx, in otherP, pieces, bonds, visited))
+                {
+                    if (beamLongHalf * 2f <= 1.50f)
+                    {
+                        isPerpMainBeamSameFloor = true;
+                    }
+                    else if (IsHorizontalConcreteBeamOrSlab(in otherP, out bool otherIsSlab, out _, out Vector3 otherAxisW, out _, out _, out _) &&
+                             !otherIsSlab &&
+                             MathF.Abs(Vector3.Dot(axisWorldN, otherAxisW)) < 0.35f)
+                    {
+                        isPerpMainBeamSameFloor = true;
+                    }
+                }
+                if (!ruleGrounded && !isVerticalSupport && !ruleLowerMainBeam && !isPerpMainBeamSameFloor) continue;
+
+                Vector3 localCent = bonds[b].PieceA == pid
+                    ? 0.25f * (bonds[b].LocalA0 + bonds[b].LocalA1 + bonds[b].LocalA2 + bonds[b].LocalA3)
+                    : 0.25f * (bonds[b].LocalB0 + bonds[b].LocalB1 + bonds[b].LocalB2 + bonds[b].LocalB3);
+                float proj = Vector3.Dot(localCent, localLongAxis);
+                // Gercek mesnet temas genisligi (rotasyonlu dunya XZ AABB projeksiyonu)
+                float otherHalfAlong = MathF.Abs(axisWorldN.X) * otherWHe.X + MathF.Abs(axisWorldN.Z) * otherWHe.Z;
+                float projMin = Math.Clamp(proj - otherHalfAlong, -beamLongHalf, beamLongHalf);
+                float projMax = Math.Clamp(proj + otherHalfAlong, -beamLongHalf, beamLongHalf);
+                InsertSortedFloat(sortedOut, ref k, projMin);
+                if (projMax - projMin > 0.05f)
+                {
+                    InsertSortedFloat(sortedOut, ref k, projMax);
+                }
+            }
+            return k;
+        }
+
+        /// <summary>
+        /// 2. gecis (tali/ara kirislerin altindaki ana kiris dogrulamasi): yalnizca dogrudan zemine
+        /// veya dikey tasiyici kolona/perdeye oturan ana kirisler gecerli alt destek sayilir.
+        /// </summary>
+        private static bool HasDirectLowerSupportAtPass(
+            int beamIdx,
+            in RigidStructurePiece beamP,
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            byte[] visited)
+        {
+            if ((beamP.Flags & 2) != 0) return true;
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjTo = _tlsAdjTo!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+            ComputeWorldHalfExtents(in beamP, out Vector3 bWHe);
+            float bBotY = beamP.Position.Y - bWHe.Y;
+
+            for (int e = adjHead[beamIdx]; e >= 0; e = adjNext[e])
+            {
+                int b = adjBondIdx[e];
+                if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                int sIdx = adjTo[e];
+                if (sIdx < 0 || visited[sIdx] == 0 || pieces[sIdx].State != RigidTimberState.StaticAnchored) continue;
+                ref readonly RigidStructurePiece sp = ref pieces[sIdx];
+                ComputeWorldHalfExtents(in sp, out Vector3 spWHe);
+                if (sp.Position.Y >= beamP.Position.Y - 0.06f) continue;
+                if ((sp.Position.Y - spWHe.Y) >= bBotY - 0.05f) continue;
+                if ((sp.Flags & 2) != 0 ||
+                    sp.Kind == RigidTimberPieceKind.Post ||
+                    sp.Kind == RigidTimberPieceKind.MasonryBlock ||
+                    sp.Kind == RigidTimberPieceKind.ShoringProp ||
+                    ((sp.Kind == RigidTimberPieceKind.ConcreteElement || sp.Kind == RigidTimberPieceKind.SteelHBeam) &&
+                     spWHe.Y >= 0.45f && spWHe.Y >= MathF.Min(spWHe.X, spWHe.Z) * 1.10f))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void InsertSortedFloat(Span<float> arr, ref int count, float value)
+        {
+            if (count >= arr.Length)
+            {
+                // Kapasite dolsa bile en uc mesnet noktalarini ([min, max]) asla kaybetme!
+                if (arr.Length > 0)
+                {
+                    if (value < arr[0]) arr[0] = value;
+                    else if (value > arr[arr.Length - 1]) arr[arr.Length - 1] = value;
+                }
+                return;
+            }
+            int ins = count++;
+            while (ins > 0 && arr[ins - 1] > value)
+            {
+                arr[ins] = arr[ins - 1];
+                ins--;
+            }
+            arr[ins] = value;
+        }
+
+        private static bool HasActiveTemporaryPropOrFormwork(
+            int pieceIdx,
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            ReadOnlySpan<byte> pieceRoles,
+            ReadOnlySpan<byte> pieceTempFlags)
+        {
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjTo = _tlsAdjTo!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+            for (int e = adjHead[pieceIdx]; e >= 0; e = adjNext[e])
+            {
+                int b = adjBondIdx[e];
+                if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                int nb = adjTo[e];
+                if (nb < 0 || pieces[nb].State != RigidTimberState.StaticAnchored) continue;
+                if (IsTemporaryCenteringOrProp(in pieces[nb], nb, pieceRoles, pieceTempFlags))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static void CollectSlabSupportsBiaxial(
+            int pieceIdx,
+            in RigidStructurePiece p,
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            byte[] visited,
+            Span<float> projX,
+            Span<float> projZ,
+            Span<Vector2> supPts,
+            out int kX,
+            out int kZ,
+            out int supCount)
+        {
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjTo = _tlsAdjTo!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+
+            kX = 0;
+            kZ = 0;
+            supCount = 0;
+            uint pid = p.PieceId;
+
+            for (int e = adjHead[pieceIdx]; e >= 0; e = adjNext[e])
+            {
+                int b = adjBondIdx[e];
+                if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                int otherIdx = adjTo[e];
+                if (otherIdx < 0 || visited[otherIdx] == 0 || pieces[otherIdx].State != RigidTimberState.StaticAnchored) continue;
+                if (pieces[otherIdx].Position.Y > p.Position.Y + 0.15f) continue;
+
+                Vector3 localCent = bonds[b].PieceA == pid
+                    ? 0.25f * (bonds[b].LocalA0 + bonds[b].LocalA1 + bonds[b].LocalA2 + bonds[b].LocalA3)
+                    : 0.25f * (bonds[b].LocalB0 + bonds[b].LocalB1 + bonds[b].LocalB2 + bonds[b].LocalB3);
+
+                float otherHx = pieces[otherIdx].HalfExtents.X;
+                float otherHz = pieces[otherIdx].HalfExtents.Z;
+                float xMin = Math.Clamp(localCent.X - otherHx, -p.HalfExtents.X, p.HalfExtents.X);
+                float xMax = Math.Clamp(localCent.X + otherHx, -p.HalfExtents.X, p.HalfExtents.X);
+                float zMin = Math.Clamp(localCent.Z - otherHz, -p.HalfExtents.Z, p.HalfExtents.Z);
+                float zMax = Math.Clamp(localCent.Z + otherHz, -p.HalfExtents.Z, p.HalfExtents.Z);
+
+                InsertSortedFloat(projX, ref kX, xMin);
+                if (xMax - xMin > 0.05f) InsertSortedFloat(projX, ref kX, xMax);
+                InsertSortedFloat(projZ, ref kZ, zMin);
+                if (zMax - zMin > 0.05f) InsertSortedFloat(projZ, ref kZ, zMax);
+                if (supCount < supPts.Length)
+                {
+                    supPts[supCount++] = new Vector2(localCent.X, localCent.Z);
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static float ComputeMaxGap(Span<float> sortedProj, int count)
+        {
+            float maxGap = 0f;
+            for (int i = 0; i + 1 < count; i++)
+            {
+                float g = sortedProj[i + 1] - sortedProj[i];
+                if (g > maxGap) maxGap = g;
+            }
+            return maxGap;
+        }
+
+        private static float ComputeMaxCornerOutsideDistance2D(
+            ReadOnlySpan<Vector2> corners,
+            ReadOnlySpan<Vector2> hull,
+            int hullCount)
+        {
+            if (hullCount < 3) return float.MaxValue;
+            float maxDist = 0f;
+            for (int c = 0; c < corners.Length; c++)
+            {
+                Vector2 pt = corners[c];
+                bool inside = true;
+                float bestSq = float.MaxValue;
+                for (int h = 0; h < hullCount; h++)
+                {
+                    Vector2 a = hull[h];
+                    Vector2 b = hull[(h + 1) % hullCount];
+                    if (Cross2D(a, b, pt) < -1e-4f) inside = false;
+                    Vector2 cp = ClosestPointOnSegment2D(pt, a, b);
+                    float dSq = Vector2.DistanceSquared(pt, cp);
+                    if (dSq < bestSq) bestSq = dSq;
+                }
+                if (!inside)
+                {
+                    float d = MathF.Sqrt(bestSq);
+                    if (d > maxDist) maxDist = d;
+                }
+            }
+            return maxDist;
         }
 
         private static void EnsureScratchBuffers(int n, int bondCount)

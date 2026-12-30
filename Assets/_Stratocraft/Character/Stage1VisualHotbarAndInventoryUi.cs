@@ -172,7 +172,33 @@ namespace Stratocraft.Character
         WoodAsh = 144,
         BrickRubble = 145,
         ToolSledgehammer = 146,
-        DemolitionChargeTNT = 147
+        DemolitionChargeTNT = 147,
+        SteamRockDrill = 148,
+        CoalChunk = 149,
+        SteelIngot = 150,
+        ForgedIronPlate = 151,
+        MachinedShaftAxle = 152,
+        RivetFastenerSet = 153,
+        GearWheel = 154,
+        SteamPiston = 155,
+        PressureSafetyValve = 156,
+        MechanicalRelayCoil = 157,
+        SteamBoiler = 158,
+        SteamEngineBlock = 159,
+        TrackedChassisKit = 160,
+        ExcavatorBoomAndBucket = 161,
+        SteamExcavatorKit = 162,
+        SteamTowerCraneKit = 163,
+        SteamConcretePumpKit = 164,
+        RopeSiteHoistKit = 165,
+        DryingRuneStone = 166,
+        FlameTimeRuneStone = 167,
+        CoolingRuneStone = 168,
+        BoilerRepairPatchKit = 169,
+        LatheAndAnvilStation = 170,
+        MechanicalAssemblyBench = 171,
+        HeavyMachineryYardBay = 172,
+        CopperWireSpool = 173
     }
 
     /// <summary>
@@ -328,7 +354,17 @@ namespace Stratocraft.Character
                    Kind == InventoryItemKind.QuarryFeatherAndWedges ||
                    Kind == InventoryItemKind.WoodAsh ||
                    Kind == InventoryItemKind.BrickRubble ||
-                   Kind == InventoryItemKind.DemolitionChargeTNT;
+                   Kind == InventoryItemKind.DemolitionChargeTNT ||
+                   Kind == InventoryItemKind.CoalChunk ||
+                   Kind == InventoryItemKind.SteelIngot ||
+                   Kind == InventoryItemKind.RivetFastenerSet ||
+                   Kind == InventoryItemKind.PressureSafetyValve ||
+                   Kind == InventoryItemKind.MechanicalRelayCoil ||
+                   Kind == InventoryItemKind.DryingRuneStone ||
+                   Kind == InventoryItemKind.FlameTimeRuneStone ||
+                   Kind == InventoryItemKind.CoolingRuneStone ||
+                   Kind == InventoryItemKind.BoilerRepairPatchKit ||
+                   Kind == InventoryItemKind.CopperWireSpool;
         }
     }
 
@@ -1763,6 +1799,220 @@ namespace Stratocraft.Character
                 PushUiCountsToCrystalStorage(miningCtrl);
             }
             return true;
+        }
+
+        /// <summary>
+        /// Alan C.1 (Q-C1): Ortak su tuketim kurali.
+        /// Oncelik: aktif slot -> hotbar -> canta; sira: Flask(5) -> Bucket(24) -> Cauldron(25).
+        /// Yalnizca SubId == 1 (Su) kabul edilir; SubId == 2 (Lav) ASLA tuketilmez.
+        /// Kap ASLA yok edilmez: Count > 1 ise 1 dolu kap SubId=0 bos kaba ayrilir.
+        /// </summary>
+        public bool TryConsumeWaterCharge(Stage1MatterCrystalAndMiningController? miningCtrl = null)
+        {
+            static bool IsWaterContainer(in VisualInventorySlot s, InventoryItemKind targetKind)
+                => !s.IsEmpty && s.Kind == targetKind && s.SubId == 1 && s.Count > 0;
+
+            bool TryDrainSlot(ref VisualInventorySlot slot)
+            {
+                InventoryItemKind kind = slot.Kind;
+                if (slot.Count <= 1)
+                {
+                    slot.SubId = 0;
+                    slot.Durability01 = 0f;
+                    return true;
+                }
+                slot.Count -= 1;
+                bool placedEmpty = TryAddHarvestedWorldItem(kind, 0, 1, miningCtrl, default, autoEquipIfHandEmpty: false);
+                if (!placedEmpty)
+                {
+                    // Bos yuva yoksa bile kabi yok etmek yerine geri koy ve reddet.
+                    slot.Count += 1;
+                    return false;
+                }
+                return true;
+            }
+
+            if (SelectedHotbarIndex >= 0 && SelectedHotbarIndex < HotbarSlotCount)
+            {
+                ref VisualInventorySlot active = ref HotbarSlots[SelectedHotbarIndex];
+                if (IsWaterContainer(in active, InventoryItemKind.ToolFluidFlask) ||
+                    IsWaterContainer(in active, InventoryItemKind.ToolFluidBucket) ||
+                    IsWaterContainer(in active, InventoryItemKind.ToolFluidCauldron))
+                {
+                    return TryDrainSlot(ref active);
+                }
+            }
+
+            InventoryItemKind[] priority =
+            {
+                InventoryItemKind.ToolFluidFlask,
+                InventoryItemKind.ToolFluidBucket,
+                InventoryItemKind.ToolFluidCauldron
+            };
+            for (int p = 0; p < priority.Length; p++)
+            {
+                InventoryItemKind pk = priority[p];
+                for (int i = 0; i < HotbarSlotCount; i++)
+                {
+                    if (IsWaterContainer(in HotbarSlots[i], pk))
+                        return TryDrainSlot(ref HotbarSlots[i]);
+                }
+                for (int i = 0; i < BackpackSlotCount; i++)
+                {
+                    if (IsWaterContainer(in BackpackSlots[i], pk))
+                        return TryDrainSlot(ref BackpackSlots[i]);
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Alan C.2 (Q-C2): Yogurulmamis ham kil adedini sayar (SubId == 0 ve dogadan/madenden gelen SubId == MaterialIdCatalog.Clay dahil; SubId == 1 yogrulmus kil haric).
+        /// </summary>
+        public int CountRawClayInInventory()
+        {
+            int total = 0;
+            for (int i = 0; i < HotbarSlotCount; i++)
+            {
+                ref readonly VisualInventorySlot s = ref HotbarSlots[i];
+                if (!s.IsEmpty && s.Kind == InventoryItemKind.ClayLump && s.SubId != 1) total += s.Count;
+            }
+            for (int i = 0; i < BackpackSlotCount; i++)
+            {
+                ref readonly VisualInventorySlot s = ref BackpackSlots[i];
+                if (!s.IsEmpty && s.Kind == InventoryItemKind.ClayLump && s.SubId != 1) total += s.Count;
+            }
+            return total;
+        }
+
+        /// <summary>
+        /// Alan C.2 (Q-C2): Yalnizca ham kil (ClayLump SubId != 1 — 0 ve MaterialIdCatalog.Clay dahil) tuketir.
+        /// </summary>
+        public bool TryConsumeClayRawOnly(int requiredCount, Stage1MatterCrystalAndMiningController? miningCtrl = null)
+        {
+            if (requiredCount <= 0) return true;
+            if (CountRawClayInInventory() < requiredCount) return false;
+
+            int remaining = requiredCount;
+            for (int i = 0; i < HotbarSlotCount && remaining > 0; i++)
+            {
+                ref VisualInventorySlot s = ref HotbarSlots[i];
+                if (s.IsEmpty || s.Kind != InventoryItemKind.ClayLump || s.SubId == 1) continue;
+                int take = Mathf.Min(remaining, s.Count);
+                s.Count -= take;
+                remaining -= take;
+                if (s.Count <= 0) s = default;
+            }
+            for (int i = 0; i < BackpackSlotCount && remaining > 0; i++)
+            {
+                ref VisualInventorySlot s = ref BackpackSlots[i];
+                if (s.IsEmpty || s.Kind != InventoryItemKind.ClayLump || s.SubId == 1) continue;
+                int take = Mathf.Min(remaining, s.Count);
+                s.Count -= take;
+                remaining -= take;
+                if (s.Count <= 0) s = default;
+            }
+            if (miningCtrl != null) PushUiCountsToCrystalStorage(miningCtrl);
+            return remaining == 0;
+        }
+
+        /// <summary>
+        /// Alan C.2 (Q-C2): Yalnizca yogrulmus kil (ClayLump SubId=1) tuketir.
+        /// </summary>
+        public bool TryConsumeTemperedClay(int requiredCount, Stage1MatterCrystalAndMiningController? miningCtrl = null)
+            => TryConsumeItemFromInventory(InventoryItemKind.ClayLump, 1, requiredCount, miningCtrl, ignoreSubId: false);
+
+        /// <summary>
+        /// Alan C.2 &amp; C.4 (Q-C2): Once yogrulmus kil (SubId=1, %0 ekstra catlak) arar, kalanini ham kilden (SubId != 1, +%20 risk) tamamlar.
+        /// </summary>
+        public bool TryConsumeTemperedThenRawClay(
+            int requiredCount,
+            Stage1MatterCrystalAndMiningController? miningCtrl,
+            out int rawUsedCount,
+            out float crackRisk01)
+        {
+            rawUsedCount = 0;
+            crackRisk01 = 0f;
+            if (requiredCount <= 0) return true;
+
+            int temperedAvail = CountItemInInventory(InventoryItemKind.ClayLump, 1, ignoreSubId: false);
+            int rawAvail = CountRawClayInInventory();
+            if (temperedAvail + rawAvail < requiredCount) return false;
+
+            int useTempered = Mathf.Min(requiredCount, temperedAvail);
+            int useRaw = requiredCount - useTempered;
+            if (useTempered > 0 && !TryConsumeTemperedClay(useTempered, miningCtrl)) return false;
+            if (useRaw > 0 && !TryConsumeClayRawOnly(useRaw, miningCtrl)) return false;
+
+            rawUsedCount = useRaw;
+            crackRisk01 = useRaw > 0 ? 0.20f : 0f;
+            return true;
+        }
+
+        /// <summary>
+        /// Alan C.12 (Q-C15): Cakmaktasi yiginindan yalnizca TEK 1 tasin dayanikliligini wearDelta (0.05f = %5) dusurur.
+        /// Kalan taslar %100 saglam kalir.
+        /// </summary>
+        public bool TryConsumeSingleFlintWear(Stage1MatterCrystalAndMiningController? miningCtrl = null, float wearDelta = 0.05f)
+        {
+            bool TryWearSlot(ref VisualInventorySlot slot)
+            {
+                if (slot.IsEmpty || slot.Kind != InventoryItemKind.FlintStone || slot.Count <= 0)
+                    return false;
+
+                float curDur = slot.Durability01 > 0.001f ? slot.Durability01 : 1.0f;
+                if (slot.Count > 1)
+                {
+                    slot.Count -= 1;
+                    float remDur = curDur - wearDelta;
+                    if (remDur > 0.001f)
+                    {
+                        var worn = new VisualInventorySlot
+                        {
+                            Kind = InventoryItemKind.FlintStone,
+                            SubId = slot.SubId,
+                            Count = 1,
+                            Durability01 = remDur
+                        };
+                        bool stored = false;
+                        for (int i = 0; i < BackpackSlotCount; i++)
+                        {
+                            if (BackpackSlots[i].IsEmpty) { BackpackSlots[i] = worn; stored = true; break; }
+                        }
+                        if (!stored)
+                        {
+                            for (int i = 0; i < HotbarSlotCount; i++)
+                            {
+                                if (HotbarSlots[i].IsEmpty) { HotbarSlots[i] = worn; stored = true; break; }
+                            }
+                        }
+                        if (!stored && miningCtrl != null)
+                        {
+                            // Yer yoksa bile kalan yigin korunur; tek tas tukenmis sayilir.
+                        }
+                    }
+                    return true;
+                }
+
+                float nextDur = curDur - wearDelta;
+                if (nextDur <= 0.001f) slot = default;
+                else slot.Durability01 = nextDur;
+                return true;
+            }
+
+            if (SelectedHotbarIndex >= 0 && SelectedHotbarIndex < HotbarSlotCount &&
+                TryWearSlot(ref HotbarSlots[SelectedHotbarIndex]))
+                return true;
+
+            for (int i = 0; i < HotbarSlotCount; i++)
+            {
+                if (TryWearSlot(ref HotbarSlots[i])) return true;
+            }
+            for (int i = 0; i < BackpackSlotCount; i++)
+            {
+                if (TryWearSlot(ref BackpackSlots[i])) return true;
+            }
+            return false;
         }
 
         public static CraftIngredientToken MapSlotToCraftToken(in VisualInventorySlot slot)
@@ -3820,8 +4070,8 @@ namespace Stratocraft.Character
             InventoryItemKind.ToolPickaxe => slot.SubId == 1 ? "TaşKazma" : "Kazma",
             InventoryItemKind.ToolAxe => slot.SubId == 1 ? "TaşBalta" : "Balta",
             InventoryItemKind.ToolMicroChisel => "Keski",
-            InventoryItemKind.ToolFluidFlask => slot.SubId == 2 ? "LavMtr" : (slot.SubId == 1 ? "SuMtr" : "BoşMtr"),
-            InventoryItemKind.ToolFluidBucket => slot.SubId == 2 ? "LavKova" : (slot.SubId == 1 ? "SuKova" : "BoşKova"),
+            InventoryItemKind.ToolFluidFlask => slot.SubId == 3 ? "TuzMtr" : (slot.SubId == 2 ? "LavMtr" : (slot.SubId == 1 ? "SuMtr" : "BoşMtr")),
+            InventoryItemKind.ToolFluidBucket => slot.SubId == 3 ? "TuzKova" : (slot.SubId == 2 ? "LavKova" : (slot.SubId == 1 ? "SuKova" : "BoşKova")),
             InventoryItemKind.ToolFluidCauldron => slot.SubId == 2 ? "LavKzn" : (slot.SubId == 1 ? "SuKazan" : "BoşKzn"),
             InventoryItemKind.MetalIngot => slot.SubId == 1 ? "Bakır" : (slot.SubId == 2 ? "Demir" : "Mithril"),
             InventoryItemKind.OreChunk => GetShortMaterialBadgeName(slot.SubId),
@@ -3984,6 +4234,32 @@ namespace Stratocraft.Character
             InventoryItemKind.BrickRubble => "TğlMlz",
             InventoryItemKind.ToolSledgehammer => "Balyoz",
             InventoryItemKind.DemolitionChargeTNT => "TNT",
+            InventoryItemKind.SteamRockDrill => "KyaDlg",
+            InventoryItemKind.CoalChunk => "TşKmr",
+            InventoryItemKind.SteelIngot => "ÇlkKlç",
+            InventoryItemKind.ForgedIronPlate => "ÇlkPlk",
+            InventoryItemKind.MachinedShaftAxle => "TrnMil",
+            InventoryItemKind.RivetFastenerSet => "PrçTkm",
+            InventoryItemKind.GearWheel => "Dişli",
+            InventoryItemKind.SteamPiston => "Piston",
+            InventoryItemKind.PressureSafetyValve => "Valf",
+            InventoryItemKind.MechanicalRelayCoil => "Bobin",
+            InventoryItemKind.SteamBoiler => "Kazan",
+            InventoryItemKind.SteamEngineBlock => "BhrMtr",
+            InventoryItemKind.TrackedChassisKit => "PtlŞsi",
+            InventoryItemKind.ExcavatorBoomAndBucket => "BomKpç",
+            InventoryItemKind.SteamExcavatorKit => "Ekskvt",
+            InventoryItemKind.SteamTowerCraneKit => "KulVnç",
+            InventoryItemKind.SteamConcretePumpKit => "BtnPmp",
+            InventoryItemKind.RopeSiteHoistKit => "HltAsn",
+            InventoryItemKind.DryingRuneStone => "KrtRün",
+            InventoryItemKind.FlameTimeRuneStone => "AlvRün",
+            InventoryItemKind.CoolingRuneStone => "SğtRün",
+            InventoryItemKind.BoilerRepairPatchKit => "YmaTkm",
+            InventoryItemKind.LatheAndAnvilStation => "Torna",
+            InventoryItemKind.MechanicalAssemblyBench => "MntTzg",
+            InventoryItemKind.HeavyMachineryYardBay => "MknShp",
+            InventoryItemKind.CopperWireSpool => "BkrTel",
             _ => "Eşya"
         };
 
@@ -4518,8 +4794,8 @@ namespace Stratocraft.Character
             InventoryItemKind.ToolPickaxe => slot.SubId == 1 ? "Taş Kazma" : "Demir Kazma",
             InventoryItemKind.ToolAxe => slot.SubId == 1 ? "Taş Balta" : "Demir Balta",
             InventoryItemKind.ToolMicroChisel => "Mikro-Keski",
-            InventoryItemKind.ToolFluidFlask => slot.SubId == 2 ? "Lav Matarası" : (slot.SubId == 1 ? "Su Matarası" : "Boş Matara"),
-            InventoryItemKind.ToolFluidBucket => slot.SubId == 2 ? "Lav Kovası" : (slot.SubId == 1 ? "Su Kovası" : "Boş Kova"),
+            InventoryItemKind.ToolFluidFlask => slot.SubId == 3 ? "Tuzlu Su Matarası" : (slot.SubId == 2 ? "Lav Matarası" : (slot.SubId == 1 ? "Su Matarası" : "Boş Matara")),
+            InventoryItemKind.ToolFluidBucket => slot.SubId == 3 ? "Tuzlu Su Kovası" : (slot.SubId == 2 ? "Lav Kovası" : (slot.SubId == 1 ? "Su Kovası" : "Boş Kova")),
             InventoryItemKind.ToolFluidCauldron => slot.SubId == 2 ? "Lav Kazanı" : (slot.SubId == 1 ? "Su Kazanı" : "Boş Kazan"),
             InventoryItemKind.VoxelBlock or InventoryItemKind.OreChunk => GetShortMaterialBadgeName(slot.SubId),
             InventoryItemKind.MetalIngot => slot.SubId switch { 1 => "Bakır Külçe", 2 => "Demir Külçe", 3 => "Mithril Külçe", _ => "Külçe" },
@@ -4619,12 +4895,14 @@ namespace Stratocraft.Character
             {
                 1 => "Kristal Su Matarası (Az Su - 380 Br)",
                 2 => "Volkanik Lav Matarası (Az Lav - 380 Br)",
+                3 => "Tuzlu Deniz Suyu Matarası (Kazan Kireçlenmesine Yol Açar!)",
                 _ => "Boş Kristal Matara (380 Br)"
             },
             InventoryItemKind.ToolFluidBucket => slot.SubId switch
             {
                 1 => "Su Kovası (Bol Su - 1275 Br)",
                 2 => "Bazalt Zırhlı Lav Kovası (Bol Lav - 1275 Br)",
+                3 => "Tuzlu Su Kovası (Kazan Verimini Düşürür — Tatlı Su ile Yıkanmalı)",
                 _ => "Boş Ahşap/Sıvı Kovası (1275 Br)"
             },
             InventoryItemKind.ToolFluidCauldron => slot.SubId switch
@@ -4866,6 +5144,32 @@ namespace Stratocraft.Character
             InventoryItemKind.BrickRubble => "Tuğla Molozu (Dolgu & Horasan Agregası)",
             InventoryItemKind.ToolSledgehammer => "Ağır Yıkım Balyozu (6.5 kg — Çift Tık Yıkım)",
             InventoryItemKind.DemolitionChargeTNT => "Yıkım TNT Paketi (3 sn Fitil / [E] İptal)",
+            InventoryItemKind.SteamRockDrill => "Buharlı Darbeli Kaya Delgisi (15 m Hortum · 2× Kırma Hızı)",
+            InventoryItemKind.CoalChunk => "Taş Kömürü Parçası (1410°C Yüksek Isı · 43.2 sn Yanma)",
+            InventoryItemKind.SteelIngot => "Karbonlu Çelik Külçesi (Taş Kömürü + Demir Maşa ile Döküm)",
+            InventoryItemKind.ForgedIronPlate => "Dövme Çelik Plaka (8.5 kg · ≥700°C Sıcak İşlem)",
+            InventoryItemKind.MachinedShaftAxle => "Tornalanmış Mil / Aks (6.2 kg · Soğuk/Sıcak İşlenebilir)",
+            InventoryItemKind.RivetFastenerSet => "Çelik Perçin Takımı (1 Demir Çubuk → 4× Takım)",
+            InventoryItemKind.GearWheel => "Dişli Çark (4 Yuva: Mil + 2 Plaka + Perçin)",
+            InventoryItemKind.SteamPiston => "Buhar Pistonu (4 Yuva: Plaka + Mil + Perçin + Bakır Tel)",
+            InventoryItemKind.PressureSafetyValve => "Pirinç Emniyet Valfi (8.8 bar Buhar Tahliyesi)",
+            InventoryItemKind.MechanicalRelayCoil => "Anahtar, Bobin ve Röle (Maks 24 m Tel Menzili)",
+            InventoryItemKind.SteamBoiler => "Perçinli Buhar Kazanı (120 L · 4–8 bar Çalışma Bandı)",
+            InventoryItemKind.SteamEngineBlock => "Mekanik Buhar Motoru Bloğu (533.6 Nm Pik Tork)",
+            InventoryItemKind.TrackedChassisKit => "Paletli Ağır Şasi Kiti (Ekskavatör 2. Aşama)",
+            InventoryItemKind.ExcavatorBoomAndBucket => "Ekskavatör Bomu ve Kepçe (1:1.25 Kabarma Kazısı)",
+            InventoryItemKind.SteamExcavatorKit => "Buharlı Ekskavatör (Max 8 · 18° Eğim · 2,500 kg Yüklü)",
+            InventoryItemKind.SteamTowerCraneKit => "Buharlı Kule Palanga Vinci (28 m · 80 m Menzil · 1500 kg)",
+            InventoryItemKind.SteamConcretePumpKit => "Pistonlu Beton Pompası (75 m Dikey / 40 m Yatay · 120 L/dk)",
+            InventoryItemKind.RopeSiteHoistKit => "Halatlı Şantiye Asansörü (80 m · 2 Oyuncu + 400 kg)",
+            InventoryItemKind.DryingRuneStone => "Kurutma Rün Taşı (6× Hız · 1 Kristal = 10 dk Şarj)",
+            InventoryItemKind.FlameTimeRuneStone => "Alev / Zaman Rün Taşı (4× Pişirme & Ön Isıtma)",
+            InventoryItemKind.CoolingRuneStone => "Soğutma Rün Taşı (4× Soğuma / Tavlama)",
+            InventoryItemKind.BoilerRepairPatchKit => "Kazan Perçin Yama Takımı (+%35 Gövde & Valf Temizleme)",
+            InventoryItemKind.LatheAndAnvilStation => "Basit Torna & Perçin Tezgâhı (40/25 Nm Şaft Desteği)",
+            InventoryItemKind.MechanicalAssemblyBench => "Mekanik Montaj Tezgâhı (Dişli/Piston/Valf Dizme)",
+            InventoryItemKind.HeavyMachineryYardBay => "Ağır Makine Montaj Sehpası (4×6 m · Ekskavatör Kurulum)",
+            InventoryItemKind.CopperWireSpool => "Bakır Bobin Teli Makarası (2× Bakır Külçesi)",
             _ => "Boş Yuva"
             };
         }
@@ -5007,6 +5311,12 @@ namespace Stratocraft.Character
             InventoryItemKind.BlacksmithBoxSpannerAndDriftPin => "[Sol Tık] Çelik Kolon/Kiriş Bulonlarını Snug-Tight -> Tam Tork Rijit Kilitle",
             InventoryItemKind.ToolSledgehammer => "[Sol Tık ×2 (3.0 sn)] Taşıyıcı/Prizli Bloğu Parçala (%0 Sağlam / %60 Moloz)",
             InventoryItemKind.DemolitionChargeTNT => "[Sağ Tık] 3 sn Fitilli TNT Yerleştir (4.5 m Çekirdek) | [E Basılı] 2.5 sn İptal",
+            InventoryItemKind.SteamRockDrill => "[Sol Tık Basılı] Sert Kayayı Kazmanın 2× Hızında Kır (25 sn Sonra 10 sn Soğuma)",
+            InventoryItemKind.CoalChunk => "Yüksek Isı Fırınında 1410°C Çelik Dökümü veya Kazanda 45 sn Ön Isıtma İçin Kullan",
+            InventoryItemKind.DryingRuneStone => "Kurutma Rafı Yakınına (6.5 m) Yerleştir: 6× Kurutma Hızı (İstiflenmez, Max Alınır)",
+            InventoryItemKind.FlameTimeRuneStone => "ClampKiln / Kazan Yakınına (6.5 m) Yerleştir: 4× Isıtma/Pişirme Hızı",
+            InventoryItemKind.CoolingRuneStone => "ClampKiln Yakınına (6.5 m) Yerleştir: 4× Soğuma Hızı",
+            InventoryItemKind.BoilerRepairPatchKit => "Soğumuş Kazanda [E]: +%35 Gövde Bütünlüğü & Tıkalı Valf Temizliği",
             _ => string.Empty
         };
 
@@ -5632,6 +5942,42 @@ namespace Stratocraft.Character
                 case InventoryItemKind.BrickRubble: DrawRoughStoneIcon(tex, MaterialIdCatalog.FiredClayBrick); break;
                 case InventoryItemKind.ToolSledgehammer: DrawSledgehammerIcon(tex); break;
                 case InventoryItemKind.DemolitionChargeTNT: DrawDemolitionTntIcon(tex); break;
+                case InventoryItemKind.SteamRockDrill: DrawMachineryAccentIcon(tex, new Color(0.76f, 0.56f, 0.22f, 1f)); break;
+                case InventoryItemKind.CoalChunk: DrawRoughStoneIcon(tex, MaterialIdCatalog.Coal); break;
+                case InventoryItemKind.SteelIngot: DrawMachineryAccentIcon(tex, new Color(0.58f, 0.64f, 0.72f, 1f)); break;
+                case InventoryItemKind.ForgedIronPlate:
+                case InventoryItemKind.MachinedShaftAxle:
+                case InventoryItemKind.RivetFastenerSet:
+                case InventoryItemKind.GearWheel:
+                case InventoryItemKind.SteamPiston:
+                case InventoryItemKind.PressureSafetyValve:
+                case InventoryItemKind.MechanicalRelayCoil:
+                case InventoryItemKind.BoilerRepairPatchKit:
+                case InventoryItemKind.CopperWireSpool:
+                    DrawMachineryAccentIcon(tex, new Color(0.78f, 0.48f, 0.22f, 1f));
+                    break;
+                case InventoryItemKind.SteamBoiler:
+                case InventoryItemKind.SteamEngineBlock:
+                case InventoryItemKind.TrackedChassisKit:
+                case InventoryItemKind.ExcavatorBoomAndBucket:
+                case InventoryItemKind.SteamExcavatorKit:
+                case InventoryItemKind.SteamTowerCraneKit:
+                case InventoryItemKind.SteamConcretePumpKit:
+                case InventoryItemKind.RopeSiteHoistKit:
+                case InventoryItemKind.LatheAndAnvilStation:
+                case InventoryItemKind.MechanicalAssemblyBench:
+                case InventoryItemKind.HeavyMachineryYardBay:
+                    DrawMachineryAccentIcon(tex, new Color(0.46f, 0.34f, 0.20f, 1f));
+                    break;
+                case InventoryItemKind.DryingRuneStone:
+                    DrawMachineryAccentIcon(tex, new Color(0.95f, 0.78f, 0.26f, 1f));
+                    break;
+                case InventoryItemKind.FlameTimeRuneStone:
+                    DrawMachineryAccentIcon(tex, new Color(0.96f, 0.34f, 0.14f, 1f));
+                    break;
+                case InventoryItemKind.CoolingRuneStone:
+                    DrawMachineryAccentIcon(tex, new Color(0.28f, 0.74f, 0.96f, 1f));
+                    break;
             }
 
             tex.Apply(false, false);
@@ -7098,6 +7444,16 @@ namespace Stratocraft.Character
             FillCircle(tex, 34, 41, 3, spark);
         }
 
+        private static void DrawMachineryAccentIcon(Texture2D tex, Color accent)
+        {
+            Color iron = new Color(0.24f, 0.25f, 0.28f, 1f);
+            Color brass = new Color(0.76f, 0.60f, 0.26f, 1f);
+            FillRect(tex, 10, 10, 28, 28, iron);
+            FillRect(tex, 13, 13, 22, 22, accent);
+            FillCircle(tex, 24, 24, 6, iron);
+            FillCircle(tex, 24, 24, 3, brass);
+        }
+
         private static void DrawStoneKilnIcon(Texture2D tex)
         {
             Color stone = new Color(0.46f, 0.48f, 0.52f, 1f);
@@ -7497,6 +7853,7 @@ namespace Stratocraft.Character
             (InventoryItemKind.ToolFluidBucket, 0),
             (InventoryItemKind.ToolFluidBucket, 1),
             (InventoryItemKind.ToolFluidBucket, 2),
+            (InventoryItemKind.ToolFluidBucket, 3),
             (InventoryItemKind.ToolFluidCauldron, 0),
             (InventoryItemKind.ToolFluidCauldron, 1),
             (InventoryItemKind.ToolFluidCauldron, 2),
@@ -7541,7 +7898,18 @@ namespace Stratocraft.Character
             (InventoryItemKind.WoodAsh, 0),
             (InventoryItemKind.BrickRubble, 0),
             (InventoryItemKind.ToolSledgehammer, 0),
-            (InventoryItemKind.DemolitionChargeTNT, 0)
+            (InventoryItemKind.DemolitionChargeTNT, 0),
+            (InventoryItemKind.SteamRockDrill, 0),
+            (InventoryItemKind.CoalChunk, 0),
+            (InventoryItemKind.SteelIngot, 0),
+            (InventoryItemKind.RivetFastenerSet, 0),
+            (InventoryItemKind.PressureSafetyValve, 0),
+            (InventoryItemKind.MechanicalRelayCoil, 0),
+            (InventoryItemKind.DryingRuneStone, 0),
+            (InventoryItemKind.FlameTimeRuneStone, 0),
+            (InventoryItemKind.CoolingRuneStone, 0),
+            (InventoryItemKind.BoilerRepairPatchKit, 0),
+            (InventoryItemKind.CopperWireSpool, 0)
         };
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeArmors =
@@ -7791,6 +8159,32 @@ namespace Stratocraft.Character
             (InventoryItemKind.BrickRubble, 0),
             (InventoryItemKind.ToolSledgehammer, 0),
             (InventoryItemKind.DemolitionChargeTNT, 0),
+            (InventoryItemKind.SteamRockDrill, 0),
+            (InventoryItemKind.CoalChunk, 0),
+            (InventoryItemKind.SteelIngot, 0),
+            (InventoryItemKind.ForgedIronPlate, 0),
+            (InventoryItemKind.MachinedShaftAxle, 0),
+            (InventoryItemKind.RivetFastenerSet, 0),
+            (InventoryItemKind.GearWheel, 0),
+            (InventoryItemKind.SteamPiston, 0),
+            (InventoryItemKind.PressureSafetyValve, 0),
+            (InventoryItemKind.MechanicalRelayCoil, 0),
+            (InventoryItemKind.SteamBoiler, 0),
+            (InventoryItemKind.SteamEngineBlock, 0),
+            (InventoryItemKind.TrackedChassisKit, 0),
+            (InventoryItemKind.ExcavatorBoomAndBucket, 0),
+            (InventoryItemKind.SteamExcavatorKit, 0),
+            (InventoryItemKind.SteamTowerCraneKit, 0),
+            (InventoryItemKind.SteamConcretePumpKit, 0),
+            (InventoryItemKind.RopeSiteHoistKit, 0),
+            (InventoryItemKind.DryingRuneStone, 0),
+            (InventoryItemKind.FlameTimeRuneStone, 0),
+            (InventoryItemKind.CoolingRuneStone, 0),
+            (InventoryItemKind.BoilerRepairPatchKit, 0),
+            (InventoryItemKind.LatheAndAnvilStation, 0),
+            (InventoryItemKind.MechanicalAssemblyBench, 0),
+            (InventoryItemKind.HeavyMachineryYardBay, 0),
+            (InventoryItemKind.CopperWireSpool, 0),
 
             // 8-Renkli Mineral Boyali Siva Bloklari (200..207)
             (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintWhite),

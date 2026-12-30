@@ -28,7 +28,7 @@ namespace Stratocraft.Core.Structures
     }
 
     /// <summary>
-    /// Ekol 0..10 kapsamindaki tum tasiyici, ortu, dolgu, gecici destek, sirkulasyon ve santiye iskele eleman rolleri (0..63).
+    /// Ekol 0..10 kapsamindaki tum tasiyici, ortu, dolgu, gecici destek, sirkulasyon ve santiye iskele eleman rolleri (0..64).
     /// </summary>
     public enum StructuralElementRole : byte
     {
@@ -106,7 +106,8 @@ namespace Stratocraft.Core.Structures
         SteelXBrace = 60,
         CorrugatedMetalDeck = 61,
         WoodenArchCentering = 62,
-        SlidingEarthFormwork = 63
+        SlidingEarthFormwork = 63,
+        ArchSpringing = 64
     }
 
     /// <summary>
@@ -247,6 +248,53 @@ namespace Stratocraft.Core.Structures
         IsCreativePlaced = 1 << 4,
         WasRainWashedBelow015 = 1 << 5,
         LegacySaveMigrated = 1 << 6
+    }
+
+    /// <summary>
+    /// 5N1K Adim A.0a / B.0: Alan A ve Alan B'nin ortak kullandigi yapisal meta bayraklari.
+    /// <see cref="PieceEnvDamageFlags"/> dizisinden tamamen ayri tutulur (7/8 bit dolu oldugu icin).
+    /// bit 0 (0x01): IsDesignedCantilever (tasarim geregi konsol/cikma parca)
+    /// bit 1 (0x02): IsMacroWallPanel (birlestirilmis makro / toplu duvar paneli)
+    /// bit 2 (0x04): OneWayUnbaked (tek yonlu bolunmus alt parca, geri birlesemez)
+    /// bit 3 (0x08): Reserved3 (bos — yaratici mod damgasi kullanici karariyla kaldirildi)
+    /// bits 4..6 (0x70): FoundationTier (0..4 temel kademesi, 3 bit)
+    /// bit 7 (0x80): Reserved7 (gelecek icin ayrildi)
+    /// </summary>
+    [Flags]
+    public enum PieceStructuralMetaFlags : byte
+    {
+        None = 0,
+        IsDesignedCantilever = 1 << 0,
+        IsMacroWallPanel = 1 << 1,
+        OneWayUnbaked = 1 << 2,
+        Reserved3 = 1 << 3,
+        FoundationTierMask = 0x70,
+        Reserved7 = 1 << 7
+    }
+
+    /// <summary>
+    /// <see cref="PieceStructuralMetaFlags"/> bit alanlari icin 0-GC yardimci metotlar.
+    /// </summary>
+    public static class PieceStructuralMetaFlagsUtil
+    {
+        public const int FoundationTierShift = 4;
+        public const byte FoundationTierMask = (byte)PieceStructuralMetaFlags.FoundationTierMask;
+        public const byte MaxFoundationTier = 4;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static byte GetFoundationTier(byte metaFlags)
+            => (byte)((metaFlags & FoundationTierMask) >> FoundationTierShift);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static byte SetFoundationTier(byte metaFlags, byte tier)
+        {
+            byte clamped = tier > MaxFoundationTier ? MaxFoundationTier : tier;
+            return (byte)((metaFlags & ~FoundationTierMask) | ((clamped << FoundationTierShift) & FoundationTierMask));
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool HasFlag(byte metaFlags, PieceStructuralMetaFlags flag)
+            => (metaFlags & (byte)flag) == (byte)flag;
     }
 
     /// <summary>

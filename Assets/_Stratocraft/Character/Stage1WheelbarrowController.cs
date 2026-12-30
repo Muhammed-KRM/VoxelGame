@@ -8,6 +8,7 @@ using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Rendering;
 using Stratocraft.Inventory.Systems;
+using Stratocraft.Physics.Materials;
 using Stratocraft.Physics.Systems;
 using Stratocraft.Voxel.Jobs;
 using UnityEngine;
@@ -71,6 +72,7 @@ namespace Stratocraft.Character
         private string _cachedPromptLine1 = string.Empty;
 
         public bool IsPushingWheelbarrow => _activePushedIndex >= 0;
+        public int ActivePushedIndex => _activePushedIndex;
         public float CurrentPushMoveInputScale { get; private set; } = 1.0f;
         public float TotalCargoMassKg { get; private set; }
         public float CurrentPushStaminaDrainPerSec { get; private set; }
@@ -477,6 +479,7 @@ namespace Stratocraft.Character
             int originalCount = entry.Cargo.Count;
             int remainCount = 0;
             int skippedSolidifiedCount = 0;
+            int skippedWetBrickCount = 0;
             ReadOnlySpan<SiteMaterialPileRecord> piles = siteRigCtrl.StationsAndPiles.SitePilesSpan;
 
             for (int i = 0; i < originalCount; i++)
@@ -489,6 +492,14 @@ namespace Stratocraft.Character
                 if (item.IsSolidifiedExpired != 0)
                 {
                     skippedSolidifiedCount++;
+                }
+                // Alan C.5 (Q-C6): Hizli bosaltma kuru filtresi — nemi > %8 olan islak tugla/kerpic/kiremit kuru palete dokulmez!
+                else if ((kind == InventoryItemKind.AdobeBrick ||
+                          kind == InventoryItemKind.FiredBrick ||
+                          kind == InventoryItemKind.RoofTile) &&
+                         item.Moisture01 > BrickAndCeramicProcessCore.KilnSafeMoistureThreshold01)
+                {
+                    skippedWetBrickCount++;
                 }
                 else if (TryMapItemKindToSitePileKind(kind, out SiteMaterialPileKind targetPileKind))
                 {
@@ -538,6 +549,11 @@ namespace Stratocraft.Character
                     miningCtrl.LastFeedbackText =
                         $"⚠️ [Shift+E] {skippedSolidifiedCount} donmuş beton kovası taze yığına boşaltılamaz! [E] ile tek tek alıp Taşçı Keskisiyle kurtarın.";
                 }
+                else if (skippedWetBrickCount > 0)
+                {
+                    miningCtrl.LastFeedbackText =
+                        $"⚠️ [Shift+E] Islak tuğlalar kuru palete karışmaz! ({skippedWetBrickCount} ıslak >%8 nem arabada kaldı)";
+                }
                 return false;
             }
 
@@ -558,6 +574,10 @@ namespace Stratocraft.Character
                     break;
                 }
                 int slotIdx = entry.Cargo.Count - 1;
+                if (rem.Moisture01 > 0f)
+                {
+                    entry.Cargo.TrySetMoisture(slotIdx, rem.Moisture01);
+                }
                 // P1 fix: Kalan beton kovalarinin kismi Pot-Life sayacini ve donma bayragini koru!
                 if (rem.ConcreteMixKind != 0 || rem.IsSolidifiedExpired != 0 || rem.PotLifeRemainingSec > 0f)
                 {
@@ -598,9 +618,102 @@ namespace Stratocraft.Character
             string solidifiedSuffix = skippedSolidifiedCount > 0
                 ? $" | ⚠️ {skippedSolidifiedCount} donmuş beton kovası atlandı"
                 : string.Empty;
+            string wetSuffix = skippedWetBrickCount > 0
+                ? $" | 💧 {skippedWetBrickCount} ıslak tuğla (>%8) arabada kaldı"
+                : string.Empty;
             miningCtrl.LastFeedbackText = entry.Cargo.IsEmpty
                 ? $"🛞 [Shift+E] Hızlı Tasnif: {transferredCount} parça yakındaki şantiye yığınlarına aktarıldı (Kasa boş)."
-                : $"🛞 [Shift+E] Hızlı Tasnif: {transferredCount} parça yığınlara aktarıldı (Kasada kalan: {entry.Cargo.Count}, {totalMassNow:F0} kg{solidifiedSuffix}).";
+                : $"🛞 [Shift+E] Hızlı Tasnif: {transferredCount} parça yığınlara aktarıldı (Kasada kalan: {entry.Cargo.Count}, {totalMassNow:F0} kg{solidifiedSuffix}{wetSuffix}).";
+            return true;
+        }
+
+        /// <summary>
+        /// Alan C.8 (Q-C10): Karisik el arabasindan Sahra Tugla Ocagina kuru ([E]) veya zorla islak ([Shift+E]) aktarim.
+        /// Anlik aktarım — 5s LockedByPlayerId kilidi YOK!
+        /// </summary>
+        public bool TryTransferBricksFromWheelbarrowToClampKiln(
+            int wheelbarrowIndex,
+            uint kilnId,
+            bool shiftHeld,
+            Stage1TimberSiteRigController siteRigCtrl,
+            out int transferredCount,
+            out int wetRemainingCount,
+            out string feedback)
+        {
+            transferredCount = 0;
+            wetRemainingCount = 0;
+            feedback = string.Empty;
+            if ((uint)wheelbarrowIndex >= (uint)_wheelbarrows.Count || siteRigCtrl == null)
+                return false;
+
+            WheelbarrowRuntimeEntry entry = _wheelbarrows[wheelbarrowIndex];
+            if (entry.Cargo.IsEmpty) return false;
+
+            int originalCount = entry.Cargo.Count;
+            int remainCount = 0;
+            int wetLoaded = 0;
+
+            for (int i = 0; i < originalCount; i++)
+            {
+                WheelbarrowCargoEntry item = entry.Cargo.GetAt(i);
+                InventoryItemKind kind = (InventoryItemKind)item.ItemKindByte;
+                bool isKilnBrick = kind == InventoryItemKind.AdobeBrick || kind == InventoryItemKind.FiredBrick || kind == InventoryItemKind.RoofTile;
+                bool isWet = item.Moisture01 > BrickAndCeramicProcessCore.KilnSafeMoistureThreshold01;
+
+                if (isKilnBrick && (!isWet || shiftHeld))
+                {
+                    bool isTile = kind == InventoryItemKind.RoofTile;
+                    if (siteRigCtrl.StationsAndPiles.TryLoadCarriedBrickIntoClampKiln(
+                            kilnId,
+                            brickCount: 1,
+                            batchMoisture01: item.Moisture01 > 0f ? item.Moisture01 : BrickAndCeramicProcessCore.DryTargetMoistureBrickTile01,
+                            isTileBatch: isTile,
+                            confirmWetLoadOverride: shiftHeld,
+                            out int loaded,
+                            out _,
+                            out _))
+                    {
+                        transferredCount += loaded;
+                        if (isWet) wetLoaded += loaded;
+                        continue;
+                    }
+                }
+
+                if (isKilnBrick && isWet) wetRemainingCount++;
+                if (remainCount < _quickDumpRemainScratch.Length)
+                {
+                    _quickDumpRemainScratch[remainCount++] = item;
+                }
+            }
+
+            if (transferredCount <= 0)
+            {
+                feedback = wetRemainingCount > 0
+                    ? "🔒 Yalnızca ıslak tuğla var (>%8) — kurut veya [Shift+E] zorla yükle!"
+                    : "⚠️ Ocağa aktarılabilecek uygun tuğla/kiremit yok!";
+                return false;
+            }
+
+            entry.Cargo.Clear();
+            for (int i = 0; i < WheelbarrowCargoBuffer.MaxCapacity; i++)
+            {
+                if (entry.CargoSlotMfs[i] != null) entry.CargoSlotMfs[i].gameObject.SetActive(false);
+            }
+            for (int i = 0; i < remainCount; i++)
+            {
+                WheelbarrowCargoEntry rem = _quickDumpRemainScratch[i];
+                if (!entry.Cargo.TryPush(rem.ItemKindByte, rem.SubId, in rem.ShapeDna)) break;
+                int slotIdx = entry.Cargo.Count - 1;
+                if (rem.Moisture01 > 0f) entry.Cargo.TrySetMoisture(slotIdx, rem.Moisture01);
+                if (rem.ConcreteMixKind != 0 || rem.IsSolidifiedExpired != 0 || rem.PotLifeRemainingSec > 0f)
+                    entry.Cargo.TrySetConcretePotLife(slotIdx, rem.ConcreteMixKind, rem.PotLifeRemainingSec, rem.IsSolidifiedExpired);
+                if (entry.CargoSlotMfs[slotIdx] != null) entry.CargoSlotMfs[slotIdx].gameObject.SetActive(true);
+            }
+            RecomputeCargoMassKg(entry);
+
+            feedback = wetLoaded > 0
+                ? $"⚠️ ZORLA YÜKLENDİ: {wetLoaded}× ıslak tuğla (>%8)! (Toplam aktarılan: {transferredCount})"
+                : $"🛞 +{transferredCount}× kuru tuğla yüklendi (arabada {wetRemainingCount} ıslak kaldı)";
             return true;
         }
 
@@ -855,6 +968,10 @@ namespace Stratocraft.Character
                 if (!entry.Cargo.TryPush((byte)itemKind, subId, in itemDna))
                 {
                     break;
+                }
+                if (subEntry.Moisture01 > 0f)
+                {
+                    entry.Cargo.TrySetMoisture(slotIdx, subEntry.Moisture01);
                 }
                 if (TryResolveConcreteBucketMix(itemKind, out ConcreteMixKind carryMix))
                 {

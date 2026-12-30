@@ -530,7 +530,8 @@ namespace Stratocraft.StandaloneCoreTests
 
             Assert.That(graph.TryAddRoomRect(0, new CellCoord(0, 0), new CellCoord(3, 2), in slope), Is.True);
             Assert.That(graph.Validation.IsValidForConfirm, Is.True);
-            Assert.That(graph.BaseGroundY, Is.EqualTo(11.80f).Within(1e-3f), "BaseGroundY must align to max(cornerY).");
+            // A.2 contract: BaseGroundY aligns to min(valid occupied corner groundY), not max.
+            Assert.That(graph.BaseGroundY, Is.EqualTo(10.00f).Within(1e-3f), "BaseGroundY must align to minValidGroundY (A.2).");
 
             int downslopePostCount = 0;
             int upslopePostCount = 0;
@@ -542,9 +543,11 @@ namespace Stratocraft.StandaloneCoreTests
                 float expectedGroundY = slope.Sample(p.WorldXZ).GroundY;
                 Assert.That(p.GroundY, Is.EqualTo(expectedGroundY).Within(1e-3f));
 
-                // Alcak yamac direkleri kendi zemin kotunun en az 0.65m altina uzanir (0 havada direk!)
+                // Tum temel direkleri Min(BaseGroundY, GroundY) - 0.65m kotuna gomulur (0 havada direk!)
+                float expectedAnchorY = MathF.Min(graph.BaseGroundY, expectedGroundY);
                 Assert.That(p.BaseY, Is.LessThanOrEqualTo(expectedGroundY - 0.65f + 1e-4f),
                     $"Post #{p.PostId} at X={p.LocalXZ.X:F2} floating! BaseY={p.BaseY:F2}, GroundY={expectedGroundY:F2}");
+                Assert.That(p.BaseY, Is.EqualTo(expectedAnchorY - 0.65f).Within(1e-3f));
 
                 if (p.LocalXZ.X < 0.05f)
                 {
@@ -554,7 +557,7 @@ namespace Stratocraft.StandaloneCoreTests
                 else if (p.LocalXZ.X > 6.35f)
                 {
                     upslopePostCount++;
-                    Assert.That(p.BaseY, Is.EqualTo(11.80f - 0.65f).Within(1e-3f));
+                    Assert.That(p.BaseY, Is.EqualTo(10.0f - 0.65f).Within(1e-3f));
                 }
             }
 

@@ -157,6 +157,8 @@ namespace Stratocraft.Core.Construction
         public int UnsupportedUpperCellCount;
         public bool MissingStairwellHint;
         public byte PrimaryIssueCode;  // 0=OK, 1=Water, 2=Cliff, 3=Obstacle, 4=Overhang, 5=MinSize
+        public bool MarkHighSideRetainingWall;
+        public float SlopeDiffM;
     }
 
     public interface ITerrainProbeSource
@@ -200,9 +202,32 @@ namespace Stratocraft.Core.Construction
         public const int MaxExtentCells = 20; // 20 * 1.60m = 32.0m
         public const int GridDim = 24;
         public const int VertexDim = GridDim + 1; // 25
-        public const int MaxStories = 4;
+        public const int MaxStories = 24;
         public const int MaxStairwellSlots = 16;
-        public const int MaxUndoDepth = 32;
+        public const int MaxUndoDepth = 32;         // 1..4 kat icin tavan (~0.78 MB)
+        public const int MaxUndoDepthMidRise = 16;  // 5..8 kat icin tavan (~0.75 MB)
+        public const int MaxUndoDepthHighRise = 8;  // 9..24 kat icin tavan (~1.28 MB)
+        public const float ExcavationWorkMarginM = 0.60f;
+        public const float RetainingWallSlopeThresholdM = 2.95f;
+        public const float SteepCliffSlopeLimitM = 4.0f;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int GetMaxUndoDepthForStories(int storyCount)
+        {
+            if (storyCount <= 4) return MaxUndoDepth;
+            if (storyCount <= 8) return MaxUndoDepthMidRise;
+            return MaxUndoDepthHighRise;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int GetUndoAllocationTierStories(int storyCount)
+        {
+            if (storyCount <= 4) return 4;
+            if (storyCount <= 8) return 8;
+            return MaxStories;
+        }
+
+        public int CurrentMaxUndoDepth => GetMaxUndoDepthForStories(StoryCount);
 
         private const int CellsPerStory = GridDim * GridDim;           // 576
         private const int TotalCells = MaxStories * CellsPerStory;     // 2304
@@ -301,13 +326,15 @@ namespace Stratocraft.Core.Construction
 
         private sealed class UndoSnapshot
         {
-            public readonly GridCellFlags[] Cells = new GridCellFlags[TotalCells];
-            public readonly byte[] CellRoomIds = new byte[TotalCells];
-            public readonly CornerChamferMask[] CellChamfers = new CornerChamferMask[TotalCells];
-            public readonly WallOpeningKind[] ChamferOpenings = new WallOpeningKind[TotalCells];
-            public readonly byte[] EdgeExplicit = new byte[TotalEdges];
-            public readonly WallOpeningKind[] EdgeOpenings = new WallOpeningKind[TotalEdges];
-            public readonly byte[] EdgeBuiltLocked = new byte[TotalEdges];
+            public int AllocatedStories;
+            public int SavedStoryCount;
+            public GridCellFlags[] Cells = Array.Empty<GridCellFlags>();
+            public byte[] CellRoomIds = Array.Empty<byte>();
+            public CornerChamferMask[] CellChamfers = Array.Empty<CornerChamferMask>();
+            public WallOpeningKind[] ChamferOpenings = Array.Empty<WallOpeningKind>();
+            public byte[] EdgeExplicit = Array.Empty<byte>();
+            public WallOpeningKind[] EdgeOpenings = Array.Empty<WallOpeningKind>();
+            public byte[] EdgeBuiltLocked = Array.Empty<byte>();
             public readonly ModularStairwellSpec[] Stairwells = new ModularStairwellSpec[MaxStairwellSlots];
             public int StairwellCount;
             public Vector2 OriginXZ;
@@ -319,6 +346,22 @@ namespace Stratocraft.Core.Construction
             public short GridOriginX;
             public short GridOriginZ;
             public byte NextRoomId;
+
+            public void EnsureStoryCapacity(int requiredStories)
+            {
+                int tierStories = GetUndoAllocationTierStories(requiredStories);
+                if (AllocatedStories >= tierStories) return;
+                int cellCap = tierStories * CellsPerStory;
+                int edgeCap = tierStories * EdgesPerStory;
+                Cells = new GridCellFlags[cellCap];
+                CellRoomIds = new byte[cellCap];
+                CellChamfers = new CornerChamferMask[cellCap];
+                ChamferOpenings = new WallOpeningKind[cellCap];
+                EdgeExplicit = new byte[edgeCap];
+                EdgeOpenings = new WallOpeningKind[edgeCap];
+                EdgeBuiltLocked = new byte[edgeCap];
+                AllocatedStories = tierStories;
+            }
         }
 
         private readonly struct CachedTerrainSource : ITerrainProbeSource
@@ -1768,12 +1811,13 @@ namespace Stratocraft.Core.Construction
             LocalBoundsMinXZ = new Vector2(bMinX, bMinZ);
             LocalBoundsMaxXZ = new Vector2(bMaxX, bMaxZ);
 
-            // 2) Arazi taramasi (S-04 & S-10): BaseGroundY = max(gecerli kose groundY), gecersiz hucre tespiti
+            // 2) Arazi taramasi (A.2 / S-04 & S-10): BaseGroundY = min(gecerli dolu oda kose groundY), avlu ic boslugu haric
             int invalidTerrainCount = 0;
             int unsupportedUpperCount = 0;
             byte primaryIssue = 0;
+            float minValidGroundY = float.PositiveInfinity;
             float maxValidGroundY = float.NegativeInfinity;
-            float fallbackGroundY = float.NegativeInfinity;
+            float fallbackGroundY = float.PositiveInfinity;
 
             for (int gz = 0; gz < GridDim; gz++)
             {
@@ -1783,20 +1827,21 @@ namespace Stratocraft.Core.Construction
                     if ((_cells[c0] & GridCellFlags.OccupiedRoom) == 0) continue;
 
                     TerrainProbeResult centerProbe = ProbeAndCacheCell(gx, gz, isRealTerrainSource, in terrainSampler);
-                    if (centerProbe.GroundY > fallbackGroundY) fallbackGroundY = centerProbe.GroundY;
+                    if (centerProbe.GroundY < fallbackGroundY) fallbackGroundY = centerProbe.GroundY;
 
                     bool cellInvalid = !centerProbe.IsValid;
                     byte cellIssue = GetTerrainIssueCode(in centerProbe);
 
-                    // 4 koseyi de tara (S-04 yamac maksimum kot & S-10 kose su/ucurum denetimi)
+                    // 4 koseyi de tara (A.2: en alcak gecerli kose + egim farki & S-10 su/ucurum denetimi)
                     for (int dz = 0; dz <= 1; dz++)
                     {
                         for (int dx = 0; dx <= 1; dx++)
                         {
                             TerrainProbeResult vp = ProbeAndCacheVertex(gx + dx, gz + dz, isRealTerrainSource, in terrainSampler);
-                            if (vp.GroundY > fallbackGroundY) fallbackGroundY = vp.GroundY;
+                            if (vp.GroundY < fallbackGroundY) fallbackGroundY = vp.GroundY;
                             if (vp.IsValid)
                             {
+                                if (vp.GroundY < minValidGroundY) minValidGroundY = vp.GroundY;
                                 if (vp.GroundY > maxValidGroundY) maxValidGroundY = vp.GroundY;
                             }
                             else
@@ -1807,9 +1852,10 @@ namespace Stratocraft.Core.Construction
                         }
                     }
 
-                    if (centerProbe.IsValid && centerProbe.GroundY > maxValidGroundY)
+                    if (centerProbe.IsValid)
                     {
-                        maxValidGroundY = centerProbe.GroundY;
+                        if (centerProbe.GroundY < minValidGroundY) minValidGroundY = centerProbe.GroundY;
+                        if (centerProbe.GroundY > maxValidGroundY) maxValidGroundY = centerProbe.GroundY;
                     }
 
                     if (cellInvalid)
@@ -1821,13 +1867,27 @@ namespace Stratocraft.Core.Construction
                 }
             }
 
-            if (float.IsFinite(maxValidGroundY))
+            if (float.IsFinite(minValidGroundY))
             {
-                BaseGroundY = maxValidGroundY;
+                BaseGroundY = minValidGroundY;
             }
             else if (float.IsFinite(fallbackGroundY))
             {
                 BaseGroundY = fallbackGroundY;
+            }
+
+            float slopeDiffM = (float.IsFinite(minValidGroundY) && float.IsFinite(maxValidGroundY))
+                ? MathF.Max(0f, maxValidGroundY - minValidGroundY)
+                : 0f;
+            bool markHighSideRetainingWall = false;
+            if (slopeDiffM > SteepCliffSlopeLimitM)
+            {
+                if (primaryIssue == 0) primaryIssue = 2; // SteepCliff
+                invalidTerrainCount++;
+            }
+            else if (slopeDiffM > RetainingWallSlopeThresholdM)
+            {
+                markHighSideRetainingWall = true;
             }
 
             // 3) Ust kat destegi, <= 1.60m Cumba (SupportedJetty) & > 1.60m Sundurma Diregi (PorchColumn) (S-05)
@@ -1956,7 +2016,9 @@ namespace Stratocraft.Core.Construction
                 InvalidTerrainCellCount = invalidTerrainCount,
                 UnsupportedUpperCellCount = unsupportedUpperCount,
                 MissingStairwellHint = missingStairHint,
-                PrimaryIssueCode = primaryIssue
+                PrimaryIssueCode = primaryIssue,
+                MarkHighSideRetainingWall = markHighSideRetainingWall,
+                SlopeDiffM = slopeDiffM
             };
         }
 
@@ -4382,6 +4444,11 @@ namespace Stratocraft.Core.Construction
             {
                 _undoTail = (_undoTail + 1) % SnapshotSlots;
             }
+            int maxDepth = GetMaxUndoDepthForStories(StoryCount);
+            while ((_undoHead - _undoTail + SnapshotSlots) % SnapshotSlots > maxDepth)
+            {
+                _undoTail = (_undoTail + 1) % SnapshotSlots;
+            }
             _undoTop = _undoHead;
             SaveCurrentToSlot(_undoHead);
         }
@@ -4389,13 +4456,18 @@ namespace Stratocraft.Core.Construction
         private void SaveCurrentToSlot(int slotIdx)
         {
             UndoSnapshot dst = _undoRing[slotIdx];
-            Array.Copy(_cells, dst.Cells, TotalCells);
-            Array.Copy(_cellRoomIds, dst.CellRoomIds, TotalCells);
-            Array.Copy(_cellChamfers, dst.CellChamfers, TotalCells);
-            Array.Copy(_chamferOpenings, dst.ChamferOpenings, TotalCells);
-            Array.Copy(_edgeExplicit, dst.EdgeExplicit, TotalEdges);
-            Array.Copy(_edgeOpenings, dst.EdgeOpenings, TotalEdges);
-            Array.Copy(_edgeBuiltLocked, dst.EdgeBuiltLocked, TotalEdges);
+            int storiesToSave = System.Math.Clamp(StoryCount, 1, MaxStories);
+            dst.EnsureStoryCapacity(storiesToSave);
+            dst.SavedStoryCount = storiesToSave;
+            int cellCount = storiesToSave * CellsPerStory;
+            int edgeCount = storiesToSave * EdgesPerStory;
+            Array.Copy(_cells, dst.Cells, cellCount);
+            Array.Copy(_cellRoomIds, dst.CellRoomIds, cellCount);
+            Array.Copy(_cellChamfers, dst.CellChamfers, cellCount);
+            Array.Copy(_chamferOpenings, dst.ChamferOpenings, cellCount);
+            Array.Copy(_edgeExplicit, dst.EdgeExplicit, edgeCount);
+            Array.Copy(_edgeOpenings, dst.EdgeOpenings, edgeCount);
+            Array.Copy(_edgeBuiltLocked, dst.EdgeBuiltLocked, edgeCount);
             Array.Copy(_stairwellSlots, dst.Stairwells, MaxStairwellSlots);
             dst.StairwellCount = _stairwellCount;
             dst.OriginXZ = OriginXZ;
@@ -4412,13 +4484,29 @@ namespace Stratocraft.Core.Construction
         private void LoadStateFromSlot(int slotIdx)
         {
             UndoSnapshot src = _undoRing[slotIdx];
-            Array.Copy(src.Cells, _cells, TotalCells);
-            Array.Copy(src.CellRoomIds, _cellRoomIds, TotalCells);
-            Array.Copy(src.CellChamfers, _cellChamfers, TotalCells);
-            Array.Copy(src.ChamferOpenings, _chamferOpenings, TotalCells);
-            Array.Copy(src.EdgeExplicit, _edgeExplicit, TotalEdges);
-            Array.Copy(src.EdgeOpenings, _edgeOpenings, TotalEdges);
-            Array.Copy(src.EdgeBuiltLocked, _edgeBuiltLocked, TotalEdges);
+            int savedStories = System.Math.Clamp(src.SavedStoryCount > 0 ? src.SavedStoryCount : src.StoryCount, 1, MaxStories);
+            int cellCount = System.Math.Min(savedStories * CellsPerStory, TotalCells);
+            int edgeCount = System.Math.Min(savedStories * EdgesPerStory, TotalEdges);
+            Array.Copy(src.Cells, _cells, cellCount);
+            Array.Copy(src.CellRoomIds, _cellRoomIds, cellCount);
+            Array.Copy(src.CellChamfers, _cellChamfers, cellCount);
+            Array.Copy(src.ChamferOpenings, _chamferOpenings, cellCount);
+            Array.Copy(src.EdgeExplicit, _edgeExplicit, edgeCount);
+            Array.Copy(src.EdgeOpenings, _edgeOpenings, edgeCount);
+            Array.Copy(src.EdgeBuiltLocked, _edgeBuiltLocked, edgeCount);
+            if (cellCount < TotalCells)
+            {
+                Array.Clear(_cells, cellCount, TotalCells - cellCount);
+                Array.Clear(_cellRoomIds, cellCount, TotalCells - cellCount);
+                Array.Clear(_cellChamfers, cellCount, TotalCells - cellCount);
+                Array.Clear(_chamferOpenings, cellCount, TotalCells - cellCount);
+            }
+            if (edgeCount < TotalEdges)
+            {
+                Array.Clear(_edgeExplicit, edgeCount, TotalEdges - edgeCount);
+                Array.Clear(_edgeOpenings, edgeCount, TotalEdges - edgeCount);
+                Array.Clear(_edgeBuiltLocked, edgeCount, TotalEdges - edgeCount);
+            }
             Array.Copy(src.Stairwells, _stairwellSlots, MaxStairwellSlots);
             _stairwellCount = src.StairwellCount;
             OriginXZ = src.OriginXZ;

@@ -229,10 +229,36 @@ namespace Stratocraft.StandaloneCoreTests
                 (144, "WoodAsh",                          0.40f,  CarryTier.PocketClothMat,   24,   false),
                 (145, "BrickRubble",                      1.80f,  CarryTier.PocketClothMat,   12,   false),
                 (146, "ToolSledgehammer",                 6.50f,  CarryTier.PocketClothMat,    1,   false),
-                (147, "DemolitionChargeTNT",              2.50f,  CarryTier.PocketClothMat,    4,   false)
+                (147, "DemolitionChargeTNT",              2.50f,  CarryTier.PocketClothMat,    4,   false),
+                (148, "SteamRockDrill",                   8.20f,  CarryTier.PocketClothMat,    1,   false),
+                (149, "CoalChunk",                        1.15f,  CarryTier.PocketClothMat,   16,   false),
+                (150, "SteelIngot",                       3.40f,  CarryTier.PocketClothMat,    6,   false),
+                (151, "ForgedIronPlate",                  8.50f,  CarryTier.HandsAndArms,      0,   false),
+                (152, "MachinedShaftAxle",                6.20f,  CarryTier.HandsAndArms,      0,   false),
+                (153, "RivetFastenerSet",                 1.20f,  CarryTier.PocketClothMat,   12,   false),
+                (154, "GearWheel",                       11.00f,  CarryTier.HandsAndArms,      0,   false),
+                (155, "SteamPiston",                     14.50f,  CarryTier.HandsAndArms,      0,   false),
+                (156, "PressureSafetyValve",              3.80f,  CarryTier.PocketClothMat,    2,   false),
+                (157, "MechanicalRelayCoil",              2.10f,  CarryTier.PocketClothMat,    4,   false),
+                (158, "SteamBoiler",                    185.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (159, "SteamEngineBlock",               240.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (160, "TrackedChassisKit",              420.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (161, "ExcavatorBoomAndBucket",         280.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (162, "SteamExcavatorKit",              940.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (163, "SteamTowerCraneKit",             310.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (164, "SteamConcretePumpKit",           265.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (165, "RopeSiteHoistKit",               290.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (166, "DryingRuneStone",                  3.50f,  CarryTier.PocketClothMat,    2,   false),
+                (167, "FlameTimeRuneStone",               3.50f,  CarryTier.PocketClothMat,    2,   false),
+                (168, "CoolingRuneStone",                 3.50f,  CarryTier.PocketClothMat,    2,   false),
+                (169, "BoilerRepairPatchKit",             2.80f,  CarryTier.PocketClothMat,    4,   false),
+                (170, "LatheAndAnvilStation",            58.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (171, "MechanicalAssemblyBench",         54.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (172, "HeavyMachineryYardBay",           90.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (173, "CopperWireSpool",                  1.60f,  CarryTier.PocketClothMat,    8,   false)
             };
 
-            Assert.That(expectedSpecs.Length, Is.EqualTo(147), "Must cover all 147 canonical IDs (1..118 + 119..142 + 143..145 + 146..147).");
+            Assert.That(expectedSpecs.Length, Is.EqualTo(173), "Must cover all 173 canonical IDs (1..147 + 148..173).");
 
             var seenIds = new HashSet<int>();
             foreach (var exp in expectedSpecs)
@@ -279,7 +305,7 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(fullBucket.AllowsPocketOrBackpack, Is.False);
 
             // Sinir disi kimlikler
-            foreach (int badId in new[] { -5, 0, 148, 999 })
+            foreach (int badId in new[] { -5, 0, 174, 999 })
             {
                 Assert.That(InventoryWeightAndEncumbranceSystem.TryGetCarrySpec(badId, out _), Is.False);
                 Assert.That(InventoryWeightAndEncumbranceSystem.GetUnitMassKg(badId), Is.EqualTo(0f));
@@ -689,8 +715,8 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(_capturedLogs[0], Does.Contain("reason=ProcessedOrStructuralItemForbidden"));
             }
 
-            // 0..147 araligindaki DOK1 izin listesi disindaki HICBIR esya kabul edilmemeli
-            for (int id = 0; id <= 147; id++)
+            // 0..173 araligindaki DOK1 izin listesi disindaki HICBIR esya kabul edilmemeli
+            for (int id = 0; id <= 173; id++)
             {
                 if (allowedSet.Contains(id)) continue;
                 Assert.That(MatterCrystalFilterPolicy.IsRawTerrainMatterOnlySilent(id), Is.False, $"ID={id} must NOT pass silent crystal filter.");
@@ -748,6 +774,11 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(uiSrc, Does.Contain("HaulerCarryHook = 142"));
             Assert.That(uiSrc, Does.Contain("ToolSledgehammer = 146"));
             Assert.That(uiSrc, Does.Contain("DemolitionChargeTNT = 147"));
+            Assert.That(uiSrc, Does.Contain("SteamRockDrill = 148"));
+            Assert.That(uiSrc, Does.Contain("CoalChunk = 149"));
+            Assert.That(uiSrc, Does.Contain("SteelIngot = 150"));
+            Assert.That(uiSrc, Does.Contain("SteamExcavatorKit = 162"));
+            Assert.That(uiSrc, Does.Contain("CopperWireSpool = 173"));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
