@@ -1028,6 +1028,10 @@ namespace Stratocraft.Physics.Materials
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static ClampKilnFsmState GetClampKilnFsmState(in ClampKilnRecord kiln) =>
+            ClampKilnEvaluator.ResolveState(in kiln);
+
         /// <summary>
         /// Sahada boş (0 tuğla, 0 yakıt, sıvasız) yeni bir Clamp Kiln (veya kalıcı MasonryKiln) kaydı başlatır (0-GC).
         /// </summary>

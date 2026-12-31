@@ -3,10 +3,11 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using NUnit.Framework;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Core.Constants;
-using Stratocraft.Core.Inventory;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Rendering;
+using Stratocraft.Items;
 
 namespace Stratocraft.StandaloneCoreTests
 {
@@ -39,25 +40,24 @@ namespace Stratocraft.StandaloneCoreTests
         [Test]
         public void AllItems_1To147_HaveValidCatalogMetadata_AndNonZeroHolsterSlot()
         {
-            for (int id = ItemVisualCatalogRegistry.MinItemKindId; id <= ItemVisualCatalogRegistry.MaxItemKindId; id++)
+            for (int id = MasterItemRegistry.MinItemKindId; id <= MasterItemRegistry.MaxItemKindId; id++)
             {
-                bool found = ItemVisualCatalogRegistry.TryGetEntry(id, out ItemVisualCatalogEntry entry);
+                bool found = MasterItemRegistry.TryGet(id, out MasterItemDefinition entry);
                 Assert.That(found, Is.True, $"ItemKindId={id} katalogda eksik.");
-                Assert.That(entry.CanonicalName, Is.Not.Null.And.Not.Empty, $"ItemKindId={id} CanonicalName bos.");
-                Assert.That(entry.HolsterSlot, Is.GreaterThan(0), $"ItemKindId={id} ({entry.CanonicalName}) HolsterSlot 0 olamaz.");
-                Assert.That(ItemVisualCatalogRegistry.ResolveHolsterSlot(id), Is.EqualTo(entry.HolsterSlot));
+                Assert.That(entry.CanonicalKey, Is.Not.Null.And.Not.Empty, $"ItemKindId={id} CanonicalKey bos.");
+                Assert.That(entry.HolsterSlot, Is.GreaterThan((byte)0), $"ItemKindId={id} ({entry.CanonicalKey}) HolsterSlot 0 olamaz.");
                 Assert.That(entry.HandMaxMeters, Is.GreaterThan(0f), $"ItemKindId={id} HandMaxMeters pozitif olmali.");
                 Assert.That(entry.WorldScaleMultiplier, Is.GreaterThan(0f), $"ItemKindId={id} WorldScaleMultiplier pozitif olmali.");
 
                 if (RemovedKitIds.Contains(id))
                 {
-                    Assert.That(entry.FallbackPolicy, Is.EqualTo(ItemVisualFallbackPolicy.RemovedKit),
+                    Assert.That(entry.VisualPolicy, Is.EqualTo(ItemVisualPolicy.RemovedKit),
                         $"Kaldirilmis kit #{id} RemovedKit politikasina sahip olmali.");
                 }
                 else
                 {
-                    Assert.That(entry.FallbackPolicy, Is.Not.EqualTo(ItemVisualFallbackPolicy.RemovedKit),
-                        $"Aktif esya #{id} ({entry.CanonicalName}) RemovedKit olarak isaretlenemez.");
+                    Assert.That(entry.VisualPolicy, Is.Not.EqualTo(ItemVisualPolicy.RemovedKit),
+                        $"Aktif esya #{id} ({entry.CanonicalKey}) RemovedKit olarak isaretlenemez.");
                 }
             }
         }
@@ -65,19 +65,19 @@ namespace Stratocraft.StandaloneCoreTests
         [Test]
         public void NonBlockItems_NeverUseArchitecturalBlockFallback()
         {
-            for (int id = ItemVisualCatalogRegistry.MinItemKindId; id <= ItemVisualCatalogRegistry.MaxItemKindId; id++)
+            for (int id = MasterItemRegistry.MinItemKindId; id <= MasterItemRegistry.MaxItemKindId; id++)
             {
-                ref readonly ItemVisualCatalogEntry entry = ref ItemVisualCatalogRegistry.GetEntryRef(id);
-                if (id == 6) // VoxelBlock
+                ref readonly MasterItemDefinition entry = ref MasterItemRegistry.GetByRawId((ushort)id);
+                if (id == (int)InventoryItemKind.VoxelBlock)
                 {
-                    Assert.That(entry.FallbackPolicy, Is.EqualTo(ItemVisualFallbackPolicy.VoxelBlockCube));
-                    Assert.That(entry.UsesArchitecturalBlockFallback, Is.True);
+                    Assert.That(entry.VisualPolicy, Is.EqualTo(ItemVisualPolicy.VoxelBlockCube));
+                    Assert.That(entry.FallbackArchetypeId, Is.EqualTo((byte)0));
                     continue;
                 }
 
-                Assert.That(entry.UsesArchitecturalBlockFallback, Is.False,
-                    $"Esya #{id} ({entry.CanonicalName}) ArchitecturalBlock (duz tas kup) fallback'i kullanamaz!");
-                Assert.That(entry.FallbackPolicy, Is.Not.EqualTo(ItemVisualFallbackPolicy.VoxelBlockCube));
+                Assert.That(entry.FallbackArchetypeId == 0, Is.False,
+                    $"Esya #{id} ({entry.CanonicalKey}) ArchitecturalBlock (duz tas kup) fallback'i kullanamaz!");
+                Assert.That(entry.VisualPolicy, Is.Not.EqualTo(ItemVisualPolicy.VoxelBlockCube));
             }
         }
 
@@ -87,17 +87,17 @@ namespace Stratocraft.StandaloneCoreTests
             string repoRoot = ResolveRepoRoot();
             int glbCount = 0;
 
-            for (int id = ItemVisualCatalogRegistry.MinItemKindId; id <= ItemVisualCatalogRegistry.MaxItemKindId; id++)
+            for (int id = MasterItemRegistry.MinItemKindId; id <= MasterItemRegistry.MaxItemKindId; id++)
             {
-                ref readonly ItemVisualCatalogEntry entry = ref ItemVisualCatalogRegistry.GetEntryRef(id);
+                ref readonly MasterItemDefinition entry = ref MasterItemRegistry.GetByRawId((ushort)id);
                 if (!entry.HasGlb) continue;
 
                 glbCount++;
-                string relPath = ItemVisualCatalogRegistry.ResolveRelativeGlbPath(in entry);
+                string relPath = MasterItemRegistry.ResolveRelativeGlbPath(in entry);
                 Assert.That(relPath, Does.Not.Contain(":\\"), "Mutlak yol yasak.");
                 string fullPath = Path.Combine(repoRoot, relPath.Replace('/', Path.DirectorySeparatorChar));
                 Assert.That(File.Exists(fullPath), Is.True,
-                    $"Esya #{id} ({entry.CanonicalName}) icin GLB diskte bulunamadi: {relPath}");
+                    $"Esya #{id} ({entry.CanonicalKey}) icin GLB diskte bulunamadi: {relPath}");
             }
 
             Assert.That(glbCount, Is.GreaterThanOrEqualTo(50),
@@ -131,7 +131,7 @@ namespace Stratocraft.StandaloneCoreTests
 
             foreach (var (id, expectedFile) in expected)
             {
-                bool ok = ItemVisualCatalogRegistry.TryResolveItemGlb(
+                bool ok = MasterItemRegistry.TryResolveItemGlb(
                     id, 0, out string glbFile, out string subfolder, out byte tplMat, out _, out _);
                 Assert.That(ok, Is.True, $"Hazir GLB esya #{id} cozumlenemedi.");
                 Assert.That(glbFile, Is.EqualTo(expectedFile), $"Esya #{id} yanlis GLB'ye bagli.");
@@ -165,7 +165,7 @@ namespace Stratocraft.StandaloneCoreTests
 
             foreach (int id in formerlyNoneIds)
             {
-                bool ok = ItemVisualCatalogRegistry.TryResolveItemGlb(
+                bool ok = MasterItemRegistry.TryResolveItemGlb(
                     id, 0, out string glbFile, out string subfolder, out _, out _, out _);
                 Assert.That(ok, Is.True, $"Eski None esya #{id} gercek GLB'ye bagli olmali.");
                 string fullPath = Path.Combine(repoRoot, "Assets", "Art", "Generated", subfolder, glbFile);
@@ -178,17 +178,17 @@ namespace Stratocraft.StandaloneCoreTests
         {
             string repoRoot = ResolveRepoRoot();
 
-            Assert.That(ItemVisualCatalogRegistry.TryResolveItemGlb(1, 1, out string knife, out _, out _, out _, out _), Is.True);
+            Assert.That(MasterItemRegistry.TryResolveItemGlb(1, 1, out string knife, out _, out _, out _, out _), Is.True);
             Assert.That(knife, Is.EqualTo("item_tool_primitive_knife.glb"));
 
-            Assert.That(ItemVisualCatalogRegistry.TryResolveItemGlb(3, 1, out string primAxe, out _, out _, out _, out _), Is.True);
+            Assert.That(MasterItemRegistry.TryResolveItemGlb(3, 1, out string primAxe, out _, out _, out _, out _), Is.True);
             Assert.That(primAxe, Is.EqualTo("item_tool_primitive_axe.glb"));
 
             // Ilkel tas kazma prosedurel KnapMask64 kullanir
-            Assert.That(ItemVisualCatalogRegistry.TryResolveItemGlb(2, 1, out _, out _, out _, out _, out _), Is.False);
+            Assert.That(MasterItemRegistry.TryResolveItemGlb(2, 1, out _, out _, out _, out _, out _), Is.False);
 
             // Lav matarasi sicaklik tasir
-            Assert.That(ItemVisualCatalogRegistry.TryResolveItemGlb(5, 2, out string lavaFlask, out _, out _, out byte lavaMat, out byte lavaTemp), Is.True);
+            Assert.That(MasterItemRegistry.TryResolveItemGlb(5, 2, out string lavaFlask, out _, out _, out byte lavaMat, out byte lavaTemp), Is.True);
             Assert.That(lavaFlask, Is.EqualTo("item_fluid_flask.glb"));
             Assert.That(lavaMat, Is.EqualTo(MaterialIdCatalog.MagmaBlock));
             Assert.That(lavaTemp, Is.GreaterThanOrEqualTo(200));
@@ -199,7 +199,7 @@ namespace Stratocraft.StandaloneCoreTests
             {
                 foreach (byte tier in tiers)
                 {
-                    Assert.That(ItemVisualCatalogRegistry.TryResolveItemGlb(id, tier, out string armGlb, out string sub, out _, out _, out _), Is.True);
+                    Assert.That(MasterItemRegistry.TryResolveItemGlb(id, tier, out string armGlb, out string sub, out _, out _, out _), Is.True);
                     string p = Path.Combine(repoRoot, "Assets", "Art", "Generated", sub, armGlb);
                     Assert.That(File.Exists(p), Is.True, $"Zirh GLB diskte yok: {sub}/{armGlb}");
                 }
@@ -209,7 +209,7 @@ namespace Stratocraft.StandaloneCoreTests
             var scrollMats = new HashSet<byte>();
             for (byte s = 0; s < 4; s++)
             {
-                Assert.That(ItemVisualCatalogRegistry.TryResolveItemGlb(62, s, out string scr, out _, out _, out byte mat, out _), Is.True);
+                Assert.That(MasterItemRegistry.TryResolveItemGlb(62, s, out string scr, out _, out _, out byte mat, out _), Is.True);
                 Assert.That(scr, Is.EqualTo("item_martial_scroll.glb"));
                 scrollMats.Add(mat);
             }
@@ -258,9 +258,9 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(formerlyMissing61.Length, Is.EqualTo(61));
             foreach (int id in formerlyMissing61)
             {
-                ref readonly ItemVisualCatalogEntry entry = ref ItemVisualCatalogRegistry.GetEntryRef(id);
-                Assert.That(methodBody, Does.Contain($"case InventoryItemKind.{entry.CanonicalName}:"),
-                    $"ApplySelectedInventoryHotbarSlot icinde eksik case: #{id} {entry.CanonicalName}");
+                ref readonly MasterItemDefinition entry = ref MasterItemRegistry.GetByRawId((ushort)id);
+                Assert.That(methodBody, Does.Contain($"case InventoryItemKind.{entry.CanonicalKey}:"),
+                    $"ApplySelectedInventoryHotbarSlot icinde eksik case: #{id} {entry.CanonicalKey}");
             }
         }
     }

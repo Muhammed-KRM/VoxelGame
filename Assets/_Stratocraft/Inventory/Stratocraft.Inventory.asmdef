@@ -2,7 +2,9 @@
   "name": "Stratocraft.Inventory",
   "rootNamespace": "Stratocraft.Inventory",
   "references": [
+    "Stratocraft.Contracts",
     "Stratocraft.Core",
+    "Stratocraft.Items",
     "Stratocraft.Rendering",
     "Stratocraft.Voxel",
     "Unity.Burst",

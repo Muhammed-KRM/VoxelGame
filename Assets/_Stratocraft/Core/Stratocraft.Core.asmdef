@@ -2,6 +2,7 @@
   "name": "Stratocraft.Core",
   "rootNamespace": "Stratocraft.Core",
   "references": [
+    "Stratocraft.Contracts",
     "Unity.Burst",
     "Unity.Collections",
     "Unity.Entities",

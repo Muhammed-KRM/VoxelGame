@@ -1,6 +1,9 @@
-#if UNITY_5_3_OR_NEWER
 #nullable enable
 using System;
+using Stratocraft.Contracts.Items;
+using Stratocraft.Items;
+using Stratocraft.UI.Search;
+#if UNITY_5_3_OR_NEWER
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Modding;
@@ -11,199 +14,12 @@ using Stratocraft.Inventory.Systems;
 using Stratocraft.Voxel.Data;
 using Input = Stratocraft.Character.StratocraftDualInput;
 using UnityEngine;
+#endif
 
 namespace Stratocraft.Character
 {
-    /// <summary>
-    /// Envanter ve Hotbar kare slotlarindaki esya sinifi.
-    /// </summary>
-    public enum InventoryItemKind : byte
-    {
-        Empty = 0,
-        WeaponSword = 1,
-        ToolPickaxe = 2,
-        ToolAxe = 3,
-        ToolMicroChisel = 4,
-        ToolFluidFlask = 5,
-        VoxelBlock = 6,
-        OreChunk = 7,
-        MetalIngot = 8,
-        RoughStoneChunk = 9,
-        LooseDirtClod = 10,
-        SplitFirewood = 11,
-        Stick = 12,
-        ArmorHelmet = 13,
-        ArmorChestplate = 14,
-        ArmorVambrace = 15,
-        ArmorGreaves = 16,
-        PotionHealth = 17,
-        PotionStamina = 18,
-        MedicalBandage = 19,
-        FoodCookedMeat = 20,
-        FoodWildBerries = 21,
-        FoodCleanWater = 22,
-        PlaceableCampfire = 23,
-        ToolFluidBucket = 24,
-        ToolFluidCauldron = 25,
-        FlintStone = 26,
-        PlantFiber = 27,
-        KnappedAxeHead = 28,
-        KnappedPickaxeHead = 29,
-        KnappedKnifeBlade = 30,
-        PlaceableStoneKiln = 31,
-        LeafPile = 32,
-        ClayLump = 33,
-        SandPile = 34,
-        KnappedHammerHead = 35,
-        ToolStoneHammer = 36,
-        FoodRawMeat = 37,
-        FoodBurntMeat = 38,
-        RawHide = 39,
-        CharcoalChunk = 40,
-        RoastedOreChunk = 41,
-        CrushedOrePowder = 42,
-        ClayTuyerePipe = 43,
-        LeatherBellows = 44,
-        ClayCruciblePot = 45,
-        IronBloomSponge = 46,
-        WroughtIronBar = 47,
-        SlagShard = 48,
-        WoodenWheel = 49,
-        ResonanceCrystal = 50,
-        WindmillSailPanel = 51,
-        WildGrainBundle = 52,
-        MilledFlour = 53,
-        CrushedFluxPowder = 54,
-        WovenClothTunic = 55,
-        OiledLeatherWindbreaker = 56,
-        HeavyFurWinterParka = 57,
-        FurLinedWinterBoots = 58,
-        WeaponKatana = 59,
-        WeaponGreatsword = 60,
-        WeaponRapier = 61,
-        ScrollMartialStance = 62,
-
-        // --- DOK5 Insaat Hammaddeleri, Baglayicilar, Aletler ve Ic Mekan Kitleri (63..92) ---
-        LogDebarked = 63,
-        TimberPlank = 64,
-        TimberBeam = 65,
-        WattlePanel = 66,
-        AdobeBrick = 67,
-        ChinkingMossClay = 68,
-        LimestoneChunk = 69,
-        QuicklimePowder = 70,
-        SlakedLimePaste = 71,
-        MortarBucket = 72,
-        AshlarBlock = 73,
-        FiredBrick = 74,
-        RoofTile = 75,
-        IronHardware = 76,
-        GlassPane = 77,
-        ThatchBundle = 78,
-        WoodShingle = 79,
-        ToolTrowel = 80,
-        ToolChalkLine = 81,
-        ToolHandSaw = 82,
-        ToolMasonChisel = 83,
-        ToolAdze = 84,
-        RopeAndPulley = 85,
-        ModularScaffoldingKit = 86,
-        PulleyCraneKit = 87,
-        DoorKit = 88,
-        WindowKit = 89,
-        StairKit = 90,
-        FireplaceChimneyKit = 91,
-        InteriorFurnitureKit = 92,
-
-        // --- 9-Ekol Yeni Insaat Aletleri, Gecici Destekler, Kalip/Donati ve Betonarme/Celik Esyalari (93..115) ---
-        ToolShovel = 93,
-        ToolEarthTamper = 94,
-        ToolPlumbAndLevel = 95,
-        WoodenStake = 96,
-        WoodenDowelPeg = 97,
-        TemporaryWoodBrace = 98,
-        CobMudBall = 99,
-        RammedEarthMixBucket = 100,
-        GroovedTimberPost = 101,
-        TimberFormworkBoard = 102,
-        WoodenArchCentering = 103,
-        SlidingEarthFormwork = 104,
-        FloorJoistIronStrap = 105,
-        PortlandCementBag = 106,
-        FreshConcreteBucket = 107,
-        SteelRebarBundle = 108,
-        TimberWedgeShoringProp = 109,
-        SteelAnchorBoltSet = 110,
-        SteelHBeamColumn = 111,
-        SteelGuyWireBrace = 112,
-        SteelXBraceAndDeck = 113,
-        IronTampingRod = 114,
-        BlacksmithBoxSpannerAndDriftPin = 115,
-        WroughtIronNail = 116,
-        BentIronNail = 117,
-        SimpleWoodenLadder = 118,
-
-        // --- R1 Yeni Santiye Aletleri, Beton Karisimlari, Tasima Araclari ve Istasyonlar (119..142) ---
-        WoodenFormworkMallet = 119,
-        ResonanceCompactionStaff = 120,
-        QuarryFeatherAndWedges = 121,
-        BeltedWorkLantern = 122,
-        TripodSiteFloodlight = 123,
-        PozzolanaVolcanicAsh = 124,
-        CrushedGravelAggregate = 125,
-        CementClinkerNodule = 126,
-        GrobetonLevelingBucket = 127,
-        RomanPozzolanaConcreteBucket = 128,
-        HydraulicResonanceConcreteBucket = 129,
-        IronScrewJackProp = 130,
-        BrickHod = 131,
-        LogAndSteelCart = 132,
-        SiteTarpaulinShed = 133,
-        StrawShippingCrate = 134,
-        HandQuernStone = 135,
-        ConcreteMixingTrough = 136,
-        MortarSlakingTrough = 137,
-        SiteBrazier = 138,
-        WaterwheelAssembly = 139,
-        MechanicalAutoBellows = 140,
-        ContinuousPaddleMixer = 141,
-        HaulerCarryHook = 142,
-        IronTongs = 143,
-        WoodAsh = 144,
-        BrickRubble = 145,
-        ToolSledgehammer = 146,
-        DemolitionChargeTNT = 147,
-        SteamRockDrill = 148,
-        CoalChunk = 149,
-        SteelIngot = 150,
-        ForgedIronPlate = 151,
-        MachinedShaftAxle = 152,
-        RivetFastenerSet = 153,
-        GearWheel = 154,
-        SteamPiston = 155,
-        PressureSafetyValve = 156,
-        MechanicalRelayCoil = 157,
-        SteamBoiler = 158,
-        SteamEngineBlock = 159,
-        TrackedChassisKit = 160,
-        ExcavatorBoomAndBucket = 161,
-        SteamExcavatorKit = 162,
-        SteamTowerCraneKit = 163,
-        SteamConcretePumpKit = 164,
-        RopeSiteHoistKit = 165,
-        DryingRuneStone = 166,
-        FlameTimeRuneStone = 167,
-        CoolingRuneStone = 168,
-        BoilerRepairPatchKit = 169,
-        LatheAndAnvilStation = 170,
-        MechanicalAssemblyBench = 171,
-        HeavyMachineryYardBay = 172,
-        CopperWireSpool = 173
-    }
-
-    /// <summary>
-    /// Kare slot icindeki tekil esya yigini verisi.
-    /// </summary>
+#if UNITY_5_3_OR_NEWER
+    /// <summary>Kare slot icindeki tekil esya yigini verisi.</summary>
     public struct VisualInventorySlot
     {
         public InventoryItemKind Kind;
@@ -286,85 +102,9 @@ namespace Stratocraft.Character
             if (Kind != other.Kind || SubId != other.SubId) return false;
             if (ShapeDna.HasCustomKnapMask || other.ShapeDna.HasCustomKnapMask) return false;
             if (Stage1VisualHotbarAndInventoryUi.IsPhysicalOnlyCarryItem(Kind, SubId)) return false;
-            return Kind == InventoryItemKind.VoxelBlock ||
-                   Kind == InventoryItemKind.OreChunk ||
-                   Kind == InventoryItemKind.MetalIngot ||
-                   (Kind == InventoryItemKind.ToolFluidFlask && SubId == 0) ||
-                   (Kind == InventoryItemKind.ToolFluidBucket && SubId == 0) ||
-                   Kind == InventoryItemKind.RoughStoneChunk ||
-                   Kind == InventoryItemKind.LooseDirtClod ||
-                   Kind == InventoryItemKind.SandPile ||
-                   Kind == InventoryItemKind.ClayLump ||
-                   Kind == InventoryItemKind.LeafPile ||
-                   Kind == InventoryItemKind.SplitFirewood ||
-                   Kind == InventoryItemKind.Stick ||
-                   Kind == InventoryItemKind.FlintStone ||
-                   Kind == InventoryItemKind.PlantFiber ||
-                   Kind == InventoryItemKind.KnappedAxeHead ||
-                   Kind == InventoryItemKind.KnappedPickaxeHead ||
-                   Kind == InventoryItemKind.KnappedKnifeBlade ||
-                   Kind == InventoryItemKind.KnappedHammerHead ||
-                   Kind == InventoryItemKind.PotionHealth ||
-                   Kind == InventoryItemKind.PotionStamina ||
-                   Kind == InventoryItemKind.MedicalBandage ||
-                   Kind == InventoryItemKind.FoodRawMeat ||
-                   Kind == InventoryItemKind.FoodCookedMeat ||
-                   Kind == InventoryItemKind.FoodBurntMeat ||
-                   Kind == InventoryItemKind.FoodWildBerries ||
-                   Kind == InventoryItemKind.FoodCleanWater ||
-                   Kind == InventoryItemKind.RawHide ||
-                   Kind == InventoryItemKind.CharcoalChunk ||
-                   Kind == InventoryItemKind.RoastedOreChunk ||
-                   Kind == InventoryItemKind.CrushedOrePowder ||
-                   Kind == InventoryItemKind.ClayTuyerePipe ||
-                   Kind == InventoryItemKind.ClayCruciblePot ||
-                   Kind == InventoryItemKind.WroughtIronBar ||
-                   Kind == InventoryItemKind.SlagShard ||
-                   Kind == InventoryItemKind.ResonanceCrystal ||
-                   Kind == InventoryItemKind.PlaceableCampfire ||
-                   Kind == InventoryItemKind.PlaceableStoneKiln ||
-                   Kind == InventoryItemKind.WindmillSailPanel ||
-                   Kind == InventoryItemKind.WildGrainBundle ||
-                   Kind == InventoryItemKind.MilledFlour ||
-                   Kind == InventoryItemKind.CrushedFluxPowder ||
-                   Kind == InventoryItemKind.ScrollMartialStance ||
-                   Kind == InventoryItemKind.WattlePanel ||
-                   Kind == InventoryItemKind.ChinkingMossClay ||
-                   Kind == InventoryItemKind.LimestoneChunk ||
-                   Kind == InventoryItemKind.QuicklimePowder ||
-                   Kind == InventoryItemKind.SlakedLimePaste ||
-                   Kind == InventoryItemKind.IronHardware ||
-                   Kind == InventoryItemKind.GlassPane ||
-                   Kind == InventoryItemKind.ThatchBundle ||
-                   Kind == InventoryItemKind.WoodShingle ||
-                   Kind == InventoryItemKind.RopeAndPulley ||
-                   Kind == InventoryItemKind.ModularScaffoldingKit ||
-                   Kind == InventoryItemKind.PulleyCraneKit ||
-                   Kind == InventoryItemKind.SimpleWoodenLadder ||
-                   Kind == InventoryItemKind.WindowKit ||
-                   Kind == InventoryItemKind.StairKit ||
-                   Kind == InventoryItemKind.FireplaceChimneyKit ||
-                   Kind == InventoryItemKind.InteriorFurnitureKit ||
-                   (Kind >= InventoryItemKind.WoodenStake && Kind <= InventoryItemKind.BentIronNail &&
-                    Kind != InventoryItemKind.IronTampingRod && Kind != InventoryItemKind.BlacksmithBoxSpannerAndDriftPin &&
-                    Kind != InventoryItemKind.RammedEarthMixBucket && Kind != InventoryItemKind.GroovedTimberPost &&
-                    Kind != InventoryItemKind.FreshConcreteBucket && Kind != InventoryItemKind.SteelHBeamColumn &&
-                    Kind != InventoryItemKind.SteelXBraceAndDeck) ||
-                   (Kind >= InventoryItemKind.PozzolanaVolcanicAsh && Kind <= InventoryItemKind.CementClinkerNodule) ||
-                   Kind == InventoryItemKind.QuarryFeatherAndWedges ||
-                   Kind == InventoryItemKind.WoodAsh ||
-                   Kind == InventoryItemKind.BrickRubble ||
-                   Kind == InventoryItemKind.DemolitionChargeTNT ||
-                   Kind == InventoryItemKind.CoalChunk ||
-                   Kind == InventoryItemKind.SteelIngot ||
-                   Kind == InventoryItemKind.RivetFastenerSet ||
-                   Kind == InventoryItemKind.PressureSafetyValve ||
-                   Kind == InventoryItemKind.MechanicalRelayCoil ||
-                   Kind == InventoryItemKind.DryingRuneStone ||
-                   Kind == InventoryItemKind.FlameTimeRuneStone ||
-                   Kind == InventoryItemKind.CoolingRuneStone ||
-                   Kind == InventoryItemKind.BoilerRepairPatchKit ||
-                   Kind == InventoryItemKind.CopperWireSpool;
+            if ((Kind == InventoryItemKind.ToolFluidFlask || Kind == InventoryItemKind.ToolFluidBucket) && SubId != 0) return false;
+            ref readonly MasterItemDefinition def = ref MasterItemRegistry.Get(Kind);
+            return Kind == InventoryItemKind.VoxelBlock || def.PocketMaxStack > 1 || def.IsRemovedKit;
         }
     }
 
@@ -413,24 +153,13 @@ namespace Stratocraft.Character
 
         /// <summary>
         /// DEC-02: Survival ve [F4] Creative dahil ASLA hotbar/canta yiginina girmemesi gereken
-        /// fiziksel-tek tasima esyalarini 0-GC olarak siniflandirir.
+        /// fiziksel-tek tasima esyalarini tek kaynak <see cref="MasterItemRegistry"/> uzerinden 0-GC siniflandirir.
         /// </summary>
-        public static bool IsPhysicalOnlyCarryItem(InventoryItemKind kind, byte subId = 0)
-        {
-            return InventoryWeightAndEncumbranceSystem.IsStrictlyPhysicalCarryOnly((int)kind, subId) ||
-                   (kind == InventoryItemKind.ToolFluidBucket && subId != 0);
-        }
+        public static bool IsPhysicalOnlyCarryItem(InventoryItemKind kind, byte subId = 0) =>
+            MasterItemRegistry.IsPhysicalOnlyCarry(kind, subId);
 
-        private static bool IsPhysicalCarryBucketItem(InventoryItemKind kind, byte subId)
-        {
-            return kind == InventoryItemKind.FreshConcreteBucket ||
-                   kind == InventoryItemKind.GrobetonLevelingBucket ||
-                   kind == InventoryItemKind.RomanPozzolanaConcreteBucket ||
-                   kind == InventoryItemKind.HydraulicResonanceConcreteBucket ||
-                   kind == InventoryItemKind.MortarBucket ||
-                   kind == InventoryItemKind.RammedEarthMixBucket ||
-                   (kind == InventoryItemKind.ToolFluidBucket && subId != 0);
-        }
+        private static bool IsPhysicalCarryBucketItem(InventoryItemKind kind, byte subId) =>
+            MasterItemRegistry.IsBucket(kind, subId);
 
         public VisualInventorySlot CursorHeldSlot;
         public bool DragOriginIsHotbar { get; private set; }
@@ -1153,31 +882,20 @@ namespace Stratocraft.Character
         }
 
         public static bool IsSwordKind(InventoryItemKind kind) =>
-            kind == InventoryItemKind.WeaponSword ||
-            kind == InventoryItemKind.WeaponKatana ||
-            kind == InventoryItemKind.WeaponGreatsword ||
-            kind == InventoryItemKind.WeaponRapier;
+            MasterItemRegistry.Get(kind).WeaponArchetypeCode != 0;
 
         public static bool TryMapSwordKindToArchetype(InventoryItemKind kind, out CombatWeaponArchetype archetype)
         {
-            switch (kind)
+            byte code = MasterItemRegistry.Get(kind).WeaponArchetypeCode;
+            if (code == 0)
             {
-                case InventoryItemKind.WeaponSword:
-                    archetype = CombatWeaponArchetype.Longsword;
-                    return true;
-                case InventoryItemKind.WeaponKatana:
-                    archetype = CombatWeaponArchetype.Katana;
-                    return true;
-                case InventoryItemKind.WeaponGreatsword:
-                    archetype = CombatWeaponArchetype.Greatsword;
-                    return true;
-                case InventoryItemKind.WeaponRapier:
-                    archetype = CombatWeaponArchetype.Rapier;
-                    return true;
-                default:
-                    archetype = CombatWeaponArchetype.Longsword;
-                    return false;
+                archetype = CombatWeaponArchetype.Longsword;
+                return false;
             }
+            archetype = code == 2 ? CombatWeaponArchetype.Katana
+                : (code == 3 ? CombatWeaponArchetype.Greatsword
+                : (code == 4 ? CombatWeaponArchetype.Rapier : CombatWeaponArchetype.Longsword));
+            return true;
         }
 
         public static CombatMartialStance ResolveScrollMartialStance(byte subId) => (subId & 3) switch
@@ -1189,23 +907,10 @@ namespace Stratocraft.Character
         };
 
         public static bool IsArmorKind(InventoryItemKind kind) =>
-            kind == InventoryItemKind.ArmorHelmet ||
-            kind == InventoryItemKind.ArmorChestplate ||
-            kind == InventoryItemKind.ArmorVambrace ||
-            kind == InventoryItemKind.ArmorGreaves ||
-            kind == InventoryItemKind.WovenClothTunic ||
-            kind == InventoryItemKind.OiledLeatherWindbreaker ||
-            kind == InventoryItemKind.HeavyFurWinterParka ||
-            kind == InventoryItemKind.FurLinedWinterBoots;
+            MasterItemRegistry.Get(kind).ArmorSlotIndex >= 0;
 
-        public static int GetArmorSlotIndexForItemKind(InventoryItemKind kind) => kind switch
-        {
-            InventoryItemKind.ArmorHelmet or InventoryItemKind.OiledLeatherWindbreaker => 0,
-            InventoryItemKind.ArmorChestplate or InventoryItemKind.HeavyFurWinterParka => 1,
-            InventoryItemKind.ArmorVambrace or InventoryItemKind.WovenClothTunic => 2,
-            InventoryItemKind.ArmorGreaves or InventoryItemKind.FurLinedWinterBoots => 3,
-            _ => -1
-        };
+        public static int GetArmorSlotIndexForItemKind(InventoryItemKind kind) =>
+            MasterItemRegistry.Get(kind).ArmorSlotIndex;
 
         public static string GetArmorSlotName(int slotIndex) => slotIndex switch
         {
@@ -2015,70 +1720,66 @@ namespace Stratocraft.Character
             return false;
         }
 
+        private static readonly CraftIngredientToken[] s_DefaultCraftTokenByKind = BuildDefaultCraftTokenLut();
+
+        private static CraftIngredientToken[] BuildDefaultCraftTokenLut()
+        {
+            var lut = new CraftIngredientToken[MasterItemRegistry.MaxItemKindId + 1];
+            for (int id = MasterItemRegistry.MinItemKindId; id <= MasterItemRegistry.MaxItemKindId; id++)
+            {
+                string tok = MasterItemRegistry.GetByRawId((ushort)id).CraftToken;
+                if (!string.IsNullOrEmpty(tok) && Enum.TryParse(tok, ignoreCase: false, out CraftIngredientToken parsed))
+                {
+                    lut[id] = parsed;
+                }
+            }
+            return lut;
+        }
+
         public static CraftIngredientToken MapSlotToCraftToken(in VisualInventorySlot slot)
         {
             if (slot.IsEmpty) return CraftIngredientToken.None;
-            return slot.Kind switch
+            InventoryItemKind k = slot.Kind;
+            byte sub = slot.SubId;
+
+            if (k == InventoryItemKind.RoughStoneChunk && sub == MaterialIdCatalog.Limestone) return CraftIngredientToken.LimestoneChunk;
+            if (k == InventoryItemKind.PortlandCementBag && sub == 1) return CraftIngredientToken.CementClinker;
+            if (k == InventoryItemKind.ToolFluidBucket) return sub == 1 ? CraftIngredientToken.WaterBucket : CraftIngredientToken.None;
+            if (k == InventoryItemKind.MetalIngot)
             {
-                InventoryItemKind.Stick => CraftIngredientToken.Stick,
-                InventoryItemKind.PlantFiber => CraftIngredientToken.PlantFiber,
-                InventoryItemKind.FlintStone => CraftIngredientToken.FlintStone,
-                InventoryItemKind.KnappedAxeHead => CraftIngredientToken.KnappedAxeHead,
-                InventoryItemKind.KnappedPickaxeHead => CraftIngredientToken.KnappedPickaxeHead,
-                InventoryItemKind.KnappedKnifeBlade => CraftIngredientToken.KnappedKnifeBlade,
-                InventoryItemKind.SplitFirewood => CraftIngredientToken.SplitFirewood,
-                InventoryItemKind.RoughStoneChunk when slot.SubId == MaterialIdCatalog.Limestone => CraftIngredientToken.LimestoneChunk,
-                InventoryItemKind.RoughStoneChunk => CraftIngredientToken.RoughStoneChunk,
-                InventoryItemKind.LooseDirtClod => CraftIngredientToken.LooseDirtClod,
-                InventoryItemKind.ClayLump => CraftIngredientToken.ClayLump,
-                InventoryItemKind.SandPile => CraftIngredientToken.SandPile,
-                InventoryItemKind.SlagShard => CraftIngredientToken.SlagGlassShard,
-                InventoryItemKind.WroughtIronBar => CraftIngredientToken.WroughtIronBar,
-                InventoryItemKind.RawHide => CraftIngredientToken.LeatherPadding,
-                InventoryItemKind.WildGrainBundle => CraftIngredientToken.WildGrainBundle,
-                InventoryItemKind.MilledFlour => CraftIngredientToken.MilledFlour,
-                InventoryItemKind.CrushedFluxPowder => CraftIngredientToken.CrushedFluxPowder,
-                InventoryItemKind.LimestoneChunk => CraftIngredientToken.LimestoneChunk,
-                InventoryItemKind.QuicklimePowder => CraftIngredientToken.QuicklimePowder,
-                InventoryItemKind.SlakedLimePaste => CraftIngredientToken.SlakedLimePaste,
-                InventoryItemKind.MortarBucket => CraftIngredientToken.LimeMortarBucket,
-                InventoryItemKind.LogDebarked => CraftIngredientToken.DebarkedLog,
-                InventoryItemKind.TimberPlank => CraftIngredientToken.WoodPlank,
-                InventoryItemKind.FiredBrick => CraftIngredientToken.FiredClayBrick,
-                InventoryItemKind.IronHardware => CraftIngredientToken.IronHardware,
-                InventoryItemKind.GlassPane => CraftIngredientToken.GlassPane,
-                InventoryItemKind.AshlarBlock => CraftIngredientToken.CutAshlarBlock,
-                InventoryItemKind.TimberBeam => CraftIngredientToken.TimberBeam,
-                InventoryItemKind.WoodenStake => CraftIngredientToken.WoodenStake,
-                InventoryItemKind.TimberFormworkBoard => CraftIngredientToken.TimberFormworkBoard,
-                InventoryItemKind.PortlandCementBag when slot.SubId == 1 => CraftIngredientToken.CementClinker,
-                InventoryItemKind.PortlandCementBag => CraftIngredientToken.PortlandCement,
-                InventoryItemKind.SteelRebarBundle => CraftIngredientToken.SteelRebar,
-                InventoryItemKind.ToolFluidBucket when slot.SubId == 1 => CraftIngredientToken.WaterBucket,
-                InventoryItemKind.MetalIngot when slot.SubId == 1 => CraftIngredientToken.CopperIngot,
-                InventoryItemKind.MetalIngot when slot.SubId == 2 => CraftIngredientToken.WroughtIronBar,
-                InventoryItemKind.MetalIngot when slot.SubId == 3 => CraftIngredientToken.SteelIngot,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.Steel => CraftIngredientToken.SteelIngot,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.PlywoodOsbPanel => CraftIngredientToken.TimberFormworkBoard,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.TreatedTimberBeam => CraftIngredientToken.TimberBeam,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.CrushedLimeAggregate => CraftIngredientToken.GravelClod,
-                InventoryItemKind.OreChunk when slot.SubId == MaterialIdCatalog.QuartzGem => CraftIngredientToken.QuartzCrystal,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.QuartzGem => CraftIngredientToken.QuartzCrystal,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.Limestone => CraftIngredientToken.LimestoneChunk,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.Sand => CraftIngredientToken.SandPile,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.GlowingMoss => CraftIngredientToken.MossClump,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.WoodPlank => CraftIngredientToken.WoodPlank,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.FiredClayBrick => CraftIngredientToken.FiredClayBrick,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.LeadedGlassPane => CraftIngredientToken.GlassPane,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.CutAshlarStone => CraftIngredientToken.CutAshlarBlock,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.Marble => CraftIngredientToken.MarbleChunk,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.TacticalCloth => CraftIngredientToken.TacticalCloth,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.LeatherPadding => CraftIngredientToken.LeatherPadding,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.CreatureFurAsh => CraftIngredientToken.CreatureFurAsh,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.Stone || slot.SubId == MaterialIdCatalog.Cobblestone => CraftIngredientToken.RoughStoneChunk,
-                InventoryItemKind.VoxelBlock when slot.SubId == MaterialIdCatalog.Dirt || slot.SubId == MaterialIdCatalog.Gravel => CraftIngredientToken.LooseDirtClod,
-                _ => CraftIngredientToken.None
-            };
+                return sub == 1 ? CraftIngredientToken.CopperIngot
+                    : (sub == 2 ? CraftIngredientToken.WroughtIronBar
+                    : (sub == 3 ? CraftIngredientToken.SteelIngot : CraftIngredientToken.None));
+            }
+            if (k == InventoryItemKind.OreChunk) return sub == MaterialIdCatalog.QuartzGem ? CraftIngredientToken.QuartzCrystal : CraftIngredientToken.None;
+            if (k == InventoryItemKind.VoxelBlock)
+            {
+                return sub switch
+                {
+                    MaterialIdCatalog.Steel => CraftIngredientToken.SteelIngot,
+                    MaterialIdCatalog.PlywoodOsbPanel => CraftIngredientToken.TimberFormworkBoard,
+                    MaterialIdCatalog.TreatedTimberBeam => CraftIngredientToken.TimberBeam,
+                    MaterialIdCatalog.CrushedLimeAggregate => CraftIngredientToken.GravelClod,
+                    MaterialIdCatalog.QuartzGem => CraftIngredientToken.QuartzCrystal,
+                    MaterialIdCatalog.Limestone => CraftIngredientToken.LimestoneChunk,
+                    MaterialIdCatalog.Sand => CraftIngredientToken.SandPile,
+                    MaterialIdCatalog.GlowingMoss => CraftIngredientToken.MossClump,
+                    MaterialIdCatalog.WoodPlank => CraftIngredientToken.WoodPlank,
+                    MaterialIdCatalog.FiredClayBrick => CraftIngredientToken.FiredClayBrick,
+                    MaterialIdCatalog.LeadedGlassPane => CraftIngredientToken.GlassPane,
+                    MaterialIdCatalog.CutAshlarStone => CraftIngredientToken.CutAshlarBlock,
+                    MaterialIdCatalog.Marble => CraftIngredientToken.MarbleChunk,
+                    MaterialIdCatalog.TacticalCloth => CraftIngredientToken.TacticalCloth,
+                    MaterialIdCatalog.LeatherPadding => CraftIngredientToken.LeatherPadding,
+                    MaterialIdCatalog.CreatureFurAsh => CraftIngredientToken.CreatureFurAsh,
+                    MaterialIdCatalog.Stone or MaterialIdCatalog.Cobblestone => CraftIngredientToken.RoughStoneChunk,
+                    MaterialIdCatalog.Dirt or MaterialIdCatalog.Gravel => CraftIngredientToken.LooseDirtClod,
+                    _ => CraftIngredientToken.None
+                };
+            }
+
+            byte idx = (byte)k;
+            return idx < s_DefaultCraftTokenByKind.Length ? s_DefaultCraftTokenByKind[idx] : CraftIngredientToken.None;
         }
 
         public static VisualInventorySlot BuildSlotForCraftOutput(PrimitiveCraftOutputId outputId)
@@ -4054,214 +3755,55 @@ namespace Stratocraft.Character
             GUI.Label(r, badgeText, _keyBadgeStyle!);
         }
 
-        private static string GetShortSlotBadgeLabel(in VisualInventorySlot slot) => slot.Kind switch
+        private static string GetShortSlotBadgeLabel(in VisualInventorySlot slot)
         {
-            InventoryItemKind.WeaponSword => slot.SubId == 1 ? "T1 Bıçak" : "UzunKılıç",
-            InventoryItemKind.WeaponKatana => "Katana",
-            InventoryItemKind.WeaponGreatsword => "Zweihänder",
-            InventoryItemKind.WeaponRapier => "Rapier",
-            InventoryItemKind.ScrollMartialStance => ResolveScrollMartialStance(slot.SubId) switch
+            InventoryItemKind k = slot.Kind;
+            byte sub = slot.SubId;
+            if (k == InventoryItemKind.WeaponSword && sub == 1) return "T1 Bıçak";
+            if (k == InventoryItemKind.ToolPickaxe && sub == 1) return "TaşKazma";
+            if (k == InventoryItemKind.ToolAxe && sub == 1) return "TaşBalta";
+            if (k == InventoryItemKind.ToolStoneHammer && sub == 1) return "TaşÇekiç";
+            if (k == InventoryItemKind.ToolTrowel && sub == 1) return "AhşMal";
+            if (k == InventoryItemKind.ToolAdze && sub == 1) return "TaşKsr";
+            if (k == InventoryItemKind.ToolShovel && sub == 1) return "TaşKrk";
+            if (k == InventoryItemKind.MortarBucket && sub == 1) return "Horasan";
+            if (k == InventoryItemKind.PortlandCementBag && sub == 1) return "Klinker";
+            if (k == InventoryItemKind.FoodWildBerries && sub == MaterialIdCatalog.Marble) return "Un";
+            if (k == InventoryItemKind.CrushedOrePowder && sub == MaterialIdCatalog.Marble) return "AkıTozu";
+            if (k == InventoryItemKind.OreChunk || k == InventoryItemKind.VoxelBlock) return GetShortMaterialBadgeName(sub);
+            if (k == InventoryItemKind.ResonanceCrystal) return $"T{Mathf.Clamp((int)sub, 2, 5)} Kristal";
+            if (k == InventoryItemKind.ToolFluidFlask) return sub == 3 ? "TuzMtr" : (sub == 2 ? "LavMtr" : (sub == 1 ? "SuMtr" : "BoşMtr"));
+            if (k == InventoryItemKind.ToolFluidBucket) return sub == 3 ? "TuzKova" : (sub == 2 ? "LavKova" : (sub == 1 ? "SuKova" : "BoşKova"));
+            if (k == InventoryItemKind.ToolFluidCauldron) return sub == 2 ? "LavKzn" : (sub == 1 ? "SuKazan" : "BoşKzn");
+            if (k == InventoryItemKind.MetalIngot) return sub == 1 ? "Bakır" : (sub == 2 ? "Demir" : "Mithril");
+            if (k == InventoryItemKind.ScrollMartialStance)
             {
-                CombatMartialStance.Iaido_QuickDraw => "Prş:Iaido",
-                CombatMartialStance.Fencing_Punta => "Prş:Eskrim",
-                CombatMartialStance.TwoHand_Juggernaut => "Prş:Yarma",
-                _ => "Prş:Şövalye"
-            },
-            InventoryItemKind.ToolPickaxe => slot.SubId == 1 ? "TaşKazma" : "Kazma",
-            InventoryItemKind.ToolAxe => slot.SubId == 1 ? "TaşBalta" : "Balta",
-            InventoryItemKind.ToolMicroChisel => "Keski",
-            InventoryItemKind.ToolFluidFlask => slot.SubId == 3 ? "TuzMtr" : (slot.SubId == 2 ? "LavMtr" : (slot.SubId == 1 ? "SuMtr" : "BoşMtr")),
-            InventoryItemKind.ToolFluidBucket => slot.SubId == 3 ? "TuzKova" : (slot.SubId == 2 ? "LavKova" : (slot.SubId == 1 ? "SuKova" : "BoşKova")),
-            InventoryItemKind.ToolFluidCauldron => slot.SubId == 2 ? "LavKzn" : (slot.SubId == 1 ? "SuKazan" : "BoşKzn"),
-            InventoryItemKind.MetalIngot => slot.SubId == 1 ? "Bakır" : (slot.SubId == 2 ? "Demir" : "Mithril"),
-            InventoryItemKind.OreChunk => GetShortMaterialBadgeName(slot.SubId),
-            InventoryItemKind.VoxelBlock => GetShortMaterialBadgeName(slot.SubId),
-            InventoryItemKind.RoughStoneChunk => "KabaTaş",
-            InventoryItemKind.LooseDirtClod => "Toprak",
-            InventoryItemKind.SandPile => "Kum",
-            InventoryItemKind.ClayLump => "Kil",
-            InventoryItemKind.LeafPile => "Yaprak",
-            InventoryItemKind.SplitFirewood => "Odun",
-            InventoryItemKind.Stick => "Dal",
-            InventoryItemKind.FlintStone => "ÇakmakT",
-            InventoryItemKind.PlantFiber => "Lif",
-            InventoryItemKind.KnappedAxeHead => "BaltaBaş",
-            InventoryItemKind.KnappedPickaxeHead => "KazmaBaş",
-            InventoryItemKind.KnappedKnifeBlade => "BıçakUcu",
-            InventoryItemKind.KnappedHammerHead => "ÇekiçBaş",
-            InventoryItemKind.ToolStoneHammer => slot.SubId == 1 ? "TaşÇekiç" : "DmrÇekiç",
-            InventoryItemKind.ArmorHelmet => "Miğfer",
-            InventoryItemKind.ArmorChestplate => "Zırh",
-            InventoryItemKind.ArmorVambrace => "Kolçak",
-            InventoryItemKind.ArmorGreaves => "Dizlik",
-            InventoryItemKind.PotionHealth => "Canİks",
-            InventoryItemKind.PotionStamina => "Enrİks",
-            InventoryItemKind.MedicalBandage => "Bandaj",
-            InventoryItemKind.FoodRawMeat => "ÇiğEt",
-            InventoryItemKind.FoodCookedMeat => "PişmişEt",
-            InventoryItemKind.FoodBurntMeat => "YanıkEt",
-            InventoryItemKind.FoodWildBerries => slot.SubId == MaterialIdCatalog.Marble ? "Un" : "Böğürt",
-            InventoryItemKind.FoodCleanWater => "Su",
-            InventoryItemKind.RawHide => "HamDeri",
-            InventoryItemKind.CharcoalChunk => "OdunKmr",
-            InventoryItemKind.RoastedOreChunk => "KavrCvh",
-            InventoryItemKind.CrushedOrePowder => slot.SubId == MaterialIdCatalog.Marble ? "AkıTozu" : "KırıkCvh",
-            InventoryItemKind.ClayTuyerePipe => "KilBoru",
-            InventoryItemKind.LeatherBellows => "DeriKörük",
-            InventoryItemKind.ClayCruciblePot => "KilPota",
-            InventoryItemKind.IronBloomSponge => "SüngerFe",
-            InventoryItemKind.WroughtIronBar => "DövmeFe",
-            InventoryItemKind.SlagShard => "Cüruf",
-            InventoryItemKind.WoodenWheel => "Tekerlek",
-            InventoryItemKind.ResonanceCrystal => $"T{Mathf.Clamp((int)slot.SubId, 2, 5)} Kristal",
-            InventoryItemKind.PlaceableCampfire => "Ateş",
-            InventoryItemKind.PlaceableStoneKiln => "TaşFırın",
-            InventoryItemKind.WindmillSailPanel => "Yelken",
-            InventoryItemKind.WildGrainBundle => "Tahıl",
-            InventoryItemKind.MilledFlour => "Un",
-            InventoryItemKind.CrushedFluxPowder => "AkıTozu",
-            InventoryItemKind.WovenClothTunic => "Kumaşİç",
-            InventoryItemKind.OiledLeatherWindbreaker => "Rüzgârlk",
-            InventoryItemKind.HeavyFurWinterParka => "KürkPrk",
-            InventoryItemKind.FurLinedWinterBoots => "KürkÇzm",
-            InventoryItemKind.LogDebarked => "KertKtk",
-            InventoryItemKind.TimberPlank => "Kalas",
-            InventoryItemKind.TimberBeam => "Kiriş",
-            InventoryItemKind.WattlePanel => "DalÖrgü",
-            InventoryItemKind.AdobeBrick => "Kerpiç",
-            InventoryItemKind.ChinkingMossClay => "DerzMhr",
-            InventoryItemKind.LimestoneChunk => "KireçTş",
-            InventoryItemKind.QuicklimePowder => "SönmKrc",
-            InventoryItemKind.SlakedLimePaste => "SönmşKr",
-            InventoryItemKind.MortarBucket => slot.SubId == 1 ? "Horasan" : "HarçKov",
-            InventoryItemKind.AshlarBlock => "KesmTaş",
-            InventoryItemKind.FiredBrick => "PişTuğl",
-            InventoryItemKind.RoofTile => "Kiremit",
-            InventoryItemKind.IronHardware => "DmrKnt",
-            InventoryItemKind.GlassPane => "CamLvh",
-            InventoryItemKind.ThatchBundle => "SazDmt",
-            InventoryItemKind.WoodShingle => "AhşZona",
-            InventoryItemKind.ToolTrowel => slot.SubId == 1 ? "AhşMal" : "Mala",
-            InventoryItemKind.ToolChalkLine => "Kireçİp",
-            InventoryItemKind.ToolHandSaw => "Testere",
-            InventoryItemKind.ToolMasonChisel => "TaşKsk",
-            InventoryItemKind.ToolAdze => slot.SubId == 1 ? "TaşKsr" : "Keser",
-            InventoryItemKind.RopeAndPulley => "Makara",
-            InventoryItemKind.ModularScaffoldingKit => "İskele",
-            InventoryItemKind.PulleyCraneKit => "Vinç",
-            InventoryItemKind.SimpleWoodenLadder => "Merdiven",
-            InventoryItemKind.DoorKit => slot.SubId == 3 ? "ÖrgüKp" : (slot.SubId == 2 ? "KaleKp" : (slot.SubId == 1 ? "SrgKapı" : "EvKapı")),
-            InventoryItemKind.WindowKit => slot.SubId == 2 ? "DalKep" : (slot.SubId == 1 ? "CamPnc" : "KepPnc"),
-            InventoryItemKind.StairKit => slot.SubId == 2 ? "SrmMrd" : (slot.SubId == 1 ? "L-Mrdvn" : "DüzMrd"),
-            InventoryItemKind.FireplaceChimneyKit => "Şömine",
-            InventoryItemKind.InteriorFurnitureKit => slot.SubId switch
+                return ResolveScrollMartialStance(sub) switch
+                {
+                    CombatMartialStance.Iaido_QuickDraw => "Prş:Iaido",
+                    CombatMartialStance.Fencing_Punta => "Prş:Eskrim",
+                    CombatMartialStance.TwoHand_Juggernaut => "Prş:Yarma",
+                    _ => "Prş:Şövalye"
+                };
+            }
+            if (k == InventoryItemKind.DoorKit) return sub == 3 ? "ÖrgüKp" : (sub == 2 ? "KaleKp" : (sub == 1 ? "SrgKapı" : "EvKapı"));
+            if (k == InventoryItemKind.WindowKit) return sub == 2 ? "DalKep" : (sub == 1 ? "CamPnc" : "KepPnc");
+            if (k == InventoryItemKind.StairKit) return sub == 2 ? "SrmMrd" : (sub == 1 ? "L-Mrdvn" : "DüzMrd");
+            if (k == InventoryItemKind.InteriorFurnitureKit && sub != 0)
             {
-                1 => "Bıçkı",
-                2 => "Döşek",
-                3 => "Sandık",
-                4 => "Masa",
-                5 => "Yatak",
-                6 => "AletRaf",
-                7 => "HarçTkn",
-                8 => "OdunRaf",
-                9 => "Kazan",
-                10 => "SuFıçı",
-                11 => "KilerRf",
-                12 => "Halı",
-                13 => "KilerKp",
-                14 => "Kandil",
-                15 => "Korkulk",
-                16 => "Hızar",
-                20 => "Baromtr",
-                21 => "Termom",
-                22 => "Higrom",
-                23 => "RüzgârG",
-                24 => "YağmurÖ",
-                25 => "Paratnr",
-                _ => "Mobilya"
-            },
-            InventoryItemKind.ToolShovel => slot.SubId == 1 ? "TaşKrk" : "Kürek",
-            InventoryItemKind.ToolEarthTamper => "Tokmak",
-            InventoryItemKind.ToolPlumbAndLevel => "Şakul",
-            InventoryItemKind.WoodenStake => "Kazık",
-            InventoryItemKind.WoodenDowelPeg => "Kavela",
-            InventoryItemKind.WroughtIronNail => "DmrÇivi",
-            InventoryItemKind.BentIronNail => "EğrÇivi",
-            InventoryItemKind.TemporaryWoodBrace => "GçPaynd",
-            InventoryItemKind.CobMudBall => "CobTopu",
-            InventoryItemKind.RammedEarthMixBucket => "SkşTopr",
-            InventoryItemKind.GroovedTimberPost => "OlkDkm",
-            InventoryItemKind.TimberFormworkBoard => "KlpTht",
-            InventoryItemKind.WoodenArchCentering => "KmrKlb",
-            InventoryItemKind.SlidingEarthFormwork => "KyrKlp",
-            InventoryItemKind.FloorJoistIronStrap => "GergŞrt",
-            InventoryItemKind.PortlandCementBag => slot.SubId == 1 ? "Klinker" : "Çimento",
-            InventoryItemKind.FreshConcreteBucket => "TzBeton",
-            InventoryItemKind.SteelRebarBundle => "Rebar",
-            InventoryItemKind.TimberWedgeShoringProp => "KmlDkm",
-            InventoryItemKind.SteelAnchorBoltSet => "Ankraj",
-            InventoryItemKind.SteelHBeamColumn => "H-Çelik",
-            InventoryItemKind.SteelGuyWireBrace => "ÇlkHlt",
-            InventoryItemKind.SteelXBraceAndDeck => "X-Sac",
-            InventoryItemKind.IronTampingRod => "DmrŞiş",
-            InventoryItemKind.BlacksmithBoxSpannerAndDriftPin => "LokmAn",
-            InventoryItemKind.WoodenFormworkMallet => "KlpTkm",
-            InventoryItemKind.ResonanceCompactionStaff => "RznAsa",
-            InventoryItemKind.QuarryFeatherAndWedges => "TşKama",
-            InventoryItemKind.BeltedWorkLantern => "KmrFnr",
-            InventoryItemKind.TripodSiteFloodlight => "ÜçayFn",
-            InventoryItemKind.PozzolanaVolcanicAsh => "Puzoln",
-            InventoryItemKind.CrushedGravelAggregate => "KrmÇkl",
-            InventoryItemKind.CementClinkerNodule => "Klinkr",
-            InventoryItemKind.GrobetonLevelingBucket => "Grobet",
-            InventoryItemKind.RomanPozzolanaConcreteBucket => "RmaBtn",
-            InventoryItemKind.HydraulicResonanceConcreteBucket => "RznBtn",
-            InventoryItemKind.IronScrewJackProp => "VdlDkm",
-            InventoryItemKind.BrickHod => "TğlTkn",
-            InventoryItemKind.LogAndSteelCart => "KtkArb",
-            InventoryItemKind.SiteTarpaulinShed => "BrndÇt",
-            InventoryItemKind.StrawShippingCrate => "SmnKsf",
-            InventoryItemKind.HandQuernStone => "ElDğrm",
-            InventoryItemKind.ConcreteMixingTrough => "BtnTkn",
-            InventoryItemKind.MortarSlakingTrough => "HrçTkn",
-            InventoryItemKind.SiteBrazier => "Mngl",
-            InventoryItemKind.WaterwheelAssembly => "SuÇrk",
-            InventoryItemKind.MechanicalAutoBellows => "OtoKrk",
-            InventoryItemKind.ContinuousPaddleMixer => "PltKrs",
-            InventoryItemKind.HaulerCarryHook => "TşmKnc",
-            InventoryItemKind.IronTongs => "Kıskaç",
-            InventoryItemKind.WoodAsh => "Kül",
-            InventoryItemKind.BrickRubble => "TğlMlz",
-            InventoryItemKind.ToolSledgehammer => "Balyoz",
-            InventoryItemKind.DemolitionChargeTNT => "TNT",
-            InventoryItemKind.SteamRockDrill => "KyaDlg",
-            InventoryItemKind.CoalChunk => "TşKmr",
-            InventoryItemKind.SteelIngot => "ÇlkKlç",
-            InventoryItemKind.ForgedIronPlate => "ÇlkPlk",
-            InventoryItemKind.MachinedShaftAxle => "TrnMil",
-            InventoryItemKind.RivetFastenerSet => "PrçTkm",
-            InventoryItemKind.GearWheel => "Dişli",
-            InventoryItemKind.SteamPiston => "Piston",
-            InventoryItemKind.PressureSafetyValve => "Valf",
-            InventoryItemKind.MechanicalRelayCoil => "Bobin",
-            InventoryItemKind.SteamBoiler => "Kazan",
-            InventoryItemKind.SteamEngineBlock => "BhrMtr",
-            InventoryItemKind.TrackedChassisKit => "PtlŞsi",
-            InventoryItemKind.ExcavatorBoomAndBucket => "BomKpç",
-            InventoryItemKind.SteamExcavatorKit => "Ekskvt",
-            InventoryItemKind.SteamTowerCraneKit => "KulVnç",
-            InventoryItemKind.SteamConcretePumpKit => "BtnPmp",
-            InventoryItemKind.RopeSiteHoistKit => "HltAsn",
-            InventoryItemKind.DryingRuneStone => "KrtRün",
-            InventoryItemKind.FlameTimeRuneStone => "AlvRün",
-            InventoryItemKind.CoolingRuneStone => "SğtRün",
-            InventoryItemKind.BoilerRepairPatchKit => "YmaTkm",
-            InventoryItemKind.LatheAndAnvilStation => "Torna",
-            InventoryItemKind.MechanicalAssemblyBench => "MntTzg",
-            InventoryItemKind.HeavyMachineryYardBay => "MknShp",
-            InventoryItemKind.CopperWireSpool => "BkrTel",
-            _ => "Eşya"
-        };
+                return sub switch
+                {
+                    1 => "Bıçkı", 2 => "Döşek", 3 => "Sandık", 4 => "Masa", 5 => "Yatak",
+                    6 => "AletRaf", 7 => "HarçTkn", 8 => "OdunRaf", 9 => "Kazan", 10 => "SuFıçı",
+                    11 => "KilerRf", 12 => "Halı", 13 => "KilerKp", 14 => "Kandil", 15 => "Korkulk",
+                    16 => "Hızar", 20 => "Baromtr", 21 => "Termom", 22 => "Higrom", 23 => "RüzgârG",
+                    24 => "YağmurÖ", 25 => "Paratnr", _ => "Mobilya"
+                };
+            }
+
+            ref readonly MasterItemDefinition def = ref MasterItemRegistry.Get(k);
+            return !string.IsNullOrEmpty(def.ShortBadgeLabel) ? def.ShortBadgeLabel : "Eşya";
+        }
 
         private static string GetShortMaterialBadgeName(byte matId) => matId switch
         {
@@ -4778,547 +4320,306 @@ namespace Stratocraft.Character
             return "1x1";
         }
 
-        private static string GetBannerSlotTitle(in VisualInventorySlot slot) => slot.Kind switch
+        private static string GetBannerSlotTitle(in VisualInventorySlot slot)
         {
-            InventoryItemKind.WeaponSword => slot.SubId == 1 ? "Çakmaktaşı Bıçak" : "Çelik Uzun Kılıç",
-            InventoryItemKind.WeaponKatana => "Katana",
-            InventoryItemKind.WeaponGreatsword => "Zweihänder",
-            InventoryItemKind.WeaponRapier => "Rapier",
-            InventoryItemKind.ScrollMartialStance => ResolveScrollMartialStance(slot.SubId) switch
+            InventoryItemKind k = slot.Kind;
+            byte sub = slot.SubId;
+            if (k == InventoryItemKind.WeaponSword && sub == 1) return "Çakmaktaşı Bıçak";
+            if (k == InventoryItemKind.ToolPickaxe && sub == 1) return "Taş Kazma";
+            if (k == InventoryItemKind.ToolAxe && sub == 1) return "Taş Balta";
+            if (k == InventoryItemKind.ToolStoneHammer && sub == 1) return "Taş Çekiç";
+            if (k == InventoryItemKind.ToolTrowel && sub == 1) return "Ahşap Sıva Malası";
+            if (k == InventoryItemKind.ToolAdze && sub == 1) return "İlkel Taş Keser";
+            if (k == InventoryItemKind.ToolShovel && sub == 1) return "İlkel Taş Kürek";
+            if (k == InventoryItemKind.MortarBucket && sub == 1) return "Horasan Harcı Kovası";
+            if (k == InventoryItemKind.PortlandCementBag && sub == 1) return "Çimento Klinkeri";
+            if (k == InventoryItemKind.ClayTuyerePipe && (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0) return "Çiğ Kil Boru";
+            if (k == InventoryItemKind.ClayCruciblePot && (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0) return "Çiğ Kil Pota";
+            if (k == InventoryItemKind.VoxelBlock || k == InventoryItemKind.OreChunk) return GetShortMaterialBadgeName(sub);
+            if (k == InventoryItemKind.ToolFluidFlask) return sub == 3 ? "Tuzlu Su Matarası" : (sub == 2 ? "Lav Matarası" : (sub == 1 ? "Su Matarası" : "Boş Matara"));
+            if (k == InventoryItemKind.ToolFluidBucket) return sub == 3 ? "Tuzlu Su Kovası" : (sub == 2 ? "Lav Kovası" : (sub == 1 ? "Su Kovası" : "Boş Kova"));
+            if (k == InventoryItemKind.ToolFluidCauldron) return sub == 2 ? "Lav Kazanı" : (sub == 1 ? "Su Kazanı" : "Boş Kazan");
+            if (k == InventoryItemKind.MetalIngot) return sub switch { 1 => "Bakır Külçe", 2 => "Demir Külçe", 3 => "Mithril Külçe", _ => "Külçe" };
+            if (k == InventoryItemKind.ResonanceCrystal) return $"T{Mathf.Clamp((int)sub, 2, 5)} Rezonans";
+            if (k == InventoryItemKind.ScrollMartialStance)
             {
-                CombatMartialStance.Iaido_QuickDraw => "Parşömen: Iaido",
-                CombatMartialStance.Fencing_Punta => "Parşömen: Eskrim",
-                CombatMartialStance.TwoHand_Juggernaut => "Parşömen: Yarma",
-                _ => "Parşömen: Şövalye"
-            },
-            InventoryItemKind.ToolPickaxe => slot.SubId == 1 ? "Taş Kazma" : "Demir Kazma",
-            InventoryItemKind.ToolAxe => slot.SubId == 1 ? "Taş Balta" : "Demir Balta",
-            InventoryItemKind.ToolMicroChisel => "Mikro-Keski",
-            InventoryItemKind.ToolFluidFlask => slot.SubId == 3 ? "Tuzlu Su Matarası" : (slot.SubId == 2 ? "Lav Matarası" : (slot.SubId == 1 ? "Su Matarası" : "Boş Matara")),
-            InventoryItemKind.ToolFluidBucket => slot.SubId == 3 ? "Tuzlu Su Kovası" : (slot.SubId == 2 ? "Lav Kovası" : (slot.SubId == 1 ? "Su Kovası" : "Boş Kova")),
-            InventoryItemKind.ToolFluidCauldron => slot.SubId == 2 ? "Lav Kazanı" : (slot.SubId == 1 ? "Su Kazanı" : "Boş Kazan"),
-            InventoryItemKind.VoxelBlock or InventoryItemKind.OreChunk => GetShortMaterialBadgeName(slot.SubId),
-            InventoryItemKind.MetalIngot => slot.SubId switch { 1 => "Bakır Külçe", 2 => "Demir Külçe", 3 => "Mithril Külçe", _ => "Külçe" },
-            InventoryItemKind.RoughStoneChunk => "Kaba Taş",
-            InventoryItemKind.LooseDirtClod => "Toprak Topağı",
-            InventoryItemKind.SandPile => "İnce Kum",
-            InventoryItemKind.ClayLump => "Kil Topağı",
-            InventoryItemKind.LeafPile => "Yaprak Öbeği",
-            InventoryItemKind.SplitFirewood => "Yarma Odun",
-            InventoryItemKind.Stick => "Kuru Dal",
-            InventoryItemKind.FlintStone => "Çakmaktaşı",
-            InventoryItemKind.PlantFiber => "Bitki Lifi",
-            InventoryItemKind.KnappedAxeHead => "Taş Balta Başı",
-            InventoryItemKind.KnappedPickaxeHead => "Taş Kazma Başı",
-            InventoryItemKind.KnappedKnifeBlade => "Taş Bıçak Ağzı",
-            InventoryItemKind.KnappedHammerHead => "Taş Çekiç Başı",
-            InventoryItemKind.ToolStoneHammer => slot.SubId == 1 ? "Taş Çekiç" : "Demirci Çekici",
-            InventoryItemKind.ClayTuyerePipe => (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0 ? "Çiğ Kil Boru" : "Pişmiş Kil Boru",
-            InventoryItemKind.LeatherBellows => "Deri Körük",
-            InventoryItemKind.ClayCruciblePot => (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0 ? "Çiğ Kil Pota" : "Pişmiş Kil Pota",
-            InventoryItemKind.IronBloomSponge => "Sünger Demir",
-            InventoryItemKind.WroughtIronBar => "Dövme Demir",
-            InventoryItemKind.SlagShard => "Cüruf",
-            InventoryItemKind.WoodenWheel => "Ahşap Teker",
-            InventoryItemKind.ResonanceCrystal => Mathf.Clamp((int)slot.SubId, 2, 5) switch
-            {
-                2 => "T2 Rezonans",
-                3 => "T3 Rezonans",
-                4 => "T4 Rezonans",
-                _ => "T5 Rezonans"
-            },
-            InventoryItemKind.WovenClothTunic => "Kumaş Tunik",
-            InventoryItemKind.OiledLeatherWindbreaker => "Deri Rüzgârlık",
-            InventoryItemKind.HeavyFurWinterParka => "Kürk Parka",
-            InventoryItemKind.FurLinedWinterBoots => "Kürk Çizme",
-            InventoryItemKind.SimpleWoodenLadder => "Ahşap Merdiven",
-            _ => GetShortSlotBadgeLabel(in slot)
-        };
+                return ResolveScrollMartialStance(sub) switch
+                {
+                    CombatMartialStance.Iaido_QuickDraw => "Parşömen: Iaido",
+                    CombatMartialStance.Fencing_Punta => "Parşömen: Eskrim",
+                    CombatMartialStance.TwoHand_Juggernaut => "Parşömen: Yarma",
+                    _ => "Parşömen: Şövalye"
+                };
+            }
+            if (k == InventoryItemKind.DoorKit && sub != 0)
+                return sub == 3 ? "İlkel Örgü Kapı" : (sub == 2 ? "Çift Kanat Kale Kapısı" : "Sürgülü Atölye Kapısı");
+            if (k == InventoryItemKind.WindowKit && sub != 0)
+                return sub == 2 ? "Dal Pencere Kepengi" : "Kurşunlu Cam Pencere";
+            if (k == InventoryItemKind.StairKit && sub != 0)
+                return sub == 2 ? "Taş Sarmal Merdiven" : "L-Dönüşlü Merdiven";
+            if (k == InventoryItemKind.InteriorFurnitureKit && sub != 0)
+                return GetShortSlotBadgeLabel(in slot);
 
-        private static string GetShortBannerUsageHint(in VisualInventorySlot slot) => slot.Kind switch
+            ref readonly MasterItemDefinition def = ref MasterItemRegistry.Get(k);
+            return !string.IsNullOrEmpty(def.BannerTitle) ? def.BannerTitle : GetShortSlotBadgeLabel(in slot);
+        }
+
+        private static string GetShortBannerUsageHint(in VisualInventorySlot slot)
         {
-            InventoryItemKind.WeaponSword => slot.SubId == 1 ? "[LMB] Kesik" : "[LMB] Kesik [RMB] Blok [G] Stil",
-            InventoryItemKind.WeaponKatana => "[LMB] Kesik [RMB] Saptır [G] Stil",
-            InventoryItemKind.WeaponGreatsword => "[LMB] Yarma [X] Yarı-Kılıç [G] Stil",
-            InventoryItemKind.WeaponRapier => "[LMB+İleri] Sapla [RMB] Saptır",
-            InventoryItemKind.ScrollMartialStance => "[LMB/RMB] Oku & Öğren",
-            InventoryItemKind.ToolPickaxe => "[LMB] Kaya & Cevher Kaz",
-            InventoryItemKind.ToolAxe => "[LMB] Kes/Oy | [V] Kip | [R] 45° Yön | [J] Tek/Çift | [K] Kapat",
-            InventoryItemKind.ToolMicroChisel => "[LMB] Yont [RMB] Ekle",
-            InventoryItemKind.VoxelBlock => "[RMB] Koy [R] Döndür [C] Kristal",
-            InventoryItemKind.OreChunk => slot.SubId == MaterialIdCatalog.QuartzGem ? "[C] Kristali Uyandır" : "[RMB] Kavur / Koy",
-            InventoryItemKind.MetalIngot => "[RMB] Koy veya Örste İşle",
-            InventoryItemKind.RoughStoneChunk => "[Tık/E] Çukur Sıkıştır | [R] Çakmakla Yont",
-            InventoryItemKind.FlintStone => "[R] Taş Yont / Ateş Yak",
-            InventoryItemKind.ClayTuyerePipe => (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0 ? "[RMB] Ateşte 12sn Pişir" : "[RMB] Fırına Tak",
-            InventoryItemKind.ClayCruciblePot => (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0 ? "[RMB] Ateşte 12sn Pişir" : "[RMB] Fırına Koy",
-            InventoryItemKind.LeatherBellows => "[RMB] Tak [E] Pompala",
-            InventoryItemKind.IronBloomSponge => "[LMB] Sıcakken Kayada Döv",
-            InventoryItemKind.ToolStoneHammer => "[LMB] Katman Diz / Döv [RMB/Q] İptal",
-            InventoryItemKind.ResonanceCrystal => "[C] veya [RMB] Kristal Yükselt",
-            InventoryItemKind.ArmorHelmet or InventoryItemKind.ArmorChestplate or InventoryItemKind.ArmorVambrace or InventoryItemKind.ArmorGreaves
-                or InventoryItemKind.WovenClothTunic or InventoryItemKind.OiledLeatherWindbreaker
-                or InventoryItemKind.HeavyFurWinterParka or InventoryItemKind.FurLinedWinterBoots => "[RMB] Kuşan / Çıkar",
-            InventoryItemKind.PotionHealth or InventoryItemKind.PotionStamina or InventoryItemKind.MedicalBandage => "[LMB] Kullan",
-            InventoryItemKind.FoodRawMeat => "[RMB] Kamp Ateşinde Pişir",
-            InventoryItemKind.FoodCookedMeat or InventoryItemKind.FoodWildBerries or InventoryItemKind.FoodCleanWater => "[LMB] Tüket",
-            InventoryItemKind.SimpleWoodenLadder => "[T / RMB] Duvara Daya & Tırman",
-            _ => "[RMB] Kullan / Koy"
-        };
+            InventoryItemKind k = slot.Kind;
+            byte sub = slot.SubId;
+            if (k == InventoryItemKind.WeaponSword && sub == 1) return "[LMB] Kesik";
+            if (k == InventoryItemKind.OreChunk && sub == MaterialIdCatalog.QuartzGem) return "[C] Kristali Uyandır";
+            if ((k == InventoryItemKind.ClayTuyerePipe || k == InventoryItemKind.ClayCruciblePot) &&
+                (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0)
+            {
+                return "[RMB] Ateşte 12sn Pişir";
+            }
+
+            ref readonly MasterItemDefinition def = ref MasterItemRegistry.Get(k);
+            return !string.IsNullOrEmpty(def.ShortBannerHint) ? def.ShortBannerHint : "[RMB] Kullan / Koy";
+        }
 
         public static string GetSlotDisplayName(in VisualInventorySlot slot, Stage1DirectionalCombatBridge? combatBridge = null)
         {
             _ = combatBridge;
-            return slot.Kind switch
-        {
-            InventoryItemKind.WeaponSword => slot.SubId == 1
-                ? $"İlkel Çakmaktaşı Bıçak (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct} | T1)"
-                : "Çelik Uzun Kılıç (Longsword — 1.85 kg)",
-            InventoryItemKind.WeaponKatana => "Katana (Kavisli Samuray Kılıcı — 1.35 kg)",
-            InventoryItemKind.WeaponGreatsword => "Ağır Çift El Kılıcı (Zweihänder — 5.60 kg)",
-            InventoryItemKind.WeaponRapier => "İnce Eskrim Kılıcı (Rapier — 0.95 kg)",
-            InventoryItemKind.ScrollMartialStance => ResolveScrollMartialStance(slot.SubId) switch
+            InventoryItemKind k = slot.Kind;
+            if (k == InventoryItemKind.Empty) return "Boş Yuva";
+            byte sub = slot.SubId;
+
+            if (k == InventoryItemKind.WeaponSword && sub == 1)
+                return $"İlkel Çakmaktaşı Bıçak (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct} | T1)";
+            if (k == InventoryItemKind.ToolPickaxe && sub == 1)
+                return $"İlkel Taş Kazma (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct} | T1)";
+            if (k == InventoryItemKind.ToolAxe && sub == 1)
+                return $"İlkel Taş Balta (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct} | T1)";
+            if (k == InventoryItemKind.ToolStoneHammer && sub == 1)
+                return $"İlkel Ağır Taş Çekiç (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct} | T1)";
+            if (k == InventoryItemKind.KnappedAxeHead)
+                return $"Yontulmuş Taş Balta Başı (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct})";
+            if (k == InventoryItemKind.KnappedPickaxeHead)
+                return $"Yontulmuş Taş Kazma Başı (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct})";
+            if (k == InventoryItemKind.KnappedKnifeBlade)
+                return $"Yontulmuş Taş Bıçak Ağzı (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct})";
+            if (k == InventoryItemKind.KnappedHammerHead)
+                return $"Yontulmuş Ağır Taş Çekiç Başı (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct})";
+            if (k == InventoryItemKind.VoxelBlock || k == InventoryItemKind.OreChunk)
+                return Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(sub);
+            if (k == InventoryItemKind.RoughStoneChunk)
+                return $"Kaba {Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(sub == 0 ? MaterialIdCatalog.Stone : sub)} Parçası";
+            if (k == InventoryItemKind.SplitFirewood)
+                return $"{Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(sub == 0 ? MaterialIdCatalog.OakWood : sub)} Yarma Odun";
+            if (k == InventoryItemKind.RoastedOreChunk)
+                return $"Kavrulmuş Çatlak {Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(sub)} (Taş Çekiçle Kırılmalı)";
+            if (k == InventoryItemKind.CrushedOrePowder)
             {
-                CombatMartialStance.Iaido_QuickDraw => "Kadim Dövüş Parşömeni: Iaido / Battojutsu (Şimşek Çekiş)",
-                CombatMartialStance.Fencing_Punta => "Kadim Dövüş Parşömeni: Eskrim / Punta (İğne Saplama)",
-                CombatMartialStance.TwoHand_Juggernaut => "Kadim Dövüş Parşömeni: Çift El Yarma (Zornhau / Juggernaut)",
-                _ => "Kadim Dövüş Parşömeni: Şövalye Duruşu (High Guard / Vom Tag)"
-            },
-            InventoryItemKind.ToolPickaxe => slot.SubId == 1
-                ? $"İlkel Taş Kazma (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct} | T1)"
-                : "Demir Kazma (T2 - 2.40 kg)",
-            InventoryItemKind.ToolAxe => slot.SubId == 1
-                ? $"İlkel Taş Balta (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct} | T1)"
-                : "Demir Balta (T2 - 2.10 kg)",
-            InventoryItemKind.ToolMicroChisel => "Mimari Mikro-Keski (4x4x4 Yontma)",
-            InventoryItemKind.ToolFluidFlask => slot.SubId switch
+                return sub == MaterialIdCatalog.Marble
+                    ? "Kalsiyum Akı / Harç Tozu (CrushedFluxPowder)"
+                    : $"Kırılmış {Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(sub)} Cevheri (İzabe Ocağına Hazır)";
+            }
+            if (k == InventoryItemKind.FoodWildBerries && sub == MaterialIdCatalog.Marble)
+                return "Öğütülmüş Un (MilledFlour — Yel Değirmeni Ürünü)";
+            if (k == InventoryItemKind.ClayTuyerePipe && (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0)
+                return "Çiğ Kil Hava Borusu (Ateşte Pişirilmeli)";
+            if (k == InventoryItemKind.ClayCruciblePot && (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0)
+                return "Çiğ Kil Pota (Ateşte Pişirilmeli)";
+            if (k == InventoryItemKind.MortarBucket && sub == 1)
+                return "Horasan Harcı Kovası (Puzolanik Su Geçirmez — Karar A2: 180s Yük / 450s Tam Kür)";
+            if (k == InventoryItemKind.ToolTrowel && sub == 1)
+                return "Ahşap Sıva Malası (0 Demir — [I] Bezinde: 1 Odun + 1 Dal + 1 Lif -> İç duvara kil sıva)";
+            if (k == InventoryItemKind.ToolAdze && sub == 1)
+                return "İlkel Taş Keser (0 Demir — [I] Bezinde: 1 Çakmak Taşı + 1 Dal + 1 Lif -> Kalas Yontar)";
+            if (k == InventoryItemKind.ToolShovel && sub == 1)
+                return "İlkel Taş Kürek (T1 — Temel Hendeği & Toprak/Kum/Çakıl Kazısı)";
+            if (k == InventoryItemKind.PortlandCementBag && sub == 1)
+                return "Portland Çimento Klinkeri (1450 °C -> Yel Değirmeninde Öğüt!)";
+
+            if (k == InventoryItemKind.ScrollMartialStance)
             {
-                1 => "Kristal Su Matarası (Az Su - 380 Br)",
-                2 => "Volkanik Lav Matarası (Az Lav - 380 Br)",
-                3 => "Tuzlu Deniz Suyu Matarası (Kazan Kireçlenmesine Yol Açar!)",
-                _ => "Boş Kristal Matara (380 Br)"
-            },
-            InventoryItemKind.ToolFluidBucket => slot.SubId switch
+                return ResolveScrollMartialStance(sub) switch
+                {
+                    CombatMartialStance.Iaido_QuickDraw => "Kadim Dövüş Parşömeni: Iaido / Battojutsu (Şimşek Çekiş)",
+                    CombatMartialStance.Fencing_Punta => "Kadim Dövüş Parşömeni: Eskrim / Punta (İğne Saplama)",
+                    CombatMartialStance.TwoHand_Juggernaut => "Kadim Dövüş Parşömeni: Çift El Yarma (Zornhau / Juggernaut)",
+                    _ => "Kadim Dövüş Parşömeni: Şövalye Duruşu (High Guard / Vom Tag)"
+                };
+            }
+            if (k == InventoryItemKind.ToolFluidFlask && sub != 0)
             {
-                1 => "Su Kovası (Bol Su - 1275 Br)",
-                2 => "Bazalt Zırhlı Lav Kovası (Bol Lav - 1275 Br)",
-                3 => "Tuzlu Su Kovası (Kazan Verimini Düşürür — Tatlı Su ile Yıkanmalı)",
-                _ => "Boş Ahşap/Sıvı Kovası (1275 Br)"
-            },
-            InventoryItemKind.ToolFluidCauldron => slot.SubId switch
+                return sub switch
+                {
+                    1 => "Kristal Su Matarası (Az Su - 380 Br)",
+                    2 => "Volkanik Lav Matarası (Az Lav - 380 Br)",
+                    3 => "Tuzlu Deniz Suyu Matarası (Kazan Kireçlenmesine Yol Açar!)",
+                    _ => "Boş Kristal Matara (380 Br)"
+                };
+            }
+            if (k == InventoryItemKind.ToolFluidBucket && sub != 0)
             {
-                1 => "Taşınabilir Su Kazanı (Dev Hacim - 3825 Br)",
-                2 => "Taşınabilir Magma Kazanı (Dev Hacim - 3825 Br)",
-                _ => "Boş Taşınabilir Kazan (3825 Br)"
-            },
-            InventoryItemKind.VoxelBlock or InventoryItemKind.OreChunk => Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(slot.SubId),
-            InventoryItemKind.MetalIngot => slot.SubId switch
+                return sub switch
+                {
+                    1 => "Su Kovası (Bol Su - 1275 Br)",
+                    2 => "Bazalt Zırhlı Lav Kovası (Bol Lav - 1275 Br)",
+                    3 => "Tuzlu Su Kovası (Kazan Verimini Düşürür — Tatlı Su ile Yıkanmalı)",
+                    _ => "Boş Ahşap/Sıvı Kovası (1275 Br)"
+                };
+            }
+            if (k == InventoryItemKind.ToolFluidCauldron && sub != 0)
             {
-                1 => "Saf Bakır Külçe",
-                2 => "Saf Demir Külçe",
-                3 => "Saf Mithril Külçe",
-                _ => "Metal Külçe"
-            },
-            InventoryItemKind.RoughStoneChunk => $"Kaba {Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(slot.SubId == 0 ? MaterialIdCatalog.Stone : slot.SubId)} Parçası",
-            InventoryItemKind.LooseDirtClod => "Avuç Toprak Topağı",
-            InventoryItemKind.SandPile => "Avuç İnce Kum",
-            InventoryItemKind.ClayLump => "Doğal Kil Topağı",
-            InventoryItemKind.LeafPile => "Kuru/Yeşil Yaprak Öbeği",
-            InventoryItemKind.SplitFirewood => $"{Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(slot.SubId == 0 ? MaterialIdCatalog.OakWood : slot.SubId)} Yarma Odun",
-            InventoryItemKind.Stick => "Doğal Kuru Dal",
-            InventoryItemKind.FlintStone => "Çakmaktaşı Yumrusu",
-            InventoryItemKind.PlantFiber => "Sert Bitki Lifi Demeti",
-            InventoryItemKind.KnappedAxeHead => $"Yontulmuş Taş Balta Başı (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct})",
-            InventoryItemKind.KnappedPickaxeHead => $"Yontulmuş Taş Kazma Başı (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct})",
-            InventoryItemKind.KnappedKnifeBlade => $"Yontulmuş Taş Bıçak Ağzı (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct})",
-            InventoryItemKind.KnappedHammerHead => $"Yontulmuş Ağır Taş Çekiç Başı (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct})",
-            InventoryItemKind.ToolStoneHammer => slot.SubId == 1
-                ? $"İlkel Ağır Taş Çekiç (Kalite: %{slot.GetEffectiveShapeDna().EffectiveQualityPct} | T1)"
-                : "Demirci Çekici (T2)",
-            InventoryItemKind.ArmorHelmet => slot.SubId switch
+                return sub == 2
+                    ? "Taşınabilir Magma Kazanı (Dev Hacim - 3825 Br)"
+                    : "Taşınabilir Su Kazanı (Dev Hacim - 3825 Br)";
+            }
+            if (k == InventoryItemKind.MetalIngot && sub != 0)
             {
-                1 => "Deri Miğfer (0.4 kg | 0.80 clo)",
-                2 => "Ahşap Savaş Miğferi (0.8 kg)",
-                3 => "Dövme Bakır Miğfer (1.4 kg | Termal Köprü!)",
-                6 => "Kürk Astarlı Çelik Miğfer (1.5 kg | 1.35 clo)",
-                _ => "Dövme Demir Miğfer (1.2 kg | Termal Köprü!)"
-            },
-            InventoryItemKind.ArmorChestplate => slot.SubId switch
+                return sub switch { 1 => "Saf Bakır Külçe", 2 => "Saf Demir Külçe", 3 => "Saf Mithril Külçe", _ => "Metal Külçe" };
+            }
+            if (k == InventoryItemKind.ArmorHelmet && sub != 0)
             {
-                1 => "Deri Zırh Yeleği (1.8 kg | 0.80 clo)",
-                2 => "Ahşap Plaka Göğüslük (2.8 kg)",
-                3 => "Dövme Bakır Göğüslük (5.2 kg | Termal Köprü!)",
-                6 => "Kürk Astarlı Çelik Göğüslük (5.0 kg | 1.35 clo)",
-                _ => "Dövme Demir Göğüslük (4.5 kg | Termal Köprü!)"
-            },
-            InventoryItemKind.ArmorVambrace => slot.SubId switch
+                return sub switch
+                {
+                    1 => "Deri Miğfer (0.4 kg | 0.80 clo)",
+                    2 => "Ahşap Savaş Miğferi (0.8 kg)",
+                    3 => "Dövme Bakır Miğfer (1.4 kg | Termal Köprü!)",
+                    6 => "Kürk Astarlı Çelik Miğfer (1.5 kg | 1.35 clo)",
+                    _ => "Dövme Demir Miğfer (1.2 kg | Termal Köprü!)"
+                };
+            }
+            if (k == InventoryItemKind.ArmorChestplate && sub != 0)
             {
-                1 => "Deri Ön Kolçak (0.4 kg | 0.80 clo)",
-                6 => "Kürk Astarlı Çelik Kolçak (1.2 kg | 1.35 clo)",
-                _ => "Demir Plaka Ön Kolçak (1.0 kg)"
-            },
-            InventoryItemKind.ArmorGreaves => slot.SubId switch
+                return sub switch
+                {
+                    1 => "Deri Zırh Yeleği (1.8 kg | 0.80 clo)",
+                    2 => "Ahşap Plaka Göğüslük (2.8 kg)",
+                    3 => "Dövme Bakır Göğüslük (5.2 kg | Termal Köprü!)",
+                    6 => "Kürk Astarlı Çelik Göğüslük (5.0 kg | 1.35 clo)",
+                    _ => "Dövme Demir Göğüslük (4.5 kg | Termal Köprü!)"
+                };
+            }
+            if (k == InventoryItemKind.ArmorVambrace && sub != 0)
             {
-                1 => "Deri Çizme / Dizlik (0.9 kg | 0.80 clo)",
-                6 => "Kürk Astarlı Çelik Dizlik (2.5 kg | 1.35 clo)",
-                _ => "Demir Plaka Dizlik ve Çizme (2.2 kg)"
-            },
-            InventoryItemKind.PotionHealth => "Şifalı Can İksiri (+%45 Can)",
-            InventoryItemKind.PotionStamina => "Dayanıklılık / Enerji İksiri (+%70 Enerji)",
-            InventoryItemKind.MedicalBandage => "Tıbbi Bandaj (Kanamayı Durdurur & +%20 Can)",
-            InventoryItemKind.FoodRawMeat => "Çiğ Av Eti (Kamp Ateşinde Pişirilmeli)",
-            InventoryItemKind.FoodCookedMeat => "Közde Pişmiş Et (+35 Can & +50 Enerji)",
-            InventoryItemKind.FoodBurntMeat => "Yanmış Kömür Et (Yenmez)",
-            InventoryItemKind.FoodWildBerries => slot.SubId == MaterialIdCatalog.Marble
-                ? "Öğütülmüş Un (MilledFlour — Yel Değirmeni Ürünü)"
-                : "Yaban Orman Böğürtleni (+10 Can & +20 Enerji)",
-            InventoryItemKind.FoodCleanWater => "Arıtılmış Temiz Su (+40 Enerji & Ferahlama)",
-            InventoryItemKind.RawHide => "Ham Hayvan Derisi (Körük & Zırh Malzemesi)",
-            InventoryItemKind.CharcoalChunk => "Odun Kömürü (1300 °C İzabe Yakıtı)",
-            InventoryItemKind.RoastedOreChunk => $"Kavrulmuş Çatlak {Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(slot.SubId)} (Taş Çekiçle Kırılmalı)",
-            InventoryItemKind.CrushedOrePowder => slot.SubId == MaterialIdCatalog.Marble
-                ? "Kalsiyum Akı / Harç Tozu (CrushedFluxPowder)"
-                : $"Kırılmış {Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(slot.SubId)} Cevheri (İzabe Ocağına Hazır)",
-            InventoryItemKind.ClayTuyerePipe => (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0
-                ? "Çiğ Kil Hava Borusu (Ateşte Pişirilmeli)"
-                : "Pişmiş Kil Hava Borusu (Tuyere)",
-            InventoryItemKind.LeatherBellows => "El Yapımı Deri Körük (İzabe Hava Pompası)",
-            InventoryItemKind.ClayCruciblePot => (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0
-                ? "Çiğ Kil Pota (Ateşte Pişirilmeli)"
-                : "Isıya Dayanıklı Kil Pota (Bakır Eritme)",
-            InventoryItemKind.IronBloomSponge => "Akkor Sünger Demir Kütlesi (Sıcakken Kayada/Örste Dövülmeli!)",
-            InventoryItemKind.WroughtIronBar => "Dövme Demir Lama (Cüruftan Arındırılmış Saf Demir)",
-            InventoryItemKind.SlagShard => "Donmuş Cüruf Cam Parçası",
-            InventoryItemKind.WoodenWheel => "Ahşap El Arabası Tekerleği",
-            InventoryItemKind.ResonanceCrystal => Mathf.Clamp((int)slot.SubId, 2, 5) switch
+                return sub switch
+                {
+                    1 => "Deri Ön Kolçak (0.4 kg | 0.80 clo)",
+                    6 => "Kürk Astarlı Çelik Kolçak (1.2 kg | 1.35 clo)",
+                    _ => "Demir Plaka Ön Kolçak (1.0 kg)"
+                };
+            }
+            if (k == InventoryItemKind.ArmorGreaves && sub != 0)
             {
-                2 => "T2 Rezonans Kristali (Yoğunlaştırılmış Halka 2 Çekirdeği — 1.500 Blok)",
-                3 => "T3 Rezonans Kristali (Kiklop / Ejderha Halka 3 Çekirdeği — 4.000 Blok)",
-                4 => "T4 Rezonans Kristali (Tektonik Titan Halka 4 Çekirdeği — 12.000 Blok)",
-                5 => "T5 Rezonans Kristali (Khaos / Hiçlik Halka 5 Çekirdeği — 50.000 Blok)",
-                _ => "T2 Rezonans Kristali"
-            },
-            InventoryItemKind.PlaceableCampfire => "Eski Kamp Ateşi Kiti",
-            InventoryItemKind.PlaceableStoneKiln => "Eski Taş Fırın Kiti",
-            InventoryItemKind.WindmillSailPanel => "Yel Değirmeni Yelken Kanadı (Betz Rotor Yelkeni)",
-            InventoryItemKind.WildGrainBundle => "Yabani Tahıl Demeti (Yel Değirmeninde 6.000 J ile Öğütülür)",
-            InventoryItemKind.MilledFlour => "Öğütülmüş Un (MilledFlour — Besin & Ekmek Hammaddesi)",
-            InventoryItemKind.CrushedFluxPowder => "Kalsiyum Akı / Harç Tozu (CrushedFluxPowder — İzabe Cüruf Akısı)",
-            InventoryItemKind.WovenClothTunic => "Dokuma Kumaş İçlik / Tunik (0.45 clo — Hızlı Kuruyan İç Katman)",
-            InventoryItemKind.OiledLeatherWindbreaker => "Yağlı Deri Rüzgârlık Pelerin (0.80 clo — %88 Rüzgâr & Yağmur Kesici)",
-            InventoryItemKind.HeavyFurWinterParka => "Ağır Kürk Kış Parkası (1.45 clo — Tipi ve Hipotermi Kalkanı)",
-            InventoryItemKind.FurLinedWinterBoots => "Kürk Astarlı Kış Çizmesi (1.45 clo — Derin Kar & Donma Direnci)",
-            InventoryItemKind.LogDebarked => "Soyulmuş & Kertikli Kütük (Ekol 1 — %100 Vakum Bağışık)",
-            InventoryItemKind.TimberPlank => "Biçilmiş Ahşap Kalas (Ekol 2 — Bıçkı Sehpası Ürünü)",
-            InventoryItemKind.TimberBeam => "Taşıyıcı Ana Kiriş / Dikme (20×20 cm — Ekol 2)",
-            InventoryItemKind.WattlePanel => "Dal Örgü & Çamur Sıva Paneli (Wattle & Daub — Ekol 2 Dolgu)",
-            InventoryItemKind.AdobeBrick => "Güneşte Kurutulmuş Kerpiç Tuğla (Adobe — Ekol 1-2)",
-            InventoryItemKind.ChinkingMossClay => "Yosun & Kil Derz Dolgusu (Chinking — Seal >= 0.70)",
-            InventoryItemKind.LimestoneChunk => "Doğal Kireçtaşı Parçası (Limestone ID=20 — Kireç Fırını Hammaddesi)",
-            InventoryItemKind.QuicklimePowder => "Sönmemiş Kireç Tozu (CaO — 900 °C Kireç Fırını Ürünü)",
-            InventoryItemKind.SlakedLimePaste => "Sönmüş Kireç Macunu (Ca(OH)2 — Söndürme Teknesi Ürünü)",
-            InventoryItemKind.MortarBucket => slot.SubId == 1
-                ? "Horasan Harcı Kovası (Puzolanik Su Geçirmez — Karar A2: 180s Yük / 450s Tam Kür)"
-                : "Kireç Harcı Kovası (Karar A2: 240s Yük / 600s Tam Kür)",
-            InventoryItemKind.AshlarBlock => "Gönyeli Kesme Taş Bloğu (Ashlar — Ekol 3-4)",
-            InventoryItemKind.FiredBrick => "Pişmiş Kırmızı Kil Tuğla (950 °C — Tonoz/Kubbe/Baca)",
-            InventoryItemKind.RoofTile => "Terracotta Çatı Kiremiti (%100 Su Geçirmez & Yanmaz)",
-            InventoryItemKind.IronHardware => "Demir Kenet, Menteşe, Çivi & Kilit Seti (Örs Ürünü)",
-            InventoryItemKind.GlassPane => "Kurşunlu Mimari Pencere Camı (1150 °C — %88 Işık / %100 Isı)",
-            InventoryItemKind.ThatchBundle => "Saz / Saman Çatı Demeti (Ekol 1 İlk Gece Örtüsü)",
-            InventoryItemKind.WoodShingle => "Yarma Ahşap Zona / Pedavra (Ekol 1-2 Kar Kaydırıcı Çatı)",
-            InventoryItemKind.ToolTrowel => slot.SubId == 1
-                ? "Ahşap Sıva Malası (0 Demir — [I] Bezinde: 1 Odun + 1 Dal + 1 Lif -> İç duvara kil sıva)"
-                : "Demir Taşçı Malası (Sürüklemeli Şaşırtmalı Harç & Sıva Uygulama)",
-            InventoryItemKind.ToolChalkLine => "Kireç İpi & Kazık Seti (90° Gönye & Su Terazisi)",
-            InventoryItemKind.ToolHandSaw => "Marangoz El Testeresi (Bıçkı Sehpasında 1 Odun -> 4× Düz Kalas)",
-            InventoryItemKind.ToolMasonChisel => "Taşçı Keskisi & Gönye (Kesme Taş & Mermer Yontma)",
-            InventoryItemKind.ToolAdze => slot.SubId == 1
-                ? "İlkel Taş Keser (0 Demir — [I] Bezinde: 1 Çakmak Taşı + 1 Dal + 1 Lif -> Kalas Yontar)"
-                : "Bakır / Demir Marangoz Keseri (Kütük Soyma, Kırlangıç Kertik & Kalas)",
-            InventoryItemKind.RopeAndPulley => "Halat & Ahşap Makara Çarkı (Palanga / Vinç Mekanizması)",
-            InventoryItemKind.ModularScaffoldingKit => "Yürünebilir Ahşap İskele Modülü (2×2×2m + İç Merdiven + Korkuluk)",
-            InventoryItemKind.PulleyCraneKit => "Makaralı Şantiye Vinci / Palanga (14.0 m Yığın Besleme)",
-            InventoryItemKind.SimpleWoodenLadder => "Ahşap El Merdiveni (3.4m — 0 Demir Tırmanma Merdiveni)",
-            InventoryItemKind.DoorKit => slot.SubId switch
+                return sub switch
+                {
+                    1 => "Deri Çizme / Dizlik (0.9 kg | 0.80 clo)",
+                    6 => "Kürk Astarlı Çelik Dizlik (2.5 kg | 1.35 clo)",
+                    _ => "Demir Plaka Dizlik ve Çizme (2.2 kg)"
+                };
+            }
+            if (k == InventoryItemKind.ResonanceCrystal)
             {
-                1 => "Sürgülü Ahır / Atölye Kapısı Kiti (0 Süpürme Alanı)",
-                2 => "Çift Kanatlı Kale / Saray Kapısı Kiti (2.4 m Geçit + Travers Sürgü)",
-                3 => "İlkel Örgü Dal Kapı (0 Metal, Bez Örtüde Üretilir)",
-                _ => "Menteşeli Ev Kapısı & İç Sürgü Kiti ([E] Aç/Kapa, [Shift+E] Kilitle)"
-            },
-            InventoryItemKind.WindowKit => slot.SubId switch
+                return Mathf.Clamp((int)sub, 2, 5) switch
+                {
+                    2 => "T2 Rezonans Kristali (Yoğunlaştırılmış Halka 2 Çekirdeği — 1.500 Blok)",
+                    3 => "T3 Rezonans Kristali (Kiklop / Ejderha Halka 3 Çekirdeği — 4.000 Blok)",
+                    4 => "T4 Rezonans Kristali (Tektonik Titan Halka 4 Çekirdeği — 12.000 Blok)",
+                    5 => "T5 Rezonans Kristali (Khaos / Hiçlik Halka 5 Çekirdeği — 50.000 Blok)",
+                    _ => "T2 Rezonans Kristali"
+                };
+            }
+            if (k == InventoryItemKind.DoorKit && sub != 0)
             {
-                1 => "Kurşunlu Camlı Pencere Kiti (%88 Işık, %100 Rüzgâr Yalıtımı)",
-                2 => "İlkel Dal & Yaprak Pencere Kepengi (0 Metal, Bez Örtüde Üretilir)",
-                _ => "Ahşap Kepenkli Pencere Kiti (Açıkken Ok/Görüş Geçirir, Kapsülü Tutar)"
-            },
-            InventoryItemKind.StairKit => slot.SubId switch
+                return sub switch
+                {
+                    1 => "Sürgülü Ahır / Atölye Kapısı Kiti (0 Süpürme Alanı)",
+                    2 => "Çift Kanatlı Kale / Saray Kapısı Kiti (2.4 m Geçit + Travers Sürgü)",
+                    3 => "İlkel Örgü Dal Kapı (0 Metal, Bez Örtüde Üretilir)",
+                    _ => MasterItemRegistry.Get(k).DisplayNameTr
+                };
+            }
+            if (k == InventoryItemKind.WindowKit && sub != 0)
             {
-                1 => "L-Dönüşlü Sahanlıklı Merdiven Kiti (2×2m Kompakt Kat Çıkışı)",
-                2 => "Taş Sarmal Merdiven Kiti (Merkez Sütunlu 360° Kule Merdiveni)",
-                _ => "Düz Ahşap Merdiven & Tırabzan Kiti (Zıplamadan 2. Kat Çıkışı)"
-            },
-            InventoryItemKind.FireplaceChimneyKit => "Taş/Tuğla Şömine Ocağı & Baca Şaftı Kiti (Yanmaz Taban + %100 Çekiş)",
-            InventoryItemKind.InteriorFurnitureKit => slot.SubId switch
+                return sub switch
+                {
+                    1 => "Kurşunlu Camlı Pencere Kiti (%88 Işık, %100 Rüzgâr Yalıtımı)",
+                    2 => "İlkel Dal & Yaprak Pencere Kepengi (0 Metal, Bez Örtüde Üretilir)",
+                    _ => MasterItemRegistry.Get(k).DisplayNameTr
+                };
+            }
+            if (k == InventoryItemKind.StairKit && sub != 0)
             {
-                1 => "Marangoz Bıçkı Sehpası Kiti ([E] 20 Tarif Üret | [V] Çark | [Shift+E] Tarif Geç)",
-                2 => "İlkel Yaprak Döşek (0 Metal, Uyku & Dirilme Noktası)",
-                3 => "Ahşap Depolama Sandığı Kiti (16 Yuva)",
-                4 => "Ahşap Masa & Bank Kiti",
-                5 => "Yüksek Ahşap Yatak Kiti (Uyku & Dirilme Noktası)",
-                6 => "Duvar Alet & Silah Askısı Kiti (Aletleri Düzenli Asma)",
-                7 => "Ahşap Harç Teknesi Kiti (0 Demir — [E] Kil Sıva Harcı | [Shift+E] Kireç Badana)",
-                8 => "Şömine Yanı Odun Kurutma Rafı Kiti (+%40 Odun Yanma Süresi)",
-                9 => "Ocak Kazanı & Kurutma Sırığı Kiti ([E] Taze Çorba & Et Kurutma)",
-                10 => "Yağmur Suyu Fıçısı Kiti (Çatı Oluğu Altında Yağmurda Dolar -> [E] İç)",
-                11 => "Kiler Rafı & Toprak Küp Kiti (Düzenli Kiler Depolaması)",
-                12 => "Hasır / Post Zemin Halısı Kiti (Zemin Soğuğunu Keser + Konfor)",
-                13 => "Zemin Altı Kiler Kapağı Kiti (Gıda Bozulmasını %70 Yavaşlatır)",
-                14 => "Dumansız Yağ Kandili Kiti (Kapalı Odada Dumansız İç Aydınlatma)",
-                15 => "Merdiven Korkuluğu Kiti (2. Kat Merdiven Boşluğu Güvenlik Tırabzanı)",
-                16 => "Yel Değirmenli Mekanik Hızar Kiti (Mil Hızı >= 1.2 rad/sn -> Tek Hamlede 6× Kalas!)",
-                20 => "Pirinç Aneroid Barometre (Zambretti A-Z Hava Tahmini)",
-                21 => "Cam Kapiler Termometre (°C Min/Maks)",
-                22 => "Higrometre / Psikrometre (%RH & Bulut Tabanı LCL)",
-                23 => "Rüzgâr Gülü + Kepçeli Anemometre (Beaufort 0-12)",
-                24 => "Ölçekli Yağmur Ölçer / Plüviyometre (mm)",
-                25 => "Topraklamalı Metal Paratoner Direği (24m Yıldırım Kalkanı)",
-                _ => "İç Mekân Mobilya Kiti (Masa, Bank, Sandık, Raf & Meşale Askısı)"
-            },
-            InventoryItemKind.ToolShovel => slot.SubId == 1
-                ? "İlkel Taş Kürek (T1 — Temel Hendeği & Toprak/Kum/Çakıl Kazısı)"
-                : "Demir İnşaat Küreği (T2 — Hızlı Kireç İpi Temel Hendeği Kazısı)",
-            InventoryItemKind.ToolEarthTamper => "Toprak & Blokaj Tokmağı (%50 Rammed Earth Sıkıştırma -> 0 sn Kalıp Sökümü)",
-            InventoryItemKind.ToolPlumbAndLevel => "Şakul & Su Terazisi (Duvar Diklik & Kot Göstergesi)",
-            InventoryItemKind.WoodenStake => "Ahşap Temel Kazığı (Kireç İpi, Geçici Payanda & Kazıklı Temel Ankrajı)",
-            InventoryItemKind.WoodenDowelPeg => "Meşe Kavela / Ahşap Pim (Kertikli Kütük & Ahşap Çivi Sabitleyici — Sökünce Kırılır)",
-            InventoryItemKind.WroughtIronNail => "Dövme Demir Çivi (Ahşap İskelet Çivisi — Çekiç ile Çakılır, Sökümde Geri Alınır)",
-            InventoryItemKind.BentIronNail => "Eğilmiş Demir Çivi (Sökümden Çıkan Hurda — Örste/Kömürde Düzeltilir veya Eritilir)",
-            InventoryItemKind.TemporaryWoodBrace => "Geçici 45° Kurulum Payandası ([Shift+E] ile %100 Geri Alınır)",
-            InventoryItemKind.CobMudBall => "Samanlı Cob Çamur Topu (Kavisli Kalıpsız Duvar — Maks 45cm / 90sn Kür)",
-            InventoryItemKind.RammedEarthMixBucket => "Sıkıştırılmış Toprak Karışımı (Kayar Kalıba 15cm Dök -> Tokmakla)",
-            InventoryItemKind.GroovedTimberPost => "Oluklu Dikey Kütük Dikmesi (LogPostAndFill Kanallı Dikme İskeleti)",
-            InventoryItemKind.TimberFormworkBoard => "Masif Çivili Kalıp Tahtası / Perde Levhası (Shear Wall & Beton Kalıp Kilidi)",
-            InventoryItemKind.WoodenArchCentering => "Ahşap Kemer Kalıbı (Kilit Taşı + Kür Sonrası [Shift+E] %100 İade)",
-            InventoryItemKind.SlidingEarthFormwork => "Kayar Toprak Kalıbı (Tokmaklama Sonrası 0 sn'de [Shift+E] Sökülür)",
-            InventoryItemKind.FloorJoistIronStrap => "Döşeme Gergi Şeridi & Duvar Bağı (Tuğla/Taş Çok Katlı Diyafram Kilidi)",
-            InventoryItemKind.PortlandCementBag => slot.SubId == 1
-                ? "Portland Çimento Klinkeri (1450 °C -> Yel Değirmeninde Öğüt!)"
-                : "Portland Çimento Torbası (Beton Teknesinde Kum + Çakıl + Su ile Karıştır)",
-            InventoryItemKind.FreshConcreteBucket => "Taze Portland Betonu Kovası (Grobeton, Kolon & Tabliye Dökümü)",
-            InventoryItemKind.SteelRebarBundle => "İnşaat Demiri Paketi (Rebar, L-Filiz, Etriye & Döşeme Hasırı)",
-            InventoryItemKind.TimberWedgeShoringProp => "Kamalı Ahşap Dikme + Tabliye Kalıbı (%75 Kür Sonrası [Shift+E] %100 İade)",
-            InventoryItemKind.SteelAnchorBoltSet => "Çelik Ankraj Bulon Seti (Beton Temele H-Kolon Sabitleme)",
-            InventoryItemKind.SteelHBeamColumn => "H/I Profil Çelik Kolon & Kiriş (Vinç 14m & Demirci Lokma Anahtarı Uyumlu)",
-            InventoryItemKind.SteelGuyWireBrace => "Geçici Çelik Halat Gergisi (X-Çapraz Sonrası [Shift+E] %100 İade)",
-            InventoryItemKind.SteelXBraceAndDeck => "Çelik X-Çapraz & Trapez Sac Tabliye (Dikmesiz Metal Deck Döşeme)",
-            InventoryItemKind.IronTampingRod => "Demir Beton Şişi (Taze Betonda %100 Mukavemet Sıkıştırma Kilidi)",
-            InventoryItemKind.BlacksmithBoxSpannerAndDriftPin => "Demirci Lokma Anahtarı & Kama Pimi (Snug-Tight -> Tam Tork Çelik Bulon Kilidi)",
-            InventoryItemKind.WoodenFormworkMallet => "Ahşap Kalıp Tokmağı (Kalıp & Kama Yerleştirme / Sökme)",
-            InventoryItemKind.ResonanceCompactionStaff => "Rezonans Sıkıştırma Asası (Yüksek Yoğunluklu Beton Sıkıştırma)",
-            InventoryItemKind.QuarryFeatherAndWedges => "Taş Ocağı Kamaları (Kaya Yarma & Kesme Taş Çıkarma)",
-            InventoryItemKind.BeltedWorkLantern => "Kemer Çalışma Feneri (Gece Şantiye Aydınlatması)",
-            InventoryItemKind.TripodSiteFloodlight => "Üçayaklı Şantiye Feneri (Geniş Alan Gece Aydınlatması)",
-            InventoryItemKind.PozzolanaVolcanicAsh => "Puzolanik Volkanik Kül (Roma Su Altı Betonu Katkısı)",
-            InventoryItemKind.CrushedGravelAggregate => "Kırma Çakıl Agregası (Beton & Temel Blokajı)",
-            InventoryItemKind.CementClinkerNodule => "Çimento Klinker Nodülü (1450 °C Sinterlenmiş Klinker)",
-            InventoryItemKind.GrobetonLevelingBucket => "Grobeton Tesviye Kovası (Temel Yatağı Tesviye Betonu)",
-            InventoryItemKind.RomanPozzolanaConcreteBucket => "Roma Puzolan Betonu Kovası (Su Geçirmez Hidrolik Beton)",
-            InventoryItemKind.HydraulicResonanceConcreteBucket => "Hidrolik Rezonans Betonu Kovası (Anıtsal Yüksek Dayanım Betonu)",
-            InventoryItemKind.IronScrewJackProp => "Vidalı Demir Dikme (Ağır Tabliye & Kemer Altı İnce Ayarlı Dikme)",
-            InventoryItemKind.BrickHod => "Omuz Tuğla/Harç Teknesi (Tuğla & Harç Taşıma Aparatı)",
-            InventoryItemKind.LogAndSteelCart => "Kütük & Çelik Profil Arabası (Ağır Uzun Eleman Nakliyesi)",
-            InventoryItemKind.SiteTarpaulinShed => "Şantiye Branda Sundurması (Çimento & Kireç Yağmur Koruması)",
-            InventoryItemKind.StrawShippingCrate => "Samanlı Kırılgan Kasa (Cam & Kiremit Kırılma Korumalı Nakliye)",
-            InventoryItemKind.HandQuernStone => "El Değirmeni Taşı (Klinker & Tahıl Öğütme)",
-            InventoryItemKind.ConcreteMixingTrough => "Beton Karma Teknesi (Taze Beton Hazırlama İstasyonu)",
-            InventoryItemKind.MortarSlakingTrough => "Kireç Söndürme & Harç Teknesi (Harç Hazırlama İstasyonu)",
-            InventoryItemKind.SiteBrazier => "Şantiye Mangalı (Soğuk Havada Beton Kür Koruma Isıtıcısı)",
-            InventoryItemKind.WaterwheelAssembly => "Su Çarkı Düzeneği (Mekanik Güç Tahrik Ünitesi)",
-            InventoryItemKind.MechanicalAutoBellows => "Mekanik Otomatik Körük (1450 °C Sürekli Fırın Üfleci)",
-            InventoryItemKind.ContinuousPaddleMixer => "Sürekli Paletli Mikser (Yüksek Kapasiteli Beton Üretimi)",
-            InventoryItemKind.HaulerCarryHook => "Taşıyıcı Demir Kanca (Ağır Kütük/Kiriş Çekme & Kaldırma)",
-            InventoryItemKind.IronTongs => "Demirci Maşası (Kızgın Demir & Pota Tutma)",
-            InventoryItemKind.WoodAsh => "Odun Külü (Harç, Gübre & Kimya Hammaddesi)",
-            InventoryItemKind.BrickRubble => "Tuğla Molozu (Dolgu & Horasan Agregası)",
-            InventoryItemKind.ToolSledgehammer => "Ağır Yıkım Balyozu (6.5 kg — Çift Tık Yıkım)",
-            InventoryItemKind.DemolitionChargeTNT => "Yıkım TNT Paketi (3 sn Fitil / [E] İptal)",
-            InventoryItemKind.SteamRockDrill => "Buharlı Darbeli Kaya Delgisi (15 m Hortum · 2× Kırma Hızı)",
-            InventoryItemKind.CoalChunk => "Taş Kömürü Parçası (1410°C Yüksek Isı · 43.2 sn Yanma)",
-            InventoryItemKind.SteelIngot => "Karbonlu Çelik Külçesi (Taş Kömürü + Demir Maşa ile Döküm)",
-            InventoryItemKind.ForgedIronPlate => "Dövme Çelik Plaka (8.5 kg · ≥700°C Sıcak İşlem)",
-            InventoryItemKind.MachinedShaftAxle => "Tornalanmış Mil / Aks (6.2 kg · Soğuk/Sıcak İşlenebilir)",
-            InventoryItemKind.RivetFastenerSet => "Çelik Perçin Takımı (1 Demir Çubuk → 4× Takım)",
-            InventoryItemKind.GearWheel => "Dişli Çark (4 Yuva: Mil + 2 Plaka + Perçin)",
-            InventoryItemKind.SteamPiston => "Buhar Pistonu (4 Yuva: Plaka + Mil + Perçin + Bakır Tel)",
-            InventoryItemKind.PressureSafetyValve => "Pirinç Emniyet Valfi (8.8 bar Buhar Tahliyesi)",
-            InventoryItemKind.MechanicalRelayCoil => "Anahtar, Bobin ve Röle (Maks 24 m Tel Menzili)",
-            InventoryItemKind.SteamBoiler => "Perçinli Buhar Kazanı (120 L · 4–8 bar Çalışma Bandı)",
-            InventoryItemKind.SteamEngineBlock => "Mekanik Buhar Motoru Bloğu (533.6 Nm Pik Tork)",
-            InventoryItemKind.TrackedChassisKit => "Paletli Ağır Şasi Kiti (Ekskavatör 2. Aşama)",
-            InventoryItemKind.ExcavatorBoomAndBucket => "Ekskavatör Bomu ve Kepçe (1:1.25 Kabarma Kazısı)",
-            InventoryItemKind.SteamExcavatorKit => "Buharlı Ekskavatör (Max 8 · 18° Eğim · 2,500 kg Yüklü)",
-            InventoryItemKind.SteamTowerCraneKit => "Buharlı Kule Palanga Vinci (28 m · 80 m Menzil · 1500 kg)",
-            InventoryItemKind.SteamConcretePumpKit => "Pistonlu Beton Pompası (75 m Dikey / 40 m Yatay · 120 L/dk)",
-            InventoryItemKind.RopeSiteHoistKit => "Halatlı Şantiye Asansörü (80 m · 2 Oyuncu + 400 kg)",
-            InventoryItemKind.DryingRuneStone => "Kurutma Rün Taşı (6× Hız · 1 Kristal = 10 dk Şarj)",
-            InventoryItemKind.FlameTimeRuneStone => "Alev / Zaman Rün Taşı (4× Pişirme & Ön Isıtma)",
-            InventoryItemKind.CoolingRuneStone => "Soğutma Rün Taşı (4× Soğuma / Tavlama)",
-            InventoryItemKind.BoilerRepairPatchKit => "Kazan Perçin Yama Takımı (+%35 Gövde & Valf Temizleme)",
-            InventoryItemKind.LatheAndAnvilStation => "Basit Torna & Perçin Tezgâhı (40/25 Nm Şaft Desteği)",
-            InventoryItemKind.MechanicalAssemblyBench => "Mekanik Montaj Tezgâhı (Dişli/Piston/Valf Dizme)",
-            InventoryItemKind.HeavyMachineryYardBay => "Ağır Makine Montaj Sehpası (4×6 m · Ekskavatör Kurulum)",
-            InventoryItemKind.CopperWireSpool => "Bakır Bobin Teli Makarası (2× Bakır Külçesi)",
-            _ => "Boş Yuva"
-            };
+                return sub switch
+                {
+                    1 => "L-Dönüşlü Sahanlıklı Merdiven Kiti (2×2m Kompakt Kat Çıkışı)",
+                    2 => "Taş Sarmal Merdiven Kiti (Merkez Sütunlu 360° Kule Merdiveni)",
+                    _ => MasterItemRegistry.Get(k).DisplayNameTr
+                };
+            }
+            if (k == InventoryItemKind.InteriorFurnitureKit && sub != 0)
+            {
+                return sub switch
+                {
+                    1 => "Marangoz Bıçkı Sehpası Kiti ([E] 20 Tarif Üret | [V] Çark | [Shift+E] Tarif Geç)",
+                    2 => "İlkel Yaprak Döşek (0 Metal, Uyku & Dirilme Noktası)",
+                    3 => "Ahşap Depolama Sandığı Kiti (16 Yuva)",
+                    4 => "Ahşap Masa & Bank Kiti",
+                    5 => "Yüksek Ahşap Yatak Kiti (Uyku & Dirilme Noktası)",
+                    6 => "Duvar Alet & Silah Askısı Kiti (Aletleri Düzenli Asma)",
+                    7 => "Ahşap Harç Teknesi Kiti (0 Demir — [E] Kil Sıva Harcı | [Shift+E] Kireç Badana)",
+                    8 => "Şömine Yanı Odun Kurutma Rafı Kiti (+%40 Odun Yanma Süresi)",
+                    9 => "Ocak Kazanı & Kurutma Sırığı Kiti ([E] Taze Çorba & Et Kurutma)",
+                    10 => "Yağmur Suyu Fıçısı Kiti (Çatı Oluğu Altında Yağmurda Dolar -> [E] İç)",
+                    11 => "Kiler Rafı & Toprak Küp Kiti (Düzenli Kiler Depolaması)",
+                    12 => "Hasır / Post Zemin Halısı Kiti (Zemin Soğuğunu Keser + Konfor)",
+                    13 => "Zemin Altı Kiler Kapağı Kiti (Gıda Bozulmasını %70 Yavaşlatır)",
+                    14 => "Dumansız Yağ Kandili Kiti (Kapalı Odada Dumansız İç Aydınlatma)",
+                    15 => "Merdiven Korkuluğu Kiti (2. Kat Merdiven Boşluğu Güvenlik Tırabzanı)",
+                    16 => "Yel Değirmenli Mekanik Hızar Kiti (Mil Hızı >= 1.2 rad/sn -> Tek Hamlede 6× Kalas!)",
+                    20 => "Pirinç Aneroid Barometre (Zambretti A-Z Hava Tahmini)",
+                    21 => "Cam Kapiler Termometre (°C Min/Maks)",
+                    22 => "Higrometre / Psikrometre (%RH & Bulut Tabanı LCL)",
+                    23 => "Rüzgâr Gülü + Kepçeli Anemometre (Beaufort 0-12)",
+                    24 => "Ölçekli Yağmur Ölçer / Plüviyometre (mm)",
+                    25 => "Topraklamalı Metal Paratoner Direği (24m Yıldırım Kalkanı)",
+                    _ => MasterItemRegistry.Get(k).DisplayNameTr
+                };
+            }
+
+            ref readonly MasterItemDefinition def = ref MasterItemRegistry.Get(k);
+            return !string.IsNullOrEmpty(def.DisplayNameTr) ? def.DisplayNameTr : "Boş Yuva";
         }
 
-        public static string GetSlotUsageHint(in VisualInventorySlot slot) => slot.Kind switch
+        public static string GetSlotUsageHint(in VisualInventorySlot slot)
         {
-            InventoryItemKind.WeaponSword => slot.SubId == 1
-                ? "[Sol Tık+Fare] Hızlı Kesik & Savunma | [I] Kumaş Çantada Üretildi"
-                : "[Sol Tık+Fare] Dengeli Kesik | [Sağ Tık+Fare] Çapraz Blok & Riposte | [X] Yarı-Kılıç | [G] Stil",
-            InventoryItemKind.WeaponKatana => "[Sol Tık+Fare] Kavisli Hızlı Kesik | [Sağ Tık+Fare] Saptırma | [G] Iaido Şimşek Çekiş Uyumu",
-            InventoryItemKind.WeaponGreatsword => "[Sol Tık+Fare] Ağır Yarma Darbesi | [X] Yarı-Kılıç | [G] Çift El Zornhau Uyumu",
-            InventoryItemKind.WeaponRapier => "[Sol Tık+İleri / ScrollUp] Zırh Delici İğne Saplama | [Sağ Tık+Fare] Çevik Saptırma | [G] Eskrim Uyumu",
-            InventoryItemKind.ScrollMartialStance => "[Sol / Sağ Tık] Parşömeni Oku ve Kadim Dövüş Duruşunu Kalıcı Olarak Öğren ([G] ile Geçiş)",
-            InventoryItemKind.ToolPickaxe => slot.SubId == 1
-                ? "[Sol Tık+Fare] Taş, Kömür, Bakır ve Rezonans Kuvarsı Kazma (T1 İlkel)"
-                : "[Sol Tik+Fare] Kaya ve Cevher Damari Kirma (T2+)",
-            InventoryItemKind.ToolAxe => slot.SubId == 1
-                ? "[Sol Tık+Fare] Ağaç Devirme, Yerdeki Kütükleri Kırma & Odun Kesme (T1 İlkel)"
-                : "[Sol Tik+Fare] Agac Govdesi Devirme & Ahsap Kirma",
-            InventoryItemKind.ToolMicroChisel => "[Sol Tik] 4x4x4 Mikro-Voksel Yont | [Sag Tik] Mikro-Voksel Ekle",
-            InventoryItemKind.ToolFluidFlask => slot.SubId == 0
-                ? "[Sol Tik] Gol/Nehirden Su veya Lav Doldur (380 Br)"
-                : "[Sag Tik] Dunyaya Az Su/Lav Dok (Dokunce Bosalir!) | [Sol Tik] Eksigi Tamamla",
-            InventoryItemKind.ToolFluidBucket => slot.SubId == 0
-                ? "[Sol Tik] Gol/Nehirden Bol Su veya Lav Doldur (1275 Br = 5 Blok)"
-                : "[Sag Tik] Dunyaya 1 Kova Bol Su/Lav Dok (Dokunce Bosalir!)",
-            InventoryItemKind.ToolFluidCauldron => slot.SubId == 0
-                ? "[Sol Tik] Havzadan Dev Kazan Doldur (3825 Br = 15 Blok)"
-                : "[Sag Tik] Cukur/Hendek Icine Dev Su/Lav Kutlesi Bosalt (Dokunce Bosalir!)",
-            InventoryItemKind.VoxelBlock => "[Sag Tik] Dunyaya Blok Yerlestir | [V] Mimari Sekil Degistir | [R] 24-Yon Dondur",
-            InventoryItemKind.OreChunk => slot.SubId == MaterialIdCatalog.QuartzGem
-                ? "[C] Basarak Madde Kristaline Enerji Yedir (1/3 -> 3/3 Uyandır!)"
-                : "[Sağ Tık] Kamp Ateşinde Kavur, Yel Değirmeninde Öğüt veya Yere Diz",
-            InventoryItemKind.MetalIngot => "[Sağ Tık] Dünyaya Koy veya Örste İşle",
-            InventoryItemKind.RoughStoneChunk => "Yerdeyken eline Çakmaktaşı alıp [R] ile Yont, Yel Değirmeninde Öğüt veya [Sağ Tık] Yere Taş Diz",
-            InventoryItemKind.LooseDirtClod => "[Sağ Tık] Kömür Yığını Örtüsü veya Harç Olarak Yere Koy",
-            InventoryItemKind.SandPile => "[Sağ Tık] İzabe Harcı veya Kil Karışımı İçin Yere Koy",
-            InventoryItemKind.ClayLump => "[Sağ Tık] İzabe Bacası Harcı Ör veya Hava Borusu/Pota Şekillendir",
-            InventoryItemKind.LeafPile => "[Sağ Tık] Kamp Ateşi Tutuşturucusu Olarak Zemine Koy",
-            InventoryItemKind.SplitFirewood => "[Sağ Tık] Kamp Ateşi / Kömür Yığını / Yel Değirmeni İçin Yere Diz",
-            InventoryItemKind.Stick => "[I] Çantada Sap / Yelken Kanadı Bağla veya [Sağ Tık] Yere Diz",
-            InventoryItemKind.FlintStone => "Yerdeki Kaba Taşa Bakıp [R] ile Taş Yont | Sönük Ateşe Çakarak Kıvılcımla Yak",
-            InventoryItemKind.PlantFiber => "[I] Çanta Ortasında Taş Başlık, Yelken Kanadı ve Kış Giysisi Bağlar",
-            InventoryItemKind.KnappedAxeHead => "[I] Çanta Ortasında: Balta Başı + Kuru Dal + Bitki Lifi -> Taş Balta",
-            InventoryItemKind.KnappedPickaxeHead => "[I] Çanta Ortasında: Kazma Başı + Kuru Dal + Bitki Lifi -> Taş Kazma",
-            InventoryItemKind.KnappedKnifeBlade => "[I] Çanta Ortasında: Bıçak Ağzı + Kuru Dal + Bitki Lifi -> Taş Bıçak",
-            InventoryItemKind.KnappedHammerHead => "[I] Çanta Ortasında: Çekiç Başı + Kuru Dal + 2x Lif -> Ağır Taş Çekiç",
-            InventoryItemKind.ToolStoneHammer => "[Sol Tık] Kavrulmuş Cevheri Kır veya Sıcak Sünger Demiri Düz Kayada Döv!",
-            InventoryItemKind.FoodRawMeat => "[Sağ Tık] Yanan Kamp Ateşinin Üstüne Koyarak Pişir (Unutursan Yanar!)",
-            InventoryItemKind.FoodBurntMeat => "Ateşte Fazla Kaldığı İçin Kömürleşmiş (Yenemez)",
-            InventoryItemKind.RawHide => "[I] Çantada Deri Körük veya Kış Giysisi / Zırh Astarı Üretimi",
-            InventoryItemKind.CharcoalChunk => "[Sağ Tık] İzabe Bacasına Üstten Doldur (1300 °C Yüksek Isı Yakıtı)",
-            InventoryItemKind.RoastedOreChunk => "Düz Kayada Taş Çekiçle Kır veya Yel Değirmeni Hunisine [Sağ Tık] ile Yükle",
-            InventoryItemKind.CrushedOrePowder => "[Sağ Tık] İzabe Bacasına Kömürle Katmanlı Olarak Doldur",
-            InventoryItemKind.ClayTuyerePipe => (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0
-                ? "Çiğ Kil! [Sağ Tık] ile Yanan Kamp Ateşinde 12 sn Pişir!"
-                : "[Sağ Tık] İzabe Bacasının Alt Deliğine Tak (Körük Bağlantısı)",
-            InventoryItemKind.LeatherBellows => "[Sağ Tık] Kil Hava Borusuna Tak ve [E/Sol Tık] ile Pompalayarak 1250 °C'ye Çık!",
-            InventoryItemKind.ClayCruciblePot => (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0
-                ? "Çiğ Pota! [Sağ Tık] ile Yanan Kamp Ateşinde 12 sn Pişir!"
-                : "[Sağ Tık] Bakır Eritmek İçin İzabe Fırınına Yerleştir",
-            InventoryItemKind.IronBloomSponge => "Sıcakken (>=720 °C) Düz Granit Kayada Çekiçle Döverek Cürufunu At!",
-            InventoryItemKind.WroughtIronBar => "Saf Dövme Demir — T2 Demir Alet ve Silah Üretimi",
-            InventoryItemKind.SlagShard => "İzabe Fırını veya Demir Dövme Sırasında Ayrışan Cüruf Atığı",
-            InventoryItemKind.WoodenWheel => "El Arabası veya Yel Değirmeni Kurulumunda Kullanılan Ahşap Çark",
-            InventoryItemKind.ResonanceCrystal => $"[C] Madde Kristali Aktifken [C] veya [Sağ Tık] ile Yedirerek Kristali Kademe T{Mathf.Clamp((int)slot.SubId, 2, 5)}'e Yükselt!",
-            InventoryItemKind.ArmorHelmet => "[Sağ Tık] Başa Kuşan / Çıkar (Kafa Hasar Koruması)",
-            InventoryItemKind.ArmorChestplate => "[Sağ Tık] Göğse Kuşan / Çıkar (Gövde Darbe & Termal Koruması)",
-            InventoryItemKind.ArmorVambrace => "[Sağ Tık] Kollara Kuşan / Çıkar (Kol Koruması)",
-            InventoryItemKind.ArmorGreaves => "[Sağ Tık] Bacaklara Kuşan / Çıkar (Bacak ve Ayak Koruması)",
-            InventoryItemKind.PotionHealth => "[Sol Tık] İç (+45 HP Can Yeniler)",
-            InventoryItemKind.PotionStamina => "[Sol Tık] İç (+70 EP Enerji Yeniler)",
-            InventoryItemKind.MedicalBandage => "[Sol Tık] Sar (Kanamayı Durdurur, +20 HP)",
-            InventoryItemKind.FoodCookedMeat => "[Sol Tık] Ye (+35 HP, +50 EP, Tokluk Sağlar)",
-            InventoryItemKind.FoodWildBerries => "[Sol Tık] Ye (+10 HP, +20 EP) veya Yel Değirmeninde Öğüt",
-            InventoryItemKind.FoodCleanWater => "[Sol Tık] İç (Susuzluğu Giderir, +40 EP)",
-            InventoryItemKind.PlaceableCampfire => "[Eski Prototip — Kamp Ateşi Artık Yere Dal + Yaprak Dizilip [T] ile Kurulur]",
-            InventoryItemKind.PlaceableStoneKiln => "[Eski Prototip — İzabe Fırını Artık Yere Taş + Kil Dizilip [T] ile Kurulur]",
-            InventoryItemKind.WindmillSailPanel => "[Sağ Tık] Yere Dizip [T]->[5] Yel Değirmeni Kur veya Fırtınada Yırtılan Kanadı Onar",
-            InventoryItemKind.WildGrainBundle => "[Sağ Tık] Yel Değirmeni Hunisine Yükle (6.000 J -> 2x Öğütülmüş Un)",
-            InventoryItemKind.MilledFlour => "Yel Değirmeninde Öğütülmüş İnce Un — Kamp Ateşinde Pişirme & Besin",
-            InventoryItemKind.CrushedFluxPowder => "[Sağ Tık] İzabe Fırınına Katkı Olarak Yükle (Cüruf Akışkanlığı Sağlar)",
-            InventoryItemKind.WovenClothTunic => "[Sağ Tık] İçlik Yuvasına Kuşan (0.45 clo | Islanırsa %82 Yalıtım Kaybeder, Ateşte Hızlı Kurur)",
-            InventoryItemKind.OiledLeatherWindbreaker => "[Sağ Tık] Rüzgârlık Yuvasına Kuşan (0.80 clo | %88 Wind Chill Kesici & %80 Su İtici)",
-            InventoryItemKind.HeavyFurWinterParka => "[Sağ Tık] Gövde Yuvasına Kuşan (1.45 clo | Tipi ve Dondurucu Soğukta Normotermi Kalkanı)",
-            InventoryItemKind.FurLinedWinterBoots => "[Sağ Tık] Çizme Yuvasına Kuşan (1.45 clo | Derin Kar ve Buz Tutma Direnci)",
-            InventoryItemKind.LogDebarked or InventoryItemKind.TimberPlank or InventoryItemKind.TimberBeam => "[T] Ekol 1-2 İnşa veya Bıçkı Sehpası / Şantiye Yığını ([C] Kristal kullanmaz!)",
-            InventoryItemKind.WattlePanel or InventoryItemKind.AdobeBrick => "[T] Ekol 1-2 Dolgu Duvarı (Rüzgâr & Isı Kalkanı — Çatı Saçağıyla Koruyun)",
-            InventoryItemKind.ChinkingMossClay => "[Sol Tık] Kütük Duvar Aralıklarına Sür -> Kapalı Sıcak Oda (Seal >= 0.70)",
-            InventoryItemKind.LimestoneChunk => "Kireç Fırınında 900 °C'de 35 sn Yak -> Sönmemiş Kireç (CaO)",
-            InventoryItemKind.QuicklimePowder => "Söndürme Teknesinde +Su Kovası (6 sn) -> Sönmüş Kireç (Yağmurdan Koruyun!)",
-            InventoryItemKind.SlakedLimePaste => "Harç Teknesinde +1x Kum + Su -> 2x Kireç Harcı (+1x Pişmiş Tuğla = Horasan Harcı)",
-            InventoryItemKind.MortarBucket => slot.SubId == 1
-                ? "Mala ile Taş/Tuğla/Kemer Sırasına Sür (Su Geçirmez Horasan: 180s Yük / 450s Tam Sertleşme)"
-                : "Mala ile Taş/Tuğla Sırasına Sür (Karar A2: 240s Yük Taşıma / 600s Tam Sertleşme)",
-            InventoryItemKind.AshlarBlock or InventoryItemKind.FiredBrick or InventoryItemKind.RoofTile or InventoryItemKind.GlassPane => "[T] Ekol 3-4 Gerçek İnşa (%100 Vakum Bağışık — [C] Kristal Üretemez!)",
-            InventoryItemKind.IronHardware => "Kapı/Kepenk Menteşesi, Kilit, Taş Keneti ve İskele/Vinç Montajı",
-            InventoryItemKind.ThatchBundle or InventoryItemKind.WoodShingle => "[T] Ekol 1-2 Eğimli Çatı Kaplaması",
-            InventoryItemKind.ToolTrowel => "[Sol Tık Basılı Tut] Şantiye Yığınından Sürüklemeli Şaşırtmalı Harç Duvarı Ör",
-            InventoryItemKind.ToolChalkLine => "[Sol Tık] İki Köşe Kazığı Çakarak 90° Gönye & Su Terazisi Kılavuzu Çek ([E] Topla)",
-            InventoryItemKind.ToolHandSaw => "Bıçkı Sehpasında 2 Darbede Kalas, Ana Kiriş & Mertek Biç",
-            InventoryItemKind.ToolMasonChisel => "Taşçı Tezgâhında 2 Darbede Kesme Taş, Mermer & Kemer Taşı Yont",
-            InventoryItemKind.ToolAdze => "Ham Kütük Kabuğu Soy, Kırlangıç Kertik Aç & Ahşap Zona Yar",
-            InventoryItemKind.RopeAndPulley => "Ahşap İskele Tepesine Palanga veya Döner Şantiye Vinci Kur",
-            InventoryItemKind.ModularScaffoldingKit => "[T] Dış Cepheye Kur (Platform + İç Merdiven + 0.95m Korkuluk | [K] Sök (%100 İade))",
-            InventoryItemKind.PulleyCraneKit => "[T] Şantiye Vinci Kur (14.0 m Otomatik Yığın Besleme & 250 kg Taş/Mermer Kaldırma)",
-            InventoryItemKind.SimpleWoodenLadder => "[T] veya [Sağ Tık] Duvara/Kirişe Daya (3.4m Dik Tırmanış | [K] Sök)",
-            InventoryItemKind.DoorKit => "[T] Kapı Kasasına Tak | [E] Aç/Kapa | [Shift+E] İç Sürgüyü Kilitle",
-            InventoryItemKind.WindowKit => "[T] Pencere Kasasına Tak | [E] Kepenk/Kanat Aç-Kapa (Kapsülü Tutar, Açıkken Ok Geçirir)",
-            InventoryItemKind.StairKit => "[T] Katlar Arası Merdiven Kur (Üst Döşemede >= 1.95m StairwellTrimmerOpening Açın)",
-            InventoryItemKind.FireplaceChimneyKit => "[T] Taş/Toprak Zemine Kur (Yanıcı Ahşaptan >= 1.20 m veya Taş Yangın Duvarı!)",
-            InventoryItemKind.InteriorFurnitureKit => "[T] İç Mekân Masa, Bank, 16-Yuva Sandık, Raf & Duvar Meşale Askısı Yerleştir",
-            InventoryItemKind.ToolShovel => "[Sol Tık] Kireç İpi Boyunca Temel Hendeği Kaz, Toprak/Kum/Çakıl Çıkar",
-            InventoryItemKind.ToolEarthTamper => "[Sol Tık] Hendek Blokajını veya Kayar Kalıptaki Toprağı %50 Sıkıştır (-> 0sn Kalıp Sökümü!)",
-            InventoryItemKind.ToolPlumbAndLevel => "Eldeyken Duvar/Dikme Diklik Açısını ve Kot Farkını Gösterir (+Hizalı İnşa Bonusu)",
-            InventoryItemKind.WoodenStake => "[Sol Tık] Kireç İpi Kazığı Çak, Geçici Payanda Sabitle veya Kazıklı Temel Kur",
-            InventoryItemKind.WoodenDowelPeg => "[Sol Tık Basılı + F] Eldeki Ahşabı Çak (0 Demir) | Kütük Kertik Kilidi",
-            InventoryItemKind.WroughtIronNail => "[Sol Tık Basılı + F] Elde Çekiç Varken Ahşabı Demir Çiviyle Sağlam Çak",
-            InventoryItemKind.BentIronNail => "Sökümden Kalan Eğik Demir Çivi — Örste/Çanta İçi Düzeltme veya Döküm Hurdası",
-            InventoryItemKind.TemporaryWoodBrace => "[Sol Tık] Dikme/Çerçeveyi 45° Geçici Sabitle | Üst Kuşak/OSB Sonrası [Shift+E] %100 İade",
-            InventoryItemKind.CobMudBall => "[Sol Tık / Sürükle] Kavisli Kalıpsız Cob Duvar Ör (Katman <= 45cm, 90sn Kuruma)",
-            InventoryItemKind.RammedEarthMixBucket => "[Sol Tık / Sürükle] Kayar Toprak Kalıbına Dök -> Tokmakla Sıkıştır",
-            InventoryItemKind.GroovedTimberPost => "[Sol Tık] Dikmeli-Kanallı Kütük İskeleti Dik -> Geçici 45° Payandayla Sabitle",
-            InventoryItemKind.TimberFormworkBoard => "[Sol Tık / Sürükle] Platform Duvarı Shear Wall veya Beton Kalıbına Kilitle",
-            InventoryItemKind.WoodenArchCentering => "[Sol Tık] İki Söve Arasına Kemer Kalıbı Kur | Kilit Taşı + Kür Sonrası [Shift+E] %100 İade",
-            InventoryItemKind.SlidingEarthFormwork => "[Sol Tık] Rammed Earth Kalıbı Kur | Tokmaklama Sonrası 0 sn'de [Shift+E] Sök & Taşı",
-            InventoryItemKind.FloorJoistIronStrap => "[Sol Tık] Döşeme Kirişini Taş/Tuğla Dış Duvara Çelik Gergi Şeridiyle Kilitle",
-            InventoryItemKind.PortlandCementBag => slot.SubId == 1
-                ? "[Sağ Tık] Yel Değirmeni Hunisine Yükle -> [E] 4x Portland Çimento Torbası Al"
-                : "Harç & Beton Teknesinde 2x Kum + 3x Çakıl + Su ile Taze Beton Karıştır",
-            InventoryItemKind.FreshConcreteBucket => "[Sol Tık / Sürükle] Kalıp ve Dikme Ormanı Üzerine Monolitik Beton Dök -> Demir Şişle Sıkıştır",
-            InventoryItemKind.SteelRebarBundle => "[Sol Tık] Temel L-Filizi, Etriyeli Kolon Kafesi ve Tabliye Donatısı Yerleştir",
-            InventoryItemKind.TimberWedgeShoringProp => "[Sol Tık] Betonarme Tabliye Altına Kamalı Ahşap Dikme Kur | %75 Kür (300sn) Sonrası [Shift+E] %100 İade",
-            InventoryItemKind.SteelAnchorBoltSet => "[Sol Tık] Betonarme Temele Çelik H-Kolon Ankraj Şablonu Kur",
-            InventoryItemKind.SteelHBeamColumn => "[Sol Tık] H/I Profil Çelik Kolon & Kiriş Kur -> Geçici Çelik Halat + Lokma Anahtarı",
-            InventoryItemKind.SteelGuyWireBrace => "[Sol Tık] Çelik Kolonu Rüzgâra Karşı Geçici Ger | X-Çapraz Sonrası [Shift+E] %100 İade",
-            InventoryItemKind.SteelXBraceAndDeck => "[Sol Tık] Kalıcı Çelik X-Çapraz veya Dikmesiz Trapez Sac Tabliye Döşe ([V] Varyant)",
-            InventoryItemKind.IronTampingRod => "[Sol Tık] Taze Dökülen Betonu Demir Şişle Sıkıştırarak Hava Boşluklarını Al (%100 Mukavemet)",
-            InventoryItemKind.BlacksmithBoxSpannerAndDriftPin => "[Sol Tık] Çelik Kolon/Kiriş Bulonlarını Snug-Tight -> Tam Tork Rijit Kilitle",
-            InventoryItemKind.ToolSledgehammer => "[Sol Tık ×2 (3.0 sn)] Taşıyıcı/Prizli Bloğu Parçala (%0 Sağlam / %60 Moloz)",
-            InventoryItemKind.DemolitionChargeTNT => "[Sağ Tık] 3 sn Fitilli TNT Yerleştir (4.5 m Çekirdek) | [E Basılı] 2.5 sn İptal",
-            InventoryItemKind.SteamRockDrill => "[Sol Tık Basılı] Sert Kayayı Kazmanın 2× Hızında Kır (25 sn Sonra 10 sn Soğuma)",
-            InventoryItemKind.CoalChunk => "Yüksek Isı Fırınında 1410°C Çelik Dökümü veya Kazanda 45 sn Ön Isıtma İçin Kullan",
-            InventoryItemKind.DryingRuneStone => "Kurutma Rafı Yakınına (6.5 m) Yerleştir: 6× Kurutma Hızı (İstiflenmez, Max Alınır)",
-            InventoryItemKind.FlameTimeRuneStone => "ClampKiln / Kazan Yakınına (6.5 m) Yerleştir: 4× Isıtma/Pişirme Hızı",
-            InventoryItemKind.CoolingRuneStone => "ClampKiln Yakınına (6.5 m) Yerleştir: 4× Soğuma Hızı",
-            InventoryItemKind.BoilerRepairPatchKit => "Soğumuş Kazanda [E]: +%35 Gövde Bütünlüğü & Tıkalı Valf Temizliği",
-            _ => string.Empty
-        };
+            InventoryItemKind k = slot.Kind;
+            if (k == InventoryItemKind.Empty) return string.Empty;
+            byte sub = slot.SubId;
+
+            if (k == InventoryItemKind.WeaponSword && sub == 1)
+                return "[Sol Tık+Fare] Hızlı Kesik & Savunma | [I] Kumaş Çantada Üretildi";
+            if (k == InventoryItemKind.ToolPickaxe && sub == 1)
+                return "[Sol Tık+Fare] Taş, Kömür, Bakır ve Rezonans Kuvarsı Kazma (T1 İlkel)";
+            if (k == InventoryItemKind.ToolAxe && sub == 1)
+                return "[Sol Tık+Fare] Ağaç Devirme, Yerdeki Kütükleri Kırma & Odun Kesme (T1 İlkel)";
+            if (k == InventoryItemKind.ToolFluidFlask && sub != 0)
+                return "[Sag Tik] Dunyaya Az Su/Lav Dok (Dokunce Bosalir!) | [Sol Tik] Eksigi Tamamla";
+            if (k == InventoryItemKind.ToolFluidBucket && sub != 0)
+                return "[Sag Tik] Dunyaya 1 Kova Bol Su/Lav Dok (Dokunce Bosalir!)";
+            if (k == InventoryItemKind.ToolFluidCauldron && sub != 0)
+                return "[Sag Tik] Cukur/Hendek Icine Dev Su/Lav Kutlesi Bosalt (Dokunce Bosalir!)";
+            if (k == InventoryItemKind.OreChunk && sub == MaterialIdCatalog.QuartzGem)
+                return "[C] Basarak Madde Kristaline Enerji Yedir (1/3 -> 3/3 Uyandır!)";
+            if (k == InventoryItemKind.ClayTuyerePipe && (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0)
+                return "Çiğ Kil! [Sağ Tık] ile Yanan Kamp Ateşinde 12 sn Pişir!";
+            if (k == InventoryItemKind.ClayCruciblePot && (slot.ShapeDna.Flags & PhysicalItemShapeDna.FlagUnfiredClay) != 0)
+                return "Çiğ Pota! [Sağ Tık] ile Yanan Kamp Ateşinde 12 sn Pişir!";
+            if (k == InventoryItemKind.ResonanceCrystal)
+                return $"[C] Madde Kristali Aktifken [C] veya [Sağ Tık] ile Yedirerek Kristali Kademe T{Mathf.Clamp((int)sub, 2, 5)}'e Yükselt!";
+            if (k == InventoryItemKind.MortarBucket && sub == 1)
+                return "Mala ile Taş/Tuğla/Kemer Sırasına Sür (Su Geçirmez Horasan: 180s Yük / 450s Tam Sertleşme)";
+            if (k == InventoryItemKind.PortlandCementBag && sub == 1)
+                return "[Sağ Tık] Yel Değirmeni Hunisine Yükle -> [E] 4x Portland Çimento Torbası Al";
+
+            return MasterItemRegistry.Get(k).UsageHintTr;
+        }
 
         private string FormatSlotTooltip(
             in VisualInventorySlot slot,
@@ -5777,6 +5078,16 @@ namespace Stratocraft.Character
             return created;
         }
 
+        private static Color UnpackRgbaColor(uint packed)
+        {
+            if (packed == 0) return Color.white;
+            return new Color32(
+                (byte)((packed >> 24) & 0xFF),
+                (byte)((packed >> 16) & 0xFF),
+                (byte)((packed >> 8) & 0xFF),
+                (byte)(packed & 0xFF));
+        }
+
         private static Texture2D BuildProceduralItemIcon(in VisualInventorySlot slot, CombatWeaponArchetype swordArch)
         {
             const int S = 48;
@@ -5792,192 +5103,134 @@ namespace Stratocraft.Character
                 for (int x = 0; x < S; x++)
                     tex.SetPixel(x, y, clear);
 
-            switch (slot.Kind)
+            ref readonly MasterItemDefinition def = ref MasterItemRegistry.Get(slot.Kind);
+            switch (def.IconArchetype)
             {
-                case InventoryItemKind.Empty: DrawEmptyHandIcon(tex); break;
-                case InventoryItemKind.WeaponSword: DrawSwordIcon(tex, swordArch, slot.SubId == 1); break;
-                case InventoryItemKind.WeaponKatana: DrawSwordIcon(tex, CombatWeaponArchetype.Katana, false); break;
-                case InventoryItemKind.WeaponGreatsword: DrawSwordIcon(tex, CombatWeaponArchetype.Greatsword, false); break;
-                case InventoryItemKind.WeaponRapier: DrawSwordIcon(tex, CombatWeaponArchetype.Rapier, false); break;
-                case InventoryItemKind.ScrollMartialStance: DrawMartialScrollIcon(tex, slot.SubId); break;
-                case InventoryItemKind.ToolPickaxe: DrawPickaxeIcon(tex, slot.SubId == 1); break;
-                case InventoryItemKind.ToolAxe: DrawAxeIcon(tex, slot.SubId == 1); break;
-                case InventoryItemKind.ToolMicroChisel: DrawChiselIcon(tex); break;
-                case InventoryItemKind.ToolFluidFlask: DrawFluidFlaskIcon(tex, slot.SubId); break;
-                case InventoryItemKind.ToolFluidBucket: DrawFluidBucketIcon(tex, slot.SubId); break;
-                case InventoryItemKind.ToolFluidCauldron: DrawFluidCauldronIcon(tex, slot.SubId); break;
-                case InventoryItemKind.VoxelBlock: DrawIsometricVoxelCubeIcon(tex, slot.SubId); break;
-                case InventoryItemKind.OreChunk: DrawOreChunkIcon(tex, slot.SubId); break;
-                case InventoryItemKind.MetalIngot: DrawIngotIcon(tex, slot.SubId); break;
-                case InventoryItemKind.RoughStoneChunk: DrawRoughStoneIcon(tex, slot.SubId); break;
-                case InventoryItemKind.LooseDirtClod: DrawLooseDirtIcon(tex); break;
-                case InventoryItemKind.SplitFirewood: DrawFirewoodIcon(tex, slot.SubId); break;
-                case InventoryItemKind.Stick: DrawStickIcon(tex); break;
-                case InventoryItemKind.FlintStone: DrawFlintStoneIcon(tex); break;
-                case InventoryItemKind.PlantFiber: DrawPlantFiberIcon(tex); break;
-                case InventoryItemKind.KnappedAxeHead: DrawKnappedHeadIcon(tex, 0); break;
-                case InventoryItemKind.KnappedPickaxeHead: DrawKnappedHeadIcon(tex, 1); break;
-                case InventoryItemKind.KnappedKnifeBlade: DrawKnappedHeadIcon(tex, 2); break;
-                case InventoryItemKind.KnappedHammerHead: DrawKnappedHeadIcon(tex, 3); break;
-                case InventoryItemKind.LeafPile: DrawLeafPileIcon(tex); break;
-                case InventoryItemKind.ClayLump: DrawSoilMoundIcon(tex, new Color(0.58f, 0.42f, 0.34f, 1f), new Color(0.70f, 0.54f, 0.44f, 1f)); break;
-                case InventoryItemKind.SandPile: DrawSoilMoundIcon(tex, new Color(0.84f, 0.74f, 0.46f, 1f), new Color(0.94f, 0.86f, 0.58f, 1f)); break;
-                case InventoryItemKind.ToolStoneHammer: DrawHammerIcon(tex, slot.SubId == 1); break;
-                case InventoryItemKind.FoodRawMeat: DrawRawMeatIcon(tex, false); break;
-                case InventoryItemKind.FoodBurntMeat: DrawRawMeatIcon(tex, true); break;
-                case InventoryItemKind.RawHide: DrawRawHideIcon(tex); break;
-                case InventoryItemKind.CharcoalChunk: DrawCharcoalChunkIcon(tex); break;
-                case InventoryItemKind.RoastedOreChunk: DrawOreChunkIcon(tex, slot.SubId == 0 ? MaterialIdCatalog.IronOre : slot.SubId); break;
-                case InventoryItemKind.CrushedOrePowder: DrawSoilMoundIcon(tex, new Color(0.54f, 0.28f, 0.20f, 1f), new Color(0.76f, 0.42f, 0.26f, 1f)); break;
-                case InventoryItemKind.ClayTuyerePipe: DrawTuyereIcon(tex); break;
-                case InventoryItemKind.LeatherBellows: DrawBellowsIcon(tex); break;
-                case InventoryItemKind.ClayCruciblePot: DrawCrucibleIcon(tex); break;
-                case InventoryItemKind.IronBloomSponge: DrawBloomSpongeIcon(tex); break;
-                case InventoryItemKind.WroughtIronBar: DrawWroughtIronBarIcon(tex); break;
-                case InventoryItemKind.SlagShard: DrawSlagShardIcon(tex); break;
-                case InventoryItemKind.WoodenWheel: DrawWoodenWheelIcon(tex); break;
-                case InventoryItemKind.ArmorHelmet: DrawHelmetIcon(tex, slot.SubId); break;
-                case InventoryItemKind.ArmorChestplate: DrawChestplateIcon(tex, slot.SubId); break;
-                case InventoryItemKind.ArmorVambrace: DrawVambraceIcon(tex, slot.SubId); break;
-                case InventoryItemKind.ArmorGreaves: DrawGreavesIcon(tex, slot.SubId); break;
-                case InventoryItemKind.PotionHealth: DrawPotionBottleIcon(tex, new Color(0.88f, 0.18f, 0.18f, 1f)); break;
-                case InventoryItemKind.PotionStamina: DrawPotionBottleIcon(tex, new Color(0.22f, 0.82f, 0.32f, 1f)); break;
-                case InventoryItemKind.MedicalBandage: DrawBandageIcon(tex); break;
-                case InventoryItemKind.FoodCookedMeat: DrawCookedMeatIcon(tex); break;
-                case InventoryItemKind.FoodWildBerries: DrawBerriesIcon(tex); break;
-                case InventoryItemKind.FoodCleanWater: DrawCleanWaterIcon(tex); break;
-                case InventoryItemKind.PlaceableCampfire: DrawCampfireIcon(tex); break;
-                case InventoryItemKind.PlaceableStoneKiln: DrawStoneKilnIcon(tex); break;
-                case InventoryItemKind.ResonanceCrystal: DrawResonanceCrystalIcon(tex, slot.SubId); break;
-                case InventoryItemKind.WindmillSailPanel: DrawWindmillSailIcon(tex); break;
-                case InventoryItemKind.WildGrainBundle: DrawWildGrainIcon(tex); break;
-                case InventoryItemKind.MilledFlour: DrawFlourSackIcon(tex); break;
-                case InventoryItemKind.CrushedFluxPowder: DrawFluxPowderIcon(tex); break;
-                case InventoryItemKind.WovenClothTunic: DrawClothTunicIcon(tex); break;
-                case InventoryItemKind.OiledLeatherWindbreaker: DrawLeatherWindbreakerIcon(tex); break;
-                case InventoryItemKind.HeavyFurWinterParka: DrawFurParkaIcon(tex); break;
-                case InventoryItemKind.FurLinedWinterBoots: DrawFurBootsIcon(tex); break;
-                case InventoryItemKind.LogDebarked: DrawLogDebarkedIcon(tex); break;
-                case InventoryItemKind.TimberPlank: DrawTimberPlankIcon(tex); break;
-                case InventoryItemKind.TimberBeam: DrawTimberBeamIcon(tex); break;
-                case InventoryItemKind.WattlePanel: DrawWattlePanelIcon(tex); break;
-                case InventoryItemKind.AdobeBrick: DrawAdobeBrickIcon(tex); break;
-                case InventoryItemKind.ChinkingMossClay: DrawChinkingMossClayIcon(tex); break;
-                case InventoryItemKind.LimestoneChunk: DrawLimestoneChunkIcon(tex); break;
-                case InventoryItemKind.QuicklimePowder: DrawQuicklimePowderIcon(tex); break;
-                case InventoryItemKind.SlakedLimePaste: DrawSlakedLimePasteIcon(tex); break;
-                case InventoryItemKind.MortarBucket: DrawMortarBucketIcon(tex, slot.SubId == 1); break;
-                case InventoryItemKind.AshlarBlock: DrawAshlarBlockIcon(tex); break;
-                case InventoryItemKind.FiredBrick: DrawFiredBrickIcon(tex); break;
-                case InventoryItemKind.RoofTile: DrawRoofTileIcon(tex); break;
-                case InventoryItemKind.IronHardware: DrawIronHardwareIcon(tex); break;
-                case InventoryItemKind.GlassPane: DrawGlassPaneIcon(tex); break;
-                case InventoryItemKind.ThatchBundle: DrawThatchBundleIcon(tex); break;
-                case InventoryItemKind.WoodShingle: DrawWoodShingleIcon(tex); break;
-                case InventoryItemKind.ToolTrowel: DrawTrowelIcon(tex, slot.SubId == 1); break;
-                case InventoryItemKind.ToolChalkLine: DrawChalkLineIcon(tex); break;
-                case InventoryItemKind.ToolHandSaw: DrawHandSawIcon(tex, slot.SubId == 1); break;
-                case InventoryItemKind.ToolMasonChisel: DrawMasonChiselIcon(tex); break;
-                case InventoryItemKind.ToolAdze: DrawAdzeIcon(tex, slot.SubId == 1); break;
-                case InventoryItemKind.RopeAndPulley: DrawRopeAndPulleyIcon(tex); break;
-                case InventoryItemKind.ModularScaffoldingKit: DrawScaffoldingKitIcon(tex); break;
-                case InventoryItemKind.PulleyCraneKit: DrawPulleyCraneKitIcon(tex); break;
-                case InventoryItemKind.SimpleWoodenLadder: DrawSimpleWoodenLadderIcon(tex); break;
-                case InventoryItemKind.DoorKit: DrawDoorIcon(tex, slot.SubId); break;
-                case InventoryItemKind.WindowKit: DrawWindowIcon(tex, slot.SubId); break;
-                case InventoryItemKind.StairKit: DrawStairIcon(tex, slot.SubId); break;
-                case InventoryItemKind.FireplaceChimneyKit: DrawFireplaceChimneyKitIcon(tex); break;
-                case InventoryItemKind.InteriorFurnitureKit: DrawFurnitureKitIcon(tex, slot.SubId); break;
-                case InventoryItemKind.ToolShovel: DrawShovelIcon(tex, slot.SubId == 1); break;
-                case InventoryItemKind.ToolEarthTamper: DrawEarthTamperIcon(tex); break;
-                case InventoryItemKind.ToolPlumbAndLevel: DrawPlumbAndLevelIcon(tex); break;
-                case InventoryItemKind.WoodenStake: DrawWoodenStakeIcon(tex); break;
-                case InventoryItemKind.WoodenDowelPeg: DrawWoodenDowelPegIcon(tex); break;
-                case InventoryItemKind.WroughtIronNail: DrawWroughtIronNailIcon(tex); break;
-                case InventoryItemKind.BentIronNail: DrawBentIronNailIcon(tex); break;
-                case InventoryItemKind.TemporaryWoodBrace: DrawTemporaryWoodBraceIcon(tex); break;
-                case InventoryItemKind.GroovedTimberPost: DrawGroovedTimberPostIcon(tex); break;
-                case InventoryItemKind.CobMudBall: DrawCobMudBallIcon(tex); break;
-                case InventoryItemKind.RammedEarthMixBucket: DrawRammedEarthBucketIcon(tex); break;
-                case InventoryItemKind.FreshConcreteBucket: DrawFreshConcreteBucketIcon(tex); break;
-                case InventoryItemKind.TimberFormworkBoard: DrawPlywoodPanelIcon(tex); break;
-                case InventoryItemKind.WoodenArchCentering: DrawWoodenArchCenteringIcon(tex); break;
-                case InventoryItemKind.SlidingEarthFormwork: DrawSlidingFormworkIcon(tex); break;
-                case InventoryItemKind.TimberWedgeShoringProp: DrawTelescopicPropIcon(tex); break;
-                case InventoryItemKind.FloorJoistIronStrap: DrawFloorJoistStrapIcon(tex); break;
-                case InventoryItemKind.SteelRebarBundle: DrawSteelRebarBundleIcon(tex); break;
-                case InventoryItemKind.SteelAnchorBoltSet: DrawSteelAnchorBoltIcon(tex); break;
-                case InventoryItemKind.SteelGuyWireBrace: DrawSteelGuyWireIcon(tex); break;
-                case InventoryItemKind.PortlandCementBag: DrawPortlandCementIcon(tex, slot.SubId == 1); break;
-                case InventoryItemKind.SteelHBeamColumn: DrawSteelHBeamIcon(tex); break;
-                case InventoryItemKind.SteelXBraceAndDeck: DrawSteelXBraceDeckIcon(tex); break;
-                case InventoryItemKind.IronTampingRod: DrawConcreteVibratorIcon(tex); break;
-                case InventoryItemKind.BlacksmithBoxSpannerAndDriftPin: DrawTorqueWrenchIcon(tex); break;
-                case InventoryItemKind.WoodenFormworkMallet: DrawWoodenStakeIcon(tex); break;
-                case InventoryItemKind.ResonanceCompactionStaff: DrawConcreteVibratorIcon(tex); break;
-                case InventoryItemKind.QuarryFeatherAndWedges: DrawWoodenDowelPegIcon(tex); break;
-                case InventoryItemKind.BeltedWorkLantern:
-                case InventoryItemKind.TripodSiteFloodlight: DrawSteelAnchorBoltIcon(tex); break;
-                case InventoryItemKind.PozzolanaVolcanicAsh:
-                case InventoryItemKind.CrushedGravelAggregate:
-                case InventoryItemKind.CementClinkerNodule: DrawPortlandCementIcon(tex, true); break;
-                case InventoryItemKind.GrobetonLevelingBucket:
-                case InventoryItemKind.RomanPozzolanaConcreteBucket:
-                case InventoryItemKind.HydraulicResonanceConcreteBucket: DrawFreshConcreteBucketIcon(tex); break;
-                case InventoryItemKind.IronScrewJackProp: DrawTelescopicPropIcon(tex); break;
-                case InventoryItemKind.BrickHod:
-                case InventoryItemKind.LogAndSteelCart:
-                case InventoryItemKind.SiteTarpaulinShed:
-                case InventoryItemKind.StrawShippingCrate:
-                case InventoryItemKind.HandQuernStone:
-                case InventoryItemKind.ConcreteMixingTrough:
-                case InventoryItemKind.MortarSlakingTrough:
-                case InventoryItemKind.SiteBrazier:
-                case InventoryItemKind.WaterwheelAssembly:
-                case InventoryItemKind.MechanicalAutoBellows:
-                case InventoryItemKind.ContinuousPaddleMixer: DrawSlidingFormworkIcon(tex); break;
-                case InventoryItemKind.HaulerCarryHook: DrawFloorJoistStrapIcon(tex); break;
-                case InventoryItemKind.IronTongs: DrawFloorJoistStrapIcon(tex); break;
-                case InventoryItemKind.WoodAsh: DrawSoilMoundIcon(tex, new Color(0.56f, 0.56f, 0.54f, 1f), new Color(0.76f, 0.76f, 0.73f, 1f)); break;
-                case InventoryItemKind.BrickRubble: DrawRoughStoneIcon(tex, MaterialIdCatalog.FiredClayBrick); break;
-                case InventoryItemKind.ToolSledgehammer: DrawSledgehammerIcon(tex); break;
-                case InventoryItemKind.DemolitionChargeTNT: DrawDemolitionTntIcon(tex); break;
-                case InventoryItemKind.SteamRockDrill: DrawMachineryAccentIcon(tex, new Color(0.76f, 0.56f, 0.22f, 1f)); break;
-                case InventoryItemKind.CoalChunk: DrawRoughStoneIcon(tex, MaterialIdCatalog.Coal); break;
-                case InventoryItemKind.SteelIngot: DrawMachineryAccentIcon(tex, new Color(0.58f, 0.64f, 0.72f, 1f)); break;
-                case InventoryItemKind.ForgedIronPlate:
-                case InventoryItemKind.MachinedShaftAxle:
-                case InventoryItemKind.RivetFastenerSet:
-                case InventoryItemKind.GearWheel:
-                case InventoryItemKind.SteamPiston:
-                case InventoryItemKind.PressureSafetyValve:
-                case InventoryItemKind.MechanicalRelayCoil:
-                case InventoryItemKind.BoilerRepairPatchKit:
-                case InventoryItemKind.CopperWireSpool:
-                    DrawMachineryAccentIcon(tex, new Color(0.78f, 0.48f, 0.22f, 1f));
+                case ItemIconArchetype.EmptyHand: DrawEmptyHandIcon(tex); break;
+                case ItemIconArchetype.WeaponSword: DrawSwordIcon(tex, swordArch, slot.SubId == 1); break;
+                case ItemIconArchetype.WeaponKatana: DrawSwordIcon(tex, CombatWeaponArchetype.Katana, false); break;
+                case ItemIconArchetype.WeaponGreatsword: DrawSwordIcon(tex, CombatWeaponArchetype.Greatsword, false); break;
+                case ItemIconArchetype.WeaponRapier: DrawSwordIcon(tex, CombatWeaponArchetype.Rapier, false); break;
+                case ItemIconArchetype.MartialScroll: DrawMartialScrollIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.Pickaxe: DrawPickaxeIcon(tex, slot.SubId == 1); break;
+                case ItemIconArchetype.Axe: DrawAxeIcon(tex, slot.SubId == 1); break;
+                case ItemIconArchetype.MicroChisel: DrawChiselIcon(tex); break;
+                case ItemIconArchetype.FluidFlask: DrawFluidFlaskIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.FluidBucket: DrawFluidBucketIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.FluidCauldron: DrawFluidCauldronIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.VoxelCube: DrawIsometricVoxelCubeIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.OreChunk:
+                    DrawOreChunkIcon(tex, slot.SubId == 0 && def.PrimaryMaterialId != 0 ? def.PrimaryMaterialId : slot.SubId);
                     break;
-                case InventoryItemKind.SteamBoiler:
-                case InventoryItemKind.SteamEngineBlock:
-                case InventoryItemKind.TrackedChassisKit:
-                case InventoryItemKind.ExcavatorBoomAndBucket:
-                case InventoryItemKind.SteamExcavatorKit:
-                case InventoryItemKind.SteamTowerCraneKit:
-                case InventoryItemKind.SteamConcretePumpKit:
-                case InventoryItemKind.RopeSiteHoistKit:
-                case InventoryItemKind.LatheAndAnvilStation:
-                case InventoryItemKind.MechanicalAssemblyBench:
-                case InventoryItemKind.HeavyMachineryYardBay:
-                    DrawMachineryAccentIcon(tex, new Color(0.46f, 0.34f, 0.20f, 1f));
+                case ItemIconArchetype.MetalIngot: DrawIngotIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.RoughStone:
+                    DrawRoughStoneIcon(tex, slot.SubId == 0 && def.PrimaryMaterialId != 0 ? def.PrimaryMaterialId : slot.SubId);
                     break;
-                case InventoryItemKind.DryingRuneStone:
-                    DrawMachineryAccentIcon(tex, new Color(0.95f, 0.78f, 0.26f, 1f));
+                case ItemIconArchetype.LooseDirt: DrawLooseDirtIcon(tex); break;
+                case ItemIconArchetype.Firewood: DrawFirewoodIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.Stick: DrawStickIcon(tex); break;
+                case ItemIconArchetype.FlintStone: DrawFlintStoneIcon(tex); break;
+                case ItemIconArchetype.PlantFiber: DrawPlantFiberIcon(tex); break;
+                case ItemIconArchetype.KnappedAxeHead: DrawKnappedHeadIcon(tex, 0); break;
+                case ItemIconArchetype.KnappedPickaxeHead: DrawKnappedHeadIcon(tex, 1); break;
+                case ItemIconArchetype.KnappedKnifeBlade: DrawKnappedHeadIcon(tex, 2); break;
+                case ItemIconArchetype.KnappedHammerHead: DrawKnappedHeadIcon(tex, 3); break;
+                case ItemIconArchetype.LeafPile: DrawLeafPileIcon(tex); break;
+                case ItemIconArchetype.SoilMound:
+                    DrawSoilMoundIcon(tex, UnpackRgbaColor(def.IconColorRgba), UnpackRgbaColor(def.IconSecondaryRgba));
                     break;
-                case InventoryItemKind.FlameTimeRuneStone:
-                    DrawMachineryAccentIcon(tex, new Color(0.96f, 0.34f, 0.14f, 1f));
-                    break;
-                case InventoryItemKind.CoolingRuneStone:
-                    DrawMachineryAccentIcon(tex, new Color(0.28f, 0.74f, 0.96f, 1f));
-                    break;
+                case ItemIconArchetype.StoneHammer: DrawHammerIcon(tex, slot.SubId == 1); break;
+                case ItemIconArchetype.RawMeat: DrawRawMeatIcon(tex, false); break;
+                case ItemIconArchetype.BurntMeat: DrawRawMeatIcon(tex, true); break;
+                case ItemIconArchetype.RawHide: DrawRawHideIcon(tex); break;
+                case ItemIconArchetype.CharcoalChunk: DrawCharcoalChunkIcon(tex); break;
+                case ItemIconArchetype.TuyerePipe: DrawTuyereIcon(tex); break;
+                case ItemIconArchetype.LeatherBellows: DrawBellowsIcon(tex); break;
+                case ItemIconArchetype.ClayCrucible: DrawCrucibleIcon(tex); break;
+                case ItemIconArchetype.BloomSponge: DrawBloomSpongeIcon(tex); break;
+                case ItemIconArchetype.WroughtIronBar: DrawWroughtIronBarIcon(tex); break;
+                case ItemIconArchetype.SlagShard: DrawSlagShardIcon(tex); break;
+                case ItemIconArchetype.WoodenWheel: DrawWoodenWheelIcon(tex); break;
+                case ItemIconArchetype.ArmorHelmet: DrawHelmetIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.ArmorChestplate: DrawChestplateIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.ArmorVambrace: DrawVambraceIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.ArmorGreaves: DrawGreavesIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.PotionBottle: DrawPotionBottleIcon(tex, UnpackRgbaColor(def.IconColorRgba)); break;
+                case ItemIconArchetype.Bandage: DrawBandageIcon(tex); break;
+                case ItemIconArchetype.CookedMeat: DrawCookedMeatIcon(tex); break;
+                case ItemIconArchetype.WildBerries: DrawBerriesIcon(tex); break;
+                case ItemIconArchetype.CleanWater: DrawCleanWaterIcon(tex); break;
+                case ItemIconArchetype.Campfire: DrawCampfireIcon(tex); break;
+                case ItemIconArchetype.StoneKiln: DrawStoneKilnIcon(tex); break;
+                case ItemIconArchetype.ResonanceCrystal: DrawResonanceCrystalIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.WindmillSail: DrawWindmillSailIcon(tex); break;
+                case ItemIconArchetype.WildGrain: DrawWildGrainIcon(tex); break;
+                case ItemIconArchetype.FlourSack: DrawFlourSackIcon(tex); break;
+                case ItemIconArchetype.FluxPowder: DrawFluxPowderIcon(tex); break;
+                case ItemIconArchetype.ClothTunic: DrawClothTunicIcon(tex); break;
+                case ItemIconArchetype.LeatherWindbreaker: DrawLeatherWindbreakerIcon(tex); break;
+                case ItemIconArchetype.FurParka: DrawFurParkaIcon(tex); break;
+                case ItemIconArchetype.FurBoots: DrawFurBootsIcon(tex); break;
+                case ItemIconArchetype.LogDebarked: DrawLogDebarkedIcon(tex); break;
+                case ItemIconArchetype.TimberPlank: DrawTimberPlankIcon(tex); break;
+                case ItemIconArchetype.TimberBeam: DrawTimberBeamIcon(tex); break;
+                case ItemIconArchetype.WattlePanel: DrawWattlePanelIcon(tex); break;
+                case ItemIconArchetype.AdobeBrick: DrawAdobeBrickIcon(tex); break;
+                case ItemIconArchetype.ChinkingMossClay: DrawChinkingMossClayIcon(tex); break;
+                case ItemIconArchetype.LimestoneChunk: DrawLimestoneChunkIcon(tex); break;
+                case ItemIconArchetype.QuicklimeBucket: DrawQuicklimePowderIcon(tex); break;
+                case ItemIconArchetype.SlakedLimePaste: DrawSlakedLimePasteIcon(tex); break;
+                case ItemIconArchetype.MortarBucket: DrawMortarBucketIcon(tex, slot.SubId == 1); break;
+                case ItemIconArchetype.AshlarBlock: DrawAshlarBlockIcon(tex); break;
+                case ItemIconArchetype.FiredBrick: DrawFiredBrickIcon(tex); break;
+                case ItemIconArchetype.RoofTile: DrawRoofTileIcon(tex); break;
+                case ItemIconArchetype.IronHardware: DrawIronHardwareIcon(tex); break;
+                case ItemIconArchetype.GlassPane: DrawGlassPaneIcon(tex); break;
+                case ItemIconArchetype.ThatchBundle: DrawThatchBundleIcon(tex); break;
+                case ItemIconArchetype.WoodShingle: DrawWoodShingleIcon(tex); break;
+                case ItemIconArchetype.Trowel: DrawTrowelIcon(tex, slot.SubId == 1); break;
+                case ItemIconArchetype.ChalkLine: DrawChalkLineIcon(tex); break;
+                case ItemIconArchetype.HandSaw: DrawHandSawIcon(tex, slot.SubId == 1); break;
+                case ItemIconArchetype.MasonChisel: DrawMasonChiselIcon(tex); break;
+                case ItemIconArchetype.Adze: DrawAdzeIcon(tex, slot.SubId == 1); break;
+                case ItemIconArchetype.RopeAndPulley: DrawRopeAndPulleyIcon(tex); break;
+                case ItemIconArchetype.ScaffoldingKit: DrawScaffoldingKitIcon(tex); break;
+                case ItemIconArchetype.PulleyCraneKit: DrawPulleyCraneKitIcon(tex); break;
+                case ItemIconArchetype.SimpleWoodenLadder: DrawSimpleWoodenLadderIcon(tex); break;
+                case ItemIconArchetype.DoorKit: DrawDoorIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.WindowKit: DrawWindowIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.StairKit: DrawStairIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.FireplaceChimneyKit: DrawFireplaceChimneyKitIcon(tex); break;
+                case ItemIconArchetype.FurnitureKit: DrawFurnitureKitIcon(tex, slot.SubId); break;
+                case ItemIconArchetype.Shovel: DrawShovelIcon(tex, slot.SubId == 1); break;
+                case ItemIconArchetype.EarthTamper: DrawEarthTamperIcon(tex); break;
+                case ItemIconArchetype.PlumbAndLevel: DrawPlumbAndLevelIcon(tex); break;
+                case ItemIconArchetype.WoodenStake: DrawWoodenStakeIcon(tex); break;
+                case ItemIconArchetype.WoodenDowelPeg: DrawWoodenDowelPegIcon(tex); break;
+                case ItemIconArchetype.WroughtIronNail: DrawWroughtIronNailIcon(tex); break;
+                case ItemIconArchetype.BentIronNail: DrawBentIronNailIcon(tex); break;
+                case ItemIconArchetype.TemporaryWoodBrace: DrawTemporaryWoodBraceIcon(tex); break;
+                case ItemIconArchetype.GroovedTimberPost: DrawGroovedTimberPostIcon(tex); break;
+                case ItemIconArchetype.CobMudBall: DrawCobMudBallIcon(tex); break;
+                case ItemIconArchetype.RammedEarthBucket: DrawRammedEarthBucketIcon(tex); break;
+                case ItemIconArchetype.FreshConcreteBucket: DrawFreshConcreteBucketIcon(tex); break;
+                case ItemIconArchetype.PlywoodPanel: DrawPlywoodPanelIcon(tex); break;
+                case ItemIconArchetype.WoodenArchCentering: DrawWoodenArchCenteringIcon(tex); break;
+                case ItemIconArchetype.SlidingFormwork: DrawSlidingFormworkIcon(tex); break;
+                case ItemIconArchetype.TelescopicProp: DrawTelescopicPropIcon(tex); break;
+                case ItemIconArchetype.FloorJoistStrap: DrawFloorJoistStrapIcon(tex); break;
+                case ItemIconArchetype.SteelRebarBundle: DrawSteelRebarBundleIcon(tex); break;
+                case ItemIconArchetype.SteelAnchorBolt: DrawSteelAnchorBoltIcon(tex); break;
+                case ItemIconArchetype.SteelGuyWire: DrawSteelGuyWireIcon(tex); break;
+                case ItemIconArchetype.PortlandCement: DrawPortlandCementIcon(tex, slot.SubId == 1); break;
+                case ItemIconArchetype.CementClinker: DrawPortlandCementIcon(tex, true); break;
+                case ItemIconArchetype.SteelHBeam: DrawSteelHBeamIcon(tex); break;
+                case ItemIconArchetype.SteelXBraceDeck: DrawSteelXBraceDeckIcon(tex); break;
+                case ItemIconArchetype.TampingRod: DrawConcreteVibratorIcon(tex); break;
+                case ItemIconArchetype.BoxSpanner: DrawTorqueWrenchIcon(tex); break;
+                case ItemIconArchetype.Sledgehammer: DrawSledgehammerIcon(tex); break;
+                case ItemIconArchetype.DemolitionTnt: DrawDemolitionTntIcon(tex); break;
+                case ItemIconArchetype.MachineryAccent: DrawMachineryAccentIcon(tex, UnpackRgbaColor(def.IconColorRgba)); break;
             }
 
             tex.Apply(false, false);
@@ -7038,9 +6291,12 @@ namespace Stratocraft.Character
 
         private static void DrawQuicklimePowderIcon(Texture2D tex)
         {
-            DrawSoilMoundIcon(tex, new Color(0.88f, 0.88f, 0.84f, 1f), new Color(0.98f, 0.98f, 0.95f, 1f));
-            FillRect(tex, 18, 34, 3, 4, new Color(1.0f, 0.72f, 0.34f, 1f));
-            FillRect(tex, 27, 35, 3, 4, new Color(1.0f, 0.72f, 0.34f, 1f));
+            DrawFluidBucketIcon(tex, 0);
+            Color quicklimeWhite = new Color(0.96f, 0.96f, 0.92f, 1f);
+            FillRect(tex, 12, 28, 24, 6, quicklimeWhite);
+            FillCircle(tex, 24, 32, 5, quicklimeWhite);
+            FillRect(tex, 18, 36, 3, 4, new Color(1.0f, 0.72f, 0.34f, 1f));
+            FillRect(tex, 27, 37, 3, 4, new Color(1.0f, 0.72f, 0.34f, 1f));
         }
 
         private static void DrawSlakedLimePasteIcon(Texture2D tex)
@@ -7802,402 +7058,123 @@ namespace Stratocraft.Character
             (PrimitiveCraftOutputId.MetalLightningRod, "Paratoner", "Yıldırımı çeker, 24m koruma")
         };
 
+        // Faz 1: Tum [F4]+[Tab] Yaratici Test Katalogu sekmeleri dogrudan MasterItemRegistry uzerinden
+        // 0 eksik (PlaceableCampfire, PlaceableStoneKiln, FoodBurntMeat dahil 1..173 %100 tam!) uretilir.
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeBlocks =
-        {
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.Stone),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.Dirt),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.Grass),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.Sand),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.Limestone),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.Basalt),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.NaturalObsidian),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.Cobblestone),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.StoneBrick),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.Marble),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.OakWood),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.Ironwood),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.WoodPlank),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.GlowingMoss),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LooseRubble),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.QuartzGem),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CopperOre),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.IronOre),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.GoldOre),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.MithrilOre),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.AstralOre),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.StarCore),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.MagmaBlock),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.TitaniumOre),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.OrichalcumOre),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.ObsidianBrick),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.ReinforcedSteelBlock)
-        };
+            MasterItemRegistry.GetCreativeTabEntries(CreativeCatalogTab.Blocks);
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeTools =
-        {
-            (InventoryItemKind.ToolAxe, 1),
-            (InventoryItemKind.ToolPickaxe, 1),
-            (InventoryItemKind.WeaponSword, 1),
-            (InventoryItemKind.ToolStoneHammer, 1),
-            (InventoryItemKind.WeaponSword, 0),
-            (InventoryItemKind.WeaponKatana, 0),
-            (InventoryItemKind.WeaponGreatsword, 0),
-            (InventoryItemKind.WeaponRapier, 0),
-            (InventoryItemKind.ToolPickaxe, 0),
-            (InventoryItemKind.ToolAxe, 0),
-            (InventoryItemKind.ToolStoneHammer, 0),
-            (InventoryItemKind.ToolMicroChisel, 0),
-            (InventoryItemKind.ToolFluidFlask, 0),
-            (InventoryItemKind.ToolFluidFlask, 1),
-            (InventoryItemKind.ToolFluidFlask, 2),
-            (InventoryItemKind.ToolFluidBucket, 0),
-            (InventoryItemKind.ToolFluidBucket, 1),
-            (InventoryItemKind.ToolFluidBucket, 2),
-            (InventoryItemKind.ToolFluidBucket, 3),
-            (InventoryItemKind.ToolFluidCauldron, 0),
-            (InventoryItemKind.ToolFluidCauldron, 1),
-            (InventoryItemKind.ToolFluidCauldron, 2),
-            (InventoryItemKind.MetalIngot, 1),
-            (InventoryItemKind.MetalIngot, 2),
-            (InventoryItemKind.MetalIngot, 3),
-            (InventoryItemKind.ToolShovel, 0),
-            (InventoryItemKind.SimpleWoodenLadder, 0),
-            (InventoryItemKind.ToolChalkLine, 0),
-            (InventoryItemKind.ToolMasonChisel, 0),
-            (InventoryItemKind.ToolEarthTamper, 0),
-            (InventoryItemKind.ToolPlumbAndLevel, 0),
-            (InventoryItemKind.IronTampingRod, 0),
-            (InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0),
-
-            // Dalga Q3 (QA-AK-11): Faz R3/R6 Beton Karisimlari, Aletler ve 12 Lojistik/Istasyon/Tork Ogesi (119..142)
-            (InventoryItemKind.WoodenFormworkMallet, 0),
-            (InventoryItemKind.ResonanceCompactionStaff, 0),
-            (InventoryItemKind.QuarryFeatherAndWedges, 0),
-            (InventoryItemKind.BeltedWorkLantern, 0),
-            (InventoryItemKind.TripodSiteFloodlight, 0),
-            (InventoryItemKind.PozzolanaVolcanicAsh, 0),
-            (InventoryItemKind.CrushedGravelAggregate, 0),
-            (InventoryItemKind.CementClinkerNodule, 0),
-            (InventoryItemKind.GrobetonLevelingBucket, 0),
-            (InventoryItemKind.RomanPozzolanaConcreteBucket, 0),
-            (InventoryItemKind.HydraulicResonanceConcreteBucket, 0),
-            (InventoryItemKind.IronScrewJackProp, 0),
-            (InventoryItemKind.BrickHod, 0),
-            (InventoryItemKind.LogAndSteelCart, 0),
-            (InventoryItemKind.SiteTarpaulinShed, 0),
-            (InventoryItemKind.StrawShippingCrate, 0),
-            (InventoryItemKind.HandQuernStone, 0),
-            (InventoryItemKind.ConcreteMixingTrough, 0),
-            (InventoryItemKind.MortarSlakingTrough, 0),
-            (InventoryItemKind.SiteBrazier, 0),
-            (InventoryItemKind.WaterwheelAssembly, 0),
-            (InventoryItemKind.MechanicalAutoBellows, 0),
-            (InventoryItemKind.ContinuousPaddleMixer, 0),
-            (InventoryItemKind.HaulerCarryHook, 0),
-            (InventoryItemKind.IronTongs, 0),
-            (InventoryItemKind.WoodAsh, 0),
-            (InventoryItemKind.BrickRubble, 0),
-            (InventoryItemKind.ToolSledgehammer, 0),
-            (InventoryItemKind.DemolitionChargeTNT, 0),
-            (InventoryItemKind.SteamRockDrill, 0),
-            (InventoryItemKind.CoalChunk, 0),
-            (InventoryItemKind.SteelIngot, 0),
-            (InventoryItemKind.RivetFastenerSet, 0),
-            (InventoryItemKind.PressureSafetyValve, 0),
-            (InventoryItemKind.MechanicalRelayCoil, 0),
-            (InventoryItemKind.DryingRuneStone, 0),
-            (InventoryItemKind.FlameTimeRuneStone, 0),
-            (InventoryItemKind.CoolingRuneStone, 0),
-            (InventoryItemKind.BoilerRepairPatchKit, 0),
-            (InventoryItemKind.CopperWireSpool, 0)
-        };
+            MasterItemRegistry.GetCreativeTabEntries(CreativeCatalogTab.ToolsAndWeapons);
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeArmors =
-        {
-            (InventoryItemKind.ArmorHelmet, 1),
-            (InventoryItemKind.ArmorHelmet, 2),
-            (InventoryItemKind.ArmorHelmet, 3),
-            (InventoryItemKind.ArmorHelmet, 4),
-            (InventoryItemKind.ArmorChestplate, 1),
-            (InventoryItemKind.ArmorChestplate, 2),
-            (InventoryItemKind.ArmorChestplate, 3),
-            (InventoryItemKind.ArmorChestplate, 4),
-            (InventoryItemKind.ArmorChestplate, 6),
-            (InventoryItemKind.ArmorVambrace, 1),
-            (InventoryItemKind.ArmorVambrace, 4),
-            (InventoryItemKind.ArmorGreaves, 1),
-            (InventoryItemKind.ArmorGreaves, 4),
-            (InventoryItemKind.WovenClothTunic, MaterialIdCatalog.TacticalCloth),
-            (InventoryItemKind.OiledLeatherWindbreaker, MaterialIdCatalog.LeatherPadding),
-            (InventoryItemKind.HeavyFurWinterParka, MaterialIdCatalog.CreatureFurAsh),
-            (InventoryItemKind.FurLinedWinterBoots, MaterialIdCatalog.CreatureFurAsh)
-        };
+            MasterItemRegistry.GetCreativeTabEntries(CreativeCatalogTab.ArmorAndClothing);
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativePotions =
-        {
-            (InventoryItemKind.PotionHealth, 0),
-            (InventoryItemKind.PotionStamina, 0),
-            (InventoryItemKind.MedicalBandage, 0),
-            (InventoryItemKind.ScrollMartialStance, 0),
-            (InventoryItemKind.ScrollMartialStance, 1),
-            (InventoryItemKind.ScrollMartialStance, 2),
-            (InventoryItemKind.ScrollMartialStance, 3)
-        };
+            MasterItemRegistry.GetCreativeTabEntries(CreativeCatalogTab.PotionsAndScrolls);
 
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeSurvival =
-        {
-            (InventoryItemKind.RoughStoneChunk, MaterialIdCatalog.Stone),
-            (InventoryItemKind.FlintStone, 0),
-            (InventoryItemKind.Stick, 0),
-            (InventoryItemKind.LeafPile, 0),
-            (InventoryItemKind.PlantFiber, 0),
-            (InventoryItemKind.LooseDirtClod, 0),
-            (InventoryItemKind.SandPile, 0),
-            (InventoryItemKind.ClayLump, 0),
-            (InventoryItemKind.SplitFirewood, MaterialIdCatalog.OakWood),
-            (InventoryItemKind.SplitFirewood, MaterialIdCatalog.Ironwood),
-            (InventoryItemKind.KnappedAxeHead, 0),
-            (InventoryItemKind.KnappedPickaxeHead, 0),
-            (InventoryItemKind.KnappedKnifeBlade, 0),
-            (InventoryItemKind.KnappedHammerHead, 0),
-            (InventoryItemKind.OreChunk, MaterialIdCatalog.QuartzGem),
-            (InventoryItemKind.ResonanceCrystal, 2),
-            (InventoryItemKind.ResonanceCrystal, 3),
-            (InventoryItemKind.ResonanceCrystal, 4),
-            (InventoryItemKind.ResonanceCrystal, 5),
-            (InventoryItemKind.OreChunk, MaterialIdCatalog.CopperOre),
-            (InventoryItemKind.OreChunk, MaterialIdCatalog.IronOre),
-            (InventoryItemKind.CharcoalChunk, 0),
-            (InventoryItemKind.RoastedOreChunk, MaterialIdCatalog.IronOre),
-            (InventoryItemKind.CrushedOrePowder, MaterialIdCatalog.IronOre),
-            (InventoryItemKind.CrushedOrePowder, MaterialIdCatalog.CopperOre),
-            (InventoryItemKind.CrushedFluxPowder, MaterialIdCatalog.Marble),
-            (InventoryItemKind.WindmillSailPanel, MaterialIdCatalog.TacticalCloth),
-            (InventoryItemKind.WildGrainBundle, MaterialIdCatalog.ThatchTile),
-            (InventoryItemKind.MilledFlour, MaterialIdCatalog.Marble),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.TacticalCloth),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LeatherPadding),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CreatureFurAsh),
-            (InventoryItemKind.ClayTuyerePipe, 0),
-            (InventoryItemKind.LeatherBellows, 0),
-            (InventoryItemKind.ClayCruciblePot, 0),
-            (InventoryItemKind.IronBloomSponge, 0),
-            (InventoryItemKind.WroughtIronBar, 0),
-            (InventoryItemKind.WoodenWheel, 0),
-            (InventoryItemKind.RawHide, 0),
-            (InventoryItemKind.FoodRawMeat, 0),
-            (InventoryItemKind.FoodCookedMeat, 0),
-            (InventoryItemKind.FoodWildBerries, 0),
-            (InventoryItemKind.FoodCleanWater, 0),
-            (InventoryItemKind.SlagShard, 0)
-        };
+            MasterItemRegistry.GetCreativeTabEntries(CreativeCatalogTab.NatureAndMetallurgy);
 
-        /// <summary>
-        /// DOK5 §4 &amp; Karar A3: [F4]+[Tab] Yaratıcı Test Kataloğu — Ekol 1..4 işlenmiş mimari bloklar (126..136),
-        /// Kireç Harcı zinciri, inşaat el aletleri, iskele/vinç ve iç mekân kitleri (tamamı fiziksel envantere verilir,
-        /// [C] Madde Kristaline ASLA yüklenmez!).
-        /// </summary>
         private static readonly (InventoryItemKind kind, byte subId)[] CreativeArchitectureAndInteriors =
-        {
-            // Aktif Mimari Bloklar (< 126)
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.WoodPlank),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.ThatchTile),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.IronGrating),
-
-            // Aktif Yapı Malzemeleri & Bağlayıcılar
-            (InventoryItemKind.TimberPlank, 0),
-            (InventoryItemKind.WattlePanel, 0),
-            (InventoryItemKind.GlassPane, 0),
-            (InventoryItemKind.ThatchBundle, 0),
-            (InventoryItemKind.LimestoneChunk, MaterialIdCatalog.Limestone),
-            (InventoryItemKind.QuicklimePowder, 0),
-            (InventoryItemKind.SlakedLimePaste, 0),
-            (InventoryItemKind.MortarBucket, 0),
-
-            // İnşaat El Aletleri & Şantiye Lojistiği
-            (InventoryItemKind.ToolTrowel, 0),
-            (InventoryItemKind.ToolTrowel, 1), // Ahşap Sıva Malası (0 Demir)
-            (InventoryItemKind.ToolHandSaw, 0),
-            (InventoryItemKind.ToolAdze, 0),
-            (InventoryItemKind.ToolAdze, 1),   // İlkel Taş Keser (0 Demir)
-            (InventoryItemKind.ToolShovel, 0),
-            (InventoryItemKind.ToolShovel, 1), // İlkel Taş Kürek
-            (InventoryItemKind.RopeAndPulley, 0),
-            (InventoryItemKind.SimpleWoodenLadder, 0),
-            (InventoryItemKind.ModularScaffoldingKit, 0),
-            (InventoryItemKind.PulleyCraneKit, 0),
-
-            // İç Mekân Elemanları (Kapılar, Pencereler, Merdivenler, Şömine, Mobilya)
-            (InventoryItemKind.DoorKit, 0), // Menteşeli Ev Kapısı
-            (InventoryItemKind.DoorKit, 1), // Sürgülü Atölye/Ahır Kapısı
-            (InventoryItemKind.DoorKit, 2), // Çift Kanatlı Kale/Saray Kapısı
-            (InventoryItemKind.DoorKit, 3), // İlkel Örgü Dal Kapı
-            (InventoryItemKind.WindowKit, 0), // Kepenkli Pencere
-            (InventoryItemKind.WindowKit, 1), // Kurşunlu Camlı Pencere
-            (InventoryItemKind.WindowKit, 2), // İlkel Dal & Yaprak Kepengi
-            (InventoryItemKind.StairKit, 0), // Düz Merdiven
-            (InventoryItemKind.StairKit, 1), // L-Dönüşlü Sahanlıklı Merdiven
-            (InventoryItemKind.StairKit, 2), // Taş Sarmal Merdiven
-            (InventoryItemKind.FireplaceChimneyKit, 0),
-            (InventoryItemKind.InteriorFurnitureKit, 0),
-            (InventoryItemKind.InteriorFurnitureKit, 1),
-            (InventoryItemKind.InteriorFurnitureKit, 2),
-            (InventoryItemKind.InteriorFurnitureKit, 3),
-            (InventoryItemKind.InteriorFurnitureKit, 4),
-            (InventoryItemKind.InteriorFurnitureKit, 5),
-            (InventoryItemKind.InteriorFurnitureKit, 6),
-            (InventoryItemKind.InteriorFurnitureKit, 7),
-            (InventoryItemKind.InteriorFurnitureKit, 8),
-            (InventoryItemKind.InteriorFurnitureKit, 9),
-            (InventoryItemKind.InteriorFurnitureKit, 10),
-            (InventoryItemKind.InteriorFurnitureKit, 11),
-            (InventoryItemKind.InteriorFurnitureKit, 12),
-            (InventoryItemKind.InteriorFurnitureKit, 13),
-            (InventoryItemKind.InteriorFurnitureKit, 14),
-            (InventoryItemKind.InteriorFurnitureKit, 15),
-            (InventoryItemKind.InteriorFurnitureKit, 16),
-
-            // Kazık, Kavela, Sıva Topu ve Demir Çiviler
-            (InventoryItemKind.WoodenStake, 0),
-            (InventoryItemKind.WoodenDowelPeg, 0),
-            (InventoryItemKind.CobMudBall, 0),
-            (InventoryItemKind.WroughtIronNail, 0),
-            (InventoryItemKind.BentIronNail, 0),
-
-            // Faz 3.3 — Taş & Tuğla Yığma (Masonry) + Kütük/Ahşap Ekol Blokları (126..144)
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CutAshlarStone),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.DressedMarbleBlock),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.FiredClayBrick),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.RoofClayTile),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.AdobeBrickBlock),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.WattleDaubPanelBlock),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LimeMortarStoneWall),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.ChinkedLogBlock),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.IronTieBeamBlock),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LeadedGlassPane),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.TimberShingleRoof),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.EnglishBondBrickMasonry),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CobMudBrick),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.RammedEarthCompacted),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.DriedRammedEarth),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlywoodOsbPanel),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.TreatedTimberBeam),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.GroovedLogTimber),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.LimeWashPlaster),
-
-            // Faz 3.3 — Horasan Harcı, Taş & Tuğla, Kemer Kalıbı ve Kütük/Karkas Parçaları
-            (InventoryItemKind.MortarBucket, 1),
-            (InventoryItemKind.LogDebarked, 0),
-            (InventoryItemKind.TimberBeam, 0),
-            (InventoryItemKind.AdobeBrick, 0),
-            (InventoryItemKind.ChinkingMossClay, 0),
-            (InventoryItemKind.AshlarBlock, 0),
-            (InventoryItemKind.FiredBrick, 0),
-            (InventoryItemKind.RoofTile, 0),
-            (InventoryItemKind.IronHardware, 0),
-            (InventoryItemKind.WoodShingle, 0),
-            (InventoryItemKind.ToolChalkLine, 0),
-            (InventoryItemKind.ToolMasonChisel, 0),
-            (InventoryItemKind.ToolEarthTamper, 0),
-            (InventoryItemKind.ToolPlumbAndLevel, 0),
-            (InventoryItemKind.TemporaryWoodBrace, 0),
-            (InventoryItemKind.RammedEarthMixBucket, 0),
-            (InventoryItemKind.GroovedTimberPost, 0),
-            (InventoryItemKind.TimberFormworkBoard, 0),
-            (InventoryItemKind.WoodenArchCentering, 0),
-            (InventoryItemKind.SlidingEarthFormwork, 0),
-            (InventoryItemKind.FloorJoistIronStrap, 0),
-
-            // Faz 3.4 — Betonarme & Çelik İskelet Blokları (145..152) ve Bileşenleri
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.SteelRebarMesh),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.WetPortlandConcrete),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CuredReinforcedConcrete),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.StructuralSteelHBeam),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CorrugatedSteelDeck),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.StrawChinkingBundle),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.CrushedLimeAggregate),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.FormworkTimberBoard),
-            (InventoryItemKind.PortlandCementBag, 1),
-            (InventoryItemKind.PortlandCementBag, 0),
-            (InventoryItemKind.FreshConcreteBucket, 0),
-            (InventoryItemKind.SteelRebarBundle, 0),
-            (InventoryItemKind.TimberWedgeShoringProp, 0),
-            (InventoryItemKind.SteelAnchorBoltSet, 0),
-            (InventoryItemKind.SteelHBeamColumn, 0),
-            (InventoryItemKind.SteelGuyWireBrace, 0),
-            (InventoryItemKind.SteelXBraceAndDeck, 0),
-            (InventoryItemKind.IronTampingRod, 0),
-            (InventoryItemKind.BlacksmithBoxSpannerAndDriftPin, 0),
-
-            // Dalga Q3 (QA-AK-11): Faz R3/R6 Beton Karisimlari, Aletler ve 12 Lojistik/Istasyon/Tork Ogesi (119..142)
-            (InventoryItemKind.WoodenFormworkMallet, 0),
-            (InventoryItemKind.ResonanceCompactionStaff, 0),
-            (InventoryItemKind.QuarryFeatherAndWedges, 0),
-            (InventoryItemKind.BeltedWorkLantern, 0),
-            (InventoryItemKind.TripodSiteFloodlight, 0),
-            (InventoryItemKind.PozzolanaVolcanicAsh, 0),
-            (InventoryItemKind.CrushedGravelAggregate, 0),
-            (InventoryItemKind.CementClinkerNodule, 0),
-            (InventoryItemKind.GrobetonLevelingBucket, 0),
-            (InventoryItemKind.RomanPozzolanaConcreteBucket, 0),
-            (InventoryItemKind.HydraulicResonanceConcreteBucket, 0),
-            (InventoryItemKind.IronScrewJackProp, 0),
-            (InventoryItemKind.BrickHod, 0),
-            (InventoryItemKind.LogAndSteelCart, 0),
-            (InventoryItemKind.SiteTarpaulinShed, 0),
-            (InventoryItemKind.StrawShippingCrate, 0),
-            (InventoryItemKind.HandQuernStone, 0),
-            (InventoryItemKind.ConcreteMixingTrough, 0),
-            (InventoryItemKind.MortarSlakingTrough, 0),
-            (InventoryItemKind.SiteBrazier, 0),
-            (InventoryItemKind.WaterwheelAssembly, 0),
-            (InventoryItemKind.MechanicalAutoBellows, 0),
-            (InventoryItemKind.ContinuousPaddleMixer, 0),
-            (InventoryItemKind.HaulerCarryHook, 0),
-            (InventoryItemKind.IronTongs, 0),
-            (InventoryItemKind.WoodAsh, 0),
-            (InventoryItemKind.BrickRubble, 0),
-            (InventoryItemKind.ToolSledgehammer, 0),
-            (InventoryItemKind.DemolitionChargeTNT, 0),
-            (InventoryItemKind.SteamRockDrill, 0),
-            (InventoryItemKind.CoalChunk, 0),
-            (InventoryItemKind.SteelIngot, 0),
-            (InventoryItemKind.ForgedIronPlate, 0),
-            (InventoryItemKind.MachinedShaftAxle, 0),
-            (InventoryItemKind.RivetFastenerSet, 0),
-            (InventoryItemKind.GearWheel, 0),
-            (InventoryItemKind.SteamPiston, 0),
-            (InventoryItemKind.PressureSafetyValve, 0),
-            (InventoryItemKind.MechanicalRelayCoil, 0),
-            (InventoryItemKind.SteamBoiler, 0),
-            (InventoryItemKind.SteamEngineBlock, 0),
-            (InventoryItemKind.TrackedChassisKit, 0),
-            (InventoryItemKind.ExcavatorBoomAndBucket, 0),
-            (InventoryItemKind.SteamExcavatorKit, 0),
-            (InventoryItemKind.SteamTowerCraneKit, 0),
-            (InventoryItemKind.SteamConcretePumpKit, 0),
-            (InventoryItemKind.RopeSiteHoistKit, 0),
-            (InventoryItemKind.DryingRuneStone, 0),
-            (InventoryItemKind.FlameTimeRuneStone, 0),
-            (InventoryItemKind.CoolingRuneStone, 0),
-            (InventoryItemKind.BoilerRepairPatchKit, 0),
-            (InventoryItemKind.LatheAndAnvilStation, 0),
-            (InventoryItemKind.MechanicalAssemblyBench, 0),
-            (InventoryItemKind.HeavyMachineryYardBay, 0),
-            (InventoryItemKind.CopperWireSpool, 0),
-
-            // 8-Renkli Mineral Boyali Siva Bloklari (200..207)
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintWhite),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintTerracotta),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintOchre),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintSage),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintIndigo),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintCharcoal),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintCream),
-            (InventoryItemKind.VoxelBlock, MaterialIdCatalog.PlasterPaintBurgundy)
-        };
+            MasterItemRegistry.GetCreativeTabEntries(CreativeCatalogTab.ArchitectureAndMachinery);
 
         private static readonly GUIContent[] CreativeCategoryContents = CreateCreativeCategoryContents();
+        private static readonly string[] CreativeCategorySearchNames =
+        {
+            "bloklar blocks",
+            "silah aletler tools weapons",
+            "zirh giysi armor clothing",
+            "iksir parsomen potions scrolls",
+            "doga metalurji nature metallurgy",
+            "hava aletleri weather instruments",
+            "mimari betonarme ic mekan architecture machinery"
+        };
+
+        private readonly struct CreativeCatalogFlatEntry
+        {
+            public readonly byte CategoryIndex;
+            public readonly InventoryItemKind Kind;
+            public readonly byte SubId;
+            public readonly PrimitiveCraftOutputId WeatherId;
+            public readonly string WeatherName;
+            public readonly string WeatherHint;
+
+            public bool IsWeatherInstrument => CategoryIndex == CreativeWeatherCategoryIndex;
+
+            public CreativeCatalogFlatEntry(byte cat, InventoryItemKind kind, byte subId)
+            {
+                CategoryIndex = cat;
+                Kind = kind;
+                SubId = subId;
+                WeatherId = PrimitiveCraftOutputId.None;
+                WeatherName = string.Empty;
+                WeatherHint = string.Empty;
+            }
+
+            public CreativeCatalogFlatEntry(PrimitiveCraftOutputId weatherId, string name, string hint)
+            {
+                CategoryIndex = CreativeWeatherCategoryIndex;
+                Kind = InventoryItemKind.Empty;
+                SubId = 0;
+                WeatherId = weatherId;
+                WeatherName = name;
+                WeatherHint = hint;
+            }
+        }
+
+        private static readonly (CreativeCatalogFlatEntry[] items, CatalogSearchEntry[] searchEntries) s_CreativeSearchData =
+            BuildCreativeSearchData();
+
+        private static (CreativeCatalogFlatEntry[] items, CatalogSearchEntry[] searchEntries) BuildCreativeSearchData()
+        {
+            var items = new List<CreativeCatalogFlatEntry>(256);
+            var search = new List<CatalogSearchEntry>(256);
+
+            void AppendCategory(byte cat, (InventoryItemKind kind, byte subId)[] arr)
+            {
+                for (int i = 0; i < arr.Length; i++)
+                {
+                    var entry = arr[i];
+                    ref readonly MasterItemDefinition def = ref MasterItemRegistry.Get(entry.kind);
+                    string haystack = CatalogSearchFilter.NormalizeTurkishAsciiString(
+                        $"{def.CanonicalKey} {def.DisplayNameTr} {def.DisplayNameEn} {def.ShortBadgeLabel} {def.SearchTags} {def.UsageHintTr} {CreativeCategorySearchNames[cat]}");
+                    int idx = items.Count;
+                    items.Add(new CreativeCatalogFlatEntry(cat, entry.kind, entry.subId));
+                    search.Add(new CatalogSearchEntry(idx, haystack, cat));
+                }
+            }
+
+            AppendCategory(0, CreativeBlocks);
+            AppendCategory(1, CreativeTools);
+            AppendCategory(2, CreativeArmors);
+            AppendCategory(3, CreativePotions);
+            AppendCategory(4, CreativeSurvival);
+
+            for (int i = 0; i < CreativeWeatherInstruments.Length; i++)
+            {
+                var w = CreativeWeatherInstruments[i];
+                string haystack = CatalogSearchFilter.NormalizeTurkishAsciiString(
+                    $"{w.id} {w.name} {w.hint} {CreativeCategorySearchNames[CreativeWeatherCategoryIndex]}");
+                int idx = items.Count;
+                items.Add(new CreativeCatalogFlatEntry(w.id, w.name, w.hint));
+                search.Add(new CatalogSearchEntry(idx, haystack, CreativeWeatherCategoryIndex));
+            }
+
+            AppendCategory(6, CreativeArchitectureAndInteriors);
+            return (items.ToArray(), search.ToArray());
+        }
+
+        private const string CreativeSearchControlName = "StratocraftCreativeCatalogSearchInput";
+        private static readonly Func<Rect, GUIContent, GUIStyle, bool> s_DualGuiButtonCached = StratocraftDualInput.DualGuiButton;
+        private static readonly GUIContent s_CreativeScopeAllContent = new("Kapsam: Tum 7 Sekme");
+        private static readonly GUIContent s_CreativeScopeTabContent = new("Kapsam: Bu Sekme");
+        private static readonly GUIContent s_CreativeWeatherSubLabel = new("Hava Aleti (Ele Al)");
+
+        private readonly CatalogSearchFilter _creativeSearchFilter = new(512);
+        private readonly CatalogSearchBarDrawer _creativeSearchBar = new();
+        private string _creativeSearchQuery = string.Empty;
+        private bool _creativeSearchAllTabs = true;
+        public bool IsCreativeSearchFieldFocused { get; private set; }
 
         private uint _creativeSeedCounter = 0x51A70C01u;
         private Vector2 _creativeScrollPos;
@@ -8219,11 +7196,15 @@ namespace Stratocraft.Character
             float screenH,
             Stage1MatterCrystalAndMiningController miningCtrl)
         {
-            if (!IsCreativeCatalogOpen) return;
+            if (!IsCreativeCatalogOpen)
+            {
+                IsCreativeSearchFieldFocused = false;
+                return;
+            }
             EnsureTexturesAndStyles();
 
             float winW = Mathf.Min(820f, screenW - 40f);
-            float winH = Mathf.Min(500f, screenH - 60f);
+            float winH = Mathf.Min(520f, screenH - 50f);
             float winX = (screenW - winW) * 0.5f;
             float winY = (screenH - winH) * 0.5f;
 
@@ -8236,11 +7217,12 @@ namespace Stratocraft.Character
             if (StratocraftDualInput.DualGuiButton(new Rect(winX + winW - 120f, winY + 10f, 106f, 26f), "[KAPAT - ESC]"))
             {
                 IsCreativeCatalogOpen = false;
+                IsCreativeSearchFieldFocused = false;
                 return;
             }
 
             float tabX = winX + 16f;
-            float tabY = winY + 44f;
+            float tabY = winY + 42f;
             float tabW = (winW - 32f) / CreativeCategoryContents.Length;
             for (int c = 0; c < CreativeCategoryContents.Length; c++)
             {
@@ -8254,54 +7236,104 @@ namespace Stratocraft.Character
                 }
             }
 
-            if (CreativeCategoryIndex == CreativeWeatherCategoryIndex)
+            bool hasQuery = !string.IsNullOrWhiteSpace(_creativeSearchQuery);
+            int activeFilterCat = (hasQuery && _creativeSearchAllTabs) ? -1 : CreativeCategoryIndex;
+            int totalInScope = activeFilterCat < 0
+                ? s_CreativeSearchData.items.Length
+                : GetCreativeCategoryItemCount(activeFilterCat);
+
+            float searchY = tabY + 32f;
+            const float searchH = 26f;
+            float scopeW = 154f;
+            Rect searchRect = new Rect(winX + 16f, searchY, winW - 32f - scopeW - 6f, searchH);
+            Rect scopeRect = new Rect(searchRect.xMax + 6f, searchY, scopeW, searchH);
+
+            int matchedCount = _creativeSearchFilter.Filter(s_CreativeSearchData.searchEntries, _creativeSearchQuery, activeFilterCat);
+            if (_creativeSearchBar.Draw(
+                    searchRect,
+                    CreativeSearchControlName,
+                    ref _creativeSearchQuery,
+                    matchedCount,
+                    totalInScope,
+                    in CatalogSearchBarDrawer.ThemeColors.DarkCatalog,
+                    out bool searchFocused,
+                    s_DualGuiButtonCached))
             {
-                DrawCreativeWeatherInstrumentsGrid(winX, winY, winW, winH, tabY, miningCtrl);
-                return;
+                _creativeScrollPos = Vector2.zero;
+                hasQuery = !string.IsNullOrWhiteSpace(_creativeSearchQuery);
+                activeFilterCat = (hasQuery && _creativeSearchAllTabs) ? -1 : CreativeCategoryIndex;
+                matchedCount = _creativeSearchFilter.Filter(s_CreativeSearchData.searchEntries, _creativeSearchQuery, activeFilterCat);
+            }
+            IsCreativeSearchFieldFocused = searchFocused;
+
+            GUI.DrawTexture(scopeRect, _creativeSearchAllTabs ? _slotSelectedBgTex! : _slotBgTex!);
+            if (StratocraftDualInput.DualGuiButton(
+                    scopeRect,
+                    _creativeSearchAllTabs ? s_CreativeScopeAllContent : s_CreativeScopeTabContent,
+                    _keyBadgeStyle!))
+            {
+                _creativeSearchAllTabs = !_creativeSearchAllTabs;
+                _creativeScrollPos = Vector2.zero;
+                activeFilterCat = (hasQuery && _creativeSearchAllTabs) ? -1 : CreativeCategoryIndex;
+                matchedCount = _creativeSearchFilter.Filter(s_CreativeSearchData.searchEntries, _creativeSearchQuery, activeFilterCat);
             }
 
-            var items = CreativeCategoryIndex switch
+            if (!hasQuery && CreativeCategoryIndex == CreativeWeatherCategoryIndex)
             {
-                0 => CreativeBlocks,
-                1 => CreativeTools,
-                2 => CreativeArmors,
-                3 => CreativePotions,
-                CreativeArchitectureCategoryIndex => CreativeArchitectureAndInteriors,
-                _ => CreativeSurvival
-            };
+                DrawCreativeWeatherInstrumentsGrid(winX, winY, winW, winH, searchY, miningCtrl);
+                return;
+            }
 
             const float cellW = 126f;
             const float cellH = 52f;
             float viewX = winX + 16f;
-            float viewY = tabY + 38f;
+            float viewY = searchY + searchH + 6f;
             float viewW = winW - 32f;
-            float viewH = winH - 118f;
+            float viewH = Mathf.Max(80f, winY + winH - 32f - viewY);
             int cols = Mathf.Max(1, Mathf.FloorToInt((viewW - 18f) / cellW));
-            int totalRows = Mathf.CeilToInt(items.Length / (float)cols);
+            int totalRows = Mathf.CeilToInt(matchedCount / (float)cols);
             Rect scrollViewRect = new Rect(viewX, viewY, viewW, viewH);
             Rect contentRect = new Rect(0f, 0f, viewW - 20f, Mathf.Max(viewH, totalRows * cellH + 6f));
 
             bool shiftFullStack = (Event.current != null && Event.current.shift) ||
                                   Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             _creativeScrollPos = GUI.BeginScrollView(scrollViewRect, _creativeScrollPos, contentRect);
-            for (int i = 0; i < items.Length; i++)
+            if (matchedCount == 0)
             {
+                GUI.Label(new Rect(8f, 10f, viewW - 32f, 24f),
+                    "Aranan ifadeyle eslesen esya bulunamadi.", _keyBadgeStyle!);
+            }
+            for (int i = 0; i < matchedCount; i++)
+            {
+                int flatIdx = _creativeSearchFilter.GetMatchedIndex(i);
+                ref readonly CreativeCatalogFlatEntry entry = ref s_CreativeSearchData.items[flatIdx];
                 int col = i % cols;
                 int row = i / cols;
                 Rect cellRect = new Rect(col * cellW, row * cellH, cellW - 6f, cellH - 6f);
-                var entry = items[i];
-                int maxStack = GetMaxStackCount(entry.kind, entry.subId, isCreativeMode: true);
-                var testSlot = new VisualInventorySlot
-                {
-                    Kind = entry.kind,
-                    SubId = entry.subId,
-                    Count = 1,
-                    Durability01 = 1f,
-                    ShapeDna = PhysicalItemShapeDna.CreateNatural(0xA51000u + (uint)i, 100)
-                };
-
                 bool isHovered = Event.current != null && cellRect.Contains(Event.current.mousePosition);
                 GUI.DrawTexture(cellRect, isHovered ? _slotHoverBgTex! : _slotBgTex!);
+
+                if (entry.IsWeatherInstrument)
+                {
+                    Texture? wIcon = RecipePreviewTextureProvider?.Invoke(entry.WeatherId);
+                    if (wIcon != null)
+                    {
+                        GUI.DrawTexture(new Rect(cellRect.x + 4f, cellRect.y + 4f, 36f, 36f), wIcon, ScaleMode.ScaleToFit, true);
+                    }
+                    GUI.Label(new Rect(cellRect.x + 42f, cellRect.y + 5f, cellRect.width - 44f, 18f), entry.WeatherName, _keyBadgeStyle!);
+                    GUI.Label(new Rect(cellRect.x + 42f, cellRect.y + 24f, cellRect.width - 44f, 16f), s_CreativeWeatherSubLabel, _countLabelStyle!);
+                    continue;
+                }
+
+                int maxStack = GetMaxStackCount(entry.Kind, entry.SubId, isCreativeMode: true);
+                var testSlot = new VisualInventorySlot
+                {
+                    Kind = entry.Kind,
+                    SubId = entry.SubId,
+                    Count = 1,
+                    Durability01 = 1f,
+                    ShapeDna = PhysicalItemShapeDna.CreateNatural(0xA51000u + (uint)flatIdx, 100)
+                };
 
                 Texture2D icon = GetOrBuildIconForSlot(in testSlot, CombatWeaponArchetype.Longsword);
                 if (icon != null)
@@ -8311,11 +7343,11 @@ namespace Stratocraft.Character
 
                 string name = GetShortSlotBadgeLabel(in testSlot);
                 GUI.Label(new Rect(cellRect.x + 42f, cellRect.y + 5f, cellRect.width - 44f, 18f), name, _keyBadgeStyle!);
-                bool isPhysOnly = IsPhysicalOnlyCarryItem(entry.kind, entry.subId);
+                bool isPhysOnly = IsPhysicalOnlyCarryItem(entry.Kind, entry.SubId);
                 string subLabel = isPhysOnly
-                    ? (IsPhysicalCarryBucketItem(entry.kind, entry.subId)
+                    ? (IsPhysicalCarryBucketItem(entry.Kind, entry.SubId)
                         ? (shiftFullStack ? "Ele Al (2 Kova)" : "Ele Al (1-El)")
-                        : (entry.kind == InventoryItemKind.FiredBrick || entry.kind == InventoryItemKind.AdobeBrick || entry.kind == InventoryItemKind.RoofTile
+                        : (entry.Kind == InventoryItemKind.FiredBrick || entry.Kind == InventoryItemKind.AdobeBrick || entry.Kind == InventoryItemKind.RoofTile
                             ? "Ele Al (4x İstif)"
                             : "Doğrudan Ele Al"))
                     : (shiftFullStack ? $"+{maxStack} (Yığın)" : $"+1 (Shift:x{maxStack})");
@@ -8328,7 +7360,7 @@ namespace Stratocraft.Character
             // simule tiklamasi (CheckSimulatedGuiHit) icin BeginScrollView disinda gorunur alana kirpilmis dikdortgen kullanilir.
             float visibleMaxX = viewX + viewW - 18f;
             float visibleMaxY = viewY + viewH;
-            for (int i = 0; i < items.Length; i++)
+            for (int i = 0; i < matchedCount; i++)
             {
                 int col = i % cols;
                 int row = i / cols;
@@ -8344,32 +7376,48 @@ namespace Stratocraft.Character
 
                 if (StratocraftDualInput.DualGuiButton(screenCellRect, GUIContent.none, GUIStyle.none))
                 {
-                    var entry = items[i];
-                    bool isPhysOnly = IsPhysicalOnlyCarryItem(entry.kind, entry.subId);
-                    int maxStack = GetMaxStackCount(entry.kind, entry.subId, isCreativeMode: true);
+                    int flatIdx = _creativeSearchFilter.GetMatchedIndex(i);
+                    ref readonly CreativeCatalogFlatEntry entry = ref s_CreativeSearchData.items[flatIdx];
+                    if (entry.IsWeatherInstrument)
+                    {
+                        if (OnCreativeWeatherInstrumentRequested != null)
+                        {
+                            OnCreativeWeatherInstrumentRequested.Invoke(entry.WeatherId);
+                            IsCreativeCatalogOpen = false;
+                            IsCreativeSearchFieldFocused = false;
+                        }
+                        else
+                        {
+                            miningCtrl.LastFeedbackText = "Meteoroloji aleti verilemedi (oyun denetleyicisi bağlı değil).";
+                        }
+                        break;
+                    }
+
+                    bool isPhysOnly = IsPhysicalOnlyCarryItem(entry.Kind, entry.SubId);
+                    int maxStack = GetMaxStackCount(entry.Kind, entry.SubId, isCreativeMode: true);
                     int grantCount = shiftFullStack ? maxStack : 1;
                     var clickedSlot = new VisualInventorySlot
                     {
-                        Kind = entry.kind,
-                        SubId = entry.subId,
+                        Kind = entry.Kind,
+                        SubId = entry.SubId,
                         Count = 1,
                         Durability01 = 1f,
-                        ShapeDna = PhysicalItemShapeDna.CreateNatural(0xA51000u + (uint)i, 100)
+                        ShapeDna = PhysicalItemShapeDna.CreateNatural(0xA51000u + (uint)flatIdx, 100)
                     };
 
                     // DEC-02: Agir fiziksel-tek esyalar [F4] Creative katalogda da ASLA hotbar yigini olusturmaz;
                     // OnRequestPhysicalCarryPickup uzerinden dogrudan oyuncunun fiziksel ellerine verilir!
                     if (isPhysOnly)
                     {
-                        int physicalCount = IsPhysicalCarryBucketItem(entry.kind, entry.subId)
+                        int physicalCount = IsPhysicalCarryBucketItem(entry.Kind, entry.SubId)
                             ? (shiftFullStack ? 2 : 1)
-                            : ((entry.kind == InventoryItemKind.FiredBrick ||
-                                entry.kind == InventoryItemKind.AdobeBrick ||
-                                entry.kind == InventoryItemKind.RoofTile)
+                            : ((entry.Kind == InventoryItemKind.FiredBrick ||
+                                entry.Kind == InventoryItemKind.AdobeBrick ||
+                                entry.Kind == InventoryItemKind.RoofTile)
                                 ? 4
                                 : 1);
                         if (OnRequestPhysicalCarryPickup != null &&
-                            OnRequestPhysicalCarryPickup.Invoke(entry.kind, entry.subId, physicalCount))
+                            OnRequestPhysicalCarryPickup.Invoke(entry.Kind, entry.SubId, physicalCount))
                         {
                             miningCtrl.LastFeedbackText =
                                 $"🤲 FİZİKSEL TAŞIMA (ELDE): {physicalCount}× {GetSlotDisplayName(in clickedSlot)} doğrudan ellerinize alındı! ([G] Bırak)";
@@ -8383,20 +7431,20 @@ namespace Stratocraft.Character
                     // Karar A3: Yalnızca ham doğal arazi maddeleri ([C] Kristal ile şekillendirilebilir, IsCraftedItemBlockMaterial == false)
                     // [C] Madde Kristali deposuna yüklenir; işlenmiş mimari bloklar (120..199, 126..136) ASLA [C] Kristale yüklenmez,
                     // doğrudan fiziksel envantere eklenir!
-                    else if (CreativeCategoryIndex == 0 &&
-                             entry.kind == InventoryItemKind.VoxelBlock &&
-                             StructureMaterialCatalog.CanExtractOrShapeWithMatterCrystal(entry.subId))
+                    else if (entry.CategoryIndex == 0 &&
+                             entry.Kind == InventoryItemKind.VoxelBlock &&
+                             StructureMaterialCatalog.CanExtractOrShapeWithMatterCrystal(entry.SubId))
                     {
                         if (miningCtrl.CurrentCrystalTier < 5) miningCtrl.AwakenOrUpgradeCrystalToTier(5);
                         miningCtrl.CrystalStorage.TryDepositMassQ24_8(
-                            entry.subId,
+                            entry.SubId,
                             (uint)Mathf.Max(1, grantCount) * Stratocraft.Inventory.Data.CrystalMassStorageData.OneBlockQ24_8);
-                        miningCtrl.SelectMaterial(entry.subId);
+                        miningCtrl.SelectMaterial(entry.SubId);
                         miningCtrl.IsCrystalActive = true;
                         miningCtrl.LastFeedbackText =
-                            $"💎 KRİSTAL HAM DOĞAL MALZEMESİ SEÇİLDİ: {Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(entry.subId)} (∞) -> [C] Kristal Aktif (Karar A3: Yalnızca Doğal Kütle)!";
+                            $"💎 KRİSTAL HAM DOĞAL MALZEMESİ SEÇİLDİ: {Stage1MatterCrystalAndMiningController.GetMaterialDisplayName(entry.SubId)} (∞) -> [C] Kristal Aktif (Karar A3: Yalnızca Doğal Kütle)!";
                     }
-                    else if (TryAddOrMergeItem(entry.kind, entry.subId, grantCount, miningCtrl))
+                    else if (TryAddOrMergeItem(entry.Kind, entry.SubId, grantCount, miningCtrl))
                     {
                         miningCtrl.LastFeedbackText = $"KREATİF KATALOG: +{grantCount}x {GetSlotDisplayName(in clickedSlot)} elinize/çantanıza eklendi!";
                     }
@@ -8410,6 +7458,18 @@ namespace Stratocraft.Character
             GUI.Label(new Rect(winX + 16f, winY + winH - 26f, winW - 32f, 20f),
                 "İpucu: [Sol Tık] = +1 Tekil Eşya ( Benzersiz 3B Şekil Tohumlu ) | [Shift + Sol Tık] = +Tam Yığın | [TAB / ESC] Kapat", _keyBadgeStyle!);
         }
+
+        private static int GetCreativeCategoryItemCount(int cat) => cat switch
+        {
+            0 => CreativeBlocks.Length,
+            1 => CreativeTools.Length,
+            2 => CreativeArmors.Length,
+            3 => CreativePotions.Length,
+            4 => CreativeSurvival.Length,
+            CreativeWeatherCategoryIndex => CreativeWeatherInstruments.Length,
+            CreativeArchitectureCategoryIndex => CreativeArchitectureAndInteriors.Length,
+            _ => s_CreativeSearchData.items.Length
+        };
 
         private GUIStyle? _creativeWeatherHintStyle;
 
@@ -8486,5 +7546,5 @@ namespace Stratocraft.Character
         /// </summary>
         public Func<PrimitiveCraftOutputId, Texture?>? RecipePreviewTextureProvider { get; set; }
     }
-}
 #endif
+}

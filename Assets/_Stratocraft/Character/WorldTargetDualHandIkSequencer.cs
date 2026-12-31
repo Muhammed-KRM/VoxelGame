@@ -1,6 +1,6 @@
 #if UNITY_5_3_OR_NEWER
 #nullable enable
-using System;
+using System; using Stratocraft.Contracts.Items;
 using Stratocraft.Physics.RigidTimber;
 using UnityEngine;
 

@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using NUnit.Framework;
 using Stratocraft.Character;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Core.Constants;
 using Stratocraft.Physics.Data;
 using Stratocraft.Physics.Systems;

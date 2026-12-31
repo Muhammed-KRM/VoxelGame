@@ -2,6 +2,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Inventory;
 using Stratocraft.Core.Logging;
@@ -9,6 +10,7 @@ using Stratocraft.Core.Structures;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Rendering;
 using Stratocraft.Inventory.Systems;
+using Stratocraft.Items;
 using Stratocraft.Physics.Data;
 using Stratocraft.Physics.Jobs;
 using Stratocraft.Physics.RigidTimber;
@@ -619,7 +621,7 @@ namespace Stratocraft.Character
                         }
                     }
                 }
-                if (!SuppressLegacyKeyVInput && IsCrystalActive && !ctrlHeld && !altHeld && Input.GetKeyDown(KeyCode.V))
+                if (!SuppressLegacyKeyVInput && IsCrystalActive && !ctrlHeld && !altHeld && StratocraftDualInput.GetKeyDown(KeyCode.V))
                 {
                     if (shiftHeld)
                     {
@@ -630,7 +632,7 @@ namespace Stratocraft.Character
                         ToggleNaturalScatterAndArchitecturalShape();
                     }
                 }
-                if (IsCrystalActive && !ctrlHeld && !altHeld && Input.GetKeyDown(KeyCode.R))
+                if (IsCrystalActive && !ctrlHeld && !altHeld && StratocraftDualInput.GetKeyDown(KeyCode.R))
                 {
                     bool shift = shiftHeld;
                     _selectedRotation24 = shift
@@ -644,7 +646,7 @@ namespace Stratocraft.Character
                         RecordArchShapeProbeEvent(shift ? "RotateSO3_24" : "RotateYaw90", 0, 0, 0, SelectedShapeId, _selectedRotation24, SelectedMaterialId, SelectedShapeId, SelectedShapeId);
                     }
                 }
-                if (IsCrystalActive && shiftHeld && !ctrlHeld && !altHeld && Input.GetKeyDown(KeyCode.B))
+                if (IsCrystalActive && shiftHeld && !ctrlHeld && !altHeld && StratocraftDualInput.GetKeyDown(KeyCode.B))
                 {
                     CycleCrystalMaterial(1, isCreativeModeNow);
                 }
@@ -664,7 +666,7 @@ namespace Stratocraft.Character
                     }
                 }
                 else if (IsCrystalActive &&
-                         ((shiftHeld && !ctrlHeld && !altHeld && Input.GetKeyDown(KeyCode.T)) ||
+                         ((shiftHeld && !ctrlHeld && !altHeld && StratocraftDualInput.GetKeyDown(KeyCode.T)) ||
                           (shiftHeld && !altHeld && Mathf.Abs(scroll) > 0.001f)))
                 {
                     int maxAllowedIdx = isCreativeModeNow ? (BrushRadiusSteps.Length - 1) : GetMaxBrushIndexForCrystalTier(Mathf.Max(1, CurrentCrystalTier));
@@ -2139,7 +2141,7 @@ namespace Stratocraft.Character
             Stage1DirectionalCombatBridge? combatBridge = null,
             bool hasInteractableTarget = false)
         {
-            bool holdE = Stage1GameSettings.IsActionKey(Stage1GameSettings.KeyInteract);
+            bool holdE = Stage1InteractionRouterBridge.IsInteractKeyHeld();
             bool lookingSteeplyDown = cam != null && cam.transform.forward.y <= -0.68f;
             bool eligibleStance = isCrouching && lookingSteeplyDown;
 
@@ -2729,17 +2731,10 @@ namespace Stratocraft.Character
                 {
                     bool isCreative = holsterCtrl.IsCreativeMode;
                     int pickCount = Math.Clamp(item.Count, 1, ushort.MaxValue);
-                    float unitKg = InventoryWeightAndEncumbranceSystem.GetUnitMassKg((int)kind, subId);
+                    float unitKg = MasterItemRegistry.GetUnitMassKg((int)kind, subId);
                     if (unitKg <= 0.1f) unitKg = 3.2f;
 
-                    bool isBucket =
-                        kind == InventoryItemKind.FreshConcreteBucket ||
-                        kind == InventoryItemKind.GrobetonLevelingBucket ||
-                        kind == InventoryItemKind.RomanPozzolanaConcreteBucket ||
-                        kind == InventoryItemKind.HydraulicResonanceConcreteBucket ||
-                        kind == InventoryItemKind.MortarBucket ||
-                        kind == InventoryItemKind.RammedEarthMixBucket ||
-                        (kind == InventoryItemKind.ToolFluidBucket && subId != 0);
+                    bool isBucket = MasterItemRegistry.IsBucketRaw((int)kind, subId);
 
                     bool isWetAdobe =
                         kind == InventoryItemKind.AdobeBrick &&
@@ -2816,17 +2811,12 @@ namespace Stratocraft.Character
                     }
                     else
                     {
-                        CarryKind carryKind = kind == InventoryItemKind.RoofTile
-                            ? CarryKind.RoofTileStack
-                            : (isWetAdobe
-                                ? CarryKind.GreenBrickStack
-                                : (kind == InventoryItemKind.DoorKit
-                                    ? CarryKind.CompositeDoor
-                                    : (kind == InventoryItemKind.AshlarBlock ||
-                                       kind == InventoryItemKind.SteelHBeamColumn ||
-                                       kind == InventoryItemKind.SteelXBraceAndDeck
-                                        ? CarryKind.AshlarBlock
-                                        : CarryKind.BrickStack)));
+                        byte defaultCode = MasterItemRegistry.ResolveDefaultCarryKindCode((int)kind, effectiveSubId);
+                        CarryKind carryKind = isWetAdobe
+                            ? CarryKind.GreenBrickStack
+                            : (defaultCode != 0 && defaultCode <= (byte)CarryKind.ShippingCrate
+                                ? (CarryKind)defaultCode
+                                : CarryKind.BrickStack);
 
                         picked = holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(
                             carryKind,

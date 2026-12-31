@@ -3,6 +3,7 @@ using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Stratocraft.Contracts.Construction;
 using Stratocraft.Core.Construction;
 using Stratocraft.Core.Structures;
 
@@ -52,6 +53,44 @@ namespace Stratocraft.Physics.RigidTimber
         public bool IsGrounded;
         public float PlannedEmbedDepthM;
         public bool IsBuilt;
+        public bool HasExplicitStructuralKind;
+        public StructuralPieceKind ExplicitStructuralKind;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public BlueprintNodeSpec WithStructuralKind(StructuralPieceKind structuralKind)
+        {
+            BlueprintNodeSpec copy = this;
+            copy.ExplicitStructuralKind = structuralKind;
+            copy.HasExplicitStructuralKind = structuralKind != StructuralPieceKind.None;
+            return copy;
+        }
+
+        public static BlueprintNodeSpec FromPlanElementEmit(
+            uint id,
+            in PlanElementEmit emit,
+            BuildingSchoolPlanKind school,
+            bool isSteelFrameVariant = false,
+            TimberWoodSpecies species = TimberWoodSpecies.Oak,
+            float defaultGroundedEmbedDepthM = 1.60f)
+        {
+            StructuralPieceKind sKind = StructuralPieceSaveMigration.FromPlanElementEmit(in emit, school, isSteelFrameVariant);
+            return new BlueprintNodeSpec
+            {
+                Id = id,
+                Kind = StructuralPieceSaveMigration.ToBlueprintPieceKind(sKind),
+                Position = emit.Position,
+                Rotation = emit.Rotation,
+                LengthM = emit.LengthM,
+                DiameterM = emit.DiameterM,
+                HalfExtents = emit.HalfExtents,
+                Species = species,
+                IsGrounded = emit.IsGrounded,
+                PlannedEmbedDepthM = emit.IsGrounded ? defaultGroundedEmbedDepthM : 0f,
+                IsBuilt = emit.IsBuiltLocked,
+                HasExplicitStructuralKind = true,
+                ExplicitStructuralKind = sKind
+            };
+        }
     }
 
     public struct BlueprintNodeEvaluation
@@ -810,34 +849,56 @@ namespace Stratocraft.Physics.RigidTimber
             BlueprintPieceKind kind,
             in BlueprintNodeSpec nd,
             bool isThinPanel,
-            BuildingSchoolPlanKind school) => kind switch
+            BuildingSchoolPlanKind school)
         {
-            BlueprintPieceKind.Post => school switch
+            if (nd.HasExplicitStructuralKind && nd.ExplicitStructuralKind != StructuralPieceKind.None)
             {
-                BuildingSchoolPlanKind.ReinforcedConcrete => RigidTimberPieceKind.ConcreteElement,
-                BuildingSchoolPlanKind.StoneMasonry => RigidTimberPieceKind.MasonryBlock,
-                _ => RigidTimberPieceKind.Post
-            },
-            BlueprintPieceKind.WallLog => school switch
+                return StructuralPieceSaveMigration.ToRigidTimberPieceKind(nd.ExplicitStructuralKind);
+            }
+
+            float minHe = MathF.Min(nd.HalfExtents.X, MathF.Min(nd.HalfExtents.Y, nd.HalfExtents.Z));
+            float minHeXZ = MathF.Min(nd.HalfExtents.X, nd.HalfExtents.Z);
+
+            return kind switch
             {
-                BuildingSchoolPlanKind.StoneMasonry => RigidTimberPieceKind.MasonryBlock,
-                BuildingSchoolPlanKind.ReinforcedConcrete => RigidTimberPieceKind.MasonryBlock,
+                BlueprintPieceKind.Post => school switch
+                {
+                    BuildingSchoolPlanKind.ReinforcedConcrete =>
+                        (nd.DiameterM > 0f && nd.DiameterM <= 0.14f && nd.HalfExtents.X <= 0.08f && nd.HalfExtents.Z <= 0.08f)
+                            ? RigidTimberPieceKind.ShoringProp
+                            : RigidTimberPieceKind.ConcreteElement,
+                    BuildingSchoolPlanKind.StoneMasonry => RigidTimberPieceKind.MasonryBlock,
+                    _ => RigidTimberPieceKind.Post
+                },
+                BlueprintPieceKind.WallLog => school switch
+                {
+                    BuildingSchoolPlanKind.StoneMasonry =>
+                        (nd.HalfExtents.LengthSquared() > 1e-5f && minHe <= 0.035f)
+                            ? RigidTimberPieceKind.FormworkPanel
+                            : RigidTimberPieceKind.MasonryBlock,
+                    BuildingSchoolPlanKind.ReinforcedConcrete =>
+                        (nd.DiameterM > 0f && nd.DiameterM <= 0.11f && minHeXZ <= 0.06f)
+                            ? RigidTimberPieceKind.RebarCage
+                            : ((nd.HalfExtents.LengthSquared() > 1e-5f && minHe <= 0.035f)
+                                ? RigidTimberPieceKind.FormworkPanel
+                                : RigidTimberPieceKind.MasonryBlock),
+                    _ => RigidTimberPieceKind.Log
+                },
+                BlueprintPieceKind.FloorBeam => school == BuildingSchoolPlanKind.ReinforcedConcrete
+                    ? RigidTimberPieceKind.ConcreteElement
+                    : RigidTimberPieceKind.Beam,
+                BlueprintPieceKind.FloorDeck => school == BuildingSchoolPlanKind.ReinforcedConcrete
+                    ? (nd.HalfExtents.Y >= 0.07f ? RigidTimberPieceKind.ConcreteElement : RigidTimberPieceKind.SteelDeck)
+                    : RigidTimberPieceKind.Plank,
+                BlueprintPieceKind.RoofSlope => school == BuildingSchoolPlanKind.ReinforcedConcrete
+                    ? (isThinPanel && nd.HalfExtents.Y < 0.07f ? RigidTimberPieceKind.SteelDeck : RigidTimberPieceKind.ConcreteElement)
+                    : (isThinPanel ? RigidTimberPieceKind.RoofSheathing : RigidTimberPieceKind.Rafter),
+                BlueprintPieceKind.RidgeOrTieBeam => school == BuildingSchoolPlanKind.ReinforcedConcrete
+                    ? RigidTimberPieceKind.ConcreteElement
+                    : (nd.DiameterM <= 0.24f ? RigidTimberPieceKind.TieBeam : RigidTimberPieceKind.RidgeBeam),
                 _ => RigidTimberPieceKind.Log
-            },
-            BlueprintPieceKind.FloorBeam => school == BuildingSchoolPlanKind.ReinforcedConcrete
-                ? RigidTimberPieceKind.ConcreteElement
-                : RigidTimberPieceKind.Beam,
-            BlueprintPieceKind.FloorDeck => school == BuildingSchoolPlanKind.ReinforcedConcrete
-                ? (nd.IsGrounded && nd.HalfExtents.Y >= 0.08f ? RigidTimberPieceKind.ConcreteElement : RigidTimberPieceKind.SteelDeck)
-                : RigidTimberPieceKind.Plank,
-            BlueprintPieceKind.RoofSlope => school == BuildingSchoolPlanKind.ReinforcedConcrete
-                ? (isThinPanel ? RigidTimberPieceKind.SteelDeck : RigidTimberPieceKind.ConcreteElement)
-                : (isThinPanel ? RigidTimberPieceKind.RoofSheathing : RigidTimberPieceKind.Rafter),
-            BlueprintPieceKind.RidgeOrTieBeam => school == BuildingSchoolPlanKind.ReinforcedConcrete
-                ? RigidTimberPieceKind.ConcreteElement
-                : (nd.DiameterM <= 0.24f ? RigidTimberPieceKind.TieBeam : RigidTimberPieceKind.RidgeBeam),
-            _ => RigidTimberPieceKind.Log
-        };
+            };
+        }
 
         private static StructuralBondLoadRole ClassifyBondLoadRole(
             in RigidStructurePiece a,

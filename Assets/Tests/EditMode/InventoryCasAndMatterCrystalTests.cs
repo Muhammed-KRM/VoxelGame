@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using Stratocraft.Character;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Character.Data;
 using Stratocraft.Core.Constants;
 using Stratocraft.Inventory.Data;

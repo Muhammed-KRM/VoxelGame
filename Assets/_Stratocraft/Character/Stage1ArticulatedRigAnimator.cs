@@ -1,6 +1,6 @@
 #if UNITY_5_3_OR_NEWER
 #nullable enable
-using System;
+using System; using Stratocraft.Contracts.Items;
 using System.Collections.Generic;
 using System.IO;
 using Stratocraft.Character.Data;

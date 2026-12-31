@@ -8,6 +8,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
+using Stratocraft.Contracts.Telemetry;
 using Stratocraft.Core.NativeBridge;
 
 namespace Stratocraft.Core.Logging
@@ -86,6 +87,7 @@ namespace Stratocraft.Core.Logging
         }
 
         private readonly ConcurrentQueue<TelemetryEntry> _queue = new ConcurrentQueue<TelemetryEntry>();
+        private readonly ConcurrentQueue<ActionTraceEvent> _adHocActionTraces = new ConcurrentQueue<ActionTraceEvent>();
         private readonly ConcurrentDictionary<long, ActivePipelineSpan> _activeSpans =
             new ConcurrentDictionary<long, ActivePipelineSpan>();
         private readonly AutoResetEvent _wakeSignal = new AutoResetEvent(false);
@@ -98,6 +100,7 @@ namespace Stratocraft.Core.Logging
         private int _queuedCount;
         private long _nextPipelineId;
         private volatile bool _isDisposing;
+        private volatile ActionTraceRingBuffer? _attachedActionTrace;
 
         /// <summary>SQLite WAL veritabani dosya yolu.</summary>
         public string DatabasePath => _sqliteDbPath;
@@ -124,6 +127,7 @@ namespace Stratocraft.Core.Logging
             try
             {
                 StratocraftNativeBindings.TelemetryOpenWalDb(_sqliteDbPath, out _dbHandle);
+                EnsureActionTracesTableSchema();
             }
             catch
             {
@@ -296,9 +300,61 @@ namespace Stratocraft.Core.Logging
             }
         }
 
+        /// <summary>
+        /// Sifir-GC ActionTraceRingBuffer kaynagini arka plan SQLite WAL yazicisina baglar.
+        /// </summary>
+        public void AttachActionTraceBuffer(ActionTraceRingBuffer? ringBuffer)
+        {
+            _attachedActionTrace = ringBuffer;
+            if (ringBuffer != null && ringBuffer.PendingFlushCount > 0)
+            {
+                _idleSignal.Reset();
+                _wakeSignal.Set();
+            }
+        }
+
+        /// <summary>
+        /// Verilen (veya bagli olan) ActionTraceRingBuffer icindeki bekleyen tum olaylari
+        /// action_traces SQLite WAL tablosuna ve donen .log dosyasina bosaltir.
+        /// </summary>
+        public void FlushActionTraces(ActionTraceRingBuffer? ringBuffer = null, int timeoutMilliseconds = 2000)
+        {
+            if (ringBuffer != null && !ReferenceEquals(ringBuffer, _attachedActionTrace))
+            {
+                if (_attachedActionTrace == null)
+                {
+                    _attachedActionTrace = ringBuffer;
+                }
+                else
+                {
+                    Span<ActionTraceEvent> scratch = stackalloc ActionTraceEvent[128];
+                    while (true)
+                    {
+                        int drained = ringBuffer.DrainUnflushed(scratch, out _);
+                        if (drained <= 0)
+                        {
+                            break;
+                        }
+
+                        for (int i = 0; i < drained; i++)
+                        {
+                            _adHocActionTraces.Enqueue(scratch[i]);
+                        }
+                    }
+                }
+            }
+
+            Flush(timeoutMilliseconds);
+        }
+
         /// <inheritdoc />
         public void Flush(int timeoutMilliseconds = 2000)
         {
+            if (HasPendingWork())
+            {
+                _idleSignal.Reset();
+            }
+
             _wakeSignal.Set();
             _idleSignal.Wait(timeoutMilliseconds);
         }
@@ -368,15 +424,66 @@ namespace Stratocraft.Core.Logging
             _wakeSignal.Set();
         }
 
+        private bool HasPendingWork()
+        {
+            if (!_queue.IsEmpty || !_adHocActionTraces.IsEmpty)
+            {
+                return true;
+            }
+
+            ActionTraceRingBuffer? attached = _attachedActionTrace;
+            return attached != null && attached.PendingFlushCount > 0;
+        }
+
+        private void EnsureActionTracesTableSchema()
+        {
+            if (_dbHandle == IntPtr.Zero)
+            {
+                return;
+            }
+
+            const string schemaSql =
+                "CREATE TABLE IF NOT EXISTS action_traces (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT," +
+                "sequence_id INTEGER NOT NULL," +
+                "frame_index INTEGER NOT NULL," +
+                "created_at_utc TEXT NOT NULL," +
+                "category TEXT NOT NULL," +
+                "outcome TEXT NOT NULL," +
+                "input_action_code INTEGER NOT NULL," +
+                "target_kind_code INTEGER NOT NULL," +
+                "target_entity_id INTEGER NOT NULL," +
+                "held_item_kind_id INTEGER NOT NULL," +
+                "held_count INTEGER NOT NULL," +
+                "carry_kind_code INTEGER NOT NULL," +
+                "evaluated_badge_count INTEGER NOT NULL," +
+                "chosen_command_code INTEGER NOT NULL," +
+                "old_state INTEGER NOT NULL," +
+                "new_state INTEGER NOT NULL," +
+                "reason_code INTEGER NOT NULL," +
+                "numeric_payload INTEGER NOT NULL);" +
+                "CREATE INDEX IF NOT EXISTS idx_action_traces_cat_seq ON action_traces(category, sequence_id);";
+
+            try
+            {
+                StratocraftNativeBindings.TelemetryExecuteSql(_dbHandle, schemaSql);
+            }
+            catch
+            {
+                // Fail-safe
+            }
+        }
+
         private void BackgroundWriterLoop()
         {
             var batch = new List<TelemetryEntry>(256);
+            var actionBatch = new ActionTraceEvent[256];
             var sqlBuilder = new StringBuilder(16384);
             var textBuilder = new StringBuilder(8192);
 
-            while (!_isDisposing || !_queue.IsEmpty)
+            while (!_isDisposing || HasPendingWork())
             {
-                if (_queue.IsEmpty)
+                if (!HasPendingWork())
                 {
                     _idleSignal.Set();
                     _wakeSignal.WaitOne(millisecondsTimeout: 250);
@@ -389,23 +496,133 @@ namespace Stratocraft.Core.Logging
                     batch.Add(item);
                 }
 
-                if (batch.Count == 0)
+                int actionCount = DrainPendingActionTraces(actionBatch);
+
+                if (batch.Count == 0 && actionCount == 0)
                 {
-                    if (_queue.IsEmpty)
+                    if (!HasPendingWork())
                     {
                         _idleSignal.Set();
                     }
                     continue;
                 }
 
-                WriteBatchToWalAndRollingFile(batch, sqlBuilder, textBuilder);
-                if (_queue.IsEmpty)
+                if (batch.Count > 0)
+                {
+                    WriteBatchToWalAndRollingFile(batch, sqlBuilder, textBuilder);
+                }
+
+                if (actionCount > 0)
+                {
+                    WriteActionTracesToWalAndRollingFile(actionBatch, actionCount, sqlBuilder, textBuilder);
+                }
+
+                if (!HasPendingWork())
                 {
                     _idleSignal.Set();
                 }
             }
 
             _idleSignal.Set();
+        }
+
+        private int DrainPendingActionTraces(ActionTraceEvent[] destination)
+        {
+            int count = 0;
+            while (count < destination.Length && _adHocActionTraces.TryDequeue(out ActionTraceEvent adHoc))
+            {
+                destination[count++] = adHoc;
+            }
+
+            if (count < destination.Length)
+            {
+                ActionTraceRingBuffer? attached = _attachedActionTrace;
+                if (attached != null && attached.PendingFlushCount > 0)
+                {
+                    count += attached.DrainUnflushed(destination.AsSpan(count), out _);
+                }
+            }
+
+            return count;
+        }
+
+        private void WriteActionTracesToWalAndRollingFile(
+            ActionTraceEvent[] events,
+            int count,
+            StringBuilder sqlBuilder,
+            StringBuilder textBuilder)
+        {
+            sqlBuilder.Clear();
+            textBuilder.Clear();
+            sqlBuilder.AppendLine("BEGIN IMMEDIATE TRANSACTION;");
+
+            for (int i = 0; i < count; i++)
+            {
+                ref readonly ActionTraceEvent e = ref events[i];
+                string isoUtc = e.UtcTicks > 0L
+                    ? new DateTime(e.UtcTicks, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture)
+                    : UtcNowIso();
+                string catTag = ActionTraceLabels.GetCategoryTag(e.Category);
+                if (catTag.Length == 0) catTag = "[UNKNOWN]";
+                string outcomeLabel = ActionTraceLabels.GetOutcomeLabel(e.Outcome);
+                if (outcomeLabel.Length == 0) outcomeLabel = "UNKNOWN";
+
+                sqlBuilder.Append("INSERT INTO action_traces ")
+                    .Append("(sequence_id, frame_index, created_at_utc, category, outcome, input_action_code, target_kind_code, target_entity_id, held_item_kind_id, held_count, carry_kind_code, evaluated_badge_count, chosen_command_code, old_state, new_state, reason_code, numeric_payload) VALUES (")
+                    .Append(e.SequenceId.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.FrameIndex.ToString(CultureInfo.InvariantCulture)).Append(",'")
+                    .Append(EscapeSql(isoUtc)).Append("','")
+                    .Append(EscapeSql(catTag)).Append("','")
+                    .Append(EscapeSql(outcomeLabel)).Append("',")
+                    .Append(e.InputActionCode.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.TargetKindCode.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.TargetEntityId.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.HeldItemKindId.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.HeldCount.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.CarryKindCode.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.EvaluatedBadgeCount.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.ChosenCommandCode.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.StationStateBefore.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.StationStateAfter.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.DetailReasonCode.ToString(CultureInfo.InvariantCulture)).Append(',')
+                    .Append(e.NumericPayload.ToString(CultureInfo.InvariantCulture)).AppendLine(");");
+
+                textBuilder.Append('[').Append(isoUtc).Append("] [ACTION] ").Append(catTag)
+                    .Append(" Seq=").Append(e.SequenceId)
+                    .Append(" Frame=").Append(e.FrameIndex)
+                    .Append(" Outcome=").Append(outcomeLabel)
+                    .Append(" Target=").Append(e.TargetKindCode).Append(':').Append(e.TargetEntityId)
+                    .Append(" Held=").Append(e.HeldItemKindId).Append('x').Append(e.HeldCount)
+                    .Append(" Carry=").Append(e.CarryKindCode)
+                    .Append(" Badges=").Append(e.EvaluatedBadgeCount)
+                    .Append(" Cmd=").Append(e.ChosenCommandCode)
+                    .Append(" State=").Append(e.StationStateBefore).Append("->").Append(e.StationStateAfter)
+                    .Append(" Reason=").Append(e.DetailReasonCode)
+                    .Append(" Payload=").AppendLine(e.NumericPayload.ToString(CultureInfo.InvariantCulture));
+            }
+
+            sqlBuilder.AppendLine("COMMIT;");
+
+            if (_dbHandle != IntPtr.Zero)
+            {
+                try
+                {
+                    StratocraftNativeBindings.TelemetryExecuteSql(_dbHandle, sqlBuilder.ToString());
+                }
+                catch
+                {
+                    // Fail-safe
+                }
+            }
+
+            try
+            {
+                File.AppendAllText(_rollingTextLogPath, textBuilder.ToString(), Encoding.UTF8);
+            }
+            catch
+            {
+                // Fail-safe
+            }
         }
 
         private void WriteBatchToWalAndRollingFile(

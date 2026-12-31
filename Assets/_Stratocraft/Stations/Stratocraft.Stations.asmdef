@@ -1,0 +1,20 @@
+{
+  "name": "Stratocraft.Stations",
+  "rootNamespace": "Stratocraft.Stations",
+  "references": [
+    "Stratocraft.Contracts",
+    "Stratocraft.Core",
+    "Stratocraft.Items",
+    "Stratocraft.Physics",
+    "Stratocraft.Rendering"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

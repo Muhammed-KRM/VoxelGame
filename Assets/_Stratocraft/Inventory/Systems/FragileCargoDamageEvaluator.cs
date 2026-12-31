@@ -1,17 +1,14 @@
 #nullable enable
 using System;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Core.Logging;
+using Stratocraft.Items;
 
 namespace Stratocraft.Inventory.Systems
 {
     /// <summary>
     /// R5.1 Kirilgan Kargo Hasari ve Yagmur Baglayici Bozulmasi (Saf C#, 0-GC).
-    /// - Kirilgan esyalar: GlassPane(77), RoofTile(75), ClayCruciblePot(45), ClayTuyerePipe(43).
-    ///   Korumasiz dusme &gt; 2.5 m veya sert carpma (impactSeverity01 &gt;= 0.40) -> %40..%100 kirilma.
-    ///   StrawShippingCrate (134) icinde kirilma = %0. [F4] Creative bypass.
-    /// - Yagmur: PortlandCementBag(106) topaklanir (-%85 -> 0.15x), QuicklimePowder(70) ekzotermik bozulur (0.0x).
-    ///   Cati / SiteTarpaulinShed korumasi ve Creative bypass.
-    /// [R5-FRAGILE] her kirilma olayinda, [R5-RAIN] ise bozulmaya gecis aninda (tur basina mandalli) bir kez yazilir.
+    /// Faz 1: Kirilgan ve yagmura hassas esya bayraklari dogrudan <see cref="MasterItemRegistry"/> uzerinden okunur.
     /// </summary>
     public static class FragileCargoDamageEvaluator
     {
@@ -22,7 +19,6 @@ namespace Stratocraft.Inventory.Systems
         public const float HardImpactSeverityThreshold01 = 0.40f;
         public const float MinBreakageFraction01 = 0.40f;
         public const float MaxBreakageFraction01 = 1.00f;
-        /// <summary>Dusme mesafesi bu kadar metre asildiginda %100 kirilma (2.5 m + 5.0 m = 7.5 m).</summary>
         public const float FullBreakageExtraFallM = 5.0f;
 
         public const float CementClumpStrengthMultiplier = 0.15f;
@@ -34,19 +30,15 @@ namespace Stratocraft.Inventory.Systems
         private static bool s_QuicklimeLatched;
 
         public static bool IsFragileItem(int itemKindId) =>
-            itemKindId == CanonicalInventoryItemIds.GlassPane ||
-            itemKindId == CanonicalInventoryItemIds.RoofTile ||
-            itemKindId == CanonicalInventoryItemIds.ClayCruciblePot ||
-            itemKindId == CanonicalInventoryItemIds.ClayTuyerePipe;
+            itemKindId >= MasterItemRegistry.MinItemKindId &&
+            itemKindId <= MasterItemRegistry.MaxItemKindId &&
+            MasterItemRegistry.GetByRawId((ushort)itemKindId).IsFragile;
 
         public static bool IsRainSensitiveBinder(int itemKindId) =>
-            itemKindId == CanonicalInventoryItemIds.PortlandCementBag ||
-            itemKindId == CanonicalInventoryItemIds.QuicklimePowder;
+            itemKindId >= MasterItemRegistry.MinItemKindId &&
+            itemKindId <= MasterItemRegistry.MaxItemKindId &&
+            MasterItemRegistry.GetByRawId((ushort)itemKindId).IsRainSensitive;
 
-        /// <summary>
-        /// Kirilma orani (0 = kirilmaz, 0.40..1.00 = tetiklendi). Korumasiz dusme &gt; 2.5 m VEYA impactSeverity01 &gt;= 0.40.
-        /// Kutu icinde / Creative / kirilgan olmayan esya -> 0.
-        /// </summary>
         public static float ComputeBreakageFraction01(
             int itemKindId,
             float fallDistanceM,
@@ -70,9 +62,6 @@ namespace Stratocraft.Inventory.Systems
             return MinBreakageFraction01 + (MaxBreakageFraction01 - MinBreakageFraction01) * severity;
         }
 
-        /// <summary>
-        /// Yiginin kirilan adedini hesaplar (en az 1, en fazla stackCount). true = en az 1 adet kirildi.
-        /// </summary>
         public static bool EvaluateFragileBreakage(
             int itemKindId,
             int stackCount,
@@ -98,18 +87,12 @@ namespace Stratocraft.Inventory.Systems
             return true;
         }
 
-        /// <summary>Mandal durumlarini sifirlar (test / oyun yeniden baslatma).</summary>
         public static void ResetDiagnosticLatches()
         {
             s_CementLatched = false;
             s_QuicklimeLatched = false;
         }
 
-        /// <summary>
-        /// Yagmur altinda korumasiz kalan baglayicilarin bozulmasi. PortlandCementBag: topaklanir (0.15x);
-        /// QuicklimePowder: ekzotermik tepki (0.0x). Cati/SiteTarpaulinShed korumasi ve Creative bypass.
-        /// true = bozuldu (spoiled ile ayni). [R5-RAIN] logu bozulmaya gecis aninda bir kez yazilir.
-        /// </summary>
         public static bool EvaluateRainBinderSpoilage(
             int itemKindId,
             bool isUnderActiveRain,
@@ -122,8 +105,9 @@ namespace Stratocraft.Inventory.Systems
             spoiled = false;
             strengthMultiplier = 1.0f;
 
-            bool isCement = itemKindId == CanonicalInventoryItemIds.PortlandCementBag;
-            bool isLime = itemKindId == CanonicalInventoryItemIds.QuicklimePowder;
+            if (!IsRainSensitiveBinder(itemKindId)) return false;
+            bool isCement = itemKindId == (int)InventoryItemKind.PortlandCementBag;
+            bool isLime = itemKindId == (int)InventoryItemKind.QuicklimePowder;
             if (!isCement && !isLime) return false;
 
             float exposed = float.IsFinite(exposedSeconds) ? MathF.Max(0.0f, exposedSeconds) : 0.0f;

@@ -17,7 +17,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\Assets\_Stratocraft\Contracts\**\*.cs" Link="Contracts\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\Assets\_Stratocraft\Core\**\*.cs" Link="Core\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\Assets\_Stratocraft\Items\**\*.cs" Link="Items\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\Assets\_Stratocraft\Interaction\**\*.cs" Link="Interaction\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\Assets\_Stratocraft\Stations\**\*.cs" Link="Stations\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\..\Assets\_Stratocraft\Construction\**\*.cs" Link="Construction\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\Assets\_Stratocraft\Voxel\**\*.cs" Link="Voxel\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\Assets\_Stratocraft\Physics\**\*.cs" Link="Physics\%(RecursiveDir)%(Filename)%(Extension)" />
     <Compile Include="..\..\Assets\_Stratocraft\WorldGen\**\*.cs" Link="WorldGen\%(RecursiveDir)%(Filename)%(Extension)" />

@@ -1,0 +1,84 @@
+{
+  "phase": 0,
+  "description": "Faz 0 Ratchet Baseline (DOK4 Section 3.1 #5 & Section 8.1) - Monolith files, partial partners, and architecture coupling counters.",
+  "fileLineCeilings": {
+    "Assets/_Stratocraft/Character/Stage1InteractivePlayController.cs": 24049,
+    "Assets/_Stratocraft/Character/Stage1RigidTimberBridge.cs": 19287,
+    "Assets/_Stratocraft/Character/Stage1RigidTimberBridge.UniversalPhysics.cs": 3684,
+    "Assets/_Stratocraft/Character/Stage1TimberSiteRigController.cs": 10996,
+    "Assets/_Stratocraft/Character/Stage1VisualHotbarAndInventoryUi.cs": 8490,
+    "Assets/_Stratocraft/Core/Construction/ReinforcedConcretePlanEmitter.cs": 8370,
+    "Assets/_Stratocraft/Character/Stage1HolsterAndBackpackController.cs": 6854,
+    "Assets/_Stratocraft/Character/Stage1TimberBlueprintPlannerController.cs": 6778,
+    "Assets/_Stratocraft/Character/Stage1TimberBlueprintPlannerController.ParametricArchitect.cs": 2890,
+    "Assets/_Stratocraft/Character/Stage1TimberInteriorController.cs": 6584,
+    "Assets/_Stratocraft/Character/Stage1CreatureSimulationBridge.cs": 5708
+  },
+  "metrics": {
+    "InventoryItemKindSwitchCount": 85,
+    "PlayerPrefsCallCount": 74,
+    "ExternalRaycastCount": 28,
+    "InputGetKeyDownCount": 135,
+    "NewFileMaxLines": 800
+  },
+  "newFileLineExemptions": [],
+  "phaseRoadmapTargets": {
+    "Faz1": {
+      "Stage1InteractivePlayController.cs": 22500,
+      "Stage1TimberSiteRigController.cs": 10500,
+      "Stage1VisualHotbarAndInventoryUi.cs": 4500,
+      "Stage1HolsterAndBackpackController.cs": 3800,
+      "InventoryItemKindSwitchCount": 25
+    },
+    "Faz2": {
+      "Stage1InteractivePlayController.cs": 18000,
+      "Stage1TimberSiteRigController.cs": 10000,
+      "Stage1VisualHotbarAndInventoryUi.cs": 4200,
+      "Stage1HolsterAndBackpackController.cs": 2800,
+      "Stage1TimberInteriorController.cs": 6200,
+      "InventoryItemKindSwitchCount": 20,
+      "PlayerPrefsCallCount": 0,
+      "ExternalRaycastCount": 10
+    },
+    "Faz3": {
+      "Stage1InteractivePlayController.cs": 14000,
+      "Stage1TimberSiteRigController.cs": 3500,
+      "Stage1VisualHotbarAndInventoryUi.cs": 3500,
+      "Stage1HolsterAndBackpackController.cs": 2500,
+      "Stage1TimberInteriorController.cs": 5500,
+      "InventoryItemKindSwitchCount": 15,
+      "ExternalRaycastCount": 8
+    },
+    "Faz4": {
+      "Stage1InteractivePlayController.cs": 9000,
+      "Stage1RigidTimberBridge.cs": 4500,
+      "Stage1RigidTimberBridge.UniversalPhysics.cs": 0,
+      "Stage1TimberSiteRigController.cs": 2500,
+      "Stage1VisualHotbarAndInventoryUi.cs": 3000,
+      "ReinforcedConcretePlanEmitter.cs": 5000,
+      "Stage1HolsterAndBackpackController.cs": 2200,
+      "Stage1TimberBlueprintPlannerController.cs": 3000,
+      "Stage1TimberBlueprintPlannerController.ParametricArchitect.cs": 1800,
+      "Stage1TimberInteriorController.cs": 4500,
+      "Stage1CreatureSimulationBridge.cs": 5000,
+      "InventoryItemKindSwitchCount": 12,
+      "ExternalRaycastCount": 0
+    },
+    "Faz5": {
+      "Stage1InteractivePlayController.cs": 1500,
+      "Stage1RigidTimberBridge.cs": 2500,
+      "Stage1RigidTimberBridge.UniversalPhysics.cs": 0,
+      "Stage1TimberSiteRigController.cs": 1500,
+      "Stage1VisualHotbarAndInventoryUi.cs": 2500,
+      "ReinforcedConcretePlanEmitter.cs": 4500,
+      "Stage1HolsterAndBackpackController.cs": 2000,
+      "Stage1TimberBlueprintPlannerController.cs": 2500,
+      "Stage1TimberBlueprintPlannerController.ParametricArchitect.cs": 1500,
+      "Stage1TimberInteriorController.cs": 2500,
+      "Stage1CreatureSimulationBridge.cs": 3000,
+      "InventoryItemKindSwitchCount": 10,
+      "PlayerPrefsCallCount": 0,
+      "ExternalRaycastCount": 0
+    }
+  }
+}

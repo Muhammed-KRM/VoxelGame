@@ -3,6 +3,8 @@ using System;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using Stratocraft.Core.Logging;
+using Stratocraft.Items;
+using CanonicalKind = Stratocraft.Contracts.Items.InventoryItemKind;
 
 namespace Stratocraft.Inventory.Systems
 {
@@ -26,7 +28,8 @@ namespace Stratocraft.Inventory.Systems
         EmptyPallet = 12,
         CompositeDoor = 13,
         FurnitureObj = 14,
-        MoldCrate = 15
+        MoldCrate = 15,
+        ShippingCrate = 16
     }
 
     /// <summary>
@@ -432,7 +435,7 @@ namespace Stratocraft.Inventory.Systems
             _subEntryCount = 1;
             _entry0 = new PhysicalCarrySubEntry
             {
-                ItemKindId = CanonicalInventoryItemIds.LogDebarked,
+                ItemKindId = (ushort)CanonicalKind.LogDebarked,
                 SubId = woodSpeciesId,
                 WoodSpeciesId = woodSpeciesId,
                 MillingTier = 0,
@@ -496,7 +499,7 @@ namespace Stratocraft.Inventory.Systems
 
             var candidate = new PhysicalCarrySubEntry
             {
-                ItemKindId = CanonicalInventoryItemIds.TimberPlank,
+                ItemKindId = (ushort)CanonicalKind.TimberPlank,
                 SubId = woodSpeciesId,
                 WoodSpeciesId = woodSpeciesId,
                 MillingTier = millingTier,
@@ -540,7 +543,7 @@ namespace Stratocraft.Inventory.Systems
             float unitMassKg = 0f,
             bool emitLog = true)
         {
-            if (bucketItemKindId == CanonicalInventoryItemIds.ToolFluidBucket && fluidOrMixSubId == 0)
+            if (bucketItemKindId == (ushort)CanonicalKind.ToolFluidBucket && fluidOrMixSubId == 0)
             {
                 LogBlockedIfNeeded(emitLog, "EmptyBucketBelongsInPocketOrHandTool", CarryKind.DualBuckets, 2.0f);
                 return false;
@@ -561,7 +564,7 @@ namespace Stratocraft.Inventory.Systems
 
             float resolvedMass = unitMassKg > 0f
                 ? unitMassKg
-                : InventoryWeightAndEncumbranceSystem.GetUnitMassKg(bucketItemKindId, fluidOrMixSubId);
+                : MasterItemRegistry.GetUnitMassKg(bucketItemKindId, fluidOrMixSubId);
             if (resolvedMass <= 0f)
                 resolvedMass = 14.0f;
 
@@ -610,14 +613,14 @@ namespace Stratocraft.Inventory.Systems
             pocketEmptyBucketCount--;
             float resolvedMass = filledBucketMassKg > 0f
                 ? filledBucketMassKg
-                : InventoryWeightAndEncumbranceSystem.GetUnitMassKg(CanonicalInventoryItemIds.ToolFluidBucket, filledSubId);
+                : MasterItemRegistry.GetUnitMassKg((int)CanonicalKind.ToolFluidBucket, filledSubId);
 
-            if (TryPickupFullBucket(CanonicalInventoryItemIds.ToolFluidBucket, filledSubId, resolvedMass, emitLog))
+            if (TryPickupFullBucket((ushort)CanonicalKind.ToolFluidBucket, filledSubId, resolvedMass, emitLog))
                 return true;
 
             var droppedEntry = new PhysicalCarrySubEntry
             {
-                ItemKindId = CanonicalInventoryItemIds.ToolFluidBucket,
+                ItemKindId = (ushort)CanonicalKind.ToolFluidBucket,
                 SubId = filledSubId,
                 Count = 1,
                 UnitMassKg = resolvedMass
@@ -651,6 +654,15 @@ namespace Stratocraft.Inventory.Systems
             if (carryKind == CarryKind.None || count == 0)
                 return false;
 
+            if (itemKindId == 0 &&
+                carryKind != CarryKind.MoldCrate &&
+                carryKind != CarryKind.EmptyPallet &&
+                carryKind != CarryKind.BrickHod)
+            {
+                LogBlockedIfNeeded(emitLog, "ZeroItemKindIdRejected", carryKind, unitMassKg * count);
+                return false;
+            }
+
             if (carryKind == CarryKind.BrickHod)
             {
                 if (_kind != CarryKind.None)
@@ -665,9 +677,9 @@ namespace Stratocraft.Inventory.Systems
                 _entry0 = default;
                 _entry1 = default;
                 _entry2 = default;
-                if (itemKindId != 0 && itemKindId != CanonicalInventoryItemIds.BrickHod)
+                if (itemKindId != 0 && itemKindId != (ushort)CanonicalKind.BrickHod)
                 {
-                    return TryLoadIntoBrickHod(itemKindId, count, unitMassKg, subId, emitLog);
+                    return TryLoadIntoBrickHod(itemKindId, count, unitMassKg, subId, moisture01, emitLog);
                 }
 
                 LogPickupIfNeeded(emitLog);
@@ -728,25 +740,28 @@ namespace Stratocraft.Inventory.Systems
         }
 
         /// <summary>
-        /// Omuzdaki <see cref="CarryKind.BrickHod"/> icine tugla (maks 12), kiremit (maks 10) veya kesme tas (maks 3) yukler.
+        /// Omuzdaki <see cref="CarryKind.BrickHod"/> icine tugla (maks 12 — FiredBrick/AdobeBrick ayri kimlik &amp; nemle),
+        /// kiremit (maks 10), kesme tas (maks 3) veya harc kovasi (maks 2) yukler.
         /// </summary>
         public bool TryLoadIntoBrickHod(
             ushort itemKindId,
             ushort addCount,
             float unitMassKg = 0f,
             ushort subId = 0,
+            float moisture01 = 0f,
             bool emitLog = true)
         {
-            if (_kind != CarryKind.BrickHod || addCount == 0)
+            if (_kind != CarryKind.BrickHod || addCount == 0 || itemKindId == 0)
             {
-                LogBlockedIfNeeded(emitLog, "BrickHodNotEquipped", CarryKind.BrickHod, 0f);
+                LogBlockedIfNeeded(emitLog, "BrickHodNotEquippedOrInvalidItem", CarryKind.BrickHod, 0f);
                 return false;
             }
 
             int maxHodUnits = itemKindId switch
             {
-                CanonicalInventoryItemIds.AshlarBlock => MaxBrickHodAshlar,
-                CanonicalInventoryItemIds.RoofTile => MaxBrickHodTiles,
+                (ushort)CanonicalKind.AshlarBlock => MaxBrickHodAshlar,
+                (ushort)CanonicalKind.RoofTile => MaxBrickHodTiles,
+                (ushort)CanonicalKind.MortarBucket => MaxDualBuckets,
                 _ => MaxBrickHodBricks
             };
 
@@ -758,7 +773,7 @@ namespace Stratocraft.Inventory.Systems
 
             float resolvedMass = unitMassKg > 0f
                 ? unitMassKg
-                : InventoryWeightAndEncumbranceSystem.GetUnitMassKg(itemKindId, subId);
+                : MasterItemRegistry.GetUnitMassKg(itemKindId, subId);
             if (resolvedMass <= 0f)
                 resolvedMass = 3.20f;
 
@@ -767,6 +782,7 @@ namespace Stratocraft.Inventory.Systems
                 ItemKindId = itemKindId,
                 SubId = subId,
                 Count = addCount,
+                Moisture01 = Math.Clamp(moisture01, 0f, 1f),
                 UnitMassKg = resolvedMass
             };
 
@@ -777,6 +793,72 @@ namespace Stratocraft.Inventory.Systems
             }
 
             LogPickupIfNeeded(emitLog);
+            return true;
+        }
+
+        /// <summary>
+        /// Son alt-girdiden en fazla <paramref name="maxUnitsToWithdraw"/> birimi gercek kimligi (<see cref="PhysicalCarrySubEntry.ItemKindId"/>,
+        /// <see cref="PhysicalCarrySubEntry.SubId"/>, <see cref="PhysicalCarrySubEntry.Moisture01"/>, uzunluk vb.) ile cikarir (0-GC).
+        /// </summary>
+        public bool TryWithdrawLastUnitsWithDetails(
+            int maxUnitsToWithdraw,
+            out PhysicalCarrySubEntry withdrawnEntry,
+            bool keepEmptyBrickHod = false,
+            bool emitLog = false)
+        {
+            withdrawnEntry = default;
+            if (_kind == CarryKind.None || maxUnitsToWithdraw <= 0 || _subEntryCount == 0)
+                return false;
+
+            int lastIdx = _subEntryCount - 1;
+            PhysicalCarrySubEntry cur = GetEntryDirect(lastIdx);
+            int take = Math.Min(cur.Count, maxUnitsToWithdraw);
+            if (take <= 0)
+                return false;
+
+            withdrawnEntry = cur;
+            withdrawnEntry.Count = (ushort)take;
+
+            cur.Count = (ushort)(cur.Count - take);
+            if (cur.Count == 0)
+                RemoveSubEntryAt(lastIdx);
+            else
+                SetEntryDirect(lastIdx, in cur);
+
+            if (_subEntryCount == 0 && (!keepEmptyBrickHod || _kind != CarryKind.BrickHod))
+            {
+                _kind = CarryKind.None;
+                _carrierTareMassKg = 0f;
+            }
+
+            if (emitLog)
+            {
+                RevisionDiagnosticLogger.LogEvent(
+                    LogTag,
+                    nameof(TryWithdrawLastUnitsWithDetails),
+                    $"op=Withdraw kind={_kind} item={withdrawnEntry.ItemKindId} count={take} massKg={TotalMassKg:F2} locked={IsTwoHandsLocked}");
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Omuzdaki yuvarlak kutuk veya ilk alt-girdi geometrisini tek kaynak uzerinde gunceller (0-GC).
+        /// </summary>
+        public bool TryUpdatePrimaryGeometry(float lengthM, float diameterM)
+        {
+            if (_subEntryCount <= 0)
+                return false;
+
+            PhysicalCarrySubEntry e = _entry0;
+            if (lengthM > 0.05f && !float.IsNaN(lengthM))
+                e.LengthM = lengthM;
+            if (diameterM > 0.04f && !float.IsNaN(diameterM))
+            {
+                e.WidthOrDiameterM = diameterM;
+                if (_kind == CarryKind.RoundLog)
+                    e.ThicknessM = diameterM;
+            }
+            _entry0 = e;
             return true;
         }
 
@@ -856,7 +938,7 @@ namespace Stratocraft.Inventory.Systems
                     droppedKind == CarryKind.GreenBrickStack &&
                     entry.Moisture01 > 0.10f)
                 {
-                    entry.ItemKindId = CanonicalInventoryItemIds.ClayLump;
+                    entry.ItemKindId = (ushort)CanonicalKind.ClayLump;
                     degraded = true;
                 }
                 batch.Push(new PhysicalCarryDropItem(droppedKind, in entry, degraded));
@@ -866,7 +948,7 @@ namespace Stratocraft.Inventory.Systems
             {
                 var hodCarrier = new PhysicalCarrySubEntry
                 {
-                    ItemKindId = CanonicalInventoryItemIds.BrickHod,
+                    ItemKindId = (ushort)CanonicalKind.BrickHod,
                     Count = 1,
                     UnitMassKg = BrickHodTareMassKg
                 };
@@ -876,7 +958,7 @@ namespace Stratocraft.Inventory.Systems
             {
                 var boardCarrier = new PhysicalCarrySubEntry
                 {
-                    ItemKindId = CanonicalInventoryItemIds.TimberPlank,
+                    ItemKindId = (ushort)CanonicalKind.TimberPlank,
                     Count = 1,
                     UnitMassKg = _carrierTareMassKg
                 };
@@ -1018,7 +1100,7 @@ namespace Stratocraft.Inventory.Systems
                 return false;
 
             byte rawKind = source[1];
-            if (rawKind > (byte)CarryKind.MoldCrate)
+            if (rawKind > (byte)CarryKind.ShippingCrate)
                 return false;
 
             byte count = source[2];
@@ -1036,35 +1118,10 @@ namespace Stratocraft.Inventory.Systems
 
         public static CarryKind ClassifyDefaultCarryKindForItem(int itemKindId, int subId = 0)
         {
-            return itemKindId switch
-            {
-                CanonicalInventoryItemIds.LogDebarked or
-                CanonicalInventoryItemIds.TimberBeam or
-                CanonicalInventoryItemIds.GroovedTimberPost => CarryKind.RoundLog,
-                CanonicalInventoryItemIds.TimberPlank or
-                CanonicalInventoryItemIds.TimberFormworkBoard => CarryKind.TimberBoardStack,
-                CanonicalInventoryItemIds.FiredBrick or
-                CanonicalInventoryItemIds.AdobeBrick => CarryKind.BrickStack,
-                CanonicalInventoryItemIds.RoofTile => CarryKind.RoofTileStack,
-                CanonicalInventoryItemIds.AshlarBlock or
-                CanonicalInventoryItemIds.RoughStoneChunk or
-                CanonicalInventoryItemIds.LimestoneChunk => CarryKind.AshlarBlock,
-                CanonicalInventoryItemIds.ToolFluidBucket when subId != 0 => CarryKind.DualBuckets,
-                CanonicalInventoryItemIds.MortarBucket or
-                CanonicalInventoryItemIds.FreshConcreteBucket or
-                CanonicalInventoryItemIds.RammedEarthMixBucket or
-                CanonicalInventoryItemIds.GrobetonLevelingBucket or
-                CanonicalInventoryItemIds.RomanPozzolanaConcreteBucket or
-                CanonicalInventoryItemIds.HydraulicResonanceConcreteBucket or
-                CanonicalInventoryItemIds.SlakedLimePaste => CarryKind.DualBuckets,
-                CanonicalInventoryItemIds.PortlandCementBag or
-                CanonicalInventoryItemIds.QuicklimePowder => CarryKind.CementSack,
-                CanonicalInventoryItemIds.GlassPane => CarryKind.GlassPane,
-                CanonicalInventoryItemIds.BrickHod => CarryKind.BrickHod,
-                CanonicalInventoryItemIds.DoorKit => CarryKind.CompositeDoor,
-                CanonicalInventoryItemIds.StrawShippingCrate => CarryKind.MoldCrate,
-                _ => CarryKind.FurnitureObj
-            };
+            byte code = MasterItemRegistry.ResolveDefaultCarryKindCode(itemKindId, subId);
+            return code != 0 && code <= (byte)CarryKind.ShippingCrate
+                ? (CarryKind)code
+                : CarryKind.FurnitureObj;
         }
 
         private readonly bool ExceedsSurvivalCarryLimits()
@@ -1103,6 +1160,7 @@ namespace Stratocraft.Inventory.Systems
                 CarryKind.CompositeDoor => 1,
                 CarryKind.FurnitureObj => 1,
                 CarryKind.MoldCrate => 1,
+                CarryKind.ShippingCrate => 1,
                 _ => 0
             };
         }
@@ -1114,7 +1172,7 @@ namespace Stratocraft.Inventory.Systems
 
             if (itemKindId > 0)
             {
-                float tableMass = InventoryWeightAndEncumbranceSystem.GetUnitMassKg(itemKindId, subId);
+                float tableMass = MasterItemRegistry.GetUnitMassKg(itemKindId, subId);
                 if (tableMass > 0f)
                     return tableMass;
             }
@@ -1130,6 +1188,7 @@ namespace Stratocraft.Inventory.Systems
                 CarryKind.GlassPane => 6.0f,
                 CarryKind.CompositeDoor => 24.0f,
                 CarryKind.MoldCrate => 4.0f,
+                CarryKind.ShippingCrate => 4.0f,
                 _ => 12.0f
             };
         }
@@ -1147,7 +1206,8 @@ namespace Stratocraft.Inventory.Systems
                         incoming.WidthOrDiameterM,
                         incoming.ThicknessM,
                         incoming.LengthM) &&
-                    existing.CompositeOrEntityId == incoming.CompositeOrEntityId)
+                    existing.CompositeOrEntityId == incoming.CompositeOrEntityId &&
+                    MathF.Abs(existing.Moisture01 - incoming.Moisture01) <= 0.05f)
                 {
                     existing.Count = (ushort)(existing.Count + incoming.Count);
                     SetEntryDirect(i, in existing);

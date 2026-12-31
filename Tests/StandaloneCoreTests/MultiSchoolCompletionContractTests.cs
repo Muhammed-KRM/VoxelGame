@@ -7,6 +7,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using NUnit.Framework;
 using Stratocraft.Character;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Construction;
 using Stratocraft.Core.Persistence;
@@ -680,11 +681,13 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(terraceHatches, Is.GreaterThan(0), "FlatTerrace must emit VerticalLadderHatch roof access.");
             Assert.That(terraceParapets, Is.GreaterThanOrEqualTo(4), "FlatTerrace must emit 0.90m perimeter parapet walls.");
 
-            // Unity RoofSheathing -> RoofClayTile / CorrugatedSteelDeck eslemesi
+            // Unity RoofSheathing -> RoofClayTile / CorrugatedSteelDeck eslemesi (ortak HouseConstructionPipeline)
             string repoRoot = FindRepoRoot();
+            string pipelineSrc = File.ReadAllText(Path.Combine(repoRoot, "Assets", "_Stratocraft", "Construction", "HouseConstructionPipeline.cs"));
             string univPhysSrc = File.ReadAllText(Path.Combine(repoRoot, "Assets", "_Stratocraft", "Character", "Stage1RigidTimberBridge.UniversalPhysics.cs"));
-            Assert.That(univPhysSrc, Does.Contain("MaterialIdCatalog.RoofClayTile"));
-            Assert.That(univPhysSrc, Does.Contain("MaterialIdCatalog.CorrugatedSteelDeck"));
+            string combinedSrc = pipelineSrc + "\n" + univPhysSrc;
+            Assert.That(combinedSrc, Does.Contain("MaterialIdCatalog.RoofClayTile"));
+            Assert.That(combinedSrc, Does.Contain("MaterialIdCatalog.CorrugatedSteelDeck"));
         }
 
         // =========================================================================

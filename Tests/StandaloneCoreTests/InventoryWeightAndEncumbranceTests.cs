@@ -164,7 +164,7 @@ namespace Stratocraft.StandaloneCoreTests
                 (43,  "ClayTuyerePipe",                   2.60f,  CarryTier.PocketClothMat,    4,   false),
                 (45,  "ClayCruciblePot",                  2.20f,  CarryTier.PocketClothMat,    4,   false),
                 (67,  "AdobeBrick",                       3.80f,  CarryTier.HandsAndArms,      0,   false),
-                (70,  "QuicklimePowder",                 25.00f,  CarryTier.ExternalWorldOnly, 0,   false),
+                (70,  "QuicklimePowder",                 12.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (71,  "SlakedLimePaste",                 14.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (72,  "MortarBucket",                    20.00f,  CarryTier.ExternalWorldOnly, 0,   false),
                 (73,  "AshlarBlock",                     36.00f,  CarryTier.ExternalWorldOnly, 0,   false),
@@ -754,9 +754,9 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(tail[0].Sequence, Is.EqualTo(293L));
             Assert.That(tail[7].Sequence, Is.EqualTo(300L));
 
-            // Unity Stage1VisualHotbarAndInventoryUi.cs enum paritesi (4 anakronizm kalkmis, 119..142 eklenmis olmali)
+            // Stratocraft.Contracts.Items.InventoryItemKind enum paritesi (4 anakronizm kalkmis, 119..173 eklenmis olmali)
             string repoRoot = FindRepoRoot();
-            string uiSrc = File.ReadAllText(Path.Combine(repoRoot, "Assets", "_Stratocraft", "Character", "Stage1VisualHotbarAndInventoryUi.cs"));
+            string uiSrc = File.ReadAllText(Path.Combine(repoRoot, "Assets", "_Stratocraft", "Contracts", "Items", "ItemContracts.cs"));
 
             Assert.That(uiSrc, Does.Not.Contain("PlywoodSheathingPanel = 102"));
             Assert.That(uiSrc, Does.Not.Contain("TelescopicShoringProp = 109"));

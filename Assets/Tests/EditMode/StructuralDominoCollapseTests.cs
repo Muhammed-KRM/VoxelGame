@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Numerics;
 using NUnit.Framework;
 using Stratocraft.Character;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Character.Data;
 using Stratocraft.Character.Systems;
 using Stratocraft.Core.Constants;

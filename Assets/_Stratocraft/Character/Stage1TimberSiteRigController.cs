@@ -1,5 +1,5 @@
 #nullable enable
-using System;
+using System; using Stratocraft.Contracts.Items; using Stratocraft.Contracts.Interaction; using Stratocraft.Contracts.Telemetry;
 using System.Collections.Generic;
 using System.Text;
 using Stratocraft.Core.Constants;
@@ -4373,7 +4373,7 @@ namespace Stratocraft.Character
     /// - Gin Pole Makaralı Vinç (A-çerçeve + makara çarkı + gerdirme ipi, 3. kata dikey kiriş çekme)
     /// - Ahşap El Merdiveni (3.40m, 12° eğimli taşınabilir tırmanma merdiveni, %100 iadeli söküm)
     /// </summary>
-    public sealed class Stage1TimberSiteRigController
+    public sealed class Stage1TimberSiteRigController : IClampKilnSiteBackend
     {
         public const float ScaffoldPlatformHeightM = 2.04f;
         public const int ScaffoldMiniPalletMaxBricks = ScaffoldingMiniPalletState.MaxMiniBricks;
@@ -6084,42 +6084,26 @@ namespace Stratocraft.Character
             }
             else if (kind == 3)
             {
+                _lastClampKilnHolster = holsterCtrl;
+                _lastClampKilnMining = miningCtrl;
                 ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
                 for (int i = 0; i < kilns.Length; i++)
                 {
                     if (!kilns[i].IsActive || kilns[i].Id != id) continue;
                     ref readonly ClampKilnRecord k = ref kilns[i].Kiln;
-                    // Alan C.15 (Q-C12): Kesin [K] kontrol sirasi: (1) pismis kalan -> (2) pismemis yuklu -> (3) yanma/sicaklik >= 65C
-                    if (k.RemainingToUnload > 0)
+                    ClampKilnEvalInput evalInput = BuildClampKilnEvalInputFromHolster(id, in k, holsterCtrl);
+                    InteractionEvaluation eval = default;
+                    ClampKilnFsmState beforeState = ClampKilnEvaluator.Evaluate(in k, in evalInput, ref eval);
+                    if (!eval.TryResolveCommand(InteractionCommandKind.DismantleK, out InteractionCommandSpec cmd) ||
+                        !cmd.IsExecutable ||
+                        (ClampKilnCommandCode)cmd.CommandCode != ClampKilnCommandCode.DismantleEmptyKiln)
                     {
-                        feedback = $"⚠️ Fırında {k.RemainingToUnload} pişmiş tuğla var — sökmeden önce boşaltın!";
+                        ushort reason = cmd.IsValid ? cmd.ReasonCode : InteractionReasonCodes.CommandBlockedByEvaluation;
+                        feedback = ClampKilnEvaluator.BuildBlockedFeedback(in k, in evalInput, reason);
+                        RecordClampKilnTraces(holsterCtrl, id, cmd.CommandCode, beforeState, beforeState, reason, 0, ActionTraceOutcome.Blocked, in evalInput, recordInteractTrace: true);
                         return true;
                     }
-                    if (!k.IsFiringComplete && k.TotalLoadedBricks > 0)
-                    {
-                        feedback = $"⚠️ Fırında {k.TotalLoadedBricks} pişmemiş tuğla var — [Shift+E] ile geri alın, sonra [K] sökün!";
-                        return true;
-                    }
-                    if (k.IsLit || k.CurrentTempC >= BrickAndCeramicProcessCore.SafeBareHandUnloadTempC || k.CoolDownTempC >= BrickAndCeramicProcessCore.SafeBareHandUnloadTempC)
-                    {
-                        feedback = $"🔥 Fırın çok sıcak ({k.CurrentTempC:0}°C ≥ 65°C)! Soğumasını bekleyin!";
-                        return true;
-                    }
-                    int refundFuel = !k.IsFiringComplete ? k.FuelUnitsLoaded : 0;
-                    Vector3 kp = new Vector3(kilns[i].Position.X, kilns[i].Position.Y, kilns[i].Position.Z);
-                    if (_clampKilnVisuals[i] != null) { UnityEngine.Object.Destroy(_clampKilnVisuals[i]); _clampKilnVisuals[i] = null; }
-                    _clampKilnVisualStateHash[i] = 0u;
-                    if (StationsAndPiles.TryRemoveClampKiln(id))
-                    {
-                        if (refundFuel > 0)
-                        {
-                            DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.SplitFirewood, 0, refundFuel, kp + Vector3.up * 0.30f, default, out _);
-                        }
-                        feedback = refundFuel > 0
-                            ? $"♻️ Sahra Tuğla Ocağı (#{id}) söküldü (+{refundFuel}× Odun yakıt iade)!"
-                            : $"♻️ Sahra Tuğla Ocağı (#{id}) söküldü!";
-                        return true;
-                    }
+                    return TryExecuteDismantleEmptyClampKilnSlot(i, id, beforeState, in evalInput, holsterCtrl, miningCtrl, out feedback, recordInteractTrace: true);
                 }
             }
             return false;
@@ -6647,58 +6631,22 @@ namespace Stratocraft.Character
             }
             else if (kind == 3)
             {
+                _lastClampKilnHolster = holsterCtrl;
                 ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
                 for (int i = 0; i < kilns.Length; i++)
                 {
                     if (!kilns[i].IsActive || kilns[i].Id != id) continue;
                     ref readonly ClampKilnRecord k = ref kilns[i].Kiln;
-                    builder.SetHeaderTitle($"Sahra Ocagi #{id} ({k.TotalLoadedBricks}/64 | Yakit:{k.FuelUnitsLoaded})");
-                    if (k.IsFiringComplete)
+                    ClampKilnEvalInput evalInput = BuildClampKilnEvalInputFromHolster(id, in k, holsterCtrl);
+                    InteractionEvaluation eval = default;
+                    ClampKilnEvaluator.Evaluate(in k, in evalInput, ref eval);
+                    builder.SetHeaderTitle(eval.HeaderTitle);
+                    for (int b = 0; b < eval.BadgeCount; b++)
                     {
-                        if (k.RemainingToUnload <= 0)
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.DismantleRecycle, "[K]", "Sok", 4);
-                        else if (k.CoolDownTempC > BrickAndCeramicProcessCore.HotKilnBurnTempThresholdC)
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.PickupHand, "[Shift+E]", "Masa Al", 2);
-                        else
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.PickupHand, "[E]", "Tugla Al", 2);
-                    }
-                    else if (k.IsLit)
-                    {
-                        builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.BlockedStop, "[E]", $"Yaniyor {k.CurrentTempC:0}C", 1, isBlocked: true);
-                    }
-                    else if (k.TotalLoadedBricks <= 0)
-                    {
-                        if (holsterCtrl.PhysicalCarry.IsCarrying && holsterCtrl.PhysicalCarry.Kind == CarryKind.GreenBrickStack)
-                        {
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.BlockedStop, "[E]", "ISLAK >%8", 1, isBlocked: true);
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.PlaceDown, "[Shift+E]", "Zorla Islak", 3);
-                        }
-                        else
-                        {
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.PlaceDown, "[E]", "Tugla/Yakit", 2);
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.BlockedStop, "[E]", "Tugla Yok", 1, isBlocked: true);
-                        }
-                        builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.DismantleRecycle, "[K]", "Sok", 4);
-                    }
-                    else
-                    {
-                        bool carryingWet = holsterCtrl.PhysicalCarry.IsCarrying && holsterCtrl.PhysicalCarry.Kind == CarryKind.GreenBrickStack;
-                        if (carryingWet)
-                        {
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.BlockedStop, "[E]", "ISLAK >%8", 1, isBlocked: true);
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.PlaceDown, "[Shift+E]", "Zorla Islak", 3);
-                        }
-                        else if (k.MudSealed)
-                        {
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.IgniteFire, "[E]", "Atesle 950C", 2);
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.DismantleRecycle, "[Shift+E]", "Siva Ac", 3);
-                        }
-                        else
-                        {
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.IgniteFire, "[E]", "Yukle/Yak", 2);
-                            builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.PickupHand, "[Shift+E]", "Geri Al", 3);
-                        }
-                        builder.SubmitSimple(InteractionPromptCategory.Station, InteractionActionGlyph.DismantleRecycle, "[K]", "Sok", 4);
+                        InteractionBadgeSpec spec = eval[b];
+                        var cat = (InteractionPromptCategory)Math.Min((int)spec.PromptCategoryCode, (int)InteractionPromptCategory.BlockedReason);
+                        var glyph = (InteractionActionGlyph)Math.Min((int)spec.ActionGlyphCode, (int)InteractionActionGlyph.KeyCap);
+                        builder.SubmitSimple(cat, glyph, spec.KeyBadge, spec.ShortLabel, spec.PriorityRank, spec.IsBlocked, spec.RequiresHold);
                     }
                     return true;
                 }
@@ -6783,67 +6731,10 @@ namespace Stratocraft.Character
                 {
                     if (!kilns[i].IsActive || kilns[i].Id != id) continue;
                     ref readonly ClampKilnRecord k = ref kilns[i].Kiln;
-                    int reqFuel = BrickAndCeramicProcessCore.ComputeRequiredKilnFuel(
-                        Math.Max(BrickAndCeramicProcessCore.MinClampKilnBricks, k.TotalLoadedBricks),
-                        k.IsPermanentMasonryKiln);
-                    string durum;
-                    string action;
-                    if (k.IsFiringComplete)
-                    {
-                        durum = k.RemainingToUnload > 0 ? $"Pişti ({k.CurrentTempC:0}°C · Kalan:{k.RemainingToUnload})" : "Pişti (Boş)";
-                        if (k.RemainingToUnload <= 0)
-                            action = "[K] Boş Ocağı Sök";
-                        else if (k.CoolDownTempC > BrickAndCeramicProcessCore.HotKilnBurnTempThresholdC)
-                            action = $"[Shift+E] Demir Maşa ile Al ({k.CoolDownTempC:0}°C — Sıcak!)";
-                        else if (k.CoolDownTempC >= BrickAndCeramicProcessCore.SafeBareHandUnloadTempC)
-                            action = $"[Shift+E] Maşa ile Al / <65°C Bekle ({k.CoolDownTempC:0}°C)";
-                        else
-                            action = "[E] Pişmiş Tuğlaları İki Ele Al";
-                    }
-                    else if (k.IsLit)
-                    {
-                        float remSec = MathF.Max(0f, BrickAndCeramicProcessCore.ClampKilnFiringDurationSec * (1f - Math.Clamp(k.FiringProgress01, 0f, 1f)));
-                        int remMin = (int)(remSec / 60f);
-                        int remS = (int)(remSec % 60f);
-                        durum = $"Yanıyor ({k.CurrentTempC:0}°C · %{k.FiringProgress01 * 100f:0} · Kalan {remMin} dk {remS} sn)";
-                        action = "Pişirme sürüyor — tamamlanmasını bekleyin";
-                    }
-                    else if (k.TotalLoadedBricks <= 0)
-                    {
-                        durum = k.MudSealed ? "Boş (Sıvalı)" : "Boş";
-                        action = k.MudSealed
-                            ? "[Shift+E] Sıvayı Aç | [K] Sök"
-                            : "[E] Tuğla/Yakıt Ekle | [K] Sök";
-                    }
-                    else if (k.TotalLoadedBricks >= BrickAndCeramicProcessCore.MinClampKilnBricks && k.FuelUnitsLoaded >= reqFuel)
-                    {
-                        bool isFull = k.TotalLoadedBricks >= BrickAndCeramicProcessCore.MaxClampKilnBricks;
-                        string fullTag = isFull ? "Dolu · " : string.Empty;
-                        durum = k.MudSealed ? $"Hazır ({fullTag}Sıvalı)" : $"Hazır ({fullTag}Sıvasız)";
-                        action = k.MudSealed
-                            ? "[E] Ateşle (950°C) | [Shift+E] Sıvayı Aç → tekrar [Shift+E] Geri Al | [K] Sök"
-                            : (isFull
-                                ? "[E] Ateşle / Çamur Sıva | [Shift+E] Pişmemiş Tuğla Geri Al | [K] Sök"
-                                : $"[E] Ateşle (≤720°C) / Tuğla Ekle · Kil ile Sıva | [Shift+E] Geri Al ({k.TotalLoadedBricks}/64)");
-                    }
-                    else
-                    {
-                        bool isFull = k.TotalLoadedBricks >= BrickAndCeramicProcessCore.MaxClampKilnBricks;
-                        string baseStatus = k.TotalLoadedBricks < BrickAndCeramicProcessCore.MinClampKilnBricks ? "Eksik Tuğla" : "Yakıt Gerekli";
-                        durum = k.MudSealed
-                            ? $"{baseStatus} ({(isFull ? "Dolu · " : string.Empty)}Sıvalı)"
-                            : (isFull ? $"{baseStatus} (Dolu)" : baseStatus);
-                        if (k.MudSealed)
-                        {
-                            action = $"[Shift+E] Sıvayı Aç → tekrar [Shift+E] Geri Al ({k.TotalLoadedBricks}/64) | [E] Yakıt";
-                        }
-                        else
-                        {
-                            action = $"[E] Tuğla/Yakıt/Sıva ({k.TotalLoadedBricks}/64) | [Shift+E] Geri Al / Zorla Islak";
-                        }
-                    }
-                    string wetTag = k.HasWetBrickSteamWarning && !k.IsFiringComplete ? " ⚠️ Islak Tuğla (>%8)" : string.Empty;
-                    promptText = $"🔥 Sahra Tuğla Ocağı (ClampKiln #{id})\nTuğla: {k.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MaxClampKilnBricks} | Yakıt: {k.FuelUnitsLoaded} | Durum: {durum}{wetTag}\n{action}";
+                    ClampKilnEvalInput evalInput = BuildClampKilnEvalInputFromHolster(id, in k, _lastClampKilnHolster);
+                    InteractionEvaluation eval = default;
+                    ClampKilnEvaluator.Evaluate(in k, in evalInput, ref eval);
+                    promptText = ClampKilnEvaluator.FormatPromptSummary(in eval);
                     return true;
                 }
             }
@@ -6879,6 +6770,370 @@ namespace Stratocraft.Character
         private string _lastMoldRejectText = string.Empty;
 
         public bool IsBrickMoldHoldActive => _activeMoldHoldId != 0u;
+        public IActionTraceSink? ActionTraceSink { get; set; }
+
+        private Stage1HolsterAndBackpackController? _lastClampKilnHolster;
+        private Stage1MatterCrystalAndMiningController? _lastClampKilnMining;
+        private float _lastClampKilnPlayerWetness01;
+        private bool _lastClampKilnRainingUnsheltered;
+        private ClampKilnWorldInteractable? _aimedClampKilnInteractable;
+
+        public bool TryGetAimedClampKilnInteractable(
+            Vector3 playerPos,
+            UnityEngine.Camera? cam,
+            Stage1HolsterAndBackpackController? holsterCtrl,
+            out IWorldInteractable? interactable)
+        {
+            interactable = null;
+            if (!TryGetAimedClampKilnId(playerPos, cam, out uint kilnId)) return false;
+            if (holsterCtrl != null) _lastClampKilnHolster = holsterCtrl;
+            _aimedClampKilnInteractable ??= new ClampKilnWorldInteractable(kilnId, siteBackend: this);
+            _aimedClampKilnInteractable.BindSiteEntity(kilnId);
+            _aimedClampKilnInteractable.SetTraceSink(ActionTraceSink ?? _lastClampKilnHolster?.ActionTraceSink);
+            interactable = _aimedClampKilnInteractable;
+            return true;
+        }
+
+        private static bool HasIronTongsInHotbar(Stage1VisualHotbarAndInventoryUi inv)
+        {
+            if (inv.GetActiveHotbarSlot().Kind == InventoryItemKind.IronTongs) return true;
+            for (int i = 0; i < Stage1VisualHotbarAndInventoryUi.HotbarSlotCount; i++)
+            {
+                if (inv.HotbarSlots[i].Kind == InventoryItemKind.IronTongs && inv.HotbarSlots[i].Count > 0) return true;
+            }
+            return false;
+        }
+
+        private ClampKilnEvalInput BuildClampKilnEvalInputFromHolster(
+            uint kilnId, in ClampKilnRecord k, Stage1HolsterAndBackpackController? holsterCtrl,
+            bool? hasIronTongsOverride = null, float? wetnessOverride = null, bool? torchActiveOverride = null)
+        {
+            if (holsterCtrl == null) return new ClampKilnEvalInput(kilnId, frameIndex: Time.frameCount);
+            Stage1VisualHotbarAndInventoryUi inv = holsterCtrl.InventoryUi;
+            InteractionContext ctx = Stage1InteractionRouterBridge.CreateContext(null, Vector3.zero, Vector3.zero, Vector3.up, 2.0f, true, holsterCtrl);
+            bool hasFlint = inv.CountItemInInventory(InventoryItemKind.FlintStone, 0, ignoreSubId: true) > 0;
+            float wet01 = wetnessOverride ?? _lastClampKilnPlayerWetness01;
+            bool torchOn = torchActiveOverride ?? (holsterCtrl.ActiveHolsterSlot == 4 && (_lastClampKilnMining == null || !_lastClampKilnMining.IsCrystalActive));
+            bool hasDryTorch = torchOn && wet01 < BrickAndCeramicProcessCore.TorchDrenchedWetnessThreshold01;
+            bool hasTongs = hasIronTongsOverride ?? HasIronTongsInHotbar(inv);
+            return ClampKilnEvalInput.FromInteractionContext(kilnId, in k, in ctx, hasFlint, hasDryTorch, torchOn && !hasDryTorch, hasTongs);
+        }
+
+        bool IClampKilnSiteBackend.TryReadClampKilnState(uint kilnId, out ClampKilnRecord kiln, out ClampKilnInteractablePlayerEnv env)
+        {
+            kiln = default; env = default;
+            ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
+            for (int i = 0; i < kilns.Length; i++)
+            {
+                if (!kilns[i].IsActive || kilns[i].Id != kilnId) continue;
+                kiln = kilns[i].Kiln;
+                if (_lastClampKilnHolster != null)
+                {
+                    Stage1VisualHotbarAndInventoryUi inv = _lastClampKilnHolster.InventoryUi;
+                    bool torchOn = _lastClampKilnHolster.ActiveHolsterSlot == 4 && (_lastClampKilnMining == null || !_lastClampKilnMining.IsCrystalActive);
+                    bool dryTorch = torchOn && _lastClampKilnPlayerWetness01 < BrickAndCeramicProcessCore.TorchDrenchedWetnessThreshold01;
+                    env = new ClampKilnInteractablePlayerEnv
+                    {
+                        HasFlintInInventory = inv.CountItemInInventory(InventoryItemKind.FlintStone, 0, ignoreSubId: true) > 0,
+                        HasDryTorchActive = dryTorch,
+                        IsTorchWetBlocked = torchOn && !dryTorch,
+                        HasIronTongsReady = HasIronTongsInHotbar(inv)
+                    };
+                }
+                return true;
+            }
+            return false;
+        }
+
+        InteractionExecutionResult IClampKilnSiteBackend.ExecuteClampKilnCommandAtSite(uint kilnId, in InteractionContext ctx, in InteractionCommandSpec command)
+        {
+            if (_lastClampKilnHolster == null || _lastClampKilnMining == null)
+                return InteractionExecutionResult.NoTarget(InteractionReasonCodes.NoCrosshairTarget, "ClampKiln sahne baglami hazir degil.");
+            ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
+            for (int i = 0; i < kilns.Length; i++)
+            {
+                if (!kilns[i].IsActive || kilns[i].Id != kilnId) continue;
+                ref readonly ClampKilnRecord k = ref kilns[i].Kiln;
+                ClampKilnEvalInput evalInput = BuildClampKilnEvalInputFromHolster(kilnId, in k, _lastClampKilnHolster);
+                return ExecuteClampKilnSiteCommand(i, kilnId, in evalInput, in command, ClampKilnEvaluator.ResolveState(in k), ctx.IsShiftHeld,
+                    _lastClampKilnHolster, _lastClampKilnMining, _lastSharedVoxelMat, _lastClampKilnRainingUnsheltered, out _, recordInteractTrace: false);
+            }
+            return InteractionExecutionResult.NoTarget(InteractionReasonCodes.NoCrosshairTarget, "ClampKiln bulunamadi.");
+        }
+
+        private void RefreshClampKilnSlotMesh(int slotIdx, uint kilnId, Material? sharedMat, bool forceLit = false)
+        {
+            if (_clampKilnVisuals[slotIdx] == null) return;
+            ref readonly ClampKilnRecord uk = ref StationsAndPiles.ClampKilnsSpan[slotIdx].Kiln;
+            BuildClampKilnProceduralMesh(_clampKilnVisuals[slotIdx]!, uk.MudSealed, forceLit || uk.IsLit, uk.IsFiringComplete, sharedMat ?? _lastSharedVoxelMat, kilnId, uk.TotalLoadedBricks, uk.PeakTempC);
+            _clampKilnVisualStateHash[slotIdx] = ComputeClampKilnVisualSignature(in uk);
+        }
+
+        private void RecordClampKilnTraces(
+            Stage1HolsterAndBackpackController? holsterCtrl, uint kilnId, byte cmdCode,
+            ClampKilnFsmState beforeState, ClampKilnFsmState afterState, ushort reasonCode,
+            int payload, ActionTraceOutcome outcome, in ClampKilnEvalInput input, bool recordInteractTrace)
+        {
+            IActionTraceSink? sink = ActionTraceSink ?? holsterCtrl?.ActionTraceSink;
+            if (sink == null) return;
+            ushort heldItem = input.CarriedCount > 0 ? (ushort)input.CarriedItemKind : (ushort)input.ActiveHotbarItem;
+            ushort heldCnt = input.CarriedCount > 0 ? input.CarriedCount : input.ActiveHotbarCount;
+            ActionTraceEvent stEvt = ActionTraceEvent.Create(
+                ActionTraceCategory.Station, input.FrameIndex, kilnId, (byte)beforeState, (byte)afterState,
+                reasonCode, payload, outcome, cmdCode, ClampKilnEvalInput.TargetKindClampKiln, heldItem, heldCnt, input.ActiveCarryKindCode, chosenCommandCode: cmdCode);
+            sink.Record(in stEvt);
+            if (recordInteractTrace)
+            {
+                ActionTraceEvent inEvt = ActionTraceEvent.Create(
+                    ActionTraceCategory.Interact, input.FrameIndex, kilnId, (byte)beforeState, (byte)afterState,
+                    reasonCode, payload, outcome, cmdCode, ClampKilnEvalInput.TargetKindClampKiln, heldItem, heldCnt, input.ActiveCarryKindCode, chosenCommandCode: cmdCode);
+                sink.Record(in inEvt);
+            }
+        }
+
+        private bool TryExecuteDismantleEmptyClampKilnSlot(
+            int slotIdx,
+            uint id,
+            ClampKilnFsmState beforeState,
+            in ClampKilnEvalInput evalInput,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            out string feedback,
+            bool recordInteractTrace)
+        {
+            ref readonly SiteStationAndPileRegistry.ClampKilnSiteRecord siteRec = ref StationsAndPiles.ClampKilnsSpan[slotIdx];
+            int refundFuel = !siteRec.Kiln.IsFiringComplete ? siteRec.Kiln.FuelUnitsLoaded : 0;
+            Vector3 kp = new Vector3(siteRec.Position.X, siteRec.Position.Y, siteRec.Position.Z);
+            if (_clampKilnVisuals[slotIdx] != null) { UnityEngine.Object.Destroy(_clampKilnVisuals[slotIdx]); _clampKilnVisuals[slotIdx] = null; }
+            _clampKilnVisualStateHash[slotIdx] = 0u;
+            if (StationsAndPiles.TryRemoveClampKiln(id))
+            {
+                if (refundFuel > 0)
+                {
+                    DeliverItemOrExternalFallback(holsterCtrl, miningCtrl, InventoryItemKind.SplitFirewood, 0, refundFuel, kp + Vector3.up * 0.30f, default, out _);
+                }
+                feedback = refundFuel > 0
+                    ? $"♻️ Sahra Tuğla Ocağı (#{id}) söküldü (+{refundFuel}× Odun yakıt iade)!"
+                    : $"♻️ Sahra Tuğla Ocağı (#{id}) söküldü!";
+                RecordClampKilnTraces(holsterCtrl, id, (byte)ClampKilnCommandCode.DismantleEmptyKiln, beforeState, ClampKilnFsmState.Empty, InteractionReasonCodes.None, refundFuel, ActionTraceOutcome.Executed, in evalInput, recordInteractTrace);
+                return true;
+            }
+            feedback = "Sahra Ocagi sokulemedi.";
+            return false;
+        }
+
+        private InteractionExecutionResult ExecuteClampKilnSiteCommand(
+            int slotIdx,
+            uint id,
+            in ClampKilnEvalInput evalInput,
+            in InteractionCommandSpec cmd,
+            ClampKilnFsmState beforeState,
+            bool shiftHeld,
+            Stage1HolsterAndBackpackController holsterCtrl,
+            Stage1MatterCrystalAndMiningController miningCtrl,
+            Material? sharedMat,
+            bool isRainingUnsheltered,
+            out string feedback,
+            bool recordInteractTrace)
+        {
+            ref readonly ClampKilnRecord k = ref StationsAndPiles.ClampKilnsSpan[slotIdx].Kiln;
+            if (!cmd.IsExecutable)
+            {
+                if (!shiftHeld && beforeState == ClampKilnFsmState.Cooldown &&
+                    k.CoolDownTempC > BrickAndCeramicProcessCore.HotKilnBurnTempThresholdC &&
+                    !holsterCtrl.IsCreativeMode && evalInput.FreeFiredUnloadHands > 0)
+                {
+                    InventoryItemKind fk = k.IsTileBatch ? InventoryItemKind.RoofTile : InventoryItemKind.FiredBrick;
+                    byte sub = k.Outcome == KilnFiringOutcome.OverfiredClinker ? (byte)2 : (k.Outcome == KilnFiringOutcome.UnderfiredSoft ? (byte)3 : (byte)0);
+                    Vector3 kpHot = new Vector3(StationsAndPiles.ClampKilnsSpan[slotIdx].Position.X, StationsAndPiles.ClampKilnsSpan[slotIdx].Position.Y, StationsAndPiles.ClampKilnsSpan[slotIdx].Position.Z);
+                    TryUnloadClampKilnVisual(id, evalInput.FreeFiredUnloadHands, usingIronTongs: false, out KilnUnloadAttemptResult burnRes, out _, out feedback);
+                    if (burnRes.BurnDamageHp > 0f)
+                    {
+                        LastU4BurnDamageHp = burnRes.BurnDamageHp;
+                        LastU4DroppedHotBrick = burnRes.DroppedHotBrick;
+                        LastU4DroppedBrickKind = fk;
+                        LastU4DroppedBrickSubId = sub;
+                        LastU4DroppedBrickPos = kpHot + Vector3.up * 0.45f;
+                    }
+                    RecordClampKilnTraces(holsterCtrl, id, cmd.CommandCode, beforeState, beforeState, ClampKilnReasonCodes.KilnTooHot, 0, ActionTraceOutcome.Blocked, in evalInput, recordInteractTrace);
+                    return InteractionExecutionResult.Blocked(ClampKilnReasonCodes.KilnTooHot, (byte)beforeState, feedback);
+                }
+
+                ushort reason = cmd.IsValid ? cmd.ReasonCode : InteractionReasonCodes.NoMatchingCommand;
+                feedback = ClampKilnEvaluator.BuildBlockedFeedback(in k, in evalInput, reason);
+                RecordClampKilnTraces(holsterCtrl, id, cmd.CommandCode, beforeState, beforeState, reason, 0, ActionTraceOutcome.Blocked, in evalInput, recordInteractTrace);
+                return InteractionExecutionResult.Blocked(reason, (byte)beforeState, feedback);
+            }
+
+            var code = (ClampKilnCommandCode)cmd.CommandCode;
+            bool ok = false;
+            int payload = 0;
+            feedback = string.Empty;
+
+            switch (code)
+            {
+                case ClampKilnCommandCode.UnsealMud:
+                    ok = StationsAndPiles.TryUnsealClampKilnMudAtSite(id, out feedback);
+                    if (ok) { payload = 1; RefreshClampKilnSlotMesh(slotIdx, id, sharedMat); }
+                    break;
+
+                case ClampKilnCommandCode.LoadDryBricks:
+                case ClampKilnCommandCode.ForceLoadWetBricks:
+                {
+                    if (holsterCtrl.PhysicalCarry.TryGetSubEntry(0, out Stratocraft.Inventory.Systems.PhysicalCarrySubEntry entry) && entry.Count > 0)
+                    {
+                        bool forceWet = code == ClampKilnCommandCode.ForceLoadWetBricks;
+                        float moist = ClampKilnEvaluator.NormalizeCarriedBrickMoisture(entry.Moisture01);
+                        ok = StationsAndPiles.TryLoadCarriedBrickIntoClampKiln(
+                            id, entry.Count, moist, evalInput.CarriedIsTile, forceWet, out int loadedCount, out _, out feedback) && loadedCount > 0;
+                        if (ok)
+                        {
+                            payload = loadedCount;
+                            holsterCtrl.PhysicalCarryRef.TryDepositMatchingUnits(entry.ItemKindId, loadedCount, out _, emitLog: false);
+                            if (!holsterCtrl.PhysicalCarry.IsCarrying) holsterCtrl.CarryCore.ClearAllShoulderCargo();
+                            else if (holsterCtrl.PhysicalCarry.Kind == CarryKind.BrickHod)
+                            {
+                                holsterCtrl.CarryCore.BrickHodCount = holsterCtrl.PhysicalCarry.TotalUnitCount;
+                                if (holsterCtrl.CarryCore.BrickHodCount <= 0) holsterCtrl.CarryCore.ClearBrickHod();
+                            }
+                            holsterCtrl.RecalculateTotalCarriedMassKg(0f);
+                            RefreshClampKilnSlotMesh(slotIdx, id, sharedMat);
+                        }
+                    }
+                    break;
+                }
+
+                case ClampKilnCommandCode.WithdrawUnfiredBricks:
+                {
+                    int wd = 0; bool wTile = false; float wMoist = 0f;
+                    ok = evalInput.MaxUnfiredWithdrawTake > 0 && StationsAndPiles.TryWithdrawUnfiredBricksFromClampKilnAtSite(
+                        id, evalInput.MaxUnfiredWithdrawTake, out wd, out wTile, out wMoist, out feedback) && wd > 0;
+                    if (ok)
+                    {
+                        payload = wd;
+                        InventoryItemKind wKind = wTile ? InventoryItemKind.RoofTile : InventoryItemKind.AdobeBrick;
+                        CarryKind wCarry = wTile ? CarryKind.RoofTileStack : CarryKind.GreenBrickStack;
+                        holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(wCarry, (ushort)wKind, (ushort)Math.Clamp(wd, 1, ushort.MaxValue), 3.2f, 0, wMoist, emitLog: false);
+                        holsterCtrl.RecalculateTotalCarriedMassKg(0f);
+                        RefreshClampKilnSlotMesh(slotIdx, id, sharedMat);
+                    }
+                    break;
+                }
+
+                case ClampKilnCommandCode.AddFuel:
+                case ClampKilnCommandCode.AddFuelBatch4:
+                {
+                    VisualInventorySlot held = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
+                    int addFuel = code == ClampKilnCommandCode.AddFuelBatch4 ? Math.Min(4, Math.Max(1, held.Count)) : 1;
+                    ok = StationsAndPiles.TryAddFuelToClampKilnAtSite(id, addFuel, out feedback);
+                    if (ok)
+                    {
+                        payload = addFuel;
+                        if (!holsterCtrl.IsCreativeMode) holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(addFuel);
+                        else feedback += " [F4 Yaratıcı: Yakıt tüketilmedi]";
+                    }
+                    break;
+                }
+
+                case ClampKilnCommandCode.SealWithMud:
+                {
+                    ok = StationsAndPiles.TryMudSealClampKilnAtSite(id, out feedback);
+                    if (ok)
+                    {
+                        payload = 1;
+                        if (!holsterCtrl.IsCreativeMode) holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1);
+                        else feedback += " [F4 Yaratıcı: Kil tüketilmedi]";
+                        RefreshClampKilnSlotMesh(slotIdx, id, sharedMat);
+                    }
+                    break;
+                }
+
+                case ClampKilnCommandCode.IgniteSealed950C:
+                case ClampKilnCommandCode.IgniteUnsealed720C:
+                {
+                    if (!holsterCtrl.IsCreativeMode && !evalInput.HasDryTorchActive && evalInput.HasFlintInInventory)
+                    {
+                        holsterCtrl.InventoryUi.TryConsumeSingleFlintWear(miningCtrl, 0.05f);
+                    }
+                    if (!holsterCtrl.IsCreativeMode && isRainingUnsheltered && (Time.frameCount & 1) == 1)
+                    {
+                        if (evalInput.HasDryTorchActive) { LastU4TorchExtinguished = true; feedback = "🌧️ Yağmurda kıvılcım tutmadı — Meşale söndü!"; }
+                        else { feedback = "🌧️ Yağmurda kıvılcım tutmadı! (Çakmaktaşı -%5)"; }
+                        RecordClampKilnTraces(holsterCtrl, id, cmd.CommandCode, beforeState, beforeState, ClampKilnReasonCodes.RainExtinguishedSpark, 0, ActionTraceOutcome.Blocked, in evalInput, recordInteractTrace);
+                        return InteractionExecutionResult.Blocked(ClampKilnReasonCodes.RainExtinguishedSpark, (byte)beforeState, feedback);
+                    }
+
+                    bool wasSealed = k.MudSealed;
+                    bool hadWetWarn = k.HasWetBrickSteamWarning;
+                    ok = TryIgniteClampKilnVisual(id);
+                    if (ok)
+                    {
+                        payload = wasSealed ? 950 : 720;
+                        RefreshClampKilnSlotMesh(slotIdx, id, sharedMat, forceLit: true);
+                        feedback = hadWetWarn
+                            ? $"🔥 Sahra Tuğla Ocağı (#{id}) yakıldı — ⚠️ DİKKAT: İçinde ıslak (>%8 nem) tuğla var, 100–204°C'de buhar patlaması olacak!"
+                            : (wasSealed ? "🔥 YANIYOR: 20°C / 950°C — Kalan: 18 dk 0 sn" : "🔥 YANIYOR (Sıvasız): 20°C / 720°C — Kalan: 18 dk 0 sn");
+                    }
+                    else
+                    {
+                        feedback = "⚠️ Ocak ateşlenemedi (tuğla ve yakıt miktarını kontrol edin)!";
+                    }
+                    break;
+                }
+
+                case ClampKilnCommandCode.UnloadCoolBricks:
+                case ClampKilnCommandCode.UnloadHotWithTongs:
+                {
+                    bool isTile = k.IsTileBatch;
+                    InventoryItemKind firedKind = isTile ? InventoryItemKind.RoofTile : InventoryItemKind.FiredBrick;
+                    CarryKind firedCarry = isTile ? CarryKind.RoofTileStack : CarryKind.BrickStack;
+                    byte outSubId = k.Outcome switch { KilnFiringOutcome.OverfiredClinker => 2, KilnFiringOutcome.UnderfiredSoft => 3, _ => 0 };
+                    bool usingTongs = code == ClampKilnCommandCode.UnloadHotWithTongs && (holsterCtrl.IsCreativeMode || evalInput.HasIronTongsReady);
+                    TryUnloadClampKilnVisual(id, evalInput.FreeFiredUnloadHands, usingTongs, out KilnUnloadAttemptResult res, out int ash, out feedback);
+                    Vector3 kp = new Vector3(StationsAndPiles.ClampKilnsSpan[slotIdx].Position.X, StationsAndPiles.ClampKilnsSpan[slotIdx].Position.Y, StationsAndPiles.ClampKilnsSpan[slotIdx].Position.Z);
+                    ok = res.Succeeded && res.UnloadedCount > 0;
+                    if (ok)
+                    {
+                        payload = res.UnloadedCount;
+                        if (holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(firedCarry, (ushort)firedKind, (ushort)Math.Clamp(res.UnloadedCount, 1, ushort.MaxValue), 3.2f, outSubId, 0f, emitLog: false))
+                        {
+                            holsterCtrl.RecalculateTotalCarriedMassKg(0f);
+                            feedback += " → İki eline alındı ([E] palete diz / [G] bırak)!";
+                        }
+                        else
+                        {
+                            miningCtrl.SpawnPhysicalWorldItem(kp + Vector3.up * 0.35f, firedKind, outSubId, res.UnloadedCount, default, sharedMat ?? _lastSharedVoxelMat);
+                            feedback += " → Eller dolu; pişmiş tuğlalar ocağın yanına bırakıldı!";
+                        }
+                        int rubble = StationsAndPiles.ClampKilnsSpan[slotIdx].Kiln.BrickRubbleCount;
+                        if (rubble > 0)
+                        {
+                            miningCtrl.SpawnPhysicalWorldItem(kp + Vector3.up * 0.25f, InventoryItemKind.BrickRubble, 0, rubble, default, sharedMat ?? _lastSharedVoxelMat);
+                            StationsAndPiles.ClearClampKilnRubbleAfterEmit(id);
+                        }
+                        if (ash > 0)
+                        {
+                            miningCtrl.SpawnPhysicalWorldItem(kp + Vector3.up * 0.25f, InventoryItemKind.WoodAsh, 0, ash, default, sharedMat ?? _lastSharedVoxelMat);
+                        }
+                    }
+                    break;
+                }
+
+                case ClampKilnCommandCode.DismantleEmptyKiln:
+                    ok = TryExecuteDismantleEmptyClampKilnSlot(slotIdx, id, beforeState, in evalInput, holsterCtrl, miningCtrl, out feedback, recordInteractTrace);
+                    return ok
+                        ? InteractionExecutionResult.Executed((byte)beforeState, (byte)ClampKilnFsmState.Empty, feedback)
+                        : InteractionExecutionResult.FailedValidation(InteractionReasonCodes.CommandBlockedByEvaluation, (byte)beforeState, feedback);
+            }
+
+            ClampKilnFsmState afterState = StationsAndPiles.ClampKilnsSpan[slotIdx].IsActive
+                ? ClampKilnEvaluator.ResolveState(in StationsAndPiles.ClampKilnsSpan[slotIdx].Kiln)
+                : ClampKilnFsmState.Empty;
+            RecordClampKilnTraces(holsterCtrl, id, cmd.CommandCode, beforeState, afterState, ok ? InteractionReasonCodes.None : InteractionReasonCodes.CommandBlockedByEvaluation, payload, ok ? ActionTraceOutcome.Executed : ActionTraceOutcome.FailedValidation, in evalInput, recordInteractTrace);
+            return ok
+                ? InteractionExecutionResult.Executed((byte)beforeState, (byte)afterState, feedback, payload)
+                : InteractionExecutionResult.FailedValidation(InteractionReasonCodes.CommandBlockedByEvaluation, (byte)beforeState, feedback);
+        }
 
         public bool TryGetAimedClampKilnId(Vector3 playerPos, UnityEngine.Camera? cam, out uint kilnId)
         {
@@ -7316,329 +7571,31 @@ namespace Stratocraft.Character
             }
             else if (kind == 3)
             {
+                _lastClampKilnHolster = holsterCtrl;
+                _lastClampKilnMining = miningCtrl;
+                _lastClampKilnPlayerWetness01 = playerWetness01;
+                _lastClampKilnRainingUnsheltered = isRainingUnsheltered;
+
                 ReadOnlySpan<SiteStationAndPileRegistry.ClampKilnSiteRecord> kilns = StationsAndPiles.ClampKilnsSpan;
                 for (int i = 0; i < kilns.Length; i++)
                 {
                     if (!kilns[i].IsActive || kilns[i].Id != id) continue;
                     ref readonly ClampKilnRecord k = ref kilns[i].Kiln;
-                    if (!k.IsLit && !k.IsFiringComplete)
-                    {
-                        CarryKind activeCarry = holsterCtrl.PhysicalCarry.Kind;
-                        bool carryingBricksOrTiles =
-                            activeCarry == CarryKind.GreenBrickStack ||
-                            activeCarry == CarryKind.BrickStack ||
-                            activeCarry == CarryKind.RoofTileStack ||
-                            activeCarry == CarryKind.HackBoard ||
-                            activeCarry == CarryKind.BrickHod;
-
-                        // (1) MudSealed && shiftHeld -> YALNIZCA sivayi ac (ikinci eylem yapilmaz!)
-                        if (shiftHeld && !k.IsPermanentMasonryKiln && k.MudSealed)
-                        {
-                            if (StationsAndPiles.TryUnsealClampKilnMudAtSite(id, out feedback))
-                            {
-                                ref readonly ClampKilnRecord unsealedKiln = ref StationsAndPiles.ClampKilnsSpan[i].Kiln;
-                                if (_clampKilnVisuals[i] != null)
-                                {
-                                    BuildClampKilnProceduralMesh(_clampKilnVisuals[i]!, unsealedKiln.MudSealed, isLit: false, isComplete: false, sharedMat ?? _lastSharedVoxelMat, id, unsealedKiln.TotalLoadedBricks, unsealedKiln.PeakTempC);
-                                    _clampKilnVisualStateHash[i] = ComputeClampKilnVisualSignature(in unsealedKiln);
-                                }
-                            }
-                            return true;
-                        }
-
-                        // (2) !MudSealed && shiftHeld && carryingWetBricks && freeSpace > 0 -> Zorla islak tugla yukle!
-                        if (shiftHeld && !k.MudSealed && carryingBricksOrTiles &&
-                            holsterCtrl.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry wetEntry) &&
-                            wetEntry.Count > 0 &&
-                            wetEntry.Moisture01 > BrickAndCeramicProcessCore.KilnSafeMoistureThreshold01 &&
-                            k.TotalLoadedBricks < BrickAndCeramicProcessCore.MaxClampKilnBricks)
-                        {
-                            bool isTile = activeCarry == CarryKind.RoofTileStack || wetEntry.ItemKindId == (ushort)InventoryItemKind.RoofTile;
-                            if (StationsAndPiles.TryLoadCarriedBrickIntoClampKiln(
-                                    id, wetEntry.Count, wetEntry.Moisture01, isTile, confirmWetLoadOverride: true,
-                                    out int loadedCount, out _, out feedback) && loadedCount > 0)
-                            {
-                                holsterCtrl.PhysicalCarryRef.TryDepositMatchingUnits(wetEntry.ItemKindId, loadedCount, out _, emitLog: false);
-                                if (!holsterCtrl.PhysicalCarry.IsCarrying) holsterCtrl.CarryCore.ClearAllShoulderCargo();
-                                else if (holsterCtrl.PhysicalCarry.Kind == CarryKind.BrickHod)
-                                {
-                                    holsterCtrl.CarryCore.BrickHodCount = holsterCtrl.PhysicalCarry.TotalUnitCount;
-                                    if (holsterCtrl.CarryCore.BrickHodCount <= 0) holsterCtrl.CarryCore.ClearBrickHod();
-                                }
-                                holsterCtrl.RecalculateTotalCarriedMassKg(0f);
-                                ref readonly ClampKilnRecord updatedKiln = ref StationsAndPiles.ClampKilnsSpan[i].Kiln;
-                                if (_clampKilnVisuals[i] != null)
-                                {
-                                    BuildClampKilnProceduralMesh(_clampKilnVisuals[i]!, updatedKiln.MudSealed, isLit: false, isComplete: false, sharedMat ?? _lastSharedVoxelMat, id, updatedKiln.TotalLoadedBricks, updatedKiln.PeakTempC);
-                                    _clampKilnVisualStateHash[i] = ComputeClampKilnVisualSignature(in updatedKiln);
-                                }
-                            }
-                            return true;
-                        }
-
-                        // (3) !MudSealed && shiftHeld && TotalLoadedBricks > 0 && (carry == None || kuru tugla yer var) -> Pismemis tugla geri al (R2-QC1)!
-                        if (shiftHeld && !k.MudSealed && k.TotalLoadedBricks > 0)
-                        {
-                            int maxTake = activeCarry == CarryKind.None
-                                ? PhysicalCarryState.MaxBareHandBricks
-                                : (activeCarry == CarryKind.BrickHod
-                                    ? Math.Max(0, BrickAndCeramicProcessCore.BrickHodUnloadCapacity - holsterCtrl.PhysicalCarry.TotalUnitCount)
-                                    : (carryingBricksOrTiles
-                                        ? Math.Max(0, PhysicalCarryState.MaxBareHandBricks - holsterCtrl.PhysicalCarry.TotalUnitCount)
-                                        : 0));
-                            if (maxTake > 0 && StationsAndPiles.TryWithdrawUnfiredBricksFromClampKilnAtSite(
-                                    id, maxTake, out int withdrawn, out bool wTile, out float wMoist, out feedback) && withdrawn > 0)
-                            {
-                                InventoryItemKind wKind = wTile ? InventoryItemKind.RoofTile : InventoryItemKind.AdobeBrick;
-                                CarryKind wCarry = wTile ? CarryKind.RoofTileStack : CarryKind.GreenBrickStack;
-                                holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(
-                                    wCarry, (ushort)wKind, (ushort)Math.Clamp(withdrawn, 1, ushort.MaxValue),
-                                    unitMassKg: 3.2f, subId: 0, moisture01: wMoist, emitLog: false);
-                                holsterCtrl.RecalculateTotalCarriedMassKg(0f);
-                                ref readonly ClampKilnRecord afterWithdraw = ref StationsAndPiles.ClampKilnsSpan[i].Kiln;
-                                if (_clampKilnVisuals[i] != null)
-                                {
-                                    BuildClampKilnProceduralMesh(_clampKilnVisuals[i]!, afterWithdraw.MudSealed, isLit: false, isComplete: false, sharedMat ?? _lastSharedVoxelMat, id, afterWithdraw.TotalLoadedBricks, afterWithdraw.PeakTempC);
-                                    _clampKilnVisualStateHash[i] = ComputeClampKilnVisualSignature(in afterWithdraw);
-                                }
-                                return true;
-                            }
-                        }
-
-                        // (4) Elde fiziksel tugla/kiremit (normal [E]) -> Kuru yukle (DEC-02: hotbar bypass SILINDI!)
-                        if (carryingBricksOrTiles)
-                        {
-                            if (holsterCtrl.PhysicalCarry.TryGetSubEntry(0, out PhysicalCarrySubEntry entry) && entry.Count > 0)
-                            {
-                                if (activeCarry == CarryKind.BrickHod &&
-                                    entry.ItemKindId != (ushort)InventoryItemKind.AdobeBrick &&
-                                    entry.ItemKindId != (ushort)InventoryItemKind.FiredBrick &&
-                                    entry.ItemKindId != (ushort)InventoryItemKind.RoofTile)
-                                {
-                                    feedback = "⚠️ Tuğla Teknesi'nde (BrickHod) tuğla/kiremit yok — yalnızca tuğla veya kiremit ocağa yüklenebilir!";
-                                    return true;
-                                }
-                                bool isTile = activeCarry == CarryKind.RoofTileStack || entry.ItemKindId == (ushort)InventoryItemKind.RoofTile;
-                                float batchMoist = entry.Moisture01 > 0.0001f
-                                    ? entry.Moisture01
-                                    : (activeCarry == CarryKind.GreenBrickStack ? BrickAndCeramicProcessCore.DryTargetMoistureBrickTile01 : 0.05f);
-                                bool loadedOk = StationsAndPiles.TryLoadCarriedBrickIntoClampKiln(
-                                    id,
-                                    entry.Count,
-                                    batchMoist,
-                                    isTile,
-                                    confirmWetLoadOverride: shiftHeld,
-                                    out int loadedCount,
-                                    out _,
-                                    out feedback);
-                                if (loadedOk && loadedCount > 0)
-                                {
-                                    holsterCtrl.PhysicalCarryRef.TryDepositMatchingUnits(entry.ItemKindId, loadedCount, out _, emitLog: false);
-                                    if (!holsterCtrl.PhysicalCarry.IsCarrying)
-                                    {
-                                        holsterCtrl.CarryCore.ClearAllShoulderCargo();
-                                    }
-                                    else if (holsterCtrl.PhysicalCarry.Kind == CarryKind.BrickHod)
-                                    {
-                                        holsterCtrl.CarryCore.BrickHodCount = holsterCtrl.PhysicalCarry.TotalUnitCount;
-                                        if (holsterCtrl.CarryCore.BrickHodCount <= 0)
-                                        {
-                                            holsterCtrl.CarryCore.ClearBrickHod();
-                                        }
-                                    }
-                                    holsterCtrl.RecalculateTotalCarriedMassKg(0f);
-                                    ref readonly ClampKilnRecord updatedKiln = ref StationsAndPiles.ClampKilnsSpan[i].Kiln;
-                                    if (_clampKilnVisuals[i] != null)
-                                    {
-                                        BuildClampKilnProceduralMesh(_clampKilnVisuals[i]!, updatedKiln.MudSealed, isLit: false, isComplete: false, sharedMat ?? _lastSharedVoxelMat, id, updatedKiln.TotalLoadedBricks, updatedKiln.PeakTempC);
-                                        _clampKilnVisualStateHash[i] = ComputeClampKilnVisualSignature(in updatedKiln);
-                                    }
-                                }
-                                return true;
-                            }
-                        }
-
-                        if (holsterCtrl.IsAnyPhysicalCarryActive)
-                        {
-                            feedback = "⚠️ Ocağa yalnızca tuğla/kiremit yüklenebilir veya boş elle yakıt/ateşleme yapılır ([G] ile elini boşalt)!";
-                            return true;
-                        }
-
-                        VisualInventorySlot held = holsterCtrl.InventoryUi.GetActiveHotbarSlot();
-
-                        // (5) Elde yakit (SplitFirewood / CharcoalChunk) varsa yakit ekle!
-                        if (!held.IsEmpty && (held.Kind == InventoryItemKind.SplitFirewood || held.Kind == InventoryItemKind.CharcoalChunk))
-                        {
-                            int addFuel = shiftHeld ? Math.Min(4, Math.Max(1, held.Count)) : 1;
-                            if (StationsAndPiles.TryAddFuelToClampKilnAtSite(id, addFuel, out feedback))
-                            {
-                                if (!holsterCtrl.IsCreativeMode)
-                                {
-                                    holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(addFuel);
-                                }
-                                else
-                                {
-                                    feedback += " [F4 Yaratıcı: Yakıt tüketilmedi]";
-                                }
-                            }
-                            return true;
-                        }
-
-                        // (6) Elde kil/camur (ClayLump / CobMudBall) varsa ve sivasizsa camur siva (0 tuglada RED!)
-                        if (!k.MudSealed && !held.IsEmpty && (held.Kind == InventoryItemKind.ClayLump || held.Kind == InventoryItemKind.CobMudBall))
-                        {
-                            if (k.TotalLoadedBricks <= 0)
-                            {
-                                feedback = "Ocak boş (0/64) — önce kuru tuğla yükleyin!";
-                                return true;
-                            }
-                            if (StationsAndPiles.TryMudSealClampKilnAtSite(id, out feedback))
-                            {
-                                if (!holsterCtrl.IsCreativeMode)
-                                {
-                                    holsterCtrl.InventoryUi.TryConsumeActiveHotbarSlot(1);
-                                }
-                                else
-                                {
-                                    feedback += " [F4 Yaratıcı: Kil tüketilmedi]";
-                                }
-                                ref readonly ClampKilnRecord sealedKiln = ref StationsAndPiles.ClampKilnsSpan[i].Kiln;
-                                if (_clampKilnVisuals[i] != null)
-                                {
-                                    BuildClampKilnProceduralMesh(_clampKilnVisuals[i]!, sealedKiln.MudSealed, isLit: false, isComplete: false, sharedMat ?? _lastSharedVoxelMat, id, sealedKiln.TotalLoadedBricks, sealedKiln.PeakTempC);
-                                    _clampKilnVisualStateHash[i] = ComputeClampKilnVisualSignature(in sealedKiln);
-                                }
-                            }
-                            return true;
-                        }
-
-                        // (7) Atesleme denemesi (Q-C15: Wetness01 >= 0.70f islak mesale engeli, yagmur %50, tekil cakmaktasi -%5)
-                        int reqFuel = BrickAndCeramicProcessCore.ComputeRequiredKilnFuel(
-                            Math.Max(BrickAndCeramicProcessCore.MinClampKilnBricks, k.TotalLoadedBricks),
-                            k.IsPermanentMasonryKiln);
-                        bool hasFlint = holsterCtrl.InventoryUi.CountItemInInventory(InventoryItemKind.FlintStone, 0, ignoreSubId: true) > 0;
-                        bool hasDryTorch = torchActive && playerWetness01 < BrickAndCeramicProcessCore.TorchDrenchedWetnessThreshold01;
-                        bool hasIgniter = holsterCtrl.IsCreativeMode || hasFlint || hasDryTorch;
-
-                        if (k.TotalLoadedBricks < BrickAndCeramicProcessCore.MinClampKilnBricks || k.FuelUnitsLoaded < reqFuel || !hasIgniter)
-                        {
-                            string missIgn = !hasIgniter ? " · Ateşleyici yok (Çakmaktaşı veya kuru Meşale)" : string.Empty;
-                            feedback = $"🔒 Ateşleme Eksikleri: Tuğla {k.TotalLoadedBricks}/{BrickAndCeramicProcessCore.MinClampKilnBricks} · Yakıt {k.FuelUnitsLoaded}/{reqFuel}{missIgn}";
-                            return true;
-                        }
-
-                        if (!holsterCtrl.IsCreativeMode && !hasDryTorch && hasFlint)
-                        {
-                            holsterCtrl.InventoryUi.TryConsumeSingleFlintWear(miningCtrl, 0.05f);
-                        }
-                        if (!holsterCtrl.IsCreativeMode && isRainingUnsheltered && (Time.frameCount & 1) == 1)
-                        {
-                            if (hasDryTorch)
-                            {
-                                LastU4TorchExtinguished = true;
-                                feedback = "🌧️ Yağmurda kıvılcım tutmadı — Meşale söndü!";
-                            }
-                            else
-                            {
-                                feedback = "🌧️ Yağmurda kıvılcım tutmadı! (Çakmaktaşı -%5)";
-                            }
-                            return true;
-                        }
-
-                        bool wasMudSealed = k.MudSealed;
-                        bool hadWetWarn = k.HasWetBrickSteamWarning;
-                        int totalBricks = k.TotalLoadedBricks;
-                        bool lit = TryIgniteClampKilnVisual(id);
-                        if (lit && _clampKilnVisuals[i] != null)
-                        {
-                            BuildClampKilnProceduralMesh(_clampKilnVisuals[i]!, mudSealed: wasMudSealed, isLit: true, isComplete: false, sharedMat ?? _lastSharedVoxelMat, id, totalBricks, k.PeakTempC);
-                            _clampKilnVisualStateHash[i] = ComputeClampKilnVisualSignature(in StationsAndPiles.ClampKilnsSpan[i].Kiln);
-                        }
-                        if (lit)
-                        {
-                            feedback = hadWetWarn
-                                ? $"🔥 Sahra Tuğla Ocağı (#{id}) yakıldı — ⚠️ DİKKAT: İçinde ıslak (>%8 nem) tuğla var, 100–204°C'de buhar patlaması olacak!"
-                                : (wasMudSealed
-                                    ? $"🔥 YANIYOR: 20°C / 950°C — Kalan: 18 dk 0 sn"
-                                    : $"🔥 YANIYOR (Sıvasız): 20°C / 720°C — Kalan: 18 dk 0 sn");
-                        }
-                        else
-                        {
-                            feedback = "⚠️ Ocak ateşlenemedi (tuğla ve yakıt miktarını kontrol edin)!";
-                        }
-                        return true;
-                    }
-                    if (k.IsFiringComplete)
-                    {
-                        bool isTile = k.IsTileBatch;
-                        InventoryItemKind firedKind = isTile ? InventoryItemKind.RoofTile : InventoryItemKind.FiredBrick;
-                        CarryKind firedCarry = isTile ? CarryKind.RoofTileStack : CarryKind.BrickStack;
-                        byte outSubId = k.Outcome switch
-                        {
-                            KilnFiringOutcome.OverfiredClinker => 2,
-                            KilnFiringOutcome.UnderfiredSoft => 3,
-                            _ => 0
-                        };
-                        CarryKind activeCarry = holsterCtrl.PhysicalCarry.Kind;
-                        if (activeCarry != CarryKind.None && activeCarry != firedCarry)
-                        {
-                            feedback = "⚠️ Eller dolu — pişmiş tuğlaları iki eline almak için önce [G] ile elini boşalt!";
-                            return true;
-                        }
-                        int alreadyHeld = activeCarry == firedCarry ? holsterCtrl.PhysicalCarry.TotalUnitCount : 0;
-                        int freeHands = Math.Max(0, PhysicalCarryState.MaxBareHandBricks - alreadyHeld);
-                        if (freeHands <= 0)
-                        {
-                            feedback = "⚠️ İki elin zaten 4 tuğla ile dolu — önce [E] ile palete diz veya [G] ile bırak!";
-                            return true;
-                        }
-
-                        // Alan C.14 (Q-C17): Yalnizca IronTongs (143) hazirken veya [F4]'te sicak bosaltma!
-                        bool usingTongs = holsterCtrl.IsCreativeMode || (shiftHeld && hasIronTongsReady);
-                        TryUnloadClampKilnVisual(id, freeHands, usingTongs, out KilnUnloadAttemptResult res, out int ash, out feedback);
-                        Vector3 kp = new Vector3(kilns[i].Position.X, kilns[i].Position.Y, kilns[i].Position.Z);
-                        if (res.BurnDamageHp > 0f && !holsterCtrl.IsCreativeMode)
-                        {
-                            LastU4BurnDamageHp = res.BurnDamageHp;
-                            LastU4DroppedHotBrick = res.DroppedHotBrick;
-                            LastU4DroppedBrickKind = firedKind;
-                            LastU4DroppedBrickSubId = outSubId;
-                            LastU4DroppedBrickPos = kp + Vector3.up * 0.45f;
-                        }
-                        if (res.UnloadedCount > 0)
-                        {
-                            if (holsterCtrl.CarryCore.TryPickupPhysicalBulkOrObject(
-                                    firedCarry,
-                                    (ushort)firedKind,
-                                    (ushort)Math.Clamp(res.UnloadedCount, 1, ushort.MaxValue),
-                                    unitMassKg: 3.2f,
-                                    subId: outSubId,
-                                    moisture01: 0f,
-                                    emitLog: false))
-                            {
-                                holsterCtrl.RecalculateTotalCarriedMassKg(0f);
-                                feedback += " → İki eline alındı ([E] palete diz / [G] bırak)!";
-                            }
-                            else
-                            {
-                                miningCtrl.SpawnPhysicalWorldItem(kp + Vector3.up * 0.35f, firedKind, outSubId, res.UnloadedCount, default, sharedMat ?? _lastSharedVoxelMat);
-                                feedback += " → Eller dolu; pişmiş tuğlalar ocağın yanına bırakıldı!";
-                            }
-                            // Q-C17: Ilk basarili bosaltmada WoodAsh (144) ve BrickRubble (145) TEK SEFER spawn!
-                            int rubble = StationsAndPiles.ClampKilnsSpan[i].Kiln.BrickRubbleCount;
-                            if (rubble > 0)
-                            {
-                                miningCtrl.SpawnPhysicalWorldItem(kp + Vector3.up * 0.25f, InventoryItemKind.BrickRubble, 0, rubble, default, sharedMat ?? _lastSharedVoxelMat);
-                                StationsAndPiles.ClearClampKilnRubbleAfterEmit(id);
-                            }
-                        }
-                        if (ash > 0)
-                        {
-                            miningCtrl.SpawnPhysicalWorldItem(kp + Vector3.up * 0.25f, InventoryItemKind.WoodAsh, 0, ash, default, sharedMat ?? _lastSharedVoxelMat);
-                        }
-                        return true;
-                    }
-                    feedback = $"🔥 Ocak hâlâ yanıyor ({k.CurrentTempC:0}°C, %{k.FiringProgress01 * 100f:0}) — soğumasını bekleyin!";
+                    ClampKilnEvalInput evalInput = BuildClampKilnEvalInputFromHolster(
+                        id, in k, holsterCtrl,
+                        hasIronTongsOverride: hasIronTongsReady,
+                        wetnessOverride: playerWetness01,
+                        torchActiveOverride: torchActive);
+                    InteractionEvaluation eval = default;
+                    ClampKilnFsmState beforeState = ClampKilnEvaluator.Evaluate(in k, in evalInput, ref eval);
+                    InteractionCommandKind reqKey = shiftHeld
+                        ? InteractionCommandKind.AlternateUseShiftE
+                        : InteractionCommandKind.PrimaryUseE;
+                    eval.TryResolveCommand(reqKey, out InteractionCommandSpec cmd);
+                    ExecuteClampKilnSiteCommand(
+                        i, id, in evalInput, in cmd, beforeState, shiftHeld,
+                        holsterCtrl, miningCtrl, sharedMat, isRainingUnsheltered,
+                        out feedback, recordInteractTrace: true);
                     return true;
                 }
             }
@@ -8028,22 +7985,41 @@ namespace Stratocraft.Character
             return bom.CommitStockScan();
         }
 
-        public bool TryBuildArchitecturalStation(
+        /// <summary>
+        /// Faz 3 (Bug #4): StationBlueprintService montaj animasyonu tamamlandiginda gercek calisir istasyonu dogurur.
+        /// </summary>
+        public bool TrySpawnCompletedStationFromBlueprint(
             ArchitecturalStationType stationType,
             Vector3 worldPos,
             float yawDeg,
-            bool isCreativeMode,
-            Stage1HolsterAndBackpackController holsterCtrl,
-            Stage1MatterCrystalAndMiningController miningCtrl,
+            Material? sharedVoxelMat,
+            out uint stationId,
+            out string feedback)
+        {
+            return SpawnArchitecturalStationCore(stationType, worldPos, yawDeg, sharedVoxelMat, out stationId, out feedback);
+        }
+
+        /// <summary>
+        /// Yalnizca [F2] Genel Test Menusu ve hazir test sahneleri icin tamamlanmis istasyon spawn kancasi.
+        /// </summary>
+        public bool TrySpawnCompletedStationForF2(
+            ArchitecturalStationType stationType,
+            Vector3 worldPos,
+            float yawDeg,
             Material? sharedVoxelMat,
             out string feedback)
         {
-            if (!isCreativeMode && !TryConsumeStationMaterials(stationType, holsterCtrl, miningCtrl, out string missingMsg))
-            {
-                feedback = missingMsg;
-                return false;
-            }
+            return SpawnArchitecturalStationCore(stationType, worldPos, yawDeg, sharedVoxelMat, out _, out feedback);
+        }
 
+        private bool SpawnArchitecturalStationCore(
+            ArchitecturalStationType stationType,
+            Vector3 worldPos,
+            float yawDeg,
+            Material? sharedVoxelMat,
+            out uint stationId,
+            out string feedback)
+        {
             if (!StationsAndPiles.TryPlaceArchitecturalStation(
                     stationType,
                     new SysVec3(worldPos.x, worldPos.y, worldPos.z),
@@ -8053,7 +8029,7 @@ namespace Stratocraft.Character
                     hasChimneyOrVent: true,
                     distanceToCombustibleWallMeters: 2.0f,
                     hasStoneFirebackOrCollar: true,
-                    out uint stationId,
+                    out stationId,
                     out feedback))
             {
                 return false;
@@ -8084,7 +8060,7 @@ namespace Stratocraft.Character
                         tris = _meshScratch.Count;
                         m = HybridSurfaceNetsAndShapeMesher.BuildUnityMeshZeroGc(_meshScratch, $"Mesh_Station_{stationType}_{stationId}");
                     }
-                    LogRevisionGlbBindOnce(nameof(TryBuildArchitecturalStation), stationGlbId, usedGlb, tris);
+                    LogRevisionGlbBindOnce(nameof(SpawnArchitecturalStationCore), stationGlbId, usedGlb, tris);
                 }
                 else
                 {
@@ -10242,77 +10218,6 @@ namespace Stratocraft.Character
             // Ust makara kirisi + ahsap makara carki
             EmitBox(dst, new Vector3(-1.30f, frameTopY - 0.25f, -0.18f), new Vector3(1.30f, frameTopY + 0.02f, 0.95f), MaterialIdCatalog.TreatedTimberBeam);
             EmitBox(dst, new Vector3(-0.18f, frameTopY - 0.65f,  0.55f), new Vector3(0.18f, frameTopY - 0.25f, 0.95f), MaterialIdCatalog.WoodPlank);
-        }
-
-        private static bool TryConsumeStationMaterials(
-            ArchitecturalStationType stationType,
-            Stage1HolsterAndBackpackController holsterCtrl,
-            Stage1MatterCrystalAndMiningController miningCtrl,
-            out string missingMessage)
-        {
-            missingMessage = string.Empty;
-            Stage1VisualHotbarAndInventoryUi inv = holsterCtrl.InventoryUi;
-            switch (stationType)
-            {
-                case ArchitecturalStationType.MasonryKiln:
-                    if (!inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 4, miningCtrl, ignoreSubId: true))
-                    {
-                        missingMessage = "⚠️ Kireç, Tuğla & Çimento Fırını için en az 4x Taş gerekli!";
-                        return false;
-                    }
-                    return true;
-                case ArchitecturalStationType.MasonsChiselTable:
-                    if (!inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 2, miningCtrl, ignoreSubId: true))
-                    {
-                        missingMessage = "⚠️ Taşçı Yontma Tezgâhı için 2x Düz Kaya / Taş gerekli!";
-                        return false;
-                    }
-                    return true;
-                case ArchitecturalStationType.GlassPotFurnace:
-                    if (!inv.TryConsumeItemFromInventory(InventoryItemKind.FiredBrick, 0, 4, miningCtrl, ignoreSubId: true) &&
-                        !inv.TryConsumeItemFromInventory(InventoryItemKind.VoxelBlock, MaterialIdCatalog.FiredClayBrick, 4, miningCtrl) &&
-                        !inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 4, miningCtrl, ignoreSubId: true))
-                    {
-                        missingMessage = "⚠️ Cam Ergitme Ocağı için 4x Pişmiş Tuğla / Taş gerekli!";
-                        return false;
-                    }
-                    return true;
-                case ArchitecturalStationType.SteelRebarBench:
-                    if (!TryConsumeSteelOrIronUnits(inv, miningCtrl, 2, includeHardware: true))
-                    {
-                        missingMessage = "⚠️ Çelik Hadde & Donatı Tezgâhı için 2× Çelik / Demir Külçe veya Demir Donanım gerekir!";
-                        return false;
-                    }
-                    return true;
-                case ArchitecturalStationType.HandQuernStone:
-                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.HandQuernStone, 0, 1, miningCtrl, ignoreSubId: true) ||
-                        inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 2, miningCtrl, ignoreSubId: true))
-                    {
-                        return true;
-                    }
-                    missingMessage = "⚠️ El Değirmeni Taşı için 1× El Değirmeni Taşı veya 2× Kaba Taş gerekir!";
-                    return false;
-                case ArchitecturalStationType.ConcreteMixingTrough:
-                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.ConcreteMixingTrough, 0, 1, miningCtrl, ignoreSubId: true) ||
-                        inv.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 3, miningCtrl, ignoreSubId: true) ||
-                        inv.TryConsumeItemFromInventory(InventoryItemKind.TimberFormworkBoard, 0, 2, miningCtrl, ignoreSubId: true))
-                    {
-                        return true;
-                    }
-                    missingMessage = "⚠️ Beton Karma Teknesi için 1× Beton Karma Teknesi veya 3× Kalas / 2× Kalıp Tahtası gerekir!";
-                    return false;
-                case ArchitecturalStationType.MortarSlakingTrough:
-                    if (inv.TryConsumeItemFromInventory(InventoryItemKind.MortarSlakingTrough, 0, 1, miningCtrl, ignoreSubId: true) ||
-                        inv.TryConsumeItemFromInventory(InventoryItemKind.TimberPlank, 0, 2, miningCtrl, ignoreSubId: true) ||
-                        inv.TryConsumeItemFromInventory(InventoryItemKind.RoughStoneChunk, 0, 2, miningCtrl, ignoreSubId: true))
-                    {
-                        return true;
-                    }
-                    missingMessage = "⚠️ Kireç Söndürme Teknesi için 1× Kireç Söndürme Teknesi veya 2× Kalas/Taş gerekir!";
-                    return false;
-                default:
-                    return true;
-            }
         }
 
         private static void BuildStationMesh(List<FacetedVoxelTriangle> dst, ArchitecturalStationType stationType)

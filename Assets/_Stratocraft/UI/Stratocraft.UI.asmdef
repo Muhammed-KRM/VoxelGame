@@ -2,6 +2,7 @@
   "name": "Stratocraft.UI",
   "rootNamespace": "Stratocraft.UI",
   "references": [
+    "Stratocraft.Contracts",
     "Stratocraft.Core",
     "Stratocraft.Networking",
     "Stratocraft.WorldGen",

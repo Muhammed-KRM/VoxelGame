@@ -5619,16 +5619,17 @@ namespace Stratocraft.Core.Construction
             Array.Clear(_needGirderVx, 0, VertexDim);
             Array.Clear(_needGirderVz, 0, VertexDim);
 
-            // Kolon akslari, ust kat geri-cekme kolon akslari, dis sinirlar ve merdiven/kapak kenarlari kiris hattidir!
+            // Kolon akslari (bit 1 = ana tasiyici kolon aksi), ust kat kolon akslari, dis sinirlar ve merdiven kenarlari
             for (int vz = minGz; vz <= maxGz + 1; vz++)
             {
                 for (int vx = minGx; vx <= maxGx + 1; vx++)
                 {
-                    if (_vertPostDag[vz * VertexDim + vx] >= 0 ||
-                        (upperStory >= 0 && HasSynthColumnAtGridVertexOnStory(vx, vz, upperStory)))
+                    bool hasLowerCol = _vertPostDag[vz * VertexDim + vx] >= 0;
+                    if (hasLowerCol || (upperStory >= 0 && HasSynthColumnAtGridVertexOnStory(vx, vz, upperStory)))
                     {
-                        _needGirderVx[vx] = 1;
-                        _needGirderVz[vz] = 1;
+                        byte flag = hasLowerCol ? (byte)3 : (byte)1;
+                        _needGirderVx[vx] |= flag;
+                        _needGirderVz[vz] |= flag;
                     }
                 }
             }
@@ -5639,10 +5640,10 @@ namespace Stratocraft.Core.Construction
                 {
                     if (_stairCutMask[gz * GridDim + gx] != 0)
                     {
-                        _needGirderVx[gx] = 1;
-                        _needGirderVx[gx + 1] = 1;
-                        _needGirderVz[gz] = 1;
-                        _needGirderVz[gz + 1] = 1;
+                        _needGirderVx[gx] |= 1;
+                        _needGirderVx[gx + 1] |= 1;
+                        _needGirderVz[gz] |= 1;
+                        _needGirderVz[gz + 1] |= 1;
                     }
                 }
             }
@@ -5652,29 +5653,25 @@ namespace Stratocraft.Core.Construction
             {
                 bool anyInteriorVx = false;
                 for (int vx = minGx + 1; vx <= maxGx; vx++) if (_needGirderVx[vx] != 0) { anyInteriorVx = true; break; }
-                if (!anyInteriorVx) _needGirderVx[minGx + (maxGx - minGx + 1) / 2] = 1;
+                if (!anyInteriorVx) _needGirderVx[minGx + (maxGx - minGx + 1) / 2] |= 1;
             }
             if (maxGz - minGz + 1 >= 3)
             {
                 bool anyInteriorVz = false;
                 for (int vz = minGz + 1; vz <= maxGz; vz++) if (_needGirderVz[vz] != 0) { anyInteriorVz = true; break; }
-                if (!anyInteriorVz) _needGirderVz[minGz + (maxGz - minGz + 1) / 2] = 1;
+                if (!anyInteriorVz) _needGirderVz[minGz + (maxGz - minGz + 1) / 2] |= 1;
             }
 
-            // Gecis A: Merdiven tarafindan kesilmeyen kesintisiz Z-kirisleri (merdiven yanal trimmer kirisleri dahil!)
-            EmitRcVerticalGirderLines(
-                graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM,
-                onlyUnblockedLines: true, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            // Gecis 1-2: Once merdivenle kesilmeyen ana kolon akslari (kolondan kolona kesintisiz ana kirisler)
+            EmitRcVerticalGirderLines(graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM, onlyUnblockedLines: true, onlyPrimaryColumnLines: true, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            EmitRcHorizontalGirderLines(graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM, forceAllNeededLines: false, onlyUnblockedLines: true, onlyPrimaryColumnLines: true, outElements, outMacroVolumes, outDagEmits, outDagEdges);
 
-            // Gecis B: X-ekseni ana & merdiven baslik kirisleri (Gecis A'daki trimmer kirislerine T-birlesimle tam oturur, havada kalmaz!)
-            EmitRcHorizontalGirderLines(
-                graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM,
-                forceAllNeededLines: false, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            // Gecis 3: Kesintisiz tali/merdiven kenar Z-trimmer kirisleri (ana X-kirislere oturur, bloklu X-kirislere mesnet olur)
+            EmitRcVerticalGirderLines(graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM, onlyUnblockedLines: true, onlyPrimaryColumnLines: false, outElements, outMacroVolumes, outDagEmits, outDagEdges);
 
-            // Gecis C: Yatay merdiven tarafindan bolunen kalan Z-kirisleri (Gecis B'deki yatay trimmer'a tam oturur!)
-            EmitRcVerticalGirderLines(
-                graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM,
-                onlyUnblockedLines: false, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            // Gecis 4-5: Kalan X-kirisleri (merdivenle kesilen ana + tali X-basliklari) ve kalan bloklu Z-kirisleri
+            EmitRcHorizontalGirderLines(graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM, forceAllNeededLines: false, onlyUnblockedLines: false, onlyPrimaryColumnLines: false, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+            EmitRcVerticalGirderLines(graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM, onlyUnblockedLines: false, onlyPrimaryColumnLines: false, outElements, outMacroVolumes, outDagEmits, outDagEdges);
 
             // Gecis D: Genis aciklik (>= 3x3 hucre) icinde hicbir kenarinda kiris olmayan tabliye hucresi kaldiysa tali dis kirisi ekle
             bool addedSecondaryRib = false;
@@ -5689,38 +5686,28 @@ namespace Stratocraft.Core.Construction
                         _vertBeamDag[gz * VertexDim + gx] < 0 &&
                         _vertBeamDag[gz * VertexDim + (gx + 1)] < 0)
                     {
-                        _needGirderVz[gz + 1] = 1;
+                        _needGirderVz[gz + 1] |= 1;
                         addedSecondaryRib = true;
                     }
                 }
             }
             if (addedSecondaryRib)
             {
-                EmitRcHorizontalGirderLines(
-                    graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM,
-                    forceAllNeededLines: true, outElements, outMacroVolumes, outDagEmits, outDagEdges);
+                EmitRcHorizontalGirderLines(graph, supportStory, deckY, minGx, maxGx, minGz, maxGz, beamDiam, maxBeamCells, cellM, forceAllNeededLines: true, onlyUnblockedLines: false, onlyPrimaryColumnLines: false, outElements, outMacroVolumes, outDagEmits, outDagEdges);
             }
         }
 
         private void EmitRcVerticalGirderLines(
-            ModularBuildingPlanGraph graph,
-            int supportStory,
-            float deckY,
-            int minGx,
-            int maxGx,
-            int minGz,
-            int maxGz,
-            float beamDiam,
-            int maxBeamCells,
-            float cellM,
-            bool onlyUnblockedLines,
-            List<PlanElementEmit> outElements,
-            List<PlannerMacroVolume> outMacroVolumes,
-            List<StructuredPlanEmit> outDagEmits,
-            List<DagEdgePair> outDagEdges)
+            ModularBuildingPlanGraph graph, int supportStory, float deckY,
+            int minGx, int maxGx, int minGz, int maxGz,
+            float beamDiam, int maxBeamCells, float cellM,
+            bool onlyUnblockedLines, bool onlyPrimaryColumnLines,
+            List<PlanElementEmit> outElements, List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits, List<DagEdgePair> outDagEdges)
         {
             for (int vx = minGx; vx <= maxGx + 1; vx++)
             {
+                if (onlyPrimaryColumnLines && (_needGirderVx[vx] & 2) == 0) continue;
                 if (onlyUnblockedLines)
                 {
                     bool anyBlocked = false;
@@ -5866,24 +5853,25 @@ namespace Stratocraft.Core.Construction
         }
 
         private void EmitRcHorizontalGirderLines(
-            ModularBuildingPlanGraph graph,
-            int supportStory,
-            float deckY,
-            int minGx,
-            int maxGx,
-            int minGz,
-            int maxGz,
-            float beamDiam,
-            int maxBeamCells,
-            float cellM,
-            bool forceAllNeededLines,
-            List<PlanElementEmit> outElements,
-            List<PlannerMacroVolume> outMacroVolumes,
-            List<StructuredPlanEmit> outDagEmits,
-            List<DagEdgePair> outDagEdges)
+            ModularBuildingPlanGraph graph, int supportStory, float deckY,
+            int minGx, int maxGx, int minGz, int maxGz,
+            float beamDiam, int maxBeamCells, float cellM,
+            bool forceAllNeededLines, bool onlyUnblockedLines, bool onlyPrimaryColumnLines,
+            List<PlanElementEmit> outElements, List<PlannerMacroVolume> outMacroVolumes,
+            List<StructuredPlanEmit> outDagEmits, List<DagEdgePair> outDagEdges)
         {
             for (int vz = minGz; vz <= maxGz + 1; vz++)
             {
+                if (onlyPrimaryColumnLines && (_needGirderVz[vz] & 2) == 0) continue;
+                if (onlyUnblockedLines)
+                {
+                    bool anyBlocked = false;
+                    for (int gxChk = minGx; gxChk <= maxGx; gxChk++)
+                    {
+                        if (_horizBeamBlockedByStair[vz * GridDim + gxChk] != 0) { anyBlocked = true; break; }
+                    }
+                    if (anyBlocked) continue;
+                }
                 int gx = minGx;
                 while (gx <= maxGx)
                 {

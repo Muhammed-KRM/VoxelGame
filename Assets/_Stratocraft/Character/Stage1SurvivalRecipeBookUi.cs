@@ -1,10 +1,13 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Stratocraft.Contracts.Items;
+using Stratocraft.Contracts.Stations;
 using Stratocraft.Core.Modding;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.Materials;
 using Stratocraft.Physics.RigidTimber;
+using Stratocraft.UI.Search;
 
 #if UNITY_5_3_OR_NEWER
 using Input = Stratocraft.Character.StratocraftDualInput;
@@ -103,7 +106,7 @@ namespace Stratocraft.Character
             {
                 if (HubTabIndex == 3 && !string.IsNullOrWhiteSpace(_searchQuery))
                 {
-                    int matchCount = GetSearchMatchedCount();
+                    int matchCount = _catalogSearchFilter.Filter(s_Tab3AllSearchEntries, _searchQuery);
                     return Math.Max(1, (matchCount + EntriesPerSpread - 1) / EntriesPerSpread);
                 }
                 int activeTab = SurvivalRecipeBookCatalog.ClampTabIndex(SelectedTabIndex);
@@ -188,12 +191,41 @@ namespace Stratocraft.Character
             }
         }
 
+        private readonly CatalogSearchFilter _catalogSearchFilter = new(512);
+        private readonly CatalogSearchFilter _hub4RightSearchFilter = new(32);
+        private string _searchQuery = string.Empty;
+        private static readonly CatalogSearchEntry[] s_Tab3AllSearchEntries = BuildTab3SearchEntries();
+
+        private static CatalogSearchEntry[] BuildTab3SearchEntries()
+        {
+            ReadOnlySpan<SurvivalRecipeBookEntry> all = SurvivalRecipeBookCatalog.AllEntries;
+            var arr = new CatalogSearchEntry[all.Length];
+            for (int i = 0; i < all.Length; i++)
+            {
+                ref readonly SurvivalRecipeBookEntry e = ref all[i];
+                string haystack = CatalogSearchFilter.NormalizeTurkishAsciiString(
+                    $"{e.Title} {e.CategoryBadge} {e.IngredientsOrSource} {e.ToolOrKeybind} {e.StepByStepGuide} {e.Id}");
+                arr[i] = new CatalogSearchEntry(i, haystack, (byte)e.Tab);
+            }
+            return arr;
+        }
+
+        private static bool IsSearchMatch(CatalogSearchFilter filter, int id)
+        {
+            ReadOnlySpan<int> span = filter.MatchedSpan;
+            for (int i = 0; i < span.Length; i++)
+            {
+                if (span[i] == id) return true;
+            }
+            return false;
+        }
+
 #if UNITY_5_3_OR_NEWER
         public Action<int>? OnBlueprintToolAction;
         public Action<TimberBuildPreviewKind, bool>? OnSiteOrFixtureAction;
         public Action<MindStructureBlueprintId>? OnValidateMindClusterAction;
         public Action<int>? OnSelectSawhorseRecipeAction;
-        public Action<ArchitecturalStationType>? OnBuildArchitecturalStationAction;
+        public Action<StationBlueprintKind>? OnQueueStationBlueprintAction;
         public Action<int>? OnCraftRevisionItemAction;
         public Action<SiteMaterialPileKind>? OnPlaceSitePalletAction;
         public Action<bool>? OnPlaceAssemblyBenchAction; // false=Carpentry, true=Blacksmith
@@ -295,14 +327,98 @@ namespace Stratocraft.Character
         private Vector2 _rightPageScroll;
         private bool _stylesInitialized;
         private const string SearchInputControlName = "StratocraftRecipeBookSearchInput";
-        private string _searchQuery = string.Empty;
-        private string _cachedSearchQuery = string.Empty;
-        private bool _searchCacheDirty = true;
+        private static readonly Func<Rect, GUIContent, GUIStyle, bool> s_DualGuiButtonCached = StratocraftDualInput.DualGuiButton;
+        private readonly CatalogSearchBarDrawer _catalogSearchBar = new();
         private bool _isSearchFieldFocused;
-        private readonly List<SurvivalRecipeBookEntry> _searchEntryScratch = new(32);
-        private CachedEntryGuiContent[] _searchMatchesArray = Array.Empty<CachedEntryGuiContent>();
-        private GUIStyle? _searchFieldStyle;
-        private GUIStyle? _searchLabelStyle;
+        private CachedEntryGuiContent[]? _allTab3GuiEntries;
+
+        private static readonly CatalogSearchEntry[] s_Hub0SearchEntries = BuildHub0SearchEntries();
+        private static readonly CatalogSearchEntry[] s_Hub1SearchEntries = BuildHub1SearchEntries();
+        private static readonly CatalogSearchEntry[] s_Hub2SearchEntries = BuildHub2SearchEntries();
+        private static readonly CatalogSearchEntry[] s_Hub4RightSearchEntries = BuildHub4RightSearchEntries();
+        private static readonly CatalogSearchEntry[] s_Hub4LeftSearchEntries = BuildHub4LeftSearchEntries();
+
+        private static CatalogSearchEntry[] BuildHub0SearchEntries() => new[]
+        {
+            new CatalogSearchEntry(0, CatalogSearchFilter.NormalizeTurkishAsciiString("Oto Ev Plani 1..3 Kat kose A->B duvar kapi pencere dosemesi cati somine"), 0),
+            new CatalogSearchEntry(1, CatalogSearchFilter.NormalizeTurkishAsciiString("Duvar Hatti Ciz Tekli Zincir Sol Tik Ctrl 90 Dik"), 0),
+            new CatalogSearchEntry(2, CatalogSearchFilter.NormalizeTurkishAsciiString("Dikdortgen Oda Plani Kose A B tek cekiste tam oda iskeleti"), 0),
+            new CatalogSearchEntry(3, CatalogSearchFilter.NormalizeTurkishAsciiString("Kat Dosemesi Alani ust kat yuruyus dosemesi merdiven acikligi"), 0),
+            new CatalogSearchEntry(4, CatalogSearchFilter.NormalizeTurkishAsciiString("Besik Cati Mahya direklere otomatik kur elle ciz"), 0),
+            new CatalogSearchEntry(5, CatalogSearchFilter.NormalizeTurkishAsciiString("Kirma Cati 4 Egim 0 Kalkan ucgen acikliksiz"), 0),
+            new CatalogSearchEntry(6, CatalogSearchFilter.NormalizeTurkishAsciiString("Kapi Pencere Ac J direk araligina cerceve"), 0),
+            new CatalogSearchEntry(7, CatalogSearchFilter.NormalizeTurkishAsciiString("1. Kat +0.0m Zemin seviyesi duvar temel direk"), 1),
+            new CatalogSearchEntry(8, CatalogSearchFilter.NormalizeTurkishAsciiString("2. Kat +2.6m Ust kat kiris duvar doseme"), 1),
+            new CatalogSearchEntry(9, CatalogSearchFilter.NormalizeTurkishAsciiString("3. Kat +5.2m Ucuncu kat cati kati"), 1),
+            new CatalogSearchEntry(10, CatalogSearchFilter.NormalizeTurkishAsciiString("Plan Cizimini Bitir Gizle N mavi rehber"), 1),
+            new CatalogSearchEntry(11, CatalogSearchFilter.NormalizeTurkishAsciiString("Tum Ev Planini Temizle Sil mavi hayalet"), 1)
+        };
+
+        private static CatalogSearchEntry[] BuildHub1SearchEntries() => new[]
+        {
+            new CatalogSearchEntry(0, CatalogSearchFilter.NormalizeTurkishAsciiString("Kamp Atesi Dogrula Campfire 2 Dal 2 Yarma Odun 2 Yaprak Lif pisirme isinma"), 0),
+            new CatalogSearchEntry(1, CatalogSearchFilter.NormalizeTurkishAsciiString("Odun Komuru Kumbeti CharcoalPit 4 Odun 4 Toprak Kil kubbe"), 0),
+            new CatalogSearchEntry(2, CatalogSearchFilter.NormalizeTurkishAsciiString("Ilkel Izabe Firini BloomeryFurnace 8 Tas 6 Kil baca halka"), 0),
+            new CatalogSearchEntry(3, CatalogSearchFilter.NormalizeTurkishAsciiString("Yuk El Arabasi Kur WoodenWheelbarrow Tekerlek Odun Dal Lif 36 Yuva"), 0),
+            new CatalogSearchEntry(4, CatalogSearchFilter.NormalizeTurkishAsciiString("Yel Degirmeni Kur Windmill 4 Tas 4 Odun Teker 4 Yelken Kanat Betz"), 0),
+            new CatalogSearchEntry(5, CatalogSearchFilter.NormalizeTurkishAsciiString("Kutuk El Arabasi LogArchCart 2 Ahsap Tekerlek Odun Dal Lif govde tasir"), 1),
+            new CatalogSearchEntry(6, CatalogSearchFilter.NormalizeTurkishAsciiString("Ahsap Iskele WoodScaffolding 2x2x2m 4 Dal Odun platform K Sok"), 1),
+            new CatalogSearchEntry(7, CatalogSearchFilter.NormalizeTurkishAsciiString("2:1 Parbuckle Rampa ParbuckleRamp2To1 2 Sirik 1 Lif agir tomruk"), 1),
+            new CatalogSearchEntry(8, CatalogSearchFilter.NormalizeTurkishAsciiString("Gin Pole Kule Vinci GinPoleHoist 2 Direk 2 Lif 10.5m 14m makarali vinc"), 1)
+        };
+
+        private static CatalogSearchEntry[] BuildHub2SearchEntries() => new[]
+        {
+            new CatalogSearchEntry(0, CatalogSearchFilter.NormalizeTurkishAsciiString("Bicki Sehpasi Mekanik Hizar SawhorseBench kalas kama testere hizar"), 0),
+            new CatalogSearchEntry(1, CatalogSearchFilter.NormalizeTurkishAsciiString("Harc Beton Teknesi MortarMixingTrough 0 Demir beton kirec horasan"), 0),
+            new CatalogSearchEntry(2, CatalogSearchFilter.NormalizeTurkishAsciiString("Kapi Pencere Deri Perde HingedDoor ham deri"), 0),
+            new CatalogSearchEntry(3, CatalogSearchFilter.NormalizeTurkishAsciiString("Tas Somine Odun Rafi Kazan StoneFireplace 8 Tas 4 Kil"), 0),
+            new CatalogSearchEntry(4, CatalogSearchFilter.NormalizeTurkishAsciiString("Yagmur Ficisi Zemin Kileri RainWaterBarrel oluk kiler"), 0),
+            new CatalogSearchEntry(5, CatalogSearchFilter.NormalizeTurkishAsciiString("Kiler Rafi Alet Askisi Korkuluk PantryShelfAndJars toprak kup"), 0),
+            new CatalogSearchEntry(6, CatalogSearchFilter.NormalizeTurkishAsciiString("Hasir Hali Dumansiz Yag Kandili WovenRugAndHideMat"), 0),
+            new CatalogSearchEntry(7, CatalogSearchFilter.NormalizeTurkishAsciiString("Yel Degirmenli Mekanik Hizar MechanicalSawmill 6 Uzun Kalas"), 0),
+            new CatalogSearchEntry(8, CatalogSearchFilter.NormalizeTurkishAsciiString("Kirec Tugla Cimento Firini MasonryKiln 4 Tas kirec 900C tugla 950C klinker 1450C plan"), 0),
+            new CatalogSearchEntry(9, CatalogSearchFilter.NormalizeTurkishAsciiString("Cam Ergitme Ocagi GlassPotFurnace 4 Tugla 1150C kursunlu pencere cami plan"), 0),
+            new CatalogSearchEntry(10, CatalogSearchFilter.NormalizeTurkishAsciiString("Kalas Bic Yar 3 Kademeli ilkel kama el testeresi hizar"), 1),
+            new CatalogSearchEntry(11, CatalogSearchFilter.NormalizeTurkishAsciiString("Kapi Pencere Merdiven civi kavela cekic balta 20 tarif"), 1),
+            new CatalogSearchEntry(12, CatalogSearchFilter.NormalizeTurkishAsciiString("Harc Teknesi Kiti Kirec Horasan Beton 1 Odun 3 Kalas 2 Dal 1 Lif 4 Civi"), 1),
+            new CatalogSearchEntry(13, CatalogSearchFilter.NormalizeTurkishAsciiString("Odun Rafi Ocak Kazani Kiti odun kurutur tutsuler"), 1),
+            new CatalogSearchEntry(14, CatalogSearchFilter.NormalizeTurkishAsciiString("Yagmur Ficisi Kiler Kapagi 4 Civi Kavela"), 1),
+            new CatalogSearchEntry(15, CatalogSearchFilter.NormalizeTurkishAsciiString("Kiler Rafi Alet Askisi Kiti silah askisi toprak kup"), 1),
+            new CatalogSearchEntry(16, CatalogSearchFilter.NormalizeTurkishAsciiString("Hasir Hali Yag Kandili Kiti isi konforu"), 1),
+            new CatalogSearchEntry(17, CatalogSearchFilter.NormalizeTurkishAsciiString("Yel Degirmenli Mekanik Hizar Kiti 2 Odun 6 Kalas 4 Dal 4 Lif 8 Civi"), 1),
+            new CatalogSearchEntry(18, CatalogSearchFilter.NormalizeTurkishAsciiString("Tasci Yontma Tezgahi MasonsChiselTable 2 Tas kesme tas mermer cimento ogutme plan"), 1),
+            new CatalogSearchEntry(19, CatalogSearchFilter.NormalizeTurkishAsciiString("Celik Hadde Donati Tezgahi SteelRebarBench 2 Celik Demir rebar dikme H kolon X sac plan"), 1)
+        };
+
+        private static CatalogSearchEntry[] BuildHub4LeftSearchEntries()
+        {
+            ReadOnlySpan<ConcreteChemistryItemRecipe> recipes = PrimitiveSurvivalCraftingCatalog.RevisionLogisticsAndStationRecipes;
+            var arr = new CatalogSearchEntry[recipes.Length];
+            for (int i = 0; i < recipes.Length; i++)
+            {
+                ref readonly ConcreteChemistryItemRecipe rec = ref recipes[i];
+                string stationGuide = ResolvePhysicalAssemblyStationGuideForItem(rec.OutputCanonicalItemId);
+                string kindName = ((InventoryItemKind)rec.OutputCanonicalItemId).ToString();
+                arr[i] = new CatalogSearchEntry(
+                    i,
+                    CatalogSearchFilter.NormalizeTurkishAsciiString($"{rec.DisplayName} {kindName} {stationGuide}"),
+                    0);
+            }
+            return arr;
+        }
+
+        private static CatalogSearchEntry[] BuildHub4RightSearchEntries() => new[]
+        {
+            new CatalogSearchEntry(0, CatalogSearchFilter.NormalizeTurkishAsciiString("Marangozluk Montaj Tezgahi CarpentryAssemblyBench Bos Palet BrickMold1 BrickMold4 CurvedTileMold BrickDryingRack BrickHod PalletSled Bilesik Kapi"), 1),
+            new CatalogSearchEntry(1, CatalogSearchFilter.NormalizeTurkishAsciiString("Demirci Kaynak Tezgahi BlacksmithWeldingBench 900C demir celik IronHingeHardware donati H kiris SiteBrazier IronScrewJackProp HaulerCarryHook"), 1),
+            new CatalogSearchEntry(2, CatalogSearchFilter.NormalizeTurkishAsciiString("Yerinde Sablon Montaji On-Site Blueprint Assembly MasonryKiln ClampKiln Harc Beton Teknesi HandQuernStone Su Carki Kurutma Rafi"), 1),
+            new CatalogSearchEntry(3, CatalogSearchFilter.NormalizeTurkishAsciiString("Tugla Kiremit Zinciri Kalip Kurutma Firin kil kumla bas siyir cikar Kurutma Rafi Clamp MasonryKiln"), 1),
+            new CatalogSearchEntry(4, CatalogSearchFilter.NormalizeTurkishAsciiString("Palet Lojistigi E Dizme Bos Palet 18 kg BrickHod 64 capraz istif tugla palet"), 1),
+            new CatalogSearchEntry(5, CatalogSearchFilter.NormalizeTurkishAsciiString("Dolu Palet 223 kg Tasima P Isinlama YOK El Arabasi BrickHod Palet Kizagi PalletSled Makarali Vinc GinPoleHoist"), 1),
+            new CatalogSearchEntry(6, CatalogSearchFilter.NormalizeTurkishAsciiString("Istasyonlar El Degirmeni Harc Beton Teknesi ConcreteMixingTrough Kirec Sondurme 4 Beton Karisimi Pot-Life Potasli Cam plan"), 1),
+            new CatalogSearchEntry(7, CatalogSearchFilter.NormalizeTurkishAsciiString("Merkezi Iki-El Kilidi G Acil Birakma Harc Teknesi MortarSlakingTrough Tugla Tas Kiremit Kalas Dolu Kova BrickHod plan"), 1)
+        };
 
         private GUIStyle? _runningHeaderStyle;
         private GUIStyle? _pageTitleStyle;
@@ -671,25 +787,53 @@ namespace Stratocraft.Character
                 rightInnerFrame.width - 16f,
                 Mathf.Max(120f, rightInnerFrame.height - headerZoneH - footerZoneH));
 
+            // Tum 5 sekmede (0..4) ortak 0-GC arama cubugu
+            ComputeSearchCountsForHubTab(HubTabIndex, out int searchMatchedCount, out int searchTotalCount);
+            const float searchBarH = 26f;
+            Rect searchRow = new Rect(rightBodyRect.x, rightBodyRect.y, rightBodyRect.width, searchBarH);
+            bool searchChanged = _catalogSearchBar.Draw(
+                searchRow,
+                SearchInputControlName,
+                ref _searchQuery,
+                searchMatchedCount,
+                searchTotalCount,
+                in CatalogSearchBarDrawer.ThemeColors.Parchment,
+                out _isSearchFieldFocused,
+                s_DualGuiButtonCached);
+            if (searchChanged)
+            {
+                CurrentSpreadIndex = 0;
+                _leftPageScroll = Vector2.zero;
+                _rightPageScroll = Vector2.zero;
+                _r1r6LeftScroll = Vector2.zero;
+                ComputeSearchCountsForHubTab(HubTabIndex, out searchMatchedCount, out searchTotalCount);
+            }
+
+            Rect adjustedRightBody = new Rect(
+                rightBodyRect.x,
+                rightBodyRect.y + searchBarH + 6f,
+                rightBodyRect.width,
+                Mathf.Max(80f, rightBodyRect.height - searchBarH - 6f));
+
             if (HubTabIndex == 0)
             {
-                DrawBlueprintHubSpread(leftBodyRect, rightBodyRect);
+                DrawBlueprintHubSpread(leftBodyRect, adjustedRightBody);
             }
             else if (HubTabIndex == 1)
             {
-                DrawPrimitiveAndSiteHubSpread(leftBodyRect, rightBodyRect);
+                DrawPrimitiveAndSiteHubSpread(leftBodyRect, adjustedRightBody);
             }
             else if (HubTabIndex == 2)
             {
-                DrawDoorsFurnitureAndKilnsHubSpread(leftBodyRect, rightBodyRect);
+                DrawDoorsFurnitureAndKilnsHubSpread(leftBodyRect, adjustedRightBody);
             }
             else if (HubTabIndex == 4)
             {
-                DrawPalletsAndR1R6HubSpread(leftBodyRect, rightBodyRect);
+                DrawPalletsAndR1R6HubSpread(leftBodyRect, adjustedRightBody);
             }
             else
             {
-                // Sekme 4: 5 alt bolum secici + mevcut 2 sayfali rehber kitabi!
+                // Sekme 4 (HubTabIndex == 3): 5 alt bolum secici + mevcut 2 sayfali rehber kitabi!
                 float subBarH = 28f;
                 float subGap = 4f;
                 float subW = (leftBodyRect.width - subGap * (SurvivalRecipeBookCatalog.TabCount - 1)) / SurvivalRecipeBookCatalog.TabCount;
@@ -708,59 +852,41 @@ namespace Stratocraft.Character
                 }
 
                 Rect bookLeftBody = new Rect(leftBodyRect.x, leftBodyRect.y + subBarH + 6f, leftBodyRect.width, Mathf.Max(80f, leftBodyRect.height - subBarH - 6f));
-                const float searchBarH = 26f;
-                Rect searchRow = new Rect(rightBodyRect.x, rightBodyRect.y, rightBodyRect.width, searchBarH);
-                DrawFramedRect(searchRow, ColCardFill, ColCardBorder, 1f);
-                GUI.Label(new Rect(searchRow.x + 6f, searchRow.y + 2f, 58f, searchBarH - 4f), "🔍 Ara:", _searchLabelStyle!);
-                Rect inputRect = new Rect(searchRow.x + 64f, searchRow.y + 2f, Mathf.Max(80f, searchRow.width - 98f), searchBarH - 4f);
-                GUI.SetNextControlName(SearchInputControlName);
-                string nextQuery = GUI.TextField(inputRect, _searchQuery, 48, _searchFieldStyle!);
-                if (!string.Equals(nextQuery, _searchQuery, StringComparison.Ordinal))
-                {
-                    _searchQuery = nextQuery;
-                    _searchCacheDirty = true;
-                    CurrentSpreadIndex = 0;
-                    _leftPageScroll = Vector2.zero;
-                    _rightPageScroll = Vector2.zero;
-                }
-                _isSearchFieldFocused = string.Equals(GUI.GetNameOfFocusedControl(), SearchInputControlName, StringComparison.Ordinal);
-                Rect clearSearchRect = new Rect(searchRow.xMax - 30f, searchRow.y + 2f, 26f, searchBarH - 4f);
-                DrawFramedRect(clearSearchRect, ColNavBtnActiveFill, ColNavBtnActiveBorder, 1f);
-                GUI.Label(clearSearchRect, "✕", _navButtonActiveStyle!);
-                if (GUI.Button(clearSearchRect, GUIContent.none, GUIStyle.none) && !string.IsNullOrEmpty(_searchQuery))
-                {
-                    _searchQuery = string.Empty;
-                    _searchCacheDirty = true;
-                    CurrentSpreadIndex = 0;
-                }
+                Rect bookRightBody = adjustedRightBody;
 
-                Rect bookRightBody = new Rect(rightBodyRect.x, rightBodyRect.y + searchBarH + 6f, rightBodyRect.width, Mathf.Max(80f, rightBodyRect.height - searchBarH - 6f));
-                CachedEntryGuiContent[] entries = !string.IsNullOrWhiteSpace(_searchQuery)
-                    ? GetSearchMatchedGuiEntries()
-                    : _cachedTabEntries![activeTab];
-                totalSpreads = Math.Max(1, (entries.Length + EntriesPerSpread - 1) / EntriesPerSpread);
-                if (CurrentSpreadIndex >= totalSpreads) CurrentSpreadIndex = Math.Max(0, totalSpreads - 1);
-                int baseEntryIdx = CurrentSpreadIndex * EntriesPerSpread;
-
-                if (entries.Length == 0)
+                if (!string.IsNullOrWhiteSpace(_searchQuery))
                 {
-                    GUI.Label(bookLeftBody, "Aranan ifadeyle eşleşen tarif bulunamadı.", _subtitleStyle!);
+                    ReadOnlySpan<int> matched = _catalogSearchFilter.MatchedSpan;
+                    totalSpreads = Math.Max(1, (matched.Length + EntriesPerSpread - 1) / EntriesPerSpread);
+                    if (CurrentSpreadIndex >= totalSpreads) CurrentSpreadIndex = Math.Max(0, totalSpreads - 1);
+                    int baseEntryIdx = CurrentSpreadIndex * EntriesPerSpread;
+
+                    if (matched.Length == 0)
+                    {
+                        GUI.Label(bookLeftBody, "Aranan ifadeyle eşleşen tarif bulunamadı.", _subtitleStyle!);
+                    }
+                    else
+                    {
+                        DrawFilteredTab3PageCards(bookLeftBody, matched, baseEntryIdx, EntriesPerPage, ref _leftPageScroll);
+                        DrawFilteredTab3PageCards(bookRightBody, matched, baseEntryIdx + EntriesPerPage, EntriesPerPage, ref _rightPageScroll);
+                    }
                 }
                 else
                 {
-                    DrawPageCards(
-                        bookLeftBody,
-                        entries,
-                        startIndex: baseEntryIdx,
-                        count: EntriesPerPage,
-                        ref _leftPageScroll);
+                    CachedEntryGuiContent[] entries = _cachedTabEntries![activeTab];
+                    totalSpreads = Math.Max(1, (entries.Length + EntriesPerSpread - 1) / EntriesPerSpread);
+                    if (CurrentSpreadIndex >= totalSpreads) CurrentSpreadIndex = Math.Max(0, totalSpreads - 1);
+                    int baseEntryIdx = CurrentSpreadIndex * EntriesPerSpread;
 
-                    DrawPageCards(
-                        bookRightBody,
-                        entries,
-                        startIndex: baseEntryIdx + EntriesPerPage,
-                        count: EntriesPerPage,
-                        ref _rightPageScroll);
+                    if (entries.Length == 0)
+                    {
+                        GUI.Label(bookLeftBody, "Aranan ifadeyle eşleşen tarif bulunamadı.", _subtitleStyle!);
+                    }
+                    else
+                    {
+                        DrawPageCards(bookLeftBody, entries, baseEntryIdx, EntriesPerPage, ref _leftPageScroll);
+                        DrawPageCards(bookRightBody, entries, baseEntryIdx + EntriesPerPage, EntriesPerPage, ref _rightPageScroll);
+                    }
                 }
             }
 
@@ -858,12 +984,45 @@ namespace Stratocraft.Character
             return false;
         }
 
+        private void ComputeSearchCountsForHubTab(int hubTab, out int matchedCount, out int totalCount)
+        {
+            switch (hubTab)
+            {
+                case 0:
+                    matchedCount = _catalogSearchFilter.Filter(s_Hub0SearchEntries, _searchQuery);
+                    totalCount = s_Hub0SearchEntries.Length;
+                    break;
+                case 1:
+                    matchedCount = _catalogSearchFilter.Filter(s_Hub1SearchEntries, _searchQuery);
+                    totalCount = s_Hub1SearchEntries.Length;
+                    break;
+                case 2:
+                    matchedCount = _catalogSearchFilter.Filter(s_Hub2SearchEntries, _searchQuery);
+                    totalCount = s_Hub2SearchEntries.Length;
+                    break;
+                case 4:
+                    int leftM = _catalogSearchFilter.Filter(s_Hub4LeftSearchEntries, _searchQuery);
+                    int rightM = _hub4RightSearchFilter.Filter(s_Hub4RightSearchEntries, _searchQuery);
+                    matchedCount = leftM + rightM;
+                    totalCount = s_Hub4LeftSearchEntries.Length + s_Hub4RightSearchEntries.Length;
+                    break;
+                default:
+                    matchedCount = _catalogSearchFilter.Filter(s_Tab3AllSearchEntries, _searchQuery);
+                    totalCount = s_Tab3AllSearchEntries.Length;
+                    break;
+            }
+        }
+
         private void DrawBlueprintHubSpread(Rect leftBody, Rect rightBody)
         {
+            bool hasQuery = !string.IsNullOrWhiteSpace(_searchQuery);
             const float gap = 6f;
             float cardH = Mathf.Floor((leftBody.height - gap * 6f) / 7f);
-            void Btn(int slot, int actionId, string title, string desc)
+            int leftSlot = 0;
+            void Btn(int searchId, int actionId, string title, string desc)
             {
+                if (hasQuery && !IsSearchMatch(_catalogSearchFilter, searchId)) return;
+                int slot = hasQuery ? leftSlot++ : searchId;
                 Rect r = new Rect(leftBody.x, leftBody.y + slot * (cardH + gap), leftBody.width, cardH);
                 if (DrawHubCardButton(r, title, desc, "Aracı Seç", null, out _))
                 {
@@ -876,33 +1035,52 @@ namespace Stratocraft.Character
             Btn(1, 0, "📐 Duvar Hattı Çiz (Tekli / Zincir)", "[Sol Tık] Başlat & Uzat | [Ctrl] 90° Dik");
             Btn(2, 1, "🏠 Dikdörtgen Oda Planı", "Köşe A -> Köşe B tek çekişte tam oda iskeleti");
             Btn(3, 2, "🟫 Kat Döşemesi Alanı", "Üst kat yürüyüş döşemesi & merdiven açıklığı planı");
-            Rect roofRect = new Rect(leftBody.x, leftBody.y + 4 * (cardH + gap), leftBody.width, cardH);
-            if (DrawHubCardButton(roofRect, "🔺 Beşik Çatı & Mahya", "Mevcut direklere otomatik kur veya elle çiz", "Elle Çiz", "✨ Eve Otomatik", out bool autoRoofClick))
+
+            if (!hasQuery || IsSearchMatch(_catalogSearchFilter, 4))
             {
-                OnBlueprintToolAction?.Invoke(3);
-                Close(restoreCursorLock: true);
+                int slot = hasQuery ? leftSlot++ : 4;
+                Rect roofRect = new Rect(leftBody.x, leftBody.y + slot * (cardH + gap), leftBody.width, cardH);
+                if (DrawHubCardButton(roofRect, "🔺 Beşik Çatı & Mahya", "Mevcut direklere otomatik kur veya elle çiz", "Elle Çiz", "✨ Eve Otomatik", out bool autoRoofClick))
+                {
+                    OnBlueprintToolAction?.Invoke(3);
+                    Close(restoreCursorLock: true);
+                }
+                else if (autoRoofClick)
+                {
+                    OnBlueprintToolAction?.Invoke(30);
+                    Close(restoreCursorLock: true);
+                }
             }
-            else if (autoRoofClick)
+
+            if (!hasQuery || IsSearchMatch(_catalogSearchFilter, 5))
             {
-                OnBlueprintToolAction?.Invoke(30);
-                Close(restoreCursorLock: true);
+                int slot = hasQuery ? leftSlot++ : 5;
+                Rect hipRect = new Rect(leftBody.x, leftBody.y + slot * (cardH + gap), leftBody.width, cardH);
+                if (DrawHubCardButton(hipRect, "⛺ Kırma Çatı (4 Eğim, 0 Kalkan)", "Üçgen açıklıksız 4 eğimli çatı: direklere otomatik kur veya çiz", "Elle Çiz", "✨ Otomatik Kırma", out bool autoHipClick))
+                {
+                    OnBlueprintToolAction?.Invoke(6);
+                    Close(restoreCursorLock: true);
+                }
+                else if (autoHipClick)
+                {
+                    OnBlueprintToolAction?.Invoke(31);
+                    Close(restoreCursorLock: true);
+                }
             }
-            Rect hipRect = new Rect(leftBody.x, leftBody.y + 5 * (cardH + gap), leftBody.width, cardH);
-            if (DrawHubCardButton(hipRect, "⛺ Kırma Çatı (4 Eğim, 0 Kalkan)", "Üçgen açıklıksız 4 eğimli çatı: direklere otomatik kur veya çiz", "Elle Çiz", "✨ Otomatik Kırma", out bool autoHipClick))
-            {
-                OnBlueprintToolAction?.Invoke(6);
-                Close(restoreCursorLock: true);
-            }
-            else if (autoHipClick)
-            {
-                OnBlueprintToolAction?.Invoke(31);
-                Close(restoreCursorLock: true);
-            }
+
             Btn(6, 4, "🚪 Kapı / 🪟 Pencere Aç ([J])", "Direk aralığına kapı/pencere çerçevesi ekler");
 
-            float rH = Mathf.Floor((rightBody.height - gap * 5f) / 6f);
-            void RBtn(int slot, int actionId, string title, string desc, string btnLbl)
+            if (hasQuery && leftSlot == 0)
             {
+                GUI.Label(leftBody, "Aranan ifadeyle eşleşen araç bulunamadı.", _subtitleStyle!);
+            }
+
+            float rH = Mathf.Floor((rightBody.height - gap * 5f) / 6f);
+            int rightSlot = 0;
+            void RBtn(int searchId, int fixedSlot, int actionId, string title, string desc, string btnLbl)
+            {
+                if (hasQuery && !IsSearchMatch(_catalogSearchFilter, searchId)) return;
+                int slot = hasQuery ? rightSlot++ : fixedSlot;
                 Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
                 if (DrawHubCardButton(r, title, desc, btnLbl, null, out _))
                 {
@@ -911,39 +1089,56 @@ namespace Stratocraft.Character
                 }
             }
 
-            RBtn(0, 10, "1️⃣ 1. Kat (+0.0m)", "Zemin seviyesi duvar & temel direkleri planla", "1. Kata Geç");
-            RBtn(1, 11, "2️⃣ 2. Kat (+2.6m)", "Üst kat kiriş, duvar ve döşemelerini planla", "2. Kata Geç");
-            RBtn(2, 12, "3️⃣ 3. Kat (+5.2m)", "Üçüncü kat veya çatı katını planla", "3. Kata Geç");
-            RBtn(3, 98, "✏️ Plan Çizimini Bitir / Gizle [N]", "Mevcut plan dünyada mavi rehber olarak kalır", "Çizimi Kapat");
-            RBtn(4, 99, "🗑️ Tüm Ev Planını Temizle", "Planlanan tüm mavi hayalet çizimleri siler", "Planı Sil");
+            RBtn(7, 0, 10, "1️⃣ 1. Kat (+0.0m)", "Zemin seviyesi duvar & temel direkleri planla", "1. Kata Geç");
+            RBtn(8, 1, 11, "2️⃣ 2. Kat (+2.6m)", "Üst kat kiriş, duvar ve döşemelerini planla", "2. Kata Geç");
+            RBtn(9, 2, 12, "3️⃣ 3. Kat (+5.2m)", "Üçüncü kat veya çatı katını planla", "3. Kata Geç");
+            RBtn(10, 3, 98, "✏️ Plan Çizimini Bitir / Gizle [N]", "Mevcut plan dünyada mavi rehber olarak kalır", "Çizimi Kapat");
+            RBtn(11, 4, 99, "🗑️ Tüm Ev Planını Temizle", "Planlanan tüm mavi hayalet çizimleri siler", "Planı Sil");
 
-            Rect infoRect = new Rect(rightBody.x, rightBody.y + 5f * (rH + gap), rightBody.width, rH);
-            DrawFramedRect(infoRect, ColCardFill, ColCardBorder, 1.5f);
-            GUI.Label(new Rect(infoRect.x + 8f, infoRect.y + 4f, infoRect.width - 16f, 20f), "📏 YENİ: ÖLÇÜ ÇUBUĞU [M] / Orta Tık & [V] Çark", _entryTitleStyle!);
-            GUI.Label(new Rect(infoRect.x + 8f, infoRect.y + 24f, infoRect.width - 16f, infoRect.height - 26f),
-                "İki direğe bakıp [M] bas -> [2] Balta Kip 1/4 ile sıfır atıkla tam boy kütük kes!", _guideBodyStyle!);
+            if (!hasQuery)
+            {
+                Rect infoRect = new Rect(rightBody.x, rightBody.y + 5f * (rH + gap), rightBody.width, rH);
+                DrawFramedRect(infoRect, ColCardFill, ColCardBorder, 1.5f);
+                GUI.Label(new Rect(infoRect.x + 8f, infoRect.y + 4f, infoRect.width - 16f, 20f), "📏 YENİ: ÖLÇÜ ÇUBUĞU [M] / Orta Tık & [V] Çark", _entryTitleStyle!);
+                GUI.Label(new Rect(infoRect.x + 8f, infoRect.y + 24f, infoRect.width - 16f, infoRect.height - 26f),
+                    "İki direğe bakıp [M] bas -> [2] Balta Kip 1/4 ile sıfır atıkla tam boy kütük kes!", _guideBodyStyle!);
+            }
+            else if (rightSlot == 0)
+            {
+                GUI.Label(rightBody, "Sağ sayfada eşleşen kat/plan komutu yok.", _subtitleStyle!);
+            }
         }
 
         private void DrawPrimitiveAndSiteHubSpread(Rect leftBody, Rect rightBody)
         {
+            bool hasQuery = !string.IsNullOrWhiteSpace(_searchQuery);
             const float gap = 6f;
             float lH = Mathf.Floor((leftBody.height - gap * 4f) / 5f);
 
-            Rect guide = new Rect(leftBody.x, leftBody.y, leftBody.width, lH * 1.35f);
-            DrawFramedRect(guide, ColCardFill, ColCardBorder, 1.5f);
-            GUI.Label(new Rect(guide.x + 8f, guide.y + 3f, guide.width - 16f, 18f), "🏕️ İLKEL BARINAK & KALKAN REHBERİ (0 METAL)", _hubCardTitleStyle ?? _entryTitleStyle!);
-            GUI.Label(new Rect(guide.x + 8f, guide.y + 21f, guide.width - 16f, Mathf.Max(16f, guide.height - 23f)),
-                "• 1) Açılı Kalkan Kütüğü: Kütük al -> Açık üçgene tut -> Sol Tık (+2× Lif yosun, artan düşer)\n" +
-                "• 2) Düşey Bindirme (Board&Batten): [Kalas] Otomatik modda üçgene Sol Tık (4 Kalas+2 Dal)\n" +
-                "• 3) Dal Örgü + Kil Sıva: 2× Örgü Paneli ör -> [E] 4× Kil + 2× Lif ile sızdırmaz sıva\n" +
-                "• 4) Alın Tahtası ([V] Kalas Mod 4: 2 Kalas+1 Dal) veya [B] Kırma Çatı (0 üçgen açık!)", _hubCardSubStyle ?? _guideBodyStyle!);
+            float startY = leftBody.y;
+            if (!hasQuery)
+            {
+                Rect guide = new Rect(leftBody.x, leftBody.y, leftBody.width, lH * 1.35f);
+                DrawFramedRect(guide, ColCardFill, ColCardBorder, 1.5f);
+                GUI.Label(new Rect(guide.x + 8f, guide.y + 3f, guide.width - 16f, 18f), "🏕️ İLKEL BARINAK & KALKAN REHBERİ (0 METAL)", _hubCardTitleStyle ?? _entryTitleStyle!);
+                GUI.Label(new Rect(guide.x + 8f, guide.y + 21f, guide.width - 16f, Mathf.Max(16f, guide.height - 23f)),
+                    "• 1) Açılı Kalkan Kütüğü: Kütük al -> Açık üçgene tut -> Sol Tık (+2× Lif yosun, artan düşer)\n" +
+                    "• 2) Düşey Bindirme (Board&Batten): [Kalas] Otomatik modda üçgene Sol Tık (4 Kalas+2 Dal)\n" +
+                    "• 3) Dal Örgü + Kil Sıva: 2× Örgü Paneli ör -> [E] 4× Kil + 2× Lif ile sızdırmaz sıva\n" +
+                    "• 4) Alın Tahtası ([V] Kalas Mod 4: 2 Kalas+1 Dal) veya [B] Kırma Çatı (0 üçgen açık!)", _hubCardSubStyle ?? _guideBodyStyle!);
+                startY = leftBody.y + guide.height + gap;
+            }
 
-            float startY = leftBody.y + guide.height + gap;
-            float remH = (leftBody.yMax - startY - gap * 4f) / 5f;
+            float remH = hasQuery
+                ? Mathf.Floor((leftBody.height - gap * 4f) / 5f)
+                : (leftBody.yMax - startY - gap * 4f) / 5f;
+            int leftSlot = 0;
 
             void LCluster(int idx, MindStructureBlueprintId bp, string title, string desc)
             {
-                Rect r = new Rect(leftBody.x, startY + idx * (remH + gap), leftBody.width, remH);
+                if (hasQuery && !IsSearchMatch(_catalogSearchFilter, idx)) return;
+                int slot = hasQuery ? leftSlot++ : idx;
+                Rect r = new Rect(leftBody.x, startY + slot * (remH + gap), leftBody.width, remH);
                 if (DrawHubCardButton(r, title, desc, "Kümeyi Doğrula", null, out _))
                 {
                     OnValidateMindClusterAction?.Invoke(bp);
@@ -956,10 +1151,18 @@ namespace Stratocraft.Character
             LCluster(3, MindStructureBlueprintId.WoodenWheelbarrow, "🛒 Yük El Arabası Kur", "1 Tekerlek + >=2 Odun + >=2 Dal (>=6 ahşap) + 2 Lif -> 36 Yuva");
             LCluster(4, MindStructureBlueprintId.Windmill, "🌬️ Yel Değirmeni Kur", "4 Taş + 4 Odun/Dal/Teker + 4 Yelken Kanat -> Betz Değirmeni");
 
-            float rH = Mathf.Floor((rightBody.height - gap * 4f) / 5f);
-            void RTool(int idx, TimberBuildPreviewKind kind, string title, string desc, bool supportsSpatialClusterValidation = true)
+            if (hasQuery && leftSlot == 0)
             {
-                Rect r = new Rect(rightBody.x, rightBody.y + idx * (rH + gap), rightBody.width, rH);
+                GUI.Label(leftBody, "Aranan ifadeyle eşleşen ilkel yapı yok.", _subtitleStyle!);
+            }
+
+            float rH = Mathf.Floor((rightBody.height - gap * 4f) / 5f);
+            int rightSlot = 0;
+            void RTool(int searchId, int fixedSlot, TimberBuildPreviewKind kind, string title, string desc, bool supportsSpatialClusterValidation = true)
+            {
+                if (hasQuery && !IsSearchMatch(_catalogSearchFilter, searchId)) return;
+                int slot = hasQuery ? rightSlot++ : fixedSlot;
+                Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
                 string? secLbl = supportsSpatialClusterValidation ? "Kümeyi Doğrula" : null;
                 bool pClick = DrawHubCardButton(r, title, desc, "Kılavuz Koy", secLbl, out bool sClick);
                 if (pClick)
@@ -974,31 +1177,69 @@ namespace Stratocraft.Character
                 }
             }
 
-            RTool(0, TimberBuildPreviewKind.LogArchCart, "🛒 Kütük El Arabası", "2 Ahşap Tekerlek + 2 Odun/Dal + 1 Lif — Devrik uzun gövde taşır");
-            RTool(1, TimberBuildPreviewKind.WoodScaffolding, "🪜 Ahşap İskele (2×2×2m)", "4 Dal/Odun — Üst üste 8m+ istiflenebilir platform ([K] Sök)");
-            RTool(2, TimberBuildPreviewKind.ParbuckleRamp2To1, "📐 2:1 Parbuckle Rampa", "2 Sırık + 1 Lif — Ağır tomrukları üst kata yuvarlar ([K] Sök)");
-            RTool(3, TimberBuildPreviewKind.GinPoleHoist, "🏗️ Gin Pole Kule Vinci", "2 Direk + 2 Lif — 10.5m / 14m dikey makaralı vinç ([K] Sök)");
+            RTool(5, 0, TimberBuildPreviewKind.LogArchCart, "🛒 Kütük El Arabası", "2 Ahşap Tekerlek + 2 Odun/Dal + 1 Lif — Devrik uzun gövde taşır");
+            RTool(6, 1, TimberBuildPreviewKind.WoodScaffolding, "🪜 Ahşap İskele (2×2×2m)", "4 Dal/Odun — Üst üste 8m+ istiflenebilir platform ([K] Sök)");
+            RTool(7, 2, TimberBuildPreviewKind.ParbuckleRamp2To1, "📐 2:1 Parbuckle Rampa", "2 Sırık + 1 Lif — Ağır tomrukları üst kata yuvarlar ([K] Sök)");
+            RTool(8, 3, TimberBuildPreviewKind.GinPoleHoist, "🏗️ Gin Pole Kule Vinci", "2 Direk + 2 Lif — 10.5m / 14m dikey makaralı vinç ([K] Sök)");
 
-            Rect ladderInfoRect = new Rect(rightBody.x, rightBody.y + 4f * (rH + gap), rightBody.width, rH);
-            DrawFramedRect(ladderInfoRect, ColCardFill, ColCardBorder, 1.5f);
-            GUI.Label(new Rect(ladderInfoRect.x + 8f, ladderInfoRect.y + 4f, ladderInfoRect.width - 16f, 20f),
-                "🪜 [I] ÇANTA BEZİNDE MERDİVEN, İSKELE & VİNÇ ([K] Sök)", _entryTitleStyle!);
-            GUI.Label(new Rect(ladderInfoRect.x + 8f, ladderInfoRect.y + 24f, ladderInfoRect.width - 16f, Mathf.Max(16f, ladderInfoRect.height - 26f)),
-                "• Ahşap El Merdiveni (3.4m): 3× Dal + 2× Lif  |  2× İskele Kiti: 4× Dal + 2× Kalas + 2× Lif  |  Vinç: 3× Dal + 1× Makara + 2× Çivi ([K] Sök)",
-                _guideBodyStyle!);
+            if (!hasQuery)
+            {
+                Rect ladderInfoRect = new Rect(rightBody.x, rightBody.y + 4f * (rH + gap), rightBody.width, rH);
+                DrawFramedRect(ladderInfoRect, ColCardFill, ColCardBorder, 1.5f);
+                GUI.Label(new Rect(ladderInfoRect.x + 8f, ladderInfoRect.y + 4f, ladderInfoRect.width - 16f, 20f),
+                    "🪜 [I] ÇANTA BEZİNDE MERDİVEN, İSKELE & VİNÇ ([K] Sök)", _entryTitleStyle!);
+                GUI.Label(new Rect(ladderInfoRect.x + 8f, ladderInfoRect.y + 24f, ladderInfoRect.width - 16f, Mathf.Max(16f, ladderInfoRect.height - 26f)),
+                    "• Ahşap El Merdiveni (3.4m): 3× Dal + 2× Lif  |  2× İskele Kiti: 4× Dal + 2× Kalas + 2× Lif  |  Vinç: 3× Dal + 1× Makara + 2× Çivi ([K] Sök)",
+                    _guideBodyStyle!);
+            }
+            else if (rightSlot == 0)
+            {
+                GUI.Label(rightBody, "Sağ sayfada eşleşen şantiye aracı yok.", _subtitleStyle!);
+            }
         }
 
         private void DrawDoorsFurnitureAndKilnsHubSpread(Rect leftBody, Rect rightBody)
         {
+            bool hasQuery = !string.IsNullOrWhiteSpace(_searchQuery);
             const float gap = 5f;
             float lH = Mathf.Floor((leftBody.height - gap * 9f) / 10f);
+            int leftSlot = 0;
+
             void FBtn(int idx, TimberBuildPreviewKind kind, string title, string desc)
             {
-                Rect r = new Rect(leftBody.x, leftBody.y + idx * (lH + gap), leftBody.width, lH);
+                if (hasQuery && !IsSearchMatch(_catalogSearchFilter, idx)) return;
+                int slot = hasQuery ? leftSlot++ : idx;
+                Rect r = new Rect(leftBody.x, leftBody.y + slot * (lH + gap), leftBody.width, lH);
                 if (DrawHubCardButton(r, title, desc, "Kur / Önizle", null, out _))
                 {
                     OnSiteOrFixtureAction?.Invoke(kind, false);
                     Close(restoreCursorLock: true);
+                }
+            }
+
+            void DrawStationBlueprintCard(int searchId, int fixedSlot, Rect body, float cardH, int slotOffset, StationBlueprintKind bpKind, string title, string desc)
+            {
+                if (hasQuery && !IsSearchMatch(_catalogSearchFilter, searchId)) return;
+                int slot = hasQuery ? slotOffset : fixedSlot;
+                Rect rect = new Rect(body.x, body.y + slot * (cardH + gap), body.width, cardH);
+                if (DrawHubCardButton(
+                        rect,
+                        title,
+                        desc,
+                        OnQueueStationBlueprintAction != null ? "Plan Yerleştir" : "Rehbere Git",
+                        null,
+                        out _))
+                {
+                    if (OnQueueStationBlueprintAction != null)
+                    {
+                        OnQueueStationBlueprintAction.Invoke(bpKind);
+                        Close(restoreCursorLock: true);
+                    }
+                    else
+                    {
+                        SelectHubTab(3);
+                        SelectTab(SurvivalRecipeBookTab.MindBuildingStructures);
+                    }
                 }
             }
 
@@ -1011,51 +1252,27 @@ namespace Stratocraft.Character
             FBtn(6, TimberBuildPreviewKind.WovenRugAndHideMat, "🧶 Hasır Halı & Dumansız Yağ Kandili", "Zemin soğuğunu keser; kandil kapalı odada dumansız ışık verir");
             FBtn(7, TimberBuildPreviewKind.MechanicalSawmill, "⚙️ Yel Değirmenli Mekanik Hızar", "Dönen Yel Değirmeni yanında 1 Odun -> 6× Uzun Kalas keser!");
 
-            Rect kilnRect = new Rect(leftBody.x, leftBody.y + 8f * (lH + gap), leftBody.width, lH);
-            if (DrawHubCardButton(
-                    kilnRect,
-                    "🔥 Kireç, Tuğla & Çimento Fırını (MasonryKiln)",
-                    "4× Taş | [Shift+E] Kireç 900°C / Tuğla 950°C / Klinker 1450°C | [E] Al",
-                    OnBuildArchitecturalStationAction != null ? "Kur" : "Rehbere Git",
-                    null,
-                    out _))
-            {
-                if (OnBuildArchitecturalStationAction != null)
-                {
-                    OnBuildArchitecturalStationAction.Invoke(ArchitecturalStationType.MasonryKiln);
-                    Close(restoreCursorLock: true);
-                }
-                else
-                {
-                    SelectHubTab(3);
-                    SelectTab(SurvivalRecipeBookTab.MindBuildingStructures);
-                }
-            }
+            DrawStationBlueprintCard(8, 8, leftBody, lH, leftSlot, StationBlueprintKind.MasonryKiln,
+                "🔥 Kireç, Tuğla & Çimento Fırını (MasonryKiln)",
+                "4× Taş | [Shift+E] Kireç 900°C / Tuğla 950°C / Klinker 1450°C | [E] Parça Diz");
+            if (!hasQuery || IsSearchMatch(_catalogSearchFilter, 8)) leftSlot++;
 
-            Rect glassRect = new Rect(leftBody.x, leftBody.y + 9f * (lH + gap), leftBody.width, lH);
-            if (DrawHubCardButton(
-                    glassRect,
-                    "🪟 Cam Ergitme Ocağı (GlassPotFurnace)",
-                    "4× Tuğla | 1150°C Kurşunlu Pencere Camı | [E] Yükle/Yak/Al",
-                    OnBuildArchitecturalStationAction != null ? "Kur" : "Rehbere Git",
-                    null,
-                    out _))
+            DrawStationBlueprintCard(9, 9, leftBody, lH, leftSlot, StationBlueprintKind.GlassPotFurnace,
+                "🪟 Cam Ergitme Ocağı (GlassPotFurnace)",
+                "4× Tuğla | 1150°C Kurşunlu Pencere Camı | [E] Parça Diz / Yak / Al");
+            if (!hasQuery || IsSearchMatch(_catalogSearchFilter, 9)) leftSlot++;
+
+            if (hasQuery && leftSlot == 0)
             {
-                if (OnBuildArchitecturalStationAction != null)
-                {
-                    OnBuildArchitecturalStationAction.Invoke(ArchitecturalStationType.GlassPotFurnace);
-                    Close(restoreCursorLock: true);
-                }
-                else
-                {
-                    SelectHubTab(3);
-                    SelectTab(SurvivalRecipeBookTab.MindBuildingStructures);
-                }
+                GUI.Label(leftBody, "Sol sayfada eşleşen mobilya/ocak yok.", _subtitleStyle!);
             }
 
             float rH = Mathf.Floor((rightBody.height - gap * 9f) / 10f);
-            void SRecipeBtn(int slot, int recipeIdx, string title, string cost)
+            int rightSlot = 0;
+            void SRecipeBtn(int searchId, int fixedSlot, int recipeIdx, string title, string cost)
             {
+                if (hasQuery && !IsSearchMatch(_catalogSearchFilter, searchId)) return;
+                int slot = hasQuery ? rightSlot++ : fixedSlot;
                 Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
                 if (DrawHubCardButton(r, title, cost, "Tarifi Seç", null, out _))
                 {
@@ -1064,55 +1281,28 @@ namespace Stratocraft.Character
                 }
             }
 
-            SRecipeBtn(0, 0, "🪵 Kalas Biç/Yar (3 Kademeli)", "ModRegistry: İlkel Kama(2×) | El Testeresi(4×) | Yel Değirmenli Hızar(6×)");
-            SRecipeBtn(1, 1, "🚪 Kapı & 🪟 Pencere & 🪜 Merdiven", "Çivi/Kavela + Çekiç/Balta gerekir (Bıçkıda [Shift+E] 20 tarif)");
-            SRecipeBtn(2, 10, "🥣 Harç Teknesi Kiti (Kireç, Horasan & Beton)", "1 Odun + 3 Kalas + 2 Dal + 1 Lif + 4 Çivi -> Taze Beton/Kireç/Horasan");
-            SRecipeBtn(3, 11, "🪵 Odun Rafı & 🍲 Ocak Kazanı Kiti", "Çivi/Kavela ile sabitle: odun kurutur, eti dumansız tütsüler");
-            SRecipeBtn(4, 13, "🛢️ Yağmur Fıçısı & 🕳️ Kiler Kapağı", "4 Çivi/Kavela ile çemberle; yağmur biriktirir & kiler açar");
-            SRecipeBtn(5, 14, "🏺 Kiler Rafı & 🪝 Alet Askısı Kiti", "Duvara çivili alet/silah askısı ve toprak küp depolama rafı");
-            SRecipeBtn(6, 15, "🧶 Hasır Halı & 🪔 Yağ Kandili Kiti", "Isı konforu artırıcı post halı + temiz iç mekan kandili");
-            SRecipeBtn(7, 19, "⚙️ Yel Değirmenli Mekanik Hızar Kiti", "2 Odun + 6 Kalas + 4 Dal + 4 Lif + 8 Çivi/Kavela ([Shift+E])");
+            SRecipeBtn(10, 0, 0, "🪵 Kalas Biç/Yar (3 Kademeli)", "ModRegistry: İlkel Kama(2×) | El Testeresi(4×) | Yel Değirmenli Hızar(6×)");
+            SRecipeBtn(11, 1, 1, "🚪 Kapı & 🪟 Pencere & 🪜 Merdiven", "Çivi/Kavela + Çekiç/Balta gerekir (Bıçkıda [Shift+E] 20 tarif)");
+            SRecipeBtn(12, 2, 10, "🥣 Harç Teknesi Kiti (Kireç, Horasan & Beton)", "1 Odun + 3 Kalas + 2 Dal + 1 Lif + 4 Çivi -> Taze Beton/Kireç/Horasan");
+            SRecipeBtn(13, 3, 11, "🪵 Odun Rafı & 🍲 Ocak Kazanı Kiti", "Çivi/Kavela ile sabitle: odun kurutur, eti dumansız tütsüler");
+            SRecipeBtn(14, 4, 13, "🛢️ Yağmur Fıçısı & 🕳️ Kiler Kapağı", "4 Çivi/Kavela ile çemberle; yağmur biriktirir & kiler açar");
+            SRecipeBtn(15, 5, 14, "🏺 Kiler Rafı & 🪝 Alet Askısı Kiti", "Duvara çivili alet/silah askısı ve toprak küp depolama rafı");
+            SRecipeBtn(16, 6, 15, "🧶 Hasır Halı & 🪔 Yağ Kandili Kiti", "Isı konforu artırıcı post halı + temiz iç mekan kandili");
+            SRecipeBtn(17, 7, 19, "⚙️ Yel Değirmenli Mekanik Hızar Kiti", "2 Odun + 6 Kalas + 4 Dal + 4 Lif + 8 Çivi/Kavela ([Shift+E])");
 
-            Rect chiselRect = new Rect(rightBody.x, rightBody.y + 8f * (rH + gap), rightBody.width, rH);
-            if (DrawHubCardButton(
-                    chiselRect,
-                    "⚒️ Taşçı Yontma Tezgâhı (MasonsChiselTable)",
-                    "2× Taş | Kesme Taş, Mermer & Çimento Öğütme ([E] Yont | [Shift+E] Profil)",
-                    OnBuildArchitecturalStationAction != null ? "Kur" : "Rehbere Git",
-                    null,
-                    out _))
-            {
-                if (OnBuildArchitecturalStationAction != null)
-                {
-                    OnBuildArchitecturalStationAction.Invoke(ArchitecturalStationType.MasonsChiselTable);
-                    Close(restoreCursorLock: true);
-                }
-                else
-                {
-                    SelectHubTab(3);
-                    SelectTab(SurvivalRecipeBookTab.MindBuildingStructures);
-                }
-            }
+            DrawStationBlueprintCard(18, 8, rightBody, rH, rightSlot, StationBlueprintKind.MasonsChiselTable,
+                "⚒️ Taşçı Yontma Tezgâhı (MasonsChiselTable)",
+                "2× Taş | Kesme Taş, Mermer & Çimento Öğütme ([E] Parça Diz | [Shift+E] Profil)");
+            if (!hasQuery || IsSearchMatch(_catalogSearchFilter, 18)) rightSlot++;
 
-            Rect rebarRect = new Rect(rightBody.x, rightBody.y + 9f * (rH + gap), rightBody.width, rH);
-            if (DrawHubCardButton(
-                    rebarRect,
-                    "🔩 Çelik Hadde & Donatı Tezgâhı (SteelRebarBench)",
-                    "2× Çelik/Demir | Rebar, Dikme, H-Kolon, X-Sac, Vibratör & Tork | [Shift+E]/[E]",
-                    OnBuildArchitecturalStationAction != null ? "Kur" : "Rehbere Git",
-                    null,
-                    out _))
+            DrawStationBlueprintCard(19, 9, rightBody, rH, rightSlot, StationBlueprintKind.SteelRebarBench,
+                "🔩 Çelik Hadde & Donatı Tezgâhı (SteelRebarBench)",
+                "2× Çelik/Demir | Rebar, Dikme, H-Kolon, X-Sac, Vibratör & Tork | [E] Parça Diz");
+            if (!hasQuery || IsSearchMatch(_catalogSearchFilter, 19)) rightSlot++;
+
+            if (hasQuery && rightSlot == 0)
             {
-                if (OnBuildArchitecturalStationAction != null)
-                {
-                    OnBuildArchitecturalStationAction.Invoke(ArchitecturalStationType.SteelRebarBench);
-                    Close(restoreCursorLock: true);
-                }
-                else
-                {
-                    SelectHubTab(3);
-                    SelectTab(SurvivalRecipeBookTab.MindBuildingStructures);
-                }
+                GUI.Label(rightBody, "Sağ sayfada eşleşen tarif/istasyon yok.", _subtitleStyle!);
             }
         }
 
@@ -1120,11 +1310,10 @@ namespace Stratocraft.Character
 
         private void DrawPalletsAndR1R6HubSpread(Rect leftBody, Rect rightBody)
         {
+            bool hasQuery = !string.IsNullOrWhiteSpace(_searchQuery);
             const float gap = 5f;
             ReadOnlySpan<ConcreteChemistryItemRecipe> recipes = PrimitiveSurvivalCraftingCatalog.RevisionLogisticsAndStationRecipes;
 
-            // Sol Sayfa: Sihirli tek-tik Survival uretimi KALDIRILDI (DOK1 §6.1 / KN-17).
-            // Tum ekipman ve istasyonlar icin Fiziksel Tezgah / Yerinde Sablon Rehberi; yalnizca [F4] Yaratici modda hizli test spawn butonu aciktir!
             const float bannerH = 44f;
             Rect guideBanner = new Rect(leftBody.x, leftBody.y, leftBody.width, bannerH);
             DrawFramedRect(guideBanner, ColCardFill, ColBrassCornerShadow, 1.5f);
@@ -1142,15 +1331,21 @@ namespace Stratocraft.Character
                 _hubCardSubStyle ?? _guideBodyStyle!);
 
             Rect listViewport = new Rect(leftBody.x, leftBody.y + bannerH + gap, leftBody.width, Mathf.Max(80f, leftBody.height - bannerH - gap));
+            int visibleLeftCount = hasQuery ? _catalogSearchFilter.MatchedCount : recipes.Length;
             float itemH = 48f;
-            float contentH = recipes.Length * (itemH + gap) + 4f;
+            float contentH = Math.Max(listViewport.height, visibleLeftCount * (itemH + gap) + 4f);
             Rect viewRect = new Rect(0f, 0f, Mathf.Max(120f, listViewport.width - 18f), contentH);
 
             _r1r6LeftScroll = GUI.BeginScrollView(listViewport, _r1r6LeftScroll, viewRect);
-            for (int i = 0; i < recipes.Length; i++)
+            if (visibleLeftCount == 0)
             {
+                GUI.Label(new Rect(4f, 6f, viewRect.width - 8f, 24f), "Sol listede eşleşen ekipman yok.", _subtitleStyle!);
+            }
+            for (int v = 0; v < visibleLeftCount; v++)
+            {
+                int i = hasQuery ? _catalogSearchFilter.GetMatchedIndex(v) : v;
                 ref readonly ConcreteChemistryItemRecipe rec = ref recipes[i];
-                Rect r = new Rect(0f, i * (itemH + gap), viewRect.width, itemH);
+                Rect r = new Rect(0f, v * (itemH + gap), viewRect.width, itemH);
                 string stationGuide = ResolvePhysicalAssemblyStationGuideForItem(rec.OutputCanonicalItemId);
                 string cost = $"{stationGuide}  |  Gereken: {FormatRecipeShortCost(in rec)}";
 
@@ -1170,10 +1365,12 @@ namespace Stratocraft.Character
             }
             GUI.EndScrollView();
 
-            // Sag Sayfa: 3 Fiziksel Montaj Yolu + Tugla/Kiremit Zinciri + Palet & Kizak Kurallari (+ [F4] Creative hizli yerlestirme)
             float rH = Mathf.Floor((rightBody.height - gap * 7f) / 8f);
-            void DrawGuideCard(int slot, string title, string desc, Action? quickAction = null, string? quickBtnLbl = null, bool creativeOnlyButton = true)
+            int rightSlot = 0;
+            void DrawGuideCard(int searchId, string title, string desc, Action? quickAction = null, string? quickBtnLbl = null, bool creativeOnlyButton = true)
             {
+                if (hasQuery && !IsSearchMatch(_hub4RightSearchFilter, searchId)) return;
+                int slot = hasQuery ? rightSlot++ : searchId;
                 Rect r = new Rect(rightBody.x, rightBody.y + slot * (rH + gap), rightBody.width, rH);
                 bool showBtn = quickAction != null && !string.IsNullOrEmpty(quickBtnLbl) && (!creativeOnlyButton || IsCreativeMode);
                 if (showBtn)
@@ -1231,13 +1428,85 @@ namespace Stratocraft.Character
             DrawGuideCard(6,
                 "🥣 İstasyonlar: El Değirmeni, Harç & Beton Teknesi",
                 "Kireç Söndürme (CaO+Su), 4 Beton Karışımı (Pot-Life) & Potaslı Cam (Odun Külü -> Potas -> 1250°C -> Yavaş Tavlama)!",
-                () => OnBuildArchitecturalStationAction?.Invoke(ArchitecturalStationType.ConcreteMixingTrough),
-                "[F4] Beton Tekne");
+                () => OnQueueStationBlueprintAction?.Invoke(StationBlueprintKind.ConcreteMixingTrough),
+                "Plan Yerleştir",
+                creativeOnlyButton: false);
             DrawGuideCard(7,
                 "✋ Merkezi İki-El Kilidi & [G] Acil Bırakma (0.1s)",
                 "Tuğla/Taş/Kiremit/Kalas/Dolu Kova cebe girmez! Eldeyken [G] 0.1s'de sıfır kayıpla yere bırakır (BrickHod 1 eli merdiven için serbest bırakır)!",
-                () => OnBuildArchitecturalStationAction?.Invoke(ArchitecturalStationType.MortarSlakingTrough),
-                "[F4] Harç Tekne");
+                () => OnQueueStationBlueprintAction?.Invoke(StationBlueprintKind.MortarSlakingTrough),
+                "Plan Yerleştir",
+                creativeOnlyButton: false);
+
+            if (hasQuery && rightSlot == 0)
+            {
+                GUI.Label(rightBody, "Sağ sayfada eşleşen rehber kartı yok.", _subtitleStyle!);
+            }
+        }
+
+        private void DrawFilteredTab3PageCards(
+            Rect pageBodyRect,
+            ReadOnlySpan<int> matchedAllIndices,
+            int startIndex,
+            int count,
+            ref Vector2 pageScroll)
+        {
+            CachedEntryGuiContent[] all = _allTab3GuiEntries!;
+            const float cardGap = 10f;
+            float availW = pageBodyRect.width;
+            float measureCardW = availW - 4f;
+            float totalNeededH = 4f;
+            int validCards = 0;
+
+            for (int c = 0; c < count; c++)
+            {
+                int idx = startIndex + c;
+                if (idx < 0 || idx >= matchedAllIndices.Length) break;
+                validCards++;
+                totalNeededH += MeasureCardHeight(all[matchedAllIndices[idx]], measureCardW) + cardGap;
+            }
+
+            if (validCards == 0) return;
+
+            bool needsScroll = totalNeededH > pageBodyRect.height + 2f;
+            float cardW = needsScroll ? (availW - 18f) : (availW - 2f);
+            if (needsScroll)
+            {
+                totalNeededH = 4f;
+                for (int c = 0; c < count; c++)
+                {
+                    int idx = startIndex + c;
+                    if (idx < 0 || idx >= matchedAllIndices.Length) break;
+                    totalNeededH += MeasureCardHeight(all[matchedAllIndices[idx]], cardW) + cardGap;
+                }
+
+                Rect viewRect = new Rect(0f, 0f, cardW, Mathf.Max(pageBodyRect.height, totalNeededH));
+                pageScroll = GUI.BeginScrollView(pageBodyRect, pageScroll, viewRect, false, true);
+                float curY = 2f;
+                for (int c = 0; c < count; c++)
+                {
+                    int idx = startIndex + c;
+                    if (idx < 0 || idx >= matchedAllIndices.Length) break;
+                    CachedEntryGuiContent card = all[matchedAllIndices[idx]];
+                    float cardH = MeasureCardHeight(card, cardW);
+                    DrawSingleCard(new Rect(0f, curY, cardW, cardH), card);
+                    curY += cardH + cardGap;
+                }
+                GUI.EndScrollView();
+            }
+            else
+            {
+                float curY = pageBodyRect.y + 2f;
+                for (int c = 0; c < count; c++)
+                {
+                    int idx = startIndex + c;
+                    if (idx < 0 || idx >= matchedAllIndices.Length) break;
+                    CachedEntryGuiContent card = all[matchedAllIndices[idx]];
+                    float cardH = MeasureCardHeight(card, cardW);
+                    DrawSingleCard(new Rect(pageBodyRect.x + 1f, curY, cardW, cardH), card);
+                    curY += cardH + cardGap;
+                }
+            }
         }
 
         private static string FormatRecipeShortCost(in ConcreteChemistryItemRecipe rec)
@@ -1676,23 +1945,6 @@ namespace Stratocraft.Character
                 normal = { textColor = ColEntryTitleText }
             };
 
-            _searchLabelStyle = new GUIStyle(GUI.skin.label)
-            {
-                fontSize = 12,
-                fontStyle = FontStyle.Bold,
-                alignment = TextAnchor.MiddleLeft,
-                wordWrap = false,
-                normal = { textColor = ColEntryTitleText }
-            };
-
-            _searchFieldStyle = new GUIStyle(GUI.skin.textField)
-            {
-                fontSize = 12,
-                fontStyle = FontStyle.Normal,
-                alignment = TextAnchor.MiddleLeft,
-                normal = { textColor = ColEntryTitleText }
-            };
-
             _ingredientsHeaderContent = new GUIContent("Gerekenler:");
             _previewLoadingContent = new GUIContent("Görsel hazırlanıyor…");
 
@@ -1714,6 +1966,7 @@ namespace Stratocraft.Character
             _tabSubtitleContents = new GUIContent[SurvivalRecipeBookCatalog.TabCount];
             _cachedTabEntries = new CachedEntryGuiContent[SurvivalRecipeBookCatalog.TabCount][];
 
+            int totalAllEntries = 0;
             for (int t = 0; t < SurvivalRecipeBookCatalog.TabCount; t++)
             {
                 _tabButtonContents[t] = new GUIContent(SurvivalRecipeBookCatalog.GetShortTabLabel(t));
@@ -1727,68 +1980,19 @@ namespace Stratocraft.Character
                     cachedList[i] = new CachedEntryGuiContent(in rawEntries[i]);
                 }
                 _cachedTabEntries[t] = cachedList;
+                totalAllEntries += cachedList.Length;
             }
-        }
 
-        private int GetSearchMatchedCount()
-        {
-            if (string.IsNullOrWhiteSpace(_searchQuery)) return 0;
-            SurvivalRecipeBookCatalog.SearchEntries(_searchQuery, _searchEntryScratch);
-            return _searchEntryScratch.Count;
-        }
-
-        private CachedEntryGuiContent[] GetSearchMatchedGuiEntries()
-        {
-            if (!_searchCacheDirty && string.Equals(_searchQuery, _cachedSearchQuery, StringComparison.Ordinal))
+            _allTab3GuiEntries = new CachedEntryGuiContent[totalAllEntries];
+            int dstIdx = 0;
+            for (int t = 0; t < SurvivalRecipeBookCatalog.TabCount; t++)
             {
-                return _searchMatchesArray;
+                CachedEntryGuiContent[] src = _cachedTabEntries[t];
+                Array.Copy(src, 0, _allTab3GuiEntries, dstIdx, src.Length);
+                dstIdx += src.Length;
             }
-
-            _cachedSearchQuery = _searchQuery;
-            _searchCacheDirty = false;
-            SurvivalRecipeBookCatalog.SearchEntries(_searchQuery, _searchEntryScratch);
-            if (_searchEntryScratch.Count == 0)
-            {
-                _searchMatchesArray = Array.Empty<CachedEntryGuiContent>();
-                return _searchMatchesArray;
-            }
-
-            var arr = new CachedEntryGuiContent[_searchEntryScratch.Count];
-            for (int i = 0; i < _searchEntryScratch.Count; i++)
-            {
-                arr[i] = FindCachedGuiEntry(_searchEntryScratch[i]);
-            }
-            _searchMatchesArray = arr;
-            return _searchMatchesArray;
-        }
-
-        private CachedEntryGuiContent FindCachedGuiEntry(in SurvivalRecipeBookEntry entry)
-        {
-            if (_cachedTabEntries != null)
-            {
-                int t = SurvivalRecipeBookCatalog.ClampTabIndex((int)entry.Tab);
-                CachedEntryGuiContent[] tabArr = _cachedTabEntries[t];
-                for (int i = 0; i < tabArr.Length; i++)
-                {
-                    if (string.Equals(tabArr[i].Id, entry.Id, StringComparison.Ordinal))
-                    {
-                        return tabArr[i];
-                    }
-                }
-            }
-            return new CachedEntryGuiContent(in entry);
         }
 #else
-        private string _searchQuery = string.Empty;
-        private readonly List<SurvivalRecipeBookEntry> _searchEntryScratch = new(32);
-
-        private int GetSearchMatchedCount()
-        {
-            if (string.IsNullOrWhiteSpace(_searchQuery)) return 0;
-            SurvivalRecipeBookCatalog.SearchEntries(_searchQuery, _searchEntryScratch);
-            return _searchEntryScratch.Count;
-        }
-
         public bool StepHotkeys(bool externalUiBlocked = false)
         {
             if (externalUiBlocked && IsOpen)

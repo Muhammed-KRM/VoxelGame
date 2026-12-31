@@ -279,6 +279,8 @@ namespace Stratocraft.Core.Constants
 
         /// <summary>Kirec Badana ve Koruyucu Mineral Siva (144 - Ekol 3/7/8/9 nem bariyeri &amp; cephe sivasi, vakum bagisik).</summary>
         public const byte LimeWashPlaster = 144;
+        /// <summary>Beyaz Kirec / Kirec Harci &amp; Siva es-anlamli sabiti (144 -> LimeWashPlaster).</summary>
+        public const byte LimePlaster = LimeWashPlaster;
 
         /// <summary>Insaat Demiri / Celik Donati Hasiri (145 - Ekol 10 temel/kolon/tabliye rebar kafesi, vakum bagisik).</summary>
         public const byte SteelRebarMesh = 145;

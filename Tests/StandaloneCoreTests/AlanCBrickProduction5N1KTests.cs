@@ -4,6 +4,7 @@ using System.IO;
 using System.Numerics;
 using NUnit.Framework;
 using Stratocraft.Character;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Inventory;
 using Stratocraft.Inventory.Systems;
 using Stratocraft.Physics.Materials;
@@ -288,8 +289,10 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That(playCtrl, Does.Contain("carryBeforeDrop.Kind == CarryKind.MoldCrate"));
             Assert.That(playCtrl, Does.Contain("_timberSiteRigCtrl.TryPlaceBrickMoldVisual(moldKind, moldDropPos"));
 
-            // 3. ClampKiln prompt uses else if so IsLit / IsFiringComplete are NEVER overwritten by Hazir/Atesle
-            Assert.That(siteRig, Does.Contain("else if (k.TotalLoadedBricks <= 0)"));
+            // 3. ClampKiln prompt/badges/interact delegate to ClampKilnEvaluator.Evaluate so IsLit / IsFiringComplete are NEVER overwritten by Hazir/Atesle
+            string evaluatorSrc = File.ReadAllText(Path.Combine(repoRoot, "Assets", "_Stratocraft", "Physics", "Materials", "ClampKilnEvaluator.cs"));
+            Assert.That(siteRig, Does.Contain("ClampKilnEvaluator.Evaluate("));
+            Assert.That(evaluatorSrc, Does.Contain("if (kiln.TotalLoadedBricks <= 0) return ClampKilnFsmState.Empty;"));
             Assert.That(siteRig, Does.Not.Contain("}\n                    if (k.TotalLoadedBricks <= 0)"));
             Assert.That(siteRig, Does.Not.Contain("}\r\n                    if (k.TotalLoadedBricks <= 0)"));
         }

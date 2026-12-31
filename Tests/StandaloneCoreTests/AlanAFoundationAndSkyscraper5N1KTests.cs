@@ -250,7 +250,7 @@ namespace Stratocraft.StandaloneCoreTests
 
             // SteamRockDrill = 148 & fallback 0.35x
             Assert.That(Stage1HighRiseLogisticsController.SteamRockDrillItemKindId, Is.EqualTo(148));
-            string hotbarPath = Path.GetFullPath(Path.Combine(TestContext.CurrentContext.TestDirectory, "..", "..", "..", "..", "..", "Assets", "_Stratocraft", "Character", "Stage1VisualHotbarAndInventoryUi.cs"));
+            string hotbarPath = Path.GetFullPath(Path.Combine(TestContext.CurrentContext.TestDirectory, "..", "..", "..", "..", "..", "Assets", "_Stratocraft", "Contracts", "Items", "ItemContracts.cs"));
             Assert.That(File.ReadAllText(hotbarPath), Does.Contain("SteamRockDrill = 148"));
             Assert.That(Stage1HighRiseLogisticsController.ResolveRockDrillSpeedMultiplier(false, true, true), Is.EqualTo(0.35f).Within(0.001f));
             Assert.That(Stage1HighRiseLogisticsController.ResolveRockDrillSpeedMultiplier(true, false, false), Is.EqualTo(1.0f).Within(0.001f));

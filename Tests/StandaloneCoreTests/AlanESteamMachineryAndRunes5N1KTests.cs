@@ -4,10 +4,11 @@ using System.IO;
 using System.Numerics;
 using NUnit.Framework;
 using Stratocraft.Character;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Core.Construction;
-using Stratocraft.Core.Inventory;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Systems;
+using Stratocraft.Items;
 using Stratocraft.Physics.Materials;
 
 namespace Stratocraft.StandaloneCoreTests
@@ -354,12 +355,12 @@ namespace Stratocraft.StandaloneCoreTests
             Assert.That((int)entry.Id, Is.EqualTo(607));
             Assert.That(entry.Category, Is.EqualTo(F2TestCategoryId.SiteStationsAndLogisticsR1R6));
 
-            // ItemVisualCatalogRegistry & InventoryWeight 148..173 paritesi
-            Assert.That(ItemVisualCatalogRegistry.MaxItemKindId, Is.EqualTo(173));
+            // MasterItemRegistry & InventoryWeight 148..173 paritesi
+            Assert.That(MasterItemRegistry.MaxItemKindId, Is.EqualTo(173));
             Assert.That(InventoryWeightAndEncumbranceSystem.MaxItemKindId, Is.EqualTo(173));
             for (int id = 148; id <= 173; id++)
             {
-                Assert.That(ItemVisualCatalogRegistry.TryGetEntry(id, out ItemVisualCatalogEntry cat), Is.True, $"ID {id} katalogda eksik.");
+                Assert.That(MasterItemRegistry.TryGet(id, out MasterItemDefinition cat), Is.True, $"ID {id} katalogda eksik.");
                 Assert.That(cat.GlbSubfolder, Is.EqualTo("Machinery_E"));
                 Assert.That(cat.GlbFileName, Does.EndWith("_world.glb"));
                 Assert.That(InventoryWeightAndEncumbranceSystem.TryGetCarrySpec(id, out _), Is.True, $"ID {id} tasima tablosunda eksik.");

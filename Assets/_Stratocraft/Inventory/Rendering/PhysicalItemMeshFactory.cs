@@ -1,10 +1,11 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Core.Constants;
-using Stratocraft.Core.Inventory;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Systems;
+using Stratocraft.Items;
 using Stratocraft.Voxel.Jobs;
 using SysVec3 = System.Numerics.Vector3;
 
@@ -242,7 +243,7 @@ namespace Stratocraft.Inventory.Rendering
         }
 
         /// <summary>
-        /// BOLUM F — Tek kaynak <see cref="ItemVisualCatalogRegistry"/> uzerinden InventoryItemKind + SubId
+        /// Faz 1 — Tek kaynak <see cref="MasterItemRegistry"/> uzerinden InventoryItemKind + SubId
         /// icin dogrudan diskteki .glb modelini yukler (onbellekli, 0 B/kare kararli durum).
         /// </summary>
         public static Mesh? TryGetOrCreateItemKindGlbMesh(
@@ -257,7 +258,7 @@ namespace Stratocraft.Inventory.Rendering
                 return null;
             }
 
-            if (!ItemVisualCatalogRegistry.TryResolveItemGlb(
+            if (!MasterItemRegistry.TryResolveItemGlb(
                     itemKindId,
                     subId,
                     out string glbFile,
@@ -295,7 +296,7 @@ namespace Stratocraft.Inventory.Rendering
 #endif
 
         /// <summary>
-        /// BOLUM F — InventoryItemKind + SubId icin tek kaynak katalog GLB bilgisini dondurur (.NET 10 test uyumlu).
+        /// Faz 1 — InventoryItemKind + SubId icin tek kaynak <see cref="MasterItemRegistry"/> GLB bilgisini dondurur (.NET 10 test uyumlu).
         /// </summary>
         public static bool TryResolveItemKindGlbInfo(
             int itemKindId,
@@ -305,7 +306,7 @@ namespace Stratocraft.Inventory.Rendering
             out byte targetPrimaryMatId,
             out byte thermalTempByte)
         {
-            return ItemVisualCatalogRegistry.TryResolveItemGlb(
+            return MasterItemRegistry.TryResolveItemGlb(
                 itemKindId,
                 subId,
                 out glbFileName,

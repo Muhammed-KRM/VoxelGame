@@ -2,6 +2,8 @@
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using Stratocraft.Contracts.Construction;
+using Stratocraft.Contracts.Telemetry;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Structures;
 
@@ -781,6 +783,10 @@ namespace Stratocraft.Physics.RigidTimber
                 islandId, pieces, soilProfiles, bonds, externalWindAccel, currentTick, roofSnowLoadKgPerSqM: 0f, traceSink);
         }
 
+        public IActionTraceSink? ActionTraceSink { get; set; }
+        public int LastEvaluatedGroundedCount { get; private set; }
+        public int LastEvaluatedSupportCount { get; private set; }
+
         public int EvaluateDirtyIslandWithSnow(
             int islandId,
             Span<RigidStructurePiece> pieces,
@@ -1238,6 +1244,9 @@ namespace Stratocraft.Physics.RigidTimber
                 // - Binanin yarisi kazildiginda kalan desteklerin 2D konveks zarfi kuculur; ust yapi CoM'u zarfin disina
                 //   tasar (>= 0.35m; 1 noktada >= 0.75m, 2 noktada >= 0.45m) ve son kolon kirilmadan devrilir!
                 int visitedCount = 0;
+                int groundedVisitedCount = 0;
+                int foundationBaseVisitedCount = 0;
+                int superVisitedCount = 0;
                 int supportCount = 0;
                 float minY = float.MaxValue, maxY = float.MinValue;
                 double totalMass = 0.0, comX = 0.0, comZ = 0.0;
@@ -1279,15 +1288,17 @@ namespace Stratocraft.Physics.RigidTimber
 
                     if (isPieceGrounded)
                     {
+                        groundedVisitedCount++;
                         ComputeWorldHalfExtents(in p, out Vector3 pWHeGround);
-                        bool isGroundedSlab = p.Kind == RigidTimberPieceKind.ConcreteElement &&
-                                              pWHeGround.Y <= MathF.Min(pWHeGround.X, pWHeGround.Z) * 0.45f;
-                        if (isGroundedSlab)
+                        bool isFoundationBase = IsFoundationSlabOrStemBase(in p, i, pieceMaterialIds, pieceRoles, in pWHeGround);
+                        if (isFoundationBase)
                         {
-                            // 5N1K Hata #7 (Hayalet Hull Duzeltmesi):
-                            // Yalnizca ustunde CANLI dikey yuk bagi (Position.Y > slabTop + 0.08m) olan kolon/perde ayak noktalari Convex Hull'a eklenir!
-                            // Ust yapi kirilinca ciplak radye plagi binayi havada tutamaz!
-                            float slabTopY = p.Position.Y + pWHeGround.Y;
+                            foundationBaseVisitedCount++;
+                            // Faz 4 Bug #6 Kök Neden Düzeltmesi:
+                            // Hem yassı radye plak (ConcreteFoundationSlab) hem de 1.10m çevre temel perdesi (ConcreteStemWall) / pabuçlar
+                            // kendi başlarına hayalet çevre konveks zarfı üretmez; YALNIZCA üstlerinde başka bir temel altlığı olmayan
+                            // CANLI düşey üst-yapı taşıyıcılarını (kolon/duvar/ayak, Position.Y > baseTopY + 0.05m) Convex Hull'a ekler!
+                            float baseTopY = p.Position.Y + pWHeGround.Y;
                             int[] gAdjH = _tlsAdjHead!;
                             int[] gAdjN = _tlsAdjNext!;
                             int[] gAdjT = _tlsAdjTo!;
@@ -1299,9 +1310,14 @@ namespace Stratocraft.Physics.RigidTimber
                                 if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
                                 int upIdx = gAdjT[e];
                                 if (upIdx < 0 || visited[upIdx] == 0 || pieces[upIdx].State != RigidTimberState.StaticAnchored) continue;
-                                if (pieces[upIdx].Position.Y > slabTopY + 0.08f)
+                                ref readonly RigidStructurePiece upPiece = ref pieces[upIdx];
+                                if (upPiece.Kind is RigidTimberPieceKind.RebarCage or RigidTimberPieceKind.FormworkPanel) continue;
+                                ComputeWorldHalfExtents(in upPiece, out Vector3 upWHe);
+                                bool upIsFoundationBase = ((upPiece.Flags & 2) != 0) &&
+                                                          IsFoundationSlabOrStemBase(in upPiece, upIdx, pieceMaterialIds, pieceRoles, in upWHe);
+                                if (!upIsFoundationBase && upPiece.Position.Y > baseTopY + 0.05f)
                                 {
-                                    AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(pieces[upIdx].Position.X, pieces[upIdx].Position.Z));
+                                    AddSupportPointCompressed(supportPts, hullPts, ref supportCount, new Vector2(upPiece.Position.X, upPiece.Position.Z));
                                 }
                             }
                         }
@@ -1312,9 +1328,83 @@ namespace Stratocraft.Physics.RigidTimber
                     }
                     else
                     {
+                        superVisitedCount++;
                         superMass += p.MassKg;
                         superComX += p.Position.X * p.MassKg;
                         superComZ += p.Position.Z * p.MassKg;
+                    }
+                }
+
+                LastEvaluatedGroundedCount = groundedVisitedCount;
+                LastEvaluatedSupportCount = supportCount;
+
+                // Faz 4 Bug #6 Kök Neden #1: ComputeConvexHull2D ÖNCESİNDE ve (visitedCount >= 10 && height >= 2.0m) eşiğinden BAĞIMSIZ
+                // koşulsuz sıfır-destek çökmesi! (0 noktalı hull okuması imkânsız; desteği sıfırlanan her yapı DynamicActive olur!)
+                if (supportCount == 0 && (foundationBaseVisitedCount > 0 || (visitedCount == 0 && wokenThisRound > 0)) && (totalMass > 1.0 || (visitedCount == 0 && wokenThisRound > 0)))
+                {
+                    if (visitedCount == 0 && wokenThisRound > 0)
+                    {
+                        int cx0 = ((int)MathF.Floor(pieces[islandPieces[0]].Position.X)) >> 4;
+                        int cz0 = ((int)MathF.Floor(pieces[islandPieces[0]].Position.Z)) >> 4;
+                        CollapseTraceReason.RecordCollapseEvent(
+                            ActionTraceSink,
+                            frameIndex: (int)currentTick,
+                            chunkCx: cx0,
+                            chunkCz: cz0,
+                            clusterIslandId: islandId,
+                            groundedCount: 0,
+                            supportCount: 0,
+                            dynamicCount: wokenThisRound,
+                            reasonCode: CollapseTraceReason.ZeroSupportUnconditionalCollapse);
+                    }
+                    else if (groundedVisitedCount == 0 || superVisitedCount > 0)
+                    {
+                        for (int ib = 0; ib < islandBondCount; ib++)
+                        {
+                            int b = islandBondIdx[ib];
+                            if (bonds[b].IsActive == 0) continue;
+                            bonds[b].CornerBrokenMask = 0x0F;
+                            bonds[b].IsActive = 0;
+                        }
+
+                        int zeroSupWoken = 0;
+                        for (int ip = 0; ip < islandPieceCount; ip++)
+                        {
+                            int i = islandPieces[ip];
+                            if (visited[i] == 0) continue;
+                            ref RigidStructurePiece p = ref pieces[i];
+                            if (p.State != RigidTimberState.StaticAnchored) continue;
+                            if (groundedVisitedCount > 0 && (p.Flags & 2) != 0)
+                            {
+                                ComputeWorldHalfExtents(in p, out Vector3 pWHeKeep);
+                                if (IsFoundationSlabOrStemBase(in p, i, pieceMaterialIds, pieceRoles, in pWHeKeep))
+                                {
+                                    continue;
+                                }
+                            }
+                            WakePieceDynamic(ref p, Vector3.Zero, currentTick, traceSink);
+                            SetWarningFlag(outWarningFlags, i, WarningFlagImmediateCollapse);
+                            wokenThisRound++;
+                            zeroSupWoken++;
+                        }
+
+                        if (zeroSupWoken > 0)
+                        {
+                            int cxZ = ((int)MathF.Floor(pieces[islandPieces[0]].Position.X)) >> 4;
+                            int czZ = ((int)MathF.Floor(pieces[islandPieces[0]].Position.Z)) >> 4;
+                            CollapseTraceReason.RecordCollapseEvent(
+                                ActionTraceSink,
+                                frameIndex: (int)currentTick,
+                                chunkCx: cxZ,
+                                chunkCz: czZ,
+                                clusterIslandId: islandId,
+                                groundedCount: groundedVisitedCount,
+                                supportCount: 0,
+                                dynamicCount: wokenThisRound,
+                                reasonCode: CollapseTraceReason.ZeroSupportUnconditionalCollapse);
+                            totalWoken += wokenThisRound;
+                            continue;
+                        }
                     }
                 }
 
@@ -1493,6 +1583,7 @@ namespace Stratocraft.Physics.RigidTimber
                             bonds[b].IsActive = 0;
                         }
 
+                        int overturnWoken = 0;
                         for (int ip = 0; ip < islandPieceCount; ip++)
                         {
                             int i = islandPieces[ip];
@@ -1503,6 +1594,23 @@ namespace Stratocraft.Physics.RigidTimber
                             WakePieceDynamic(ref p, tipDir * (1.25f * heightFactor), currentTick, traceSink);
                             p.LinearVelocity += tipDir * (1.1f * heightFactor);
                             wokenThisRound++;
+                            overturnWoken++;
+                        }
+
+                        if (overturnWoken > 0)
+                        {
+                            int cxO = ((int)MathF.Floor(pieces[islandPieces[0]].Position.X)) >> 4;
+                            int czO = ((int)MathF.Floor(pieces[islandPieces[0]].Position.Z)) >> 4;
+                            CollapseTraceReason.RecordCollapseEvent(
+                                ActionTraceSink,
+                                frameIndex: (int)currentTick,
+                                chunkCx: cxO,
+                                chunkCz: czO,
+                                clusterIslandId: islandId,
+                                groundedCount: groundedVisitedCount,
+                                supportCount: supportCount,
+                                dynamicCount: wokenThisRound,
+                                reasonCode: CollapseTraceReason.ConvexHullOverturnCollapse);
                         }
                     }
                 }
@@ -3878,14 +3986,23 @@ namespace Stratocraft.Physics.RigidTimber
                 if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
                 int otherIdx = adjTo[e];
                 if (otherIdx < 0 || visited[otherIdx] == 0 || pieces[otherIdx].State != RigidTimberState.StaticAnchored) continue;
-                if (pieces[otherIdx].Position.Y > p.Position.Y + 0.15f) continue;
+
+                ComputeWorldHalfExtents(in pieces[otherIdx], out Vector3 otherWHe);
+                float pBotY = p.Position.Y - p.HalfExtents.Y;
+                float otherBotY = pieces[otherIdx].Position.Y - otherWHe.Y;
+                bool extendsBelowSlab = otherBotY <= pBotY + 0.05f &&
+                                        pieces[otherIdx].Kind != RigidTimberPieceKind.MasonryBlock &&
+                                        pieces[otherIdx].Kind != RigidTimberPieceKind.Plank &&
+                                        pieces[otherIdx].Kind != RigidTimberPieceKind.SteelDeck &&
+                                        pieces[otherIdx].Kind != RigidTimberPieceKind.RoofSheathing;
+                if (pieces[otherIdx].Position.Y > p.Position.Y + 0.15f && !extendsBelowSlab) continue;
 
                 Vector3 localCent = bonds[b].PieceA == pid
                     ? 0.25f * (bonds[b].LocalA0 + bonds[b].LocalA1 + bonds[b].LocalA2 + bonds[b].LocalA3)
                     : 0.25f * (bonds[b].LocalB0 + bonds[b].LocalB1 + bonds[b].LocalB2 + bonds[b].LocalB3);
 
-                float otherHx = pieces[otherIdx].HalfExtents.X;
-                float otherHz = pieces[otherIdx].HalfExtents.Z;
+                float otherHx = MathF.Max(pieces[otherIdx].HalfExtents.X, otherWHe.X * 0.5f);
+                float otherHz = MathF.Max(pieces[otherIdx].HalfExtents.Z, otherWHe.Z * 0.5f);
                 float xMin = Math.Clamp(localCent.X - otherHx, -p.HalfExtents.X, p.HalfExtents.X);
                 float xMax = Math.Clamp(localCent.X + otherHx, -p.HalfExtents.X, p.HalfExtents.X);
                 float zMin = Math.Clamp(localCent.Z - otherHz, -p.HalfExtents.Z, p.HalfExtents.Z);
@@ -3942,6 +4059,26 @@ namespace Stratocraft.Physics.RigidTimber
                 }
             }
             return maxDist;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsFoundationSlabOrStemBase(
+            in RigidStructurePiece p,
+            int pieceIndex,
+            ReadOnlySpan<byte> pieceMaterialIds,
+            ReadOnlySpan<byte> pieceRoles,
+            in Vector3 worldHe)
+        {
+            byte matId = (uint)pieceIndex < (uint)pieceMaterialIds.Length ? pieceMaterialIds[pieceIndex] : (byte)0;
+            byte roleByte = (uint)pieceIndex < (uint)pieceRoles.Length ? pieceRoles[pieceIndex] : (byte)0;
+            StructuralPieceKind sKind = StructuralPieceSaveMigration.ResolvePieceStructuralKind(in p, matId, roleByte);
+            if (sKind is StructuralPieceKind.ConcreteFoundationSlab or StructuralPieceKind.ConcreteStemWall)
+            {
+                return true;
+            }
+            // Gomulu betonarme pabuclar ve bakim basamaklari (<= 1.30m toplam yukseklik, worldHe.Y <= 0.65m):
+            // Gercek kat kolonlari >= 2.30m (worldHe.Y >= 1.15m) oldugu icin 0.65m altindaki pabuclar da temel altligidir.
+            return StructuralPieceKindCodec.IsConcreteKind(sKind) && worldHe.Y <= 0.65f;
         }
 
         private static void EnsureScratchBuffers(int n, int bondCount)

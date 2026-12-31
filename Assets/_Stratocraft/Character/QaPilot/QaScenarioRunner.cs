@@ -1,6 +1,6 @@
 #nullable enable
 #if UNITY_EDITOR
-using System;
+using System; using Stratocraft.Contracts.Items;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;

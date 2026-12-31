@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Stratocraft.Core.Logging;
+using Stratocraft.Core.Weather;
 using Stratocraft.Networking;
 using Stratocraft.Networking.Config;
 using Stratocraft.Networking.Discovery;
@@ -110,13 +111,32 @@ namespace Stratocraft.Character
             Stage1GameSettings.AllowDeveloperDebugHotkeys = ctrl.AllowDeveloperDebugHotkeys;
 
             GameplayAndHudSettings hud = settings.GameplayAndHud;
-            Stage1GameSettings.ApplyDifficultyPreset(Math.Clamp(hud.DifficultyPreset, 0, 4));
+            Stage1GameSettings.ApplyDifficultyPresetValuesOnly(Math.Clamp(hud.DifficultyPreset, 0, 5));
+            Stage1GameSettings.EnableEnvironmentalEffects = hud.EnableEnvironmentalEffects;
+            Stage1GameSettings.TimeScaleMultiplier = Math.Clamp(hud.TimeScaleMultiplier, 1.00f, 600.0f);
+            if (hud.DifficultyPreset == 5)
+            {
+                Stage1GameSettings.CreatureAggressionMultiplier = Math.Clamp(hud.CreatureAggressionMultiplier, 0.00f, 3.00f);
+                Stage1GameSettings.CreatureHealthMultiplier = Math.Clamp(hud.CreatureHealthMultiplier, 0.25f, 4.00f);
+                Stage1GameSettings.CreatureDamageMultiplier = Math.Clamp(hud.CreatureDamageMultiplier, 0.00f, 4.00f);
+            }
+            Stage1GameSettings.PlayerCombatDamageMultiplier = Math.Clamp(hud.PlayerCombatDamageMultiplier, 0.50f, 5.00f);
+            Stage1GameSettings.MiningSpeedMultiplier = Math.Clamp(hud.MiningSpeedMultiplier, 0.50f, 5.00f);
+            Stage1GameSettings.PlayerMoveSpeedMultiplier = Math.Clamp(hud.PlayerMoveSpeedMultiplier, 0.50f, 2.50f);
+            Stage1GameSettings.PlayerJumpMultiplier = Math.Clamp(hud.PlayerJumpMultiplier, 0.50f, 2.50f);
+            Stage1GameSettings.StaminaDrainMultiplier = Math.Clamp(hud.StaminaDrainMultiplier, 0.00f, 2.00f);
+            Stage1GameSettings.ToolDurabilityLossMultiplier = Math.Clamp(hud.ToolDurabilityLossMultiplier, 0.00f, 2.00f);
             Stage1GameSettings.HudScalePercent = Math.Clamp(hud.HudScalePercent, 75, 150);
             Stage1GameSettings.CrosshairOpacity = Math.Clamp(hud.CrosshairOpacity, 0.0f, 1.0f);
             Stage1GameSettings.ShowTelemetryFpsOverlay = hud.ShowTelemetryFpsOverlay;
             Stage1GameSettings.ShowHudFeedbackToasts = hud.EnableFeedbackToasts;
+            Stage1GameSettings.SyncFromPromptConfig(
+                (byte)hud.InteractionPromptMode,
+                hud.ComputePromptCategoryMask(),
+                (byte)hud.ColorblindMode);
 
 #if UNITY_5_3_OR_NEWER
+            Stage1GameSettings.KeyCourseAssist = MapKeyOrFallback(ctrl.CourseAssistKeyCode, KeyCode.V);
             if (keybinds != null)
             {
                 Stage1GameSettings.KeyBackpack = MapKeyOrFallback(keybinds.GetBoundKey(GameActionId.Backpack), KeyCode.I);
@@ -1451,7 +1471,7 @@ namespace Stratocraft.Character
                 DisposeDiscoverySockets();
             }
 
-            Stage1GameSettings.SaveToPrefs();
+            UnifiedSettingsStore.Shared.ReplaceAndSave(settings, persistToDisk: true);
         }
 
         private void HandleResumeGame()

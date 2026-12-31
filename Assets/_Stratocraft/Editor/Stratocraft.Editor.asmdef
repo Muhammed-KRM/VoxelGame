@@ -2,7 +2,11 @@
   "name": "Stratocraft.Editor",
   "rootNamespace": "Stratocraft.Editor",
   "references": [
+    "Stratocraft.Contracts",
     "Stratocraft.Core",
+    "Stratocraft.Items",
+    "Stratocraft.Stations",
+    "Stratocraft.Construction",
     "Stratocraft.Rendering",
     "Stratocraft.Voxel",
     "Stratocraft.Physics",

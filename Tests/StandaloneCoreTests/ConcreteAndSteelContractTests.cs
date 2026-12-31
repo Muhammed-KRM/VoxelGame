@@ -320,7 +320,7 @@ namespace Stratocraft.StandaloneCoreTests
             dag.BuildFromStructuredEmit(dagEmits.ToArray(), dagEdges.ToArray());
             Assert.That(dag.NodeCount, Is.EqualTo(dagEmits.Count));
 
-            BlueprintPlanSummary steelSummary = AnalyzeEmittedPlan(elements, BuildingSchoolPlanKind.ReinforcedConcrete);
+            BlueprintPlanSummary steelSummary = AnalyzeEmittedPlan(elements, BuildingSchoolPlanKind.ReinforcedConcrete, isSteelFrameVariant: true);
             Assert.That(steelSummary.WillStand, Is.True, $"Steel frame plan failed: {TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary()}");
             Assert.That(steelSummary.CollapseCount, Is.EqualTo(0), TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
 
@@ -864,7 +864,7 @@ namespace Stratocraft.StandaloneCoreTests
 
             rcEmitter.IsSteelFrameVariant = true;
             rcEmitter.EmitModular(steelGraph, roofSolver, roofResult, elements, zones, openings, macros, dagEmits, dagEdges);
-            BlueprintPlanSummary steelSum = AnalyzeEmittedPlan(elements, BuildingSchoolPlanKind.ReinforcedConcrete);
+            BlueprintPlanSummary steelSum = AnalyzeEmittedPlan(elements, BuildingSchoolPlanKind.ReinforcedConcrete, isSteelFrameVariant: true);
             Assert.That(steelSum.WillStand, Is.True, () => TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
             Assert.That(steelSum.CollapseCount, Is.EqualTo(0), () => TimberBlueprintStructuralAnalyzer.FormatLastFailureSummary());
 
@@ -877,35 +877,21 @@ namespace Stratocraft.StandaloneCoreTests
 
         private static BlueprintPlanSummary AnalyzeEmittedPlan(
             List<PlanElementEmit> elements,
-            BuildingSchoolPlanKind school)
+            BuildingSchoolPlanKind school,
+            bool isSteelFrameVariant = false)
         {
             var specs = new BlueprintNodeSpec[elements.Count];
             var evals = new BlueprintNodeEvaluation[elements.Count];
             for (int i = 0; i < elements.Count; i++)
             {
                 PlanElementEmit el = elements[i];
-                BlueprintPieceKind bpKind = el.Kind switch
-                {
-                    PlanElementKind.Post or PlanElementKind.MasonryPier or PlanElementKind.ConcreteColumn or PlanElementKind.SteelHColumn or PlanElementKind.ShoringProp => BlueprintPieceKind.Post,
-                    PlanElementKind.WallLog or PlanElementKind.MasonryWallBlock or PlanElementKind.FormworkPanel or PlanElementKind.RebarCage => BlueprintPieceKind.WallLog,
-                    PlanElementKind.FloorBeam or PlanElementKind.ArchCenteringFrame or PlanElementKind.SteelXBrace => BlueprintPieceKind.FloorBeam,
-                    PlanElementKind.RidgeOrTieBeam or PlanElementKind.ArchVoussoirStone or PlanElementKind.ArchKeystone => BlueprintPieceKind.RidgeOrTieBeam,
-                    PlanElementKind.FloorPlank or PlanElementKind.VerticalLadderHatch or PlanElementKind.ConcreteFoundationSlab or PlanElementKind.ConcreteSlabDeck => BlueprintPieceKind.FloorDeck,
-                    _ => BlueprintPieceKind.RoofSlope
-                };
-                specs[i] = new BlueprintNodeSpec
-                {
-                    Id = (uint)(i + 1),
-                    Kind = bpKind,
-                    Position = el.Position,
-                    Rotation = el.Rotation,
-                    LengthM = el.LengthM,
-                    DiameterM = el.DiameterM,
-                    HalfExtents = el.HalfExtents,
-                    Species = TimberWoodSpecies.Oak,
-                    IsGrounded = el.IsGrounded,
-                    PlannedEmbedDepthM = el.IsGrounded ? ReinforcedConcretePlanEmitter.FoundationPitDepthM : 0f
-                };
+                specs[i] = BlueprintNodeSpec.FromPlanElementEmit(
+                    id: (uint)(i + 1),
+                    in el,
+                    school,
+                    isSteelFrameVariant: isSteelFrameVariant,
+                    species: TimberWoodSpecies.Oak,
+                    defaultGroundedEmbedDepthM: ReinforcedConcretePlanEmitter.FoundationPitDepthM);
             }
             return TimberBlueprintStructuralAnalyzer.AnalyzePlan(specs, evals, school);
         }

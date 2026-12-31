@@ -1,5 +1,5 @@
 #nullable enable
-using System;
+using System; using Stratocraft.Contracts.Items;
 using System.Collections.Generic;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Systems;
@@ -925,7 +925,7 @@ namespace Stratocraft.Character
 
                     // 0) Shift + [E] veya Su Dolu Kap (SubId == 1) ile Sag Tik -> Kamp Atesini Sondur (Yakit ve pisirme ilerlemesi korunur!)
                     if (shiftHeld &&
-                        Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyInteract) &&
+                        Stage1InteractionRouterBridge.IsInteractKeyDown() &&
                         aimed.Data.IsLit)
                     {
                         TryExtinguishCampfireAtIndex(aimedIdx, miningCtrl, looseBuildSystem);

@@ -2,7 +2,12 @@
   "name": "Stratocraft.Character",
   "rootNamespace": "Stratocraft.Character",
   "references": [
+    "Stratocraft.Contracts",
     "Stratocraft.Core",
+    "Stratocraft.Items",
+    "Stratocraft.Interaction",
+    "Stratocraft.Stations",
+    "Stratocraft.Construction",
     "Stratocraft.Voxel",
     "Stratocraft.Physics",
     "Stratocraft.WorldGen",

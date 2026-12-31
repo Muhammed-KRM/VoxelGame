@@ -6,11 +6,48 @@ $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Push-Location $repoRoot
 
+function Count-InventoryItemKindSwitchBlocks {
+    param([System.IO.FileInfo[]]$CsFiles)
+    $total = 0
+    foreach ($f in $CsFiles) {
+        $raw = [System.IO.File]::ReadAllText($f.FullName)
+        if ($raw -notmatch "InventoryItemKind\.") { continue }
+        $lines = [System.IO.File]::ReadAllLines($f.FullName)
+        for ($i = 0; $i -lt $lines.Length; $i++) {
+            $trimmed = $lines[$i].Trim()
+            if ($trimmed.StartsWith("//") -or $trimmed.StartsWith("*")) { continue }
+            $swMatch = [regex]::Match($lines[$i], "\bswitch\s*(\(|$|\{)")
+            if ($swMatch.Success) {
+                $depth = 0
+                $started = $false
+                $hasIikInBody = $false
+                for ($j = $i; $j -lt [Math]::Min($lines.Length, $i + 1500); $j++) {
+                    $rawLine = if ($j -eq $i) { $lines[$j].Substring($swMatch.Index) } else { $lines[$j] }
+                    $t2 = $rawLine.Trim()
+                    $isComment = $t2.StartsWith("//") -or $t2.StartsWith("*")
+                    if (-not $isComment) {
+                        foreach ($ch in $rawLine.ToCharArray()) {
+                            if ($ch -eq '{') { $depth++; $started = $true }
+                            elseif ($ch -eq '}') { $depth-- }
+                        }
+                        if ($rawLine -match "InventoryItemKind\.") {
+                            $hasIikInBody = $true
+                        }
+                    }
+                    if ($started -and $depth -le 0) { break }
+                }
+                if ($hasIikInBody) { $total++ }
+            }
+        }
+    }
+    return $total
+}
+
 try {
     $failed = $false
     Write-Host "[DEVGUARDS] Running delivery verification in repo root..."
 
-    # 1) Frozen fluid files must have 0 diff
+    # 1) Frozen fluid files must have 0 diff (DEC-05)
     $frozenFiles = @(
         "Assets/_Stratocraft/Physics/Data/FluidCell16.cs",
         "Assets/_Stratocraft/Physics/Systems/FluidSimulationSystem.cs",
@@ -51,6 +88,7 @@ try {
         @{ Name = "Banned Camera.main in Stage1"; Regex = '^\+.*UnityEngine\.Camera\.main' }
     )
 
+    $diffClean = $true
     $currentFile = ""
     foreach ($line in $diffLines) {
         if ($line -match '^\+\+\+\s+b/(.+)$') {
@@ -62,15 +100,115 @@ try {
             if ($line -match $bp.Regex) {
                 Write-Host "[FAIL] $($bp.Name) in ${currentFile}: $line" -ForegroundColor Red
                 $failed = $true
+                $diffClean = $false
             }
         }
     }
 
-    if (-not $failed) {
+    if ($diffClean) {
         Write-Host "[PASS] Diff hygiene checks passed (0 hardcoded paths, 0 test weakening, 0 Camera.main regressions)."
     }
 
-    # 4) Optional strict check
+    # 4) Ratchet baseline verification (monolith line ceilings + coupling counters + new file 800-line cap)
+    $ratchetPath = Join-Path $PSScriptRoot "ratchet-baseline.json"
+    if (-not (Test-Path $ratchetPath)) {
+        Write-Host "[FAIL] Missing ratchet baseline file: Tools/DevGuards/ratchet-baseline.json" -ForegroundColor Red
+        $failed = $true
+    } else {
+        $ratchet = Get-Content $ratchetPath -Raw | ConvertFrom-Json
+        $ratchetFailed = $false
+
+        foreach ($prop in $ratchet.fileLineCeilings.PSObject.Properties) {
+            $relFile = $prop.Name
+            $maxLines = [int]$prop.Value
+            $fullFile = Join-Path $repoRoot ($relFile -replace '/', '\')
+            if (Test-Path $fullFile) {
+                $actualLines = [System.IO.File]::ReadAllLines($fullFile).Count
+                if ($actualLines -gt $maxLines) {
+                    Write-Host "[FAIL] Ratchet line ceiling exceeded for ${relFile}: ${actualLines} > ${maxLines}" -ForegroundColor Red
+                    $failed = $true
+                    $ratchetFailed = $true
+                }
+            } elseif ($maxLines -gt 0) {
+                Write-Host "[WARN] Ratchet tracked file not at legacy path (verify if migrated in Faz 1..5): ${relFile}" -ForegroundColor Yellow
+            }
+        }
+
+        $newFileCap = [int]$ratchet.metrics.NewFileMaxLines
+        $exemptNewFiles = @()
+        if ($ratchet.newFileLineExemptions) {
+            $exemptNewFiles = @($ratchet.newFileLineExemptions)
+        }
+        $porcelain = @(git status --porcelain -- "Assets/_Stratocraft")
+        foreach ($entry in $porcelain) {
+            if ($entry.Length -lt 4) { continue }
+            $statusFlag = $entry.Substring(0, 2)
+            $relCandidate = $entry.Substring(3).Trim() -replace '\\', '/'
+            if (($statusFlag -match '\?' -or $statusFlag -match 'A') -and $relCandidate.EndsWith(".cs")) {
+                if ($exemptNewFiles -contains $relCandidate) { continue }
+                $candFull = Join-Path $repoRoot ($relCandidate -replace '/', '\')
+                if (Test-Path $candFull) {
+                    $candLines = [System.IO.File]::ReadAllLines($candFull).Count
+                    if ($candLines -gt $newFileCap) {
+                        Write-Host "[FAIL] New C# file exceeds ${newFileCap}-line ceiling: ${relCandidate} (${candLines} lines)" -ForegroundColor Red
+                        $failed = $true
+                        $ratchetFailed = $true
+                    }
+                }
+            }
+        }
+
+        $allRuntimeCs = @(Get-ChildItem -Path (Join-Path $repoRoot "Assets\_Stratocraft") -Recurse -Filter "*.cs")
+        $ppCount = 0
+        foreach ($f in $allRuntimeCs) {
+            $ppCount += [regex]::Matches([System.IO.File]::ReadAllText($f.FullName), "\bPlayerPrefs\.").Count
+        }
+        if ($ppCount -gt [int]$ratchet.metrics.PlayerPrefsCallCount) {
+            Write-Host "[FAIL] Ratchet PlayerPrefsCallCount exceeded: ${ppCount} > $($ratchet.metrics.PlayerPrefsCallCount)" -ForegroundColor Red
+            $failed = $true
+            $ratchetFailed = $true
+        }
+
+        $gkdCount = @(Select-String -Path $allRuntimeCs.FullName -Pattern "\bInput\.GetKeyDown\b").Count
+        if ($gkdCount -gt [int]$ratchet.metrics.InputGetKeyDownCount) {
+            Write-Host "[FAIL] Ratchet InputGetKeyDownCount exceeded: ${gkdCount} > $($ratchet.metrics.InputGetKeyDownCount)" -ForegroundColor Red
+            $failed = $true
+            $ratchetFailed = $true
+        }
+
+        $nonRaycasterCs = @($allRuntimeCs | Where-Object { $_.Name -ne "SingleCrosshairRaycaster.cs" })
+        $extRayCount = @(Select-String -Path $nonRaycasterCs.FullName -Pattern "\bPhysics\.(Raycast|SphereCast|CapsuleCast|BoxCast|Linecast|Overlap|Check)\w*").Count
+        if ($extRayCount -gt [int]$ratchet.metrics.ExternalRaycastCount) {
+            Write-Host "[FAIL] Ratchet ExternalRaycastCount exceeded: ${extRayCount} > $($ratchet.metrics.ExternalRaycastCount)" -ForegroundColor Red
+            $failed = $true
+            $ratchetFailed = $true
+        }
+
+        $swCount = Count-InventoryItemKindSwitchBlocks -CsFiles $allRuntimeCs
+        if ($swCount -gt [int]$ratchet.metrics.InventoryItemKindSwitchCount) {
+            Write-Host "[FAIL] Ratchet InventoryItemKindSwitchCount exceeded: ${swCount} > $($ratchet.metrics.InventoryItemKindSwitchCount)" -ForegroundColor Red
+            $failed = $true
+            $ratchetFailed = $true
+        }
+
+        if (-not $ratchetFailed) {
+            Write-Host "[PASS] Ratchet ceilings passed (11 monolith files, Switch=${swCount}/$($ratchet.metrics.InventoryItemKindSwitchCount), PlayerPrefs=${ppCount}/$($ratchet.metrics.PlayerPrefsCallCount), GetKeyDown=${gkdCount}/$($ratchet.metrics.InputGetKeyDownCount), ExtRaycast=${extRayCount}/$($ratchet.metrics.ExternalRaycastCount))."
+        }
+    }
+
+    # 5) Stratocraft.Contracts asmdef purity check
+    $contractsAsmdefPath = Join-Path $repoRoot "Assets\_Stratocraft\Contracts\Stratocraft.Contracts.asmdef"
+    if (Test-Path $contractsAsmdefPath) {
+        $cJson = Get-Content $contractsAsmdefPath -Raw | ConvertFrom-Json
+        if (-not $cJson.noEngineReferences -or ($cJson.references -and $cJson.references.Count -gt 0)) {
+            Write-Host "[FAIL] Stratocraft.Contracts.asmdef must set noEngineReferences=true and have 0 references!" -ForegroundColor Red
+            $failed = $true
+        } else {
+            Write-Host "[PASS] Stratocraft.Contracts.asmdef purity verified (noEngineReferences=true, 0 references)."
+        }
+    }
+
+    # 6) Optional strict check
     if ($StrictWorkingTree) {
         $status = git status -s
         if ($status) {

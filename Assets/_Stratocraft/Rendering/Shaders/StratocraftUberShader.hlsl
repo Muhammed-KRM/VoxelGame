@@ -335,22 +335,51 @@ float4 _StratoBiomeNeonB;
 // x = globalWetMortarOverride, y = globalStressCrackOverride, z = globalCharDepthOverride, w = activeMask
 float4 _StratoStructureVisualParams;
 
+/// Dunya normaline gore eksen-hizali yatay duvar teget koordinati secer.
+/// Ust/alt yatay yuzeylerde ve 0/30/45/-45/90 derece donuk binalarda 45 derece capraz serit / moire uretmez.
+float SelectTriplanarWallTangentCoord(float3 p, float3 normalWS)
+{
+    float3 an = abs(normalWS);
+    if (an.x >= an.z && an.x >= an.y)
+    {
+        return p.z;
+    }
+    if (an.z >= an.x && an.z >= an.y)
+    {
+        return p.x;
+    }
+    return (an.x > an.z + 0.05) ? p.z : p.x;
+}
+
+/// Cati egimi boyunca yatay sira/oluk tekrar eksenini normalWS'e gore eksen-hizali secer.
+float SelectTriplanarSlopeAcrossCoord(float3 p, float3 normalWS)
+{
+    float3 an = abs(normalWS);
+    return (an.x > an.z) ? p.z : p.x;
+}
+
 /// 0 MB VRAM: 9-Ekol mimari yapi bloklari ve 4x4x4 mikro-voksel mobilyalarda (MaterialId 120..152)
-/// tugla/kesme tas harc derzleri, islak->kuru kirec harci kurlesmesi, terracotta kiremit oluklari,
-/// kertikli kutuk derz dolgulari, ahsap kalas/kiris lifleri, sikistirilmis toprak katmanlari,
-/// kursunlu cam kayitlari ve kirec badana siva dokusunu 3B dunya-uzayinda uygular.
+/// ayrik tugla/kesme tas dogal firinlama-mineral mikro tonu, makro voksel duvar harc derzleri,
+/// islak->kuru kirec harci kurlesmesi, terracotta kiremit oluklari, kertikli kutuk derz dolgulari,
+/// ahsap kalas/kiris lifleri, sikistirilmis toprak katmanlari, kursunlu cam kayitlari ve kirec badana
+/// siva dokusunu eksen-hizali triplanar projeksiyon ile uygular.
 void ApplyProceduralMortarCureTone(
     uint matId,
     float3 posWS,
+    float3 normalWS,
     float mortarWetness01,
     inout float3 albedo,
     inout float roughness)
 {
-    bool isBrickMasonry = (matId == 128u || matId == 130u || matId == 137u);
-    bool isStoneOrConcreteMasonry = (matId == 120u || matId == 123u || matId == 126u ||
-                                     matId == 127u || matId == 132u || matId == 146u ||
-                                     matId == 147u);
-    bool isMasonryMat = isBrickMasonry || isStoneOrConcreteMasonry;
+    // Ayrik 3B pahli/derzli geometriye sahip tugla & kesme tas parcalari + monolitik dokme betonarme:
+    // Sahte dunya-uzayi izgara derz cizgisi CIZILMEZ (herhangi bir bina yaw acisinda 0/30/45/-45/90 kaymis serit/moire = 0;
+    // harc derzi ve pah golgesi dogrudan MasonryBrickMeshBuilder 3B geometrisinden ve parca FacetShade tonundan gelir).
+    bool isDiscreteMasonryUnit = (matId == 120u || matId == 123u || matId == 126u ||
+                                  matId == 127u || matId == 128u || matId == 130u);
+    bool isMonolithicConcrete = (matId == 146u || matId == 147u);
+    // Yalnizca 1x1x1m makro harc-derzli voksel duvar bloklari (LimeMortarStoneWall=132, EnglishBondBrickMasonry=137)
+    bool isMacroMortarVoxelWall = (matId == 132u || matId == 137u);
+    bool isMasonryMat = isDiscreteMasonryUnit || isMonolithicConcrete || isMacroMortarVoxelWall;
     bool isRoofTileOrShingle = (matId == 124u || matId == 129u || matId == 136u);
     bool isTimberOrLogMat = (matId == 121u || matId == 133u || matId == 141u ||
                              matId == 142u || matId == 143u || matId == 152u);
@@ -372,32 +401,14 @@ void ApplyProceduralMortarCureTone(
     float3 p = posWS - floor(posWS * (1.0 / 32.0)) * 32.0;
     float wet = saturate(mortarWetness01);
 
-    if (isMasonryMat || (!isArchMat && wet > 0.005))
+    if (isDiscreteMasonryUnit || isMonolithicConcrete)
     {
-        // Tugla (0.25m = 4 kurs/m) vs Kesme Tas / Mermer / Beton (0.50m = 2 kurs/m)
-        bool isLargeAshlarCourse = (matId == 126u || matId == 127u || matId == 146u || matId == 147u);
-        float courseRate = isLargeAshlarCourse ? 2.0 : 4.0;
-        float courseIdx = floor(p.y * courseRate);
-        float horizFrac = frac(p.y * courseRate);
-        float jointHalfWidthH = (matId == 132u) ? 0.14 : (isLargeAshlarCourse ? 0.08 : 0.11);
-        float horizJoint = 1.0 - smoothstep(0.035, jointHalfWidthH, min(horizFrac, 1.0 - horizFrac));
-
-        // Ingiliz bagi (137): bir sira boyuna (2/m), bir sira enine kelle tugla (4/m)
-        float isHeaderCourse = step(0.5, frac(courseIdx * 0.5));
-        float blockRateXZ = (matId == 137u)
-            ? lerp(2.0, 4.0, isHeaderCourse)
-            : (isLargeAshlarCourse ? 1.0 : 2.0);
-        float stagger = frac(courseIdx * 0.5) * 0.5;
-        float vertCoord = (p.x + p.z) * blockRateXZ + stagger;
-        float vertFrac = frac(vertCoord);
-        float jointHalfWidthV = (matId == 132u) ? 0.12 : (isLargeAshlarCourse ? 0.07 : 0.09);
-        float vertJoint = 1.0 - smoothstep(0.03, jointHalfWidthV, min(vertFrac, 1.0 - vertFrac));
-
-        // Blok bazli dogal firinlama / tas tonu varyasyonu
-        float cellSeed = floor(vertCoord) + courseIdx * 19.0 + (float)matId * 7.0;
-        float blockHash = frac(sin(cellSeed * 12.9898 + 78.233) * 43758.5453);
-        float toneSpread = isBrickMasonry ? 0.10 : ((matId == 127u) ? 0.04 : 0.07);
-        albedo *= lerp(1.0 - toneSpread, 1.0 + toneSpread, blockHash);
+        // Izotropik 3B dusuk-frekansli kil/firinlama/mineral bulutu (izgara cizgisi veya yone bagli serit YOK!)
+        float kilnMineralCloud = 0.5 + 0.5 * (
+            sin(p.x * (13.0 * kStep) + p.y * (19.0 * kStep) + cos(p.z * (17.0 * kStep))) *
+            cos(p.z * (11.0 * kStep) - p.y * (15.0 * kStep) + sin(p.x * (23.0 * kStep))));
+        float toneSpread = (matId == 128u || matId == 130u) ? 0.038 : ((matId == 127u) ? 0.025 : 0.032);
+        albedo *= lerp(1.0 - toneSpread, 1.0 + toneSpread, kilnMineralCloud);
 
         if (matId == 127u) // Islenmis Mermer: ince mineral damar dalgasi
         {
@@ -405,24 +416,51 @@ void ApplyProceduralMortarCureTone(
             albedo *= lerp(0.95, 1.05, marbleVein);
         }
 
-        float jointMask = (matId == 146u || matId == 147u)
-            ? saturate(max(horizJoint * 0.75, vertJoint * 0.35))
-            : saturate(max(horizJoint, vertJoint * 0.88));
+        float effectiveWet = (matId == 146u) ? max(wet, 0.55) : wet;
+        if (effectiveWet > 0.005)
+        {
+            albedo *= lerp(1.0, 0.74, effectiveWet);
+            roughness = lerp(roughness, 0.24, effectiveWet);
+        }
+        return;
+    }
 
-        float3 dryMortarSrgb = (matId == 130u)
-            ? float3(0.68, 0.54, 0.39) // Kerpic camur harci
-            : ((matId == 123u) ? float3(0.28, 0.25, 0.34) : float3(0.78, 0.75, 0.69));
-        float3 wetMortarSrgb = (matId == 130u)
-            ? float3(0.38, 0.28, 0.19)
-            : float3(0.32, 0.30, 0.27);
+    if (isMacroMortarVoxelWall || (!isArchMat && wet > 0.005))
+    {
+        // Makro 1m voksel duvarlari: 0.225m fiziksel tugla kursu (1 / 0.225 = 4.444444) vs 0.50m tas kursu (2.0)
+        float courseRate = (matId == 137u) ? 4.444444 : 2.0;
+        bool isHorizontalCap = abs(normalWS.y) > 0.707;
+        float vCoord = isHorizontalCap ? p.z : p.y;
+        float uTangent = isHorizontalCap ? p.x : SelectTriplanarWallTangentCoord(p, normalWS);
 
-        float3 dryLimeMortar = ConvertLutSrgbToActiveColorSpace(dryMortarSrgb);
-        float3 wetLimeMortar = ConvertLutSrgbToActiveColorSpace(wetMortarSrgb);
+        float courseIdx = floor(vCoord * courseRate);
+        float horizFrac = frac(vCoord * courseRate);
+        float jointHalfWidthH = (matId == 132u) ? 0.14 : 0.11;
+        float horizJoint = 1.0 - smoothstep(0.035, jointHalfWidthH, min(horizFrac, 1.0 - horizFrac));
+
+        // Ingiliz bagi (137): bir sira boyuna (2.222222/m = 0.45m), bir sira enine kelle tugla (3.571429/m = 0.28m)
+        float isHeaderCourse = step(0.5, frac(courseIdx * 0.5));
+        float blockRateU = (matId == 137u)
+            ? lerp(2.222222, 3.571429, isHeaderCourse)
+            : 2.0;
+        float stagger = frac(courseIdx * 0.5) * 0.5;
+        float vertCoord = uTangent * blockRateU + stagger;
+        float vertFrac = frac(vertCoord);
+        float jointHalfWidthV = (matId == 132u) ? 0.12 : 0.09;
+        float vertJoint = 1.0 - smoothstep(0.03, jointHalfWidthV, min(vertFrac, 1.0 - vertFrac));
+
+        float cellSeed = floor(vertCoord) + courseIdx * 19.0 + (float)matId * 7.0;
+        float blockHash = frac(sin(cellSeed * 12.9898 + 78.233) * 43758.5453);
+        float toneSpread = (matId == 137u) ? 0.09 : 0.07;
+        albedo *= lerp(1.0 - toneSpread, 1.0 + toneSpread, blockHash);
+
+        float jointMask = saturate(max(horizJoint, vertJoint * 0.88));
+        float3 dryLimeMortar = ConvertLutSrgbToActiveColorSpace(float3(0.78, 0.75, 0.69));
+        float3 wetLimeMortar = ConvertLutSrgbToActiveColorSpace(float3(0.32, 0.30, 0.27));
         float3 mortarCol = lerp(dryLimeMortar, wetLimeMortar, wet);
         float mortarRough = lerp(0.90, 0.22, wet);
 
-        float baseJointWeight = (matId == 127u) ? 0.48 : ((matId == 146u || matId == 147u) ? 0.45 : 0.78);
-        float blendW = isMasonryMat ? (jointMask * baseJointWeight) : (jointMask * wet * 0.65);
+        float blendW = isMacroMortarVoxelWall ? (jointMask * 0.78) : (jointMask * wet * 0.65);
         albedo = lerp(albedo, mortarCol, blendW);
         roughness = lerp(roughness, mortarRough, blendW);
         return;
@@ -433,10 +471,11 @@ void ApplyProceduralMortarCureTone(
         float courseIdx = floor(p.y * 4.0);
         float courseFrac = frac(p.y * 4.0);
         float overlapShadow = smoothstep(0.0, 0.20, courseFrac);
+        float acrossU = SelectTriplanarSlopeAcrossCoord(p, normalWS);
 
         if (matId == 129u) // RoofClayTile: Terracotta oluklu kiremit siralari
         {
-            float barrelCoord = (p.x + p.z) * 5.0;
+            float barrelCoord = acrossU * 5.0;
             float barrelWave = 0.5 + 0.5 * sin(barrelCoord * 6.2831853);
             float tileHash = frac(sin((floor(barrelCoord) + courseIdx * 13.0) * 12.9898) * 43758.5453);
             albedo *= lerp(0.76, 1.09, overlapShadow * lerp(0.84, 1.12, barrelWave)) * lerp(0.93, 1.07, tileHash);
@@ -445,7 +484,7 @@ void ApplyProceduralMortarCureTone(
         else // TimberShingleRoof (136) & ThatchTile (124)
         {
             float stagger = frac(courseIdx * 0.5) * 0.5;
-            float shingleCoord = (p.x + p.z) * 4.0 + stagger;
+            float shingleCoord = acrossU * 4.0 + stagger;
             float shingleFrac = frac(shingleCoord);
             float slitMask = smoothstep(0.03, 0.10, min(shingleFrac, 1.0 - shingleFrac));
             float shingleHash = frac(sin((floor(shingleCoord) + courseIdx * 17.0) * 12.9898) * 43758.5453);
@@ -456,9 +495,10 @@ void ApplyProceduralMortarCureTone(
 
     if (isTimberOrLogMat)
     {
+        float uTimber = SelectTriplanarWallTangentCoord(p, normalWS);
         if (matId == 133u || matId == 143u) // ChinkedLogBlock (133) & GroovedLogTimber (143)
         {
-            float logCoord = (matId == 143u) ? ((p.x + p.z) * 4.0) : (p.y * 4.0);
+            float logCoord = (matId == 143u) ? (uTimber * 4.0) : (p.y * 4.0);
             float logIdx = floor(logCoord);
             float logFrac = frac(logCoord);
             float chinkSeam = 1.0 - smoothstep(0.05, 0.14, min(logFrac, 1.0 - logFrac));
@@ -471,16 +511,19 @@ void ApplyProceduralMortarCureTone(
         }
         else // WoodPlank (121), PlywoodOsbPanel (141), TreatedTimberBeam (142), FormworkTimberBoard (152) + 4x4x4 mobilya
         {
-            float plankIdx = floor(p.y * 4.0);
-            float plankFracY = frac(p.y * 4.0);
-            float seamY = 1.0 - smoothstep(0.025, 0.075, min(plankFracY, 1.0 - plankFracY));
+            bool isHorizDeck = abs(normalWS.y) > 0.707;
+            float vPlank = isHorizDeck ? p.z : p.y;
+            float uPlank = isHorizDeck ? p.x : uTimber;
+            float plankIdx = floor(vPlank * 4.0);
+            float plankFracV = frac(vPlank * 4.0);
+            float seamY = 1.0 - smoothstep(0.025, 0.075, min(plankFracV, 1.0 - plankFracV));
             float stagger = frac(plankIdx * 0.5) * 0.5;
-            float boardCoordXZ = (p.x + p.z) * 2.0 + stagger;
-            float seamXZ = 1.0 - smoothstep(0.02, 0.06, min(frac(boardCoordXZ), 1.0 - frac(boardCoordXZ)));
+            float boardCoordU = uPlank * 2.0 + stagger;
+            float seamXZ = 1.0 - smoothstep(0.02, 0.06, min(frac(boardCoordU), 1.0 - frac(boardCoordU)));
             float seamMask = saturate(max(seamY, seamXZ * 0.70));
 
-            float boardHash = frac(sin((floor(boardCoordXZ) + plankIdx * 23.0) * 12.9898) * 43758.5453);
-            float fineGrain = 0.5 + 0.5 * sin((p.x + p.z) * 28.0 + p.y * 6.0 + boardHash * 6.2831853);
+            float boardHash = frac(sin((floor(boardCoordU) + plankIdx * 23.0) * 12.9898) * 43758.5453);
+            float fineGrain = 0.5 + 0.5 * sin(uPlank * 28.0 + vPlank * 6.0 + boardHash * 6.2831853);
             albedo *= lerp(0.92, 1.08, boardHash) * lerp(0.94, 1.06, fineGrain);
             albedo *= lerp(1.0, 0.74, seamMask * 0.65);
             roughness = saturate(roughness + seamMask * 0.12);
@@ -492,7 +535,8 @@ void ApplyProceduralMortarCureTone(
     {
         if (matId == 138u || matId == 139u || matId == 140u) // Cob (138) & RammedEarth (139, 140)
         {
-            float strataWave = 0.5 + 0.5 * sin(p.y * 18.849556 + 0.45 * sin((p.x + p.z) * 3.14159265));
+            float uEarth = SelectTriplanarWallTangentCoord(p, normalWS);
+            float strataWave = 0.5 + 0.5 * sin(p.y * 18.849556 + 0.45 * sin(uEarth * 3.14159265));
             float liftSeam = 1.0 - smoothstep(0.03, 0.09, min(frac(p.y * 2.0), 1.0 - frac(p.y * 2.0)));
             albedo *= lerp(0.89, 1.11, strataWave) * lerp(1.0, 0.85, liftSeam * 0.55);
         }
@@ -513,10 +557,14 @@ void ApplyProceduralMortarCureTone(
 
     if (isArchGlassOrSteel)
     {
+        float uArch = SelectTriplanarWallTangentCoord(p, normalWS);
+        bool isHorizArch = abs(normalWS.y) > 0.707;
         if (matId == 135u) // LeadedGlassPane: 0.25m kursun kafes kayitlari + parlak cam
         {
-            float gx = min(frac((p.x + p.z) * 4.0), 1.0 - frac((p.x + p.z) * 4.0));
-            float gy = min(frac(p.y * 4.0), 1.0 - frac(p.y * 4.0));
+            float vArch = isHorizArch ? p.z : p.y;
+            float uPane = isHorizArch ? p.x : uArch;
+            float gx = min(frac(uPane * 4.0), 1.0 - frac(uPane * 4.0));
+            float gy = min(frac(vArch * 4.0), 1.0 - frac(vArch * 4.0));
             float leadCame = 1.0 - smoothstep(0.03, 0.085, min(gx, gy));
             float3 leadCol = ConvertLutSrgbToActiveColorSpace(float3(0.22, 0.24, 0.27));
             albedo = lerp(albedo * 1.06, leadCol, leadCame * 0.88);
@@ -524,7 +572,8 @@ void ApplyProceduralMortarCureTone(
         }
         else if (matId == 125u || matId == 145u || matId == 149u) // Grating / Rebar / CorrugatedSteelDeck
         {
-            float ribWave = 0.5 + 0.5 * sin((p.x + p.z) * 25.132741); // 8 oluk/m
+            float ribCoord = isHorizArch ? p.z : uArch;
+            float ribWave = 0.5 + 0.5 * sin(ribCoord * 25.132741); // 8 oluk/m
             albedo *= lerp(0.88, 1.12, ribWave);
         }
     }
@@ -852,7 +901,7 @@ half4 StratocraftUberFrag(StratocraftVaryings input) : SV_Target
     float charDepth01 = max(input.structureVisualMeta.z, _StratoStructureVisualParams.z * _StratoStructureVisualParams.w);
 
     uint archMatId = useLutMode ? input.matId : 0u;
-    ApplyProceduralMortarCureTone(archMatId, input.positionWS, mortarWet01, albedo, roughness);
+    ApplyProceduralMortarCureTone(archMatId, input.positionWS, normalWS, mortarWet01, albedo, roughness);
     float3 stressCrackEmission = float3(0.0, 0.0, 0.0);
     ApplyProceduralStructuralStressCracks(input.positionWS, stressCrack01, albedo, roughness, stressCrackEmission);
     ApplyProceduralWoodCharring(input.positionWS, charDepth01, albedo, roughness, metallic);

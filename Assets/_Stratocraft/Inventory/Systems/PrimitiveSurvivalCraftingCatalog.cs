@@ -1,8 +1,10 @@
 #nullable enable
 using System;
+using Stratocraft.Contracts.Items;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Modding;
 using Stratocraft.Core.Structures;
+using Stratocraft.Items;
 
 namespace Stratocraft.Inventory.Systems
 {

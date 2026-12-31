@@ -81,18 +81,10 @@ namespace Stratocraft.UI.Toolkit
             _browserPrefsFilePath = Path.Combine(dataRoot, "server_browser_prefs_v1.json");
             string savesRoot = Path.Combine(dataRoot, "saves");
 
-            UserSettingsConfig loadedSettings = UserSettingsConfig.LoadOrCreateDefault(_settingsFilePath, out bool wasCorrupted);
-            if (!loadedSettings.LegacyPrefsMigrated)
-            {
-                bool migrated = loadedSettings.MigrateFromLegacyPrefs(
-                    PlayerPrefs.HasKey,
-                    PlayerPrefs.GetFloat,
-                    PlayerPrefs.GetInt);
-                if (migrated)
-                {
-                    loadedSettings.SaveToFileAtomic(_settingsFilePath);
-                }
-            }
+            UserSettingsConfig loadedSettings = UnifiedSettingsStore.Shared.Initialize(
+                _settingsFilePath,
+                out bool wasCorrupted,
+                runLegacyMigration: true);
 
             SaveSlotManager = new WorldSaveSlotManager(savesRoot);
             Navigation = new MainMenuNavigationViewModel(loadedSettings);
@@ -420,7 +412,7 @@ namespace Stratocraft.UI.Toolkit
         {
             try
             {
-                Navigation.UserSettings.SaveToFileAtomic(_settingsFilePath);
+                UnifiedSettingsStore.Shared.ReplaceAndSave(Navigation.UserSettings, persistToDisk: true);
                 ServerBrowser.SaveFavoritesAndHistory(_browserPrefsFilePath);
             }
             catch (Exception ex)

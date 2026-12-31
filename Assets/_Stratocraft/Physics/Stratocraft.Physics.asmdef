@@ -2,6 +2,7 @@
   "name": "Stratocraft.Physics",
   "rootNamespace": "Stratocraft.Physics",
   "references": [
+    "Stratocraft.Contracts",
     "Stratocraft.Core",
     "Stratocraft.Voxel",
     "Unity.Burst",

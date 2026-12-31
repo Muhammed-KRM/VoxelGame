@@ -1,5 +1,5 @@
 #nullable enable
-using System;
+using System; using Stratocraft.Contracts.Items;
 using System.Collections.Generic;
 using System.IO;
 using Stratocraft.CreaturesAI.CreaturesAndBosses;
@@ -2023,7 +2023,7 @@ namespace Stratocraft.Character
                 }
             }
 
-            if (!Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyInteract)) return;
+            if (!Stage1InteractionRouterBridge.IsInteractKeyDown()) return;
 
             if (MountedCreatureAgent != null)
             {

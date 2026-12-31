@@ -1,59 +1,33 @@
 #nullable enable
 using System;
 using Stratocraft.Core.Logging;
+using Stratocraft.Items;
 
 namespace Stratocraft.Inventory.Systems
 {
     /// <summary>
-    /// DOK1 §2.3 & AK-09: [C] Madde Kristali kesin sinir anayasasi.
-    /// Yalnizca 7 ham arazi/maden maddesini (7=OreChunk, 9=RoughStoneChunk, 10=LooseDirtClod,
-    /// 33=ClayLump, 34=SandPile, 69=LimestoneChunk, 125=CrushedGravelAggregate) kabul eder;
-    /// pismis tugla, kesme tas, cimento, yas beton, kalas, celik H-kolon vb. tum islenmis urunleri reddeder.
+    /// DOK1 §2.3 &amp; AK-09: [C] Madde Kristali kesin sinir anayasasi.
+    /// Faz 1: Yalnizca <see cref="MasterItemDefinition.IsRawTerrainCrystalMatter"/> bayrakli 7 ham arazi/maden
+    /// maddesini (OreChunk, RoughStoneChunk, LooseDirtClod, ClayLump, SandPile, LimestoneChunk, CrushedGravelAggregate)
+    /// tek kaynak <see cref="MasterItemRegistry"/> uzerinden kabul eder.
     /// </summary>
     public static class MatterCrystalFilterPolicy
     {
         public const string LogTagCrystal = "[R1-CRYSTAL]";
 
-        private static readonly int[] s_AllowedRawItemKindIds =
-        {
-            CanonicalInventoryItemIds.OreChunk,               // 7
-            CanonicalInventoryItemIds.RoughStoneChunk,        // 9
-            CanonicalInventoryItemIds.LooseDirtClod,          // 10
-            CanonicalInventoryItemIds.ClayLump,               // 33
-            CanonicalInventoryItemIds.SandPile,               // 34
-            CanonicalInventoryItemIds.LimestoneChunk,         // 69
-            CanonicalInventoryItemIds.CrushedGravelAggregate  // 125
-        };
+        public static ReadOnlySpan<int> AllowedRawItemKindIds => MasterItemRegistry.RawTerrainCrystalItemIds;
 
-        public static ReadOnlySpan<int> AllowedRawItemKindIds => s_AllowedRawItemKindIds;
+        public static bool IsRawTerrainMatterOnlySilent(int itemKindId) =>
+            itemKindId >= MasterItemRegistry.MinItemKindId &&
+            itemKindId <= MasterItemRegistry.MaxItemKindId &&
+            MasterItemRegistry.GetByRawId((ushort)itemKindId).IsRawTerrainCrystalMatter;
 
-        /// <summary>
-        /// Sessiz O(1) ham arazi maddesi kontrolu (UI ikon boyama veya sik sorgular icin log uretmez).
-        /// </summary>
-        public static bool IsRawTerrainMatterOnlySilent(int itemKindId)
-        {
-            return itemKindId switch
-            {
-                CanonicalInventoryItemIds.OreChunk => true,
-                CanonicalInventoryItemIds.RoughStoneChunk => true,
-                CanonicalInventoryItemIds.LooseDirtClod => true,
-                CanonicalInventoryItemIds.ClayLump => true,
-                CanonicalInventoryItemIds.SandPile => true,
-                CanonicalInventoryItemIds.LimestoneChunk => true,
-                CanonicalInventoryItemIds.CrushedGravelAggregate => true,
-                _ => false
-            };
-        }
-
-        /// <summary>
-        /// Ayrik [C] Madde Kristali emme/depolama kontrolu. Kabul ve red kararlarini [R1-CRYSTAL] etiketiyle kaydeder.
-        /// </summary>
         public static bool IsRawTerrainMatterOnly(int itemKindId, out string rejectReason)
         {
-            bool hasSpec = InventoryWeightAndEncumbranceSystem.TryGetCarrySpec(itemKindId, out ItemCarrySpec spec);
-            string itemName = hasSpec ? spec.CanonicalName : "UnknownOrEmptyItem";
+            bool hasDef = MasterItemRegistry.TryGet(itemKindId, out MasterItemDefinition def);
+            string itemName = hasDef ? def.CanonicalKey : "UnknownOrEmptyItem";
 
-            if (IsRawTerrainMatterOnlySilent(itemKindId))
+            if (hasDef && def.IsRawTerrainCrystalMatter)
             {
                 rejectReason = string.Empty;
                 RevisionDiagnosticLogger.LogEvent(

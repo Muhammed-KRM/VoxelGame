@@ -6,6 +6,8 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using NUnit.Framework;
 using Stratocraft.Character;
+using Stratocraft.Contracts.Items;
+using Stratocraft.Items;
 using Stratocraft.Core.Constants;
 using Stratocraft.Core.Construction;
 using Stratocraft.Core.Logging;
@@ -480,8 +482,8 @@ namespace Stratocraft.StandaloneCoreTests
                 Assert.That(resolvedId, Is.EqualTo(itemId));
 
                 Assert.That(InventoryWeightAndEncumbranceSystem.TryGetCarrySpec(itemId, out ItemCarrySpec spec), Is.True);
-                Assert.That(uiSrc, Does.Contain($"(InventoryItemKind.{spec.CanonicalName}, 0)"),
-                    $"Item {spec.CanonicalName} (#{itemId}) missing from CreativeAllCatalogEntries.");
+                Assert.That(MasterItemRegistry.IsRepresentedInCreativeCatalog((InventoryItemKind)itemId), Is.True,
+                    $"Item {spec.CanonicalName} (#{itemId}) missing from MasterItemRegistry Creative Catalog.");
             }
         }
 

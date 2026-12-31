@@ -294,6 +294,12 @@ namespace Stratocraft.UI.Config
             if (float.IsNaN(v) || float.IsInfinity(v)) return fallback;
             return v < 0f ? 0f : (v > 1f ? 1f : v);
         }
+
+        private static float ClampRange(float v, float min, float max, float fallback)
+        {
+            if (float.IsNaN(v) || float.IsInfinity(v)) return fallback;
+            return v < min ? min : (v > max ? max : v);
+        }
     }
 
     [Serializable]
@@ -307,6 +313,7 @@ namespace Stratocraft.UI.Config
         public bool AllowDeveloperDebugHotkeys = false;
         public bool ToggleCrouch = false;
         public bool ToggleSprint = false;
+        public int CourseAssistKeyCode = 118;                   // KeyCode.V
         [NonSerialized]
         public Dictionary<string, KeyBindingPair> Bindings = new Dictionary<string, KeyBindingPair>(StringComparer.OrdinalIgnoreCase);
 
@@ -316,6 +323,7 @@ namespace Stratocraft.UI.Config
             MeleeSwingSensitivityMultiplier = ClampFloat(MeleeSwingSensitivityMultiplier, 0.25f, 3.00f, 1.00f);
             CameraFieldOfView = ClampFloat(CameraFieldOfView, 60.0f, 105.0f, 75.0f);
             WeaponViewDistanceOffset = ClampFloat(WeaponViewDistanceOffset, -0.06f, 0.20f, 0.0f);
+            if (CourseAssistKeyCode <= 0) CourseAssistKeyCode = 118;
             Bindings ??= new Dictionary<string, KeyBindingPair>(StringComparer.OrdinalIgnoreCase);
         }
 
@@ -331,6 +339,7 @@ namespace Stratocraft.UI.Config
                 AllowDeveloperDebugHotkeys = AllowDeveloperDebugHotkeys,
                 ToggleCrouch = ToggleCrouch,
                 ToggleSprint = ToggleSprint,
+                CourseAssistKeyCode = CourseAssistKeyCode,
                 Bindings = new Dictionary<string, KeyBindingPair>(StringComparer.OrdinalIgnoreCase)
             };
 
@@ -356,12 +365,23 @@ namespace Stratocraft.UI.Config
     public sealed class GameplayAndHudSettings
     {
         public string LanguageCode = "TR";
-        public int DifficultyPreset = 2;              // 0:Barışçıl 1:Kolay 2:Normal 3:Zor 4:Kâbus
+        public int DifficultyPreset = 2;              // 0:Barışçıl 1:Kolay 2:Normal 3:Zor 4:Kâbus 5:Özel
         public int HudScalePercent = 100;             // 75..150
         public int SafeAreaPaddingPx = 16;            // 0..64
         public int CrosshairStyle = 1;                // 0..3
         public float CrosshairOpacity = 0.90f;        // 0.0..1.0
         public bool EnableFeedbackToasts = true;
+        public bool EnableEnvironmentalEffects = true;
+        public float TimeScaleMultiplier = 1.00f;
+        public float CreatureAggressionMultiplier = 1.00f;
+        public float CreatureHealthMultiplier = 1.00f;
+        public float CreatureDamageMultiplier = 1.00f;
+        public float PlayerCombatDamageMultiplier = 1.00f;
+        public float MiningSpeedMultiplier = 1.00f;
+        public float PlayerMoveSpeedMultiplier = 1.00f;
+        public float PlayerJumpMultiplier = 1.00f;
+        public float StaminaDrainMultiplier = 1.00f;
+        public float ToolDurabilityLossMultiplier = 1.00f;
         public bool ShowDamageNumbers = true;
         public bool ShowTelemetryFpsOverlay = false;
         public bool ShowNewPlayerOnboardingHints = true;
@@ -407,12 +427,22 @@ namespace Stratocraft.UI.Config
         public void ClampAndValidate()
         {
             LanguageCode = string.Equals(LanguageCode, "EN", StringComparison.OrdinalIgnoreCase) ? "EN" : "TR";
-            DifficultyPreset = Math.Clamp(DifficultyPreset, 0, 4);
+            DifficultyPreset = Math.Clamp(DifficultyPreset, 0, 5);
             HudScalePercent = Math.Clamp(HudScalePercent, 75, 150);
             SafeAreaPaddingPx = Math.Clamp(SafeAreaPaddingPx, 0, 64);
             CrosshairStyle = Math.Clamp(CrosshairStyle, 0, 3);
             CrosshairOpacity = Clamp01(CrosshairOpacity, 0.90f);
             CameraShakeScale = Clamp01(CameraShakeScale, 1.00f);
+            TimeScaleMultiplier = ClampRange(TimeScaleMultiplier, 1.00f, 600.0f, 1.00f);
+            CreatureAggressionMultiplier = ClampRange(CreatureAggressionMultiplier, 0.00f, 3.00f, 1.00f);
+            CreatureHealthMultiplier = ClampRange(CreatureHealthMultiplier, 0.25f, 4.00f, 1.00f);
+            CreatureDamageMultiplier = ClampRange(CreatureDamageMultiplier, 0.00f, 4.00f, 1.00f);
+            PlayerCombatDamageMultiplier = ClampRange(PlayerCombatDamageMultiplier, 0.50f, 5.00f, 1.00f);
+            MiningSpeedMultiplier = ClampRange(MiningSpeedMultiplier, 0.50f, 5.00f, 1.00f);
+            PlayerMoveSpeedMultiplier = ClampRange(PlayerMoveSpeedMultiplier, 0.50f, 2.50f, 1.00f);
+            PlayerJumpMultiplier = ClampRange(PlayerJumpMultiplier, 0.50f, 2.50f, 1.00f);
+            StaminaDrainMultiplier = ClampRange(StaminaDrainMultiplier, 0.00f, 2.00f, 1.00f);
+            ToolDurabilityLossMultiplier = ClampRange(ToolDurabilityLossMultiplier, 0.00f, 2.00f, 1.00f);
             if (!Enum.IsDefined(typeof(ColorblindPaletteMode), ColorblindMode))
             {
                 ColorblindMode = ColorblindPaletteMode.None;
@@ -440,6 +470,17 @@ namespace Stratocraft.UI.Config
                 CrosshairStyle = CrosshairStyle,
                 CrosshairOpacity = CrosshairOpacity,
                 EnableFeedbackToasts = EnableFeedbackToasts,
+                EnableEnvironmentalEffects = EnableEnvironmentalEffects,
+                TimeScaleMultiplier = TimeScaleMultiplier,
+                CreatureAggressionMultiplier = CreatureAggressionMultiplier,
+                CreatureHealthMultiplier = CreatureHealthMultiplier,
+                CreatureDamageMultiplier = CreatureDamageMultiplier,
+                PlayerCombatDamageMultiplier = PlayerCombatDamageMultiplier,
+                MiningSpeedMultiplier = MiningSpeedMultiplier,
+                PlayerMoveSpeedMultiplier = PlayerMoveSpeedMultiplier,
+                PlayerJumpMultiplier = PlayerJumpMultiplier,
+                StaminaDrainMultiplier = StaminaDrainMultiplier,
+                ToolDurabilityLossMultiplier = ToolDurabilityLossMultiplier,
                 ShowDamageNumbers = ShowDamageNumbers,
                 ShowTelemetryFpsOverlay = ShowTelemetryFpsOverlay,
                 ShowNewPlayerOnboardingHints = ShowNewPlayerOnboardingHints,
@@ -462,6 +503,12 @@ namespace Stratocraft.UI.Config
         {
             if (float.IsNaN(v) || float.IsInfinity(v)) return fallback;
             return v < 0f ? 0f : (v > 1f ? 1f : v);
+        }
+
+        private static float ClampRange(float v, float min, float max, float fallback)
+        {
+            if (float.IsNaN(v) || float.IsInfinity(v)) return fallback;
+            return v < min ? min : (v > max ? max : v);
         }
     }
 
@@ -651,6 +698,29 @@ namespace Stratocraft.UI.Config
             migratedAny |= TryMigrateKey(hasKey, getInt, "SC_Key_Dodge", "Dodge");
             migratedAny |= TryMigrateKey(hasKey, getInt, "SC_Key_Cam", "CameraToggle");
 
+            if (hasKey("SC_Key_CourseAssist")) { Controls.CourseAssistKeyCode = getInt("SC_Key_CourseAssist", Controls.CourseAssistKeyCode); migratedAny = true; }
+            if (hasKey("SC_EnvEffects")) { GameplayAndHud.EnableEnvironmentalEffects = getInt("SC_EnvEffects", 1) != 0; migratedAny = true; }
+            if (hasKey("SC_ShowHudToasts")) { GameplayAndHud.EnableFeedbackToasts = getInt("SC_ShowHudToasts", 1) != 0; migratedAny = true; }
+            if (hasKey("SC_PromptMode")) { GameplayAndHud.InteractionPromptMode = (WorldInteractionPromptMode)Math.Clamp(getInt("SC_PromptMode", 0), 0, 2); migratedAny = true; }
+            if (hasKey("SC_PromptCatMask")) { GameplayAndHud.ApplyPromptCategoryMask((byte)(getInt("SC_PromptCatMask", 0x3F) & 0x3F)); migratedAny = true; }
+            if (hasKey("SC_TimeScaleMult")) { GameplayAndHud.TimeScaleMultiplier = getFloat("SC_TimeScaleMult", GameplayAndHud.TimeScaleMultiplier); migratedAny = true; }
+            if (hasKey("SC_DiffPreset")) { GameplayAndHud.DifficultyPreset = getInt("SC_DiffPreset", GameplayAndHud.DifficultyPreset); migratedAny = true; }
+            if (hasKey("SC_MobAggro")) { GameplayAndHud.CreatureAggressionMultiplier = getFloat("SC_MobAggro", GameplayAndHud.CreatureAggressionMultiplier); migratedAny = true; }
+            if (hasKey("SC_MobHp")) { GameplayAndHud.CreatureHealthMultiplier = getFloat("SC_MobHp", GameplayAndHud.CreatureHealthMultiplier); migratedAny = true; }
+            if (hasKey("SC_MobDmg")) { GameplayAndHud.CreatureDamageMultiplier = getFloat("SC_MobDmg", GameplayAndHud.CreatureDamageMultiplier); migratedAny = true; }
+            if (hasKey("SC_PlrDmg")) { GameplayAndHud.PlayerCombatDamageMultiplier = getFloat("SC_PlrDmg", GameplayAndHud.PlayerCombatDamageMultiplier); migratedAny = true; }
+            if (hasKey("SC_MineSpd")) { GameplayAndHud.MiningSpeedMultiplier = getFloat("SC_MineSpd", GameplayAndHud.MiningSpeedMultiplier); migratedAny = true; }
+            if (hasKey("SC_MoveSpd")) { GameplayAndHud.PlayerMoveSpeedMultiplier = getFloat("SC_MoveSpd", GameplayAndHud.PlayerMoveSpeedMultiplier); migratedAny = true; }
+            if (hasKey("SC_JumpMult")) { GameplayAndHud.PlayerJumpMultiplier = getFloat("SC_JumpMult", GameplayAndHud.PlayerJumpMultiplier); migratedAny = true; }
+            if (hasKey("SC_StamDrain")) { GameplayAndHud.StaminaDrainMultiplier = getFloat("SC_StamDrain", GameplayAndHud.StaminaDrainMultiplier); migratedAny = true; }
+            if (hasKey("SC_ToolLoss")) { GameplayAndHud.ToolDurabilityLossMultiplier = getFloat("SC_ToolLoss", GameplayAndHud.ToolDurabilityLossMultiplier); migratedAny = true; }
+            if (hasKey("SC_Perf_SubChunkPartial")) { GraphicsAndPerformance.EnableSubChunkPartialMeshing = getInt("SC_Perf_SubChunkPartial", 1) != 0; migratedAny = true; }
+            if (hasKey("SC_Perf_CaveCulling")) { GraphicsAndPerformance.EnableUndergroundCaveCulling = getInt("SC_Perf_CaveCulling", 1) != 0; migratedAny = true; }
+            if (hasKey("SC_Perf_DistantLod")) { GraphicsAndPerformance.EnableDistantHorizonLod = getInt("SC_Perf_DistantLod", 1) != 0; migratedAny = true; }
+            if (hasKey("SC_Perf_BurstAsyncBake")) { GraphicsAndPerformance.EnableBurstAndAsyncBakeMesh = getInt("SC_Perf_BurstAsyncBake", 1) != 0; migratedAny = true; }
+            if (hasKey("SC_Perf_FlowBoids")) { GraphicsAndPerformance.EnableFlowFieldAndSpatialBoids = getInt("SC_Perf_FlowBoids", 1) != 0; migratedAny = true; }
+            if (hasKey("SC_Perf_ViewConeStream")) { GraphicsAndPerformance.EnableViewConeChunkStreaming = getInt("SC_Perf_ViewConeStream", 0) != 0; migratedAny = true; }
+
             LegacyPrefsMigrated = true;
             ClampAndValidate();
             return migratedAny;
@@ -757,6 +827,7 @@ namespace Stratocraft.UI.Config
                     ["allowDeveloperDebugHotkeys"] = Controls.AllowDeveloperDebugHotkeys,
                     ["toggleCrouch"] = Controls.ToggleCrouch,
                     ["toggleSprint"] = Controls.ToggleSprint,
+                    ["courseAssistKeyCode"] = Controls.CourseAssistKeyCode,
                     ["bindings"] = bindingsObj
                 },
                 ["gameplayAndHud"] = new Dictionary<string, object?>
@@ -768,6 +839,17 @@ namespace Stratocraft.UI.Config
                     ["crosshairStyle"] = GameplayAndHud.CrosshairStyle,
                     ["crosshairOpacity"] = GameplayAndHud.CrosshairOpacity,
                     ["enableFeedbackToasts"] = GameplayAndHud.EnableFeedbackToasts,
+                    ["enableEnvironmentalEffects"] = GameplayAndHud.EnableEnvironmentalEffects,
+                    ["timeScaleMultiplier"] = GameplayAndHud.TimeScaleMultiplier,
+                    ["creatureAggressionMultiplier"] = GameplayAndHud.CreatureAggressionMultiplier,
+                    ["creatureHealthMultiplier"] = GameplayAndHud.CreatureHealthMultiplier,
+                    ["creatureDamageMultiplier"] = GameplayAndHud.CreatureDamageMultiplier,
+                    ["playerCombatDamageMultiplier"] = GameplayAndHud.PlayerCombatDamageMultiplier,
+                    ["miningSpeedMultiplier"] = GameplayAndHud.MiningSpeedMultiplier,
+                    ["playerMoveSpeedMultiplier"] = GameplayAndHud.PlayerMoveSpeedMultiplier,
+                    ["playerJumpMultiplier"] = GameplayAndHud.PlayerJumpMultiplier,
+                    ["staminaDrainMultiplier"] = GameplayAndHud.StaminaDrainMultiplier,
+                    ["toolDurabilityLossMultiplier"] = GameplayAndHud.ToolDurabilityLossMultiplier,
                     ["showDamageNumbers"] = GameplayAndHud.ShowDamageNumbers,
                     ["showTelemetryFpsOverlay"] = GameplayAndHud.ShowTelemetryFpsOverlay,
                     ["showNewPlayerOnboardingHints"] = GameplayAndHud.ShowNewPlayerOnboardingHints,
@@ -892,6 +974,7 @@ namespace Stratocraft.UI.Config
                 c.AllowDeveloperDebugHotkeys = StratocraftMiniJson.GetBool(ctrl, "allowDeveloperDebugHotkeys", c.AllowDeveloperDebugHotkeys);
                 c.ToggleCrouch = StratocraftMiniJson.GetBool(ctrl, "toggleCrouch", c.ToggleCrouch);
                 c.ToggleSprint = StratocraftMiniJson.GetBool(ctrl, "toggleSprint", c.ToggleSprint);
+                c.CourseAssistKeyCode = StratocraftMiniJson.GetInt(ctrl, "courseAssistKeyCode", c.CourseAssistKeyCode);
 
                 Dictionary<string, object?>? bindings = StratocraftMiniJson.GetObject(ctrl, "bindings");
                 if (bindings != null)
@@ -920,6 +1003,17 @@ namespace Stratocraft.UI.Config
                 h.CrosshairStyle = StratocraftMiniJson.GetInt(hud, "crosshairStyle", h.CrosshairStyle);
                 h.CrosshairOpacity = StratocraftMiniJson.GetFloat(hud, "crosshairOpacity", h.CrosshairOpacity);
                 h.EnableFeedbackToasts = StratocraftMiniJson.GetBool(hud, "enableFeedbackToasts", h.EnableFeedbackToasts);
+                h.EnableEnvironmentalEffects = StratocraftMiniJson.GetBool(hud, "enableEnvironmentalEffects", h.EnableEnvironmentalEffects);
+                h.TimeScaleMultiplier = StratocraftMiniJson.GetFloat(hud, "timeScaleMultiplier", h.TimeScaleMultiplier);
+                h.CreatureAggressionMultiplier = StratocraftMiniJson.GetFloat(hud, "creatureAggressionMultiplier", h.CreatureAggressionMultiplier);
+                h.CreatureHealthMultiplier = StratocraftMiniJson.GetFloat(hud, "creatureHealthMultiplier", h.CreatureHealthMultiplier);
+                h.CreatureDamageMultiplier = StratocraftMiniJson.GetFloat(hud, "creatureDamageMultiplier", h.CreatureDamageMultiplier);
+                h.PlayerCombatDamageMultiplier = StratocraftMiniJson.GetFloat(hud, "playerCombatDamageMultiplier", h.PlayerCombatDamageMultiplier);
+                h.MiningSpeedMultiplier = StratocraftMiniJson.GetFloat(hud, "miningSpeedMultiplier", h.MiningSpeedMultiplier);
+                h.PlayerMoveSpeedMultiplier = StratocraftMiniJson.GetFloat(hud, "playerMoveSpeedMultiplier", h.PlayerMoveSpeedMultiplier);
+                h.PlayerJumpMultiplier = StratocraftMiniJson.GetFloat(hud, "playerJumpMultiplier", h.PlayerJumpMultiplier);
+                h.StaminaDrainMultiplier = StratocraftMiniJson.GetFloat(hud, "staminaDrainMultiplier", h.StaminaDrainMultiplier);
+                h.ToolDurabilityLossMultiplier = StratocraftMiniJson.GetFloat(hud, "toolDurabilityLossMultiplier", h.ToolDurabilityLossMultiplier);
                 h.ShowDamageNumbers = StratocraftMiniJson.GetBool(hud, "showDamageNumbers", h.ShowDamageNumbers);
                 h.ShowTelemetryFpsOverlay = StratocraftMiniJson.GetBool(hud, "showTelemetryFpsOverlay", h.ShowTelemetryFpsOverlay);
                 h.ShowNewPlayerOnboardingHints = StratocraftMiniJson.GetBool(hud, "showNewPlayerOnboardingHints", h.ShowNewPlayerOnboardingHints);

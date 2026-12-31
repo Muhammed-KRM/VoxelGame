@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Stratocraft.Contracts.Construction;
+using Stratocraft.Contracts.Telemetry;
 using Stratocraft.Core.Construction;
 using Stratocraft.Core.Logging;
 using Stratocraft.Core.Persistence;
@@ -40,20 +42,17 @@ namespace Stratocraft.Character
         /// </summary>
         public event Action<float, float, float, BlueprintPieceKind>? WorldPieceDemolished;
 
+        private readonly ActionTraceRingBuffer _fallbackCollapseTrace = new(256);
+        public IActionTraceSink? ActionTraceSink { get; set; }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static BlueprintPieceKind MapRigidKindToBlueprintKind(RigidTimberPieceKind kind) => kind switch
-        {
-            RigidTimberPieceKind.Post => BlueprintPieceKind.Post,
-            RigidTimberPieceKind.Log => BlueprintPieceKind.WallLog,
-            RigidTimberPieceKind.Beam => BlueprintPieceKind.FloorBeam,
-            RigidTimberPieceKind.Plank => BlueprintPieceKind.FloorDeck,
-            RigidTimberPieceKind.Rafter => BlueprintPieceKind.RoofSlope,
-            RigidTimberPieceKind.RoofSheathing => BlueprintPieceKind.RoofSlope,
-            RigidTimberPieceKind.TieBeam => BlueprintPieceKind.RidgeOrTieBeam,
-            RigidTimberPieceKind.RidgeBeam => BlueprintPieceKind.RidgeOrTieBeam,
-            RigidTimberPieceKind.Brace => BlueprintPieceKind.FloorBeam,
-            _ => BlueprintPieceKind.WallLog
-        };
+        public static BlueprintPieceKind MapRigidKindToBlueprintKind(StructuralPieceKind kind)
+            => StructuralPieceSaveMigration.ToBlueprintPieceKind(kind);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static BlueprintPieceKind MapRigidKindToBlueprintKind(RigidTimberPieceKind kind)
+            => StructuralPieceSaveMigration.ToBlueprintPieceKind(
+                StructuralPieceSaveMigration.UpgradeFromSaveV6((byte)kind, default, isGrounded: false));
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void RaiseWorldPieceAnchored(float worldX, float worldY, float worldZ, RigidTimberPieceKind rigidKind)
@@ -3375,9 +3374,18 @@ namespace Stratocraft.Character
 
         public float SampleSurfaceHeightY(float worldX, float worldZ, float fallbackY)
         {
+            if (WorldChunks != null)
+            {
+                int cx = Mathf.FloorToInt(worldX) >> 4;
+                int cz = Mathf.FloorToInt(worldZ) >> 4;
+                if (WorldChunks.TryGetValue((cx, cz), out uint[]? vox) && vox != null)
+                {
+                    return TrySampleGroundSurfaceY(worldX, worldZ, fallbackY + 3.5f, out float gy, out _) ? gy : -10000f;
+                }
+            }
             if (Stage1LogArchCartController.TryRaycastRenderedTerrainY(worldX, worldZ, fallbackY, out float meshY))
                 return meshY;
-            return TrySampleGroundSurfaceY(worldX, worldZ, fallbackY + 3.5f, out float gy, out _) ? gy : fallbackY;
+            return fallbackY;
         }
     }
 
@@ -3390,6 +3398,8 @@ namespace Stratocraft.Character
     public sealed partial class Stage1RigidTimberBridge
     {
         private readonly WorldChunkVoxelSoilSampler _soilSampler = new();
+        private readonly ChunkMapWorldVoxelReader _voxelReader = new();
+        private IActionTraceSink EffectiveActionTraceSink => ActionTraceSink ?? SiteRigControllerRef?.ActionTraceSink ?? _fallbackCollapseTrace;
         private readonly TimberStaticEquilibriumSolver _staticSolver = new();
         private readonly XpbdRigidTimberSolver _xpbdSolver = new();
         private readonly List<FacetedVoxelTriangle> _meshScratch = new(512);
@@ -5367,120 +5377,55 @@ namespace Stratocraft.Character
 
         private bool HasStaticAnchoredConcreteSlabUnder(float x, float y, float z, int excludeIdx)
         {
-            for (int i = 0; i < _pieceCount; i++)
-            {
-                if (i == excludeIdx || _pieceRemoved[i] != 0) continue;
-                ref readonly RigidStructurePiece sp = ref _pieces[i];
-                if (sp.State != RigidTimberState.StaticAnchored || (sp.Flags & 2) == 0) continue;
-                if (sp.Kind != RigidTimberPieceKind.ConcreteElement) continue;
-                Vector3 she = _pieceHalfExtents[i];
-                if (she.y > Mathf.Min(she.x, she.z) * 0.45f) continue;
-
-                float topY = sp.Position.Y + she.y;
-                float botY = sp.Position.Y - she.y;
-                if (y < botY - 0.10f || y > topY + 0.42f) continue;
-
-                Vector3 rel = new Vector3(x - sp.Position.X, 0f, z - sp.Position.Z);
-                Vector3 local = Quaternion.Inverse(ToUnityQuat(sp.Rotation)) * rel;
-                if (Mathf.Abs(local.x) <= she.x + 0.08f && Mathf.Abs(local.z) <= she.z + 0.08f)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private bool IsStemWallOrCoreOrGroundedMasonry(int pieceIndex)
-        {
-            RigidTimberPieceKind k = _pieces[pieceIndex].Kind;
-            if (k == RigidTimberPieceKind.MasonryBlock) return true;
-            if (k == RigidTimberPieceKind.ConcreteElement)
-            {
-                Vector3 he = _pieceHalfExtents[pieceIndex];
-                float maxHoriz = Mathf.Max(he.x, he.z);
-                float minHoriz = Mathf.Min(he.x, he.z);
-                return maxHoriz >= 0.80f && he.y > minHoriz * 0.45f;
-            }
-            return false;
+            _voxelReader.WorldChunks = _soilSampler.WorldChunks;
+            return VoxelDirectGroundSupportEvaluator.HasVoxelBackedAnchoredConcreteSlabUnder(
+                _voxelReader,
+                _pieces.AsSpan(0, _pieceCount),
+                _pieceRemoved.AsSpan(0, _pieceCount),
+                x,
+                y,
+                z,
+                excludeIdx);
         }
 
         /// <summary>
-        /// Devir #138 + Alan B (B.1 Q-B2): Gomulu olmayan/Post-disi zemin destekli parca (betonarme kolon, radye plak,
-        /// subasman perde, cekirdek perde, celik kolon, kagir duvar) icin 5 noktali zemin kontrolu +
-        /// dondurulmus uzun eksen boyunca 0.40m adimli tunel taramasi (4 ardisik bos = 1.60m veya >= %60 bosluk)
-        /// + alt betonarme radye temel plagi koruma kontrolu. 0 B GC.
+        /// Faz 4 (Bug #6 Voxel-Direct Ground Truth): Bayat PhysX MeshCollider raycast yerine dogrudan _worldChunks / IWorldVoxelReader
+        /// uzerinden radye plak (ConcreteFoundationSlab), 1.10m cevre temel perdesi (ConcreteStemWall), kolon ve kagir duvar
+        /// altindaki voksel dolulugunu okur (0 B GC).
         /// </summary>
         private bool IsGroundedNonPostPieceUndermined(int pieceIndex, bool checkDirectColumnFootVoid)
         {
-            Quaternion rotU = ToUnityQuat(_pieces[pieceIndex].Rotation);
-            Vector3 heLocal = _pieceHalfExtents[pieceIndex];
-            ComputeWorldAabbHalfExtents(rotU, heLocal, out Vector3 worldHe);
-            float px = _pieces[pieceIndex].Position.X;
-            float py = _pieces[pieceIndex].Position.Y;
-            float pz = _pieces[pieceIndex].Position.Z;
-            float botY = py - worldHe.y;
-            float refY = py + 0.5f;
-            float offX = worldHe.x * 0.85f;
-            float offZ = worldHe.z * 0.85f;
-
-            int lostCount = 0;
-            if (_soilSampler.SampleSurfaceHeightY(px, pz, refY) < botY - GroundLossTolM) lostCount++;
-            if (_soilSampler.SampleSurfaceHeightY(px - offX, pz - offZ, refY) < botY - GroundLossTolM) lostCount++;
-            if (_soilSampler.SampleSurfaceHeightY(px + offX, pz - offZ, refY) < botY - GroundLossTolM) lostCount++;
-            if (_soilSampler.SampleSurfaceHeightY(px - offX, pz + offZ, refY) < botY - GroundLossTolM) lostCount++;
-            if (_soilSampler.SampleSurfaceHeightY(px + offX, pz + offZ, refY) < botY - GroundLossTolM) lostCount++;
-            if (lostCount >= 3) return true;
-
-            if (checkDirectColumnFootVoid && _soilSampler.WorldChunks != null)
+            _voxelReader.WorldChunks = _soilSampler.WorldChunks;
+            if (_voxelReader.WorldChunks != null &&
+                _voxelReader.HasChunkLoadedAtWorldXZ(_pieces[pieceIndex].Position.X, _pieces[pieceIndex].Position.Z))
             {
-                (int ccx, int ccz) = ComputeBakedChunkCoord(_pieces[pieceIndex].Position);
-                if (_soilSampler.WorldChunks.ContainsKey((ccx, ccz)))
-                {
-                    if ((_pieces[pieceIndex].Kind == RigidTimberPieceKind.ConcreteElement ||
-                         _pieces[pieceIndex].Kind == RigidTimberPieceKind.SteelHBeam) &&
-                        worldHe.y >= MathF.Max(worldHe.x, worldHe.z) * 1.4f)
-                    {
-                        if (HasStaticAnchoredConcreteSlabUnder(px, botY, pz, pieceIndex)) return false;
-                        bool solidBelowNear = _soilSampler.TrySampleSolidMaterialAt(px, botY - 0.15f, pz, out _);
-                        bool solidBelowDeep = _soilSampler.TrySampleSolidMaterialAt(px, botY - 0.38f, pz, out _);
-                        if (!solidBelowNear && !solidBelowDeep)
-                        {
-                            return true;
-                        }
-                    }
-                    else if (IsStemWallOrCoreOrGroundedMasonry(pieceIndex))
-                    {
-                        Vector3 localLong = heLocal.x >= heLocal.z ? Vector3.right : Vector3.forward;
-                        Vector3 axisW = rotU * localLong;
-                        float longHalf = MathF.Max(heLocal.x, heLocal.z);
-                        int consec = 0, maxConsec = 0, voidCount = 0, total = 0;
-                        for (float t = -longHalf; t <= longHalf + 0.001f; t += TunnelStepM)
-                        {
-                            Vector3 sp = new Vector3(px, botY, pz) + axisW * t;
-                            total++;
-                            bool supported = _soilSampler.TrySampleSolidMaterialAt(sp.x, sp.y - 0.15f, sp.z, out _)
-                                          || _soilSampler.TrySampleSolidMaterialAt(sp.x, sp.y - 0.38f, sp.z, out _)
-                                          || HasStaticAnchoredConcreteSlabUnder(sp.x, sp.y, sp.z, pieceIndex);
-                            if (!supported)
-                            {
-                                consec++;
-                                voidCount++;
-                                if (consec > maxConsec) maxConsec = consec;
-                            }
-                            else
-                            {
-                                consec = 0;
-                            }
-                        }
-                        if (maxConsec >= TunnelConsecVoidSteps || (total > 0 && (float)voidCount / total >= TunnelVoidRatioLimit))
-                        {
-                            return true;
-                        }
-                    }
-                }
+                return VoxelDirectGroundSupportEvaluator.IsGroundedNonPostPieceUnderminedByVoxels(
+                    _voxelReader,
+                    _pieces.AsSpan(0, _pieceCount),
+                    _pieceRemoved.AsSpan(0, _pieceCount),
+                    pieceIndex,
+                    _pieceMaterialIds.AsSpan(0, _pieceCount),
+                    _pieceRole.AsSpan(0, _pieceCount));
             }
-
             return false;
+        }
+
+        private void RecordPieceAnchorLostTrace(int pieceIdx)
+        {
+            (int pcx, int pcz) = ComputeBakedChunkCoord(_pieces[pieceIdx].Position);
+            StructuralPieceKind sKind = StructuralPieceSaveMigration.ResolvePieceStructuralKind(
+                in _pieces[pieceIdx], _pieceMaterialIds[pieceIdx], _pieceRole[pieceIdx]);
+            CollapseTraceReason.RecordCollapseEvent(
+                EffectiveActionTraceSink,
+                frameIndex: (int)_simTick,
+                chunkCx: pcx,
+                chunkCz: pcz,
+                clusterIslandId: _pieces[pieceIdx].IslandId,
+                groundedCount: 1,
+                supportCount: 0,
+                dynamicCount: 0,
+                reasonCode: CollapseTraceReason.AnchorLostVoxelUndermined,
+                targetKind: sKind);
         }
 
         public bool TryRetrieveAimedTimberPiece(
@@ -10613,6 +10558,7 @@ namespace Stratocraft.Character
                             if (IsGroundedNonPostPieceUndermined(i, checkDirectColumnFootVoid: true))
                             {
                                 _pieces[i].Flags &= unchecked((byte)~2);
+                                RecordPieceAnchorLostTrace(i);
                                 anyAffected = true;
                                 MarkIslandDirty(_pieces[i].IslandId);
                             }
@@ -10862,6 +10808,7 @@ namespace Stratocraft.Character
                             if (IsGroundedNonPostPieceUndermined(i, checkDirectColumnFootVoid: true))
                             {
                                 _pieces[i].Flags &= unchecked((byte)~2);
+                                RecordPieceAnchorLostTrace(i);
                                 anyPostLostSoil = true;
                                 MarkIslandDirty(_pieces[i].IslandId);
                             }
@@ -11137,6 +11084,8 @@ namespace Stratocraft.Character
             }
 
             _soilSampler.WorldChunks = worldChunks;
+            _voxelReader.WorldChunks = worldChunks;
+            _staticSolver.ActionTraceSink = EffectiveActionTraceSink;
             int totalWoken = 0;
             if (evalAll)
             {
@@ -11420,7 +11369,7 @@ namespace Stratocraft.Character
             _carpentryProfiles[idx] = default;
             _pieceVisuals[idx] = null;
             _pieceCustomLocalTris[idx] = null;
-            _pieceGeometryShapeKind[idx] = 1;
+            _pieceGeometryShapeKind[idx] = MasonryBrickMeshBuilder.ResolveBoxGeometryShapeKind(kind);
             _pieceFastenerPins[idx] = default;
             _pieceRafterHardware[idx] = default;
             _pieceIsInBakedChunk[idx] = 0;
@@ -16887,18 +16836,7 @@ namespace Stratocraft.Character
                 return;
             }
 
-            // Ashlar / MasonryBlock pahli kesme tas prizma + harc derzi seridi
-            float bevel = Mathf.Min(0.014f, Mathf.Min(xH, Mathf.Min(yH, zH)) * 0.15f);
-            Vector3 coreHe = new Vector3(xH - bevel * 0.35f, yH - bevel * 0.35f, zH - bevel * 0.35f);
-            EmitBox(dst, -coreHe, coreHe, matId);
-            if (mortarType != 0)
-            {
-                EmitBox(
-                    dst,
-                    new Vector3(-xH * 0.96f, -yH, -zH),
-                    new Vector3(xH * 0.96f, yH, -zH + Mathf.Min(0.025f, zH * 0.20f)),
-                    MaterialIdCatalog.LimeWashPlaster);
-            }
+            MasonryBrickMeshBuilder.EmitBeveledMasonryBlock(new SysVec3(xH, yH, zH), SysQuat.Identity, matId, mortarType, 0u, dst);
         }
 
         private void EmitPieceCompleteLocalTriangles(int idx, List<FacetedVoxelTriangle> dst, bool includeHardwareAndPins)
@@ -16917,12 +16855,19 @@ namespace Stratocraft.Character
                         dst.Add(customTris[t]);
                     }
                 }
-                else if (_pieces[idx].Kind is RigidTimberPieceKind.ArchVoussoir
-                    or RigidTimberPieceKind.ArchKeystone
-                    or RigidTimberPieceKind.MasonryBlock)
+                else if (MasonryBrickMeshBuilder.ShouldEmitDiscreteBeveledBrick(_pieces[idx].Kind, _pieceStructuralMetaFlags[idx], _plankStripCount[idx]))
+                {
+                    byte matId = _pieceMaterialIds[idx] != 0 ? _pieceMaterialIds[idx] : MaterialIdCatalog.CutAshlarStone;
+                    MasonryBrickMeshBuilder.EmitBeveledMasonryBlock(ToSysVec3(_pieceHalfExtents[idx]), _pieces[idx].Rotation, matId, _pieceMortarType[idx], _pieces[idx].PieceId, dst);
+                }
+                else if (_pieces[idx].Kind is RigidTimberPieceKind.ArchVoussoir or RigidTimberPieceKind.ArchKeystone)
                 {
                     byte matId = _pieceMaterialIds[idx] != 0 ? _pieceMaterialIds[idx] : MaterialIdCatalog.CutAshlarStone;
                     EmitArchWedgeOrAshlarCustomTris(_pieces[idx].Kind, _pieceHalfExtents[idx], matId, _pieceMortarType[idx], dst);
+                }
+                else
+                {
+                    EmitBox(dst, -_pieceHalfExtents[idx], _pieceHalfExtents[idx], _pieceMaterialIds[idx] != 0 ? _pieceMaterialIds[idx] : MaterialIdCatalog.CutAshlarStone);
                 }
 
                 if (isPlasterOrPaintedWall)
@@ -16943,7 +16888,10 @@ namespace Stratocraft.Character
                 int strips = Math.Clamp((int)_plankStripCount[idx], 1, 8);
                 if (strips <= 1)
                 {
-                    EmitBox(dst, new Vector3(-he.x, yMin, -he.z), new Vector3(he.x, yMax, he.z), matId);
+                    if (MasonryBrickMeshBuilder.ShouldEmitDiscreteBeveledBrick(_pieces[idx].Kind, _pieceStructuralMetaFlags[idx], strips))
+                        MasonryBrickMeshBuilder.EmitBeveledMasonryBlock(ToSysVec3(he), _pieces[idx].Rotation, matId, _pieceMortarType[idx], _pieces[idx].PieceId, dst);
+                    else
+                        EmitBox(dst, new Vector3(-he.x, yMin, -he.z), new Vector3(he.x, yMax, he.z), matId);
                 }
                 else
                 {

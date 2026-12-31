@@ -1,5 +1,5 @@
 #nullable enable
-using System;
+using System; using Stratocraft.Contracts.Items;
 #if UNITY_5_3_OR_NEWER
 using System.Collections.Generic;
 using Stratocraft.Core.Constants;

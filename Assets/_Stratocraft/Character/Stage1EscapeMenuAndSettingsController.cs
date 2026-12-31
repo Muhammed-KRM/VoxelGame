@@ -3,6 +3,7 @@ using System;
 using Stratocraft.Core.Weather;
 using Stratocraft.Networking;
 using Stratocraft.Physics.Data;
+using Stratocraft.UI.Config;
 using Stratocraft.WorldGen;
 #if UNITY_5_3_OR_NEWER
 using UnityEngine;
@@ -192,121 +193,201 @@ namespace Stratocraft.Character
         {
             if (_loadedFromPrefs) return;
             _loadedFromPrefs = true;
-            Stratocraft.UI.Config.GameplayAndHudSettings.OnPromptSettingsLiveChanged = SyncFromPromptConfig;
+            GameplayAndHudSettings.OnPromptSettingsLiveChanged = SyncFromPromptConfig;
 
-            MouseSensitivity = Mathf.Clamp(PlayerPrefs.GetFloat("SC_MouseSens", 1.00f), 0.15f, 3.00f);
-            InvertMouseY = PlayerPrefs.GetInt("SC_InvertY", 0) != 0;
-            CameraFieldOfView = Mathf.Clamp(PlayerPrefs.GetFloat("SC_CamFov", 75.0f), 60.0f, 105.0f);
-            WeaponViewDistanceOffset = Mathf.Clamp(PlayerPrefs.GetFloat("SC_WeaponViewDist", 0.0f), -0.06f, 0.20f);
-            RenderDistanceChunks = Mathf.Clamp(PlayerPrefs.GetInt("SC_RenderDist_v3", 8), 6, 14);
-            MasterVolume = Mathf.Clamp01(PlayerPrefs.GetFloat("SC_MasterVol", 0.85f));
-            CombatSfxVolume = Mathf.Clamp01(PlayerPrefs.GetFloat("SC_CombatVol", 0.90f));
-            AmbientVolume = Mathf.Clamp01(PlayerPrefs.GetFloat("SC_AmbientVol", 0.75f));
-
-            EnableEnvironmentalEffects = PlayerPrefs.GetInt("SC_EnvEffects", 1) != 0;
-            ShowHudFeedbackToasts = PlayerPrefs.GetInt("SC_ShowHudToasts", 1) != 0;
-            InteractionPromptMode = (byte)Mathf.Clamp(PlayerPrefs.GetInt("SC_PromptMode", 0), 0, 2);
-            InteractionPromptCategoryMask = (byte)(PlayerPrefs.GetInt("SC_PromptCatMask", 0x3F) & 0x3F);
-            TimeScaleMultiplier = SolarCalendarAndTimeScaleSystem.ClampTimeScale(
-                PlayerPrefs.GetFloat("SC_TimeScaleMult", 1.00f),
-                isServerOrHostAuthority: true);
-            DifficultyPreset = Mathf.Clamp(PlayerPrefs.GetInt("SC_DiffPreset", 2), 0, 5);
-            CreatureAggressionMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_MobAggro", 1.00f), 0.00f, 3.00f);
-            CreatureHealthMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_MobHp", 1.00f), 0.25f, 4.00f);
-            CreatureDamageMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_MobDmg", 1.00f), 0.00f, 4.00f);
-
-            PlayerCombatDamageMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_PlrDmg", 1.00f), 0.50f, 5.00f);
-            MiningSpeedMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_MineSpd", 1.00f), 0.50f, 5.00f);
-            PlayerMoveSpeedMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_MoveSpd", 1.00f), 0.50f, 2.50f);
-            PlayerJumpMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_JumpMult", 1.00f), 0.50f, 2.50f);
-            StaminaDrainMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_StamDrain", 1.00f), 0.00f, 2.00f);
-            ToolDurabilityLossMultiplier = Mathf.Clamp(PlayerPrefs.GetFloat("SC_ToolLoss", 1.00f), 0.00f, 2.00f);
-
-            EnableSubChunkPartialMeshing = PlayerPrefs.GetInt("SC_Perf_SubChunkPartial", 1) != 0;
-            EnableUndergroundCaveCulling = PlayerPrefs.GetInt("SC_Perf_CaveCulling", 1) != 0;
-            EnableDistantHorizonLod = PlayerPrefs.GetInt("SC_Perf_DistantLod", 1) != 0;
-            EnableBurstAndAsyncBakeMesh = PlayerPrefs.GetInt("SC_Perf_BurstAsyncBake", 1) != 0;
-            EnableFlowFieldAndSpatialBoids = PlayerPrefs.GetInt("SC_Perf_FlowBoids", 1) != 0;
-            EnableViewConeChunkStreaming = PlayerPrefs.GetInt("SC_Perf_ViewConeStream", 0) != 0;
-
-            KeyBackpack = LoadKey("SC_Key_Backpack", KeyCode.I);
-            KeyMatterCrystal = LoadKey("SC_Key_Crystal", KeyCode.C);
-            KeyInteract = LoadKey("SC_Key_Interact", KeyCode.E);
-            KeyMartialStance = LoadKey("SC_Key_Stance", KeyCode.G);
-            KeyKickOrBash = LoadKey("SC_Key_Kick", KeyCode.F);
-            KeyFeintOrSheathe = LoadKey("SC_Key_Feint", KeyCode.Q);
-            KeyQuickDrop = LoadKey("SC_Key_Drop", KeyCode.X);
-            KeyProne = LoadKey("SC_Key_Prone", KeyCode.Z);
-            KeyDodge = LoadKey("SC_Key_Dodge", KeyCode.LeftAlt);
-            KeyCameraToggle = LoadKey("SC_Key_Cam", KeyCode.F5);
-            KeyCourseAssist = LoadKey("SC_Key_CourseAssist", KeyCode.V);
-
+            UserSettingsConfig cfg = UnifiedSettingsStore.Shared.EnsureInitialized();
+            LoadFromUserSettingsConfig(cfg);
             AudioListener.volume = MasterVolume;
         }
 
-        private static KeyCode LoadKey(string prefKey, KeyCode defaultKey)
+        public static void LoadFromUserSettingsConfig(UserSettingsConfig? cfg)
         {
-            int raw = PlayerPrefs.GetInt(prefKey, (int)defaultKey);
-            return Enum.IsDefined(typeof(KeyCode), raw) ? (KeyCode)raw : defaultKey;
+            if (cfg == null) return;
+            cfg.ClampAndValidate();
+
+            ControlsUserSettings ctrl = cfg.Controls;
+            GraphicsAndPerformanceSettings gfx = cfg.GraphicsAndPerformance;
+            AudioUserSettings aud = cfg.Audio;
+            GameplayAndHudSettings hud = cfg.GameplayAndHud;
+
+            MouseSensitivity = Mathf.Clamp(ctrl.MouseSensitivity, 0.15f, 3.00f);
+            InvertMouseY = ctrl.InvertMouseY;
+            CameraFieldOfView = Mathf.Clamp(gfx.CameraFieldOfView, 60.0f, 105.0f);
+            WeaponViewDistanceOffset = Mathf.Clamp(ctrl.WeaponViewDistanceOffset, -0.06f, 0.20f);
+            RenderDistanceChunks = Mathf.Clamp(gfx.RenderDistanceChunks, 6, 14);
+            MasterVolume = Mathf.Clamp01(aud.MasterVolume);
+            CombatSfxVolume = Mathf.Clamp01(aud.CombatSfxVolume);
+            AmbientVolume = Mathf.Clamp01(aud.AmbientVolume);
+
+            EnableEnvironmentalEffects = hud.EnableEnvironmentalEffects;
+            ShowHudFeedbackToasts = hud.EnableFeedbackToasts;
+            InteractionPromptMode = (byte)Mathf.Clamp((int)hud.InteractionPromptMode, 0, 2);
+            InteractionPromptCategoryMask = (byte)(hud.ComputePromptCategoryMask() & 0x3F);
+            ColorblindMode = (byte)Mathf.Clamp((int)hud.ColorblindMode, 0, 3);
+            TimeScaleMultiplier = SolarCalendarAndTimeScaleSystem.ClampTimeScale(
+                hud.TimeScaleMultiplier,
+                isServerOrHostAuthority: true);
+            DifficultyPreset = Mathf.Clamp(hud.DifficultyPreset, 0, 5);
+            CreatureAggressionMultiplier = Mathf.Clamp(hud.CreatureAggressionMultiplier, 0.00f, 3.00f);
+            CreatureHealthMultiplier = Mathf.Clamp(hud.CreatureHealthMultiplier, 0.25f, 4.00f);
+            CreatureDamageMultiplier = Mathf.Clamp(hud.CreatureDamageMultiplier, 0.00f, 4.00f);
+
+            PlayerCombatDamageMultiplier = Mathf.Clamp(hud.PlayerCombatDamageMultiplier, 0.50f, 5.00f);
+            MiningSpeedMultiplier = Mathf.Clamp(hud.MiningSpeedMultiplier, 0.50f, 5.00f);
+            PlayerMoveSpeedMultiplier = Mathf.Clamp(hud.PlayerMoveSpeedMultiplier, 0.50f, 2.50f);
+            PlayerJumpMultiplier = Mathf.Clamp(hud.PlayerJumpMultiplier, 0.50f, 2.50f);
+            StaminaDrainMultiplier = Mathf.Clamp(hud.StaminaDrainMultiplier, 0.00f, 2.00f);
+            ToolDurabilityLossMultiplier = Mathf.Clamp(hud.ToolDurabilityLossMultiplier, 0.00f, 2.00f);
+
+            EnableSubChunkPartialMeshing = gfx.EnableSubChunkPartialMeshing;
+            EnableUndergroundCaveCulling = gfx.EnableUndergroundCaveCulling;
+            EnableDistantHorizonLod = gfx.EnableDistantHorizonLod;
+            EnableBurstAndAsyncBakeMesh = gfx.EnableBurstAndAsyncBakeMesh;
+            EnableFlowFieldAndSpatialBoids = gfx.EnableFlowFieldAndSpatialBoids;
+            EnableViewConeChunkStreaming = gfx.EnableViewConeChunkStreaming;
+
+            KeyBackpack = ResolveBoundKey(ctrl, "Backpack", KeyCode.I);
+            KeyMatterCrystal = ResolveBoundKey(ctrl, "MatterCrystal", KeyCode.C);
+            KeyInteract = ResolveBoundKey(ctrl, "Interact", KeyCode.E);
+            KeyMartialStance = ResolveBoundKey(ctrl, "MartialStance", KeyCode.G);
+            KeyKickOrBash = ResolveBoundKey(ctrl, "KickOrBash", KeyCode.F);
+            KeyFeintOrSheathe = ResolveBoundKey(ctrl, "FeintOrSheathe", KeyCode.Q);
+            KeyQuickDrop = ResolveBoundKey(ctrl, "QuickDrop", KeyCode.X);
+            KeyProne = ResolveBoundKey(ctrl, "Prone", KeyCode.Z);
+            KeyDodge = ResolveBoundKey(ctrl, "Dodge", KeyCode.LeftAlt);
+            KeyCameraToggle = ResolveBoundKey(ctrl, "CameraToggle", KeyCode.F5);
+            KeyCourseAssist = ResolveRawKey(ctrl.CourseAssistKeyCode, KeyCode.V);
         }
 
+        private static KeyCode ResolveBoundKey(ControlsUserSettings ctrl, string actionName, KeyCode defaultKey)
+        {
+            if (ctrl.Bindings != null && ctrl.Bindings.TryGetValue(actionName, out KeyBindingPair pair) && pair.Primary > 0)
+            {
+                return ResolveRawKey(pair.Primary, defaultKey);
+            }
+            return defaultKey;
+        }
+
+        private static KeyCode ResolveRawKey(int raw, KeyCode defaultKey)
+        {
+            return raw > 0 && Enum.IsDefined(typeof(KeyCode), raw) ? (KeyCode)raw : defaultKey;
+        }
+
+        /// <summary>
+        /// Tek Dogruluk Kaynagi: tum ayarlari UserSettingsConfig JSON (user_settings_v1.json) uzerine yazar.
+        /// Eski PlayerPrefs cift yazimi kaldirilmistir.
+        /// </summary>
         public static void SaveToPrefs()
         {
-            PlayerPrefs.SetFloat("SC_MouseSens", MouseSensitivity);
-            PlayerPrefs.SetInt("SC_InvertY", InvertMouseY ? 1 : 0);
-            PlayerPrefs.SetFloat("SC_CamFov", CameraFieldOfView);
-            PlayerPrefs.SetFloat("SC_WeaponViewDist", WeaponViewDistanceOffset);
-            PlayerPrefs.SetInt("SC_RenderDist_v3", RenderDistanceChunks);
-            PlayerPrefs.SetFloat("SC_MasterVol", MasterVolume);
-            PlayerPrefs.SetFloat("SC_CombatVol", CombatSfxVolume);
-            PlayerPrefs.SetFloat("SC_AmbientVol", AmbientVolume);
+            UnifiedSettingsStore.Shared.MutateAndSave(WriteIntoUserSettingsConfig, persistToDisk: true);
+        }
 
-            PlayerPrefs.SetInt("SC_EnvEffects", EnableEnvironmentalEffects ? 1 : 0);
-            PlayerPrefs.SetInt("SC_ShowHudToasts", ShowHudFeedbackToasts ? 1 : 0);
-            PlayerPrefs.SetInt("SC_PromptMode", InteractionPromptMode);
-            PlayerPrefs.SetInt("SC_PromptCatMask", InteractionPromptCategoryMask);
-            PlayerPrefs.SetFloat("SC_TimeScaleMult", TimeScaleMultiplier);
-            PlayerPrefs.SetInt("SC_DiffPreset", DifficultyPreset);
-            PlayerPrefs.SetFloat("SC_MobAggro", CreatureAggressionMultiplier);
-            PlayerPrefs.SetFloat("SC_MobHp", CreatureHealthMultiplier);
-            PlayerPrefs.SetFloat("SC_MobDmg", CreatureDamageMultiplier);
+        public static void WriteIntoUserSettingsConfig(UserSettingsConfig cfg)
+        {
+            if (cfg == null) return;
 
-            PlayerPrefs.SetFloat("SC_PlrDmg", PlayerCombatDamageMultiplier);
-            PlayerPrefs.SetFloat("SC_MineSpd", MiningSpeedMultiplier);
-            PlayerPrefs.SetFloat("SC_MoveSpd", PlayerMoveSpeedMultiplier);
-            PlayerPrefs.SetFloat("SC_JumpMult", PlayerJumpMultiplier);
-            PlayerPrefs.SetFloat("SC_StamDrain", StaminaDrainMultiplier);
-            PlayerPrefs.SetFloat("SC_ToolLoss", ToolDurabilityLossMultiplier);
+            ControlsUserSettings ctrl = cfg.Controls;
+            GraphicsAndPerformanceSettings gfx = cfg.GraphicsAndPerformance;
+            AudioUserSettings aud = cfg.Audio;
+            GameplayAndHudSettings hud = cfg.GameplayAndHud;
 
-            PlayerPrefs.SetInt("SC_Perf_SubChunkPartial", EnableSubChunkPartialMeshing ? 1 : 0);
-            PlayerPrefs.SetInt("SC_Perf_CaveCulling", EnableUndergroundCaveCulling ? 1 : 0);
-            PlayerPrefs.SetInt("SC_Perf_DistantLod", EnableDistantHorizonLod ? 1 : 0);
-            PlayerPrefs.SetInt("SC_Perf_BurstAsyncBake", EnableBurstAndAsyncBakeMesh ? 1 : 0);
-            PlayerPrefs.SetInt("SC_Perf_FlowBoids", EnableFlowFieldAndSpatialBoids ? 1 : 0);
-            PlayerPrefs.SetInt("SC_Perf_ViewConeStream", EnableViewConeChunkStreaming ? 1 : 0);
+            ctrl.MouseSensitivity = MouseSensitivity;
+            ctrl.InvertMouseY = InvertMouseY;
+            ctrl.CameraFieldOfView = CameraFieldOfView;
+            ctrl.WeaponViewDistanceOffset = WeaponViewDistanceOffset;
+            gfx.CameraFieldOfView = CameraFieldOfView;
+            gfx.RenderDistanceChunks = RenderDistanceChunks;
+            aud.MasterVolume = MasterVolume;
+            aud.CombatSfxVolume = CombatSfxVolume;
+            aud.AmbientVolume = AmbientVolume;
 
-            PlayerPrefs.SetInt("SC_Key_Backpack", (int)KeyBackpack);
-            PlayerPrefs.SetInt("SC_Key_Crystal", (int)KeyMatterCrystal);
-            PlayerPrefs.SetInt("SC_Key_Interact", (int)KeyInteract);
-            PlayerPrefs.SetInt("SC_Key_Stance", (int)KeyMartialStance);
-            PlayerPrefs.SetInt("SC_Key_Kick", (int)KeyKickOrBash);
-            PlayerPrefs.SetInt("SC_Key_Feint", (int)KeyFeintOrSheathe);
-            PlayerPrefs.SetInt("SC_Key_Drop", (int)KeyQuickDrop);
-            PlayerPrefs.SetInt("SC_Key_Prone", (int)KeyProne);
-            PlayerPrefs.SetInt("SC_Key_Dodge", (int)KeyDodge);
-            PlayerPrefs.SetInt("SC_Key_Cam", (int)KeyCameraToggle);
-            PlayerPrefs.SetInt("SC_Key_CourseAssist", (int)KeyCourseAssist);
-            PlayerPrefs.Save();
+            hud.EnableEnvironmentalEffects = EnableEnvironmentalEffects;
+            hud.EnableFeedbackToasts = ShowHudFeedbackToasts;
+            hud.InteractionPromptMode = (WorldInteractionPromptMode)Mathf.Clamp(InteractionPromptMode, 0, 2);
+            hud.ApplyPromptCategoryMask(InteractionPromptCategoryMask);
+            hud.ColorblindMode = (ColorblindPaletteMode)Mathf.Clamp(ColorblindMode, 0, 3);
+            hud.TimeScaleMultiplier = TimeScaleMultiplier;
+            hud.DifficultyPreset = Mathf.Clamp(DifficultyPreset, 0, 5);
+            hud.CreatureAggressionMultiplier = CreatureAggressionMultiplier;
+            hud.CreatureHealthMultiplier = CreatureHealthMultiplier;
+            hud.CreatureDamageMultiplier = CreatureDamageMultiplier;
+
+            hud.PlayerCombatDamageMultiplier = PlayerCombatDamageMultiplier;
+            hud.MiningSpeedMultiplier = MiningSpeedMultiplier;
+            hud.PlayerMoveSpeedMultiplier = PlayerMoveSpeedMultiplier;
+            hud.PlayerJumpMultiplier = PlayerJumpMultiplier;
+            hud.StaminaDrainMultiplier = StaminaDrainMultiplier;
+            hud.ToolDurabilityLossMultiplier = ToolDurabilityLossMultiplier;
+
+            gfx.EnableSubChunkPartialMeshing = EnableSubChunkPartialMeshing;
+            gfx.EnableUndergroundCaveCulling = EnableUndergroundCaveCulling;
+            gfx.EnableDistantHorizonLod = EnableDistantHorizonLod;
+            gfx.EnableBurstAndAsyncBakeMesh = EnableBurstAndAsyncBakeMesh;
+            gfx.EnableFlowFieldAndSpatialBoids = EnableFlowFieldAndSpatialBoids;
+            gfx.EnableViewConeChunkStreaming = EnableViewConeChunkStreaming;
+
+            ctrl.Bindings["Backpack"] = new KeyBindingPair((int)KeyBackpack, ctrl.Bindings.TryGetValue("Backpack", out var b0) ? b0.Secondary : 0);
+            ctrl.Bindings["MatterCrystal"] = new KeyBindingPair((int)KeyMatterCrystal, 0);
+            ctrl.Bindings["Interact"] = new KeyBindingPair((int)KeyInteract, 0);
+            ctrl.Bindings["MartialStance"] = new KeyBindingPair((int)KeyMartialStance, 0);
+            ctrl.Bindings["KickOrBash"] = new KeyBindingPair((int)KeyKickOrBash, 0);
+            ctrl.Bindings["FeintOrSheathe"] = new KeyBindingPair((int)KeyFeintOrSheathe, 0);
+            ctrl.Bindings["QuickDrop"] = new KeyBindingPair((int)KeyQuickDrop, 0);
+            ctrl.Bindings["Prone"] = new KeyBindingPair((int)KeyProne, 0);
+            ctrl.Bindings["Dodge"] = new KeyBindingPair((int)KeyDodge, 0);
+            ctrl.Bindings["CameraToggle"] = new KeyBindingPair((int)KeyCameraToggle, 0);
+            ctrl.CourseAssistKeyCode = (int)KeyCourseAssist;
         }
 #else
         public static void SaveToPrefs()
         {
+            UnifiedSettingsStore.Shared.MutateAndSave(cfg =>
+            {
+                GameplayAndHudSettings hud = cfg.GameplayAndHud;
+                GraphicsAndPerformanceSettings gfx = cfg.GraphicsAndPerformance;
+                AudioUserSettings aud = cfg.Audio;
+                ControlsUserSettings ctrl = cfg.Controls;
+
+                ctrl.MouseSensitivity = MouseSensitivity;
+                ctrl.InvertMouseY = InvertMouseY;
+                ctrl.CameraFieldOfView = CameraFieldOfView;
+                ctrl.WeaponViewDistanceOffset = WeaponViewDistanceOffset;
+                gfx.CameraFieldOfView = CameraFieldOfView;
+                gfx.RenderDistanceChunks = RenderDistanceChunks;
+                aud.MasterVolume = MasterVolume;
+                aud.CombatSfxVolume = CombatSfxVolume;
+                aud.AmbientVolume = AmbientVolume;
+
+                hud.EnableEnvironmentalEffects = EnableEnvironmentalEffects;
+                hud.EnableFeedbackToasts = ShowHudFeedbackToasts;
+                hud.InteractionPromptMode = (WorldInteractionPromptMode)Math.Clamp((int)InteractionPromptMode, 0, 2);
+                hud.ApplyPromptCategoryMask(InteractionPromptCategoryMask);
+                hud.ColorblindMode = (ColorblindPaletteMode)Math.Clamp((int)ColorblindMode, 0, 3);
+                hud.TimeScaleMultiplier = TimeScaleMultiplier;
+                hud.DifficultyPreset = Math.Clamp(DifficultyPreset, 0, 5);
+                hud.CreatureAggressionMultiplier = CreatureAggressionMultiplier;
+                hud.CreatureHealthMultiplier = CreatureHealthMultiplier;
+                hud.CreatureDamageMultiplier = CreatureDamageMultiplier;
+                hud.PlayerCombatDamageMultiplier = PlayerCombatDamageMultiplier;
+                hud.MiningSpeedMultiplier = MiningSpeedMultiplier;
+                hud.PlayerMoveSpeedMultiplier = PlayerMoveSpeedMultiplier;
+                hud.PlayerJumpMultiplier = PlayerJumpMultiplier;
+                hud.StaminaDrainMultiplier = StaminaDrainMultiplier;
+                hud.ToolDurabilityLossMultiplier = ToolDurabilityLossMultiplier;
+
+                gfx.EnableSubChunkPartialMeshing = EnableSubChunkPartialMeshing;
+                gfx.EnableUndergroundCaveCulling = EnableUndergroundCaveCulling;
+                gfx.EnableDistantHorizonLod = EnableDistantHorizonLod;
+                gfx.EnableBurstAndAsyncBakeMesh = EnableBurstAndAsyncBakeMesh;
+                gfx.EnableFlowFieldAndSpatialBoids = EnableFlowFieldAndSpatialBoids;
+                gfx.EnableViewConeChunkStreaming = EnableViewConeChunkStreaming;
+            }, persistToDisk: true);
         }
 #endif
 
-        public static void ApplyDifficultyPreset(int preset)
+        public static void ApplyDifficultyPresetValuesOnly(int preset)
         {
-            DifficultyPreset = Math.Clamp(preset, 0, 4);
+            DifficultyPreset = Math.Clamp(preset, 0, 5);
             switch (DifficultyPreset)
             {
                 case 0: // Barışçıl (Peaceful)
@@ -335,6 +416,11 @@ namespace Stratocraft.Character
                     CreatureDamageMultiplier = 2.20f;
                     break;
             }
+        }
+
+        public static void ApplyDifficultyPreset(int preset)
+        {
+            ApplyDifficultyPresetValuesOnly(Math.Clamp(preset, 0, 4));
             SaveToPrefs();
         }
 

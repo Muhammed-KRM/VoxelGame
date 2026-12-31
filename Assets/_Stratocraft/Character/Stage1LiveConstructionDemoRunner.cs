@@ -24,7 +24,7 @@ namespace Stratocraft.Character
 
         private static readonly string[] s_StageLabels =
         {
-            "1: Şantiye Düzleme & Malzemeler",
+            "1: Şantiye Düzleme, Temel Kazısı & Malzemeler",
             "2: 3B Plan & Bağımlılık Grafı (DAG)",
             "3: Temel & Ana Taşıyıcı Direk/Kolon",
             "4: Oluk / Kalıp / Çapraz / Duvar",
@@ -49,9 +49,12 @@ namespace Stratocraft.Character
         public int CurrentStagePiecesPlaced { get; private set; }
         public float ConcreteCureProgress01 { get; private set; }
         public bool IsCuringConcretePhase { get; private set; }
+        public int LastExcavatedVoxelCount { get; private set; }
 
         /// <summary>(schoolIdx) -> (plannedTotalPieceCount) — santiye + malzemeler + plan SADECE 1 kez kurulur!</summary>
         public Func<int, int>? OnPrepareSiteAndBlueprint;
+        /// <summary>(schoolIdx) -> carvedVoxelCount — Asama 0/1 gorunur -1.60m temel cukuru kazisi (HouseConstructionPipeline).</summary>
+        public Func<int, int>? OnExcavateFoundationPit;
         /// <summary>(schoolIdx, stage3To10, batchSize, out hasMoreInStage) -> spawnedNow</summary>
         public delegate int SpawnPieceBatchDelegate(int schoolIdx, int stage, int batchSize, out bool hasMoreInStage);
         public SpawnPieceBatchDelegate? OnSpawnPieceBatch;
@@ -96,8 +99,10 @@ namespace Stratocraft.Character
             OnPrepareToolForStage?.Invoke(ActiveSchoolIndex, 1);
             int planned = OnPrepareSiteAndBlueprint != null ? OnPrepareSiteAndBlueprint(ActiveSchoolIndex) : 0;
             TotalPiecesPlanned = Mathf.Max(0, planned);
-            Debug.Log($"[F2-LIVE-BUILD][INIT] school={s_SchoolNames[ActiveSchoolIndex]} plannedPieces={TotalPiecesPlanned}");
-            OnStatusMessage?.Invoke($"🤖 Canlı İnşa başladı [{s_SchoolNames[ActiveSchoolIndex]}] — {TotalPiecesPlanned} parça tek tek inşa edilecek!");
+            LastExcavatedVoxelCount = OnExcavateFoundationPit != null ? Mathf.Max(0, OnExcavateFoundationPit(ActiveSchoolIndex)) : 0;
+            Debug.Log($"[F2-LIVE-BUILD][INIT] school={s_SchoolNames[ActiveSchoolIndex]} plannedPieces={TotalPiecesPlanned} excavatedVoxels={LastExcavatedVoxelCount}");
+            string pitSuffix = LastExcavatedVoxelCount > 0 ? $" · ⛏️ Temel çukuru kazıldı ({LastExcavatedVoxelCount} voksel)" : string.Empty;
+            OnStatusMessage?.Invoke($"🤖 Canlı İnşa başladı [{s_SchoolNames[ActiveSchoolIndex]}] — {TotalPiecesPlanned} parça tek tek inşa edilecek{pitSuffix}!");
         }
 
         public void Cancel()

@@ -1,6 +1,6 @@
 #if UNITY_5_3_OR_NEWER
 #nullable enable
-using System.Collections.Generic;
+using System.Collections.Generic; using Stratocraft.Contracts.Items;
 using Stratocraft.Core.Constants;
 using Stratocraft.Inventory.Data;
 using Stratocraft.Inventory.Rendering;
@@ -230,7 +230,7 @@ namespace Stratocraft.Character
                 bool modHeld = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ||
                                Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl) ||
                                Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
-                if (!modHeld && Input.GetKeyDown(KeyCode.R))
+                if (!modHeld && StratocraftDualInput.GetKeyDown(KeyCode.R))
                 {
                     if (aimedAtStone)
                     {
@@ -338,7 +338,7 @@ namespace Stratocraft.Character
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
 
-            if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
+            if (StratocraftDualInput.GetKeyDown(KeyCode.Escape) || StratocraftDualInput.GetMouseButtonDown(1))
             {
                 Phase = KnappingSessionPhase.Idle;
                 _targetSource = GroundStoneTargetSource.None;
@@ -348,22 +348,22 @@ namespace Stratocraft.Character
                 return;
             }
 
-            if (Input.GetKeyDown(KeyCode.Alpha1) || Input.GetKeyDown(KeyCode.Keypad1))
+            if (StratocraftDualInput.GetKeyDown(KeyCode.Alpha1) || StratocraftDualInput.GetKeyDown(KeyCode.Keypad1))
             {
                 StartKnappingWithTemplate(KnappingTemplateId.PickaxeHead, miningCtrl, holsterCtrl);
                 return;
             }
-            if (Input.GetKeyDown(KeyCode.Alpha2) || Input.GetKeyDown(KeyCode.Keypad2))
+            if (StratocraftDualInput.GetKeyDown(KeyCode.Alpha2) || StratocraftDualInput.GetKeyDown(KeyCode.Keypad2))
             {
                 StartKnappingWithTemplate(KnappingTemplateId.AxeHead, miningCtrl, holsterCtrl);
                 return;
             }
-            if (Input.GetKeyDown(KeyCode.Alpha3) || Input.GetKeyDown(KeyCode.Keypad3))
+            if (StratocraftDualInput.GetKeyDown(KeyCode.Alpha3) || StratocraftDualInput.GetKeyDown(KeyCode.Keypad3))
             {
                 StartKnappingWithTemplate(KnappingTemplateId.HammerHead, miningCtrl, holsterCtrl);
                 return;
             }
-            if (Input.GetKeyDown(KeyCode.Alpha4) || Input.GetKeyDown(KeyCode.Keypad4))
+            if (StratocraftDualInput.GetKeyDown(KeyCode.Alpha4) || StratocraftDualInput.GetKeyDown(KeyCode.Keypad4))
             {
                 StartKnappingWithTemplate(KnappingTemplateId.KnifeBlade, miningCtrl, holsterCtrl);
                 return;
@@ -507,7 +507,7 @@ namespace Stratocraft.Character
                 return;
             }
 
-            if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
+            if (StratocraftDualInput.GetKeyDown(KeyCode.Escape) || StratocraftDualInput.GetMouseButtonDown(1))
             {
                 miningCtrl.LastFeedbackText =
                     "🪨 TAŞ YONTMA DURAKLATILDI: Yontulan taş yerde olduğu şekliyle bırakıldı (Çakmaktaşı + [R] ile devam edebilirsiniz).";
@@ -515,7 +515,7 @@ namespace Stratocraft.Character
                 return;
             }
 
-            if (_session.CanFinishHarvest && Stage1GameSettings.IsActionKeyDown(Stage1GameSettings.KeyInteract))
+            if (_session.CanFinishHarvest && Stage1InteractionRouterBridge.IsInteractKeyDown())
             {
                 CompleteHarvestAndGiveHead(miningCtrl, holsterCtrl, combatBridge);
                 return;

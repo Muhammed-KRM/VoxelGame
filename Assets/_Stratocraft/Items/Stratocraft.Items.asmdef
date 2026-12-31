@@ -1,0 +1,19 @@
+{
+  "name": "Stratocraft.Items",
+  "rootNamespace": "Stratocraft.Items",
+  "references": [
+    "Stratocraft.Contracts",
+    "Stratocraft.Core",
+    "Stratocraft.Rendering",
+    "Stratocraft.Voxel"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": true,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
