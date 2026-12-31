@@ -1626,17 +1626,18 @@ namespace Stratocraft.Physics.RigidTimber
                     // B.5a (Q-B6): Yatay betonarme kiris SADECE GEOMETRI kontrolu (accumLoadKg BURADA KULLANILMAZ!)
                     // Rotasyonlu (localY = uzunluk) kirisler dahil 3 eksen uzerinden dunya boyutlari cozulur!
                     if (p.Kind == RigidTimberPieceKind.ConcreteElement && (p.Flags & 2) == 0 &&
+                        !IsBareRebarMesh(i, pieceMaterialIds) &&
                         IsHorizontalConcreteBeamOrSlab(in p, out bool isSlabB5a, out Vector3 localLongC, out Vector3 axisWC, out float longHalfC, out float bBeamA, out float hBeamA) &&
                         !isSlabB5a)
                     {
                         bool isDesignedCant = (uint)i < (uint)pieceStructuralMetaFlags.Length &&
                                               (pieceStructuralMetaFlags[i] & (byte)PieceStructuralMetaFlags.IsDesignedCantilever) != 0;
                         float cantLim = isDesignedCant ? ConcreteCantileverLimitDesignedM : ConcreteCantileverLimitStandardM;
-                        bool isThick = bBeamA >= 0.33f || hBeamA >= 0.40f;
+                        bool isThick = bBeamA >= 0.33f || hBeamA >= 0.40f || longHalfC * 2f >= 4.50f;
                         float spanLim = isThick ? ConcreteBeamSpanLimitThickM : ConcreteBeamSpanLimitStandardM;
 
                         int kSup = CollectSortedLowerSupportProjections(
-                            i, in p, localLongC, longHalfC, pieces, bonds, visited, sortedProjScratch);
+                            i, in p, localLongC, longHalfC, pieces, bonds, visited, sortedProjScratch, pieceMaterialIds);
                         float leftCant = kSup > 0 ? MathF.Max(0f, sortedProjScratch[0] - (-longHalfC)) : longHalfC * 2f;
                         float rightCant = kSup > 0 ? MathF.Max(0f, longHalfC - sortedProjScratch[kSup - 1]) : longHalfC * 2f;
                         float maxCant = MathF.Max(leftCant, rightCant);
@@ -1956,6 +1957,7 @@ namespace Stratocraft.Physics.RigidTimber
                         }
                     }
                     else if (p.Kind == RigidTimberPieceKind.ConcreteElement && (p.Flags & 2) == 0 &&
+                             !IsBareRebarMesh(i, pieceMaterialIds) &&
                              IsHorizontalConcreteBeamOrSlab(in p, out bool isSlabElem, out Vector3 localLongC, out Vector3 axisWC, out float longHalf, out float beamWidthM, out float beamHeightM))
                     {
                         ConcreteMixKind mix = (uint)i < (uint)pieceConcreteMixKinds.Length && pieceConcreteMixKinds[i] != 0
@@ -1980,7 +1982,7 @@ namespace Stratocraft.Physics.RigidTimber
 
                             float longLen = MathF.Max(0.25f, longHalf * 2f);
                             int kSup = CollectSortedLowerSupportProjections(
-                                i, in p, localLongC, longHalf, pieces, bonds, visited, sortedProjScratch);
+                                i, in p, localLongC, longHalf, pieces, bonds, visited, sortedProjScratch, pieceMaterialIds);
                             float leftCant = kSup > 0 ? MathF.Max(0f, sortedProjScratch[0] + longHalf) : longLen;
                             float rightCant = kSup > 0 ? MathF.Max(0f, longHalf - sortedProjScratch[kSup - 1]) : longLen;
                             float maxCant = MathF.Max(leftCant, rightCant);
@@ -2096,7 +2098,7 @@ namespace Stratocraft.Physics.RigidTimber
 
                             CollectSlabSupportsBiaxial(
                                 i, in p, pieces, bonds, visited, slabProjX, slabProjZ, slabSupPts,
-                                out int kX, out int kZ, out int supPtsCount);
+                                out int kX, out int kZ, out int supPtsCount, pieceMaterialIds);
 
                             float leftCantX = kX > 0 ? MathF.Max(0f, slabProjX[0] + halfX) : lenX;
                             float rightCantX = kX > 0 ? MathF.Max(0f, halfX - slabProjX[kX - 1]) : lenX;
@@ -3806,6 +3808,52 @@ namespace Stratocraft.Physics.RigidTimber
             return localVertHalf < localHorizMax * 0.75f && MathF.Abs(axisWorld.Y) <= 0.35f;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsBareRebarMesh(int pieceIdx, ReadOnlySpan<byte> pieceMaterialIds)
+        {
+            return (uint)pieceIdx < (uint)pieceMaterialIds.Length &&
+                   pieceMaterialIds[pieceIdx] == MaterialIdCatalog.SteelRebarMesh;
+        }
+
+        /// <summary>
+        /// Balyoz/TNT ile bir betonarme eleman kirildiginda, ayni adada ve icinde gomulu duran
+        /// ortusen donati kafesi (RebarCage) parcalarini da kaldirip baglarini koparir.
+        /// </summary>
+        public static int TryRemoveCoLocatedRebarCages(
+            int smashedPieceIdx,
+            Span<RigidStructurePiece> pieces,
+            Span<byte> pieceRemoved,
+            ReadOnlySpan<byte> pieceMaterialIds,
+            Span<CornerBond4Interface> bonds)
+        {
+            if ((uint)smashedPieceIdx >= (uint)pieces.Length) return 0;
+            ref readonly RigidStructurePiece target = ref pieces[smashedPieceIdx];
+            if (target.Kind != RigidTimberPieceKind.ConcreteElement || IsBareRebarMesh(smashedPieceIdx, pieceMaterialIds))
+            {
+                return 0;
+            }
+            ComputeWorldHalfExtents(in target, out Vector3 tWHe);
+            float tMinY = target.Position.Y - tWHe.Y;
+            float tMaxY = target.Position.Y + tWHe.Y;
+            int removed = 0;
+            for (int i = 0; i < pieces.Length; i++)
+            {
+                if (i == smashedPieceIdx || pieceRemoved[i] != 0) continue;
+                if (pieces[i].IslandId != target.IslandId || !IsBareRebarMesh(i, pieceMaterialIds)) continue;
+                float dx = pieces[i].Position.X - target.Position.X;
+                float dz = pieces[i].Position.Z - target.Position.Z;
+                if (dx * dx + dz * dz > 0.45f * 0.45f) continue;
+                ComputeWorldHalfExtents(in pieces[i], out Vector3 rWHe);
+                if (pieces[i].Position.Y + rWHe.Y < tMinY - 0.15f || pieces[i].Position.Y - rWHe.Y > tMaxY + 0.15f) continue;
+                pieceRemoved[i] = 1;
+                pieces[i].Flags &= unchecked((byte)~RigidStructurePiece.FlagGroundedAnchor);
+                pieces[i].State = RigidTimberState.StaticLooseEntity;
+                BreakAllBondsForPiece(bonds, pieces[i].PieceId);
+                removed++;
+            }
+            return removed;
+        }
+
         private static int CollectSortedLowerSupportProjections(
             int pieceIdx,
             in RigidStructurePiece p,
@@ -3814,7 +3862,8 @@ namespace Stratocraft.Physics.RigidTimber
             Span<RigidStructurePiece> pieces,
             Span<CornerBond4Interface> bonds,
             byte[] visited,
-            Span<float> sortedOut)
+            Span<float> sortedOut,
+            ReadOnlySpan<byte> pieceMaterialIds = default)
         {
             int[] adjHead = _tlsAdjHead!;
             int[] adjNext = _tlsAdjNext!;
@@ -3836,6 +3885,7 @@ namespace Stratocraft.Physics.RigidTimber
                 if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
                 int otherIdx = adjTo[e];
                 if (otherIdx < 0 || visited[otherIdx] == 0 || pieces[otherIdx].State != RigidTimberState.StaticAnchored) continue;
+                if (IsBareRebarMesh(otherIdx, pieceMaterialIds)) continue;
 
                 // 5N1K Hata #7 (3-Kural Alt Tasiyici Filtresi — DUNYA Y ekseni ile!):
                 // Ayni kottaki yatay komsu kiris/doseme yan baglari ve ustten binen elemanlar alt destek SAYILMAZ!
@@ -3848,10 +3898,11 @@ namespace Stratocraft.Physics.RigidTimber
                 bool lowerBeamBelow = otherTopY <= pBottomY + 0.14f && otherP.Position.Y < p.Position.Y - 0.06f;
 
                 bool ruleGrounded = (otherP.Flags & 2) != 0 && verticalOrGroundedBelow;
+                bool allowMasonryAsVert = !((p.Kind == RigidTimberPieceKind.ConcreteElement || p.Kind == RigidTimberPieceKind.SteelHBeam) && beamLongHalf * 2f >= 2.40f);
                 bool isVerticalSupport =
                     verticalOrGroundedBelow &&
                     (otherP.Kind == RigidTimberPieceKind.Post ||
-                     otherP.Kind == RigidTimberPieceKind.MasonryBlock ||
+                     (allowMasonryAsVert && otherP.Kind == RigidTimberPieceKind.MasonryBlock) ||
                      otherP.Kind == RigidTimberPieceKind.ShoringProp ||
                      ((otherP.Kind == RigidTimberPieceKind.ConcreteElement || otherP.Kind == RigidTimberPieceKind.SteelHBeam) &&
                       otherWHe.Y >= 0.45f && otherWHe.Y >= MathF.Min(otherWHe.X, otherWHe.Z) * 1.10f));
@@ -3862,7 +3913,7 @@ namespace Stratocraft.Physics.RigidTimber
                      otherP.Kind == RigidTimberPieceKind.SteelHBeam ||
                      otherP.Kind == RigidTimberPieceKind.Beam ||
                      otherP.Kind == RigidTimberPieceKind.TieBeam) &&
-                    HasDirectLowerSupportAtPass(otherIdx, in otherP, pieces, bonds, visited);
+                    HasDirectLowerSupportAtPass(otherIdx, in otherP, pieces, bonds, visited, pieceMaterialIds);
                 // Dik (perpendicular) ayni kat ana kiris mesneti (merdiven boslugu / tali kirisler icin):
                 // Ayni dogrultudaki konsol devami (|Dot| >= 0.35f) kesinlikle RED;
                 // yalnizca iki ucundan destekli (konsol olmayan) veya birlesim yakininda dusey mesnedi olan dik ana kiris kabul!
@@ -3870,19 +3921,27 @@ namespace Stratocraft.Physics.RigidTimber
                 if (!ruleGrounded && !isVerticalSupport && !ruleLowerMainBeam &&
                     MathF.Abs(otherP.Position.Y - p.Position.Y) <= 0.35f &&
                     (otherP.Kind == RigidTimberPieceKind.ConcreteElement || otherP.Kind == RigidTimberPieceKind.SteelHBeam) &&
-                    HasDirectLowerSupportAtPass(otherIdx, in otherP, pieces, bonds, visited))
+                    HasDirectLowerSupportAtPass(otherIdx, in otherP, pieces, bonds, visited, pieceMaterialIds))
                 {
-                    bool otherBothEnds = IsHorizontalBeamSupportedAtBothEnds(otherIdx, in otherP, pieces, bonds, visited);
+                    bool otherBothEnds = IsHorizontalBeamSupportedAtBothEnds(otherIdx, in otherP, pieces, bonds, visited, 0, pieceMaterialIds);
                     if (beamLongHalf * 2f <= 1.50f && otherBothEnds)
                     {
                         isPerpMainBeamSameFloor = true;
                     }
-                    else if (IsHorizontalConcreteBeamOrSlab(in otherP, out bool otherIsSlab, out _, out Vector3 otherAxisW, out _, out _, out _) &&
-                             !otherIsSlab &&
-                             MathF.Abs(Vector3.Dot(axisWorldN, otherAxisW)) < 0.35f &&
-                             otherBothEnds)
+                    else if (IsHorizontalConcreteBeamOrSlab(in otherP, out bool otherIsSlab, out _, out Vector3 otherAxisW, out _, out _, out _) && !otherIsSlab)
                     {
-                        isPerpMainBeamSameFloor = true;
+                        float axisDot = MathF.Abs(Vector3.Dot(axisWorldN, otherAxisW));
+                        if (axisDot < 0.35f && otherBothEnds)
+                        {
+                            isPerpMainBeamSameFloor = true;
+                        }
+                        else if ((p.Kind == RigidTimberPieceKind.ConcreteElement || p.Kind == RigidTimberPieceKind.SteelHBeam) &&
+                                 MathF.Abs(otherP.Position.Y - p.Position.Y) <= 0.18f &&
+                                 axisDot >= 0.92f)
+                        {
+                            // Ayni dogrultuda kesilmis (plateSegs >= 2) monolitik betonarme kiris surekliligi
+                            isPerpMainBeamSameFloor = true;
+                        }
                     }
                 }
                 if (!ruleGrounded && !isVerticalSupport && !ruleLowerMainBeam && !isPerpMainBeamSameFloor) continue;
@@ -3913,7 +3972,8 @@ namespace Stratocraft.Physics.RigidTimber
             in RigidStructurePiece beamP,
             Span<RigidStructurePiece> pieces,
             Span<CornerBond4Interface> bonds,
-            byte[] visited)
+            byte[] visited,
+            ReadOnlySpan<byte> pieceMaterialIds = default)
         {
             if ((beamP.Flags & 2) != 0) return true;
             int[] adjHead = _tlsAdjHead!;
@@ -3922,6 +3982,7 @@ namespace Stratocraft.Physics.RigidTimber
             int[] adjBondIdx = _tlsAdjBondIdx!;
             ComputeWorldHalfExtents(in beamP, out Vector3 bWHe);
             float bBotY = beamP.Position.Y - bWHe.Y;
+            bool allowMasonryAsVert = !((beamP.Kind == RigidTimberPieceKind.ConcreteElement || beamP.Kind == RigidTimberPieceKind.SteelHBeam) && MathF.Max(bWHe.X, bWHe.Z) * 2f >= 2.40f);
 
             for (int e = adjHead[beamIdx]; e >= 0; e = adjNext[e])
             {
@@ -3930,13 +3991,15 @@ namespace Stratocraft.Physics.RigidTimber
                 if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
                 int sIdx = adjTo[e];
                 if (sIdx < 0 || visited[sIdx] == 0 || pieces[sIdx].State != RigidTimberState.StaticAnchored) continue;
+                if (IsBareRebarMesh(sIdx, pieceMaterialIds)) continue;
                 ref readonly RigidStructurePiece sp = ref pieces[sIdx];
+                if (!allowMasonryAsVert && sp.Kind == RigidTimberPieceKind.MasonryBlock) continue;
                 ComputeWorldHalfExtents(in sp, out Vector3 spWHe);
                 if (sp.Position.Y >= beamP.Position.Y - 0.06f) continue;
                 if ((sp.Position.Y - spWHe.Y) >= bBotY - 0.05f) continue;
                 if ((sp.Flags & 2) != 0 ||
                     sp.Kind == RigidTimberPieceKind.Post ||
-                    sp.Kind == RigidTimberPieceKind.MasonryBlock ||
+                    (allowMasonryAsVert && sp.Kind == RigidTimberPieceKind.MasonryBlock) ||
                     sp.Kind == RigidTimberPieceKind.ShoringProp ||
                     ((sp.Kind == RigidTimberPieceKind.ConcreteElement || sp.Kind == RigidTimberPieceKind.SteelHBeam) &&
                      spWHe.Y >= 0.45f && spWHe.Y >= MathF.Min(spWHe.X, spWHe.Z) * 1.10f))
@@ -4000,7 +4063,8 @@ namespace Stratocraft.Physics.RigidTimber
             Span<RigidStructurePiece> pieces,
             Span<CornerBond4Interface> bonds,
             byte[] visited,
-            int depth = 0)
+            int depth = 0,
+            ReadOnlySpan<byte> pieceMaterialIds = default)
         {
             if ((beam.Flags & RigidStructurePiece.FlagGroundedAnchor) != 0) return true;
             if (!IsHorizontalConcreteBeamOrSlab(in beam, out bool isSlab, out Vector3 localLong, out Vector3 axisW, out float longHalf, out _, out _) || isSlab)
@@ -4014,6 +4078,7 @@ namespace Stratocraft.Physics.RigidTimber
             int[] adjBondIdx = _tlsAdjBondIdx!;
             ComputeWorldHalfExtents(in beam, out Vector3 bWHe);
             float bBotY = beam.Position.Y - bWHe.Y;
+            bool allowMasonryAsVert = !((beam.Kind == RigidTimberPieceKind.ConcreteElement || beam.Kind == RigidTimberPieceKind.SteelHBeam) && longHalf * 2f >= 2.40f);
             float minU = float.MaxValue;
             float maxU = float.MinValue;
             int supCount = 0;
@@ -4024,7 +4089,9 @@ namespace Stratocraft.Physics.RigidTimber
                 if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
                 int sIdx = adjTo[e];
                 if (sIdx < 0 || visited[sIdx] == 0 || pieces[sIdx].State != RigidTimberState.StaticAnchored) continue;
+                if (IsBareRebarMesh(sIdx, pieceMaterialIds)) continue;
                 ref readonly RigidStructurePiece sp = ref pieces[sIdx];
+                if (!allowMasonryAsVert && sp.Kind == RigidTimberPieceKind.MasonryBlock) continue;
                 ComputeWorldHalfExtents(in sp, out Vector3 spWHe);
                 bool validVert =
                     (sp.Flags & RigidStructurePiece.FlagGroundedAnchor) != 0 ||
@@ -4035,7 +4102,7 @@ namespace Stratocraft.Physics.RigidTimber
                     IsHorizontalConcreteBeamOrSlab(in sp, out bool spIsSlab, out _, out Vector3 spAxisW, out _, out _, out _) &&
                     !spIsSlab &&
                     MathF.Abs(Vector3.Dot(axN, spAxisW.LengthSquared() > 1e-6f ? Vector3.Normalize(spAxisW) : Vector3.UnitX)) < 0.35f &&
-                    IsHorizontalBeamSupportedAtBothEnds(sIdx, in sp, pieces, bonds, visited, depth + 1))
+                    IsHorizontalBeamSupportedAtBothEnds(sIdx, in sp, pieces, bonds, visited, depth + 1, pieceMaterialIds))
                 {
                     validVert = true;
                 }
@@ -4058,9 +4125,10 @@ namespace Stratocraft.Physics.RigidTimber
             Vector3 beamWHe,
             Span<RigidStructurePiece> pieces,
             Span<CornerBond4Interface> bonds,
-            byte[] visited)
+            byte[] visited,
+            ReadOnlySpan<byte> pieceMaterialIds = default)
         {
-            return IsHorizontalBeamSupportedAtBothEnds(beamIdx, in beam, pieces, bonds, visited);
+            return IsHorizontalBeamSupportedAtBothEnds(beamIdx, in beam, pieces, bonds, visited, 0, pieceMaterialIds);
         }
 
         private static void CollectSlabSupportsBiaxial(
@@ -4074,7 +4142,8 @@ namespace Stratocraft.Physics.RigidTimber
             Span<Vector2> supPts,
             out int kX,
             out int kZ,
-            out int supCount)
+            out int supCount,
+            ReadOnlySpan<byte> pieceMaterialIds = default)
         {
             int[] adjHead = _tlsAdjHead!;
             int[] adjNext = _tlsAdjNext!;
@@ -4094,6 +4163,7 @@ namespace Stratocraft.Physics.RigidTimber
                 if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
                 int otherIdx = adjTo[e];
                 if (otherIdx < 0 || visited[otherIdx] == 0 || pieces[otherIdx].State != RigidTimberState.StaticAnchored) continue;
+                if (IsBareRebarMesh(otherIdx, pieceMaterialIds)) continue;
 
                 ComputeWorldHalfExtents(in pieces[otherIdx], out Vector3 otherWHe);
                 float pBotY = p.Position.Y - p.HalfExtents.Y;
@@ -4110,7 +4180,7 @@ namespace Stratocraft.Physics.RigidTimber
                 bool otherIsVerticalOrGrounded =
                     (pieces[otherIdx].Flags & RigidStructurePiece.FlagGroundedAnchor) != 0 ||
                     otherWHe.Y >= MathF.Max(otherWHe.X, otherWHe.Z) * 0.65f;
-                if (!otherIsVerticalOrGrounded && !IsHorizontalBeamSupportedAtBothEnds(otherIdx, in pieces[otherIdx], pieces, bonds, visited))
+                if (!otherIsVerticalOrGrounded && !IsHorizontalBeamSupportedAtBothEnds(otherIdx, in pieces[otherIdx], pieces, bonds, visited, 0, pieceMaterialIds))
                 {
                     float beamBotY = pieces[otherIdx].Position.Y - otherWHe.Y;
                     for (int be = adjHead[otherIdx]; be >= 0; be = adjNext[be])
@@ -4120,7 +4190,9 @@ namespace Stratocraft.Physics.RigidTimber
                         if (bonds[bb].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
                         int sIdx = adjTo[be];
                         if (sIdx < 0 || visited[sIdx] == 0 || pieces[sIdx].State != RigidTimberState.StaticAnchored) continue;
+                        if (IsBareRebarMesh(sIdx, pieceMaterialIds)) continue;
                         ref readonly RigidStructurePiece sp = ref pieces[sIdx];
+                        if (sp.Kind == RigidTimberPieceKind.MasonryBlock) continue;
                         ComputeWorldHalfExtents(in sp, out Vector3 spWHe);
                         bool validVert =
                             (sp.Flags & RigidStructurePiece.FlagGroundedAnchor) != 0 ||

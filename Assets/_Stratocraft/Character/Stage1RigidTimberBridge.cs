@@ -13117,6 +13117,7 @@ namespace Stratocraft.Character
             MarkPieceRemovedAndCleanupVisual(pieceIdx);
             _pieces[pieceIdx].State = RigidTimberState.StaticLooseEntity;
             TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), pid);
+            TimberStaticEquilibriumSolver.TryRemoveCoLocatedRebarCages(pieceIdx, _pieces.AsSpan(0, _pieceCount), _pieceRemoved.AsSpan(0, _pieceCount), _pieceMaterialIds.AsSpan(0, _pieceCount), _bonds.AsSpan(0, _bondCount));
             MarkIslandPlayerModified(islandId);
             MarkIslandDirty(islandId);
             ReevaluateStaticEquilibrium(worldChunks);
@@ -13181,6 +13182,7 @@ namespace Stratocraft.Character
             MarkPieceRemovedAndCleanupVisual(pieceIdx);
             _pieces[pieceIdx].State = RigidTimberState.StaticLooseEntity;
             TimberStaticEquilibriumSolver.BreakAllBondsForPiece(_bonds.AsSpan(0, _bondCount), pid);
+            TimberStaticEquilibriumSolver.TryRemoveCoLocatedRebarCages(pieceIdx, _pieces.AsSpan(0, _pieceCount), _pieceRemoved.AsSpan(0, _pieceCount), _pieceMaterialIds.AsSpan(0, _pieceCount), _bonds.AsSpan(0, _bondCount));
             MarkIslandPlayerModified(islandId);
             MarkIslandDirty(islandId);
             ReevaluateStaticEquilibrium(worldChunks);

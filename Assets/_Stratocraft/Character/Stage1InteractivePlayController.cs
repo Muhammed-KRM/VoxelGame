@@ -19778,6 +19778,7 @@ namespace Stratocraft.Character
                         Debug.Log($"[F2-LIVE-BUILD][STRIP-SWEEP] stage={stage} sweptFormwork={swept} island={_liveBuildIslandId}");
                     }
                 }
+                if (sc == F2BuildingPresetSchool.ReinforcedConcrete && !_liveBuildIsSteelVariant && (stage == 4 || stage >= 10)) { bool bfDirty = false; FoundationBackfillService.BackfillAndSweepSchoolFoundation(_liveBuildPlanSchool, _liveBuildIsSteelVariant, _liveBuildEmits, _liveBuildBaseGroundY, _worldChunks, (cx, cz) => { MarkChunkDirtyFlag((cx, cz), ChunkDirtyFlags.Terrain); _dirtyChunks.Add((cx, cz)); bfDirty = true; }); if (bfDirty) RebuildAllDirtyChunks(forceImmediateAll: true); }
                 // ReevaluateStaticEquilibrium tum bina tamamlanana (stage >= 10) ertelenir -> sifir yarim-insa sacilmasi!
                 _rigidTimberBridge.FlushIncrementalLiveBuild(_liveBuildIslandId, _liveBuildSharedMat, _worldChunks, reevaluateEquilibrium: stage >= 10);
                 _blueprintPlannerCtrl.SyncBuiltNodesFromWorld(_rigidTimberBridge, _timberInteriorCtrl, _miningCtrl);

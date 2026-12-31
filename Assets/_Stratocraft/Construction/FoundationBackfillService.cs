@@ -58,6 +58,30 @@ namespace Stratocraft.Construction
         }
     }
 
+    /// <summary>Donmus beton/yapi elemani koruma kutusu (OBB — acili evlerde eksen sismanligini onler).</summary>
+    public readonly struct WorldObbBounds
+    {
+        public readonly Vector3 Center;
+        public readonly Quaternion InvRotation;
+        public readonly Vector3 HalfExtents;
+
+        public WorldObbBounds(Vector3 center, Quaternion rotation, Vector3 halfExtents)
+        {
+            Center = center;
+            float lenSq = rotation.LengthSquared();
+            InvRotation = lenSq > 1e-6f ? Quaternion.Inverse(Quaternion.Normalize(rotation)) : Quaternion.Identity;
+            HalfExtents = halfExtents;
+        }
+
+        public bool ContainsPointStrict(float x, float y, float z, float insetM = 0.05f)
+        {
+            Vector3 local = Vector3.Transform(new Vector3(x, y, z) - Center, InvRotation);
+            return MathF.Abs(local.X) <= MathF.Max(0f, HalfExtents.X - insetM) &&
+                   MathF.Abs(local.Y) <= MathF.Max(0f, HalfExtents.Y - insetM) &&
+                   MathF.Abs(local.Z) <= MathF.Max(0f, HalfExtents.Z - insetM);
+        }
+    }
+
     /// <summary>Geri dolgu (backfill) sonucu.</summary>
     public readonly struct FoundationBackfillResult
     {
@@ -176,8 +200,143 @@ namespace Stratocraft.Construction
         }
 
         /// <summary>
+        /// _worldChunks uzerinde dis hendek marji ve subasman alti bosluklarini donmus OBB koruma ile geri doldurur.
+        /// </summary>
+        public static FoundationBackfillResult ExecuteBackfillObb(
+            in FoundationBackfillRequest request,
+            Dictionary<(int cx, int cz), uint[]>? worldChunks,
+            ReadOnlySpan<WorldObbBounds> occupiedConcreteObbs,
+            Action<int, int>? onChunkTouched = null)
+        {
+            FoundationPitPlan plan = request.PitPlan;
+            if (!plan.IsRequired || worldChunks == null)
+            {
+                return new FoundationBackfillResult(0, 0, true);
+            }
+
+            float fpMinX = plan.FootprintMinWorld.X;
+            float fpMaxX = plan.FootprintMaxWorld.X;
+            float fpMinZ = plan.FootprintMinWorld.Z;
+            float fpMaxZ = plan.FootprintMaxWorld.Z;
+            // Acili / egimli temel kenarlarini tam kapatmak icin dis dolgu marjini +1.5 m genislet!
+            float outerMargin = plan.MarginM + 1.5f;
+
+            int x0 = (int)MathF.Floor(fpMinX - (request.IncludeOuterTrenchMargin ? outerMargin : 0f));
+            int x1 = (int)MathF.Ceiling(fpMaxX + (request.IncludeOuterTrenchMargin ? outerMargin : 0f));
+            int z0 = (int)MathF.Floor(fpMinZ - (request.IncludeOuterTrenchMargin ? outerMargin : 0f));
+            int z1 = (int)MathF.Ceiling(fpMaxZ + (request.IncludeOuterTrenchMargin ? outerMargin : 0f));
+            int yBot = Math.Clamp(plan.MinVoxelY, 1, 250);
+            // Cevre zeminin gercek ust voksel kotunu ornekle (or. FAR=97 iken cukur kenari tam 97'de kapanir!)
+            int fallbackTopY = Math.Clamp((int)MathF.Floor(plan.BaseGroundY), yBot, 250);
+            int yTopOuter = SampleSurroundingSurfaceY(worldChunks, x0 - 2, x1 + 2, z0 - 2, z1 + 2, yBot, Math.Min(250, fallbackTopY + 4), fallbackTopY);
+            int yTopInner = Math.Max(yBot, yTopOuter - 1);
+
+            int filled = 0;
+            int touchedChunks = 0;
+            HashSet<(int cx, int cz)> dirtySet = new HashSet<(int cx, int cz)>();
+
+            for (int gx = x0; gx <= x1; gx++)
+            {
+                int cx = gx >> 4;
+                int lx = gx - (cx << 4);
+                float cellCenterX = gx + 0.5f;
+                bool insideFootprintX = cellCenterX >= fpMinX && cellCenterX <= fpMaxX;
+
+                for (int gz = z0; gz <= z1; gz++)
+                {
+                    int cz = gz >> 4;
+                    if (!worldChunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null)
+                    {
+                        continue;
+                    }
+
+                    int lz = gz - (cz << 4);
+                    float cellCenterZ = gz + 0.5f;
+                    bool insideFootprintZ = cellCenterZ >= fpMinZ && cellCenterZ <= fpMaxZ;
+                    bool isInsideFootprint = insideFootprintX && insideFootprintZ;
+
+                    if (isInsideFootprint && !request.FillUnderSubfloorVoid) continue;
+                    if (!isInsideFootprint && !request.IncludeOuterTrenchMargin) continue;
+
+                    int colTopY = isInsideFootprint ? yTopInner : yTopOuter;
+                    int chunkMaxY = Math.Min(colTopY, (vox.Length >> 8) - 1);
+                    bool columnModified = false;
+
+                    for (int gy = yBot; gy <= chunkMaxY; gy++)
+                    {
+                        int idx = (gy << 8) | (lz << 4) | lx;
+                        if (vox[idx] != 0u) continue;
+
+                        float cellCenterY = gy + 0.5f;
+                        if (OverlapsAnyObb(occupiedConcreteObbs, cellCenterX, cellCenterY, cellCenterZ))
+                        {
+                            continue;
+                        }
+
+                        byte matId = gy >= chunkMaxY
+                            ? (isInsideFootprint ? request.SubSoilMaterialId : request.SurfaceSoilMaterialId)
+                            : request.SubSoilMaterialId;
+                        vox[idx] = VoxelBitUtility.PackStandard(matId, 127, 0, 0, BlokKokenDurumu.DogalKutle, 0);
+                        filled++;
+                        columnModified = true;
+                    }
+
+                    if (columnModified)
+                    {
+                        if (dirtySet.Add((cx, cz))) { onChunkTouched?.Invoke(cx, cz); touchedChunks++; }
+                        if (lx == 0 && dirtySet.Add((cx - 1, cz))) { onChunkTouched?.Invoke(cx - 1, cz); touchedChunks++; }
+                        if (lx == 15 && dirtySet.Add((cx + 1, cz))) { onChunkTouched?.Invoke(cx + 1, cz); touchedChunks++; }
+                        if (lz == 0 && dirtySet.Add((cx, cz - 1))) { onChunkTouched?.Invoke(cx, cz - 1); touchedChunks++; }
+                        if (lz == 15 && dirtySet.Add((cx, cz + 1))) { onChunkTouched?.Invoke(cx, cz + 1); touchedChunks++; }
+                    }
+                }
+            }
+
+            return new FoundationBackfillResult(filled, touchedChunks, true);
+        }
+
+        private static int SampleSurroundingSurfaceY(
+            Dictionary<(int cx, int cz), uint[]> worldChunks,
+            int rx0, int rx1, int rz0, int rz1,
+            int yMin, int yMax,
+            int fallbackY)
+        {
+            int bestSum = 0;
+            int samples = 0;
+            int stepX = Math.Max(1, (rx1 - rx0) / 8);
+            int stepZ = Math.Max(1, (rz1 - rz0) / 8);
+            for (int gx = rx0; gx <= rx1; gx += stepX)
+            {
+                for (int gz = rz0; gz <= rz1; gz += stepZ)
+                {
+                    bool onRing = gx == rx0 || gx + stepX > rx1 || gz == rz0 || gz + stepZ > rz1;
+                    if (!onRing) continue;
+                    int cx = gx >> 4;
+                    int cz = gz >> 4;
+                    if (!worldChunks.TryGetValue((cx, cz), out uint[]? vox) || vox == null) continue;
+                    int lx = gx - (cx << 4);
+                    int lz = gz - (cz << 4);
+                    int maxY = Math.Min(yMax, (vox.Length >> 8) - 1);
+                    for (int gy = maxY; gy >= yMin; gy--)
+                    {
+                        byte mat = (byte)(vox[(gy << 8) | (lz << 4) | lx] & 0xFFu);
+                        if (mat == MaterialIdCatalog.Grass || mat == MaterialIdCatalog.Dirt || mat == MaterialIdCatalog.Sand || mat == MaterialIdCatalog.Stone)
+                        {
+                            bestSum += gy;
+                            samples++;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (samples == 0) return fallbackY;
+            int avg = (int)MathF.Round((float)bestSum / samples);
+            return Math.Clamp(avg, yMin, yMax);
+        }
+
+        /// <summary>
         /// Faz S0+S2: Temel ve cevre perdesi yerlesimi tamamlandiginda acik hendek + subasman altini
-        /// dogal toprakla geri doldurur ve cevresi acilan kucuk yuzen voksel adalarini supurur.
+        /// donmus OBB koruma ile dogal toprakla geri doldurur ve yalnizca zemin ustundeki kopuk yuzen adalari supurur.
         /// </summary>
         public static FoundationBackfillResult BackfillAndSweepSchoolFoundation(
             Stratocraft.Core.Construction.BuildingSchoolPlanKind school,
@@ -193,34 +352,51 @@ namespace Stratocraft.Construction
                 return new FoundationBackfillResult(0, 0, true);
             }
 
-            var concAabbs = new WorldAabbBounds[Math.Min(elements.Count, 128)];
+            var concObbs = new WorldObbBounds[Math.Min(elements.Count, 256)];
             int concCount = 0;
-            for (int eIdx = 0; eIdx < elements.Count && concCount < concAabbs.Length; eIdx++)
+            for (int eIdx = 0; eIdx < elements.Count && concCount < concObbs.Length; eIdx++)
             {
                 var el = elements[eIdx];
                 if (el.Kind == Stratocraft.Core.Construction.PlanElementKind.ConcreteFoundationSlab ||
                     el.Kind == Stratocraft.Core.Construction.PlanElementKind.ConcreteColumn ||
                     el.Kind == Stratocraft.Core.Construction.PlanElementKind.MasonryPier)
                 {
-                    Stratocraft.Physics.RigidTimber.StructuralPieceSaveMigration.ComputeRotatedHalfExtents(el.Rotation, el.HalfExtents, out Vector3 whe);
-                    concAabbs[concCount++] = new WorldAabbBounds(el.Position - whe, el.Position + whe);
+                    concObbs[concCount++] = new WorldObbBounds(el.Position, el.Rotation, el.HalfExtents);
                 }
             }
 
-            FoundationBackfillResult res = ExecuteBackfill(
+            FoundationBackfillResult res = ExecuteBackfillObb(
                 new FoundationBackfillRequest(in bfPlan),
                 worldChunks,
-                concCount > 0 ? concAabbs.AsSpan(0, concCount) : default,
+                concCount > 0 ? concObbs.AsSpan(0, concCount) : default,
                 onChunkTouched);
 
+            int sweepMinY = Math.Max(1, (int)MathF.Ceiling(bfPlan.BaseGroundY) + 1);
             Stratocraft.Physics.Voxel.FloatingVoxelIslandSweeper.SweepRegion(
                 worldChunks,
-                bfPlan.MinVoxelX, bfPlan.MinVoxelY, bfPlan.MinVoxelZ,
-                bfPlan.MaxVoxelX, bfPlan.MaxVoxelY + 2, bfPlan.MaxVoxelZ,
+                bfPlan.MinVoxelX, sweepMinY, bfPlan.MinVoxelZ,
+                bfPlan.MaxVoxelX, sweepMinY + 3, bfPlan.MaxVoxelZ,
                 haloVoxels: 3,
                 onChunkTouched: onChunkTouched);
 
             return res;
+        }
+
+        private static bool OverlapsAnyObb(
+            ReadOnlySpan<WorldObbBounds> obbs,
+            float x,
+            float y,
+            float z)
+        {
+            for (int i = 0; i < obbs.Length; i++)
+            {
+                if (obbs[i].ContainsPointStrict(x, y, z, insetM: 0.05f))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool OverlapsAnyAabb(
