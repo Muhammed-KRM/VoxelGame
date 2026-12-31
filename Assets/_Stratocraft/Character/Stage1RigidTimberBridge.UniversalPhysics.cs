@@ -3007,6 +3007,7 @@ namespace Stratocraft.Character
                 }
             }
 
+            FoundationBackfillService.BackfillAndSweepSchoolFoundation(school, isSteelFrameVariant, elements, buildingBaseY, worldChunks, onTerrainChunkTouched);
             MarkIslandDirty(islandId);
             MarkStructureDirty();
             ReevaluateStaticEquilibrium(worldChunks);

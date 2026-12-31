@@ -11085,6 +11085,7 @@ namespace Stratocraft.Character
 
             _soilSampler.WorldChunks = worldChunks;
             _voxelReader.WorldChunks = worldChunks;
+            if (worldChunks != null) VoxelDirectGroundSupportEvaluator.StripUnderminedGroundAnchors(_voxelReader, _pieces.AsSpan(0, _pieceCount), _pieceRemoved.AsSpan(0, _pieceCount), _pieceMaterialIds.AsSpan(0, _pieceCount), _pieceRole.AsSpan(0, _pieceCount), EffectiveActionTraceSink, (int)_simTick);
             _staticSolver.ActionTraceSink = EffectiveActionTraceSink;
             int totalWoken = 0;
             if (evalAll)

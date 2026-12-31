@@ -1835,7 +1835,7 @@ namespace Stratocraft.Physics.RigidTimber
                     int dc = downCount[upper];
                     if (dc <= 0) continue;
 
-                    double factor = dc <= 1 ? 0.55 : (1.0 / dc);
+                    double factor = dc <= 1 ? 1.0 : (1.0 / dc);
                     for (int e = adjHead[upper]; e >= 0; e = adjNext[e])
                     {
                         int b = adjBondIdx[e];
@@ -2134,7 +2134,16 @@ namespace Stratocraft.Physics.RigidTimber
                                 }
                             }
 
-                            if ((kX == 0 && kZ == 0) || lCornerDiagFail)
+                            // Faz S4 (HATA-3): Tek eksen dolu gorunse bile karsi eksende > cantLim acik on-cephe konsolu varsa
+                            // (or. on kolonlar kirilinca z=-3.20m -> 3.40m acik konsol) OR kisa-devresi plakayi kurtaramaz!
+                            bool severeUnbracedCantilever =
+                                (kX == 0 || kZ == 0) ||
+                                (maxCantX > cantLim && mEdCantX > mRdSlabEff * 0.50) ||
+                                (maxCantZ > cantLim && mEdCantZ > mRdSlabEff * 0.50) ||
+                                maxCantX > cantLim * 1.35f ||
+                                maxCantZ > cantLim * 1.35f;
+
+                            if ((kX == 0 && kZ == 0) || lCornerDiagFail || severeUnbracedCantilever)
                             {
                                 p.Damage01 = 1.0f;
                                 BreakAllBondsForPieceFast(bonds, i);
@@ -3730,17 +3739,43 @@ namespace Stratocraft.Physics.RigidTimber
             out float heightFull)
         {
             ComputeWorldHalfExtents(in p, out Vector3 wHe);
-            float horizMax = MathF.Max(wHe.X, wHe.Z);
-            float horizMin = MathF.Min(wHe.X, wHe.Z);
-            isSlab = wHe.Y <= horizMin * 0.45f;
-            heightFull = MathF.Max(0.05f, wHe.Y * 2f);
-            widthFull = MathF.Max(0.05f, horizMin * 2f);
-            longHalf = MathF.Max(0.05f, horizMax);
-
-            // 3 yerel eksenden hangisi en uzun yatay dunya eksenine en yakin? (Rotasyonlu localY kirisleri yakalar!)
             Vector3 ax = Vector3.Transform(Vector3.UnitX, p.Rotation);
             Vector3 ay = Vector3.Transform(Vector3.UnitY, p.Rotation);
             Vector3 az = Vector3.Transform(Vector3.UnitZ, p.Rotation);
+
+            // Faz S4 (HATA-3 Kesin Cozumu): Donmus kirislerde dunya AABB (wHe) sisip kirisi doseme (isSlab)
+            // gibi siniflandirmasin diye kalinlik/genislik siniflandirmasi yerel eksenlerden yapilir!
+            float absAxY = MathF.Abs(ax.Y);
+            float absAyY = MathF.Abs(ay.Y);
+            float absAzY = MathF.Abs(az.Y);
+            float localVertHalf, localH0, localH1;
+            if (absAyY >= absAxY && absAyY >= absAzY)
+            {
+                localVertHalf = p.HalfExtents.Y;
+                localH0 = p.HalfExtents.X;
+                localH1 = p.HalfExtents.Z;
+            }
+            else if (absAxY >= absAzY)
+            {
+                localVertHalf = p.HalfExtents.X;
+                localH0 = p.HalfExtents.Y;
+                localH1 = p.HalfExtents.Z;
+            }
+            else
+            {
+                localVertHalf = p.HalfExtents.Z;
+                localH0 = p.HalfExtents.X;
+                localH1 = p.HalfExtents.Y;
+            }
+            float localHorizMin = MathF.Min(localH0, localH1);
+            float localHorizMax = MathF.Max(localH0, localH1);
+
+            isSlab = localVertHalf <= localHorizMin * 0.45f;
+            heightFull = MathF.Max(0.05f, localVertHalf * 2f);
+            widthFull = MathF.Max(0.05f, localHorizMin * 2f);
+            longHalf = MathF.Max(0.05f, localHorizMax);
+
+            // 3 yerel eksenden hangisi en uzun yatay dunya eksenine en yakin? (Rotasyonlu localY kirisleri yakalar!)
             float hx = p.HalfExtents.X * MathF.Sqrt(ax.X * ax.X + ax.Z * ax.Z);
             float hy = p.HalfExtents.Y * MathF.Sqrt(ay.X * ay.X + ay.Z * ay.Z);
             float hz = p.HalfExtents.Z * MathF.Sqrt(az.X * az.X + az.Z * az.Z);
@@ -3766,9 +3801,9 @@ namespace Stratocraft.Physics.RigidTimber
 
             if (isSlab)
             {
-                return MathF.Abs(ay.Y) >= 0.55f || wHe.Y <= horizMin * 0.45f;
+                return MathF.Abs(ay.Y) >= 0.55f || localVertHalf <= localHorizMin * 0.45f;
             }
-            return wHe.Y < horizMax * 0.75f && MathF.Abs(axisWorld.Y) <= 0.35f;
+            return localVertHalf < localHorizMax * 0.75f && MathF.Abs(axisWorld.Y) <= 0.35f;
         }
 
         private static int CollectSortedLowerSupportProjections(
@@ -3829,20 +3864,23 @@ namespace Stratocraft.Physics.RigidTimber
                      otherP.Kind == RigidTimberPieceKind.TieBeam) &&
                     HasDirectLowerSupportAtPass(otherIdx, in otherP, pieces, bonds, visited);
                 // Dik (perpendicular) ayni kat ana kiris mesneti (merdiven boslugu / tali kirisler icin):
-                // Ayni dogrultudaki konsol devami (|Dot| >= 0.35f) kesinlikle RED; yalnizca kolon/temel destekli dik ana kiris kabul!
+                // Ayni dogrultudaki konsol devami (|Dot| >= 0.35f) kesinlikle RED;
+                // yalnizca iki ucundan destekli (konsol olmayan) veya birlesim yakininda dusey mesnedi olan dik ana kiris kabul!
                 bool isPerpMainBeamSameFloor = false;
                 if (!ruleGrounded && !isVerticalSupport && !ruleLowerMainBeam &&
                     MathF.Abs(otherP.Position.Y - p.Position.Y) <= 0.35f &&
                     (otherP.Kind == RigidTimberPieceKind.ConcreteElement || otherP.Kind == RigidTimberPieceKind.SteelHBeam) &&
                     HasDirectLowerSupportAtPass(otherIdx, in otherP, pieces, bonds, visited))
                 {
-                    if (beamLongHalf * 2f <= 1.50f)
+                    bool otherBothEnds = IsHorizontalBeamSupportedAtBothEnds(otherIdx, in otherP, pieces, bonds, visited);
+                    if (beamLongHalf * 2f <= 1.50f && otherBothEnds)
                     {
                         isPerpMainBeamSameFloor = true;
                     }
                     else if (IsHorizontalConcreteBeamOrSlab(in otherP, out bool otherIsSlab, out _, out Vector3 otherAxisW, out _, out _, out _) &&
                              !otherIsSlab &&
-                             MathF.Abs(Vector3.Dot(axisWorldN, otherAxisW)) < 0.35f)
+                             MathF.Abs(Vector3.Dot(axisWorldN, otherAxisW)) < 0.35f &&
+                             otherBothEnds)
                     {
                         isPerpMainBeamSameFloor = true;
                     }
@@ -3956,6 +3994,75 @@ namespace Stratocraft.Physics.RigidTimber
             return false;
         }
 
+        private static bool IsHorizontalBeamSupportedAtBothEnds(
+            int beamIdx,
+            in RigidStructurePiece beam,
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            byte[] visited,
+            int depth = 0)
+        {
+            if ((beam.Flags & RigidStructurePiece.FlagGroundedAnchor) != 0) return true;
+            if (!IsHorizontalConcreteBeamOrSlab(in beam, out bool isSlab, out Vector3 localLong, out Vector3 axisW, out float longHalf, out _, out _) || isSlab)
+            {
+                return false;
+            }
+            Vector3 axN = axisW.LengthSquared() > 1e-6f ? Vector3.Normalize(axisW) : Vector3.UnitX;
+            int[] adjHead = _tlsAdjHead!;
+            int[] adjNext = _tlsAdjNext!;
+            int[] adjTo = _tlsAdjTo!;
+            int[] adjBondIdx = _tlsAdjBondIdx!;
+            ComputeWorldHalfExtents(in beam, out Vector3 bWHe);
+            float bBotY = beam.Position.Y - bWHe.Y;
+            float minU = float.MaxValue;
+            float maxU = float.MinValue;
+            int supCount = 0;
+            for (int e = adjHead[beamIdx]; e >= 0; e = adjNext[e])
+            {
+                int b = adjBondIdx[e];
+                if (bonds[b].IsActive == 0 || bonds[b].IntactCornerCount() == 0) continue;
+                if (bonds[b].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                int sIdx = adjTo[e];
+                if (sIdx < 0 || visited[sIdx] == 0 || pieces[sIdx].State != RigidTimberState.StaticAnchored) continue;
+                ref readonly RigidStructurePiece sp = ref pieces[sIdx];
+                ComputeWorldHalfExtents(in sp, out Vector3 spWHe);
+                bool validVert =
+                    (sp.Flags & RigidStructurePiece.FlagGroundedAnchor) != 0 ||
+                    (sp.Position.Y < beam.Position.Y - 0.12f && (spWHe.Y >= 0.25f || (sp.Position.Y - spWHe.Y) <= bBotY - 0.15f));
+                if (!validVert && depth == 0 &&
+                    MathF.Abs(sp.Position.Y - beam.Position.Y) <= 0.35f &&
+                    (sp.Kind == RigidTimberPieceKind.ConcreteElement || sp.Kind == RigidTimberPieceKind.SteelHBeam) &&
+                    IsHorizontalConcreteBeamOrSlab(in sp, out bool spIsSlab, out _, out Vector3 spAxisW, out _, out _, out _) &&
+                    !spIsSlab &&
+                    MathF.Abs(Vector3.Dot(axN, spAxisW.LengthSquared() > 1e-6f ? Vector3.Normalize(spAxisW) : Vector3.UnitX)) < 0.35f &&
+                    IsHorizontalBeamSupportedAtBothEnds(sIdx, in sp, pieces, bonds, visited, depth + 1))
+                {
+                    validVert = true;
+                }
+                if (!validVert) continue;
+                float u = Vector3.Dot(sp.Position - beam.Position, axN);
+                float uHalf = MathF.Abs(axN.X) * spWHe.X + MathF.Abs(axN.Z) * spWHe.Z;
+                if (u - uHalf < minU) minU = u - uHalf;
+                if (u + uHalf > maxU) maxU = u + uHalf;
+                supCount++;
+            }
+            if (supCount == 0) return false;
+            float leftCant = MathF.Max(0f, minU + longHalf);
+            float rightCant = MathF.Max(0f, longHalf - maxU);
+            return leftCant <= ConcreteCantileverLimitStandardM && rightCant <= ConcreteCantileverLimitStandardM;
+        }
+
+        private static bool HasLowerVerticalSupportUnderHorizontalMember(
+            int beamIdx,
+            in RigidStructurePiece beam,
+            Vector3 beamWHe,
+            Span<RigidStructurePiece> pieces,
+            Span<CornerBond4Interface> bonds,
+            byte[] visited)
+        {
+            return IsHorizontalBeamSupportedAtBothEnds(beamIdx, in beam, pieces, bonds, visited);
+        }
+
         private static void CollectSlabSupportsBiaxial(
             int pieceIdx,
             in RigidStructurePiece p,
@@ -3978,6 +4085,7 @@ namespace Stratocraft.Physics.RigidTimber
             kZ = 0;
             supCount = 0;
             uint pid = p.PieceId;
+            Quaternion invSlabRot = Quaternion.Inverse(p.Rotation);
 
             for (int e = adjHead[pieceIdx]; e >= 0; e = adjNext[e])
             {
@@ -3996,6 +4104,41 @@ namespace Stratocraft.Physics.RigidTimber
                                         pieces[otherIdx].Kind != RigidTimberPieceKind.SteelDeck &&
                                         pieces[otherIdx].Kind != RigidTimberPieceKind.RoofSheathing;
                 if (pieces[otherIdx].Position.Y > p.Position.Y + 0.15f && !extendsBelowSlab) continue;
+
+                // Faz S4 (HATA-3 Kesin Cozumu): Yatay kiris iki ucundan destekliyse tum govdesiyle mesnet olur;
+                // konsol kaldiysa sadece altindaki gercek dusey kolon/duvar/zemin noktalarini izdusurur!
+                bool otherIsVerticalOrGrounded =
+                    (pieces[otherIdx].Flags & RigidStructurePiece.FlagGroundedAnchor) != 0 ||
+                    otherWHe.Y >= MathF.Max(otherWHe.X, otherWHe.Z) * 0.65f;
+                if (!otherIsVerticalOrGrounded && !IsHorizontalBeamSupportedAtBothEnds(otherIdx, in pieces[otherIdx], pieces, bonds, visited))
+                {
+                    float beamBotY = pieces[otherIdx].Position.Y - otherWHe.Y;
+                    for (int be = adjHead[otherIdx]; be >= 0; be = adjNext[be])
+                    {
+                        int bb = adjBondIdx[be];
+                        if (bonds[bb].IsActive == 0 || bonds[bb].IntactCornerCount() == 0) continue;
+                        if (bonds[bb].LoadRole != StructuralBondLoadRole.LoadBearingVerticalOrSeat) continue;
+                        int sIdx = adjTo[be];
+                        if (sIdx < 0 || visited[sIdx] == 0 || pieces[sIdx].State != RigidTimberState.StaticAnchored) continue;
+                        ref readonly RigidStructurePiece sp = ref pieces[sIdx];
+                        ComputeWorldHalfExtents(in sp, out Vector3 spWHe);
+                        bool validVert =
+                            (sp.Flags & RigidStructurePiece.FlagGroundedAnchor) != 0 ||
+                            (sp.Position.Y < pieces[otherIdx].Position.Y - 0.12f && (spWHe.Y >= 0.25f || (sp.Position.Y - spWHe.Y) <= beamBotY - 0.15f));
+                        if (!validVert) continue;
+                        Vector3 slc = Vector3.Transform(sp.Position - p.Position, invSlabRot);
+                        float sxMin = Math.Clamp(slc.X - spWHe.X, -p.HalfExtents.X, p.HalfExtents.X);
+                        float sxMax = Math.Clamp(slc.X + spWHe.X, -p.HalfExtents.X, p.HalfExtents.X);
+                        float szMin = Math.Clamp(slc.Z - spWHe.Z, -p.HalfExtents.Z, p.HalfExtents.Z);
+                        float szMax = Math.Clamp(slc.Z + spWHe.Z, -p.HalfExtents.Z, p.HalfExtents.Z);
+                        InsertSortedFloat(projX, ref kX, sxMin);
+                        if (sxMax - sxMin > 0.05f) InsertSortedFloat(projX, ref kX, sxMax);
+                        InsertSortedFloat(projZ, ref kZ, szMin);
+                        if (szMax - szMin > 0.05f) InsertSortedFloat(projZ, ref kZ, szMax);
+                        if (supCount < supPts.Length) supPts[supCount++] = new Vector2(slc.X, slc.Z);
+                    }
+                    continue;
+                }
 
                 Vector3 localCent = bonds[b].PieceA == pid
                     ? 0.25f * (bonds[b].LocalA0 + bonds[b].LocalA1 + bonds[b].LocalA2 + bonds[b].LocalA3)

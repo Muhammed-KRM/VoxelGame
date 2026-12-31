@@ -2337,21 +2337,9 @@ namespace Stratocraft.Character
             }
             else
             {
-                if (fx.Position.y > supportY + 0.06f)
-                {
-                    if (!fx.IsDetachedFalling)
-                    {
-                        ModProductPhysicsSimulator.UnfastenBody(ref fx.PhysicsBody);
-                        fx.IsDetachedFalling = true;
-                        fx.ToppleAxis = ((fx.Id & 1u) == 0u) ? Vector3.right : Vector3.forward;
-                        fx.ToppleAngularVelDeg = fx.Kind == InteriorFixtureKind.WovenRugAndHideMat ? 0f : 65f;
-                    }
-                }
-                else if (!fx.IsDetachedFalling)
-                {
-                    fx.VerticalVelocityY = 0f;
-                    return;
-                }
+                bool isFp = fx.Kind == InteriorFixtureKind.StoneFireplaceWithChimney;
+                if (fx.Position.y > supportY + (isFp ? Stratocraft.Construction.ChimneyStructuralAnchorAdapter.MaxVerticalSnapToleranceM : 0.06f)) { if (!fx.IsDetachedFalling) { ModProductPhysicsSimulator.UnfastenBody(ref fx.PhysicsBody); fx.IsDetachedFalling = true; fx.ToppleAxis = ((fx.Id & 1u) == 0u) ? Vector3.right : Vector3.forward; fx.ToppleAngularVelDeg = fx.Kind == InteriorFixtureKind.WovenRugAndHideMat ? 0f : 65f; } }
+                else if (!fx.IsDetachedFalling) { if (isFp && fx.Position.y > supportY + 0.005f) { fx.Position.y = supportY; fx.ToppleTiltDeg = 0f; if (fx.RootGo != null) fx.RootGo.transform.position = fx.Position; } fx.VerticalVelocityY = 0f; return; }
             }
 
             // Fiziksel dusus & devrilme (ModProductPhysicsSimulator — 0 B GC)
@@ -2381,12 +2369,9 @@ namespace Stratocraft.Character
             }
             if (fx.ToppleAngularVelDeg > 0.5f)
             {
-                float maxTilt = (desc.IsWallMounted || isBrokenDetachedDoor) ? 86f : 32f;
-                fx.ToppleTiltDeg = Mathf.Min(maxTilt, fx.ToppleTiltDeg + fx.ToppleAngularVelDeg * dt);
-                if (landed && (!isBrokenDetachedDoor || fx.ToppleTiltDeg >= 84f))
-                {
-                    fx.ToppleAngularVelDeg = Mathf.Max(0f, fx.ToppleAngularVelDeg - 260f * dt);
-                }
+                bool isFp = fx.Kind == InteriorFixtureKind.StoneFireplaceWithChimney;
+                fx.ToppleTiltDeg = isFp ? Stratocraft.Construction.ChimneyStructuralAnchorAdapter.StepToppleAngleDeg(fx.ToppleTiltDeg, dt, landed) : Mathf.Min((desc.IsWallMounted || isBrokenDetachedDoor) ? 86f : 32f, fx.ToppleTiltDeg + fx.ToppleAngularVelDeg * dt);
+                if (landed && (!isBrokenDetachedDoor && !isFp || fx.ToppleTiltDeg >= 84f)) fx.ToppleAngularVelDeg = Mathf.Max(0f, fx.ToppleAngularVelDeg - 260f * dt);
             }
 
             if ((newPos - fx.Position).sqrMagnitude > 1e-6f || fx.ToppleAngularVelDeg > 0.5f)
