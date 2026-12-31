@@ -493,8 +493,14 @@ namespace Stratocraft.Tests.EditMode
             AssertForbiddenEdgeAbsent(graph, "Stratocraft.Interaction", "Stratocraft.Construction");
             AssertForbiddenEdgeAbsent(graph, "Stratocraft.Stations", "Stratocraft.Interaction");
             AssertForbiddenEdgeAbsent(graph, "Stratocraft.Stations", "Stratocraft.Construction");
+            AssertForbiddenEdgeAbsent(graph, "Stratocraft.Stations", "Stratocraft.UI");
             AssertForbiddenEdgeAbsent(graph, "Stratocraft.Construction", "Stratocraft.Interaction");
             AssertForbiddenEdgeAbsent(graph, "Stratocraft.Construction", "Stratocraft.Stations");
+            AssertForbiddenEdgeAbsent(graph, "Stratocraft.Construction", "Stratocraft.UI");
+            AssertForbiddenEdgeAbsent(graph, "Stratocraft.UI", "Stratocraft.Character");
+            AssertForbiddenEdgeAbsent(graph, "Stratocraft.UI", "Stratocraft.Items");
+            AssertForbiddenEdgeAbsent(graph, "Stratocraft.UI", "Stratocraft.Stations");
+            AssertForbiddenEdgeAbsent(graph, "Stratocraft.UI", "Stratocraft.Construction");
 
             // 3-renkli DFS dongu taramasi (0=Unvisited, 1=Visiting, 2=Visited)
             var state = new Dictionary<string, int>(StringComparer.Ordinal);
